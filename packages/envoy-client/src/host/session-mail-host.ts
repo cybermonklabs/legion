@@ -36,9 +36,9 @@ import {
   COMMAND_START_LIMIT_MS,
   type CompletionFacts,
   createDeliveryCoordinator,
-  savesOnce,
   StartRefusedError,
   type StoreHold,
+  savesOnce,
 } from "./record-delivery";
 import {
   type Binding,
@@ -49,9 +49,9 @@ import {
   type DispatchAnswer,
   type DurableEffect,
   type HostRecord,
-  hostRecord,
   type HostRecordKind,
   type HostRecordPayloads,
+  hostRecord,
   type ImportedOutcome,
   type OwedPayload,
   projectRecords,
@@ -95,11 +95,10 @@ import {
   unreadableWords,
 } from "./session-mail-words";
 
-/** How long a person's message waits for Dispatch's word, from its arrival at the host. */
-export const PERSON_WAIT_MS = 60_000;
+const PERSON_WAIT_MS = 60_000;
 const AGAIN_MS = 5_000;
+const ROLE_SILENCE_WAIT_MS = 90_000;
 
-/** The harness can never show this message. The host then refuses it for good. */
 export class NeverShownError extends Error {
   override readonly name = "NeverShownError";
 }
@@ -109,25 +108,20 @@ class CommandLateError extends Error {
 }
 
 export interface HostLine {
-  /** What the harness's store finds the line by after a crash. It is saved with the line. */
   readonly identity: HandledIdentity;
   readonly text: string;
 }
 
 export interface HostMessage {
-  /** What the harness's store finds the message's line by after a crash. It is saved with the line. */
   readonly identity: HandledIdentity;
   readonly rendered: RenderInboundResult;
-  /** The verified subject on which it was published. A subagent's own address stands here. */
   readonly subject: string;
   readonly role?: RoleName | undefined;
-  /** True only by the verified origin, and never by the words, the sender or the source. */
   readonly isDaemonInstruction: boolean;
   readonly lines: readonly string[];
   readonly startsTurn: boolean;
 }
 
-/** "taken": out of the harness's queue, unseen. "seen": in the conversation. "not-known": it can still come. */
 export type TakenBack = "taken" | "seen" | "not-known";
 
 export interface Placed<Effect> extends DeliveryWork<Effect> {
@@ -135,9 +129,7 @@ export interface Placed<Effect> extends DeliveryWork<Effect> {
 }
 
 export type Acceptance =
-  /** Dispatch let this session take the attempt. `delivery` has the words that Dispatch holds now. */
   | { readonly kind: "taken"; readonly delivery: DispatchDelivery }
-  /** Another take of the message stands: it shows, and nothing of it runs. */
   | { readonly kind: "card" }
   | { readonly kind: "ended"; readonly outcome: ConfirmedOutcome };
 
@@ -148,57 +140,34 @@ export type PersonEnd =
       readonly result: DeliveryReplyArgs;
     };
 
-/** What only the harness can do. No method decides what is a repeat, what is handled or what may start. */
 export interface SessionMailHarness {
-  /** `effect` answers once the message is durable in the conversation. It rejects with a `NeverShownError` where it never can be. */
   show(message: HostMessage): Placed<DurableEffect>;
-  /** Puts a line of the host into the conversation. It stops no turn. */
   note(line: HostLine): Placed<DurableEffect>;
-  /** Whether a person wrote this directly to the session, so that it is a turn or a command of theirs. */
   isPersonsTurn(
     rendered: RenderInboundResult
   ): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery };
   isCommand(text: string): boolean;
-  /**
-   * Asks Dispatch for the attempt until it answers or `signal` is aborted. An attempt that this
-   * session took before is taken, whether an earlier process or another copy asked for it.
-   */
   accept(delivery: DispatchDelivery, signal: AbortSignal): Promise<Acceptance>;
-  /**
-   * Carries out an accepted message. It awaits `begin` right before a command starts. Where `begin`
-   * rejects, nothing starts, and `effect` rejects with the same error.
-   */
   carryOut(
     message: HostMessage & { readonly delivery: DispatchDelivery },
     begin: BeginCommand
   ): Placed<PersonEnd>;
-  /** What Dispatch holds already for an attempt whose command had started, or nothing. */
   findAnswer(
     delivery: DispatchDelivery,
     signal: AbortSignal
   ): Promise<ConfirmedOutcome | undefined>;
-  /** Posts the answer once. */
   post(
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
     client: DispatchClientOptions
   ): Promise<void>;
-  /** Whether an earlier process, or a step without an end, may have shown this message. */
   mayHaveSeen(identity: HandledIdentity): Promise<boolean>;
-  /** Whether the agent has read this row. On Claude Code only a row that a request carried. */
   wasRead(row: RowReference): Promise<boolean>;
-  /** What the sender reads for a message that a release without records had shown. */
   readonly shownBeforeRecords: string;
 }
 
-/**
- * Two times from the library's `status()`. Each is that of a call that went out, so neither is too
- * late. The library keeps them in memory alone.
- */
 export interface MailTimes {
-  /** The last call whose answer confirmed this program's own list of topics. */
   readonly listConfirmedAt?: number;
-  /** By the session whose mailbox it is: the last call that showed nothing there that this host lacks. */
   readonly nothingMissingAt?: ReadonlyMap<string, number>;
 }
 
@@ -207,26 +176,14 @@ export interface SessionMailHostSetup {
   readonly records: ConfirmedHostRecords;
   readonly harness: SessionMailHarness;
   readonly hold: StoreHold;
-  /** For how long, in all, `hold` has seen the store not answer. */
   readonly storeSilentMs: () => number;
   readonly clock: NativeClock;
   readonly log: (line: string) => void;
   readonly newId?: (() => string) | undefined;
-  /** This program starts the session's id for the first time, on an empty conversation. */
   readonly startsFirst: boolean;
-  /**
-   * What stood beside the conversation before the adapter took it over: its record, none, or none
-   * although the conversation has a line that came by native.
-   */
   readonly record: "kept" | "gone" | "gone-beside-native-lines";
-  /** What the `end` of the session before gave. It stands in the record from the first start on. */
   readonly handledBefore?: readonly string[] | undefined;
-  /**
-   * The replaced sessions that this process ended itself. What it may have shown of theirs it knows
-   * by `mayHaveSeen`. Mail of every other one may have been shown by a process that is gone.
-   */
   readonly endedHere?: readonly string[] | undefined;
-  /** Absent, as each of its times, while the library does not give them. */
   readonly mailTimes?: (() => MailTimes) | undefined;
 }
 
@@ -238,25 +195,26 @@ export interface StoppedMessage {
 export interface OpenSessionMail {
   readonly host: SessionMailHost;
   readonly options: SessionMailOptions;
-  /** The session's first list of topics stands in this process. Before it no subagent may send. */
   readonly firstList: Promise<void>;
-  /** Saves changes of topics. The caller then hands them to the library. */
   change(wanted: readonly Omit<TopicChange, "id">[]): Promise<readonly TopicChange[]>;
-  /**
-   * What the path controller says while no transport runs, in the words that the agent reads. It has
-   * to go to the same open host as the library's words, or one outage is told twice.
-   */
   tellPath(notice: {
     readonly kind: "unknown" | "unavailable" | "silent" | "recovered";
     readonly text: string;
   }): void;
-  /** Takes back a person's direct messages for a Stop, and says of each what is known. */
+  releaseRole(role: RoleName): void;
+  claimRole(role: RoleName): void;
   stop(): Promise<readonly StoppedMessage[]>;
   close(): void;
 }
 
-/** Who told that no messages arrive: the path controller, the library's heartbeat, or its mail. */
 type SilentSide = "path" | "presence" | "mail";
+
+interface RoleSilence {
+  readonly role: string;
+  readonly since: number;
+  isTold: boolean;
+  cancel?: () => void;
+}
 
 interface Mail {
   readonly id: string;
@@ -301,6 +259,10 @@ type SettledWork = DeliveryWork<ConfirmedOutcome | ImportedOutcome>;
 type AnswerDebt = Extract<Debt, { readonly kind: "answer" }>;
 type OwedAnswer = OwedPayload & { readonly debt: AnswerDebt };
 type AnswerKind = Exclude<PersonEnd["kind"], "conversation">;
+interface SavedAnswer {
+  readonly promise: Promise<undefined>;
+  readonly resolve: (value: undefined) => void;
+}
 
 type MessageGiven = Extract<RoleGiven | SessionGiven, { readonly kind: "copy" | "message" }>;
 type NewsGiven = Exclude<RoleGiven | SessionGiven, MessageGiven>;
@@ -313,7 +275,6 @@ type NewRecord = {
 }[HostRecordKind];
 type GapGiven = Extract<NewsGiven, { readonly kind: "gap" }>;
 
-/** `start` of a role's gap is the time before which its messages may be missing. */
 interface Gap extends Loss {
   readonly given: GapGiven;
   readonly gapId: string;
@@ -323,7 +284,6 @@ interface Gap extends Loss {
 
 interface GapLine {
   readonly gaps: [Gap, ...Gap[]];
-  /** Absent while the words are not made. */
   placing:
     | { readonly withdrawn: AbortController; placed?: Placed<DurableEffect> | undefined }
     | undefined;
@@ -338,10 +298,6 @@ const BEFORE_START = "before this start";
 const LINE_DIGEST = digestOfWords("a line of the host");
 const NOT_SENT: DeliveryReplyArgs = { body: COMMAND_NOT_RUN, command_outcome: "not_sent" };
 const NOT_IN_TIME: DeliveryReplyArgs = { body: COMMAND_LATE_REPLY, command_outcome: "not_sent" };
-/**
- * Dispatch refuses a reply that names an outcome for an attempt that it did not let this session
- * take, and it has no word for an unknown one. A follow-up also shows below an earlier answer.
- */
 const NOT_RUN_NOW: DeliveryReplyArgs = { body: COMMAND_NOT_RUN, followUp: true };
 
 const isAnswerOwed = (owed: OwedPayload): owed is OwedAnswer => owed.debt.kind === "answer";
@@ -351,7 +307,6 @@ const owedAnswer = ({ owed }: RecordView, identity: HandledIdentity): OwedAnswer
 
 const roleKey = ({ role, project }: RoleName): string => JSON.stringify([project, role]);
 
-/** Losses of one role, or of one mailbox, are one news as long as the agent has read of none. */
 function sharedNews(given: GapGiven): string | undefined {
   if ("role" in given) return `role:${roleKey(given.role)}`;
   const { kind, session, mailbox_id } = given.gap;
@@ -423,7 +378,6 @@ function atOnce(outcome: ConfirmedOutcome | Promise<ConfirmedOutcome>): Placed<C
   };
 }
 
-/** Runs each step after the one before it, also where that one failed. */
 function createTurns(): <Result>(run: () => Promise<Result>) => Promise<Result> {
   let last: Promise<unknown> = Promise.resolve();
   return (run) => {
@@ -443,11 +397,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const firstList = Promise.withResolvers<void>();
   let lostAt: number | undefined;
   let replacedSessions: readonly string[] = [];
-  /**
-   * What is not handled yet, by its name, with the time from which mail may be missing if it never is.
-   * What an earlier process left counts until this one has handled mail of its own mailbox, since
-   * Envoy gives the older open mail before that.
-   */
   const unhandled = new Map<string, { readonly storedAt: number; readonly project?: string }>();
   const oldestOpen = (done?: string): number | undefined => {
     let oldest: number | undefined;
@@ -519,8 +468,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     source: "envoy",
     sessionMail: true,
     sender: "envoy",
-    // The words of a gap depend on times that a kill loses, and the digest is a part of each name.
-    // So it is the same for all lines, and a line is known by what it tells of.
     wordsDigest: LINE_DIGEST,
     eventId,
     ...(moreEventIds.length === 0 ? {} : { moreEventIds }),
@@ -661,8 +608,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return { kind, shown: false, answer: { ...answer, commandOutcome } };
   };
 
-  const savedAnswers = new WeakMap<SettledWork, PromiseWithResolvers<undefined>>();
-  const savedAnswer = (work: SettledWork): PromiseWithResolvers<undefined> => {
+  const savedAnswers = new WeakMap<SettledWork, SavedAnswer>();
+  const savedAnswer = (work: SettledWork): SavedAnswer => {
     const saved = savedAnswers.get(work) ?? Promise.withResolvers<undefined>();
     savedAnswers.set(work, saved);
     return saved;
@@ -817,11 +764,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           );
         }
         tellNotRun = () => saveAndSend(entry, delivery, NOT_SENT);
-      } else if (
-        isCommand(entry) &&
-        // Dispatch lets no session take what was sent to one that it replaced, so nobody else answers.
-        (word?.kind !== "card" || entry.recipient !== sessionId)
-      )
+      } else if (isCommand(entry) && (word?.kind !== "card" || entry.recipient !== sessionId))
         tellNotRun = () => saveAndSend(entry, person, NOT_RUN_NOW);
     }
     const shown = harness.show(message);
@@ -874,7 +817,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return { admitted: admitted.promise, effect: effect.promise };
   };
 
-  /** What an operator gives again has ended once already, so its age says nothing about open mail. */
   const isInReading = ({ isOwnMailbox, givenAt }: Mail): boolean =>
     isOwnMailbox && givenAt === undefined;
   const factsOf = ({ mail, rendered }: OpenMail): CompletionFacts => {
@@ -1039,11 +981,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return undefined;
   };
 
-  /** Envoy also puts mail for a replaced session into this one's own mailbox, and gives no `from` with it. */
   const recipientOf = ({ from, subject }: Mail): string =>
     replacedSessions.find((replaced) => isOwnSubject(replaced, subject)) ?? from ?? sessionId;
   const read = ({ body, subject }: Mail, recipient: string): RenderInboundResult => {
-    // The renderer hides a quiet message from all but its recipient, and from each its own words.
     const rendered = renderInbound(body, recipient, subject);
     const author = rendered.dispatchActor;
     const isOwnWord = author?.kind === "session" && author.id === sessionId;
@@ -1095,7 +1035,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     }
   };
 
-  /** Of a replaced session only what it saved itself counts: this program's times are not about it. */
   const missingIn = (session: string, { native }: RecordView): MissingSince => {
     if (session !== sessionId) {
       const replaced = native.replaced.find((other) => other.session === session);
@@ -1200,7 +1139,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   };
 
   const untold = new Map<string, GapLine>();
-  // A gap waits for the line of each gap before it, so it may join only the line of an earlier one.
   const arriving = createTurns();
   const lineOf = (
     given: GapGiven,
@@ -1213,7 +1151,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       const gap = gapOf(given, current, admit);
       if (current.gaps.has(gap.gapId)) return undefined;
       const shared = sharedNews(given);
-      // A gap whose line stood before a kill is told already, and would make a new one count as told.
       const key = shared === undefined || (await hasLine(gap, current)) ? undefined : shared;
       const earlier = key === undefined ? undefined : untold.get(key);
       if (earlier !== undefined && (await joinLine(earlier, gap))) return earlier;
@@ -1320,15 +1257,41 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     } else await owe({ repeats, notices: [{ id: `put-back:${messageId}`, text: PUT_BACK }] });
   };
 
-  // A connection can stand, and a heartbeat can be answered, while the session's mail still stands
-  // still. So messages arrive again only once each side that told a silence has told its end.
   const silent = new Set<SilentSide>();
+  const silentRoles = new Map<string, RoleSilence>();
+  const givenUpRoles = new Map<string, "released" | "claimed" | "answered">();
+  const awaitRole = (key: string, waiting: RoleSilence): void => {
+    if (waiting.isTold || silent.size > 0 || givenUpRoles.get(key) === "released") return;
+    waiting.cancel = clock.setTimer(ROLE_SILENCE_WAIT_MS, () => {
+      waiting.isTold = true;
+      note(silentWords(waiting.since, waiting.role));
+    });
+  };
+  const cancelRoleWaits = (): void => {
+    for (const { cancel } of silentRoles.values()) cancel?.();
+  };
+  const endRoleSilence = (key: string): boolean => {
+    const ended = silentRoles.get(key);
+    ended?.cancel?.();
+    silentRoles.delete(key);
+    return ended?.isTold === true;
+  };
+  const endClaim = (key: string): boolean => {
+    const claim = givenUpRoles.get(key);
+    if (claim !== "released") givenUpRoles.delete(key);
+    return claim === "answered";
+  };
   const silence = (side: SilentSide, text: string): void => {
-    if (silent.size === 0) note(text);
+    if (silent.size === 0) {
+      note(text);
+      cancelRoleWaits();
+    }
     silent.add(side);
   };
   const move = (side: SilentSide): void => {
-    if (silent.delete(side) && silent.size === 0) note(movingWords());
+    if (!silent.delete(side) || silent.size > 0) return;
+    note(movingWords());
+    for (const [key, waiting] of silentRoles) awaitRole(key, waiting);
   };
   let isWithoutRights = false;
   const pendingRoles = new Set<string>();
@@ -1364,12 +1327,22 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     tell(role, notice) {
       const key = roleKey(role);
       switch (notice.kind) {
-        case "silent":
-          return note(silentWords(notice.since, role.role));
+        case "silent": {
+          const isTold = givenUpRoles.get(key) === "answered";
+          if (isTold) givenUpRoles.set(key, "claimed");
+          const waiting: RoleSilence = { role: role.role, since: notice.since, isTold };
+          silentRoles.set(key, waiting);
+          awaitRole(key, waiting);
+          return;
+        }
         case "answers":
-          return note(movingWords(role.role));
+          if (!endRoleSilence(key)) return;
+          if (!givenUpRoles.has(key)) return note(movingWords(role.role));
+          givenUpRoles.set(key, "answered");
+          return;
         case "held":
           if (pendingRoles.delete(key)) note(roleWords(role, notice));
+          if (endClaim(key)) note(movingWords(role.role));
           return;
         case "pending":
           pendingRoles.add(key);
@@ -1381,6 +1354,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         case "lost":
         case "not-allowed":
           pendingRoles.delete(key);
+          endClaim(key);
+          endRoleSilence(key);
           putOff((mail) => mail.role !== undefined && roleKey(mail.role) === key);
           return oweLine(newId(), roleWords(role, notice));
         default:
@@ -1396,7 +1371,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           );
           return;
         case "project-gone":
-          // The line on the project's return names the time for which its mail may be missing.
           for (const [name, { project }] of unhandled)
             if (project === notice.project) unhandled.delete(name);
           return putOff((mail) => mail.project === notice.project);
@@ -1446,7 +1420,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     lostAt = openedAt;
     await append({ kind: "native-session", payload: lossNews(openedAt) });
   }
-  // The library has these ids in this process alone, and Envoy gives their messages again after a kill.
   const transferred = (setup.handledBefore ?? []).filter((id) => !before.native.messageIds.has(id));
   if (transferred.length > 0)
     await append({ kind: "native-session", payload: { repeats: transferred } });
@@ -1454,8 +1427,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     await append({ kind: "follow-change", payload: { operation: "replace", topics: [] } });
   const { native, owed } = await view();
   const { connectedAt, list, pathChangeSaved, recordLostAt } = native;
-  // After a loss nobody knows the first connection, but each list that was saved since then is newer
-  // than the loss. So that time can be too early, and never too late.
   const listConfirmedAt =
     native.listConfirmedAt ?? (connectedAt === "not-known" ? recordLostAt : connectedAt);
   replacedSessions = native.replaced.map(({ session }) => session);
@@ -1502,7 +1473,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       switch (notice.kind) {
         case "silent":
           silence("path", notice.text);
-          // No transport runs then, so a library that told its own never tells the end of it.
           silent.delete("presence");
           silent.delete("mail");
           return;
@@ -1511,6 +1481,21 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         default:
           return note(notice.text);
       }
+    },
+    releaseRole(role) {
+      const key = roleKey(role);
+      givenUpRoles.set(key, "released");
+      const ended = silentRoles.get(key);
+      if (ended === undefined) return;
+      ended.cancel?.();
+      ended.isTold = false;
+    },
+    claimRole(role) {
+      const key = roleKey(role);
+      if (givenUpRoles.get(key) !== "released") return;
+      givenUpRoles.set(key, "claimed");
+      const waiting = silentRoles.get(key);
+      if (waiting !== undefined) awaitRole(key, waiting);
     },
     stop() {
       const all = [...open].flatMap((entry) =>
@@ -1534,6 +1519,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       }
       return ends;
     },
-    close: () => closing.abort(new Error("the session's mail host is closed")),
+    close() {
+      cancelRoleWaits();
+      closing.abort(new Error("the session's mail host is closed"));
+    },
   };
 }

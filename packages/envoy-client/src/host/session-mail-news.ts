@@ -92,7 +92,6 @@ function wordNotice(
       if (until !== undefined) return { id: `mail-may-be-missing:${since}:${until}`, text };
       const { recordLostAt } = native;
       const onLoss = recordLostAt === undefined ? undefined : missingMailNotice(recordLostAt);
-      // The first record of projects after a loss brings the line on that loss.
       if (onLoss !== undefined && hasProjectRecord && !native.noticeIds.has(onLoss))
         return { id: onLoss, text };
       return { id: newId(), text };
@@ -115,10 +114,9 @@ function noticesOf(
     notices.push({ id, text });
   };
   if (news.followsGone === true) add(FOLLOWS_GONE);
-  /** Without saved follows, only the saved notices tell a repeat from a new refusal. */
   const tellRefusal = (refusal: SessionNews["refused"][number]): void => {
     const about = `not-followed:${JSON.stringify(refusal.topic)}:`;
-    const change = [...native.changes.values()].findLast(
+    const change = [...native.changes.values()].reverse().find(
       ({ id, topic }) => topic === refusal.topic && news.answered.includes(id)
     );
     if (saved !== undefined) add(refusedWords(refusal));
@@ -132,8 +130,6 @@ function noticesOf(
     if (native.list?.leavesOut?.some((known) => saysTheSame(known, left)) !== true)
       add(leavesOutWords(left));
   const takenOn = news.takenOn.filter(({ topic }) => next?.has(topic) === true);
-  // The service names a move's topics until the host has saved them. The library compares before it
-  // names the others, and it adds back a topic of the saved list that Envoy's list had lost.
   const moved = takenOn
     .filter(({ topic, reason }) => reason === "move" && saved?.topics.includes(topic) !== true)
     .map(({ topic }) => topic);

@@ -70,7 +70,7 @@ const asItCame = (word: unknown): string =>
     typeof value === "bigint" ? value.toString() : value
   )}`;
 
-export function oldPathWords(session: string): string {
+function oldPathWords(session: string): string {
   return `Session ${session}, which this one replaced, is on Envoy's old path. Its unread direct messages stayed with it. Open it within three days to get them.`;
 }
 
@@ -101,14 +101,12 @@ export interface Loss {
   readonly followsSlept: boolean;
 }
 
-/** `own` is the time of the session whose mailbox has the gap. */
 export function startOf({ since, open_start }: SessionGap, own: MissingSince): Start {
   if (open_start !== true) return { since, orEarlier: false };
   if (own === undefined || own === "not-known") return { since, orEarlier: true };
   return { since: Math.min(since, own.since), orEarlier: own.orEarlier };
 }
 
-/** One line for all of these losses in the mailbox of `session`. */
 export function lossWords(session: string, losses: readonly Loss[], reader: GapReader): string {
   const start: Start = {
     since: Math.min(...losses.map((loss) => loss.start.since)),
@@ -128,7 +126,6 @@ export function lossWords(session: string, losses: readonly Loss[], reader: GapR
   return words.join(" ");
 }
 
-/** The line about a gap that is no loss. */
 export function gapWords(gap: SessionGap, sessionId: string): string {
   const { kind, session, since, to } = gap;
   switch (kind) {
@@ -171,11 +168,7 @@ export function ciEventWords(event: CiEventWithoutText): string {
 
 const LIST_CHANGED = "Another program of this session changed its topics, or Envoy lost a change.";
 
-export function refusedWords({
-  topic,
-  reason,
-  instead,
-}: SessionNews["refused"][number]): string {
+export function refusedWords({ topic, reason, instead }: SessionNews["refused"][number]): string {
   if (reason === "changed_elsewhere")
     return `This session no longer follows ${topic}. ${LIST_CHANGED} Messages of this topic may be missing. Follow it again if you need it.`;
   const because = said(REFUSED_BECAUSE, reason);

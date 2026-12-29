@@ -33,6 +33,10 @@ pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code an
   The host remembers in memory who told that no messages arrive: the controller, the library's heartbeat or the library's mail.
   The agent reads one line when the first of them tells it, and that messages arrive again once each has told its end: a heartbeat can be answered while the session's mail still stands still.
   The controller tells a silence only while no transport runs, so it also ends what the library told: a library that has stopped tells no end.
+  One outage silences the roles too, and their own requests go out again up to 60 seconds after the connection is back.
+  So a role's silence is told only after 90 seconds without an answer in which no silence of the session stood, and those begin again in full once the session's last one has ended.
+  A role that is lost, refused or given up ends its silence without a further line.
+  If it is claimed again while the library still counts it as silent, its 90 seconds begin with the new claim.
   If a project's return is timed before its loss, the line puts the earlier time first; it changes neither saved time.
   A topic that the library adds back after Envoy's list had lost it is told, although the saved list has it: its messages can be missing, and another program of the agent can have ended it on purpose.
   Nothing opens it yet, so the package does not export it.

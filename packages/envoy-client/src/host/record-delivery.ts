@@ -182,10 +182,6 @@ export function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
   return waiting;
 }
 
-/**
- * A build that applies each copy of a record would bring an ended topic back, so a try that got no
- * answer is looked for in the store before the next one.
- */
 export function savesOnce(store: HostRecords, binding: Binding, records: readonly HostRecord[]) {
   let unsaved = records;
   let mayBeSaved = false;

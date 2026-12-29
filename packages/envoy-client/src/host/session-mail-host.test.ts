@@ -15,6 +15,7 @@ import {
   list,
   MINUTE,
   message,
+  type NewRecord,
   news,
   POST,
   PROTO,
@@ -64,7 +65,7 @@ const REPLACED = "Messages to session old-a, which this one replaced,";
 
 interface Row {
   readonly what: string;
-  readonly seeds?: ConstructorParameters<typeof World>;
+  readonly seeds?: readonly NewRecord[];
   readonly gives?: SessionItem;
   readonly saves?: Partial<SessionNews>;
   readonly reads: readonly string[];
@@ -558,6 +559,200 @@ describe("what the agent reads on native", () => {
   });
 });
 
+describe("what the agent reads of a role's silence", () => {
+  const WAIT = 90_000;
+  const OTHER_ROLE = { role: "reviewer", project: "project-a" };
+  const SILENCE = `No messages have reached this session since ${NOON}. It tries again by itself.`;
+  const AGAIN = "Messages arrive again.";
+  const ROLE_AGAIN = "Messages to role deployer arrive again.";
+  const silentTo = (role: string, since: string) =>
+    `No messages to role ${role} have reached this session since ${since}. It tries again by itself.`;
+
+  test.each([
+    ["the session", true],
+    ["the roles", false],
+  ] as const)(
+    "one cut with two roles is two lines in all where %s told it first",
+    async (_who, isSessionFirst) => {
+      const world = new World();
+      const { host } = (await world.start()).mail;
+      const cut = [
+        () => host.tellSession({ kind: "presence-silent", since: T0 }),
+        () => {
+          for (const role of [ROLE, OTHER_ROLE]) host.tell(role, { kind: "silent", since: T0 });
+        },
+      ];
+      for (const report of isSessionFirst ? cut : cut.reverse()) {
+        report();
+        await world.pass(MINUTE);
+      }
+      await world.pass(2 * MINUTE);
+      host.tell(ROLE, { kind: "answers" });
+      await world.pass(MINUTE);
+      expect(world.read).toEqual([SILENCE]);
+
+      host.tellSession({ kind: "presence-answers" });
+      await world.pass(MINUTE);
+      expect(world.read).toEqual([SILENCE, AGAIN]);
+      host.tell(OTHER_ROLE, { kind: "answers" });
+      await world.pass(2 * MINUTE);
+      expect(world.read).toEqual([SILENCE, AGAIN]);
+    }
+  );
+
+  test("a role that stays silent once the session is back is told a whole wait later, and then its end", async () => {
+    const world = new World();
+    const { host } = (await world.start()).mail;
+    host.tell(ROLE, { kind: "silent", since: T0 });
+    await world.pass(MINUTE);
+    host.tellSession({ kind: "presence-silent", since: T0 });
+    host.tellSession({ kind: "mail-silent", since: T0 });
+    await world.pass(2 * MINUTE);
+    host.tellSession({ kind: "presence-answers" });
+    await world.pass(2 * MINUTE);
+    expect(world.read).toEqual([SILENCE]);
+
+    host.tellSession({ kind: "mail-answers" });
+    await world.pass(WAIT - 1);
+    expect(world.read).toEqual([SILENCE, AGAIN]);
+    await world.pass(1);
+    const told = [SILENCE, AGAIN, silentTo("deployer", NOON)];
+    expect(world.read).toEqual(told);
+
+    host.tellSession({ kind: "presence-silent", since: T0 + HOUR });
+    await world.pass(MINUTE);
+    host.tellSession({ kind: "presence-answers" });
+    await world.pass(2 * MINUTE);
+    const next = `No messages have reached this session since ${ONE}. It tries again by itself.`;
+    expect(world.read).toEqual([...told, next, AGAIN]);
+    host.tell(ROLE, { kind: "answers" });
+    await world.settle();
+    expect(world.read).toEqual([...told, next, AGAIN, ROLE_AGAIN]);
+  });
+
+  test("roles that alone are silent are told after the wait, each with its own time and its own end", async () => {
+    const world = new World();
+    const { host } = (await world.start()).mail;
+    host.tell(ROLE, { kind: "silent", since: T0 });
+    host.tell(OTHER_ROLE, { kind: "silent", since: T0 + HOUR });
+    await world.pass(WAIT - 1);
+    expect(world.read).toEqual([]);
+    await world.pass(1);
+    const told = [silentTo("deployer", NOON), silentTo("reviewer", ONE)];
+    expect(world.read).toEqual(told);
+
+    host.tell(OTHER_ROLE, { kind: "answers" });
+    await world.settle();
+    host.tell(ROLE, { kind: "answers" });
+    await world.settle();
+    const ended = [...told, "Messages to role reviewer arrive again.", ROLE_AGAIN];
+    expect(world.read).toEqual(ended);
+
+    host.tell(ROLE, { kind: "silent", since: T0 + HOUR });
+    await world.pass(MINUTE);
+    host.tell(ROLE, { kind: "answers" });
+    await world.pass(2 * MINUTE);
+    expect(world.read).toEqual(ended);
+  });
+
+  test.each([
+    ["is lost", { kind: "lost" }, ["This session no longer holds role deployer."]],
+    ["is refused", { kind: "not-allowed" }, ["This session may not hold role deployer."]],
+    ["is given up", undefined, []],
+  ] as const)("a role that %s ends its silence with no extra line", async (_how, notice, words) => {
+    for (const told of [[], [silentTo("deployer", NOON)]]) {
+      const world = new World();
+      const { mail } = await world.start();
+      const { host } = mail;
+      host.tell(ROLE, { kind: "silent", since: T0 });
+      await world.pass(told.length === 0 ? MINUTE : WAIT);
+      if (notice === undefined) mail.releaseRole(ROLE);
+      else host.tell(ROLE, notice);
+      await world.pass(2 * MINUTE);
+      host.tell(ROLE, { kind: "answers" });
+      await world.pass(2 * MINUTE);
+      expect(world.read).toEqual([...told, ...words]);
+    }
+  });
+
+  test.each([
+    ["held", { kind: "held" }, "Messages to role deployer arrive again."],
+    ["lost", { kind: "lost" }, "This session no longer holds role deployer."],
+  ] as const)(
+    "a silent role that is claimed again is told a whole wait after the claim, and no end before it is %s",
+    async (_end, end, words) => {
+      const world = new World();
+      const { mail } = await world.start();
+      mail.host.tell(ROLE, { kind: "silent", since: T0 });
+      await world.pass(MINUTE);
+      mail.releaseRole(ROLE);
+      await world.pass(10_000);
+      mail.claimRole(ROLE);
+      await world.pass(WAIT - 1);
+      expect(world.read).toEqual([]);
+      await world.pass(1);
+      const told = silentTo("deployer", NOON);
+      expect(world.read).toEqual([told]);
+
+      mail.host.tell(ROLE, { kind: "answers" });
+      await world.pass(2 * MINUTE);
+      mail.host.tell(ROLE, { kind: "silent", since: T0 + HOUR });
+      await world.pass(2 * MINUTE);
+      mail.host.tell(ROLE, { kind: "answers" });
+      await world.settle();
+      expect(world.read).toEqual([told]);
+
+      mail.host.tell(ROLE, end);
+      await world.settle();
+      mail.host.tell(ROLE, { kind: "held" });
+      await world.settle();
+      expect(world.read).toEqual([told, words]);
+    }
+  );
+
+  test("the end of a silence from before the role was given up is not told after a new claim", async () => {
+    const world = new World();
+    const { mail } = await world.start();
+    mail.host.tell(ROLE, { kind: "silent", since: T0 });
+    await world.pass(WAIT);
+    mail.releaseRole(ROLE);
+    mail.claimRole(ROLE);
+    await world.pass(MINUTE);
+    mail.host.tell(ROLE, { kind: "answers" });
+    await world.settle();
+    mail.host.tell(ROLE, { kind: "held" });
+    await world.pass(2 * MINUTE);
+    expect(world.read).toEqual([silentTo("deployer", NOON)]);
+  });
+
+  test("a role that falls silent after it was given up is told only once it is claimed again", async () => {
+    const world = new World();
+    const { mail } = await world.start();
+    mail.releaseRole(ROLE);
+    mail.host.tell(ROLE, { kind: "silent", since: T0 + HOUR });
+    await world.pass(2 * MINUTE);
+    expect(world.read).toEqual([]);
+    mail.host.tellSession({ kind: "presence-silent", since: T0 });
+    await world.pass(MINUTE);
+    mail.host.tellSession({ kind: "presence-answers" });
+    await world.pass(2 * MINUTE);
+    expect(world.read).toEqual([SILENCE, AGAIN]);
+    mail.claimRole(ROLE);
+    await world.pass(WAIT);
+    expect(world.read).toEqual([SILENCE, AGAIN, silentTo("deployer", ONE)]);
+  });
+
+  test("a silence that still waits when the host closes is not told", async () => {
+    const world = new World();
+    const { mail } = await world.start();
+    mail.host.tell(ROLE, { kind: "silent", since: T0 });
+    await world.pass(MINUTE);
+    mail.close();
+    await world.pass(MINUTE);
+    expect(world.read).toEqual([]);
+  });
+});
+
 describe("since when mail may be missing", () => {
   const storedAt = (first_at: number) => ({ mail: { first_at } });
   const openGap = (hours: number, fields: Parameters<typeof gap>[0] = {}) =>
@@ -708,14 +903,17 @@ describe("since when mail may be missing", () => {
       "old-a",
       `Messages to this session since 2026-12-27T17:00:00Z or earlier may be missing. ${LOOK_UP}`,
     ],
-  ])("a session called __proto__ has the library's time where the library %s", async (_which, session, line) => {
-    const world = new ProtoWorld();
-    const process = await world.start();
-    const known = T0 + HOUR + 5 * MINUTE;
-    world.mailTimes = { listConfirmedAt: known, nothingMissingAt: new Map([[session, known]]) };
-    await process.handle(openGap(5, { session: PROTO }));
-    expect(world.read).toEqual([line]);
-  });
+  ])(
+    "a session called __proto__ has the library's time where the library %s",
+    async (_which, session, line) => {
+      const world = new ProtoWorld();
+      const process = await world.start();
+      const known = T0 + HOUR + 5 * MINUTE;
+      world.mailTimes = { listConfirmedAt: known, nothingMissingAt: new Map([[session, known]]) };
+      await process.handle(openGap(5, { session: PROTO }));
+      expect(world.read).toEqual([line]);
+    }
+  );
 
   test("what a session called __proto__ saved counts after a kill, and where it is replaced", async () => {
     const own = new ProtoWorld();
@@ -794,25 +992,27 @@ describe("losses that the agent has not read of", () => {
       gives: [T0 + HOUR, T0].map((at) => (process: Process) => process.giveRoleGap(ROLE, at)),
       text: `Messages to role deployer from before ${ONE} may be missing. ${LOOK_UP}`,
     },
-  ])("two of one $of are one line in their place, and each is answered", async ({ gives, text }) => {
-    for (const hasQueue of [false, true]) {
-      const world = new World();
-      world.hasQueue = hasQueue;
-      const process = await busy(world);
-      const writes = world.writes;
-      const answers = await giveAll(world, process, gives);
-      const after = process.give(message("m-1", "after them"));
-      await world.settle();
-      expect(world.read).toEqual([]);
-      expect(answers()).toEqual([undefined, undefined]);
-      await world.becomeFree();
-      expect(world.read).toEqual([text, "after them"]);
-      expect([...answers(), process.answerTo(after)]).toEqual(["handled", "handled", "handled"]);
-      // The line, both gaps at once, and the message.
-      expect(world.writes).toBe(writes + 3);
-      expect((await world.view()).gaps.size).toBe(2);
+  ])(
+    "two of one $of are one line in their place, and each is answered",
+    async ({ gives, text }) => {
+      for (const hasQueue of [false, true]) {
+        const world = new World();
+        world.hasQueue = hasQueue;
+        const process = await busy(world);
+        const writes = world.writes;
+        const answers = await giveAll(world, process, gives);
+        const after = process.give(message("m-1", "after them"));
+        await world.settle();
+        expect(world.read).toEqual([]);
+        expect(answers()).toEqual([undefined, undefined]);
+        await world.becomeFree();
+        expect(world.read).toEqual([text, "after them"]);
+        expect([...answers(), process.answerTo(after)]).toEqual(["handled", "handled", "handled"]);
+        expect(world.writes).toBe(writes + 3);
+        expect((await world.view()).gaps.size).toBe(2);
+      }
     }
-  });
+  );
 
   test("topics that slept and direct messages that were lost are one line, from the earlier time", async () => {
     const world = new World(follows("deploys", "alerts"));
@@ -1339,29 +1539,32 @@ describe("a person's message", () => {
     ["that this one replaced", "old-b", "old-b"],
     ["whose successor this one replaced", "old-a", "old-a"],
     ["that this one replaced, sent after its end,", "old-b", undefined],
-  ] as const)("a command to a session %s has its answer in this one's own name", async (_, target, from) => {
-    const world = new World(
-      native({
-        replaces: [
-          { session: "old-b", path: "native" },
-          { session: "old-a", path: "native" },
-        ],
-      })
-    );
-    world.accept = async () => ({ kind: "card" });
-    const route = new ReplyRoute(target);
-    route.outages = 1;
-    world.replyRoute = route;
-    await route.during(() => answered(world, target, from));
-    const request = {
-      path: `/api/v1/messages/${POST}/reply?follow_up=true`,
-      key: [...world.keys][0] ?? "no key",
-      body: { actor: { kind: "session", id: SESSION }, attempt: 1, body: COMMAND_NOT_RUN },
-    };
-    expect(world.keys.size).toBe(1);
-    expect(route.requests).toEqual([request, request]);
-    expect(world.read).toEqual(["!deploy"]);
-  });
+  ] as const)(
+    "a command to a session %s has its answer in this one's own name",
+    async (_, target, from) => {
+      const world = new World(
+        native({
+          replaces: [
+            { session: "old-b", path: "native" },
+            { session: "old-a", path: "native" },
+          ],
+        })
+      );
+      world.accept = async () => ({ kind: "card" });
+      const route = new ReplyRoute(target);
+      route.outages = 1;
+      world.replyRoute = route;
+      await route.during(() => answered(world, target, from));
+      const request = {
+        path: `/api/v1/messages/${POST}/reply?follow_up=true`,
+        key: [...world.keys][0] ?? "no key",
+        body: { actor: { kind: "session", id: SESSION }, attempt: 1, body: COMMAND_NOT_RUN },
+      };
+      expect(world.keys.size).toBe(1);
+      expect(route.requests).toEqual([request, request]);
+      expect(world.read).toEqual(["!deploy"]);
+    }
+  );
 
   test("a refusal of that answer is final, and the agent gets its text", async () => {
     const world = new World();
@@ -1560,7 +1763,7 @@ describe("mail that the session may not see any more", () => {
     ]);
     await world.becomeFree();
     expect(world.commands).toEqual([]);
-    expect(world.read.toSorted()).toEqual([
+    expect([...world.read].sort()).toEqual([
       "This session no longer holds role deployer.",
       "for the session",
     ]);
@@ -1569,32 +1772,35 @@ describe("mail that the session may not see any more", () => {
   test.each([
     ["first", ["SECRET", "project-a"]],
     ["second", ["project-a", "SECRET"]],
-  ] as const)("where the %s of two copies is taken back, the other one still arrives", async (_which, projects) => {
-    for (const words of ["!deploy", "look"]) {
-      const world = new World();
-      world.hasQueue = true;
-      world.isBusy = true;
-      const process = await world.start();
-      const copies = projects.map((origin_project, at) =>
-        process.give(personsMessage(`m-${at}`, words, { mail: { origin_project } }))
-      );
-      await world.settle();
-      process.mail.host.tellSession({ kind: "project-gone", project: "SECRET" });
-      await world.settle();
-      const answers = () => copies.map((key) => process.answerTo(key));
-      const lost = projects.indexOf("SECRET");
-      expect(answers()).toEqual(projects.map((_, at) => (at === lost ? "not-now" : undefined)));
-      await world.becomeFree();
-      expect(answers()).toEqual(projects.map((_, at) => (at === lost ? "not-now" : "handled")));
-      expect([...world.commands, ...world.read]).toEqual([
-        words === "look" ? "turn: look" : "!deploy",
-      ]);
-      const { completions } = await world.view();
-      expect(completions.map(({ outcome }) => outcome.kind)).toEqual([
-        words === "look" ? "conversation" : "answered-command",
-      ]);
+  ] as const)(
+    "where the %s of two copies is taken back, the other one still arrives",
+    async (_which, projects) => {
+      for (const words of ["!deploy", "look"]) {
+        const world = new World();
+        world.hasQueue = true;
+        world.isBusy = true;
+        const process = await world.start();
+        const copies = projects.map((origin_project, at) =>
+          process.give(personsMessage(`m-${at}`, words, { mail: { origin_project } }))
+        );
+        await world.settle();
+        process.mail.host.tellSession({ kind: "project-gone", project: "SECRET" });
+        await world.settle();
+        const answers = () => copies.map((key) => process.answerTo(key));
+        const lost = projects.indexOf("SECRET");
+        expect(answers()).toEqual(projects.map((_, at) => (at === lost ? "not-now" : undefined)));
+        await world.becomeFree();
+        expect(answers()).toEqual(projects.map((_, at) => (at === lost ? "not-now" : "handled")));
+        expect([...world.commands, ...world.read]).toEqual([
+          words === "look" ? "turn: look" : "!deploy",
+        ]);
+        const { completions } = await world.view();
+        expect(completions.map(({ outcome }) => outcome.kind)).toEqual([
+          words === "look" ? "conversation" : "answered-command",
+        ]);
+      }
     }
-  });
+  );
 });
 
 describe("a record that is gone or older than the mail", () => {
@@ -1611,8 +1817,8 @@ describe("a record that is gone or older than the mail", () => {
     const next = await world.start();
     next.mail.host.tellSession(lastHandled);
     await world.settle();
-    expect(world.read.toSorted()).toEqual(
-      [RECORD_LOST, `${MAY_BE_A_REPEAT}\nold`, `${MAY_BE_A_REPEAT}\n!deploy`, "new"].toSorted()
+    expect([...world.read].sort()).toEqual(
+      [RECORD_LOST, `${MAY_BE_A_REPEAT}\nold`, `${MAY_BE_A_REPEAT}\n!deploy`, "new"].sort()
     );
     expect(world.commands).toEqual([]);
     expect(world.posts.map(({ result }) => result.body)).toEqual([COMMAND_NOT_RUN]);
@@ -1716,7 +1922,10 @@ describe("what a start gives back", () => {
       ["alerts", "unfollow"],
     ]);
     expect(options.changes[1]).toEqual(ended);
-    expect(savedFollows(await world.view()).state?.topics.toSorted()).toEqual(["deploys", "early"]);
+    expect([...(savedFollows(await world.view()).state?.topics ?? [])].sort()).toEqual([
+      "deploys",
+      "early",
+    ]);
   });
 
   test("the last time that the list stood, or without one the first connection", async () => {
@@ -1756,7 +1965,6 @@ describe("what a start gives back", () => {
       const { host, options } = (await world.start()).mail;
       const since = options.listConfirmedAt;
       if (since === undefined) throw new Error("the saved list has no time");
-      // The library begins the time of a project that the next answer lacks at this option.
       const back = { kind: "project-back", project: "ALPHA", since, until: T0 + 3 * HOUR } as const;
       await host.save(news({ list: list("alerts"), notices: [back] }));
       await world.settle();
@@ -1800,7 +2008,7 @@ describe("what a start gives back", () => {
 
   const made = { id: "list-a:deploys", topic: "deploys", kind: "follow" } as const;
   const topicsOf = async (world: World) =>
-    savedFollows(await world.view()).state?.topics.toSorted();
+    [...(savedFollows(await world.view()).state?.topics ?? [])].sort();
 
   test("a follow that the library makes is saved in one write with its list, until its own answer", async () => {
     const world = new World(follows("alerts", "deploys"));
@@ -1847,7 +2055,6 @@ describe("what a start gives back", () => {
     world.seed(follows("alerts"));
     await world.pass(MINUTE);
     await changed;
-    // A build from before the native records applies each copy of a record, whatever its id.
     const copies = world.store.raw.map((raw, at) =>
       JSON.stringify({ ...JSON.parse(raw), id: `copy-${at}` })
     );
@@ -1968,23 +2175,26 @@ describe("what a start gives back", () => {
       "the library's word",
       (process: Process) => process.mail.host.save(news({ listAskIsOver: true })),
     ],
-  ])("a remembered list that goes out counts as asked for until %s, also after a kill", async (_which, end) => {
-    const world = new World(follows("alerts", "deploys"));
-    const process = await world.start();
-    world.kill = { at: world.writes + 1, when: "after" };
-    let isSaved = false;
-    void process.mail.host.save(news({ listWasAsked: true })).then(() => {
-      isSaved = true;
-    });
-    await world.settle();
-    expect({ isAlive: process.isAlive, isSaved }).toEqual({ isAlive: false, isSaved: false });
+  ])(
+    "a remembered list that goes out counts as asked for until %s, also after a kill",
+    async (_which, end) => {
+      const world = new World(follows("alerts", "deploys"));
+      const process = await world.start();
+      world.kill = { at: world.writes + 1, when: "after" };
+      let isSaved = false;
+      void process.mail.host.save(news({ listWasAsked: true })).then(() => {
+        isSaved = true;
+      });
+      await world.settle();
+      expect({ isAlive: process.isAlive, isSaved }).toEqual({ isAlive: false, isSaved: false });
 
-    const next = await world.start();
-    expect(next.mail.options).toMatchObject({ listWasAsked: true, changes: [] });
-    expect(savedFollows(await world.view()).state?.topics).toEqual(["alerts", "deploys"]);
-    await end(next);
-    expect((await world.start()).mail.options.listWasAsked).toBe(false);
-  });
+      const next = await world.start();
+      expect(next.mail.options).toMatchObject({ listWasAsked: true, changes: [] });
+      expect(savedFollows(await world.view()).state?.topics).toEqual(["alerts", "deploys"]);
+      await end(next);
+      expect((await world.start()).mail.options.listWasAsked).toBe(false);
+    }
+  );
 
   test("a session is new until its first list is saved, and never where it was not started first", async () => {
     const world = new World();

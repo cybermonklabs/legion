@@ -42,9 +42,7 @@ import {
 const SETTLE_TURNS = 10_000;
 export const MINUTE = 60_000;
 export const SESSION = BINDING.sessionId;
-/** An id that every plain object has a field for. */
 export const PROTO = "__proto__";
-/** `cameBy` is 0, which is a move too, and the last field is one that the host does not know. */
 export const AT = {
   logId: "log-a",
   listSeq: 9_007_199_254_740_993n,
@@ -104,7 +102,6 @@ interface Sending {
   readonly post?: string;
   readonly mode?: "btw" | "steer";
   readonly attempt?: number;
-  /** The session that the person sent it to. */
   readonly to?: string;
   readonly by?: { readonly kind: "user" | "session"; readonly id: string };
 }
@@ -184,20 +181,14 @@ export const list = (...topics: readonly string[]): NonNullable<SessionNews["lis
   at: AT,
 });
 
-type NewRecord = Pick<HostRecord, "kind" | "payload">;
+export type NewRecord = Pick<HostRecord, "kind" | "payload">;
 
-/**
- * Dispatch's reply route, for a message that a person sent to `target`. The session at the end of
- * the chain that starts there may reply in its own name: as a follow-up, and with no outcome of a
- * command, since it took no attempt.
- */
 export class ReplyRoute {
   readonly requests: {
     readonly path: string;
     readonly key: string | null;
     readonly body: unknown;
   }[] = [];
-  /** So many requests get no word from Dispatch first. */
   outages = 0;
   readonly #replacedBy = new Map([
     ["old-a", "old-b"],
@@ -251,16 +242,11 @@ export class ReplyRoute {
 export class World {
   readonly timeline = new Timeline(T0, SETTLE_TURNS);
   readonly store = deterministicStore(false);
-  /**
-   * What the agent has read, in its order. "(card)" stands before one that starts no turn, and
-   * "turn:" before the words of a person whose message Dispatch let the session take.
-   */
   readonly read: string[] = [];
   readonly shown: HostMessage[] = [];
   readonly commands: string[] = [];
   readonly posts: { readonly id: string; readonly result: DeliveryReplyArgs }[] = [];
   readonly keys = new Set<string | undefined>();
-  /** Attempts that Dispatch let the session take. It takes the outcome of a command for no other. */
   readonly taken = new Set<string>();
   readonly logged: string[] = [];
   isBusy = false;
@@ -269,14 +255,12 @@ export class World {
     delivery
   ) => ({ kind: "taken", delivery });
   refusePost: () => Error | undefined = () => undefined;
-  /** Where it stands, each answer goes through the real client to it. */
   replyRoute: ReplyRoute | undefined;
   onPlace: () => void = () => undefined;
   isNeverShown = false;
   wasRead = true;
   mayHaveSeen = false;
   takesBack: "as it is" | "not-known" = "as it is";
-  /** What the library's status says. A new process starts without it. */
   mailTimes: MailTimes = {};
   readonly slow = new Map<string, Promise<void>>();
   writes = 0;
@@ -445,7 +429,8 @@ export class Process {
     item: Omit<Extract<RoleGiven, { readonly kind: "copy" }>, "role" | "answer">
   ): object {
     const key = {};
-    void this.mail.host.give({ ...item, role, answer: (word) => this.#answer(key, word) });
+    const answer = (word: RoleWord): void => this.#answer(key, word);
+    void this.mail.host.give({ ...item, role, answer });
     return key;
   }
 

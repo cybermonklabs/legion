@@ -36,7 +36,6 @@ export const HandledIdentitySchema = z
     source: z.string().min(1),
     sessionMail: z.boolean().optional(),
     eventId: z.string().min(1).optional(),
-    /** The further events that the same line tells of. */
     moreEventIds: z.array(z.string().min(1)).optional(),
     sourceEventId: z.string().min(1).optional(),
     dedupeKey: z.string().min(1).optional(),
