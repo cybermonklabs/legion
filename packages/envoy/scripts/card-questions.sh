@@ -57,12 +57,35 @@ unknown() {
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 readonly root
 
-build_binary() {
-  if [[ -z "$binary" ]]; then
-    binary="${workdir}/envoy-dispatch"
-    (cd "$(dirname "$0")/.." && go build -tags testhooks -o "$binary" ./cmd/dispatch) || unknown "envoy-dispatch did not build"
-    [[ -n "$build" ]] || build="$(git -C "$root" describe --always --dirty --abbrev=40)"
+check_binary() {
+  local listed diagnostic fault probe_exit=0
+  listed="$(env -i PATH="$PATH" "$binary" settings 2>"${workdir}/settings.err")" || probe_exit=$?
+  diagnostic="$(<"${workdir}/settings.err")"
+  if ((probe_exit == 2)) &&
+    [[ "$diagnostic" == 'envoy-dispatch: unknown subcommand "settings"; the subcommands are '*', and envoy-dispatch with no argument serves' ]]; then
+    return 0
   fi
+  if ((probe_exit != 0)); then
+    fault="its settings command failed with exit ${probe_exit}: ${diagnostic}"
+  elif [[ "$listed" != *'"DISPATCH_TEST_EMBEDDER_OFF"'* ]]; then
+    fault="its settings do not list DISPATCH_TEST_EMBEDDER_OFF"
+  elif [[ "$command" == ask && "$listed" != *'"DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE"'* &&
+    "$listed" != *'"DISPATCH_TEST_GOING_FROZEN_SEARCH"'* ]]; then
+    fault="its settings list neither DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE nor DISPATCH_TEST_GOING_FROZEN_SEARCH"
+  else
+    return 0
+  fi
+  unknown "${binary} cannot serve ${command}: ${fault}; build one in packages/envoy with go build -tags testhooks -o <envoy-dispatch> ./cmd/dispatch"
+}
+
+prepare_binary() {
+  if [[ -n "$binary" ]]; then
+    check_binary
+    return
+  fi
+  binary="${workdir}/envoy-dispatch"
+  (cd "$(dirname "$0")/.." && go build -tags testhooks -o "$binary" ./cmd/dispatch) || unknown "envoy-dispatch did not build"
+  [[ -n "$build" ]] || build="$(git -C "$root" describe --always --dirty --abbrev=40)"
 }
 
 start_server() {
@@ -124,7 +147,7 @@ case "$command" in
     done
     [[ -n "$corpus" && -f "${corpus}/items.jsonl" ]] || usage
     command -v psql >/dev/null || unknown "psql is required"
-    build_binary
+    prepare_binary
     start_server "${corpus}/load-migrate.log"
     stop_server
     # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
@@ -198,7 +221,7 @@ SQL
     if [[ -n "$server" ]]; then
       [[ -n "$server_log" ]] || { printf -- '--server needs --server-log, the file that server logs to\n' >&2; exit 2; }
     else
-      build_binary
+      prepare_binary
       models=()
       while IFS= read -r name; do
         case "$name" in
