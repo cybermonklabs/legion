@@ -28,6 +28,7 @@ go_library(
 go_test(
     name = "goingplan_test",
     srcs = [
+        "argument_pins_test.go",
         "observe_test.go",
         "plan_test.go",
         "translate_test.go",
