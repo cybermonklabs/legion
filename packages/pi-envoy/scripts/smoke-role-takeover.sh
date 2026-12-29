@@ -5,9 +5,10 @@ readonly claude_heartbeat_ms=1000
 readonly claude_quiet_heartbeat_ms=3600000
 readonly omp_heartbeat_ms=600000
 readonly omp_pass_deadline_ms=30000
-# Every row's timing is counted in live windows, and the reaper sweeps six times in one. A window
+# Most rows count their timing in live windows; the reap interval is 1 s, a sixth of one. A window
 # must be at least 4 times the longest step that has to land inside it. With 50 smoke targets on one
-# hosted runner (INFRA-9347), the longest was 1.34 s, between two renewals of one holder.
+# hosted runner (INFRA-9347) the longest such step was 1.32 s, a gap between two renewals of one
+# holder, and a 6 s window holds steps of up to 1.5 s.
 readonly session_live_window=6s
 readonly live_window_seconds="${session_live_window%s}"
 readonly role_claim_reap_interval=1s
