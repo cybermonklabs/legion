@@ -54,6 +54,7 @@ func (startup *startupState) startStoreLoops() {
 			}
 		})
 	}
+	runner.startJob(jobItemClaimMarks, func() { api.RunItemClaimMarks(ctx, database, wakes.itemClaimMarks) })
 	runner.startJob(jobMeaningVectorsFill, func() {
 		api.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})

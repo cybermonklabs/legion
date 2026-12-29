@@ -23,6 +23,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+func TestTheTupleRuleNamesEveryNodeKindAsATarget(t *testing.T) {
+	t.Parallel()
+	const start = "t.to_kind in ("
+	_, rule, found := strings.Cut(store.RowSecurityClasses["graph_tuples"].EveryProjectWhen, start)
+	targets, _, closed := strings.Cut(rule, ")")
+	if !found || !closed {
+		t.Fatalf("the rule of graph_tuples holds no list %q...), so this test reads nothing", start)
+	}
+	missing := slices.DeleteFunc(VisibilityKinds(), func(kind string) bool { return strings.Contains(targets, "'"+kind+"'") })
+	if want := []string{"attribute", "supertag"}; !slices.Equal(missing, want) {
+		t.Errorf("the rule of graph_tuples lacks the target kinds %q, want %q alone: those two are the block schema's, which belongs to "+
+			"no project and which migrations write with every source. Name each other kind in tupleIsLink, or a tuple to it whose source is lost is hidden from everybody", missing, want)
+	}
+}
+
 func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -179,6 +194,8 @@ var readsWithoutAViewer = map[string]string{
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
 	"RecordExcerpts": serverWork,
+	"RepositoryNames": serverWork + " - the reconcile pass walks every repository that a project names, to learn from GitHub " +
+		"which of them were renamed or moved",
 	"RecordedBlockTextAt": nodeDetail + " - the results read and the check-states settler read the texts of one check block " +
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
 	"RemovedBlockNode": nodeDetail,

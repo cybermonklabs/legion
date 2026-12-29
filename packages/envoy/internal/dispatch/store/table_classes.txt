@@ -171,6 +171,8 @@ github_read_attempts server repositories
 github_read_claims server repositories
 github_reader_proofs server repositories
 github_repository_generations server repositories
+github_repository_identity_cursor server repositories
+github_repository_observations server repositories
 github_repository_visibility server repositories
 github_snippet_files server repositories
 github_snippet_refs server repositories
@@ -210,6 +212,8 @@ issues project issues
 issues_never_appended project issues
 item_person_mentions owned content
 kept_delivery_expiries owned content
+key_fills server operations
+landed_commits server repositories
 legion_current project content
 legion_event_cursors project content
 legion_event_parts project content
@@ -306,6 +310,9 @@ pull_request_deploys server repositories
 pull_request_event_window_checks link repositories
 pull_request_former_heads link repositories
 pull_request_heads link repositories
+pull_request_item_claim_marks server repositories
+pull_request_item_heads server repositories
+pull_request_items server repositories
 pull_request_link_reads link repositories
 pull_request_moves_owed server repositories
 pull_request_reads_owed link repositories
@@ -320,6 +327,7 @@ push_subscriptions server content
 push_waits project content
 qualified_need_activation server repositories
 qualified_need_legacy_instances server repositories
+question_document_removals server content
 question_document_revisions owned content
 question_owner_revisions owned content
 question_project_revisions project content
@@ -372,12 +380,14 @@ server_process_mergeable_barriers none content
 server_process_rank_lock_order none content
 server_process_version_forms none content
 server_processes none issues
+session_history_complete server content
 session_moves server content
 session_owners owned content
 session_projects server content
 session_projects_filled none content
 session_reached_projects server content
 session_titles owned content
+session_tuple_marks server content
 spec_check_results project content
 spec_check_run_reads project content
 spec_sources project content

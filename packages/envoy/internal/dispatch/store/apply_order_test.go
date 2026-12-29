@@ -830,6 +830,19 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"read": "'ci_reconcile'", "cause": "'seed cause'"},
 		},
 	},
+	"github_repository_observations": {
+		meets: "github_repository_observations_source_check and observation_shape keep delivery pairs separate from REST query evidence; observation_times orders each fact's first and last reads",
+		rows: []map[string]string{
+			{"source": "'github_delivery'", "source_key": "'seed-delivery'", "repository_id": "3130",
+				"repository": "'example/new'", "previous_repository": "'example/old'", "queried_repository": "''",
+				"action": "'renamed'", "visibility": "''",
+				"observed_at": "'2026-01-01 00:00:00+00'", "last_observed_at": "'2026-01-01 00:00:00+00'"},
+			{"source": "'repository_authority_rest'", "source_key": "'seed-rest'", "repository_id": "3131",
+				"repository": "''", "previous_repository": "''", "queried_repository": "'example/query'",
+				"action": "''", "visibility": "'PUBLIC'",
+				"observed_at": "'2026-01-02 00:00:00+00'", "last_observed_at": "'2026-01-03 00:00:00+00'"},
+		},
+	},
 	"github_repository_visibility.visibility": {meets: "github_repository_visibility_visibility_check", literal: "'PUBLIC'"},
 	"going_plans": {
 		meets: "going_plans_approver_check, a sign-in approver with the generation and expiry the seed writes, and a plan with no approver",
@@ -946,6 +959,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "outbox_role_copy_expiries_outcome_check and outbox_role_copy_expiries_check: a settled copy with its outcome, and one unsettled",
 		rows:  []map[string]string{{"outcome": "'kept'"}, {}},
 	},
+	"outbox_role_undelivered_notes": {
+		meets: "outbox_role_undelivered_notes_check, notes not yet posted",
+		rows:  []map[string]string{{"message_id": "null", "posted_at": "null"}, {"message_id": "null", "posted_at": "null"}},
+	},
 	"post_body_history": {
 		meets: "post_body_history_one_owner, a comment's history and a message's",
 		rows: []map[string]string{
@@ -1037,6 +1054,51 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"writing_check_events.outcome": {meets: "writing_check_events_outcome_check", literal: "'rewrite_requested'"},
+	"graph_nodes.kind":             {meets: "a person node with no missing projected parent", literal: "'person'"},
+	"graph_nodes.supertag":         {meets: "the person node's kind", literal: "'person'"},
+	"graph_nodes.visibility":       {meets: "graph node visibility", literal: "'project'"},
+	"graph_nodes.state":            {meets: "graph node state", literal: "'live'"},
+	"graph_nodes.made_by":          {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
+	"graph_nodes.project_key":      {meets: "a person node has no semantic project", literal: "null"},
+	"graph_tuples.from_kind":       {meets: "an existing source node", literal: "(select kind from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.from_id":         {meets: "an existing source node", literal: "(select id from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.to_kind":         {meets: "an existing target node", literal: "(select kind from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.to_id":           {meets: "an existing target node", literal: "(select id from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.kind":            {meets: "a live reference relation", literal: "'mentions'"},
+	"graph_tuples.who":             {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
+	"workflow_nodes.supertag":      {meets: "the workflow plan's kind", literal: "'plan'"},
+	"workflow_nodes.visibility":    {meets: "workflow node visibility", literal: "'project'"},
+	"workflow_nodes.state":         {meets: "workflow node state", literal: "'live'"},
+	"workflow_nodes.made_by":       {meets: "the unplaced workflow node's owner", literal: `'{"kind":"user","id":"alice"}'`},
+	"workflow_tuples.from_kind":    {meets: "an existing workflow source", literal: "'step'"},
+	"workflow_tuples.from_id":      {meets: "an existing workflow source", literal: "(select id from workflow_nodes order by kind, id limit 1)"},
+	"workflow_tuples.to_kind":      {meets: "a workflow attribute", literal: "'value'"},
+	"workflow_tuples.to_id":        {meets: "a workflow role value", literal: "'implementer'"},
+	"workflow_tuples.kind":         {meets: "a workflow role attribute", literal: "'role'"},
+	"workflow_tuples.who":          {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
+	"priority_nodes.kind":          {meets: "a strategic priority", literal: "'priority'"},
+	"priority_nodes.supertag":      {meets: "the priority node's kind", literal: "'priority'"},
+	"priority_nodes.visibility":    {meets: "priority node visibility", literal: "'project'"},
+	"priority_nodes.state":         {meets: "priority node state", literal: "'live'"},
+	"priority_nodes.made_by":       {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
+	"priority_tuples.from_kind":    {meets: "an existing priority", literal: "'priority'"},
+	"priority_tuples.from_id":      {meets: "a priority before or after the node stamp is installed", literal: "coalesce((select id from priority_nodes order by id limit 1), 'seed-priority')"},
+	"priority_tuples.to_kind":      {meets: "a priority attribute", literal: "'value'"},
+	"priority_tuples.to_id":        {meets: "a priority title", literal: "'Seed priority title'"},
+	"priority_tuples.kind":         {meets: "a priority title attribute", literal: "'title'"},
+	"priority_tuples.who":          {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
+	"refs.from_kind":               {meets: "a projected reference source", literal: "'comment'"},
+	"refs.from_id":                 {meets: "an existing projected reference source", literal: "(select id::text from comments order by id limit 1)"},
+	"refs.to_kind":                 {meets: "a projected reference target", literal: "'issue'"},
+	"refs.to_id":                   {meets: "an existing projected reference target", literal: "(select key from issues order by key limit 1)"},
+	"block_refs.to_kind":           {meets: "a projected reference target", literal: "'issue'"},
+	"block_refs.to_id":             {meets: "an existing projected reference target", literal: "(select key from issues order by key limit 1)"},
+	"ask_block_refs.to_kind":       {meets: "a projected reference target", literal: "'issue'"},
+	"ask_block_refs.to_id":         {meets: "an existing projected reference target", literal: "(select key from issues order by key limit 1)"},
+	"comment_block_refs.to_kind":   {meets: "a projected reference target", literal: "'issue'"},
+	"comment_block_refs.to_id":     {meets: "an existing projected reference target", literal: "(select key from issues order by key limit 1)"},
+	"message_block_refs.to_kind":   {meets: "a projected reference target", literal: "'issue'"},
+	"message_block_refs.to_id":     {meets: "an existing projected reference target", literal: "(select key from issues order by key limit 1)"},
 }
 
 type seedTable struct {
@@ -1246,9 +1308,33 @@ func seedWritesKey(table *seedTable, key seedForeignKey) bool {
 	return false
 }
 
+var seedLiteralReads = regexp.MustCompile(`\bfrom (\w+)\b`)
+
+func seedReads(table string) []string {
+	var reads []string
+	for name, entry := range applyOrderSeedValues {
+		if owner, _, _ := strings.Cut(name, "."); owner != table {
+			continue
+		}
+		for _, row := range append([]map[string]string{{"": entry.literal}}, entry.rows...) {
+			for _, literal := range row {
+				for _, read := range seedLiteralReads.FindAllStringSubmatch(literal, -1) {
+					reads = append(reads, read[1])
+				}
+			}
+		}
+	}
+	return reads
+}
+
 func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 	parents := map[string][]string{}
 	for name, table := range tables {
+		for _, read := range seedReads(name) {
+			if read != name && tables[read] != nil {
+				parents[name] = append(parents[name], read)
+			}
+		}
 		for _, key := range table.keys {
 			if key.parent != name && tables[key.parent] != nil && seedWritesKey(table, key) {
 				parents[name] = append(parents[name], key.parent)
@@ -1299,7 +1385,7 @@ func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 					cycle = append(cycle, name)
 				}
 			}
-			return nil, fmt.Errorf("the foreign keys of %s form a cycle, so no one of them can be written first: give one of them a table entry in applyOrderSeedValues whose rows set the key that closes the cycle",
+			return nil, fmt.Errorf("the foreign keys of %s, or the tables their seed reads, form a cycle, so no one of them can be written first: give one of them a table entry in applyOrderSeedValues whose rows set the key that closes the cycle",
 				strings.Join(cycle, ", "))
 		}
 		placed[ready] = true

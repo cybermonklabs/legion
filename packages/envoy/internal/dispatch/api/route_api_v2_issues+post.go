@@ -81,7 +81,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		Scope: scopeProjectInBody,
 		Refusals: issueFieldRefusals(markdownWriteRefusals(
-			dependencyLoopRefusal, issueRefInvalidRefusal,
+			dependencyLoopRefusal, issueRefInvalidRefusal, transactionPastBoundRefusal,
 			parentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.IssueCreateWithoutScope, Code: apicode.IssueCreateScopeRequired},
 			apicode.Refusal{Condition: apicode.IssueRefAmbiguous, Code: apicode.AmbiguousIssueRef},

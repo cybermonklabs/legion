@@ -216,7 +216,7 @@ func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 		Name: ref + "'s node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindArtifact, ID: ref,
 		Statement: "select state from graph_nodes where kind = $1 and id = $2 for update",
 		Unlocked:  []string{"graph_tuples"},
-	}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, graphstore.KindArtifact, ref)
+	}, `select 1 from graph_nodes where kind = $1 and id = $2 for no key update`, graphstore.KindArtifact, ref)
 	state := lockstep.Hold{Name: ref + "'s gone tuple", Step: lockstep.StepTuple, Taken: true, Statement: "with written as ("}
 	lockstep.Begin(t, database, &state)
 	if err := graphstore.Write(ctx, state.Tx, nil, []graphstore.Tuple{{

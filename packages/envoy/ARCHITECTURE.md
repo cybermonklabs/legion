@@ -179,6 +179,23 @@ The three share one module, which pins their dependency versions, and one image;
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
 
+- One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
+  The triggers that stamp a row with these keys and pass its changed keys to the rows below it are made from that list, so a table states where its project comes from once.
+  A migration that makes a relation adds its entry, and `TestEveryTableIsClassedForRowSecurity` fails on a relation of the migrated catalog that has none.
+  A row that an earlier build wrote has no keys until its next change, and no read depends on them.
+  A row takes its keys from a parent that stands already, and a later change of the parent's keys reaches the row.
+  Six tables keep the keys that a message had when their row was written, because they hold its words as of then (`RowSecurityParent.Copy`): `events`, `message_deliveries`, `delivery_intents`, `post_body_history`, `broadcasts` and `request_keys`.
+  A row that names a parent that nobody stores is saved, and it is closed until a write of it finds the parent (`RowSecurityParent.Required`).
+  The store's lock order writes an item's graph node before the item, so the item's insert passes its keys to that node (`RowSecurityParent.Late`).
+  Several rows of one table are locked in one order on every path.
+  A propagation follows the registry's `KeyOrder` where the rows pass keys on, or where a statement of the server locks several of them (`OrdersRestamp`).
+  So such a statement takes its rows in that order too; a store test lists the orders of today's statements, and no check reads a new one.
+
+- A stamp locks each source before a separate read, so a wait for a change of keys cannot retain the snapshot from before that change.
+  Where it reads a source without a lock, it relies on the source's change to stamp the row again, and the generator refuses a source whose keys can change where nothing does that.
+  A stamp reads a source only for a row that names one, because PostgreSQL would otherwise plan the read of a null again for each row.
+  The conditions that a propagation adds so that an index finds its rows (`lookupHints`) follow from the edge's own condition, or a row would keep its old keys.
+
 - A write that changes a comment, a message, an ask or a check result answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
   The route declares `HidesRow`, which the gates before the handler and the kept answer of an `Idempotency-Key` read.
   The handler asks for itself whether its caller reads the row (`requireCallerReads`), before any rule about what the row holds, because the gates let some callers past a row they may not read.
@@ -255,6 +272,37 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
+- The triggers that give a row its keys are made from one list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), and nothing reads those keys yet.
+  The stamp of a link starts with a short way (`store/row_security_stamp_plain.go`): a new row takes the project of its own item, and that of the item it names, at once where neither has an owner, a second project or a marker.
+  A new link to a row without keys stays without keys until the fill of its table, which gives it those of the full way.
+  Every other row goes the full way, which finds the locks of the short way held in the same order.
+  A write that states nodes, tuples or references first locks the rows that their stamps read, in one statement and in the order of that list (`store.QueueGraphSourceLocks`), so two writes that cite each other's items cannot deadlock in their stamps.
+
+- A row that finds its source by a value alone, such as a commit or a pull request's number, can be stored while another transaction stores the source.
+  Both take an advisory lock on the value first, so the later of the two sees the other's row (`store/row_security_value_locks.go`).
+  A row takes it in shared mode, for each commit and for each number whose item is missing; the insert of the source takes it alone.
+  Each of the two then waits for the other's transaction to end, so a row that an issue write stores beside its other work holds no keys: `pull_request_link_reads` (`RowSecurityBeside`).
+  A row whose commit a stored pull request has, but no item records yet, counts as unread, as a row does whose number has no item; the item's record then gives it its keys.
+
+- A stored row about a GitHub repository, such as a deploy, a run, a merge-queue record or a pull request, belongs to no project of its own.
+  It stores the projects whose issues claim a pull request that it is about, and two flags: whether no own word of a pull request names an issue, and whether some of those words are not read yet.
+  A null flag means that the row is not filled.
+  The server writes a pull request's stored row with an insert that turns into an update, and PostgreSQL stamps the proposed row first, so that stamp takes the keys of the stored row (`Upserted`).
+
+- A row that names an item which is not found takes a marker as its target, and no project's key can be one.
+  `*` stands on a link whose source is not found (`refs`, `priority_tuples`, `graph_tuples`), and on an event that has no issue, document or project although its type is about one: such a row can name a hidden item, so it is for a reader who sees every project.
+  `!` stands on a copy of an item's words whose item is not found (`embeddings`, `embedding_window_states`, `search_text_versions`): it is for nobody, because the words can be from a direct message between other people.
+  A stored marker counts as not filled, so the row's next stamp gives it its real keys once the item exists.
+  The server writes a link's source before the link, so `*` hides no link that is still being written.
+
+- Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
+  No server runs a statement as `dispatch_app`: each request's SQL runs on the one shared pool as the tables' owner, whom no policy holds, and the server's own access checks decide what an answer shows.
+  `store.OpenRequestPool` opens a pool that runs as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside transactions carrying their viewer settings, and rejects a role that owns a relation, inherits an owner's privileges or can bypass row security, since non-`FORCE` row security cannot constrain an effective owner (`store/README.md`).
+  Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+
+- A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
+  No route lists one.
+
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.
 
@@ -272,7 +320,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Each function that a trigger runs to keep `priority_members`, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
   Those triggers are on `issues` and `priority_tuples`, except the one that keeps `newest_event_hour`, which is on `priority_members` itself.
-  None of them grants `EXECUTE` to `PUBLIC`, so no other role calls one with its owner's rights.
+  None of them grants `EXECUTE` to `PUBLIC`.
+  `dispatch_app` alone may call two with their owner's rights: `priority_members_lock_shared`, which the trigger on `events` calls with the writer's rights, and `priority_members_recompute`.
   The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
 
 - No index of `priority_members` covers `last_seq`, `last_event_at` or `last_event_at_seq`, in its keys, its included columns or its predicate (`TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites`).
@@ -331,6 +380,47 @@ The three share one module, which pins their dependency versions, and one image;
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
 - Dispatch's outbox writes a role's kept lane but runs no drain of it: the lane's cursor, its walk claims and the order of its copies stay the listener's, because two owners of them would drift apart.
+
+- Dispatch keeps what GitHub says of a repository's names (`github_repository_observations`): each rename and transfer event, and the id that GitHub answers for each name that a project uses.
+  The delivery reconcile asks for 25 of those names a pass and starts again after the last one, because a name can pass to another repository.
+  The rows are evidence alone: they give nobody access and choose no present name.
+
+- Which issues claim a pull request is kept with it in `pull_request_items`: each issue that links it, whose plan binds it to a task, that links an address which it cites, or that its own words name, whichever issue attribution chose.
+  None of these asks for the repository of the issue's project, GitHub's id of it, or whether the pull request comes from a fork, as attribution does (`attributionHeld`): a claim can only hide a pull request, so a condition that drops one shows it to somebody who must not see it.
+  Nothing answers from these rows yet.
+  The first settled write of a pull request makes its item, and one stored before these tables gets its item from its next write.
+  An item records every commit that is stored for its pull request when it is made, whichever write makes it, and each later write adds its own commit.
+  Until there is an item, the triggers record a commit that a write replaces or deletes.
+  The items and their commits stay after the live head is deleted.
+  A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
+  The keys of its delivery row claim it too, but don't prove that every word was read.
+  Only a list of every commit does, and `commitHead.whole` decides that for each reader: GitHub ends its own list at the newest 250 and a comparison after its last page, both without an error, and a comparison leaves out what the base already holds.
+  An item keeps the keys that its words name and no issue has (`unfound_issue_keys`) and each address that they cite (`cited_addresses`), because a new issue or link finds its pull requests by them.
+  Their indexes hold hashes (`item_search_hashes`), because words can name a key or cite an address that is too long for an index entry.
+  The save of an issue or a link waits for these searches, so each takes an index, and neither function keeps a plan from the time when there were few items.
+  Stored claims without a mark count as the claims, so a release that raises `attributiontext.Version` marks every item in its migration.
+  PL/pgSQL keeps the plan of a function's first call for the whole session, so the triggers compare the old and the new rows of a statement without a join: a nested loop that suits one row takes minutes for a thousand.
+
+- A stored row that knows only a commit, such as a deploy, a run or a CI check, counts as unread while Dispatch knows neither a pull request of the commit nor that it is on the default branch.
+  A head of the commit opens such rows in its own transaction.
+  A commit that reaches the default branch leaves a mark in `landed_commits`, whether a merge, a push, a comparison with GitHub or a run of that branch says so, and the worker of the item claims stamps the rows again.
+  Every stamp takes a shared lock on its commit before it looks, so the worker tries the same lock first: once it gets it, each write that could not see the landing has ended.
+  It holds that lock until its stamps are committed, so a write that names the commit waits for the landing and cannot come between its rows.
+  Where a write is still open, or holds a row of the commit for longer than 200 ms, it gives everything back and comes again a second later.
+
+- Every write of a pull request's head, delivery row or item first takes the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`refs.PullRequestHeadLock`).
+  The item has that name with one trailing `.git` taken off, once.
+  The write settles its item in the same transaction only where it holds the lock of the item's own name.
+  A write under another spelling, or without the lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
+  A transaction that locks head rows and their item takes the heads first, in the order of their names, and a write under another spelling locks no head but its own.
+  While something is hidden from somebody, the request that left the mark settles it after its commit, for at most 2 seconds.
+  The trigger names the writer in a notice to its connection, so a transaction that left no mark asks nothing more.
+  A write that changes stored runs or deliveries locks their heads, their items and their runs, in that order, before the lock of the delivery change log.
+  The settlement and the insert of an issue or a link take an advisory lock on each key or address that they share (`store/row_security_value_locks.go`), so the later of the two sees the other's row.
+  So a new issue whose key an open head write names waits for that write.
+  A save waits for at most 2 seconds (`store.SaveLockWait`), then writes nothing, takes no number and answers `503 TRANSACTION_TIMEOUT`.
+  Every writer takes the locks on issue keys before those on addresses, each in the order of the lock's key, and a pass that settles several pull requests in one transaction takes those of all of them first (`lock_unfound_item_sources`).
+  The credit pass commits after every 25 stored rows (`attributionMovesTogether`), so that no save waits for a whole pass.
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.

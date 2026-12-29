@@ -1,5 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load(":request_role_tests.bzl", "REQUEST_ROLE_TESTS", "request_role_tests")  # keep
 
 # gazelle:build_tags testhooks
 
@@ -66,6 +67,9 @@ go_library(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
     ],
 )
 
@@ -75,7 +79,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _READS_REST_ON + _TABLE_CLASSES + [
+        anchored(ISOLATED.values() + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -104,6 +108,7 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
@@ -126,6 +131,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/dispatch/store/searchtest",
+        "//packages/envoy/internal/dispatch/store/storedrowstest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/checkwords",
         "//packages/envoy/internal/dispatch/versions",
@@ -141,6 +147,7 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
@@ -274,3 +281,6 @@ go_control_test(
     library = ":store",
     patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
 )
+
+# keep
+request_role_tests()

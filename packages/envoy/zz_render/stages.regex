@@ -1,0 +1,7 @@
+^20261227143651_merge_window_merge_groups_indexes\.(up|down)\.sql$
+^20261229080704_pull_request_item_claims\.(up|down)\.sql$
+^20261229080710_graph_source_locks\.(up|down)\.sql$
+^20261229080711_item_value_locks\.(up|down)\.sql$
+^20261229080712_landed_commits\.(up|down)\.sql$
+^20261229080713_joined_row_security_functions\.(up|down)\.sql$
+^20261229080714_joined_row_security\.(up|down)\.sql$

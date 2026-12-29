@@ -42,6 +42,25 @@ type Store struct {
 	locking                        pgmigrate.Locking
 	ranking                        atomic.Pointer[SearchRanking]
 	searchItemsQueueRows           atomic.Int64
+	system                         *Store
+}
+
+// RequestStore is s with pool in place of its owner-authorized pool, for the SQL that requests send.
+// It holds no copy of how keyword search ranks, so that a decision s makes later holds for it too.
+func (s *Store) RequestStore(pool *Pool) *Store {
+	return &Store{
+		Pool:                    pool,
+		TextVersionsReachMargin: s.TextVersionsReachMargin,
+		locking:                 s.locking,
+		system:                  s,
+	}
+}
+
+func (s *Store) decidedRanking() *atomic.Pointer[SearchRanking] {
+	if s.system != nil {
+		return s.system.decidedRanking()
+	}
+	return &s.ranking
 }
 
 func (s *Store) clk() clock.Clock {
@@ -718,13 +737,15 @@ func (s *Store) withSessionKey(ctx context.Context, key int64, name string, fn f
 		closeAndDrop(ctx, conn, s.lockTimeout())
 		return err
 	}
-	defer unlockSessionKey(conn, key, name)
+	defer func() {
+		_ = unlockSessionKey(conn, key, name)
+	}()
 	return fn(ctx, conn)
 }
 
 const keyUnlock = "select pg_advisory_unlock($1)"
 
-func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
+func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) error {
 	err := duty.FreeSessionLockThenReset(conn, resetToNewSession, keyUnlock, key)
 	switch {
 	case err == nil:
@@ -735,6 +756,7 @@ func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
 		slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
 			"key", key, "error", err)
 	}
+	return err
 }
 
 func resetToNewSession(ctx context.Context, conn *pgx.Conn) error {
@@ -918,7 +940,9 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	}
 	defer func() {
 		if err == nil {
-			unlockSessionKey(pooled, key, keyName)
+			if keyErr := unlockSessionKey(pooled, key, keyName); keyErr != nil && key == deferredIndexKey {
+				err = fmt.Errorf("%s %d: %w", keyName, key, keyErr)
+			}
 			return
 		}
 		if keyErr := s.freeKeyThenClose(ctx, pooled, key, keyName); keyErr != nil {

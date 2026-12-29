@@ -73,6 +73,7 @@ type checkClass struct {
 }
 
 var checkKinds = map[string]checkClass{
+	"session_history_complete.session_history_complete_singleton_check": singleton,
 	"agent_read_tokens.agent_read_tokens_scopes_check": {
 		kind: enumeration, reason: "model.ReadTokenScopes names the words tokenScopes allows on the read-only token path",
 		values: goWords(&model.ReadTokenScopes), unmirroredClause: "'read' = any(scopes)",
@@ -107,6 +108,9 @@ var checkKinds = map[string]checkClass{
 	"event_recipients.event_recipients_reason_check":               words("model.EventRecipientReasons", goWords(&model.EventRecipientReasons), false),
 	"github_connections.github_connections_state_check":            words("store.GitHubConnectionStates: the states the store's statements write and its readers compare against", goWords(&store.GitHubConnectionStates), false),
 	"github_read_attempts.github_read_attempts_read_check":         words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false),
+	"github_repository_observations.github_repository_observations_source_check": words(
+		"store.GitHubRepositoryObservationSources, the provider provenance kinds retained as identity evidence",
+		goWords(&store.GitHubRepositoryObservationSources), false),
 	"github_repository_visibility.github_repository_visibility_visibility_check": words(
 		"githubauthority.Visibilities, the set ParseVisibility reads, and \"\" for an answer that named no visibility, a decision githubauthority.Judge denies until its minute passes",
 		visibilityWords, false),
@@ -471,6 +475,12 @@ var checkKinds = map[string]checkClass{
 	"write_suggestions.write_suggestions_role_check":                               onlySQL("the check admits related, decision and other_project; persistSuggestions writes related and other_project as literals. decision remains for rows from releases before 20261111212235_write_suggestions_other_project"),
 	"write_suggestions.write_suggestions_source_kind_check":                        onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
 
+	"github_repository_identity_cursor.github_repository_identity_cursor_cycle_check":       numericInvariant,
+	"github_repository_identity_cursor.github_repository_identity_cursor_singleton_check":   singleton,
+	"github_repository_observations.github_repository_observations_observation_shape":       rowInvariant,
+	"github_repository_observations.github_repository_observations_observation_times":       rowInvariant,
+	"github_repository_observations.github_repository_observations_repository_id_check":     numericInvariant,
+	"github_repository_observations.github_repository_observations_source_key_check":        canonicalText,
 	"merge_window_file_bootstrap_budget.merge_window_file_bootstrap_budget_singleton_check": singleton,
 
 	"project_repository_ids.project_repository_ids_repo_check":                                canonicalText,

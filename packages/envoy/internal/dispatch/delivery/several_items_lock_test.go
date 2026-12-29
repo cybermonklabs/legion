@@ -1,0 +1,157 @@
+package delivery
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// TestAPassOverSeveralPullRequestsAndANewIssueWithALinkDoNotDeadlock settles two pull requests in one transaction. The first
+// cites the link of a new issue and the second names the issue, which takes its key before its link.
+func TestAPassOverSeveralPullRequestsAndANewIssueWithALinkDoNotDeadlock(t *testing.T) {
+	t.Parallel()
+	const (
+		cites, names = 701, 702
+		issue        = "GDGT-90"
+		link         = "https://github.com/acme/gadgets/issues/60"
+	)
+	repos, numbers := []string{gadgetsRepo, gadgetsRepo}, []int{cites, names}
+	for _, ahead := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the locks of both taken first %t", ahead), func(t *testing.T) {
+			t.Parallel()
+			pool, _ := deliveryTestPool(t)
+			ctx := testwait.Context(t)
+			seedGadgetsIssue(t, ctx, pool, 1)
+			if _, err := pool.Exec(ctx, `insert into delivery_pull_requests (repo, number, title, url, author, merged_at, attribution_title_keys,
+					attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
+					attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+				select $1, number, 'Work', 'https://github.com/' || $1 || '/pull/' || number, 'octocat', now(), named, cited, '{}', '{}', '{}', '{}', '{}', $1
+				from (values ($2::integer, '{}'::text[], array[$4::text]), ($3::integer, array[$5::text], '{}'::text[])) stored(number, named, cited)`,
+				gadgetsRepo, cites, names, link, issue); err != nil {
+				t.Fatalf("store the pull requests without an item: %v", err)
+			}
+
+			pass, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = pass.Rollback(context.Background()) }()
+			if err := lockStoredPullRequestHeads(ctx, pass, repos, numbers); err != nil {
+				t.Fatal(err)
+			}
+			if ahead {
+				if err := lockUnfoundItemSources(ctx, pass, repos, numbers); err != nil {
+					t.Fatal(err)
+				}
+			}
+			settle := func(number int) error {
+				_, err := pass.Exec(ctx, `update delivery_pull_requests set attribution_inputs_stale = true where repo = $1 and number = $2`, gadgetsRepo, number)
+				return err
+			}
+			if err := settle(cites); err != nil {
+				t.Fatalf("settle the pull request that cites the link: %v", err)
+			}
+			created := make(chan error, 1)
+			go func() {
+				created <- pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, `insert into issues (key, project_key, number, title, status, created_by, rank, repo)
+						values ($1, 'GDGT', 90, 'New work', 'todo', '{"kind":"system","id":"test"}', '90', $2)`, issue, gadgetsRepo); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, issue, link)
+					return err
+				})
+			}()
+			testwait.Until(t, "the new issue to wait for the pass", func() (int, bool) {
+				var waiting int
+				if err := pool.QueryRow(ctx, `select count(*) from pg_stat_activity
+					where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				return waiting, waiting > 0
+			})
+			passErr := settle(names)
+			if passErr == nil {
+				passErr = pass.Commit(ctx)
+			} else if err := pass.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			createdErr := testwait.Receive(t, "the new issue", created)
+			if stopped := passErr != nil || createdErr != nil; stopped == ahead {
+				t.Fatalf("the pass ends with %v and the new issue with %v; want one of them stopped: %t", passErr, createdErr, !ahead)
+			}
+			if !ahead {
+				return
+			}
+			if err := (&store.Store{Pool: pool}).SettleItemClaimMarks(ctx, ""); err != nil {
+				t.Fatal(err)
+			}
+			for _, number := range numbers {
+				var claims []string
+				if err := pool.QueryRow(ctx, `select item_claim_issue_keys from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&claims); err != nil || !slices.Contains(claims, issue) {
+					t.Errorf("#%d is claimed by %v, %v; want the new issue %s", number, claims, err, issue)
+				}
+			}
+		})
+	}
+}
+
+// TestAPassCreditsManyPullRequestsInShortTransactions stores one of them under two spellings of its repository, at the place
+// where the first transaction ends.
+func TestAPassCreditsManyPullRequestsInShortTransactions(t *testing.T) {
+	t.Parallel()
+	const first, pulls = 801, 2*attributionMovesTogether + 1
+	const twice = first + attributionMovesTogether - 1
+	pool, ctx := deliveryTestPool(t)
+	issue := seedGadgetsIssue(t, ctx, pool, 1)
+	if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, attribution_source, pull_repository_id)
+		select $1, number, lpad(to_hex(number), 40, '0'), 'work', 'main', 'merged', 'the work', 'none', $4
+		from generate_series($2::integer, $3::integer) number`, gadgetsRepo, first, first+pulls-1, testRepositoryID(gadgetsRepo)); err != nil {
+		t.Fatalf("store the heads, which hold GitHub's id of the repository: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `insert into delivery_pull_requests (repo, number, title, url, author, merged_at, attribution_title_keys,
+			attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
+			attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+		select repo, number, $4 || ': the work', 'https://github.com/' || $1 || '/pull/' || number, 'octocat', now(), array[$4::text], '{}', '{}', '{}', '{}', '{}', array[$4::text], $1
+		from (select $1::text as repo, number from generate_series($2::integer, $3::integer) number union all select 'Acme/Gadgets', $5::integer) stored`,
+		gadgetsRepo, first, first+pulls-1, issue, twice); err != nil {
+		t.Fatalf("store the pull requests that nobody is credited with: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `create table credited (writer xid8 not null, number integer not null);
+		create function note_credit() returns trigger language plpgsql as $$ begin
+			insert into credited values (pg_current_xact_id(), new.number);
+			return null;
+		end $$;
+		create trigger note_credit after update of issue_key on delivery_pull_requests for each row
+			when (old.issue_key is distinct from new.issue_key) execute function note_credit()`); err != nil {
+		t.Fatalf("note each credit: %v", err)
+	}
+	changed, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch)
+	if err != nil || changed != pulls+1 {
+		t.Fatalf("the pass credited %d rows, %v; want %d", changed, err, pulls+1)
+	}
+	var sizes []int
+	if err := pool.QueryRow(ctx, `select array_agg(size order by writer) from (select writer, count(distinct number)::integer as size from credited group by writer) written`).Scan(&sizes); err != nil {
+		t.Fatal(err)
+	}
+	if want := []int{attributionMovesTogether, attributionMovesTogether, 1}; !slices.Equal(sizes, want) {
+		t.Errorf("the transactions credited %v pull requests, want %v", sizes, want)
+	}
+	var writers, uncredited int
+	if err := pool.QueryRow(ctx, `select (select count(distinct writer) from credited where number = $1),
+		(select count(*) from delivery_pull_requests where issue_key is distinct from $2)`, twice, issue).Scan(&writers, &uncredited); err != nil {
+		t.Fatal(err)
+	}
+	if writers != 1 || uncredited != 0 {
+		t.Errorf("the two rows of #%d were credited in %d transactions, and %d rows have no credit; want one transaction and none", twice, writers, uncredited)
+	}
+	if again, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil || again != 0 {
+		t.Errorf("a second pass changed %d rows, %v; want none", again, err)
+	}
+}

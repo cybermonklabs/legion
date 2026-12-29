@@ -94,8 +94,13 @@ type outageCreate struct {
 }
 
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
-// outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
+// outage nil, and the create of the dedicated outage route (outageJoin), with its hook. A document
+// that names the issue before it exists can be saved at the same moment, and the two can deadlock.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
+	writeAgainAfterDeadlock(r, func(r *http.Request) { s.createIssueOnce(w, r, input, outage) })
+}
+
+func (s *server) createIssueOnce(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
 	r, ok := s.withDocumentWriter(w, r)
 	if !ok {
 		return
@@ -461,7 +466,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, dueDate)
 		return nil
 	}); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, valueLockRefusal(err))
 		return
 	}
 	if err := writeBlockedBy(r.Context(), tx, key, input.Project, callerProject, waits); err != nil {
@@ -486,7 +491,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)
 		`, key, external.link.URL, external.link.Kind); err != nil {
 			if !isUniqueViolation(err) {
-				s.writeHandlerError(w, r, err)
+				s.writeHandlerError(w, r, valueLockRefusal(err))
 				return
 			}
 			s.answerExternalCreateRace(w, r, tx, input, external, actor)

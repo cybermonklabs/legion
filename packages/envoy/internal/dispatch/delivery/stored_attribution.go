@@ -15,21 +15,44 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const attributionMovesTogether = 25
+
+// AttributePullRequests resolves the credit of up to limit stored rows again, those checked longest ago first, and returns
+// how many it changed. It commits after every attributionMovesTogether rows that it credits anew, because until then it holds
+// the locks on the issues and links that they name, and a person's save waits for those no longer than store.SaveLockWait.
+// The rows of one number share a transaction, since one of them moves the head that the others follow. After an error, the
+// changes of its transactions before stay.
 func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (int64, error) {
+	var changed int64
+	for more := true; more && limit > 0; {
+		var taken int
+		var moved int64
+		var err error
+		if taken, moved, more, err = a.attributeTogether(ctx, pool, broker, limit); err != nil {
+			return changed, err
+		}
+		changed += moved
+		limit -= taken
+	}
+	return changed, nil
+}
+
+func (a *Attributor) attributeTogether(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (taken int, changed int64, more bool, err error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
+		return 0, 0, false, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
+		return 0, 0, false, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
-	judged, err := a.judgeStoredPullRequests(ctx, tx, limit)
+	found, err := a.judgeStoredPullRequests(ctx, tx, limit)
 	if err != nil {
-		return 0, err
+		return 0, 0, false, err
 	}
+	judged := movesTogether(found)
 	if err := lockStoredPullRequests(ctx, tx, judged); err != nil {
-		return 0, err
+		return 0, 0, false, err
 	}
 	decideStoredWrites(judged)
 	var moved []model.Event
@@ -39,12 +62,12 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		}
 		if len(moved) > 0 {
 			if err := broker.LockOwners(ctx, tx, moved...); err != nil {
-				return 0, fmt.Errorf("attribute stored pull requests: %w", err)
+				return 0, 0, false, fmt.Errorf("attribute stored pull requests: %w", err)
 			}
 		}
 	}
 	if err := lockWrittenDeliveryRows(ctx, tx, judged); err != nil {
-		return 0, err
+		return 0, 0, false, err
 	}
 	if broker != nil {
 		moved = moved[:0]
@@ -68,21 +91,43 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		}
 		batch.Queue("write the stored rows", writeStoredRows,
 			writes.repos, writes.numbers, writes.issues, writes.write, writes.readAt)
+		batch.Queue("mark unchanged stored rows checked", markStoredRowsChecked,
+			writes.repos, writes.numbers, writes.issues, writes.write, writes.readAt)
 		return nil
 	}); err != nil {
-		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
+		return 0, 0, false, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
 	finalized, err := appendStoredFinalized(ctx, tx, broker, judged)
 	if err != nil {
-		return 0, err
+		return 0, 0, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
+		return 0, 0, false, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
 	for _, event := range append(moved, finalized...) {
 		broker.Publish(event)
 	}
-	return writes.changed, nil
+	return len(judged), writes.changed, len(judged) < len(found), nil
+}
+
+func movesTogether(judged []storedJudgement) []storedJudgement {
+	moves := map[int]int{}
+	for _, j := range judged {
+		if j.write != writeNothing {
+			moves[j.number]++
+		}
+	}
+	together, taken, count := make([]storedJudgement, 0, len(judged)), map[int]bool{}, 0
+	for _, j := range judged {
+		if moves[j.number] > 0 && !taken[j.number] {
+			if count >= attributionMovesTogether {
+				continue
+			}
+			taken[j.number], count = true, count+moves[j.number]
+		}
+		together = append(together, j)
+	}
+	return together
 }
 
 type storedWrite int
@@ -338,6 +383,12 @@ func lockWrittenDeliveryRows(ctx context.Context, tx pgx.Tx, judged []storedJudg
 	if len(repos) == 0 {
 		return nil
 	}
+	if err := lockRowsAheadOfDeliveries(ctx, tx, repos, numbers); err != nil {
+		return err
+	}
+	if err := lockUnfoundItemSources(ctx, tx, repos, numbers); err != nil {
+		return err
+	}
 	readAt := map[pullRequestKey]time.Time{}
 	rows, err := tx.Query(ctx, `
 		select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr
@@ -443,8 +494,8 @@ func storedWrites(judged []storedJudgement) storedRowWrites {
 		case writeFollow:
 			issue = j.followed
 		}
-		write := j.write != writeNothing
-		if write && !sameText(j.issue, issue) {
+		write := j.write != writeNothing && !sameText(j.issue, issue)
+		if write {
 			writes.changed++
 		}
 		writes.repos, writes.numbers = append(writes.repos, j.repo), append(writes.numbers, j.number)
@@ -456,11 +507,15 @@ func storedWrites(judged []storedJudgement) storedRowWrites {
 
 const writeStoredRows = `
 	update delivery_pull_requests pr
-	set issue_key = case when given.write then given.issue else pr.issue_key end,
-		updated_at = case when given.write and pr.issue_key is distinct from given.issue then now() else pr.updated_at end,
-		attribution_checked_at = now()
+	set issue_key = given.issue, updated_at = now(), attribution_checked_at = now()
 	from unnest($1::text[], $2::int[], $3::text[], $4::boolean[], $5::timestamptz[]) as given(repo, number, issue, write, read_at)
-	where pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
+	where given.write and pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
+
+const markStoredRowsChecked = `
+	update delivery_pull_requests pr
+	set attribution_checked_at = now()
+	from unnest($1::text[], $2::int[], $3::text[], $4::boolean[], $5::timestamptz[]) as given(repo, number, issue, write, read_at)
+	where not given.write and pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
 
 func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -480,12 +535,13 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	}
 	var headed, reopened bool
 	var headIssue, ownerIssue, headSource *string
+	var heldRepositoryID int64
 	if err := tx.QueryRow(ctx, `
 		select h.repo is not null, h.issue_key, r.issue_key,
-			coalesce(h.reopen_event_at > $3::timestamptz, false), h.attribution_source
+			coalesce(h.reopen_event_at > $3::timestamptz, false), h.attribution_source, coalesce(h.held_repository_id, 0)
 		from (select $1::text as repo, $2::int as number) pr
 		`+followedHeadJoin("pr")+`
-		`+ownerRowJoin("pr"), pr.Repo, pr.Number, orderedAt).Scan(&headed, &headIssue, &ownerIssue, &reopened, &headSource); err != nil {
+		`+ownerRowJoin("pr"), pr.Repo, pr.Number, orderedAt).Scan(&headed, &headIssue, &ownerIssue, &reopened, &headSource, &heldRepositoryID); err != nil {
 		return false, fmt.Errorf("read the head row of %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	if reopened {
@@ -496,7 +552,7 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	if headed {
 		pr.IssueKey = headIssue
 		inputs := *pr.Attribution
-		inputs.pull = PullRequestKey{Repo: pr.Repo, Number: pr.Number}
+		inputs.pull, inputs.ids.repositoryID = PullRequestKey{Repo: pr.Repo, Number: pr.Number}, heldRepositoryID
 		candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.URL, inputs)
 		if err != nil {
 			return false, err
@@ -540,10 +596,23 @@ func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, numb
 	return repo, nil
 }
 
+func lockUnfoundItemSources(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
+	if len(numbers) < 2 {
+		return nil
+	}
+	if err := store.ExecLockWait(ctx, tx, `select public.lock_unfound_item_sources($1::text[], $2::bigint[])`, repos, numbers); err != nil {
+		return fmt.Errorf("lock the issues and links that %d pull requests name before they are stored: %w", len(numbers), err)
+	}
+	return nil
+}
+
 func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	return store.ExecLockWait(ctx, tx, `
+	batch := &pgx.Batch{}
+	store.QueueLockWait(batch, "", `
 		select pg_advisory_xact_lock(key)
 		from (select distinct `+refs.PullRequestHeadLockKeyOf("pr.repo")+` as key
 			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
 		repos, numbers)
+	batch.Queue(refs.PullRequestWritersMark, repos, numbers)
+	return tx.SendBatch(ctx, batch).Close()
 }

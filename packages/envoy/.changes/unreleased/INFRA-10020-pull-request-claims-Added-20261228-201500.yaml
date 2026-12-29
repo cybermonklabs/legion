@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch now keeps with each pull request which issues claim it: those that link it, that link an address which it cites, and those that its own words name. Nothing answers from these rows yet, and no answer changes.
+  A pull request that was stored before gets its row from its next write.
+  The new worker job `pull request claim marks` settles the claims after a link or an issue changes.
+  A new issue or link that the open write of a pull request names waits for that write, for at most 2 seconds.
+  After that it answers `503 TRANSACTION_TIMEOUT`: nothing was written, no issue number is used, and sending it again is safe.
+time: 2026-12-28T20:15:00Z
+custom:
+  Issue: INFRA-10020
