@@ -153,6 +153,22 @@ func testReadCommand(t *testing.T, name string) {
 				require.Equal(t, keys, strings.Contains(out.String(), key), key)
 			}
 		}
+		for _, row := range []struct {
+			user, allow, subject string
+			extra                []string
+		}{
+			{"example-writer", "notifications.>", "notifications.envoy.hold.barrier", nil},
+			{"example-lease-writer", "$KV.envoy_role_leases.hold.*", "$KV.envoy_role_leases.hold.barrier", []string{"--role-lease-keys"}},
+		} {
+			src.authConf = []byte(readsAuthorization(t, natslayout.StepNone, core.User{Name: row.user, NKey: "UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV", HasSeed: true, Kind: core.KindPermissions,
+				Publish: &core.Rules{Allow: []string{row.allow}}, Subscribe: &core.Rules{Allow: []string{"_INBOX.>"}}}))
+			out.Reset()
+			diagnostic.Reset()
+			require.Equal(t, 1, run(t.Context(), append(slices.Clone(args), row.extra...), &out, &diagnostic, noStore(t), noHub(t), open))
+			require.Empty(t, out.String())
+			require.Contains(t, diagnostic.String(), row.user)
+			require.Contains(t, diagnostic.String(), row.subject)
+		}
 	}
 	for _, flag := range []string{"--namespace", "--statefulset", "--configmap", "--kubeconfig", "--census-namespace", "--broker-url", "--credentials-file", "--reader-service-account", "--broker-audience"} {
 		without := slices.Clone(args)

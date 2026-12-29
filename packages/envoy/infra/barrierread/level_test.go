@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,6 +89,7 @@ func TestLoginLevelTheReadNeedsItsOwnDeniesAndEachNamedRule(t *testing.T) {
 				s.census.Servers[i].Login.Level = row.level
 			}
 			if row.level > 1 {
+				s.setAuthConf(raised(releaseRender(t), row.level))
 				require.NoError(t, os.WriteFile(s.in.ExpectedRender, []byte(raised(stepRender(t), row.level)), 0600))
 			}
 			j := currentJudge()
@@ -116,6 +118,44 @@ func TestLoginLevelTheReadNeedsItsOwnDeniesAndEachNamedRule(t *testing.T) {
 				require.Equal(t, row.want, refused.Rule)
 			}
 		})
+	}
+}
+
+func TestLoginLevelTheHubsFileMustSetTheNeededLevel(t *testing.T) {
+	at := func(level *int) string {
+		a := hubAuthorization(t)
+		a.LoginLevel = level
+		return render(t, a)
+	}
+	for _, phase := range []string{"outside", "prepare", "held"} {
+		for _, row := range []struct {
+			name, authConf string
+			want           Rule
+		}{
+			{"no level", at(nil), RuleAuthConfBelowLevel},
+			{"a level below", at(new(0)), RuleAuthConfBelowLevel},
+			{"the level", at(new(1)), ""},
+			{"a level above", raised(at(new(1)), 2), ""},
+			{"a level whose marks disagree", strings.Replace(at(new(1)), `"envoy-login-level": "1"`, `"envoy-login-level": "2"`, 1), RuleAuthConfInvalid},
+		} {
+			t.Run(phase+"/"+row.name, func(t *testing.T) {
+				s := releaseStack(t)
+				s.setAuthConf(row.authConf)
+				if phase != "outside" {
+					s.census.Hold = &census.HoldReading{ID: "example-hold", Phase: phase}
+				}
+				result, err := s.read()
+				if row.want == "" {
+					requirePassed(t, result, err)
+					return
+				}
+				var refusal *Refusal
+				require.ErrorAs(t, err, &refusal)
+				require.Equal(t, row.want, refusal.Rule)
+				require.Equal(t, hubConfigMap, refusal.Object)
+				require.Zero(t, result)
+			})
+		}
 	}
 }
 
@@ -199,6 +239,7 @@ func TestLoginLevelOldClientsJudgesTotalsAndNoConnection(t *testing.T) {
 			for _, phase := range []string{"prepare", "held"} {
 				t.Run(phase, func(t *testing.T) {
 					s := releaseStack(t)
+					s.setAuthConf(raised(releaseRender(t), 2))
 					s.census = reading
 					for i := range s.census.Servers {
 						s.census.Servers[i].Login.Level = 2

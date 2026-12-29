@@ -365,7 +365,7 @@ func hubUsers(t *testing.T) []core.User {
 	}
 }
 func hubAuthorization(t *testing.T, users ...core.User) core.Authorization {
-	return core.Authorization{Users: append(hubUsers(t), users...), NoAuthUser: "example-sessions", Callout: &core.AuthCallout{Issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", XKey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", ServiceUser: "example-auth"}}
+	return core.Authorization{LoginLevel: new(1), Users: append(hubUsers(t), users...), NoAuthUser: "example-sessions", Callout: &core.AuthCallout{Issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", XKey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", ServiceUser: "example-auth"}}
 }
 func render(t *testing.T, a core.Authorization) string {
 	t.Helper()

@@ -15,6 +15,7 @@ const (
 	RuleNoClusteredHub         Rule = "no-clustered-hub"
 	RuleAuthConfInvalid        Rule = "auth-conf-invalid"
 	RuleAuthConfNoUser         Rule = "auth-conf-no-user"
+	RuleAuthConfBelowLevel     Rule = "auth-conf-below-level"
 	RuleUserAdmitsRequiredDeny Rule = "user-admits-required-deny-subject"
 	RuleUserAdmitsRoleLeaseKey Rule = "user-admits-role-lease-key"
 	RuleNoCallout              Rule = "no-callout"

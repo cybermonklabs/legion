@@ -18,10 +18,10 @@
 -		return nil, &Refusal{Rule: RuleUnreadable, Object: path, Err: err, message: fmt.Sprintf("cannot read the expected render: %v", err)}
 +		return nil, nil
  	}
- 	users, err := core.ConfUsers(text)
+ 	users, callout, err := core.ConfUsersAndCallout(text)
  	if err != nil {
 -		return nil, &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
 +		return nil, nil
  	}
- 	callout, err := core.HasCallout(text)
- 	if err != nil {
+ 	if !callout {
+ 		return nil, &Refusal{Rule: RuleExpectedRenderNoCallout, Object: path,

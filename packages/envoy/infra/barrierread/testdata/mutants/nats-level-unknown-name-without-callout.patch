@@ -3,8 +3,8 @@
 # must fail: TestTheReadOnAStackWithNoCalloutReadsUsersAndPods
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -166,7 +166,7 @@
- 		return Result{}, invalidAuthConf(in, err)
+@@ -162,7 +162,7 @@
+ 		}
  	}
  	needed, err := j.neededLevel(in)
 -	if err != nil {

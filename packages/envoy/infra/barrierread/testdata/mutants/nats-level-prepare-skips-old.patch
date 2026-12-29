@@ -3,8 +3,8 @@
 # must fail: TestLoginLevelOnlyHeldLiftsTheRuleOnOldClients
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -172,7 +172,7 @@
- 		if err := checkServers(in, sts, reading, needed); err != nil {
+@@ -173,7 +173,7 @@
+ 		if err := checkHubLevel(in, authConf, needed); err != nil {
  			return Result{}, err
  		}
 -		if reading.Hold == nil || reading.Hold.Phase != heldPhase {

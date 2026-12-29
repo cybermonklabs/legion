@@ -62,6 +62,7 @@ No registry or Docker access is needed.
    A caller that names nothing still needs the check's own denies.
    An unrecorded name refuses; no caller supplies a level number.
    A server without a level in its file counts as level 0.
+   The ConfigMap's `auth.conf` must set the needed level or a higher one too, since a server takes the level of that file when it restarts.
    Missing servers, missing answers, no servers and a census without `census-files-v1` refuse.
    So does a reading of another hub than the one that `--namespace` and `--statefulset` name, and a reading from before the last change of that StatefulSet.
 
@@ -98,7 +99,7 @@ The held command's post-apply proof still bounds that residual.
 ## Holds and census evidence
 
 A supplied hold id is accepted only while it matches the broker's verified row in `prepare` or `held`.
-A wrong, released, expired or never-used id refuses, even when no hold stands.
+A wrong, released or never-used id refuses, even when no hold stands.
 Before deleting any census Job but its own, the starter checks the hold row.
 Without an id, an active hold refuses.
 In `prepare`, old clients still refuse; only `held` lifts that rule.
@@ -118,6 +119,7 @@ The 30-minute stock-server bound assumes the hub's rendered `max_pending` is at 
 Only the first list proves that a service answers.
 Before a raise, at least one service has to answer, and every name in both lists has to offer the new level.
 A withheld name offers no level.
+Neither command checks this, so a pass is no proof that the login services are ready for a raise.
 
 ## Results and rights
 
@@ -132,8 +134,10 @@ A refusal exits 1 and names its cause on standard error; a usage error exits 2.
 The census has its own bound of fifteen minutes, and a refusal at that bound names what the census waited for.
 The reads after it have five minutes.
 
-A pass proves the static rules rendered and the revision rolled, and which login services each running server accepts.
-It does not prove the static permissions a running server enforces: a reused revision can rest on reloads that nats-server refused.
+A pass proves which login services each running server accepts.
+A pass of `barrier-read` also proves the static rules of the hub's `auth.conf` and that their revision rolled.
+A pass of `step-read` proves the static rules of the expected render, and does not look at the roll.
+Neither proves the static permissions a running server enforces: a reused revision can rest on reloads that nats-server refused.
 The held command must prove the live configuration or this run's forced and observed restart after apply, before dependent operations and hold release.
 
 The Kubernetes identity needs:

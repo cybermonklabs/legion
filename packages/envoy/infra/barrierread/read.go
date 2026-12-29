@@ -1,21 +1,24 @@
 // Package barrierread is `envoy-infra barrier-read` and `envoy-infra step-read`, two checks of a
 // clustered hub stack that the held command runs before an apply.
 //
-// The barrier deny's read (Read) passes only when the hub's auth.conf declares a static user, as
-// every hub's render does, and every one refuses both barrier subjects and both flow-control forms
+// The barrier deny's read (Read) passes only when the hub's auth.conf declares a static user, as every
+// hub's render does, and every one refuses both barrier subjects and both flow-control forms
 // (condition 1); on a stack with a callout, a census reading of this hub shows every declared server
-// at the login level that the judged denies need, and no client left that an older login service may
-// have signed in (condition 2); and the hub's StatefulSet status is current and every pod of its
-// declared servers is running, on the update revision, whose pod template carries the deny digest of
-// the auth.conf the hub holds (condition 3). The step's read (StepRead) runs first in each layout
-// step's apply: it passes only on a stack with a callout whose servers are at that level too, whose
-// render release is at or after the floor, and whose expected render, the auth.conf the apply writes,
-// passes condition 1 and sets that level or a higher one.
+// at the login level that the judged denies need, the auth.conf sets that level or a higher one, and
+// no client is left that an older login service may have signed in (condition 2); and the hub's
+// StatefulSet status is current and every pod of its declared servers is running, on the update
+// revision, whose pod template carries the deny digest of the auth.conf the hub holds (condition 3).
+// The step's read (StepRead) runs first in each layout step's apply: it passes only on a stack with a
+// callout whose servers are at that level too, whose render release is at or after the floor, and
+// whose expected render, the auth.conf the apply writes, passes condition 1 and sets that level or a
+// higher one.
 //
-// A pass proves rendered rules and their roll, and which login services the running servers take
-// answers from. It does not prove the permissions a running server enforces on a static user: a pod of
-// a reused revision can rest on reloads, which nats-server can refuse. Each read returns a Result of
-// PrerequisitesOnly authority, or the zero Result and a Refusal naming its rule and what it refuses.
+// A pass proves which login services the running servers take answers from. The barrier deny's read
+// also proves the rules of the hub's auth.conf and their roll; the step's read proves the rules of the
+// expected render, and looks at no roll. Neither proves the permissions a running server enforces on a
+// static user: a pod of a reused revision can rest on reloads, which nats-server can refuse. Each read
+// returns a Result of PrerequisitesOnly authority, or the zero Result and a Refusal naming its rule
+// and what it refuses.
 package barrierread
 
 import (
@@ -143,7 +146,7 @@ func (j judge) read(ctx context.Context, src Source, reading census.Reading, in 
 	if err != nil {
 		return Result{}, err
 	}
-	users, err := core.ConfUsers(authConf)
+	users, callout, err := core.ConfUsersAndCallout(authConf)
 	if err != nil {
 		return Result{}, invalidAuthConf(in, err)
 	}
@@ -161,16 +164,15 @@ func (j judge) read(ctx context.Context, src Source, reading census.Reading, in 
 			return Result{}, err
 		}
 	}
-	callout, err := core.HasCallout(authConf)
-	if err != nil {
-		return Result{}, invalidAuthConf(in, err)
-	}
 	needed, err := j.neededLevel(in)
 	if err != nil {
 		return Result{}, err
 	}
 	if callout {
 		if err := checkServers(in, sts, reading, needed); err != nil {
+			return Result{}, err
+		}
+		if err := checkHubLevel(in, authConf, needed); err != nil {
 			return Result{}, err
 		}
 		if reading.Hold == nil || reading.Hold.Phase != heldPhase {
@@ -199,7 +201,7 @@ func (j judge) stepRead(ctx context.Context, src Source, rel Release, reading ce
 	if err != nil {
 		return Result{}, err
 	}
-	callout, err := core.HasCallout(authConf)
+	_, callout, err := core.ConfUsersAndCallout(authConf)
 	if err != nil {
 		return Result{}, invalidAuthConf(in, err)
 	}
@@ -371,11 +373,7 @@ func checkExpectedRender(path string) ([]byte, error) {
 	if err != nil {
 		return nil, &Refusal{Rule: RuleUnreadable, Object: path, Err: err, message: fmt.Sprintf("cannot read the expected render: %v", err)}
 	}
-	users, err := core.ConfUsers(text)
-	if err != nil {
-		return nil, &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
-	}
-	callout, err := core.HasCallout(text)
+	users, callout, err := core.ConfUsersAndCallout(text)
 	if err != nil {
 		return nil, &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
 	}
@@ -398,12 +396,27 @@ func checkRenderLevel(path string, render []byte, needed int) error {
 	if level >= needed {
 		return nil
 	}
-	sets := "no login level"
-	if set {
-		sets = fmt.Sprintf("login level %d", level)
-	}
 	return &Refusal{Rule: RuleExpectedRenderBelowLevel, Object: path,
-		message: fmt.Sprintf("the expected render %s sets %s, and the denies and rules of this read need level %d: its apply would let login services below that level sign clients in again", path, sets, needed)}
+		message: fmt.Sprintf("the expected render %s sets %s, and the denies and rules of this read need level %d: its apply would let login services below that level sign clients in again", path, setLevel(level, set), needed)}
+}
+
+func checkHubLevel(in Inputs, authConf []byte, needed int) error {
+	level, set, err := core.LoginLevelOf(authConf)
+	if err != nil {
+		return invalidAuthConf(in, err)
+	}
+	if level >= needed {
+		return nil
+	}
+	return &Refusal{Rule: RuleAuthConfBelowLevel, Object: in.HubConfigMap,
+		message: fmt.Sprintf("the hub's auth.conf sets %s, and the denies and rules of this read need level %d: a server that restarts would let login services below that level sign clients in again: apply the hub with a loginLevel of at least %d", setLevel(level, set), needed, needed)}
+}
+
+func setLevel(level int, set bool) string {
+	if !set {
+		return "no login level"
+	}
+	return fmt.Sprintf("login level %d", level)
 }
 
 const renderTagPrefix = "envoy-infra-v"
