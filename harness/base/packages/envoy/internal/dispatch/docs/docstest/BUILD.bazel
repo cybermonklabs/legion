@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "docstest",
+    srcs = [
+        "capped_history.go",
+        "docstest.go",
+        "history.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/docs/docstest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/docs/docspeer",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
+    ],
+)

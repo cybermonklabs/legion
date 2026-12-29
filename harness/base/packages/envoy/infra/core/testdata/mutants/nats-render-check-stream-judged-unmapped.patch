@@ -1,0 +1,15 @@
+# nats-render-check-stream-judged-unmapped: the render's check judges a stream import by the subject its exporter exports, not the one its "to" or "prefix" makes it arrive on.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/stream-mapped-into-family
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/stream-prefixed-into-family
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -556,7 +556,7 @@
+ 			continue
+ 		}
+ 		for _, f := range families {
+-			if reaches(s.arrives, f) {
++			if reaches(s.Subject, f) {
+ 				c.fault(clauseStreamFamily, verify.RuleProtectedStreamImport, a.name, s.arrives, "the stream import from %s reaches %s, which a stream of %s captures", s.From, f.Pattern, a.name)
+ 			}
+ 		}

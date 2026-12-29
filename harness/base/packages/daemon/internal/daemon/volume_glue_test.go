@@ -1,0 +1,110 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	raw := testpg.ClonePool(t, "legion_volume_glue_test")
+	st, err := testpg.OpenStore(ctx, raw.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store over the test pool: %v", err)
+	}
+	t.Cleanup(st.Close)
+	pods, err := st.PodRecordsOf("LEGION")
+	if err != nil {
+		t.Fatalf("read the project's pod records: %v", err)
+	}
+	now := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
+		Pods: pods, Linger: time.Hour, Clock: clock}, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), workflowtest.Core)
+	tx, err := raw.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the seed: %v", err)
+	}
+	if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main",
+		GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing,
+		Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing); err != nil {
+		t.Fatalf("seed the issue: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the seed: %v", err)
+	}
+
+	reports := &volumeTrimReports{}
+	reports.bind(testpg.ForProject(raw).(*store.Pool), []intake.Handler{engine})
+	sweep := shimwire.LauncherVolumeReport{Trimmer: "trim-1", Episode: 1, RaisedBy: shimwire.VolumeEpisodeFirst,
+		UsedBytes: 46_000_000_000, FreeBytes: 3_000_000_000, FreedBytes: 0,
+		StopReason: "no entry is eligible",
+		Sizes: []shimwire.LauncherVolumeSize{{Path: "/legion/scratch/tmp", Bytes: 21_000_000_000,
+			Refused: "/legion/scratch/tmp/locked", Refusals: 1}},
+		SizesAt: now}
+
+	notices := func() []record.Notice {
+		t.Helper()
+		rows, err := raw.Query(ctx, `select payload from public.outbox where kind = 'notice' and issue = $1
+			and payload->>'kind' = $2 order by id`, "LEGION-208", string(record.VolumeNearFullNotice))
+		if err != nil {
+			t.Fatalf("read the notices: %v", err)
+		}
+		defer rows.Close()
+		var out []record.Notice
+		for rows.Next() {
+			var payload []byte
+			if err := rows.Scan(&payload); err != nil {
+				t.Fatalf("scan a notice: %v", err)
+			}
+			var notice record.Notice
+			if err := json.Unmarshal(payload, &notice); err != nil {
+				t.Fatalf("decode a notice: %v", err)
+			}
+			out = append(out, notice)
+		}
+		return out
+	}
+
+	if err := reports.report(ctx, "LEGION-208", "pod-uid-1", sweep); err != nil {
+		t.Fatalf("the glue refused the first sweep's report: %v", err)
+	}
+	first := notices()
+	if len(first) != 1 {
+		t.Fatalf("the architect has %d volume-near-full notices after one report through the daemon's glue, want 1: a report the glue does not apply never reaches the architect", len(first))
+	}
+	for _, want := range []string{"pod-uid-1", "trim-1", "46000000000", "/legion/scratch/tmp", `at least 21000000000 bytes`, `"/legion/scratch/tmp/locked"`} {
+		if !strings.Contains(first[0].Reason, want) {
+			t.Errorf("the notice the architect reads does not carry %q of what the launcher reported: %q", want, first[0].Reason)
+		}
+	}
+	if volume := first[0].Volume; volume == nil || len(volume.Sizes) != 1 ||
+		volume.Sizes[0] != (record.VolumeSize{Path: "/legion/scratch/tmp", Bytes: 21_000_000_000, Refused: "/legion/scratch/tmp/locked", Refusals: 1}) {
+		t.Errorf("the notice carries sizes %+v, want the launcher's own size with its refused read", volume)
+	}
+
+	now = now.Add(2 * time.Hour)
+	if err := reports.report(ctx, "LEGION-208", "pod-uid-1", sweep); err != nil {
+		t.Fatalf("the glue refused the second sweep's report: %v", err)
+	}
+	if got := len(notices()); got != 2 {
+		t.Errorf("the architect has %d volume-near-full notices after two identical sweeps two hours apart, want 2: an event id built from the report's own contents makes the second the first one again, and ApplyFact drops it", got)
+	}
+}

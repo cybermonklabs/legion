@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/modelcall/modelcall.go
++++ b/packages/daemon/internal/agentsession/modelcall/modelcall.go
+@@ -158,7 +158,7 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
+ 			switch {
+ 			case imagesChanged && size > window:
+ 				size = RequestTokens(req, route.Model.Endpoint.Kind)
+-			case i > 0 && images > 0:
++			case false && i > 0 && images > 0:
+ 				size = max(size, RequestTokens(req, route.Model.Endpoint.Kind))
+ 			}
+ 		}

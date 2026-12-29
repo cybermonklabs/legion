@@ -1,0 +1,61 @@
+[
+  {
+    "id": 3,
+    "issue_key": "ACME-1",
+    "artifact_id": null,
+    "project": "ACME",
+    "seq": 1,
+    "type": "issue.created",
+    "actor": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "notify": true,
+    "created_at": "2026-12-01T11:16:52.326324Z",
+    "payload": {
+      "key": "ACME-1",
+      "rank": "U",
+      "repo": null,
+      "claim": null,
+      "route": null,
+      "title": "Lifecycle of one issue",
+      "labels": [],
+      "number": 1,
+      "parent": null,
+      "status": "triage",
+      "changed": ["title", "status", "rank", "assignee", "repo"],
+      "project": "ACME",
+      "advances": [],
+      "assignee": "smoke",
+      "last_seq": 1,
+      "priority": null,
+      "ancestors": [],
+      "closed_at": null,
+      "blocked_by": [],
+      "components": {
+        "ids": [],
+        "mode": "inherit",
+        "reason": null,
+        "unknown": [],
+        "inherited_from": null
+      },
+      "created_at": "2026-12-01T11:16:52.326324Z",
+      "created_by": {
+        "id": "smoke",
+        "kind": "user",
+        "proven": true
+      },
+      "updated_at": "2026-12-01T11:16:52.326324Z",
+      "priority_from": null,
+      "resolved_repo": "acme/widgets",
+      "external_links": [],
+      "plan_artifact_id": "",
+      "advances_revision": 0,
+      "resolved_priority": null,
+      "primary_artifact_id": "5baf1fe9-eab1-4423-8466-cd3843e1a4f2",
+      "decisions_artifact_id": "",
+      "verification_artifact_id": ""
+    }
+  }
+]

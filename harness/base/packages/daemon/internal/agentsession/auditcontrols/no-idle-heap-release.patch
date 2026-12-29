@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/legion-harness/harness_driver.go
++++ b/packages/daemon/cmd/legion-harness/harness_driver.go
+@@ -397,7 +397,7 @@ func releaseIdleHeap(ctx context.Context, logger *slog.Logger) (activity func(in
+ 					timer.Reset(wait)
+ 					continue
+ 				}
+-				debug.FreeOSMemory()
++				_ = debug.FreeOSMemory // report idle without returning heap pages
+ 				lastRelease, lastIdle = time.Now(), idleSince
+ 				mu.Unlock()
+ 				logger.Info("legion-harness: idle", "idle_since_us", lastIdle.UnixMicro())

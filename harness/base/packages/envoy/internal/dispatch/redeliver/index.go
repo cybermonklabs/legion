@@ -1,0 +1,248 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/kvwatch dispatch://INFRA-7179
+package redeliver
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+)
+
+const pendingPrefix = "pending."
+
+const (
+	pendingLayout     = "20060102.15.04"
+	pendingDayLayout  = "20060102"
+	pendingHourLayout = "20060102.15"
+)
+
+func pendingKey(prefix string, at time.Time, guid string) string {
+	return prefix + at.UTC().Format(pendingLayout) + "." + guid
+}
+
+func parsePendingKey(prefix, key string) (at time.Time, guid string, ok bool) {
+	rest, found := strings.CutPrefix(key, prefix)
+	if !found {
+		return time.Time{}, "", false
+	}
+	tokens := strings.SplitN(rest, ".", 4)
+	if len(tokens) != 4 || tokens[3] == "" {
+		return time.Time{}, "", false
+	}
+	at, err := time.ParseInLocation(pendingLayout, strings.Join(tokens[:3], "."), time.UTC)
+	if err != nil {
+		return time.Time{}, "", false
+	}
+	return at, tokens[3], true
+}
+
+func (s *Sweeper) pendingPrefix() string { return s.key(pendingPrefix) }
+
+func attention(r record) time.Time {
+	if r.InFlight {
+		return r.claimEndsAt()
+	}
+	return r.NextAttemptAt
+}
+
+func (s *Sweeper) pendingFor(r record, guid string, now time.Time) string {
+	if r.closed() {
+		return ""
+	}
+	at := attention(r)
+	if at.Before(now) {
+		at = now
+	}
+	return pendingKey(s.pendingPrefix(), at, guid)
+}
+
+const maxPendingFilters = 60 + 23 + 2 + 1
+
+func pendingFilters(prefix string, floor, ceiling time.Time) []string {
+	from, to := minute(floor), minute(ceiling)
+	if from.After(to) {
+		from = to
+	}
+	filters := make([]string, 0, maxPendingFilters)
+	end := to.Add(time.Minute)
+	for !from.After(to) {
+		switch {
+		case from.Hour() == 0 && from.Minute() == 0 && !from.Add(24*time.Hour).After(end):
+			filters = append(filters, prefix+from.Format(pendingDayLayout)+".>")
+			from = from.Add(24 * time.Hour)
+		case from.Minute() == 0 && !from.Add(time.Hour).After(end):
+			filters = append(filters, prefix+from.Format(pendingHourLayout)+".>")
+			from = from.Add(time.Hour)
+		default:
+			filters = append(filters, prefix+from.Format(pendingLayout)+".>")
+			from = from.Add(time.Minute)
+		}
+	}
+	return filters
+}
+
+func minute(at time.Time) time.Time { return at.UTC().Truncate(time.Minute) }
+
+const strayMargin = cursorOverlap + time.Minute
+
+func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int, error) {
+	var keys []string
+	prefix := s.pendingPrefix()
+	scan, err := kvwatch.ScanFilteredKeys(s.state, pendingFilters(prefix, floor, now), "webhook redelivery index", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
+		keys = append(keys, entry.Key)
+		return nil
+	}, kvwatch.ScanMetaOnly())
+	if err != nil {
+		return nil, 0, fmt.Errorf("list the due redelivery index entries: %w", err)
+	}
+	var open []openRecord
+	seen := map[string]bool{}
+	repairable := now.Add(-strayMargin)
+	for _, key := range keys {
+		at, guid, ok := parsePendingKey(prefix, key)
+		if !ok {
+			continue
+		}
+		current, revision, err := s.readRecord(guid)
+		if err != nil {
+			return nil, scan.Puts, err
+		}
+		if revision == 0 || !current.open() || (current.Pending != "" && current.Pending != key) {
+			if !dryRun && at.Before(repairable) {
+				s.dropPending(key)
+			}
+			continue
+		}
+		if seen[guid] {
+			continue
+		}
+		seen[guid] = true
+		open = append(open, openRecord{guid: guid, record: current, revision: revision})
+	}
+	return open, scan.Puts, nil
+}
+
+const indexKey = "index"
+
+type indexMarker struct {
+	At time.Time `json:"at"`
+}
+
+func (s *Sweeper) backfillIndex(now time.Time, dryRun, olderBuild bool) (bool, error) {
+	if dryRun {
+		return true, nil
+	}
+	if !olderBuild {
+		fresh, err := s.indexFresh(now)
+		if err != nil {
+			return false, err
+		}
+		if fresh {
+			return true, nil
+		}
+	}
+	open, err := s.scanOpenRecords()
+	if err != nil {
+		return false, err
+	}
+	indexed := true
+	for _, stored := range open {
+		if stored.record.Pending != "" {
+			continue
+		}
+		if stored.record.InFlight && now.Before(stored.record.claimEndsAt()) {
+			if err := s.indexClaimEnd(stored.guid, stored.record, now); err != nil {
+				s.Logger.Warn("webhook redelivery claim not back-filled into the index; the next sweep reads every record again",
+					"guid", githubapp.ShownBody(stored.guid), "error", err)
+				indexed = false
+			}
+			continue
+		}
+		next := stored.record
+		if _, written, err := s.writeRecord(stored.guid, &next, stored.revision, now); !written {
+			s.Logger.Warn("webhook redelivery record not back-filled into the index; the next sweep reads every record again",
+				"guid", githubapp.ShownBody(stored.guid), "error", err)
+			indexed = false
+		}
+	}
+	if !indexed {
+		return false, nil
+	}
+	marker, err := json.Marshal(indexMarker{At: now})
+	if err == nil {
+		_, err = s.state.Put(s.key(indexKey), marker)
+	}
+	if err != nil {
+		s.Logger.Warn("webhook redelivery index not marked back-filled; the next sweep reads every record again", "error", bucketErr(err))
+	}
+	return true, nil
+}
+
+func (s *Sweeper) indexFresh(now time.Time) (bool, error) {
+	entry, err := s.state.Get(s.key(indexKey))
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the redelivery index marker: %w", bucketErr(err))
+	}
+	var marker indexMarker
+	if err := json.Unmarshal(entry.Value(), &marker); err != nil {
+		return false, nil
+	}
+	return !marker.At.Before(now.Add(-Lookback)), nil
+}
+
+func (s *Sweeper) indexClaimEnd(guid string, current record, now time.Time) error {
+	if current.Pending != "" {
+		return nil
+	}
+	return s.putPending(guid, s.pendingFor(current, guid, now))
+}
+
+var errNotWritten = errors.New("webhook redelivery state not written")
+
+func (s *Sweeper) writeRecord(guid string, next *record, revision uint64, now time.Time) (uint64, bool, error) {
+	previous := next.Pending
+	want := s.pendingFor(*next, guid, now)
+	next.Pending = want
+	if want != "" && want != previous {
+		if err := s.putPending(guid, want); err != nil {
+			return 0, false, err
+		}
+	}
+	written, ok, err := s.putRecord(guid, *next, revision)
+	if err != nil {
+		s.Logger.Error("webhook redelivery record not written; the delivery is decided again by the next sweep",
+			"guid", githubapp.ShownBody(guid), "error", err)
+		return 0, false, fmt.Errorf("%w: record of %s: %w", errNotWritten, githubapp.ShownBody(guid), err)
+	}
+	if !ok {
+		return 0, false, nil
+	}
+	if previous != "" && previous != want {
+		s.dropPending(previous)
+	}
+	return written, true, nil
+}
+
+func (s *Sweeper) putPending(guid, key string) error {
+	if _, err := s.state.Put(key, nil); err != nil {
+		err = bucketErr(err)
+		s.Logger.Error("webhook redelivery index entry not written; the delivery is decided again by the next sweep",
+			"guid", githubapp.ShownBody(guid), "key", githubapp.ShownBody(key), "error", err)
+		return fmt.Errorf("%w: index entry of %s: %w", errNotWritten, githubapp.ShownBody(guid), err)
+	}
+	return nil
+}
+
+func (s *Sweeper) dropPending(key string) {
+	if err := s.state.Delete(key); err != nil {
+		s.Logger.Warn("webhook redelivery index entry not deleted", "key", githubapp.ShownBody(key), "error", bucketErr(err))
+	}
+}

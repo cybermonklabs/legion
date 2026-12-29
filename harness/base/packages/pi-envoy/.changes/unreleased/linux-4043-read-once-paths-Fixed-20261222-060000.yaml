@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+    A long session no longer stops for a person's live view, its history pages or its model
+    requests. Each such path reads what names a stored entry (a typed turn's tag, a card's details,
+    an answers message's record) once per process, where the live view's first watch, each history
+    page and each model request read them back from the session store again. That read takes a
+    custom message's details only for an Envoy card or a typed skill, where it took every custom
+    message's: on a session of 1.57 GB it no longer parses back the 72 MB of background job cards'
+    records, nor sets off the full collections Oh My Pi runs after each 16 MiB of records parsed.
+    A model request, its read ahead of the takes and a history page walk only the entries the
+    session gained since the last walk for the takes, the Stop withdrawals, the answers records,
+    the cards' ages, the failed replies, the handled deliveries and the history's start, where each
+    walked the whole session. A history page reads only its own rows after the first, where each
+    page placed the whole history again and held the loop for 1.6 s to 2.6 s on a session of
+    1.57 GB.
+time: 2026-12-22T06:00:00Z
+custom:
+    Issue: LINUX-4043
