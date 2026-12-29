@@ -157,13 +157,18 @@ func (j *Journal) change(apply func(s *state, now time.Time) error) error {
 	if err != nil {
 		return err
 	}
-	j.saved = false
-	if err := j.save(data); err != nil {
+	err = j.save(data)
+	if onDisk(err) {
+		j.state, j.data = written, data
+	}
+	j.saved = err == nil
+	if err != nil {
 		return fmt.Errorf("save the journal %s: %w", j.path, err)
 	}
-	j.state, j.data, j.saved = written, data, true
 	return nil
 }
+
+func onDisk(err error) bool { return err == nil || errors.Is(err, ErrNotSynced) }
 
 func (j *Journal) save(data []byte) error {
 	temporary := j.path + temporarySuffix
@@ -182,7 +187,10 @@ func (j *Journal) save(data []byte) error {
 	if err != nil {
 		return errors.Join(err, os.Remove(temporary))
 	}
-	return j.syncDirectory(filepath.Dir(j.path))
+	if err := j.syncDirectory(filepath.Dir(j.path)); err != nil {
+		return fmt.Errorf("%w: %w", ErrNotSynced, err)
+	}
+	return nil
 }
 
 func (j *Journal) syncDirectory(path string) error {

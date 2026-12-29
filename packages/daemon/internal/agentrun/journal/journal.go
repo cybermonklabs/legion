@@ -16,8 +16,9 @@
 // The journal is one file. Each change writes all of it: to a temporary name in the same directory,
 // which is synced and renamed, and then the directory is synced. A method that changes the journal
 // returns nil only after its change is on the disk. When the save fails, it returns the error, and
-// the journal answers as before the call. A process that is killed during a save leaves the state
-// before the change or the state after it.
+// the journal answers as before the call. ErrNotSynced alone means that the change is made and only the
+// last step failed. A process that is killed during a save leaves the state before the change or the
+// state after it.
 //
 // The journal holds IDs, times, and the model, the cost and the error of a turn. It holds no text of
 // a message, a prompt or a task, and no credential.
@@ -54,8 +55,13 @@ var (
 	// ErrUnknownTurn refuses to confirm the end of a turn that the journal does not have.
 	ErrUnknownTurn = errors.New("the journal has no end of this turn")
 	// ErrNoNewTry says that a turn saved a report or a wait, so its end is recorded without the new
-	// try that the caller asked for. After each other refusal, nothing has changed.
+	// try that the caller asked for.
 	ErrNoNewTry = errors.New("no new try after a turn that saved a report or a wait")
+	// ErrNotSynced says that a change is on the disk and in the journal, and that only the last step of
+	// its save failed, the sync of the directory. The method gives its answer beside this error, and the
+	// caller does not repeat the change. The end of the process does not undo it. Until a later change
+	// returns nil, a crash of the machine still can.
+	ErrNotSynced = errors.New("the change is on the disk, and only the sync of its directory failed")
 )
 
 // Conversation is the conversation of the agent, and the directory that it works in.
@@ -328,10 +334,10 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 		}
 		return nil
 	})
-	if err != nil {
+	if !onDisk(err) {
 		return Turn{}, err
 	}
-	return begun, nil
+	return begun, err
 }
 
 // Shown records that the conversation shows the message that turn was started for. Together with the
@@ -373,10 +379,10 @@ func (j *Journal) Busy(message string) (string, error) {
 		}
 		return nil
 	})
-	if err != nil {
+	if !onDisk(err) {
 		return "", err
 	}
-	return open, nil
+	return open, err
 }
 
 // Saved records that the agent saved a report or a wait with this key during the open turn.
@@ -454,10 +460,10 @@ func (j *Journal) EndTurn(turn string, ending Ending) (End, error) {
 		s.Open = nil
 		return nil
 	})
-	if err != nil {
+	if !onDisk(err) {
 		return End{}, err
 	}
-	return end, refused
+	return end, errors.Join(refused, err)
 }
 
 // Confirm records that the daemon has confirmed the end of turn, and can come again. The journal

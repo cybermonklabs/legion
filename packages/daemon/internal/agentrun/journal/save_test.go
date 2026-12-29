@@ -206,15 +206,6 @@ func TestAFailedSaveChangesNothingInMemory(t *testing.T) {
 			d.sync = func(*os.File) error { return failure }
 		},
 		"rename": func(d *disk) { d.rename = func(string, string) error { return failure } },
-		"sync the directory": func(d *disk) {
-			sync := d.sync
-			d.sync = func(file *os.File) error {
-				if info, err := file.Stat(); err != nil || info.IsDir() {
-					return errors.Join(failure, err)
-				}
-				return sync(file)
-			}
-		},
 	}
 	for step, fail := range steps {
 		t.Run(step, func(t *testing.T) {
@@ -243,6 +234,62 @@ func TestAFailedSaveChangesNothingInMemory(t *testing.T) {
 				t.Errorf("opened after a save that repeats the state in memory:\n got %s\nwant %s", after, before)
 			}
 		})
+	}
+}
+
+func TestAChangeCountsWhenOnlyTheSyncOfItsDirectoryFails(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	failure := errors.New("the directory cannot be synced")
+	fails, saves, synced := true, 0, 0
+	r.disk.create = func(path string) (*os.File, error) { saves++; return createPrivate(path) }
+	r.disk.sync = func(file *os.File) error {
+		info, err := file.Stat()
+		switch {
+		case err != nil || !info.IsDir():
+			return err
+		case fails:
+			return failure
+		}
+		synced++
+		return nil
+	}
+	check := func(change string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrNotSynced) || !errors.Is(err, failure) {
+			t.Errorf("%s = %v, want ErrNotSynced with the error of the disk", change, err)
+		}
+		restarted, err := Open(copyOf(t, r.dir), time.Now)
+		r.must(err)
+		if memory, disk := written(t, r.Journal), written(t, restarted); memory != disk {
+			t.Errorf("%s is on the disk and not in the journal:\n     the disk has %s\nthe journal has %s", change, disk, memory)
+		}
+		r.must(restarted.Close())
+	}
+	turn, err := r.BeginTurn(KindWork, "message-1")
+	check("BeginTurn", err)
+	if open, _ := r.OpenTurn(); turn.ID == "" || open.ID != turn.ID {
+		t.Errorf("BeginTurn gave the turn %q, and the open turn is %q", turn.ID, open.ID)
+	}
+	busy, err := r.Busy("message-2")
+	check("Busy", err)
+	if busy != turn.ID {
+		t.Errorf("Busy gave the turn %q, want %q", busy, turn.ID)
+	}
+	check("Saved", r.Saved("report-1"))
+	end, err := r.EndTurn(turn.ID, Ending{Reason: launcherwire.EndReasonFailed, NextTry: start.Add(time.Hour)})
+	check("EndTurn", err)
+	if !errors.Is(err, ErrNoNewTry) || end.Turn != turn.ID || end.Number != 1 {
+		t.Errorf("EndTurn = %+v, %v, want end 1 of %q with ErrNoNewTry too", end, err, turn.ID)
+	}
+	if saves != 4 {
+		t.Errorf("the journal saved %d times for 4 changes", saves)
+	}
+
+	check("SetLaunch", r.SetLaunch(launch(1)))
+	fails = false
+	if err := r.SetLaunch(launch(1)); err != nil || synced != 1 {
+		t.Errorf("the same SetLaunch again = %v after %d syncs of the directory, want nil after one", err, synced)
 	}
 }
 
