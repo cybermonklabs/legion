@@ -19,7 +19,17 @@ import type {
   NodeOperationResult,
   NodeOperationsAnswer,
 } from "./conversation-wire";
-import { AGENT, askReadOf, IDS, KEY, READER, sampleAsks, samplePage } from "./tree-fixtures";
+import {
+  AGENT,
+  answered,
+  askReadOf,
+  IDS,
+  KEY,
+  READER,
+  sampleAsks,
+  samplePage,
+  treeNode,
+} from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
 
 beforeAll(async () => {
@@ -606,22 +616,29 @@ const menuActs = () =>
     each.getAttribute("data-tree-menu-act")
   );
 
+test("the row's menu stands in the page itself, where the pane that holds the outline cannot cut it off", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(R1), TREE_WORDS.menu.label));
+    const menu = await screen.findByRole("menu");
+    expect(menu.parentElement, "the menu is a child of the page's body").toBe(document.body);
+    expect(row(R1).contains(menu), "no part of the outline holds the menu").toBe(false);
+    expect(menu.style.top, "the menu is placed at the bullet, not by the row it left").not.toBe("");
+  });
+});
+
 test("a press on a row's bullet opens its menu: write under it, edit a proposal, fold, zoom; each does what its key does, and Escape closes it", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.menu.label));
-    await waitFor(() =>
-      expect(menuActs()).toEqual(["write", "edit", "indent", "outdent", "fold", "zoom"])
-    );
+    await waitFor(() => expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom"]));
     expect(document.activeElement?.getAttribute("data-tree-menu-act")).toBe("write");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(row(R1)));
 
     await user.click(button(row(R1), TREE_WORDS.menu.label));
-    await waitFor(() =>
-      expect(menuActs()).toEqual(["write", "edit", "indent", "outdent", "fold", "zoom"])
-    );
+    await waitFor(() => expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom"]));
     await user.click(screen.getByRole("menuitem", { name: /^Fold/ }));
     await waitFor(() => expect(drawnRows()).not.toContain(C1));
     expect(screen.queryByRole("menu")).toBeNull();
@@ -680,32 +697,81 @@ test("words selected in a row are quoted into a new row under it, which q opens"
   });
 });
 
-test("Tab puts a check under the check above it and Shift+Tab takes a requirement out, each one move the server can take back", async () => {
+const HELD_ASK = "a-ask-3";
+const HELD_RULE = "5f0c9b61-3a2d-41e7-9c84-0b7a6d2e51f3";
+
+/** A question of its own under the reader's post, answered, with a requirement made after the
+    answer, so the tree draws the requirement under the answer row. */
+function nodesUnderAnAnsweredQuestion(): ConversationPage {
+  const page = samplePage();
+  const post = page.nodes.find((node) => node.id === IDS.post);
+  if (post === undefined) throw new Error("the sample tree holds no post");
+  const question = answered(
+    treeNode(
+      {
+        id: HELD_ASK,
+        kind: "ask",
+        made_at: "2026-12-21T11:00:00Z",
+        text: "Which reader reads the lease first?",
+      },
+      post
+    ),
+    { at: "2026-12-21T11:10:00Z", text: "The one that holds it." }
+  );
+  const rule = treeNode(
+    {
+      id: HELD_RULE,
+      kind: "requirement",
+      made_at: "2026-12-21T11:20:00Z",
+      revision: "61",
+      state: "proposed",
+      text: "Each reader reads its own lease.",
+    },
+    question
+  );
+  return { ...page, nodes: [...page.nodes, question, rule] };
+}
+
+test("Shift+Tab takes a requirement out from under the question it stands in, over the answer the tree draws between them, and Ctrl+Z puts it back", async () => {
   const given = server();
+  given.page = nodesUnderAnAnsweredQuestion();
   await withTree(given, async ({ row, user }) => {
-    const rule = row(R1);
+    const rule = row(`requirement/${HELD_RULE}`);
     act(() => rule.focus());
     await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
     await user.keyboard("{Shift>}{Tab}{/Shift}");
     await waitFor(() => expect(given.sent.at(-1)?.[0]?.op).toBe("move"));
     expect(given.sent.at(-1)?.[0]).toMatchObject({
-      node: `dispatch://requirement/${IDS.r1}`,
+      after: `dispatch://${KEY}/ask/${HELD_ASK}`,
+      node: `dispatch://requirement/${HELD_RULE}`,
       op: "move",
-      under: `dispatch://${KEY}/ask/${IDS.q1}`,
+      under: `dispatch://${KEY}/comment/${IDS.post}`,
     });
 
     await user.keyboard("{Control>}z{/Control}");
     await waitFor(() => expect(given.sent.length).toBeGreaterThan(1));
     expect(given.sent.at(-1)?.[0]).toMatchObject({
-      node: `dispatch://requirement/${IDS.r1}`,
+      node: `dispatch://requirement/${HELD_RULE}`,
       op: "move",
-      under: `dispatch://${KEY}/ask/${IDS.q1}`,
+      under: `dispatch://${KEY}/ask/${HELD_ASK}`,
     });
+  });
+});
+
+test("a requirement under a question of the issue itself has no way out, and a post never moves", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const rule = row(R1);
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    const before = given.sent.length;
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(given.sent.length).toBe(before);
+    expect(rule.textContent).toContain(TREE_WORDS.reports.standsNowhere);
 
     const post = row(POST);
     act(() => post.focus());
     await waitFor(() => expect(post.getAttribute("aria-selected")).toBe("true"));
-    const before = given.sent.length;
     await user.keyboard("{Tab}");
     expect(given.sent.length).toBe(before);
     expect(post.textContent).toContain(TREE_WORDS.reports.writeMoveHeld);

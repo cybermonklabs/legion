@@ -1,0 +1,288 @@
+/** @stack real the outline's own acts at 800 px: a row zooms with its breadcrumb and comes back,
+ *  the bullet opens the row's menu, words a reader selects are quoted into a row under the one she
+ *  read, Tab and Shift+Tab move a requirement, and Delete takes away her own post while Ctrl+Z
+ *  writes it again */
+
+import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { selectWords } from "./ask-card";
+import { sessionIds } from "./session-ids";
+import { expect, type Locator, type Page, test } from "./test";
+
+const PROJECT = "OUTL";
+
+const SESSION = { id: sessionIds.planner, kind: "session" as const };
+
+interface Written {
+  readonly address: string;
+  readonly revision: string;
+}
+
+interface ReadNode {
+  readonly kind: string;
+  readonly id: string;
+  readonly state: string;
+  readonly parent?: { readonly kind: string; readonly id: string };
+}
+
+let made = false;
+
+test.beforeEach(() => {
+  made = false;
+});
+
+async function newIssue(title: string): Promise<string> {
+  if (!made) {
+    await createProject({ key: PROJECT, name: "The outline's own acts" });
+    made = true;
+  }
+  return (await createIssue({ project: PROJECT, title })).key;
+}
+
+async function send(path: string, body: object, as: "session" | string): Promise<Response> {
+  const headers =
+    as === "session" ? { Authorization: `Bearer ${e2eAgentToken}` } : await userHeaders(as);
+  return fetch(new URL(path, baseUrl), {
+    body: JSON.stringify(as === "session" ? { actor: SESSION, ...body } : body),
+    headers: { ...headers, "Content-Type": "application/json" },
+    method: "POST",
+  });
+}
+
+async function comment(key: string, under: string, body: string, as = "alice"): Promise<string> {
+  const response = await send(`/api/v2/issues/${key}/comments`, { body, under }, as);
+  expect(response.ok, `a comment under ${under}: ${await response.clone().text()}`).toBe(true);
+  return ((await response.json()) as { readonly id: string }).id;
+}
+
+async function operate(key: string, op: object, as: "session" | string): Promise<Written> {
+  const response = await send(`/api/v2/issues/${key}/node-operations`, { ops: [op] }, as);
+  expect(response.status, `a node operation: ${await response.clone().text()}`).toBe(200);
+  const [written] = ((await response.json()) as { readonly nodes: readonly Written[] }).nodes;
+  if (written === undefined) throw new Error("the operation wrote no node");
+  return written;
+}
+
+async function ask(key: string, under: string, question: string): Promise<string> {
+  const response = await send(
+    `/api/v2/issues/${key}/asks`,
+    { options: [{ label: "Yes" }, { label: "No" }], question, under },
+    "session"
+  );
+  expect(response.status, `a session's question: ${await response.clone().text()}`).toBe(201);
+  return ((await response.json()) as { readonly id: string }).id;
+}
+
+async function answer(id: string): Promise<void> {
+  const response = await send(
+    `/api/v1/asks/${id}/answer`,
+    { expected_edited_at: null, selected: [], text: "The first, for now." },
+    "alice"
+  );
+  expect(response.ok, `an answer: ${await response.clone().text()}`).toBe(true);
+}
+
+function propose(key: string, under: string, text: string): Promise<Written> {
+  return operate(key, { kind: "requirement", op: "create", text, under }, "session");
+}
+
+async function readNodes(key: string): Promise<readonly ReadNode[]> {
+  const response = await fetch(new URL(`/api/v2/issues/${key}/tree?view=conversation`, baseUrl), {
+    headers: await userHeaders("alice"),
+  });
+  expect(response.status, `the conversation read: ${await response.clone().text()}`).toBe(200);
+  return ((await response.json()) as { readonly nodes: readonly ReadNode[] }).nodes;
+}
+
+function rowOf(page: Page, id: string): Locator {
+  return page.locator(`[data-tree-row="${id}"]`);
+}
+
+function nodeRow(address: string): string {
+  return address.replace(/^dispatch:\/\//, "");
+}
+
+function crumbs(page: Page): Locator {
+  return page.locator("[data-tree-crumbs] button");
+}
+
+async function drawnRows(page: Page): Promise<readonly string[]> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll("[data-tree-row]")].map(
+      (each) => each.getAttribute("data-tree-row") ?? ""
+    )
+  );
+}
+
+// SLOW(>=2s): one page load; a zoom in and out by key, by breadcrumb, and from the row's menu.
+test("tree-zoom: . zooms the tree to the row, the breadcrumb says where it stands, , and the crumb come back out, and the menu's Zoom in does the same", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("Zoom into a row");
+  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const under = `dispatch://${key}/comment/${post}`;
+  const rule = await propose(key, under, "Each reader reads its own lease.");
+  const check = await operate(
+    key,
+    {
+      fields: { negative_control: "A reader with no lease is let in and the run fails." },
+      kind: "check",
+      op: "create",
+      serves: [rule.address],
+      text: "A reader without a lease is refused.",
+      under: rule.address,
+    },
+    "session"
+  );
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const ruleRow = rowOf(page, nodeRow(rule.address));
+  await expect(ruleRow).toBeVisible();
+  await expect(crumbs(page)).toHaveCount(0);
+
+  await ruleRow.click();
+  await expect(ruleRow).toHaveAttribute("aria-selected", "true");
+  await ruleRow.press(".");
+  await expect(rowOf(page, `comment/${post}`)).toHaveCount(0);
+  await expect(ruleRow).toHaveAttribute("aria-level", "1");
+  await expect(rowOf(page, nodeRow(check.address))).toBeVisible();
+  await expect(crumbs(page).first()).toHaveText("Whole tree");
+
+  await ruleRow.press(",");
+  await expect(rowOf(page, `comment/${post}`)).toBeVisible();
+  await expect(crumbs(page).first()).toHaveText("Whole tree");
+  await crumbs(page).first().click();
+  await expect(crumbs(page)).toHaveCount(0);
+
+  await ruleRow.locator("[data-tree-bullet]").click();
+  await page.getByRole("menuitem", { name: /^Zoom in/ }).click();
+  await expect(rowOf(page, `comment/${post}`)).toHaveCount(0);
+  await crumbs(page).first().click();
+  await expect(rowOf(page, `comment/${post}`)).toBeVisible();
+  expect(await drawnRows(page)).toContain(nodeRow(check.address));
+});
+
+// SLOW(>=2s): one page load; the menu opened three times, and a fold that hides a row.
+test("tree-menu: a press on the bullet opens the row's menu at 800 px, Fold hides what stands under the row, Unfold brings it back, and Escape closes the menu with the focus on its row", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("The row's menu");
+  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const under = `dispatch://${key}/comment/${post}`;
+  const rule = await propose(key, under, "Each reader reads its own lease.");
+  const check = await operate(
+    key,
+    {
+      fields: { negative_control: "A reader with no lease is let in and the run fails." },
+      kind: "check",
+      op: "create",
+      serves: [rule.address],
+      text: "A reader without a lease is refused.",
+      under: rule.address,
+    },
+    "session"
+  );
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const ruleRow = rowOf(page, nodeRow(rule.address));
+  await expect(ruleRow).toBeVisible();
+
+  await ruleRow.locator("[data-tree-bullet]").click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  const box = await menu.boundingBox();
+  expect(box, "the menu stands on the page").not.toBeNull();
+  expect(box?.x ?? -1, "the menu stands inside an 800 px page").toBeGreaterThanOrEqual(0);
+  expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(800);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(ruleRow).toBeFocused();
+
+  await ruleRow.locator("[data-tree-bullet]").click();
+  await page.getByRole("menuitem", { name: /^Fold/ }).click();
+  await expect(rowOf(page, nodeRow(check.address))).toHaveCount(0);
+  await ruleRow.locator("[data-tree-bullet]").click();
+  await page.getByRole("menuitem", { name: /^Unfold/ }).click();
+  await expect(rowOf(page, nodeRow(check.address))).toBeVisible();
+});
+
+// SLOW(>=2s): one page load; a selection, the words bar, and a row written from the quote.
+test("tree-quote: words a reader selects in a row offer the bar, and Quote opens a row under it holding the quote", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("Quote the words of a row");
+  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const postRow = rowOf(page, `comment/${post}`);
+  await expect(postRow).toBeVisible();
+  await selectWords(postRow, "readers agree");
+  const bar = page.locator("[data-selection-bar]");
+  await expect(bar).toBeVisible();
+  await bar.locator('[data-selection-action="Quote reply"]').click();
+  const line = page.locator("[data-tree-line]");
+  await expect(line).toBeVisible();
+  await expect(line).toHaveAttribute("data-tree-parent", `comment/${post}`);
+  await expect(line.getByRole("textbox").first()).toHaveValue("> readers agree\n\n");
+});
+
+// SLOW(>=2s): one page load; two moves through the server and a read that holds where they landed.
+test("tree-move: Shift+Tab takes a requirement out from under the question it stands in, and Tab puts it back under it, each kept by the server", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("Move a requirement");
+  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const question = await ask(key, `dispatch://${key}/comment/${post}`, "Which way first?");
+  await answer(question);
+  const rule = await propose(
+    key,
+    `dispatch://${key}/ask/${question}`,
+    "Each reader reads its own lease."
+  );
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const moved = rowOf(page, nodeRow(rule.address));
+  await expect(moved).toBeVisible();
+  const level = async (): Promise<number> => Number(await moved.getAttribute("aria-level"));
+  expect(await level(), "the requirement stands inside the question").toBeGreaterThan(2);
+  const parentOf = async (): Promise<string | undefined> =>
+    (await readNodes(key)).find((node) => `dispatch://${node.kind}/${node.id}` === rule.address)
+      ?.parent?.id;
+
+  await moved.click();
+  await expect(moved).toHaveAttribute("aria-selected", "true");
+  await moved.press("Shift+Tab");
+  const said = await moved.locator("[role=status]").first().textContent();
+  await expect(moved, `the row says: ${said}`).toHaveAttribute("aria-level", "2");
+  await expect.poll(parentOf, { message: "the server keeps the way out" }).toBe(post);
+
+  await moved.press("Tab");
+  await expect
+    .poll(level, { message: "the row stands under the question again" })
+    .toBeGreaterThan(2);
+  await expect.poll(parentOf, { message: "the server keeps the way back" }).toBe(question);
+});
+
+// SLOW(>=2s): one page load; a post deleted from the menu and written again by Ctrl+Z.
+test("tree-delete: Delete in the menu takes away the reader's own post, and Ctrl+Z writes it again where it stood", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("Delete your own row");
+  const kept = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const post = await comment(key, `dispatch://${key}`, "A reader that lags says so.");
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const row = rowOf(page, `comment/${post}`);
+  await expect(row).toBeVisible();
+  await expect(rowOf(page, `comment/${kept}`)).toBeVisible();
+
+  await row.locator("[data-tree-bullet]").click();
+  await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  await expect(rowOf(page, `comment/${post}`)).toHaveCount(0);
+
+  await page.keyboard.press("Control+z");
+  await expect(
+    page.locator("[data-tree-row]").filter({ hasText: "A reader that lags says so." })
+  ).toHaveCount(1);
+  const words = (await readNodes(key)).filter((node) => node.kind === "comment");
+  expect(words.length, "the post stands again beside the one that was kept").toBeGreaterThan(1);
+});

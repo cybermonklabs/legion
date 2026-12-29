@@ -779,6 +779,7 @@ function TreeRowView({
             items={menuItems}
             onAct={(act) => hands.menuAct(row.id, act)}
             onClose={() => hands.closeMenu(row.id)}
+            row={row.id}
           />
         ) : null}
       </span>

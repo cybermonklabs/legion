@@ -515,13 +515,21 @@ export default function ConversationTreeTab({
         const to = placeIn(above, last);
         return to === undefined ? TREE_WORDS.reports.standsNowhere : { back, to };
       }
-      if (row.parent === null) return TREE_WORDS.reports.topLevel;
-      const parent = tree.rows.get(row.parent);
+      /** An answer is a drawing of its question, not a node of its own, so a row drawn under an
+          answer stands under the question, and the way out leads to the question's parent. */
+      const nodeAbove = (id: string | null): string | null => {
+        const found = id === null ? null : tree.rows.get(id);
+        return found?.kind === "answer" ? found.parent : id;
+      };
+      const held = nodeAbove(row.parent);
+      if (held === null) return TREE_WORDS.reports.topLevel;
+      const parent = tree.rows.get(held);
       if (parent === undefined) return TREE_WORDS.reports.standsNowhere;
-      const over = parent.parent === null ? undefined : tree.rows.get(parent.parent);
-      if (parent.parent !== null && over === undefined) return TREE_WORDS.reports.standsNowhere;
+      const out = nodeAbove(parent.parent);
+      const over = out === null ? undefined : tree.rows.get(out);
+      if (out !== null && over === undefined) return TREE_WORDS.reports.standsNowhere;
       if (!kindsUnder(over).includes(kind)) return TREE_WORDS.reports.standsNowhere;
-      const to = placeIn(parent.parent, parent.id);
+      const to = placeIn(out, parent.id);
       return to === undefined ? TREE_WORDS.reports.standsNowhere : { back, to };
     },
     [issueKey, mayWrite, tree]
