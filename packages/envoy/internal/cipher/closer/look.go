@@ -252,11 +252,11 @@ type connectionID struct {
 }
 
 func (c *Closer) take(l *look, conn *nats.Conn, asked time.Time, data []byte) {
+	arrived := c.o.Clock.Now()
 	var a answer
 	if json.Unmarshal(data, &a) != nil || a.Error != nil || a.Data == nil {
 		return
 	}
-	arrived := c.o.Clock.Now()
 	stays := make([]bool, len(l.rows))
 	for _, each := range a.Data.Connections {
 		age := a.Data.Now.Sub(each.Start)
@@ -274,7 +274,8 @@ func (c *Closer) take(l *look, conn *nats.Conn, asked time.Time, data []byte) {
 				if readAt.IsZero() {
 					readAt = l.readAt
 				}
-				if age <= row.Age+arrived.Sub(readAt) {
+				late := arrived.Sub(readAt)
+				if age <= row.Age+late && (row.Holds == nil || age <= settle+late) {
 					continue
 				}
 			}

@@ -10,7 +10,7 @@
  			row := l.rows[i]
  			if unlabelled || row.Holds != nil {
  				readAt := row.ReadAt
-@@ -279,6 +278,7 @@
+@@ -280,6 +279,7 @@
  					continue
  				}
  			}
