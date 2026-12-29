@@ -191,6 +191,24 @@ test("a gap carries the fields of its own kind alone", () => {
     expect(refused({ kind: "lost", last_lost: 1n })).toBeUndefined();
     expect(refused({ kind: "moved_2", last_lost: 1n })).toBeUndefined();
   }
+  const named: mail.SessionMailPageGap = { ...gap, kind: "lost", open_start: true };
+  const { open_start: _, ...name } = named;
+  const told = (gaps: readonly mail.SessionMailGap[]) =>
+    refusalOf(() => mail.encodeSessionReceiptRequest({ ...receipt, gaps }));
+  expect(told([named])).toContain("open_start in a receipt");
+  expect(told([name])).toBeUndefined();
+  const opened = (change: Partial<mail.SessionMailGap>) =>
+    refusalOf(() =>
+      mail.encodeSessionMailAnswer({
+        request_id,
+        result: { ...page, gaps: [{ ...named, ...change }] },
+      })
+    );
+  expect(opened({})).toBeUndefined();
+  expect(opened({ kind: "moved_2" })).toBeUndefined();
+  for (const lossless of [{ kind: "went_to", to: "ses_b" }, { kind: "went_back" }]) {
+    expect(opened(lossless)).toContain(`open_start beside a gap of the kind ${lossless.kind}`);
+  }
 });
 
 test("an encoder writes the names of a map in the order of their bytes", () => {

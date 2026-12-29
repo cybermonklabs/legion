@@ -241,6 +241,15 @@ export interface SessionMailGap {
   readonly to?: string;
 }
 
+/**
+ * A gap as a page names it. `open_start` says that nobody knows when the loss began, so that what is missing can be
+ * older than `since`. It is no part of the gap's name: a receipt is not written with it, so a host that hands a page's
+ * gap back leaves it out. A gap that lost nothing has none.
+ */
+export interface SessionMailPageGap extends SessionMailGap {
+  readonly open_start?: true;
+}
+
 /** A copy that a host handled, by its message and its number in a log. */
 export interface SessionHandled {
   readonly log_id: string;
@@ -264,7 +273,7 @@ export interface SessionMailPage {
   readonly more_mailboxes?: bigint;
   readonly more: boolean;
   readonly retry_after_ms?: number;
-  readonly gaps: readonly SessionMailGap[];
+  readonly gaps: readonly SessionMailPageGap[];
   readonly given_again: readonly SessionGivenCopy[];
   readonly host_handled?: SessionHandled;
   readonly copies: readonly SessionMailCopy[];
@@ -392,27 +401,47 @@ function readGap(reader: RecordReader): SessionMailGap {
   };
 }
 
-function readGaps(reader: RecordReader): readonly SessionMailGap[] {
+function readGaps<T>(reader: RecordReader, read: (gap: RecordReader) => T): readonly T[] {
   return reader
     .array("gaps")
-    .map((value, i) => readGap(RecordReader.of(`${reader.what} gap ${i}`, value)));
+    .map((value, i) => read(RecordReader.of(`${reader.what} gap ${i}`, value)));
 }
 
-function gapText(gap: SessionMailGap): string {
+function readPageGap(reader: RecordReader): SessionMailPageGap {
+  const gap = readGap(reader);
+  const open = !losesNothing(gap.kind) && reader.has("open_start") && reader.boolean("open_start");
+  return open ? { ...gap, open_start: true } : gap;
+}
+
+function gapTexts(gap: SessionMailGap): Field[] {
   if (gap.to !== undefined && gap.kind !== "went_to") {
     throw new Error(`to beside a gap of the kind ${gap.kind}`);
   }
   if (gap.last_lost !== undefined && losesNothing(gap.kind)) {
     throw new Error(`last_lost beside a gap of the kind ${gap.kind}`);
   }
-  return objectText([
+  return [
     ["kind", quoted(gap.kind)],
     ["session", quoted(gap.session)],
     ["mailbox_id", quoted(gap.mailbox_id)],
     ...present("last_lost", gap.last_lost, number),
     ["since", number(gap.since)],
     ...present("to", gap.to, quoted),
-  ]);
+  ];
+}
+
+function pageGapText(gap: SessionMailPageGap): string {
+  if (gap.open_start !== undefined && losesNothing(gap.kind)) {
+    throw new Error(`open_start beside a gap of the kind ${gap.kind}`);
+  }
+  return objectText([...gapTexts(gap), ...present("open_start", gap.open_start, String)]);
+}
+
+function receiptGapText(gap: SessionMailGap): string {
+  if ("open_start" in gap && gap.open_start !== undefined) {
+    throw new Error("open_start in a receipt, which names a gap without it");
+  }
+  return objectText(gapTexts(gap));
 }
 
 export function decodeSessionMailRequest(body: string | Uint8Array): SessionMailRequest {
@@ -603,7 +632,7 @@ function readPage(reader: RecordReader): SessionMailPage {
   if (through.size === 0 && !more && !waits) {
     reader.fail("the page names no mailbox, and neither more nor a wait");
   }
-  const gaps = readGaps(reader);
+  const gaps = readGaps(reader, readPageGap);
   atMost(reader, SESSION_MAIL_PAGE_MAX_GAPS, "gaps", gaps.length);
   const again = reader.array("given_again");
   atMost(reader, SESSION_MAIL_PAGE_MAX_GIVEN_AGAIN, "copies given again", again.length);
@@ -637,7 +666,7 @@ function pageText(page: SessionMailPage): string {
     ...present("more_mailboxes", page.more_mailboxes, number),
     ["more", String(page.more)],
     ...present("retry_after_ms", page.retry_after_ms, number),
-    ["gaps", list(page.gaps.map(gapText))],
+    ["gaps", list(page.gaps.map(pageGapText))],
     ["given_again", list(given)],
     ...present("host_handled", page.host_handled, (handled) => handledText(handled, page.log_id)),
     ["copies", list(page.copies.map((copy) => objectText(copyTexts(copy, page.log_id))))],
@@ -776,7 +805,7 @@ export function decodeSessionReceiptRequest(body: string | Uint8Array): SessionR
     log_id,
     places: readPlaces(reader, "places", log_id),
     handled: reader.isNull("handled") ? null : readHandled(reader, "handled", log_id),
-    gaps: readGaps(reader),
+    gaps: readGaps(reader, readGap),
     given_again: reader.array("given_again").map((value, i) => {
       const copy = RecordReader.of(`${reader.what} given_again ${i}`, value);
       return {
@@ -796,7 +825,7 @@ export function encodeSessionReceiptRequest(request: SessionReceiptRequest): str
     ["log_id", quoted(logId)],
     ["places", placesText(request.places, logId)],
     ["handled", handled === null ? "null" : handledText(handled, logId)],
-    ["gaps", list(request.gaps.map(gapText))],
+    ["gaps", list(request.gaps.map(receiptGapText))],
     [
       "given_again",
       list(
