@@ -861,26 +861,21 @@ func (s *server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 		return nil, errorf(apicode.RunReportInput, "the task launch has an invalid session, agent, or legacy start ordinal")
 	}
 	opening := taskLaunchOpeningPull(workflow, a)
-	// A prepared placement can name a pull request before Dispatch holds it.
-	if input.PullRequest > 0 && a.PreparedPlacement == nil && retainedTaskLaunch(a, number) == nil {
-		repository := input.Repository
-		if repository == "" {
-			repository = taskSourceRepository(workflow, workflowstore.PlanTask(a.Definition))
-		}
-		if known, err := s.launchPullKnown(ctx, write.tx, write.writer, workflow, a, repository, input.PullRequest); err != nil {
-			return nil, err
-		} else if !known {
-			return nil, errReportStale
-		}
+	repository := input.Repository
+	if repository == "" {
+		repository = taskSourceRepository(workflow, workflowstore.PlanTask(a.Definition))
+	}
+	if err := s.refuseUnknownLaunchPull(ctx, write.tx, write.writer, workflow, a, repository, input.PullRequest); err != nil {
+		return nil, err
 	}
 	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, number, opening, write.defaultHead)
 	if err != nil {
 		return nil, err
 	}
-	if hidden, err := s.hidesLaunchPull(ctx, write.tx, write.writer, workflow, a, placement); err != nil {
-		return nil, err
-	} else if hidden {
-		return nil, errReportStale
+	if placement.PullRequest != input.PullRequest {
+		if err := s.refuseUnknownLaunchPull(ctx, write.tx, write.writer, workflow, a, placement.Repository, placement.PullRequest); err != nil {
+			return nil, err
+		}
 	}
 	if !workflow.CheckInputRevisionMatches(a, placement) {
 		return nil, errReportStale

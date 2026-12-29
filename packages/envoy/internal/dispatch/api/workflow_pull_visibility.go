@@ -229,35 +229,37 @@ func (s *server) cutTaskWriteAnswer(ctx context.Context, q store.Queryer, writer
 	return cutWorkflowWriteAnswer(cut, answer, holds(workflow.Attempt(attempt))), nil
 }
 
-// launchPullKnown decides before the launch is stored. Its caller gives one refusal for a pull request
+// refuseUnknownLaunchPull decides before the launch is stored. It gives one refusal for a pull request
 // that Dispatch does not know and for one hidden from the daemon: a difference would tell the daemon
 // that the hidden one exists. While no row is withheld from the daemon, any number can launch.
-func (s *server) launchPullKnown(ctx context.Context, q store.Queryer, writer issueWriter, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, repository string, number int) (bool, error) {
-	if reader, held := viewerFrom(ctx); !held || access.SeesEveryRow(reader) {
-		return true, nil
+func (s *server) refuseUnknownLaunchPull(ctx context.Context, q store.Queryer, writer issueWriter, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, repository string, number int) error {
+	reader, held := viewerFrom(ctx)
+	if number <= 0 || !held || access.SeesEveryRow(reader) {
+		return nil
 	}
 	if workflow.Pull(repository, number) == nil {
 		head, err := workflowstore.ReadTaskPullHead(ctx, q, repository, number)
-		if err != nil || head.Repository == "" {
-			return false, err
+		if err != nil {
+			return err
+		}
+		if head.Repository == "" {
+			return errReportStale
 		}
 	}
-	hidden, err := s.hidesLaunchPull(ctx, q, writer, workflow, attempt, &report.Placement{Repository: repository, PullRequest: number})
-	return !hidden, err
-}
-
-func (s *server) hidesLaunchPull(ctx context.Context, q store.Queryer, writer issueWriter, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement) (bool, error) {
-	reader, _ := viewerFrom(ctx)
+	place := &report.Placement{Repository: repository, PullRequest: number}
 	cut, _, err := s.workflowPullCut(ctx, q, reader, func() (*workflowstore.TaskWorkflow, error) { return workflow, nil },
-		answerPullObservations(report.Confirmation{Placement: placement})...)
+		answerPullObservations(report.Confirmation{Placement: place})...)
 	if err != nil || cut.Empty() {
-		return false, err
+		return err
 	}
 	cut, holds, err := workflowDaemonReader(ctx, q, writer, workflow, cut)
 	if err != nil {
-		return false, err
+		return err
 	}
-	return cut.Placement(placement, holds(attempt)) == nil, nil
+	if cut.Placement(place, holds(attempt)) == nil {
+		return errReportStale
+	}
+	return nil
 }
 
 func (s *server) planAnswer(ctx context.Context, q store.Queryer, record model.PlanRecord) (model.PlanRecord, error) {

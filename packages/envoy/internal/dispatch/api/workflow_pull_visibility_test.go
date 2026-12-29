@@ -300,6 +300,37 @@ func TestWorkflowPullVisibilityALaunchOnAHiddenPullIsRefusedAsOnAnUnknownOne(t *
 	}
 }
 
+func TestWorkflowPullVisibilityARepeatedLaunchIsRefusedOnceSomethingIsHidden(t *testing.T) {
+	const unknown = 999999
+	repeat := func(number int) (code int, body string) {
+		f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
+		attempt := f.take(t, "work", f.team)
+		worker := f.worker(t, "session-repeated-launch")
+		binding := map[string]any{"team_run": f.team, "session": worker.Token, "binding_id": uuid.NewString(), "agent_key": worker.Token,
+			"repository": settlementRepo, "pull_request": number, "revision": taskWorkflowHead, "readiness_revision": f.launchRevision(t, attempt)}
+		launch := "/runs/" + attempt + "/launches/1" + durableReportBind
+		wantStatus(t, "launch while nothing is hidden", f.call(t, http.MethodPut, launch, f.daemon, binding), http.StatusOK)
+		wantStatus(t, "repeat it while nothing is hidden", f.call(t, http.MethodPut, launch, f.daemon, binding), http.StatusOK)
+		seedExec(t, f.database, "a private project of another person",
+			`insert into projects (key, name, owner, visibility, default_assignee) values ('HIDE', 'Hidden', 'alice', 'private', 'alice')`)
+		hidden := workflowstore.PullReference{Repository: settlementRepo, Number: settlementPull}
+		f.served.workflowPullVisibility = func(_ context.Context, _ store.Queryer, _ model.Viewer, asked []workflowstore.PullReference) (workflowPullSight, error) {
+			if !slices.Contains(asked, hidden) {
+				return workflowPullSight{}, nil
+			}
+			return workflowPullSight{Hidden: []workflowstore.PullReference{hidden}}, nil
+		}
+		t.Cleanup(func() { f.served.workflowPullVisibility = nil })
+		answer := f.call(t, http.MethodPut, launch, f.daemon, binding)
+		return answer.Code, answer.Body.String()
+	}
+	hiddenCode, hiddenBody := repeat(settlementPull)
+	absentCode, absentBody := repeat(unknown)
+	if hiddenCode != http.StatusConflict || hiddenCode != absentCode || hiddenBody != absentBody {
+		t.Fatalf("the hidden pull answers %d %s, the unknown one %d %s", hiddenCode, hiddenBody, absentCode, absentBody)
+	}
+}
+
 func TestWorkflowPullVisibilityAnUnknownPullLaunchesWhileNothingIsPrivate(t *testing.T) {
 	const unknown = 999999
 	f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
