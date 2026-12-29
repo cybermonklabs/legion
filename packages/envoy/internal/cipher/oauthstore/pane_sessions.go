@@ -149,9 +149,6 @@ func (s *Store) RegisterPaneSession(ctx context.Context, registrant PaneRegistra
 func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant, session, jkt string, generation int64) (PaneSessionRegistration, error) {
 	machine := registrant.Machine
 	if registrant.Hold != nil {
-		if err := s.lockSessionHold(ctx, session); err != nil {
-			return PaneSessionRegistration{}, err
-		}
 		held, err := s.paneSessionHold(ctx, session)
 		if err != nil {
 			return PaneSessionRegistration{}, err
