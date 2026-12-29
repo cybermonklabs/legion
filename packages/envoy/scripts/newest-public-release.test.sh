@@ -50,6 +50,16 @@ jq -n --arg tag "$tag" --argjson draft "$draft" --argjson prerelease "$prereleas
 SH
 cat >"$work/bin/go" <<'SH'
 #!/usr/bin/env bash
+if [[ $1 == -C ]]; then
+  module=$2
+  until [[ -f $module/go.mod || $module == / ]]; do module=$(dirname "$module"); done
+  case "${*:3}" in
+    'env GOMOD') [[ -f $module/go.mod ]] && echo "$module/go.mod" || echo /dev/null ;;
+    'list -m -f {{.Path}}') sed -n 's/^module //p' "$module/go.mod" | grep . ;;
+    *) exit 1 ;;
+  esac
+  exit
+fi
 printf '%s %s\n' "${*: -1}" "$(cat release.txt)" >>"$GO_CALLS"
 [[ ${*: -1} == ./cmd/released-scalar-client-probe ]] || exit 1
 while [[ $1 != -o ]]; do shift; done
@@ -106,6 +116,9 @@ echo "  broker 1: api 127.0.0.1:1, proxy 127.0.0.1:2, pid $$, log /dev/null"
 echo "  airlock's stack and the one to export."
 exec sleep 300
 SH
+
+printf 'module github.com/sjawhar/envoy\n\ngo 1.24\n' >packages/envoy/go.mod
+git add packages/envoy/go.mod
 
 commit() {
   printf '%s\n' "$1" >packages/envoy/release.txt
