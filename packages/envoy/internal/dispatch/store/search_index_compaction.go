@@ -22,6 +22,11 @@ import (
 // snapshot and a concurrent index build of any table waits for every older snapshot no longer than
 // that. The minute between the two is for the clean-up: a step that its limit ends gives back the
 // pages it wrote before its transaction ends.
+//
+// No limit holds for the whole step. This one holds for each of its statements alone,
+// SearchIndexStepLockTimeout for each lock wait and SearchIndexStepIdleTimeout for each gap between
+// two statements, so in a rare case a step lasts longer than such a build waits, and the build
+// gives up.
 const SearchIndexStepTimeout = 4 * time.Minute
 
 // SearchIndexStepLockTimeout bounds each lock wait of a step, of which two matter.
@@ -67,33 +72,65 @@ var ErrSearchIndexStepBusy = errors.New("a search index compaction step waited f
 var ErrSearchIndexStepCut = errors.New("a search index compaction step was cut off and lost its join")
 
 // SearchIndexLevels is one bm25 index of search_items: its name, and its segments at each level (nil
-// for an index that is not valid, ready and live).
+// for an index that is not valid, ready and live), or the error for which they could not be counted.
 type SearchIndexLevels struct {
 	Index  string
 	Levels []int32
+	Err    error `db:"-"`
 }
 
-const searchIndexLevelsQuery = `
-	select c.relname,
-	       case when ` + searchIndexReadable + ` then bm25_level_counts(c.oid::regclass) end
+const searchBM25IndexesFrom = `
 	  from pg_index i
 	  join pg_class c on c.oid = i.indexrelid
 	  join pg_am a on a.oid = c.relam
-	 where i.indrelid = 'search_items'::regclass and a.amname = 'bm25'
+	 where i.indrelid = 'search_items'::regclass and a.amname = 'bm25'`
+
+const searchBM25IndexesExcept = searchBM25IndexesFrom + `
+	   and c.relname <> all(coalesce($1::text[], '{}'))
 	 order by c.relname`
 
-// SearchIndexLevels reads every bm25 index of search_items, in the order of their names. It reads one
-// page of each. It needs the extension pg_textsearch (RankerBM25).
-func (s *Store) SearchIndexLevels(ctx context.Context) ([]SearchIndexLevels, error) {
-	rows, err := s.Pool.Query(ctx, searchIndexLevelsQuery)
-	if err != nil {
-		return nil, fmt.Errorf("read the bm25 indexes of search_items: %w", err)
+const searchIndexLevelsSelect = `
+	select c.relname,
+	       case when ` + searchIndexReadable + ` then bm25_level_counts(c.oid::regclass) end`
+
+const searchIndexLevelsQuery = searchIndexLevelsSelect + searchBM25IndexesExcept
+
+const searchIndexLevelsOfQuery = searchIndexLevelsSelect + searchBM25IndexesFrom + ` and c.relname = $1::text`
+
+const searchIndexNamesQuery = `
+	select c.relname` + searchBM25IndexesExcept
+
+// SearchIndexLevels reads every bm25 index of search_items but those that except names, in the order
+// of their names. It reads one page of each. It needs the extension pg_textsearch (RankerBM25).
+//
+// It reads them in one statement, which fails for all of them where one cannot be counted. Then it
+// reads them one at a time, and an index that fails alone has its error in Err.
+func (s *Store) SearchIndexLevels(ctx context.Context, except ...string) ([]SearchIndexLevels, error) {
+	row := pgx.RowToStructByPos[SearchIndexLevels]
+	levels, err := collectBM25Indexes(ctx, s.Pool, searchIndexLevelsQuery, except, row)
+	if err == nil {
+		return levels, nil
 	}
-	levels, err := pgx.CollectRows(rows, pgx.RowToStructByPos[SearchIndexLevels])
-	if err != nil {
-		return nil, fmt.Errorf("read the bm25 indexes of search_items: %w", err)
+	names, namesErr := collectBM25Indexes(ctx, s.Pool, searchIndexNamesQuery, except, pgx.RowTo[string])
+	if namesErr != nil || len(names) == 0 {
+		return nil, fmt.Errorf("read the bm25 indexes of search_items: %w", errors.Join(err, namesErr))
+	}
+	for _, name := range names {
+		read, err := collectBM25Indexes(ctx, s.Pool, searchIndexLevelsOfQuery, name, row)
+		if err != nil {
+			read = []SearchIndexLevels{{Index: name, Err: fmt.Errorf("count the segments of %s: %w", name, err)}}
+		}
+		levels = append(levels, read...)
 	}
 	return levels, nil
+}
+
+func collectBM25Indexes[T any](ctx context.Context, pool *Pool, query string, argument any, row pgx.RowToFunc[T]) ([]T, error) {
+	rows, err := pool.Query(ctx, query, argument)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, row)
 }
 
 // SearchIndexOwesJoin is whether a step would join segments of the bm25 index of search_items named
