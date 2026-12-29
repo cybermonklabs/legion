@@ -1444,6 +1444,8 @@ source "$here/standins.sh"
 source "$here/prewindow.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/cilane.sh disable=SC1091 # followed under shellcheck -x
 source "$here/cilane.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/held.sh disable=SC1091 # followed under shellcheck -x
+source "$here/held.sh"
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   case ${1:-} in
@@ -1457,7 +1459,7 @@ fi
 export LC_ALL=C TZ=UTC
 
 CLUSTER_ROOT=${LOADTEST_CLUSTER_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest-cluster}
-JOB_DEADLINE_SECONDS=${LOADTEST_JOB_DEADLINE_SECONDS:-} RUNNER_DEADLINE_SECONDS=43200 JOB_STARTED=$EPOCHSECONDS
+JOB_DEADLINE_SECONDS=${LOADTEST_JOB_DEADLINE_SECONDS:-} RUNNER_DEADLINE_SECONDS=43200 JOB_STARTED=${LOADTEST_JOB_STARTED:-$EPOCHSECONDS}
 COPY_PROBE_SECONDS=5400 COPY_SEED_FINISH_SECONDS=2400 COPY_RANK_COPY_SECONDS=5400 COPY_END_ROLL_SECONDS=1800
 job_pod_deadline() {
   if [[ " prepare derive shape calibrate tenfold all up " == *" ${CMD:-} "* ]] && [ -n "$JOB_DEADLINE_SECONDS" ]; then
@@ -2043,7 +2045,7 @@ production_file() {
 declare -A PLACEHOLDER_KIND=(
   [NAMESPACE]=namespace [RUN_ID]=run [STORAGE_CLASS]=storage_class [OIDC_ISSUER]=issuer
   [ENVOY_IMAGE]=image [LISTENER_IMAGE]=image [PG_IMAGE]=image [PG_EXTENSIONS_IMAGE]=image [SOCAT_IMAGE]=image [RUNNER_IMAGE]=image
-  [PG_TIER]=tier [PG_CPU]=cpu [PG_MEMORY]=memory [PG_VOLUME]=volume [NATS_CLAIM]=volume
+  [PG_TIER]=tier [PG_CPU]=cpu [PG_MEMORY]=memory [PG_VOLUME]=volume [PG_DATA_SNAPSHOT]=pod [NATS_CLAIM]=volume
   [PG_MAX_CONNECTIONS]=pg_setting [PG_SHARED_BUFFERS]=pg_setting [PG_EFFECTIVE_CACHE_SIZE]=pg_setting
   [PG_WORK_MEM]=pg_setting [PG_MAINTENANCE_WORK_MEM]=pg_setting [PG_MAX_WAL_SIZE]=pg_setting
   [PG_PASSWORD]=hex [DISPATCH_TOKEN]=hex [LISTENER_TOKEN]=hex [SIGNING_KEY]=hex [PUSH_VAPID_KEY]=vapid_key [ACCOUNT_JWT]=jwt
@@ -2070,7 +2072,7 @@ for setting in "${POOL_SETTINGS[@]}"; do PLACEHOLDER_KIND[$setting]=pool_size; d
 unset setting
 
 LABEL_PLACEHOLDERS=" DISPATCH_BUILD PG_COMPUTE_CLASS "
-OPTIONAL_PLACEHOLDERS=" DISPATCH_ROLES DISPATCH_MIGRATE_STEP DISPATCH_FINAL_METRICS_LOG DISPATCH_OUTBOX_LANE_WINDOW ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
+OPTIONAL_PLACEHOLDERS=" PG_DATA_SNAPSHOT DISPATCH_ROLES DISPATCH_MIGRATE_STEP DISPATCH_FINAL_METRICS_LOG DISPATCH_OUTBOX_LANE_WINDOW ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
 OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS "
 BILLING_LABEL_MARKER='^([[:blank:]]*)[-A-Za-z0-9_.\/]+: __OMP_SESSION__$'
 
@@ -2194,7 +2196,7 @@ manifest_values() {
     "PG_IMAGE=\(.images.postgres)", "PG_EXTENSIONS_IMAGE=\(.images.postgres_extensions // $pg_extensions)",
     "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)", "RUNNER_CPU=\(.runner_cpu // $runner_cpu)", "RUNNER_MEMORY=\(.runner_memory // $runner_memory)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
-    "PG_VOLUME=\(.postgres.volume)", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
+    "PG_VOLUME=\(.postgres.volume)", "PG_DATA_SNAPSHOT=\(.from_snapshot // "")", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
     "NATS_CLAIM=\(.hub_claim_gi // $hub_claim_default)Gi", "RUNNER_DEADLINE=\(.runner_deadline_seconds // $runner_deadline)",
     "PG_MAX_CONNECTIONS=\(.postgres.settings.max_connections)",
     "PG_SHARED_BUFFERS=\(.postgres.settings.shared_buffers)",
@@ -3667,6 +3669,8 @@ copy_migrate_stage() {
   for log in $(state '(.migrate_jobs // {})[] | .log'); do
     cp -- "$RUN_DIR/logs/$log" "$RUN_DIR/stage-logs/copy-$log" ||
       die "copy: keeping the migrate Job's log $log beside the copy's stage times failed"
+    runner_exec mkdir -p "$STAGE_LOG_DIR" || die "copy: mkdir $STAGE_LOG_DIR in the runner failed"
+    runner_put "$RUN_DIR/stage-logs/copy-$log" "$STAGE_LOG_DIR/copy-$log"
   done
   state_set '.copy.migrate_jobs = ((.migrate_jobs // {}) | map_values(.log = "copy-" + .log))'
 }
@@ -3819,8 +3823,15 @@ restore_pod_wait() {
   done
 }
 
-restore_run() {
-  local bucket=$1 prefix=$2 sa=$3 jobs=$4 stage=$5 values=() text job pod log rc=0 record size gib need claim volume
+RESTORE_FINISH_SECONDS=14400
+
+restore_recorded() {
+  psql_at dispatch "select case when to_regclass('loadtest_restore.source') is not null then 'finished'
+    when to_regclass('loadtest_restore.loaded') is not null then 'loaded' else 'none' end"
+}
+
+restore_load() {
+  local bucket=$1 prefix=$2 sa=$3 jobs=$4 stage=$5 values=() text job pod log rc=0 recorded
   log=$RUN_DIR/logs/restore.log
   text=$(manifest_values) || die "restore: reading state.json's values for manifests/restore.yaml failed, so nothing was changed"
   mapfile -t values <<<"$text"
@@ -3829,8 +3840,8 @@ restore_run() {
     die "restore: rendering manifests/restore.yaml failed, so nothing was changed"
   note "restore: stopping Dispatch and the listener, and making database dispatch empty"
   stop_copy
-  # shellcheck disable=SC2016 # $t is jq's variable
-  state_set '.restore = {started_at: $t}' --arg t "$(utc_now)"
+  # shellcheck disable=SC2016 # $t and $b are jq's variables
+  state_set '.restore = {started_at: $t, bucket: $b}' --arg t "$(utc_now)" --arg b "$bucket"
   psql_write postgres 'drop database if exists dispatch with (force)' >/dev/null ||
     die "restore: dropping database dispatch failed"
   psql_write postgres 'create database dispatch owner dispatch' >/dev/null ||
@@ -3861,20 +3872,38 @@ cat >"$f" || exit 1
     <<<"host=postgres.$NS.svc port=5432 user=dispatch password='$(state .secrets.pg_password)' dbname=dispatch sslmode=disable" ||
     rc=$?
   restore_delete
-  ((rc == 0)) || die "restore: loadgen restore ended with $rc; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+  ((rc != 0)) || return 0
+  recorded=$(restore_recorded) || recorded=none
+  [ "$recorded" != none ] ||
+    die "restore: loadgen restore ended with $rc; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+  note "restore: loadgen restore ended with $rc after it had loaded the dump, so only its finish is left; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+}
 
+restore_finish() {
+  local recorded record size gib need claim volume
+  recorded=$(restore_recorded) || die "restore: reading what the restore recorded in the database failed"
+  case $recorded in
+    finished) ;;
+    loaded)
+      note "restore: analyzing the loaded database and recording its source (loadgen restore -finish)"
+      put_loadgen
+      copy_detached restore-finish "$RESTORE_FINISH_SECONDS" "loadgen restore -finish" \
+        "$(printf '# restore-finish\n%s\n/work/loadgen restore -finish -dsn-file "$f"\n' "$COPY_DSN_ENV_PREFIX")"
+      ;;
+    *) die "restore: the database records no finished load of a dump, so there is nothing to finish; restore the dump again" ;;
+  esac
   psql_write dispatch 'create extension if not exists pg_stat_statements' >/dev/null ||
     die "restore: create extension pg_stat_statements in the restored database failed"
   record=$(psql_at dispatch 'select record::text from loadtest_restore.source') ||
     die "restore: reading the source the restore recorded (loadtest_restore.source) failed"
   size=$(psql_at dispatch "select pg_database_size('dispatch')") || die "restore: reading database dispatch's size failed"
   gib=$(awk -v b="$size" 'BEGIN { printf "%.1f", b / 1073741824 }')
-  # shellcheck disable=SC2016 # $r, $b, $p, $t and $z are jq variables
-  state_set '.restore = {bucket: $b, dump_prefix: $p, snapshot: ($r | fromjson | .snapshot_time),
+  # shellcheck disable=SC2016 # $r, $t and $z are jq variables
+  state_set '.restore = {bucket: .restore.bucket, dump_prefix: ($r | fromjson | .dump_prefix), snapshot: ($r | fromjson | .snapshot_time),
       build_started_at: ($r | fromjson | .build_started_at), dump_server_version: ($r | fromjson | .dump_server_version),
       copy_server_version: ($r | fromjson | .copy_server_version), restored_at: $t, size_bytes: ($z | tonumber),
       stages: ($r | fromjson | .stages // [])}' \
-    --arg r "$record" --arg b "$bucket" --arg p "$prefix" --arg t "$(utc_now)" --arg z "$size"
+    --arg r "$record" --arg t "$(utc_now)" --arg z "$size"
   note "restore done: the dump's snapshot $(state .restore.snapshot), the restore's start $(state .restore.build_started_at); database dispatch is $gib GiB"
   note "restore stages: $(state '[.restore.stages[] | "\(.name) from \(.started_at) to \(.ended_at), \(.bytes) bytes"] | join("; ")')"
 
@@ -3931,9 +3960,22 @@ copy_script() {
   printf '%sDSN_DBNAME=%s\n%s\n/work/loadgen copy %s%s %s\n' "$mark" "$db" "$COPY_DSN_ENV_PREFIX" "$headp" "$COPY_TARGET" "$tail"
 }
 
+runner_runs() {
+  local said
+  # shellcheck disable=SC2016 # expanded by the runner's sh
+  said=$(kube_read exec "$RUNNER_POD" -c runner -- sh -c 'f=/work/logs/$1; [ ! -e "$f.rc" ] && read -r pid <"$f.pid" && kill -0 "$pid" && echo runs' sh "$1" 2>/dev/null) || said=""
+  [ "$said" = runs ]
+}
+
+COPY_RESUME=false
+
 copy_detached() {
   local name=$1 timeout=$2 desc=$3 script=$4 rc
-  runner_start "$name" sh -c "$script" sh
+  if "$COPY_RESUME" && runner_runs "$name"; then
+    note "copy --resume: $desc still runs in the runner, so this waits for it and starts no second one"
+  else
+    runner_start "$name" sh -c "$script" sh
+  fi
   rc=$(runner_wait "$name" "$timeout")
   [ "$rc" = 0 ] || die "copy: $desc ended with $rc; see $RUN_DIR/logs/$name.log"
 }
@@ -3941,6 +3983,18 @@ copy_detached() {
 seed_finish_script() {
   # shellcheck disable=SC2016 # $f is the runner's sh variable
   printf '# %s\n%s\n/work/loadgen seed-finish -pg-file "$f" -timeout 15m -skip-tree-fill\n' "$1" "$COPY_DSN_ENV_PREFIX"
+}
+
+copy_once() {
+  local name=$1 ended
+  ended=$(state ".copy_stages[\"$name\"] // empty")
+  if [ -n "$ended" ]; then
+    note "copy --resume: $name ended at $ended, so it is not run again"
+    return 0
+  fi
+  copy_detached "$@"
+  # shellcheck disable=SC2016 # $n and $t are jq's variables
+  state_set '.copy_stages[$n] = $t' --arg n "$name" --arg t "$(utc_now)"
 }
 
 copy_rank_clone_done() {
@@ -3983,7 +4037,7 @@ copy_multiple_flags() {
 copy_run() {
   local private=$3 resume=$4 snapshot=$5 build_start=$6 replay_seconds=$9 rc=0 script tail write_targets="" source_flags="" key private_count=0 pg_since
   local end_at end_by multiply_limit=86400 migrate reserve parts
-  COPY_MULTIPLE=$1 COPY_BASELINES=$2
+  COPY_MULTIPLE=$1 COPY_BASELINES=$2 COPY_RESUME=$resume
   pg_since=$(utc_now)
   pg_log_follow_start "$RUN_DIR/stage-logs/postgres-copy.log" "$pg_since"
   [ -z "${7:-}" ] || write_targets=" -write-targets-from $7 -write-targets-to $8"
@@ -3993,8 +4047,9 @@ copy_run() {
   ensure_daemons
   put_loadgen
   # shellcheck disable=SC2016 # $s, $b and $m are jq variables
-  state_set '.copy = {snapshot: (if $s == "" then null else $s end), build_start: (if $b == "" then null else $b end), multiple: ($m | tonumber)}' \
-    --arg s "$snapshot" --arg b "$build_start" --arg m "$COPY_MULTIPLE"
+  state_set '.copy = {snapshot: (if $s == "" then null else $s end), build_start: (if $b == "" then null else $b end), multiple: ($m | tonumber)}
+      | .copy_stages = (if $r then .copy_stages // {} else {} end)' \
+    --arg s "$snapshot" --arg b "$build_start" --arg m "$COPY_MULTIPLE" --argjson r "$resume"
 
   copy_guard copy ", so no Dispatch was scaled above 0; its message is above"
   dispatch_stop
@@ -4003,6 +4058,7 @@ copy_run() {
   if "$resume" && copy_rank_clone_done; then
     note "copy --resume: the source's ranking is already in the step directory ($COPY_DIR), so step 2 is skipped"
   else
+    ! "$resume" || delete_dispatch_rank
     note "copy: making the ranking copy $COPY_RANK_DB of the source (loadgen copy -make-rank-copy)"
     copy_detached copy-rank-make 14400 "loadgen copy -make-rank-copy" "$(copy_script copy-rank-make dispatch -make-rank-copy "")"
     copy_guard copy ", so dispatch-rank was not applied; its message is above" "$COPY_RANK_DB"
@@ -4038,20 +4094,20 @@ copy_run() {
     note "copy: the multiply must end by $end_by, $reserve s before this Job's deadline, which the steps after it need: $parts; it stops before a replica that would end it later (loadgen copy -end-by)"
     tail+=" -end-by $end_by"
   fi
-  copy_detached copy-multiply "$multiply_limit" "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
+  copy_once copy-multiply "$multiply_limit" "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
 
   github_fake_start
   dispatch_start
   check_stream_replicas
   note "copy: writing the probe projects through the copy's Dispatch (loadgen copy -probe-projects)"
   script=$(copy_script copy-probe dispatch -probe-projects "-server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
-  copy_detached copy-probe "$COPY_PROBE_SECONDS" "loadgen copy -probe-projects" "$script"
+  copy_once copy-probe "$COPY_PROBE_SECONDS" "loadgen copy -probe-projects" "$script"
   note "copy: finishing the seed on the copy (loadgen seed-finish)"
-  copy_detached copy-seed-finish "$COPY_SEED_FINISH_SECONDS" "loadgen seed-finish" "$(seed_finish_script copy-seed-finish)"
+  copy_once copy-seed-finish "$COPY_SEED_FINISH_SECONDS" "loadgen seed-finish" "$(seed_finish_script copy-seed-finish)"
 
   note "copy: ranking the copy through the copy's Dispatch (loadgen copy -rank -rank-side copy)"
   script=$(copy_script copy-rank-copy dispatch "-rank -rank-side copy" "-server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
-  copy_detached copy-rank-copy "$COPY_RANK_COPY_SECONDS" "loadgen copy -rank -rank-side copy" "$script"
+  copy_once copy-rank-copy "$COPY_RANK_COPY_SECONDS" "loadgen copy -rank -rank-side copy" "$script"
   pg_stage_log copy "$pg_since"
   copy_migrate_stage
   note "copy done: copy.json, copy-steps.json, census-<snapshot>.md and the two rankings are in the runner pod at $COPY_DIR; replay-mix's replay_collect and replay_judge (loadgen job-files) write them to the Job's log (the Job has no Dispatch credential to upload them)"
@@ -6337,6 +6393,7 @@ up_run() {
     ((${pg_volume%Gi} <= PG_VOLUME_MAX_GI)) ||
       die "up: the claim for a ${OPT[source-size-gib]} GiB source at multiple $UP_CLAIM_MULTIPLE with 30% free is $pg_volume, more than the ${PG_VOLUME_MAX_GI}Gi the namespace's quota leaves for the Postgres claim (requests.storage ${PG_QUOTA_STORAGE_GI}Gi, of which the hub's ${#HUB_PODS[@]} claims of ${HUB_CLAIM_GI}Gi take ${hub_claims}Gi)${HUB_CLAIM_WHY}"
   fi
+  [ -z "${OPT[from-snapshot]:-}" ] || pg_volume=$(snapshot_volume "${OPT[from-snapshot]}") || exit 1
   valid volume "$pg_volume" ||
     die "up: --pg-volume '$pg_volume' is not a whole number of Gi (for example $PG_VOLUME_DEFAULT)"
   ((${pg_volume%Gi} <= PG_VOLUME_MAX_GI)) ||
@@ -6537,11 +6594,7 @@ up_run() {
   # shellcheck disable=SC2016 # $c, $r and $d are jq's variables
   state_set '.hub_claim_gi = $c | .runner_deadline_seconds = $r | .named_days = $d' \
     --argjson c "$HUB_CLAIM_GI" --argjson r "$(job_pod_deadline "$RUNNER_DEADLINE_SECONDS")" --argjson d "$named_days"
-  local sample
-  for sample in chat gateway broker merge-window identity file-store; do
-    [ -z "${OPT[$sample-sample]:-}" ] || install -m 600 -- "${OPT[$sample-sample]}" "$RUN_DIR/tmp/$sample-sample.json" ||
-      die "up: copying --$sample-sample into $RUN_DIR/tmp failed"
-  done
+  run_samples_put
   if [ -n "$GITHUB_FAKE_LATENCY" ]; then
     # shellcheck disable=SC2016 # $l, $i, $c, $k and $w are jq's variables
     state_set '.github_fake = {latency: $l, image: $i, client_id: $c, cancel_client_id: $cc, repos: null} | .secrets.github_app_pem_b64 = $k | .secrets.cancel_app_pem_b64 = $ck | .secrets.github_webhook_secret = $w' \
@@ -6588,6 +6641,8 @@ up_run() {
     state_set '.browsertype = {commit: $c, sha256: $s}' --arg c "$bt_commit" --arg s "$(sha256_of "$BROWSERTYPE_BIN")"
   fi
 
+  # shellcheck disable=SC2016 # $n is jq's variable
+  [ -z "${OPT[from-snapshot]:-}" ] || state_set '.from_snapshot = $n' --arg n "${OPT[from-snapshot]}"
   note "installing the copy in $NS"
   apply_manifest secrets.yaml.tmpl
   migrate_probe_start "$dispatch_image"
@@ -6623,8 +6678,12 @@ up_run() {
     start_daemon sampler
     note "the copy is up: run $RUN, the database is outside the pod at $CS_HOST:$CS_PORT (instance $CS_INSTANCE, login Secret $CS_LOGIN_SECRET); Dispatch stays at 0 replicas until cluster.sh copy scales it up after its own guard"
   else
-    start_copy
-    check_dispatch_identity
+    if [ -n "${OPT[from-snapshot]:-}" ]; then
+      snapshot_adopt
+    else
+      start_copy
+      check_dispatch_identity
+    fi
     [ -n "$IN_CLUSTER" ] || put_executable "$STORED_ORDER_BIN" /work/envoy-dispatch
     [ -z "$bt_commit" ] || put_executable "$BROWSERTYPE_BIN" /work/browsertype
     save_pg_settings "$RUN_DIR/postgres-settings.txt"
@@ -7028,8 +7087,16 @@ dump_stage_room() {
 }
 
 cmd_restore() {
-  parse "namespace run dump-bucket dump-prefix restore-service-account jobs dump-stage-gib" "" "$@"
+  parse "namespace run dump-bucket dump-prefix restore-service-account jobs dump-stage-gib" "finish" "$@"
   positional 0 "no positional arguments"
+  if [ -n "${OPT[finish]:-}" ]; then
+    [ -z "${OPT[dump-bucket]:-}${OPT[dump-prefix]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}${OPT[dump-stage-gib]:-}" ] ||
+      die "restore: --finish loads nothing, so it takes no --dump-bucket, --dump-prefix, --restore-service-account, --jobs or --dump-stage-gib"
+    use_run
+    require_own_issuer
+    restore_finish
+    return
+  fi
   local bucket=${OPT[dump-bucket]:-} prefix=${OPT[dump-prefix]:-} sa=${OPT[restore-service-account]:-$RESTORE_SERVICE_ACCOUNT_DEFAULT}
   local jobs=${OPT[jobs]:-4} stage=${OPT[dump-stage-gib]:-}
   [ -n "$bucket" ] || die "restore: --dump-bucket <bucket> is required: the bucket the dump Job writes"
@@ -7044,7 +7111,8 @@ cmd_restore() {
   [ "$(state '.database // "incluster"')" = incluster ] ||
     die "restore: run $RUN's database is outside the pod (--database cloudsql); restore loads the copy's Postgres pod only"
   dump_stage_room restore "$stage" "$(state .postgres.volume)" "$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI")"
-  restore_run "$bucket" "$prefix" "$sa" "$jobs" "$stage"
+  restore_load "$bucket" "$prefix" "$sa" "$jobs" "$stage"
+  restore_finish
 }
 
 cmd_copy() {
@@ -8851,19 +8919,21 @@ reuse_copy_run() {
 }
 
 reuse_check_complete() {
-  local copy_id=$1 script
+  local copy_id=$1 who=${2:-start --reuse-copy} script
   copy_load_state
   # shellcheck disable=SC2016 # expanded by the runner's sh
   script=$(copy_script "" dispatch -check-complete '-copy-id "$1"')
-  runner_check "start --reuse-copy: checking copy $copy_id is complete on the run's database (loadgen copy -check-complete)" \
-    "start --reuse-copy: copy $copy_id is not a complete copy on the run's database" \
+  runner_check "$who: checking copy $copy_id is complete on the run's database (loadgen copy -check-complete)" \
+    "$who: copy $copy_id is not a complete copy on the run's database" \
     ": a foreign or unfinished copy is refused and no Dispatch is scaled up; its message is above" \
     "$script" "$copy_id"
 }
 
 cmd_tenfold() {
-  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs dump-stage-gib multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name title-check-accept $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed" "$@"
+  local args=("$@")
+  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs dump-stage-gib multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name title-check-accept take-over snapshot-class from-snapshot $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed hold-before-window" "$@"
   positional 0 "no positional arguments"
+  [ -z "${LOADTEST_TENFOLD_WINDOW:-}" ] || held_window_options
   local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} database=${OPT[database]:-incluster}
   local private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} build=${OPT[build-start]:-} snapshot build_start=""
   local bucket=${OPT[dump-bucket]:-} prefix=${OPT[dump-prefix]:-} sa=${OPT[restore-service-account]:-$RESTORE_SERVICE_ACCOUNT_DEFAULT} jobs=${OPT[jobs]:-4}
@@ -8892,6 +8962,8 @@ cmd_tenfold() {
       die "tenfold: --background-multiple ${OPT[background-multiple]} writes each phase item to that many replicas, and --seed copies the seed at --seed-multiple $seed_multiple; give a --seed-multiple of at least ${OPT[background-multiple]}"
     [ -z "$seed_image" ] || valid image "$seed_image" ||
       die "tenfold: --seed-image '$seed_image' is not registry/repository@sha256:<digest>"
+    [ -z "${OPT[from-snapshot]:-}${OPT[snapshot-class]:-}${OPT[take-over]:-}${OPT[hold-before-window]:-}" ] ||
+      die "tenfold: --seed takes no --from-snapshot, --snapshot-class, --take-over or --hold-before-window: its copy is made again in minutes"
     [ -n "${OPT[github-fake]:-}" ] && [ -n "${OPT[merges-per-day]:-}" ] ||
       die "tenfold: --seed stages stored pull requests for delivery reconcile's attribution pass in the window, which runs only on a copy with a GitHub App and delivery settings: give --github-fake and --merges-per-day"
     OPT[multiple]=$seed_multiple
@@ -8899,21 +8971,32 @@ cmd_tenfold() {
     OPT[private-projects]=$private
   else
     [ -z "$seed_multiple$seed_image" ] || die "tenfold: --seed-multiple and --seed-image belong to --seed"
+    [ "$database" = incluster ] || [ -z "${OPT[from-snapshot]:-}${OPT[snapshot-class]:-}${OPT[take-over]:-}${OPT[hold-before-window]:-}" ] ||
+      die "tenfold: --from-snapshot, --snapshot-class, --take-over and --hold-before-window are of a copy in the Postgres pod, not of --database $database"
     case $database in
       incluster)
         [ -z "$reuse" ] || die "tenfold: --reuse-copy reuses a finished copy on a database outside the pod; the copy's Postgres pod is new in every run"
         [ -z "$recovery" ] || die "tenfold: --recovery-point is for a source no restore loaded; on the copy's Postgres pod the copy reads the restored dump's snapshot"
         [ -z "$build" ] || die "tenfold: --build-start is for a source no restore loaded; on the copy's Postgres pod the restore's start is the start of the copy's build"
-        [ -n "$bucket" ] || die "tenfold: --dump-bucket <bucket> is required: the bucket the dump Job writes, unless --seed seeds the copy"
-        valid bucket "$bucket" || die "tenfold: --dump-bucket '$bucket' is not a bucket name"
-        [ -n "$prefix" ] || die "tenfold: --dump-prefix dumps/<snapshot time>/ is required: the dump's prefix in the bucket"
-        valid dump_prefix "$prefix" || die "tenfold: --dump-prefix '$prefix' is not a path of the bucket (for example dumps/2026-12-19T03:00:00Z/)"
-        valid pod "$sa" || die "tenfold: --restore-service-account '$sa' is not a ServiceAccount name"
-        [[ $jobs =~ ^[1-9][0-9]?$ ]] || die "tenfold: --jobs '$jobs' is not a whole number from 1 to 99: pg_restore's parallel jobs"
-        dump_stage_check tenfold "${OPT[dump-stage-gib]:-}"
-        if [ -z "${OPT[pg-volume]:-}" ]; then
-          OPT[source-size-gib]=${OPT[source-size-gib]:-$SOURCE_SIZE_GIB_DEFAULT}
-          OPT[claim-multiple]=${OPT[claim-multiple]:-$TENFOLD_CLAIM_MULTIPLE}
+        if [ -n "${OPT[from-snapshot]:-}" ]; then
+          [ -z "$bucket$prefix${OPT[restore-service-account]:-}${OPT[jobs]:-}${OPT[dump-stage-gib]:-}${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private${OPT[source-size-gib]:-}${OPT[claim-multiple]:-}${OPT[pg-volume]:-}${OPT[snapshot-class]:-}" ] ||
+            die "tenfold: --from-snapshot starts from a finished copy, so it takes no flag of the dump, the multiple, the private projects, the claim's size or a new snapshot"
+          valid pod "${OPT[from-snapshot]}" || die "tenfold: --from-snapshot '${OPT[from-snapshot]}' is no name of a VolumeSnapshot"
+          OPT[private-projects]=none
+          private=none
+        else
+          [ -z "${OPT[snapshot-class]:-}" ] || valid pod "${OPT[snapshot-class]}" || die "tenfold: --snapshot-class '${OPT[snapshot-class]}' is no name of a VolumeSnapshotClass"
+          [ -n "$bucket" ] || die "tenfold: --dump-bucket <bucket> is required: the bucket the dump Job writes, unless --seed seeds the copy"
+          valid bucket "$bucket" || die "tenfold: --dump-bucket '$bucket' is not a bucket name"
+          [ -n "$prefix" ] || die "tenfold: --dump-prefix dumps/<snapshot time>/ is required: the dump's prefix in the bucket"
+          valid dump_prefix "$prefix" || die "tenfold: --dump-prefix '$prefix' is not a path of the bucket (for example dumps/2026-12-19T03:00:00Z/)"
+          valid pod "$sa" || die "tenfold: --restore-service-account '$sa' is not a ServiceAccount name"
+          [[ $jobs =~ ^[1-9][0-9]?$ ]] || die "tenfold: --jobs '$jobs' is not a whole number from 1 to 99: pg_restore's parallel jobs"
+          dump_stage_check tenfold "${OPT[dump-stage-gib]:-}"
+          if [ -z "${OPT[pg-volume]:-}" ]; then
+            OPT[source-size-gib]=${OPT[source-size-gib]:-$SOURCE_SIZE_GIB_DEFAULT}
+            OPT[claim-multiple]=${OPT[claim-multiple]:-$TENFOLD_CLAIM_MULTIPLE}
+          fi
         fi
         ;;
       cloudsql)
@@ -8956,10 +9039,18 @@ cmd_tenfold() {
   replay_mix_validate_arms
   ci_lane_builds_check tenfold "${OPT[dispatch-commit]:-}"
   OPT[database]=$database
+  if [ -n "${LOADTEST_TENFOLD_STEP:-}" ]; then
+    held_step_run
+    return
+  fi
   hub_claim_inputs
   hub_claim_size
   HUB_CLAIM_GI=$HUB_NEED_GI HUB_CLAIM_WHY="; $HUB_NEED_WORDS"
   note "tenfold: each hub claim is ${HUB_CLAIM_GI}Gi: $HUB_NEED_WORDS"
+  if [ -z "$seed" ] && [ "$database" = incluster ]; then
+    held_run "${args[@]}"
+    return
+  fi
   RUN_TAKEN=""
   trap tenfold_exit EXIT
   exit_on_signal
@@ -8977,7 +9068,6 @@ cmd_tenfold() {
       write_from=1970-01-01T00:00:00Z write_to=$(hold_at $((seed_at + seed_seconds + 1)))
       note "tenfold: the copy's write targets are the seed's own events before $write_to, the seed's end, since the seed wrote none on the mix's day ($(jq -r .source.from "$mix"))"
     else
-      [ "$database" != incluster ] || restore_run "$bucket" "$prefix" "$sa" "$jobs" "${OPT[dump-stage-gib]}"
       snapshot=$(copy_snapshot tenfold)
       build_start=$(copy_build_start tenfold)
     fi
@@ -9038,6 +9128,8 @@ main() {
     down) cmd_down "$@" ;;
     all) cmd_all "$@" ;;
     hold) cmd_hold "$@" ;;
+    next) cmd_next "$@" ;;
+    snapshot) cmd_snapshot "$@" ;;
     run-job) cmd_run_job "$@" ;;
     start) cmd_start "$@" ;;
     tenfold) cmd_tenfold "$@" ;;

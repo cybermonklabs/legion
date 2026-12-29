@@ -97,7 +97,7 @@ part_render() (
   out=$repo/nats.yaml
   mkdir -p "$cluster" "$tools" "$repo/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
-  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,render-nats.sh,nats-values.yaml} "$cluster/"
+  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,held.sh,render-nats.sh,nats-values.yaml} "$cluster/"
   cp --no-preserve=mode -- "$here"/nats-*.tgz "$cluster/"
   chart=("$cluster"/nats-*.tgz)
   if ((${#chart[@]} != 1)) || [[ ! -f ${chart[0]} ]]; then
@@ -562,6 +562,16 @@ case $verb in
       *"configmap dispatch-loadtest-lock"*)
         [ ! -f "$FAKE_DIR/lock.json" ] || print_json_file "$FAKE_DIR/lock.json"
         ;;
+      # held_take_over's reads: the lock holder's pod, which has ended unless FAKE_HOLDER_PHASE says
+      # otherwise, and the Secret that keeps the run's state.json.
+      *"get pod test-worker-0 --ignore-not-found -o json")
+        jq -n --arg u "$(jq -r '.data."holder-uid"' "$FAKE_DIR/lock.json")" --arg p "${FAKE_HOLDER_PHASE:-Failed}" \
+          '{metadata: {name: "test-worker-0", uid: $u}, status: {phase: $p}}'
+        ;;
+      *"get volumesnapshots.snapshot.storage.k8s.io "*)
+        for a in "$@"; do [ ! -f "$FAKE_DIR/snapshot.$a.json" ] || cat "$FAKE_DIR/snapshot.$a.json"; done
+        ;;
+      *"get secret loadtest-run-state "*) [ ! -f "$FAKE_DIR/run-state.json" ] || cat "$FAKE_DIR/run-state.json" ;;
       # sign_in_issuer_place's read of Service stub-identity's cluster IP: FAKE_STUB_IDENTITY_IP, or
       # 10.96.0.77.
       *"get service stub-identity -o jsonpath={.spec.clusterIP}") printf '%s' "${FAKE_STUB_IDENTITY_IP-10.96.0.77}" ;;
@@ -700,6 +710,10 @@ case $verb in
       rm -f "$FAKE_DIR/job.$name.polls"
       printf 'create %s %s\n' "$name" "$(job_line)" >>"$FAKE_DIR/job-events.log"
       [ "$name" != migrate-dispatch ] || : >"$FAKE_DIR/seed-migrated"
+    elif jq -e '.kind == "VolumeSnapshot"' <<<"$input" >/dev/null 2>&1; then
+      # cluster.sh snapshot's object: taken and ready at once, of a 20Gi disk.
+      jq '. + {status: {creationTime: "2026-12-29T03:00:00Z", readyToUse: true, restoreSize: "20Gi"}}' <<<"$input" >"$FAKE_DIR/snapshot.$(jq -r .metadata.name <<<"$input").json"
+      printf '%s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >"$FAKE_DIR/snapshot-created"
     elif jq -e '.kind == "Pod" and .metadata.name == "ci-backfill"' <<<"$input" >/dev/null 2>&1; then
       # The CI lane's backfill pod (cilane.sh ci_backfill_pod_start): kept in ci-backfill-pod.json
       # and running under its role label until a delete of it by name; ci-backfill-pod.log holds
@@ -730,9 +744,22 @@ case $verb in
         /^[^[:space:]#]/ { metadata = 0 }
         END { emit(); print "" }' <<<"$input")
     fi
+    [ "$objects" != Secret/loadtest-run-state ] || printf '%s\n' "$input" >"$FAKE_DIR/run-state.json"
     printf '%s\n' "$objects" >>"$FAKE_DIR/applies-ok.log"
     ;;
+  patch)
+    [[ " $* " == *" patch configmap dispatch-loadtest-lock --type json -p "* ]] || exit 0
+    jq --argjson p "${*: -1}" 'reduce $p[] as $o (.; ($o.path | ltrimstr("/") | split("/")) as $at
+      | if $o.op == "test" then (if getpath($at) == $o.value then . else error("the test of \($o.path) failed") end) else setpath($at; $o.value) end)' \
+      "$FAKE_DIR/lock.json" >"$FAKE_DIR/lock.json.new" || exit 1
+    mv -- "$FAKE_DIR/lock.json.new" "$FAKE_DIR/lock.json"
+    ;;
+  auth) echo "${FAKE_SNAPSHOT_RIGHT:-yes}" ;;
   delete)
+    if [[ " $* " == *" delete volumesnapshots.snapshot.storage.k8s.io "* ]]; then
+      rm -f -- "$FAKE_DIR/snapshot.${*: -1}.json"
+      exit 0
+    fi
     if [[ " $* " == *" delete pod ci-backfill "* ]]; then
       if [ -f "$FAKE_DIR/pods.role.ci-backfill.json" ]; then
         rm -f "$FAKE_DIR/pods.role.ci-backfill.json"
@@ -830,7 +857,8 @@ case $verb in
     # The restore's pod, restore-q8x4m: the one exec is loadgen restore with the copy's DSN on its
     # standard input. The fake records the command (restore-runs) and that input (restore-stdin)
     # in place of loadgen. FAKE_RESTORE=refuse answers as loadgen refuses a changed part, naming it;
-    # otherwise it records the source as loadgen does (restore-source, which the fake psql reads),
+    # =analyze-fails loads the dump and fails after it (restore-loaded, which the runner's job
+    # restore-finish turns into restore-source); otherwise it records the source as loadgen does (restore-source, which the fake psql reads),
     # its snapshot FAKE_RESTORE_SNAPSHOT or 2026-12-19T03:00:00.123456Z, its restore's start
     # 2026-12-19T10:00:00Z, the dump's server version 18.7 (Ubuntu 18.7-1.pgdg24.04+1) and the
     # copy's 18.7 (Debian 18.7-1.pgdg13+5).
@@ -846,12 +874,18 @@ case $verb in
         echo 'restore: part masked-post-data.sql: sha256 1111 differs from the manifest'"'"'s 2222; nothing was loaded' >&2
         exit 1
       fi
+      restored=$FAKE_DIR/restore-source
+      [ "${FAKE_RESTORE:-}" != analyze-fails ] || restored=$FAKE_DIR/restore-loaded
       jq -cn --arg s "${FAKE_RESTORE_SNAPSHOT:-2026-12-19T03:00:00.123456Z}" --arg p "${cmd[5]:-}" \
         '{kind: "dump", snapshot_time: $s, build_started_at: "2026-12-19T10:00:00Z", dump_prefix: $p, manifest_sha256: "abcd", release_last_migration: "20261217112819",
           dump_server_version: "18.7 (Ubuntu 18.7-1.pgdg24.04+1)", copy_server_version: "18.7 (Debian 18.7-1.pgdg13+5)",
           stages: [{name: "stage-copy", started_at: "2026-12-19T10:00:05Z", ended_at: "2026-12-19T10:20:05Z", bytes: 205084464128},
             {name: "checksum", started_at: "2026-12-19T10:20:05Z", ended_at: "2026-12-19T10:28:05Z", bytes: 205084464128},
-            {name: "load", started_at: "2026-12-19T10:28:05Z", ended_at: "2026-12-19T12:28:05Z", bytes: 205084464128}]}' >"$FAKE_DIR/restore-source"
+            {name: "load", started_at: "2026-12-19T10:28:05Z", ended_at: "2026-12-19T12:28:05Z", bytes: 205084464128}]}' >"$restored"
+      if [ "${FAKE_RESTORE:-}" = analyze-fails ]; then
+        echo 'restore: analyze the restored database: ERROR: canceling statement due to statement timeout' >&2
+        exit 1
+      fi
       echo "restore: restored the dump; the copy's source: $(cat "$FAKE_DIR/restore-source")"
       exit 0
     fi
@@ -1157,6 +1191,9 @@ case $verb in
       # the last exec of the runner that answers, and a step has nothing left but its wait.
       "sh -c name="*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/runner-starts"
+        if [ "${cmd[4]}" = restore-finish ] && [ "${FAKE_RC_FAIL_JOB:-}" != restore-finish ]; then
+          mv -- "$FAKE_DIR/restore-loaded" "$FAKE_DIR/restore-source"
+        fi
         if [[ $c == *"/work/loadgen mix-credentials "* ]]; then
           printf '%s\n' "$c" >>"$FAKE_DIR/mix-credentials-runs"
         fi
@@ -1203,6 +1240,20 @@ case $verb in
         fi
         [ -z "${FAKE_RUNNER_EXEC_FAIL_AT_STOP:-}" ] || : >"$FAKE_RUNNER_EXEC_FAIL"
         ;;
+      # The copy's records, packed in the runner and kept beside the database (FAKE_DIR/pgdisk, the
+      # claim's disk, which outlives a run), and the password a snapshot's database is given.
+      "tar -C /work -cf /work/run-records.tar "*)
+        mkdir -p "$FAKE_DIR/runner/work/copy"
+        tar -C "$FAKE_DIR/runner/work" -cf "$FAKE_DIR/runner/work/run-records.tar" "${cmd[@]:5}"
+        ;;
+      "tar -C /work -xf /work/run-records.tar") tar -C "$FAKE_DIR/runner/work" -xf "$FAKE_DIR/runner/work/run-records.tar" ;;
+      "sha256sum /work/run-records.tar" | "cat /work/run-records.tar") "${cmd[0]}" "$FAKE_DIR/runner/work/run-records.tar" ;;
+      "sha256sum /var/lib/postgresql/copy/run-records.tar" | "cat /var/lib/postgresql/copy/run-records.tar") "${cmd[0]}" "$FAKE_DIR/pgdisk/run-records.tar" ;;
+      'sh -c cat >"$1" sh /var/lib/postgresql/copy/run-records.tar')
+        mkdir -p "$FAKE_DIR/pgdisk"
+        cat >"$FAKE_DIR/pgdisk/run-records.tar"
+        ;;
+      "psql "*" -d dispatch -v ON_ERROR_STOP=1 -q -f -") cat >"$FAKE_DIR/snapshot-role" ;;
       # replay-prepare: the dump streamed into the Postgres pod, its sha256 there, the restore.
       'sh -c cat >"$1" sh '*) cat >"$FAKE_DIR/pod-dump" ;;
       "sha256sum "*) sha256sum "$FAKE_DIR/pod-dump" ;;
@@ -1372,6 +1423,9 @@ case $verb in
         ;;
       # The restore's reads of what it loaded: the source loadgen restore recorded (none before a
       # restore), and the database's size, FAKE_RESTORED_BYTES or 10 GiB.
+      *"to_regclass('loadtest_restore.loaded') is not null then 'loaded'"*)
+        if [ -f "$FAKE_DIR/restore-source" ]; then echo finished; elif [ -f "$FAKE_DIR/restore-loaded" ]; then echo loaded; else echo none; fi
+        ;;
       *"select record::text from loadtest_restore.source"*)
         [ -f "$FAKE_DIR/restore-source" ] || { echo 'ERROR:  relation "loadtest_restore.source" does not exist' >&2; exit 1; }
         cat "$FAKE_DIR/restore-source"
@@ -1562,6 +1616,13 @@ case $verb in
   # log: its failure, or its completion line.
   logs)
     case " $* " in
+      # The Postgres pod's log over its stop: the line of a clean shutdown, or, the first time with
+      # FAKE_PG_UNCLEAN_ONCE, none.
+      *" -f postgres-0 -c postgres --since=10s "*)
+        if [ -z "${FAKE_PG_UNCLEAN_ONCE:-}" ] || ! mkdir "$FAKE_DIR/pg-unclean" 2>/dev/null; then
+          echo '2026-12-29 02:59:58.000 UTC [1] LOG:  database system is shut down'
+        fi
+        ;;
       *" job/migrate-probe "*)
         image=$(job_image migrate-probe)
         script=$(awk '/^ *args:$/ { a = 1; next } a && /^ *- \|$/ { b = 1; next } b { if ($0 !~ /^              /) exit; print substr($0, 15) }' "$FAKE_DIR/job.migrate-probe.yaml")
@@ -1702,7 +1763,7 @@ case $verb in
       done
     fi
     ;;
-  scale | wait | patch) ;;
+  scale | wait) ;;
   *)
     echo "fake kubectl: unexpected call: $*" >&2
     exit 1
@@ -2490,7 +2551,7 @@ reset_fake() {
     "$fake/guard-runs" "$fake/rank-clone-runs" "$fake/rank-clone-done" "$fake/copy-full-failed" "$fake/reuse-checks" \
     "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" "$fake/drive-pod-wait-polls" "$fake/drive-lost" "$fake/drive-end" \
     "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
-    "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/livelog.* \
+    "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/restore-loaded" "$fake/run-state.json" "$fake"/snapshot* "$fake/pgdisk/run-records.tar" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/livelog.* \
     "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" "$fake/fixture-preparation.sql" "$fake/mix-credentials-runs" \
     "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/runner-running" \
     "$fake/run-objects.json" "$fake/events.json" \
@@ -8493,6 +8554,8 @@ source "$here/test-standins.sh"
 source "$here/test-prewindow.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-cilane.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-cilane.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-held.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-held.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"

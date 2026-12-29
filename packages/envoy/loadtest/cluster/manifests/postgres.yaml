@@ -190,6 +190,7 @@ spec:
       spec:
         accessModes: [ReadWriteOnce]
         storageClassName: __STORAGE_CLASS__
+        dataSource: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: __PG_DATA_SNAPSHOT__}
         resources:
           requests:
             storage: __PG_VOLUME__
