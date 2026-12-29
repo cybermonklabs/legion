@@ -283,7 +283,8 @@ SELECT newest.project AS project, newest.repo AS repo, newest.seq AS seq, newest
                'publication_unconfirmed',
            newest.last_seq > newest.seq, 'newer_receipt_unresolved',
            '') AS fault,
-       fault = '' AS served, newest.segments AS segments, held.changes AS changes
+       fault = '' AS served, newest.segments AS segments, held.changes AS changes,
+       arrayExists(entry -> entry.1 > newest.registration_version, registry) AS registry_newer
 FROM newest
 LEFT ANY JOIN histories ON histories.project = newest.project AND histories.repo = newest.repo
     AND histories.version = newest.version
@@ -301,8 +302,8 @@ SELECT answer.1 AS project, answer.2 AS repo, answer.3 AS fault, answer.4 AS ser
                complete UInt8, declarations Array(Tuple(side String, kind String, name Nullable(String), count UInt32)), reason String))))') AS changes
 FROM (
     SELECT arrayJoin(groupArrayIf(
-               (project, repo, fault, served, if(served, run_at, NULL), arrayResize(segments, if(served, length(segments), 0)),
-                   arrayResize(changes, if(served, length(changes), 0))),
+               (project, repo, reason, reason = '', if(reason = '', run_at, NULL), arrayResize(segments, if(reason = '', length(segments), 0)),
+                   arrayResize(changes, if(reason = '', length(changes), 0))),
                project = getSettingOrDefault('SQL_git_merge_project', ''))) AS answer
-    FROM events.git_merge_newest)
+    FROM (SELECT *, if(served AND registry_newer, 'registration_outdated', fault) AS reason FROM events.git_merge_newest))
 SETTINGS select_sequential_consistency = 0;
