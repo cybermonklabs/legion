@@ -26,7 +26,7 @@ var errNoStoredText = errors.New("the stored updates hold no document text")
 // read, or they hold content that this build does not know.
 func (p *PgVersioned) RebuildSource(ctx context.Context, room string) (RebuildSource, error) {
 	source := RebuildSource{Refused: errNoStoredText}
-	_, err := p.loadStored(ctx, room, func(_ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	_, _, err := p.loadStored(ctx, room, func(_ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		source, err = readRebuildSource(updates, p.maxPendingItems)
 		if err != nil || source.Doc == nil {
 			return err

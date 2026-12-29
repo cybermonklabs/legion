@@ -33,13 +33,21 @@ func TestARebuildFromAVersionHoldingNewerContentIsRefusedAsNewerContent(t *testi
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	newer := "before\n\n:::" + UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
-	service := storeLatestVersion(t, database, artifactID, newer)
-	_, _, err := rebuildDocument(t, service, artifactID, nil)
-	if !errors.Is(err, ErrDocNewerContent) || errors.Is(err, ErrInvalidMarkdown) {
-		t.Fatalf("rebuild from a version holding newer content: %v, want ErrDocNewerContent and not ErrInvalidMarkdown", err)
-	}
-	if !strings.Contains(err.Error(), UnknownElementForTest) {
-		t.Errorf("the refusal %q does not name the element %q", err, UnknownElementForTest)
+	given := "Given text.\n"
+	for _, markdown := range []*string{nil, &given} {
+		service := storeLatestVersion(t, database, artifactID, newer)
+		_, _, err := rebuildDocument(t, service, artifactID, markdown)
+		if !errors.Is(err, ErrDocNewerContent) || errors.Is(err, ErrInvalidMarkdown) {
+			t.Fatalf("rebuild beside a version holding newer content, with given text %t: %v, want ErrDocNewerContent and not ErrInvalidMarkdown", markdown != nil, err)
+		}
+		for _, words := range []string{UnknownElementForTest, "can be rebuilt once a build that knows the element serves again"} {
+			if !strings.Contains(err.Error(), words) {
+				t.Errorf("with given text %t, the refusal %q does not say %q", markdown != nil, err, words)
+			}
+		}
+		if strings.Contains(err.Error(), "Try again in one minute") {
+			t.Errorf("with given text %t, the refusal %q says to try again in one minute", markdown != nil, err)
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -177,14 +178,23 @@ func TestAStateItsGuardedPartCannotJoinIsUnloadable(t *testing.T) {
 
 type unloadableStore struct {
 	VersionedStore
-	broken atomic.Bool
+	broken          atomic.Bool
+	afterSourceRead func()
+}
+
+func (s *unloadableStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	if s.broken.Load() {
+		return StoredLoad{}, fmt.Errorf("%w: this test holds it unloadable", ErrDocumentUnloadable)
+	}
+	return s.VersionedStore.LoadRoom(ctx, room)
 }
 
 func (s *unloadableStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	if s.broken.Load() {
-		return persistence.LoadResult{}, fmt.Errorf("%w: this test holds it unloadable", ErrDocumentUnloadable)
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
 	}
-	return s.VersionedStore.Load(ctx, room)
+	return loaded.loadResult(), nil
 }
 
 func (s *unloadableStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -194,8 +204,16 @@ func (s *unloadableStore) LoadDocument(ctx context.Context, room string) (Loaded
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-func (s *unloadableStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error) {
-	report, err := s.VersionedStore.RebuildTx(ctx, tx, room, loaded, seed)
+func (s *unloadableStore) RebuildSource(ctx context.Context, room string) (RebuildSource, error) {
+	source, err := s.VersionedStore.RebuildSource(ctx, room)
+	if s.afterSourceRead != nil {
+		s.afterSourceRead()
+	}
+	return source, err
+}
+
+func (s *unloadableStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte) (RebuildReport, error) {
+	report, err := s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed)
 	if err == nil {
 		s.broken.Store(false)
 	}
@@ -281,6 +299,150 @@ func TestARebuildKeepsWhatTheStoredUpdatesHold(t *testing.T) {
 	if again := savedVersionsOf(t, service, artifactID); len(again) != number {
 		t.Fatalf("a second settlement left %d versions, want %d", len(again), number)
 	}
+}
+
+func TestARebuildFromStoredUpdatesIsSavedAsAVersionByItself(t *testing.T) {
+	t.Parallel()
+	first, second, _ := sourceUpdates(t)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "One.\n")
+	appendUpdates(t, NewPgVersioned(database), artifactID, first, second)
+	service, held, _ := newUnloadableService(t, database)
+	held.broken.Store(true)
+	if _, err := database.Pool.Exec(context.Background(), `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {
+		t.Fatalf("clear the document's owed settlement: %v", err)
+	}
+	service.settle = 500 * time.Millisecond
+	if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
+		t.Fatalf("rebuild the document: %v", err)
+	}
+	var owed bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select 1 from doc_settlements_pending where artifact_id = $1)
+			or exists (select 1 from artifact_versions where artifact_id = $1 and number = 2)
+	`, artifactID).Scan(&owed); err != nil || !owed {
+		t.Fatalf("the rebuild left no owed settlement for a process that starts later (%v)", err)
+	}
+	waitFor(t, 30*time.Second, "the rebuilt text to be saved as a version", func() bool {
+		return savedVersionsOf(t, service, artifactID)[2] == "One.\n\nTwo.\n"
+	})
+}
+
+func TestARebuildThatLostToAnotherOneIsRefusedAndChangesNothing(t *testing.T) {
+	t.Parallel()
+	const sentence = "Words of the old history."
+	for _, test := range []struct {
+		name    string
+		replace func(t *testing.T, database *store.Store, artifactID string)
+	}{
+		{"another process rebuilds the document", func(t *testing.T, database *store.Store, artifactID string) {
+			other, held, _ := newUnloadableService(t, storetest.SecondProcess(t, database))
+			held.broken.Store(true)
+			if _, _, err := rebuildDocument(t, other, artifactID, nil); err != nil {
+				t.Fatalf("rebuild the document in the other process: %v", err)
+			}
+		}},
+		{"a new history stands at the same head", func(t *testing.T, database *store.Store, artifactID string) {
+			stored, err := ReadRoomHead(context.Background(), database.Pool, artifactID)
+			if err != nil {
+				t.Fatalf("read the document's room head: %v", err)
+			}
+			replaceHistoryAtSameHead(t, database, artifactID, stored.Generation+1, stored.Head, sentence+"\n")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, sentence+"\n")
+			appendUpdates(t, NewPgVersioned(database), artifactID, newProofHistory(t, 7).write(sentence+"\n"))
+			service, held, _ := newUnloadableService(t, database)
+			held.broken.Store(true)
+			standing := func() (RoomHead, []historyRow, map[crdt.ClientID]struct{}) {
+				head, err := ReadRoomHead(context.Background(), database.Pool, artifactID)
+				if err != nil {
+					t.Fatalf("read the document's room head: %v", err)
+				}
+				retired, err := readRetiredClients(context.Background(), database.Pool, artifactID)
+				if err != nil {
+					t.Fatalf("read the old history's clients: %v", err)
+				}
+				return head, storedHistory(t, database, artifactID), retired
+			}
+			var head RoomHead
+			var history []historyRow
+			var retired map[crdt.ClientID]struct{}
+			held.afterSourceRead = func() {
+				test.replace(t, database, artifactID)
+				head, history, retired = standing()
+			}
+
+			_, _, err := rebuildDocument(t, service, artifactID, nil)
+			if !errors.Is(err, ErrDocumentLive) || !strings.Contains(err.Error(), "changed while it was being rebuilt") {
+				t.Fatalf("the rebuild that lost answered %v, want ErrDocumentLive, because the document changed meanwhile", err)
+			}
+			headAfter, historyAfter, retiredAfter := standing()
+			if headAfter != head || !slices.EqualFunc(historyAfter, history, historyRow.equal) || !maps.Equal(retiredAfter, retired) {
+				t.Fatalf("the rebuild that lost left the document at %+v with %d updates and the old clients %v, want %+v, %d and %v as the winner left them",
+					headAfter, len(historyAfter), retiredAfter, head, len(history), retired)
+			}
+			requireOnce(t, "the document", storedMarkdown(t, database, artifactID), sentence)
+		})
+	}
+}
+
+func TestARebuildFromGivenTextLogsTheUpdatesThatWaited(t *testing.T) {
+	t.Parallel()
+	_, _, waiting := sourceUpdates(t)
+	given := "Given text.\n"
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "One.\n")
+	appendUpdates(t, NewPgVersioned(database), artifactID, newProofHistory(t, 9).write("One.\n"), waiting)
+	service, held, logs := newUnloadableService(t, database)
+	held.broken.Store(true)
+	report, _, err := rebuildDocument(t, service, artifactID, &given)
+	if err != nil {
+		t.Fatalf("rebuild the document from the given text: %v", err)
+	}
+	requireSource(t, report, FromMarkdown, 2)
+	line := linesHolding(logs.String(), "rebuilt a document's history")
+	if !strings.Contains(line, "source=markdown") || !strings.Contains(line, "waiting_items=") || strings.Contains(line, "waiting_items=0") {
+		t.Fatalf("the rebuild logged %q, want its source and the items that waited", line)
+	}
+}
+
+func TestARebuildThatResolvesAClosedIssuesAskKeepsTheDocumentsComment(t *testing.T) {
+	t.Parallel()
+	const commentID, quote, body = "00000000-0000-4000-8000-000000000073", "Commented words", "Is this so?"
+	const seed = "Commented words stand here.\n\n:::ask{#closed-ask urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Commented words stand here.\n")
+	service, held, _ := newUnloadableService(t, database)
+	seedServiceText(t, service, artifactID, seed)
+	settleCurrentGeneration(t, service, artifactID)
+	commentOnQuote(t, service, artifactID, commentID, quote, body)
+	withdrawn := withdrawnAsk(blockAskOn(t, service, artifactID, "closed-ask"), model.Actor{Kind: "user", ID: "alice"})
+	closeTestIssue(t, service)
+	breakHistory(t, service, held, artifactID)
+	resolution, err := json.Marshal(withdrawn.Resolution)
+	if err != nil {
+		t.Fatalf("encode the withdrawal: %v", err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `update asks set state = 'resolved', resolution = $2 where id = $1`, withdrawn.ID, resolution); err != nil {
+		t.Fatalf("withdraw the ask: %v", err)
+	}
+
+	report, _, err := rebuildDocument(t, service, artifactID, nil)
+	if err != nil || report.Source != FromStoredUpdates {
+		t.Fatalf("the rebuild took its text from %q (%v), want %q", report.Source, err, FromStoredUpdates)
+	}
+	tree, err := treeOf(loadDocument(t, NewPgVersioned(database), artifactID).Doc)
+	if err != nil {
+		t.Fatalf("read the document's tree: %v", err)
+	}
+	if state, _ := pmdoc.AskOf(blockByID(tree, "closed-ask")).State(); state != pmdoc.AskStateResolved {
+		t.Fatalf("the rebuilt document shows the withdrawn ask %q, want it resolved", state)
+	}
+	requireCommentKept(t, service, artifactID, commentID, quote, body)
 }
 
 func TestARebuildKeepsTheEditThatDeletedAnOpenAsk(t *testing.T) {
