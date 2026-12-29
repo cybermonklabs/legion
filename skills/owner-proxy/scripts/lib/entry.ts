@@ -75,6 +75,8 @@ const proxyTypes = [
   "cover_cutoff",
   "daily_report",
   "daily_review",
+  "review_comment",
+  "review_comment_done",
   "review_unreviewed",
   "review_withdrawn",
   "review_repaired",

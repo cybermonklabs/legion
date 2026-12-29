@@ -68,12 +68,21 @@ const parent = "saved-parent-session";
 test("a checked grant for another secret does not authorize a project approval", () => {
   const config: ProxyConfig = {
     ...baseConfig,
-    kinds: { ...baseConfig.kinds, approvals: "decide" },
+    projects: { ...baseConfig.projects, LOCAL: { kinds: { approvals: "decide" } } },
   };
   const actor = { actor: "fixture", session: "fixture" };
+  const history = newEntry({
+    ...actor,
+    type: "round",
+    measurement: "historical",
+    kind: "approvals",
+    state: "met",
+    at: "2025-12-29T00:00:00.000Z",
+  });
   const round = newEntry({
     ...actor,
     type: "round",
+    measurement: "shadow",
     kind: "approvals",
     project: "LOCAL",
     state: "met",
@@ -101,7 +110,7 @@ test("a checked grant for another secret does not authorize a project approval",
     write_grants: { RELEASE_WRITER: "another-grant" },
   });
   const scope = (grantStatus: typeof status) =>
-    effectiveModeResult(config, [round, report, start, grantStatus], "approvals", "LOCAL");
+    effectiveModeResult(config, [history, round, report, start, grantStatus], "approvals", "LOCAL");
 
   expect(scope(status).mode).toBe("shadow");
   const checked = {
@@ -109,10 +118,10 @@ test("a checked grant for another secret does not authorize a project approval",
     write_grants: { DISPATCH_APPROVER: "dispatch-grant" },
     write_grant_expiries: { DISPATCH_APPROVER: new Date(Date.now() + 60_000).toISOString() },
   };
-  expect(scope(checked).mode).toBe("decide");
-  expect(effectiveModeResult(config, [round, report, checked], "approvals", "LOCAL").mode).toBe(
-    "shadow"
-  );
+  expect(scope(checked)).toEqual({ mode: "decide", scope: "project" });
+  expect(
+    effectiveModeResult(config, [history, round, report, checked], "approvals", "LOCAL").mode
+  ).toBe("shadow");
   expect(
     scope({ ...checked, write_grant_expiries: { DISPATCH_APPROVER: config.changed_at } }).mode
   ).toBe("shadow");
