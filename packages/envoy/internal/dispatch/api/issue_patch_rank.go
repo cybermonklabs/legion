@@ -40,7 +40,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}()
 	var written issueWriteResult
-	err := s.closeWindows(ctx, []string{call.key}, map[string]*closeCheckRead{call.key: call.closeRead}, closeCheckAttempts,
+	err := s.closeWindows(ctx, []string{call.key}, map[string]*closeCheckRead{call.key: call.closeRead}, closeCheckAttempts, newCloseWindowCounts(),
 		func(ctx context.Context, _ string, read *closeCheckRead) error {
 			for {
 				if err := ctx.Err(); err != nil {
