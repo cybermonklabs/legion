@@ -642,7 +642,7 @@ test("rule 13: a lower heartbeat recovers a followed topic lost from both stores
     remove: [],
   });
   state = forgotten(state);
-  state = wholeList(state, [follow("restored-t", "T")]);
+  expect(state.whole).not.toBe("wanted");
   expect(nextList(state, 0)).toMatchObject({ start: true, whole: true, add: ["T"] });
   state = saved(answer(state, stored(list(11, ["T"]))));
   expect(nextList(state, 0)).toBeUndefined();
@@ -755,7 +755,7 @@ test("rule 13: a higher heartbeat recovers a list missing from both stores", () 
     add: [],
   });
   state = forgotten(state);
-  state = wholeList(state, [follow("t", "T")]);
+  expect(state.whole).not.toBe("wanted");
   expect(nextList(state, 0)).toMatchObject({
     base: { log_id: "l1", list_seq: 10n },
     start: true,
@@ -939,7 +939,6 @@ test("rule 13: no_list on a known base restores exactly that list before unanswe
   });
   let state = forgotten(initial);
   expect(state.whole).not.toBe("wanted");
-  expect(wholeList(state, [follow("wrong", "host-now")])).toBe(state);
   expect(nextList(state, 0)).toMatchObject({
     base: { log_id: "l1", list_seq: 10n },
     start: true,
@@ -1071,6 +1070,22 @@ test.each([
   expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, base: { log_id: "l2" } });
   state = saved(answer(state, stored(list(4, ["U"], "l2"))));
   expect(nextList(state, 0)?.add).toEqual(["T", "U"]);
+});
+
+test("rule 13: what the host names after its list is no longer asked for still gets its answer", () => {
+  const savedList = { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T"] };
+  const first = send(forgotten(newFollows({ changes: [], isNew: false, savedList })));
+  const again = send(retryList(first.state));
+  const lower: ListAnswer = { status: "changed", list: list(12) };
+  let state = takeAnswer(again.state, first.call, lower, 0, () => 0);
+  expect(state.whole).toBe("wanted");
+  state = saved(takeAnswer(state, again.call, stored(list(13, ["T"])), 0, () => 0));
+  expect(state.whole).toBe("none");
+  expect(wholeList(state, "not-known")).toBe(state);
+  state = wholeList(state, [follow("t", "T")]);
+  expect(nextList(state, 0)).toMatchObject({ start: false, add: ["T"] });
+  state = answer(state, stored(list(14, ["T"])));
+  expect(state.news.flatMap(({ news }) => news.answered)).toEqual(["t"]);
 });
 
 test("rule 13: a topic that the host has ended since is not told as added again", () => {
