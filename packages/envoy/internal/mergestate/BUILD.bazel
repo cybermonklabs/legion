@@ -24,6 +24,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

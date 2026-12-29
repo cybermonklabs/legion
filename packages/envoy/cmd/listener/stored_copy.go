@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,7 +10,9 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 var errStoredCopyUnread = errors.New("no stored copy read")
@@ -24,7 +25,7 @@ type storedReader interface {
 
 type copyReader interface {
 	storedReader
-	StoredCopyAt(ctx context.Context, seq uint64) (bus.StoredMessage, error)
+	StoredCopyAt(ctx context.Context, seq uint64, subjects ...string) (bus.StoredMessage, error)
 }
 
 type requestSender struct {
@@ -80,13 +81,13 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 		(!s.proven || held.SourceSession == s.tokenSession)
 }
 
-func publishHeld(ctx context.Context, reader copyReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
+func publishHeld(ctx context.Context, reader copyReader, subject string, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx, *item) })
 	record.charge.published(ack, err)
 	if err != nil || !ack.Duplicate {
 		return false, err
 	}
-	held, _, err := storedCopy(ctx, reader, item.Topic, *item, ack.Sequence)
+	held, _, err := storedCopy(ctx, reader, subject, *item, ack.Sequence)
 	if err != nil {
 		if ack.Resent {
 			return false, mayBeOwnUnread{err}
@@ -115,7 +116,7 @@ func storedCopy(ctx context.Context, reader copyReader, subject string, item con
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: %w", errStoredCopyUnread, err)
 	}
 	var held contracts.Envelope
-	if err := json.Unmarshal(stored.Data, &held); err != nil {
+	if err := roleframe.DecodeEnvelope(stored.Data, &held); err != nil {
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
 	}
 	if held.DedupeKey != item.DedupeKey {
@@ -126,16 +127,23 @@ func storedCopy(ctx context.Context, reader copyReader, subject string, item con
 }
 
 func readCopyAt(ctx context.Context, reader copyReader, subject string, seq uint64) (bus.StoredMessage, error) {
-	if seq == 0 || !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
+	agent, session := subject, sessionNamedBy(subject)
+	onForm := contracts.DispatchFormFor(subject, session)
+	if seq == 0 || !onForm && !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		return readStoredAt(ctx, reader, subject, seq)
 	}
-	stored, err := reader.StoredCopyAt(ctx, seq)
+	if onForm {
+		agent = contracts.LegacyAgentSubject(session)
+	}
+	stored, err := reader.StoredCopyAt(bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, session), seq,
+		agent, native.DispatchAgentPrefix+"*."+session)
 	if err != nil {
+		if errors.Is(err, bus.ErrUnreadableSubject) {
+			return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, bus.ErrUnreadableSubject)
+		}
 		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
 	}
-	form, _ := contracts.PerSessionFormOf(stored.Subject)
-	onDispatchForm := form.Kind == contracts.PerSessionFormDispatch && form.Session == sessionNamedBy(subject)
-	if stored.Subject != subject && !onDispatchForm {
+	if stored.Subject != agent && !contracts.DispatchFormFor(stored.Subject, session) {
 		return bus.StoredMessage{}, fmt.Errorf("the stream holds no copy for %s at sequence %d", subject, seq)
 	}
 	return stored, nil

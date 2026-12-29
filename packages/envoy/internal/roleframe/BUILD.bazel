@@ -19,4 +19,5 @@ go_test(
         "frame_test.go",
     ],
     embed = [":roleframe"],
+    deps = ["//packages/envoy/internal/contracts"],
 )

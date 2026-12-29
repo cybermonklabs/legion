@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -2365,11 +2365,11 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				continue
 			}
 			gap, gapReason, owed = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRepositoryWithheld), mark
-			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict))
 			continue
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
-			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict))
 			continue
 		}
 		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
@@ -2383,7 +2383,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			continue
 		}
 		if !found {
-			m.acknowledgeWithheld(sessionID, streamID, msg, "ci_copy_absent")
+			m.acknowledgeWithheld(sessionID, streamID, msg, frameDrops("ci_copy_absent"))
 			continue
 		}
 		if owed == "" {
@@ -2527,6 +2527,11 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID, streamID stri
 	if lane.action != framePass {
 		return lane, roleFrameResult{}
 	}
+	if m.cfg.client.SourceCheckEnabled() {
+		if judged := judgeSource(m.cfg, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data); judged.reason != "" {
+			return frameFailsSourceRule(judged), roleFrameResult{}
+		}
+	}
 	afterTakeover := m.private != nil && (underForm || strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix))
 	verdict := framePasses()
 	if !afterTakeover {
@@ -2554,12 +2559,15 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 	return edgeFrameVerdict(m.repositories, projects, messageScope(sessionID, msg))
 }
 
-func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {
+func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, verdict frameVerdict) bool {
+	reason := verdict.reason
 	who := "edge listener"
 	if m.repositories == nil {
 		who = "listener"
 	}
 	switch {
+	case verdict.source != nil:
+		m.cfg.reportSourceRefusal(originCopyRelay, sessionID, "", msg.Subject, msg.Header.Get(nats.MsgIdHdr), streamID, msg.StreamSeq, *verdict.source)
 	case laneRefusal(reason):
 		m.cfg.laneRefused.Inc([2]string{"reason", reason}, [2]string{"path", laneRefusedRelay})
 	case m.repositories != nil:
@@ -2640,7 +2648,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	if notice != nil && notice.confirms {
 		frame.gapKey = &notice.key
 	}
-	if receipt := bus.KeepOf(msg.Subject, msg.Header).Receipt; receipt.ID != "" && json.Unmarshal(msg.Data, &frame.item) == nil {
+	if receipt := bus.KeepOf(msg.Subject, msg.Header).Receipt; receipt.ID != "" && roleframe.DecodeEnvelope(msg.Data, &frame.item) == nil {
 		frame.receipt = receipt
 	}
 	if proofReply != "" {
@@ -3179,7 +3187,7 @@ func (m *sessionRelays) scheduleReMark(sessionID string) {
 }
 
 func decodeStoredEnvelope(data []byte, item *contracts.Envelope) error {
-	if err := json.Unmarshal(data, item); err != nil {
+	if err := roleframe.DecodeEnvelope(data, item); err != nil {
 		return err
 	}
 	if err := contracts.ValidateWire(data); err != nil {

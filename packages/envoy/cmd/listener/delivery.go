@@ -53,9 +53,10 @@ type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
 	storedReader               storedReader
 	laneRefused                *metrics.Counter
+	sourceRefused              *metrics.FixedCounter
 	originCopiesTooLarge       *metrics.FixedCounter
 	originsDropped             *metrics.FixedCounter
-	formMail                   *formMail
+	mailList                   *mailList
 	edge                       *edgeGrant
 	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
@@ -207,7 +208,7 @@ func (message deliveryMessage) finalizeAfter(delay time.Duration) {
 func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		if isLegionHandoffSubject(msg.Subject) {
+		if isLegionHandoffSubject(msg.Subject) || cfg.client.SourceCheckEnabled() && handedToNoSession(msg.Subject) {
 			_ = msg.Ack()
 			return
 		}
@@ -217,6 +218,9 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
 		if durableLaneRefused(cfg, message) {
+			return
+		}
+		if sourceDeliveryRefused(cfg, message, msg.Header) {
 			return
 		}
 		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), message.heldForConsumer)
@@ -237,7 +241,10 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		handler(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject})
+		message := deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject}
+		if !sourceDeliveryRefused(cfg, message, msg.Header) {
+			handler(message)
+		}
 	}
 }
 

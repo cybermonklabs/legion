@@ -105,7 +105,7 @@ type tooLargeMessage struct {
 
 func newTooLargeMessage(msg bus.SessionMessage, streamID string, frameSize, maxPayload, issuedAt int64) tooLargeMessage {
 	var original contracts.Envelope
-	_ = json.Unmarshal(msg.Data, &original)
+	_ = roleframe.DecodeEnvelope(msg.Data, &original)
 	seq := strconv.FormatUint(msg.StreamSeq, 10)
 	return tooLargeMessage{msg: msg, held: heldNoticeTexts(original, msg.Subject, msg.Data), seq: seq,
 		noticeID:  id.Keyed(relayTooLargeReason + "\x00" + streamID + "\x00" + seq),

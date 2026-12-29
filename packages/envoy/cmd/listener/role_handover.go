@@ -375,7 +375,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	}
 	base := takeoverBase(record)
 	stall := cfg.takeoverFaults.faults().mailCheckRead
-	scan := newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.formMail)
+	scan := newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.mailList)
 	for {
 		if stall != nil {
 			if err := stall(ctx, record.Previous); err != nil {
@@ -389,8 +389,9 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 		case err != nil:
 			return false, fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err)
 		}
-		if bus.LaneMessageRefusal(message) == "" {
-			if _, kind := takenMessage(message, record, true, base); kind != takenNone {
+		judged := judgeSource(cfg, message.Subject, message.Keep.Origin, message.Data)
+		if bus.LaneMessageRefusal(message) == "" && judged.reason == "" {
+			if _, kind := takenMessage(message, record, true, base, cfg.client.SourceCheckEnabled()); kind != takenNone {
 				return true, nil
 			}
 		}
@@ -469,6 +470,9 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
 	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, message.Sequence)
+	if cfg.client.SourceCheckEnabled() {
+		handed.Role = ""
+	}
 	if handed.EventID == "" {
 		handed.EventID = handedOverEventID(previous, message.Sequence)
 	}

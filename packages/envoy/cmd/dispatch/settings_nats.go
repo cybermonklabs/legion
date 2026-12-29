@@ -45,5 +45,10 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay, webhook redelivery and the writer of the private-projects bucket are off." +
 				" The database and live-socket paths still serve without a NATS connection." +
 				" GitHub deliveries reach Dispatch only through NATS, so with it set Dispatch finds no new merges or deploy runs."},
+		{Name: "DISPATCH_SESSION_COPY_FORM", Required: "no", Default: "off",
+			Description: "Set to `on` to store each message for one session on `notifications.dispatch.agent.<project>.<session>`, with `_` for an event of no project." +
+				" Unset or empty, each goes to the session's inbox, `notifications.agent.<session>`. Any other value refuses startup." +
+				" Set it only once every listener of the stack reads the project addresses when it hands a session's messages on, and applies the rule for a session with no record." +
+				" Every reader, and the build you would roll back to, must read the new subject too."},
 	},
 })

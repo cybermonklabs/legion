@@ -113,7 +113,7 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 	const session = "ses_unplaced"
 	rules := newRulesBothWays(t, session)
 	own := contracts.LegacyAgentSubject(session)
-	const form = "notifications.dispatch.agent.PRIV." + session
+	const form, noProject = "notifications.dispatch.agent.PRIV." + session, "notifications.dispatch.agent._." + session
 	event := func(topic, fields string) []byte {
 		payload := `{"type":"comment.created","issue_key":"PRIV-1","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1","body":"one","Body":"two"}}`
 		return []byte(`{"topic":"` + topic + `","source":"dispatch",` + fields + `"payload":` + mustJSONString(t, payload) + `}`)
@@ -128,6 +128,10 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 	}{
 		{"a person's direct message to its own session", own, marshalListenerEnvelope(t, personsMessage(t, session, "", own)), "PUB", framePasses(), framePasses()},
 		{"a person's direct message on its session's own form under a held project", form, marshalListenerEnvelope(t, personsMessage(t, session, "", form)), "PUB", framePasses(), framePasses()},
+		{"a person's direct message to its own session, its text left out", own,
+			smallCopy(t, marshalListenerEnvelope(t, personsMessage(t, session, "", own))), "PUB", framePasses(), framePasses()},
+		{"a person's direct message on its session's own form under no project, its text left out", noProject,
+			smallCopy(t, marshalListenerEnvelope(t, personsMessage(t, session, "", contracts.AgentSubject(contracts.NoProject, session)))), "PUB", framePasses(), framePasses()},
 		{"Dispatch's announcement of its start", dispatchStartedSubject, announcement, "PUB", frameDrops(withheldDispatchProjectUnread), framePasses()},
 		{"an event with an unreadable role, for a reader of every private project", own, event(own, `"role":"PRIV.a","Role":"PRIV.b",`), "PRIV",
 			frameDrops(withheldAmbiguousKey), framePasses()},

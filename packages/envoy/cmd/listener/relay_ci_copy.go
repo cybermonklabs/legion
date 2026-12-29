@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg bus.SessionMessage) (bus.SessionMessage, bool, error) {
@@ -19,7 +20,7 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 		return msg, true, nil
 	}
 	var envelope contracts.Envelope
-	if json.Unmarshal(msg.Data, &envelope) != nil || envelope.Source != "envoy" {
+	if roleframe.DecodeEnvelope(msg.Data, &envelope) != nil || envelope.Source != "envoy" {
 		return msg, true, nil
 	}
 	if envelope.Topic != msg.Subject {
@@ -46,7 +47,7 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	}
 	// A sequence can be reused after the copy stream is recreated.
 	if raw.Subject != subject || raw.Sequence != reference.RawSequence || raw.Time.After(msg.StoredAt) ||
-		json.Unmarshal(raw.Data, &envelope) != nil || envelope.Source != "github" || envelope.Topic != subject ||
+		roleframe.DecodeEnvelope(raw.Data, &envelope) != nil || envelope.Source != "github" || envelope.Topic != subject ||
 		envelope.SourceEventID != reference.DeliveryGUID || envelope.DedupeKey != contracts.GithubCICopyDedupeKey(reference.DeliveryGUID) {
 		return msg, false, nil
 	}

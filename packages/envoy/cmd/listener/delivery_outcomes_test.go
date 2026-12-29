@@ -2589,6 +2589,8 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 		"refusal/" + bus.LaneRefusedHeaderBlock: {"the relay's verdict on a lane message whose header block names two ids (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedHeaderBlock)},
 		"refusal/" + bus.LaneRefusedDirectGet:   {"the relay's verdict on a lane message that is a direct get's answer (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedDirectGet)},
 		"refusal/" + bus.LaneRefusedMessageID:   {"the relay's verdict on a lane message with no writer's id (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedMessageID)},
+		"refusal/forged_source":                 {"the relay's source judgment before takeover (judgeFrame)", sourceRefusalRow("forged_source")},
+		"refusal/" + topicMismatchReason:        {"the relay's stored-topic judgment before takeover (judgeFrame)", sourceRefusalRow(topicMismatchReason)},
 		"refusal/socket": {"the socket bridge's marked answer (relaySocket.withhold, onReply)", func(t *testing.T) {
 			rig, frames := socketRefusal(t)
 			testwait.Receive(t, "the socket's refused frame", frames)
@@ -2821,6 +2823,28 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 		standIn.noneBefore(t, marker)
 		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(reason): 1})
 		requireCounts(t, rig.met, outcomeCounts{refusalSeries("other"): 0})
+	}
+}
+
+func sourceRefusalRow(reason string) func(t *testing.T) {
+	return func(t *testing.T) {
+		rig := sourceRuleRig(t, true)
+		outcomes := newDeliveryOutcomes(rig.harness.metrics)
+		rig.relays.delivery.outcomes = outcomes
+		outcomes.follow(rig.relays)
+		const sid = "ses_outcome_source_rule"
+		standIn := startSessionStandIn(t, rig.url, sid, answerDone)
+		rig.register(t, sid, nil)
+		subject := contracts.AgentSubject("INFRA", sid)
+		item := listenerTestEnvelope(subject, "source-outcome-"+id.New())
+		if reason == "forged_source" {
+			item.Source = "dispatch"
+		} else {
+			item.Topic = "notifications.team.another"
+		}
+		sourceRuleStore(t, rig.harness.client, subject, item, "")
+		sourceRuleMarker(t, rig, standIn, sid)
+		awaitCounts(t, rig.harness.metrics, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(reason): 1})
 	}
 }
 

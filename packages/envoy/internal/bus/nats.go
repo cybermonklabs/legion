@@ -83,6 +83,7 @@ type connectOpts struct {
 	silentCutPingInterval       time.Duration
 	promptReconnect             bool
 	consumerNames               consumernames.Mode
+	sourceCheck                 bool
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	refusedSubscriptions        bool
 	connectionChanged           func(up bool, err error)
@@ -250,6 +251,11 @@ func WithConsumerNames(mode consumernames.Mode) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.consumerNames = mode })
 }
 
+// WithSourceCheck keeps publisher-origin headers when the listener's source rule is enabled.
+func WithSourceCheck(enabled bool) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.sourceCheck = enabled })
+}
+
 func WithLogger(logger *slog.Logger) DialOption {
 	return func(o *connectOpts) { o.logger = logger }
 }
@@ -400,6 +406,8 @@ type Client struct {
 	beforeRequestSend           func()
 	beforeRequestFlush          func()
 	consumerNames               consumernames.Mode
+	sourceCheck                 bool
+	lastStreamID                atomic.Pointer[string]
 	consumerAnswered            atomic.Bool
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
@@ -693,6 +701,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		beforeRequestSend:           opts.beforeRequestSend,
 		beforeRequestFlush:          opts.beforeRequestFlush,
 		consumerNames:               opts.consumerNames,
+		sourceCheck:                 opts.sourceCheck,
 		beforeRequestWait:           opts.beforeRequestWait,
 		beforeCoreSendFlush:         opts.beforeCoreSendFlush,
 		afterCoreSendFlush:          opts.afterCoreSendFlush,
@@ -2216,13 +2225,23 @@ func (c *Client) PublishStoredAck(ctx context.Context, subject string, item cont
 	return c.publishStoredAck(ctx, subject, item, msgID, nil, nil)
 }
 
+// PublishSessionCopy stores item on subject, a subject of one session's own, under msgID, and reports
+// whether the stream already held it. It refuses a copy that SessionCopyTooLarge would.
+func (c *Client) PublishSessionCopy(ctx context.Context, subject string, item contracts.Envelope, msgID string) (duplicate bool, err error) {
+	if err := c.SessionCopyTooLarge(item, msgID); err != nil {
+		return false, err
+	}
+	ack, err := c.PublishStoredAck(ctx, subject, item, msgID)
+	return ack.Duplicate, err
+}
+
 func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
 	return c.publishStoredAck(ctx, subject, item, msgID, keep.header(), keep.OriginDropped)
 }
 
 func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
 	header := nats.Header{nats.ExpectedStreamHdr: {stream}}
-	ack, err := c.publishAckOnAs(ctx, item, true, header, ForwardMsgID(privateKey, item.Topic))
+	ack, err := c.publishAckOnAs(ctx, item.Topic, item, true, header, ForwardMsgID(privateKey, item.Topic))
 	if err != nil {
 		return 0, err
 	}
@@ -2262,7 +2281,7 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 	return err
 }
 
-func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header, msgID string) (StoredAck, error) {
+func (c *Client) publishJetStream(ctx context.Context, subject string, item contracts.Envelope, header nats.Header, msgID string) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
@@ -2270,11 +2289,11 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	if msgID == "" {
 		msgID = StoredMsgID(item)
 	}
-	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: withMsgID(header, msgID)}
-	if err := ownTopicTooLarge(int64(len(data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
+	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
+	if err := ownTopicTooLarge(int64(len(data)), msg.Header, subject, c.payloadLimit()); err != nil {
 		return StoredAck{}, err
 	}
-	if err := checkSubject(item.Topic); err != nil {
+	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	if err := c.lineFits(msg, muxReply); err != nil {
@@ -2716,4 +2735,9 @@ func readPublishAcknowledgement(data []byte) (publishAcknowledgement, bool) {
 		return publishAcknowledgement{}, false
 	}
 	return ack, ack.Error != nil || (ack.Stream != "" && ack.Seq > 0)
+}
+
+// SourceCheckEnabled reports whether this client's listener checks publisher sources and topics.
+func (c *Client) SourceCheckEnabled() bool {
+	return c != nil && c.sourceCheck
 }

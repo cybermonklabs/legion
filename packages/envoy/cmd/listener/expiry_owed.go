@@ -18,7 +18,8 @@ import (
 )
 
 func (m *sessionRelays) expirySkips(stored bus.StoredMessage, maxAge time.Duration) bool {
-	return bus.LaneMessageRefusal(stored) != "" || m.expiryNeverTold(stored, maxAge)
+	return bus.LaneMessageRefusal(stored) != "" || m.expiryNeverTold(stored, maxAge) ||
+		judgeSource(m.cfg, stored.Subject, stored.Keep.Origin, stored.Data).reason != ""
 }
 
 // expiryNeverTold reports whether no session is told when stored expires unread: a message on the listener's own lane,

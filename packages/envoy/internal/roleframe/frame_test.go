@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func TestTheRoleReadRefusesWhatJSONParseRefusesAtTheTopLevel(t *testing.T) {
@@ -98,6 +100,33 @@ func TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne(t *testing.T) {
 }
 
 const roleFrameErrorBound = 256
+
+func TestTheEnvelopeDecodeTakesTheSenderFromItsExactKeyAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ fields, sender string }{
+		{`"source_session":"ses_own"`, "ses_own"},
+		{`"source_session":"ses_own","Source_Session":"slack"`, "ses_own"},
+		{`"SOURCE_SESSION":"slack","source_session":"ses_own"`, "ses_own"},
+		{`"source_session":"slack","source_session":"ses_own"`, "ses_own"},
+		{`"source_session":"slack","source_session":null`, ""},
+		{`"source_session":null`, ""},
+		{`"Source_Session":"slack"`, ""},
+		{`"\u017fource_session":"slack"`, ""},
+		{`"\u0073ource_session":"ses_own"`, "ses_own"},
+		{`"payload":"no sender"`, ""},
+	} {
+		data := `{"Event_ID":"folded",` + row.fields + `}`
+		item := contracts.Envelope{SourceSession: "ses_earlier"}
+		if err := DecodeEnvelope([]byte(data), &item); err != nil || item.SourceSession != row.sender || item.EventID != "folded" {
+			t.Errorf("%s decoded to the sender %q and the event %q, %v; want %q and folded", data, item.SourceSession, item.EventID, err, row.sender)
+		}
+	}
+	for _, data := range []string{`{"source_session":7}`, `{"event_id":7,"source_session":"ses_own"}`, `{"source_session":"ses_own"`} {
+		if err := DecodeEnvelope([]byte(data), new(contracts.Envelope)); err == nil {
+			t.Errorf("%s decoded with no error", data)
+		}
+	}
+}
 
 func TestAnUnreadableRoleFrameIsNamedInAFewDozenBytes(t *testing.T) {
 	t.Parallel()

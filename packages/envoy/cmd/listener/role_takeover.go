@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -391,6 +392,22 @@ const takeoverPlaceWindow = 10 * time.Second
 
 const takeoverPlaceUnreadLine = "listener takeover copy could not search for the place to save; its record keeps the place that the pass reached"
 
+func (m *mailList) settledPlace(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord) uint64 {
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, takeoverPlaceWindow)
+	defer cancel()
+	first, err := cfg.client.FirstSequenceSince(ctx, m.lastStored.Add(-cmp.Or(cfg.placeAge, takeoverPlaceAge)))
+	if err != nil {
+		if !errors.Is(err, nats.ErrMsgNotFound) {
+			cfg.logger.Warn(takeoverPlaceUnreadLine,
+				slog.String("role", record.Role),
+				slog.String("previous_session_id", record.Previous),
+				slog.String("error", err.Error()))
+		}
+		return 0
+	}
+	return min(first, m.last+1)
+}
+
 type takeoverPassResult struct {
 	record        bus.StoredTakeoverRecord
 	done          bool
@@ -408,7 +425,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	lifeOver := started.Sub(lifeFrom) > life
 	if lifeOver {
-		cfg.formMail = nil
+		cfg.mailList = nil
 	}
 	result := takeoverPassResult{record: stored}
 	written := func(record bus.TakeoverRecord, done bool, err error) (takeoverPassResult, error) {
@@ -511,7 +528,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	base := takeoverBase(record)
 	next := record.Next
-	scan := newTakenSubjectScan(cfg.client, record.Previous, last, cfg.formMail)
+	scan := newTakenSubjectScan(cfg.client, record.Previous, last, cfg.mailList)
 	if next == 0 {
 		start, missed, err := takeoverStart(reads, cfg, scan, record, base.Add(-maxRoleKeepWindow), handover)
 		if err != nil {
@@ -561,7 +578,16 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			next = message.Sequence + 1
 			continue
 		}
-		frame, kind := takenMessage(message, record, handover, base)
+		if judged := judgeSource(cfg, message.Subject, message.Keep.Origin, message.Data); judged.reason != "" {
+			path := originCopyTakeover
+			if handover {
+				path = originCopyHandover
+			}
+			cfg.reportSourceRefusal(path, record.Previous, record.Role, message.Subject, message.MsgID, "", message.Sequence, judged)
+			next = message.Sequence + 1
+			continue
+		}
+		frame, kind := takenMessage(message, record, handover, base, cfg.client.SourceCheckEnabled())
 		if kind == takenNone {
 			next = message.Sequence + 1
 			continue
@@ -714,11 +740,14 @@ const (
 	takenDirectCopy
 )
 
-func takenFrame(subject string, data []byte, role, previous string, handover bool) (roleframe.Frame, takenKind) {
+func takenFrame(subject string, data []byte, role, previous string, handover bool, sourceCheck bool) (roleframe.Frame, takenKind) {
 	if session, underForm := formSession(subject); underForm && session == "" {
 		return roleframe.Frame{}, takenNone
 	}
 	frame, err := roleframe.Read(data)
+	if sourceCheck {
+		frame = sourceRole(subject, frame)
+	}
 	switch {
 	case err != nil:
 		return roleframe.Frame{}, takenNone
@@ -730,8 +759,8 @@ func takenFrame(subject string, data []byte, role, previous string, handover boo
 	return roleframe.Frame{}, takenNone
 }
 
-func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleframe.Frame, takenKind) {
-	frame, kind := takenFrame(message.Subject, message.Data, record.Role, record.Previous, handover)
+func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time, sourceCheck bool) (roleframe.Frame, takenKind) {
+	frame, kind := takenFrame(message.Subject, message.Data, record.Role, record.Previous, handover, sourceCheck)
 	if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
 		return roleframe.Frame{}, takenNone
 	}
@@ -884,6 +913,9 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID s
 		return roleFrameResult{}
 	}
 	frame, err := roleframe.Read(msg.Data)
+	if m.cfg.client.SourceCheckEnabled() {
+		frame = sourceRole(msg.Subject, frame)
+	}
 	if err != nil || frame.Role == "" {
 		return roleFrameResult{}
 	}

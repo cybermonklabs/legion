@@ -157,6 +157,7 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 		SenderMessagesPerMinute: rate,
 		SenderMessageBurst:      burst,
 		ConsumerNames:           l.ConsumerNames,
+		SourceCheck:             l.SourceCheck,
 	}).Env([]string{s.serviceURL}); err != nil {
 		return nil, nil, err
 	}
