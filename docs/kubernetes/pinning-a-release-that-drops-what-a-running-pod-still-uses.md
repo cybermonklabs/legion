@@ -384,7 +384,7 @@ The release that adds the contract entry 20261125181104 replaces that mark with 
 
 To roll a release at contract 146 back to contract 87, run the ways back that [The ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) prints, in that order, with every daemon of the database stopped.
 Before them, take the non-SQL steps of every release the rollback crosses, including removing keys an earlier loader refuses and draining work that requires a running daemon.
-Contract 144, cybermonklabs/legion#4021, is the release just before this one, and its way back is: take `runtime.kubernetes.memory_guard` out of `legion.yaml` before the earlier image is pinned, since a release before it refuses the key by name, and run no SQL.
+Contract 144, cybermonklabs/legion#4021, is the release just before this one, and its own section, rolling back below the release that guards an issue pod's memory, gives its way back: take `runtime.kubernetes.memory_guard` out of `legion.yaml` before the earlier image is pinned, since a release before it refuses the key by name, and run no SQL.
 It adds no store migration, and the note its guard sends is a `role_message` outbox row, a kind a release before it already decodes.
 No release declares 142 or 143: the contract went from 141 to 144 in that one change, so a rollback from 144 to 141 crosses no other contract.
 Contract 141, cybermonklabs/legion#3575, has its own section below, which gives its way back: put `legion.yaml` back without `projects.<KEY>.experiments`, which a release before it refuses as a key it does not know, and run no SQL.
@@ -528,7 +528,7 @@ So after a correction of the issue's repository the line names the workspace of 
 A role launched into a live pod of the repository the issue left is told that pod's workspace, which is the clone it works.
 The name is null for a claim that records no process and for every row already there, and such a claim's tasks keep the line they were composed with until this release launches it.
 Every row already there takes each column's default.
-The migration alters `issues` and `claims` and nothing else, so it applies whether it runs before or after `20261123050533_idle_release_keeps_no_workspace`: a store that ran that migration before this release reached it applies this lower version late, as the store applies every missing lower version.
+The migration alters `issues` and `claims` and nothing else, so it applies whether it runs before or after 20261123050533_idle_release_keeps_no_workspace: a store that ran that migration before this release reached it applies this lower version late, as the store applies every missing lower version.
 Store migration 20261112215432_delivery_resume adds `pending_task_deliveries.resume`, null for every delivery but a resume task's, and `parked_decisions.seq`, Dispatch's sequence of the review a kept spec decision records, so the daemon orders it against the gate's approval by Dispatch's order and not by two clocks.
 A design decision's notice now carries where Dispatch recorded the review (`review`, `record.Notice.Review`), and a kept spec decision takes its time and sequence from it.
 It carries the document reviewed too (`artifact`, `record.Notice.Artifact`), and the parked-decision `controller_notice` that relays one carries both as the notice did, so the publish of a relayed changes request asks whether the person's approval followed that review of that document, and the approval of a document the step's gate has moved to answers no review of the one it left.
