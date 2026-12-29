@@ -27,10 +27,11 @@ func (a *Asks) Check(ctx context.Context, held Held) error {
 
 // Showing is what a request reads of asks beside what each holds.
 type Showing struct {
-	// First holds what the request reads before the asks in the same round trip, and Held queues the
-	// refusal that it reads there. An error of either wins over theirs. Both may be nil.
-	First *store.ReadBatch
-	Held  Held
+	// Held queues the refusal that the request reads before the asks in the same round trip. Its error
+	// wins over theirs. It may be nil.
+	Held Held
+	// first holds what else goes before them there.
+	first *store.ReadBatch
 	// Beside queues what else the request reads of the asks that were found. It may be nil.
 	Beside func(b *store.ReadBatch, answer *asks.Answer)
 	// Threads asks for what followed each ask, and Answers for every answer that it was given.
@@ -45,7 +46,7 @@ type Showing struct {
 // Shown are the asks of a case.
 type Shown struct {
 	asks.Answer
-	// Threads is nil where the request asked for none, or there is no ask.
+	// Threads is nil where the request asked for none, and can be nil where no ask was found.
 	Threads *Threads
 	// UndatedBlocks are the asks whose anchor names no block and no record says that of it.
 	UndatedBlocks map[string]bool
@@ -55,7 +56,7 @@ type Shown struct {
 // where tx is nil. However many asks there are, each stage is one round trip: their rows, what hangs
 // on them, and what else the replies to them show.
 func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks.Case, show Showing) (Shown, error) {
-	reads, first := a.Reads, show.First
+	reads, first := a.Reads, show.first
 	if tx != nil {
 		reads = reads.InRead(tx)
 	}

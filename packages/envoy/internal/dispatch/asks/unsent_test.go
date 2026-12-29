@@ -145,6 +145,25 @@ func TestTheRequestOfADocumentIsTheNewestThatTheTransactionLeavesOpen(t *testing
 	}
 }
 
+func TestAnOlderRequestThatCannotBeReadLeavesTheNewestToBeFound(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	document := seedDocument(t, database, "spec")
+	var older, newer string
+	for index, id := range []*string{&older, &newer} {
+		ask := request(model.AskApprovalDocument{ArtifactID: document, Name: "spec", Version: 1, RequestedVersion: 1})
+		ask.At = followLockAt.Add(time.Duration(index) * time.Hour)
+		*id = seedAsk(t, database, ask)
+	}
+	if _, err := database.Pool.Exec(ctx, `update asks set options = '[1]' where id = $1`, older); err != nil {
+		t.Fatalf("give the older request options that no build can read: %v", err)
+	}
+	if found, err := OpenRequestUnchecked(ctx, database.Pool, document); err != nil || found == nil || found.ID != newer {
+		t.Errorf("the open request of the document is %+v, %v, want the newer one, %s", found, err, newer)
+	}
+}
+
 func TestWithoutAQueueNothingIsWrittenOrKept(t *testing.T) {
 	var unsent *Unsent
 	if _, _, err := rewordTo("Who leads?")(context.Background(), unsent, store.OwnerLock{}, "ask"); !errors.Is(err, writequeue.ErrNoQueue) {

@@ -92,8 +92,8 @@ The three share one module, which pins their dependency versions, and one image;
   Asks know no document: `docs` calls them for the asks a document holds, and what touches an ask and a document at once is a use case.
 
 - Others read an ask through `internal/dispatch/asks`, and no other subject names its tables but the graph's census and references, the store and the reads at a past time, which copy none of its rules, and the decisions step of `docs`, until that step goes.
-  A read takes its reader and leaves out what that reader may not see, by one rule (`access.OwnedRowClause`).
-  A read that judges nobody says so in its name: it ends in `Unchecked`, or it is `Judged` where its caller has judged the ask.
+  A read that names no issue, document or ask leaves out what its reader may not see, by one rule (`access.OwnedRowClause`); the caller of one that names them has judged them before.
+  The functions that end in `Unchecked` and the select `Judged` hold no such rule.
   `Locked`, `OfBlocks` and `OpenRequest` read for a write: they take the lock of the ask's owner, judge nobody, and need no such name.
   A list that joins several subjects puts a finished select of `asks/rows` in its statement, by the names of the columns that it needs, and pays for no lookup that it does not name.
   Two places keep a rule of their own.
@@ -102,7 +102,7 @@ The three share one module, which pins their dependency versions, and one image;
   Whether an ask is open is asked in three ways, by its row, by its node or by both, and each list keeps its own: one test for all would change answers while two builds run.
 
 - `repairIssueAsksOf` (`internal/dispatch/api/issue_ask_repair.go`), which puts right the asks of an issue that closed or reopened, stays in `api` until issues have a package of their own, although what touches an ask and a document at once is a use case elsewhere.
-  It reads and writes asks only through `internal/dispatch/asks` and `internal/dispatch/usecases/asking`, under the lock of their owner, and reads the issue, its events and its documents by their tables.
+  It reads asks through `internal/dispatch/asks` and `asks/rows`, writes them through `internal/dispatch/usecases/asking` under the lock of their owner, and reads the issue, its events and its documents by their tables.
 
 - `internal/dispatch/asks/routes` answers the requests for asks.
   It holds no SQL and no handle on the database: it calls `asks` and the use cases, and takes from the web server, through one interface (`Kit`), what a request and its caller are, and whether that caller may read the ask that a write names.

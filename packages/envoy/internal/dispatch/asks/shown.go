@@ -513,8 +513,8 @@ func (r *Reads) Read(ctx context.Context, reader Reader, c Case) (Answer, error)
 
 // ReadWith is Read for a request that reads more than the asks. What first holds goes before them
 // in the same round trip, and an error of it wins over theirs. beside queues, by their ids, what
-// goes in the round trip of what hangs on them. It is not called where the case reads no ask. The
-// answer holds their rows by then, unless the case names its asks.
+// goes in the round trip of what hangs on them. The answer holds their rows by then, unless the case
+// names its asks.
 func (r *Reads) ReadWith(ctx context.Context, first *pgx.Batch, reader Reader, c Case, beside func(b *pgx.Batch, answer *Answer, ids []string)) (Answer, error) {
 	answer, err := r.Queue(ctx, first, reader, c)
 	if err != nil {

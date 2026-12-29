@@ -230,7 +230,7 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query M
 }
 
 func (h *Routes) myAnswers(r *http.Request, person model.Actor, page asks.Page, filters ownhistory.Filters) (displaymodel.MyAnswersResponse, error) {
-	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, filters, page)
+	said, total, err := h.Asks.Reads.SaidByUnchecked(r.Context(), person, filters, page)
 	if err != nil {
 		return displaymodel.MyAnswersResponse{}, err
 	}

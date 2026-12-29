@@ -2,6 +2,7 @@ package asks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -39,15 +40,15 @@ func InBlocksUnchecked(ctx context.Context, q store.Queryer, artifactID string, 
 // OpenRequestUnchecked reads the open approval request that names the document, or nil: the newest
 // of several.
 func OpenRequestUnchecked(ctx context.Context, q store.Queryer, artifactID string) (*Ask, error) {
-	read, err := q.Query(ctx, `select `+Columns+` from asks a where `+openRequestOf, []string{artifactID})
+	ask, err := Scan(q.QueryRow(ctx, `select `+Columns+` from asks a where `+openRequestOf+`
+		order by a.created_at desc, a.id desc limit 1`, []string{artifactID}))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read the open approval request of document %s: %w", artifactID, err)
 	}
-	open, err := pgx.CollectRows(read, func(row pgx.CollectableRow) (Ask, error) { return Scan(row) })
-	if err != nil {
-		return nil, fmt.Errorf("read the open approval request of document %s: %w", artifactID, err)
-	}
-	return newestRequest(open), nil
+	return &ask, nil
 }
 
 // NodeAnswersUnchecked reads what the nodes of the asks with the ids hold of their answers. An ask

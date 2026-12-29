@@ -74,7 +74,7 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 		}
 		var err error
 		listed.Shown, err = a.Show(ctx, tx, asks.Reader{Who: who, Snoozes: list.Snoozes}, asks.Across(credential, list.Filter, page),
-			Showing{First: first, Threads: list.Threads, Answers: true})
+			Showing{first: first, Threads: list.Threads, Answers: true})
 		return err
 	})
 	if listed.Threads.EndedTransaction() {

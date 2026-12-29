@@ -55,8 +55,9 @@ type SaidIssue struct{ Key, Title, Project string }
 var saidScopes = readerScope(`$4`) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
-// SaidBy reads a page of what who said to asks, newest first, and how many there are.
-func (r *Reads) SaidBy(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page) ([]Said, int, error) {
+// SaidByUnchecked reads a page of what who said to asks, newest first, and how many there are. It
+// checks nobody against the asks: a person reads their own words.
+func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page) ([]Said, int, error) {
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
 	where := filters.Where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at", refs.IssuesUnder)
 	found, err := r.db.Query(ctx, `
