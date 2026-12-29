@@ -45,6 +45,7 @@ import type { PiApi, RegisteredTool, SessionContext, ToolResult } from "@legion/
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import type { z } from "zod";
 import pkg from "../package.json";
+import { authoredPlanTasks } from "./plan-registration";
 
 const BUILD = pluginBuildOf(pkg, import.meta.dir);
 
@@ -782,53 +783,28 @@ export function createLegionTool(deps: {
         "Otherwise the step opens on the ancestor's current personal approval or waits for its open request to a person. " +
         "Read the recorded gate after registration to see which approval applies.\n" +
         "- `register_plan (issue, artifactId, version)`: Register a Markdown plan at a positive version number. " +
-        "You must own the issue or hold its `@plan` attempt. Give the artifact ID, slug or filename.\n" +
-        "  - Register a root's plan before its gate opens. Register a child's plan before you set it to `todo` in Dispatch. " +
-        "For an unrecorded child using ordered steps, Dispatch must show `triage`, `backlog`, `icebox` or `todo`.\n" +
-        "  - In a task-form plan, give each executable `plan_task` one `role`. Do not give it `steps` or `owner`. " +
+        "You must own the issue or hold its `@plan` attempt. Give the artifact ID, slug or filename. " +
+        "The tool reads the selected version's typed blocks from Dispatch.\n" +
+        "  - Register a child's plan before you set it to `todo` in Dispatch. " +
+        "Give each executable `plan_task` one `role`. Leave `steps` and `owner` unset. " +
         "Use `needs` for task dependencies and `attests` for the inputs a task judges. " +
-        "Use the plan's document slug in references, such as `dispatch://<KEY>/artifact/plan-md#b-<id>`.\n" +
-        "  - In a task-form plan, record removed work's disposition. Use `{task, reason}` in `cancellations` for a cancellation. " +
+        "  - Record removed work's disposition. Use `{task, reason}` in `cancellations` for a cancellation. " +
         "Use `{task, binding}` in `transfers` to continue work under a new binding. " +
         "Use `{task, repository, tag, commit}` in `archives` so Dispatch can verify the remote tag contains the retained commit.\n" +
         "  - Define a `plan_role` with its name as the block ID, its `type`, its `model` and its prompt as the block text. " +
         "Use a Dispatch block schema version at or above `plan_role`'s `creatable_since` in the manifest.\n" +
-        "  - For a plan with ordered steps, use `.legion/roles/<role>.md` for a custom role the plan does not define. " +
-        "Legion reads these files at one commit of the default branch and stores their definitions with this plan version. " +
-        "Only files for built-in roles can set `mode: overlay` or `mode: replace`. They change the built-in role's text, not its definition.\n" +
-        "  - For a plan that uses ordered `steps` instead of `role`, list built-in and custom roles in execution order. " +
-        "Use each role once per task. Omit `steps` to use the project's `default_steps`, which can name only built-in roles. " +
-        "Each `tester`, `reviewer` or `acceptance:owner` step follows the built-in `implementer`, which opens its pull request. " +
-        "If a task has no implementation step but needs a pull request, add `implementer` before the first step that needs it and assign only preparation. " +
-        "Each task that merges separately and each task that joins several inputs includes the built-in `implementer`. " +
-        "A task with no needs or with any implementation step also includes an `implementer`. Other implementation roles come before it. " +
-        "A non-merging task with one input may omit the implementer if its steps need no pull request.\n" +
-        "  - Add an optional identity key after the role, as in `planner:k implementer:k tester reviewer`. " +
-        "Use lowercase letters, digits and hyphens, starting with a letter. Use at most 32 bytes. Use `owner` for acceptance. " +
-        "Reuse a key to keep an agent identity, not to share a session across roles. Assign independent checks to a different agent from the implementer.\n" +
-        "    A retained key keeps its agent name when the role matches and no other agent reserves it. " +
-        "Legion uses the step's own role claim otherwise and assigns numbered names when necessary, such as `implementer-2`. " +
-        "Steps without keys have separate agents.\n" +
+        "  - Set `agent` to reuse an agent. Assign independent checks to an agent other than the implementer.\n" +
         "  - List dependencies in `needs` using the plan's document slug: `dispatch://<KEY>/artifact/<slug>#b-<id>`. " +
         "For example, use `plan-md` for `plan.md`. For a primary document you can use `dispatch://<KEY>/spec#b-<id>`.\n" +
-        "  - In a plan with ordered steps, a task waits for a needed task's separate merge unless its own step attests that input before the merge. " +
-        "Its implementer joins needed work that does not merge separately. Passing an input's own steps does not authorize a merge. " +
+        "  - A task waits for a needed task's separate merge unless it attests that input before the merge. " +
         "Independent tasks can run together. Set `merges` to `true` for a separate merge or `false` to opt out. " +
-        "Without `merges`, a top-level task with work to merge merges separately if no other task needs it. Each merging task has its own retro.\n" +
-        "  - A later version can change a running task's text or separate-merge choice without restarting its current step. " +
-        "For a plan with ordered steps, stop the task before changing its steps, dependencies or roles. " +
-        "Use `running` to find the current step and role before messaging its worker. " +
-        "The `register_plan` result lists tasks, their dependencies and the added tasks. " +
-        "Read `role` on a task-form task. For a plan with ordered steps, `steps: []` can mean the task uses defaults.\n" +
-        "  - Correct every cause of `PLAN_REFUSED`. The result can give examples and a count of further causes. " +
-        "For a plan with ordered steps, keep tasks with implementation work, including unmerged work from earlier runs. " +
-        "A branch, pull request or step run can count as work even if there is no open pull request. " +
-        "Legion refuses changes to finished tasks and plans for work that started before it tracked plans.\n" +
+        "Without `merges`, a top-level task with work to merge merges separately if no other producer needs it. Each merging task has its own retro.\n" +
+        "  - The `register_plan` result lists the selected tasks, roles, dependencies, added tasks and any running or waiting attempts Dispatch returned.\n" +
+        "  - Read an already selected imported plan or give it a text-only edit with the same command.\n" +
+        "  - Correct every cause of `PLAN_REFUSED`. The result can give examples and a count of further causes.\n" +
         "  - Use the same document and a newer version to change the plan. " +
-        "For a plan with ordered steps, registering the version in force again adds you to the list of agents who registered it. " +
         "On `PLAN_STALE_GENERATION`, read the new run before registering the plan again. " +
-        "Legion refuses registrations for a closed tree whose record is still present. " +
-        "If the issue's experiment group uses default steps, change only the text of the running `default` task. Repeating `PLAN_NOT_TAKEN` changes nothing.\n" +
+        "Legion refuses registrations for a closed tree whose record is still present.\n" +
         "- `take_task (issue, task)`: As the current architect, take one ready task on another issue for your team. " +
         "Give the source issue and the original task key or slug. Use `@plan` to take work on its plan. " +
         "The result gives the source issue, canonical task key and Dispatch attempt. The task and its result stay on the source issue.\n" +
@@ -1190,7 +1166,30 @@ export function createLegionTool(deps: {
             );
             const transfers = LegionPlanRegisterRequest.shape.transfers.parse(parameters.transfers);
             const archives = LegionPlanRegisterRequest.shape.archives.parse(parameters.archives);
-            const artifactId = await documentIdOf("register_plan", dispatch, issue, reference);
+            const board = await dispatch();
+            if (board === undefined) {
+              throw new Error("register_plan needs Dispatch to read the selected plan version");
+            }
+            const selectedDocument = await lookUpDocument("register_plan", issue, reference, () =>
+              resolveIssueDocument(board, issue, reference)
+            );
+            const artifact = selectedDocument.artifact;
+            const artifactId = artifact.id;
+            const tasks = await lookUpDocument("register_plan", issue, reference, async () => {
+              const selected = await board.docRead(artifactId, version, { blocks: true });
+              if (selected.number !== version) {
+                throw new Error(
+                  `Dispatch returned version ${selected.number} for requested version ${version}`
+                );
+              }
+              return authoredPlanTasks(
+                selected.blocks,
+                selectedDocument.issue?.key ?? issue,
+                artifact.primary || selectedDocument.issue?.primary_artifact_id === artifactId
+                  ? "spec"
+                  : artifact.slug
+              );
+            });
             const taken = await retryWhileDaemonRestarts(
               "register_plan",
               async () =>
@@ -1199,6 +1198,7 @@ export function createLegionTool(deps: {
                   issue,
                   artifactId,
                   version,
+                  ...(tasks === undefined ? {} : { tasks }),
                   ...(cancellations === undefined ? {} : { cancellations }),
                   ...(transfers === undefined ? {} : { transfers }),
                   ...(archives === undefined ? {} : { archives }),

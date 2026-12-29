@@ -2265,6 +2265,21 @@ export const LegionRootCloseRequest = /* @__PURE__ */ lazySchema("LegionRootClos
   })
 );
 
+const legionPlanTaskRequest = /* @__PURE__ */ lazySchema("legionPlanTaskRequest", () =>
+  z.strictObject({
+    id: nonEmptyString,
+    role: nonEmptyString,
+    agent: nonEmptyString.optional(),
+    model: nonEmptyString.optional(),
+    needs: z.array(nonEmptyString),
+    attests: z.array(nonEmptyString).optional(),
+    workspace: z.enum(["issue", "worktree", "pod"]).optional(),
+    merges: z.boolean().optional(),
+    pullRequest: nonEmptyString.optional(),
+    issue: nonEmptyString.optional(),
+  })
+);
+
 export const LegionPlanRegisterRequest = /* @__PURE__ */ lazySchema(
   "LegionPlanRegisterRequest",
   () =>
@@ -2273,6 +2288,7 @@ export const LegionPlanRegisterRequest = /* @__PURE__ */ lazySchema(
       issue: nonEmptyString,
       artifactId: z.uuid(),
       version: z.number().int().positive(),
+      tasks: z.array(legionPlanTaskRequest).min(1).optional(),
       cancellations: z.array(PlanTaskCancellationSchema.strict()).optional(),
       transfers: z.array(PlanTaskTransferSchema.strict()).optional(),
       archives: z.array(PlanTaskArchiveSchema.strict()).optional(),

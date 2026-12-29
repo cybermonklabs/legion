@@ -37,6 +37,9 @@
       },
       "type": "array"
     },
+    "closeWait": {
+      "$ref": "#/components/schemas/TaskCloseWait"
+    },
     "defects": {
       "items": {
         "$ref": "#/components/schemas/TaskDefect"
@@ -48,6 +51,9 @@
         "$ref": "#/components/schemas/TaskFailureRound"
       },
       "type": "array"
+    },
+    "imported_plan": {
+      "$ref": "#/components/schemas/SelectedTaskPlanImport"
     },
     "issue": {
       "type": "string"

@@ -3,10 +3,15 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -118,7 +123,7 @@ func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
 			rig := newTaskWorkflowRig(t)
 			path := "/plans/" + uuid.NewString()
 			tasks := []map[string]any{
-				{"id": "implementer", "role": "implementer", "type": "implementation", "agent": "owner"},
+				{"id": "implementer", "role": "implementer", "type": "implementation", "agent": "owner", "needs": []string{}},
 				{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"implementer"}},
 			}
 			put := func(body map[string]any) *httptest.ResponseRecorder {
@@ -138,9 +143,14 @@ func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
 			held := read()
 			writeDoc := func(name, work, acceptance string, definitions []map[string]any) *httptest.ResponseRecorder {
 				t.Helper()
+				ref := "dispatch://" + rig.issue.Key + "/artifact/" + strings.TrimSuffix(name, ".md") + "-md#b-implementer"
+				merges := ""
+				if definitions[0]["merges"] != nil {
+					merges = ` merges="false"`
+				}
 				doc := createIssueDocument(t, rig.handler, rig.issue.Key, name,
-					":::plan_task{#implementer role=\"implementer\"}\n"+work+"\n:::\n\n"+
-						":::plan_task{#acceptance role=\"acceptance\"}\n"+acceptance+"\n:::\n")
+					":::plan_task{#implementer role=\"implementer\" agent=\"owner\""+merges+"}\n"+work+"\n:::\n\n"+
+						":::plan_task{#acceptance role=\"acceptance\" agent=\"owner\" needs=\""+ref+"\"}\n"+acceptance+"\n:::\n")
 				return put(withFields(seed, map[string]any{
 					"source": "owner", "artifact_id": doc.ID, "version": 1, "tasks": definitions,
 				}))
@@ -158,5 +168,405 @@ func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
 				t.Fatalf("reloading the edit did not keep the fixed task identities: %+v", after)
 			}
 		})
+	}
+}
+
+func TestNativePlanRegistrationAuthority(t *testing.T) {
+	const authoredCycle = "authored cycle"
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+		change func(map[string]any, []map[string]any)
+	}{
+		{name: "exact and replay", status: http.StatusOK},
+		{name: "null tasks", status: http.StatusBadRequest, code: "PLAN_INPUT", change: func(body map[string]any, _ []map[string]any) {
+			body["tasks"] = nil
+		}},
+		{name: "null needs", status: http.StatusBadRequest, code: "PLAN_INPUT", change: func(_ map[string]any, tasks []map[string]any) {
+			tasks[0]["needs"] = nil
+		}},
+		{name: "missing needs", status: http.StatusBadRequest, code: "PLAN_INPUT", change: func(_ map[string]any, tasks []map[string]any) {
+			delete(tasks[0], "needs")
+		}},
+		{name: "forged role type", status: http.StatusBadRequest, code: "PLAN_INPUT", change: func(_ map[string]any, tasks []map[string]any) {
+			tasks[0]["type"] = "testing"
+		}},
+		{name: "forged local reference", status: http.StatusBadRequest, code: "PLAN_INPUT", change: func(_ map[string]any, tasks []map[string]any) {
+			tasks[2]["needs"] = []string{"parallel"}
+		}},
+		{name: "stale attempt", status: http.StatusConflict, code: "RUN_REPORT_CONFLICT", change: func(body map[string]any, _ []map[string]any) {
+			body["plan_attempt"] = uuid.NewString()
+		}},
+		{name: "stale architect", status: http.StatusForbidden, code: "RUN_REPORT_FORBIDDEN", change: func(body map[string]any, _ []map[string]any) {
+			body["architect_session"] = "session-architect-previous"
+		}},
+		{name: authoredCycle, status: http.StatusBadRequest, code: "PLAN_INPUT", change: func(_ map[string]any, tasks []map[string]any) {
+			tasks[0]["needs"] = []string{"review"}
+		}},
+		{name: "earlier artifact version", status: http.StatusBadRequest, code: "PLAN_INPUT", change: func(body map[string]any, _ []map[string]any) {
+			body["version"] = 1
+		}},
+		{name: "positional launch", status: http.StatusBadRequest, code: "PLAN_INPUT", change: func(body map[string]any, _ []map[string]any) {
+			body["tasks"] = []map[string]any{{"id": "build", "steps": []string{"implementer"}}}
+		}},
+		{name: "other artifact", status: http.StatusBadRequest, code: "PLAN_INPUT", change: func(body map[string]any, _ []map[string]any) {
+			body["artifact_id"] = uuid.NewString()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			const prompt = "Follow the repository role's implementation checklist."
+			const build = ":::plan_role{#repo-builder type=\"implementation\" model=\"sonnet\"}\n" + prompt + "\n:::\n\n" +
+				":::plan_task{#build role=\"repo-builder\" merges=\"false\"}\nBuild the change.\n:::\n\n"
+			doc := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md", build)
+			ref := "dispatch://" + rig.issue.Key + "/artifact/" + doc.Slug + "#b-build"
+			pathToArtifact := "/api/v1/issues/" + rig.issue.Key
+			authored := build +
+				":::plan_task{#parallel role=\"repo-builder\" agent=\"deep\" model=\"opus\" merges=\"false\"}\nPrepare notes.\n:::\n\n" +
+				":::plan_task{#review role=\"reviewer\" needs=\"" + ref + "\" attests=\"" + ref + "\" merges=\"false\"}\nReview the change.\n:::\n"
+			if tc.name == authoredCycle {
+				review := strings.TrimSuffix(ref, "build") + "review"
+				authored = strings.Replace(authored, "#build role=", "#build needs=\""+review+"\" role=", 1)
+			}
+			selected := uploadDocument(t, rig.handler, pathToArtifact, "plan.md", authored)
+			if selected.Artifact.ID != doc.ID || selected.Version.Number != 2 {
+				t.Fatalf("want version 2 of selected artifact %s, got %+v", doc.ID, selected)
+			}
+			if tc.status == http.StatusOK {
+				latest := uploadDocument(t, rig.handler, pathToArtifact, "plan.md", strings.Replace(authored, "Build the change.", "Build the revised change.", 1))
+				if latest.Artifact.ID != doc.ID || latest.Version.Number != 3 {
+					t.Fatalf("want a later draft of the same artifact, got %+v", latest)
+				}
+			}
+			awaitSettled(t, rig.database, doc.ID)
+			team := activateTaskTeam(t, rig)
+			read := func() issueWorkflowSnapshot {
+				t.Helper()
+				return decodeBody[issueWorkflowSnapshot](t, wantStatus(t, "read selected plan and attempts",
+					rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+			}
+			before := read()
+			if before.Plan != nil || before.PlanCustody == nil || before.PlanCustody.Attempt == "" {
+				t.Fatalf("fixture must have current @plan custody and no selected work: %+v", before)
+			}
+			id := uuid.NewString()
+			tasks := []map[string]any{
+				{"id": "build", "role": "repo-builder", "needs": []string{}, "merges": false},
+				{"id": "parallel", "role": "repo-builder", "agent": "deep", "model": "opus", "needs": []string{}, "merges": false},
+				{"id": "review", "role": "reviewer", "needs": []string{"build"}, "attests": []string{"build"}, "merges": false},
+			}
+			body := map[string]any{
+				"source": "owner", "generation": 1, "plan_group": "owner", "artifact_id": doc.ID, "version": 2,
+				"plan_attempt": before.PlanCustody.Attempt, "architect_session": "session-architect", "tasks": tasks,
+			}
+			if tc.change != nil {
+				tc.change(body, tasks)
+			}
+			path := "/plans/" + id
+			answer := rig.call(t, http.MethodPut, path, rig.daemon, body)
+			if tc.status != http.StatusOK {
+				requireRefused(t, answer, tc.status, tc.code)
+				if tc.name == authoredCycle {
+					_, reason := refusalOf(t, answer)
+					if !strings.Contains(reason, "cycle") {
+						t.Errorf("the matching authored cycle did not reach graph validation: %s", reason)
+					}
+				}
+				after := read()
+				if after.Plan != nil || len(after.Tasks) != 0 || !reflect.DeepEqual(before.Attempts, after.Attempts) {
+					t.Errorf("refused registration changed selected work: %+v", after)
+				}
+				if events := planEventsOf(t, rig.database, rig.issue.Key); len(events) != 0 {
+					t.Errorf("refused registration wrote plan events: %+v", events)
+				}
+				if _, found, err := workflowstore.PlanOfIssue(t.Context(), rig.database.Pool, rig.issue.Key, id); err != nil || found {
+					t.Errorf("read refused plan id: found=%t err=%v", found, err)
+				}
+				return
+			}
+			first := decodeBody[model.PlanRecord](t, wantStatus(t, "select the exact authored plan", answer, http.StatusOK))
+			if first.ID != id || first.ArtifactID == nil || *first.ArtifactID != doc.ID || first.Version == nil || *first.Version != 2 ||
+				len(first.Tasks) != 3 || len(first.Attempts) != 0 {
+				t.Fatalf("first registration = %+v", first)
+			}
+			for i, task := range first.Tasks[:2] {
+				model, agent := "sonnet", ""
+				if i == 1 {
+					model, agent = "opus", "deep"
+				}
+				if task.BlockID == "" || task.Role != "repo-builder" || task.Type != "implementation" ||
+					task.Model != model || task.Agent != agent || task.RolePrompt == nil || *task.RolePrompt != prompt ||
+					task.Needs == nil || *task.Needs == nil || len(*task.Needs) != 0 {
+					t.Errorf("bound task = %+v, want role repo-builder, type implementation, model %s, agent %q, exact prompt and needs []", task, model, agent)
+				}
+			}
+			take := func(task model.PlanTask) string {
+				t.Helper()
+				grant := decodeBody[taskTakeResult](t, wantStatus(t, "take "+task.ID,
+					rig.call(t, http.MethodPost, "/tasks/"+url.PathEscape(task.BlockID)+"/take", rig.daemon,
+						takeTaskBody(team, uuid.NewString(), rig.revision(t, task.ID))), http.StatusOK))
+				if grant.Attempt == "" || grant.TeamRun != team {
+					t.Fatalf("take %s did not grant a current attempt: %+v", task.ID, grant)
+				}
+				return grant.Attempt
+			}
+			running := take(first.Tasks[0])
+			rig.confirm(t, running, team, rig.worker(t, "native-plan-running"))
+			waiting := take(first.Tasks[1])
+			snapshot := read()
+			if snapshot.Plan == nil || snapshot.Plan.ID != id || snapshot.PlanCustody == nil || snapshot.PlanCustody.Attempt != before.PlanCustody.Attempt {
+				t.Fatalf("selected plan or custody changed after taking both attempts: %+v", snapshot)
+			}
+			var want []model.PlanAttemptSummary
+			for _, slot := range snapshot.Tasks {
+				switch slot.Attempt {
+				case running:
+					want = append(want, model.PlanAttemptSummary{Task: "build", TaskKey: slot.Key, Attempt: running, State: "running"})
+				case waiting:
+					want = append(want, model.PlanAttemptSummary{Task: "parallel", TaskKey: slot.Key, Attempt: waiting, State: "waiting"})
+				}
+			}
+			if len(want) != 2 {
+				t.Fatalf("fixture did not create both current task attempts: %+v", snapshot.Tasks)
+			}
+			checkReply := func(name string, version int, request map[string]any) {
+				t.Helper()
+				reply := decodeBody[model.PlanRecord](t, wantStatus(t, name, rig.call(t, http.MethodPut, path, rig.daemon, request), http.StatusOK))
+				if reply.ID != id || reply.Version == nil || *reply.Version != version || len(reply.Attempts) != len(want) {
+					t.Fatalf("%s returned plan %s at version %v and attempts %+v, want %s at version %d and %+v",
+						name, reply.ID, reply.Version, reply.Attempts, id, version, want)
+				}
+				for _, attempt := range want {
+					if !slices.Contains(reply.Attempts, attempt) {
+						t.Errorf("%s omitted %+v from %+v", name, attempt, reply.Attempts)
+					}
+				}
+			}
+			events := planEventsOf(t, rig.database, rig.issue.Key)
+			if len(events) != 1 {
+				t.Fatalf("the accepted fixture recorded %d plan events, want 1", len(events))
+			}
+			checkReply("replay version 2", 2, body)
+			if after := planEventsOf(t, rig.database, rig.issue.Key); len(after) != len(events) {
+				t.Errorf("exact replay wrote plan events: before=%+v after=%+v", events, after)
+			}
+			revision := withFields(body, map[string]any{"version": 3})
+			checkReply("accept version 3", 3, revision)
+			checkReply("replay version 3", 3, revision)
+			if after := planEventsOf(t, rig.database, rig.issue.Key); len(after) != 2 {
+				t.Errorf("the later version and its replay recorded %d total plan events, want 2", len(after))
+			}
+		})
+	}
+}
+
+func TestNativePlanRegistrationKeepsQualifiedNeedsAuthored(t *testing.T) {
+	useQualifiedPlanWriter(t)
+	rig := newTaskWorkflowRig(t)
+	target, alternate := rig.routeTour.issue(t), rig.routeTour.issue(t)
+	need := "dispatch://" + target.Key
+	doc := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md",
+		":::plan_task{#work role=\"implementer\" needs=\""+need+"\" merges=\"false\"}\nUse the original issue's work.\n:::\n")
+	id := uuid.NewString()
+	path := "/plans/" + id
+	register := func(qualified string) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.call(t, http.MethodPut, path, rig.daemon, map[string]any{
+			"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": 1,
+			"tasks": []map[string]any{{"id": "work", "role": "implementer", "needs": []string{qualified}, "merges": false}},
+		})
+	}
+	requireRefused(t, register(need), http.StatusBadRequest, "PLAN_INPUT")
+	activateQualifiedNeedFixture(t, rig.database)
+	requireRefused(t, register("dispatch://"+alternate.Key), http.StatusBadRequest, "PLAN_INPUT")
+	if plan, found, err := workflowstore.PlanOfIssue(t.Context(), rig.database.Pool, rig.issue.Key, id); err != nil || found {
+		t.Fatalf("the forged qualified reference stored a plan: found=%t plan=%+v err=%v", found, plan, err)
+	}
+	if events := planEventsOf(t, rig.database, rig.issue.Key); len(events) != 0 {
+		t.Fatalf("the refused qualified reference wrote plan events: %+v", events)
+	}
+	registered := decodeBody[model.PlanRecord](t, wantStatus(t, "bind the exact authored qualified need", register(need), http.StatusOK))
+	if len(registered.Tasks) != 1 || len(registered.Tasks[0].QualifiedNeeds) != 1 {
+		t.Fatalf("the accepted registration did not bind one qualified need: %+v", registered)
+	}
+	got := registered.Tasks[0].QualifiedNeeds[0]
+	if got.Reference != need || got.Issue != target.Key {
+		t.Fatalf("the registered need = %+v, want %s", got, need)
+	}
+}
+
+func TestKeyedNativePlanReplayUsesCurrentAttemptsAndCustody(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	team, body := prepareNativePlanAttempts(t, rig)
+	planID, key := uuid.NewString(), uuid.NewString()
+	put := func(t *testing.T, requestBody map[string]any, requestKey string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := rig.requestFor(t, http.MethodPut, "/plans/"+planID, rig.daemon, requestBody)
+		if requestKey != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, requestKey)
+		}
+		return rig.serve(request)
+	}
+	first := decodeBody[model.PlanRecord](t, wantStatus(t, "select native work with a request key before launch",
+		put(t, body, key), http.StatusOK))
+	if first.ID != planID || len(first.Attempts) != 0 {
+		t.Fatalf("fixture must first select %s without attempts: %+v", planID, first)
+	}
+	running, waiting, worker := launchNativePlanAttempts(t, rig, first, team)
+	snapshot := readNativePlanWorkflow(t, rig)
+	want := nativePlanAttemptSummaries(t, snapshot, planID, running, waiting, worker)
+	unkeyed := decodeBody[model.PlanRecord](t, wantStatus(t, "replay without the key under current custody",
+		put(t, body, ""), http.StatusOK))
+	requireNativePlanAttemptReceipt(t, "unkeyed control", unkeyed, planID, want)
+
+	t.Run("current_attempts", func(t *testing.T) {
+		reply := decodeBody[model.PlanRecord](t, wantStatus(t, "replay the original key after launch",
+			put(t, body, key), http.StatusOK))
+		requireNativePlanAttemptReceipt(t, "keyed replay after launch", reply, planID, want)
+	})
+	t.Run("body_mismatch", func(t *testing.T) {
+		changed := withFields(body, map[string]any{"generation": 2})
+		requireRefused(t, put(t, changed, key), http.StatusUnprocessableEntity, contracts.IdempotencyKeyReused)
+	})
+
+	const replacement = "session-architect-replacement"
+	wantStatus(t, "replace the architect without releasing the plan attempt",
+		rig.call(t, http.MethodPut, "/role-holder-session-set", rig.daemon, map[string]any{
+			"holders": []map[string]any{{"role": "architect", "session": replacement}},
+		}), http.StatusOK)
+	after := readNativePlanWorkflow(t, rig)
+	if after.PlanCustody == nil || after.PlanCustody.Attempt != body["plan_attempt"] {
+		t.Fatalf("fixture must retain the same plan attempt after replacing the architect: %+v", after.PlanCustody)
+	}
+	wantStatus(t, "the replaced architect is refused without a key", put(t, body, ""), http.StatusForbidden)
+	replacementBody := withFields(body, map[string]any{"architect_session": replacement})
+	newReceipt := decodeBody[model.PlanRecord](t, wantStatus(t, "the replacement architect can read the same selection",
+		put(t, replacementBody, ""), http.StatusOK))
+	requireNativePlanAttemptReceipt(t, "current architect control", newReceipt, planID, want)
+	t.Run("replaced_architect", func(t *testing.T) {
+		requireRefused(t, put(t, body, key), http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+	})
+	if events := planEventsOf(t, rig.database, rig.issue.Key); len(events) != 1 {
+		t.Errorf("selection and replay wrote %d plan events, want one", len(events))
+	}
+}
+
+func TestNativePlanReceiptKeepsAttemptsAcrossPlanIDs(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	team, body := prepareNativePlanAttempts(t, rig)
+	ids := []string{uuid.NewString(), uuid.NewString()}
+	slices.Sort(ids)
+	selectPlan := func(id string) model.PlanRecord {
+		t.Helper()
+		return decodeBody[model.PlanRecord](t, wantStatus(t, "select native plan "+id,
+			rig.call(t, http.MethodPut, "/plans/"+id, rig.daemon, body), http.StatusOK))
+	}
+	first := selectPlan(ids[0])
+	running, waiting, worker := launchNativePlanAttempts(t, rig, first, team)
+	before := nativePlanAttemptSummaries(t, readNativePlanWorkflow(t, rig), ids[0], running, waiting, worker)
+
+	replacement := selectPlan(ids[1])
+	after := nativePlanAttemptSummaries(t, readNativePlanWorkflow(t, rig), ids[1], running, waiting, worker)
+	if !slices.Equal(after, before) {
+		t.Fatalf("the new plan ID must leave both task slots and attempts current: before=%+v after=%+v", before, after)
+	}
+	requireNativePlanAttemptReceipt(t, "new plan ID", replacement, ids[1], after)
+}
+
+func readNativePlanWorkflow(t *testing.T, rig taskWorkflowRig) issueWorkflowSnapshot {
+	t.Helper()
+	return decodeBody[issueWorkflowSnapshot](t, wantStatus(t, "read current plan and task custody",
+		rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+}
+
+func prepareNativePlanAttempts(t *testing.T, rig taskWorkflowRig) (string, map[string]any) {
+	t.Helper()
+	doc := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md",
+		":::plan_task{#build role=\"implementer\" merges=\"false\"}\nBuild the change.\n:::\n\n"+
+			":::plan_task{#parallel role=\"implementer\" merges=\"false\"}\nPrepare the notes.\n:::\n")
+	awaitSettled(t, rig.database, doc.ID)
+	team := activateTaskTeam(t, rig)
+	snapshot := readNativePlanWorkflow(t, rig)
+	if snapshot.Plan != nil || snapshot.PlanCustody == nil || snapshot.PlanCustody.Attempt == "" ||
+		snapshot.PlanCustody.TeamRun != team {
+		t.Fatalf("fixture needs a current plan holder and no selection: plan=%+v custody=%+v", snapshot.Plan, snapshot.PlanCustody)
+	}
+	return team, map[string]any{
+		"source": "owner", "generation": 1, "plan_group": "owner", "artifact_id": doc.ID, "version": 1,
+		"plan_attempt": snapshot.PlanCustody.Attempt, "architect_session": "session-architect",
+		"tasks": []map[string]any{
+			{"id": "build", "role": "implementer", "needs": []string{}, "merges": false},
+			{"id": "parallel", "role": "implementer", "needs": []string{}, "merges": false},
+		},
+	}
+}
+
+func launchNativePlanAttempts(t *testing.T, rig taskWorkflowRig, selected model.PlanRecord, team string) (string, string, tourCaller) {
+	t.Helper()
+	take := func(task model.PlanTask) string {
+		t.Helper()
+		if task.BlockID == "" {
+			t.Fatalf("fixture task %s did not bind an authored block", task.ID)
+		}
+		grant := decodeBody[taskTakeResult](t, wantStatus(t, "take "+task.ID,
+			rig.call(t, http.MethodPost, "/tasks/"+url.PathEscape(task.BlockID)+"/take", rig.daemon,
+				takeTaskBody(team, uuid.NewString(), rig.revision(t, task.ID))), http.StatusOK))
+		if grant.Attempt == "" || grant.TeamRun != team {
+			t.Fatalf("take %s did not grant a current attempt: %+v", task.ID, grant)
+		}
+		return grant.Attempt
+	}
+	if len(selected.Tasks) != 2 || selected.Tasks[0].ID != "build" || selected.Tasks[1].ID != "parallel" {
+		t.Fatalf("fixture needs the two submitted authored tasks: %+v", selected.Tasks)
+	}
+	running := take(selected.Tasks[0])
+	worker := rig.worker(t, "session-native-plan-running")
+	rig.confirm(t, running, team, worker)
+	waiting := take(selected.Tasks[1])
+	return running, waiting, worker
+}
+
+func nativePlanAttemptSummaries(t *testing.T, snapshot issueWorkflowSnapshot, planID, running, waiting string,
+	worker tourCaller,
+) []model.PlanAttemptSummary {
+	t.Helper()
+	if snapshot.Plan == nil || snapshot.Plan.ID != planID || snapshot.TaskWorkflow == nil {
+		t.Fatalf("workflow selected %+v, want plan %s and its task slots", snapshot.Plan, planID)
+	}
+	summaries := []model.PlanAttemptSummary{
+		{Task: "build", Attempt: running, State: "running"},
+		{Task: "parallel", Attempt: waiting, State: "waiting"},
+	}
+	for i := range summaries {
+		want := &summaries[i]
+		slot := taskSlotIn(t, *snapshot.TaskWorkflow, want.Task)
+		attempt := taskAttemptIn(t, *snapshot.TaskWorkflow, want.Attempt)
+		if slot.Attempt != want.Attempt || slot.Key == "" || slot.Key != attempt.TaskKey || slot.Cancelled ||
+			slot.ClosedAt != nil || !attempt.Current || attempt.Report != nil {
+			t.Fatalf("workflow must keep attempt %s current on %s: slot=%+v attempt=%+v", want.Attempt, want.Task, slot, attempt)
+		}
+		want.TaskKey = slot.Key
+		launch := attempt.LatestLaunch()
+		if i == 0 && (launch == nil || launch.Session != worker.Token || launch.Retired || launch.EndedAt != nil) {
+			t.Fatalf("workflow must carry the confirmed launch of %s under %s: %+v", want.Attempt, worker.Token, launch)
+		}
+		if i == 1 && launch != nil {
+			t.Fatalf("workflow must carry granted attempt %s without a confirmed launch: %+v", want.Attempt, launch)
+		}
+	}
+	return summaries
+}
+
+func requireNativePlanAttemptReceipt(t *testing.T, name string, receipt model.PlanRecord, planID string, want []model.PlanAttemptSummary) {
+	t.Helper()
+	if receipt.ID != planID || len(receipt.Attempts) != len(want) {
+		t.Fatalf("%s returned plan %s with attempts %+v, want plan %s with current workflow attempts %+v",
+			name, receipt.ID, receipt.Attempts, planID, want)
+	}
+	for _, attempt := range want {
+		if !slices.Contains(receipt.Attempts, attempt) {
+			t.Errorf("%s omitted current workflow attempt %+v from %+v", name, attempt, receipt.Attempts)
+		}
 	}
 }

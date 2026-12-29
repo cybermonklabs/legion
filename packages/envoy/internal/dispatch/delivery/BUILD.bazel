@@ -61,6 +61,7 @@ go_library(
         "population.go",
         "production_warnings.go",
         "projections.go",
+        "pull_request_close_wait.go",
         "pull_request_finalized.go",
         "pull_request_heads.go",
         "reconcile.go",

@@ -105,6 +105,7 @@ type WorkflowSnapshot struct {
 	PullRequests           []WorkflowPull                  `json:"pull_requests"`
 	Defects                []WorkflowDefect                `json:"defects"`
 	CIFailures             []WorkflowCIFailure             `json:"ci_failures"`
+	CloseWait              *report.TaskCloseWait           `json:"closeWait,omitempty"`
 	People                 *WorkflowPeople                 `json:"people,omitempty"`
 }
 

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -285,7 +286,7 @@ func (r *resetBootRig) published(t *testing.T) ([]string, []publishedState) {
 	return got, states
 }
 
-func (r *resetBootRig) assertSpecClosedByTheReset(t *testing.T, event stateEvent) {
+func (r *resetBootRig) assertSpecClosedByTheReset(t *testing.T, event stateevent.Event) {
 	t.Helper()
 	if len(event.Changes) != 1 {
 		t.Fatalf("the reset's change names %+v, want the spec step's design-gate answer alone", event.Changes)

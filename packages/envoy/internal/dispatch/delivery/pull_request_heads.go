@@ -120,15 +120,25 @@ type keptAttribution struct {
 
 var standsForNoInputs = ""
 
-func readKeptHead(ctx context.Context, db store.Queryer, repo string, number int, head, base string, kept keptRead) (*keptAttribution, error) {
+func readKeptHead(ctx context.Context, db store.LockWaiter, repo string, number int, head, base string, kept keptRead) (*keptAttribution, error) {
+	batch := &pgx.Batch{}
+	restore := store.QueueLiftDefaultStatementTimeout(batch)
 	var stored keptAttribution
-	err := db.QueryRow(ctx, keptHeadRead, repo, number, head, base, AttributionRuleVersion, kept.digest, kept.named).
-		Scan(&stored.issueKey, &stored.source, &stored.complete, &stored.checkedAt)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil, nil
-	case err != nil:
+	var found bool
+	batch.Queue(keptHeadRead, repo, number, head, base, AttributionRuleVersion, kept.digest, kept.named).QueryRow(func(row pgx.Row) error {
+		err := row.Scan(&stored.issueKey, &stored.source, &stored.complete, &stored.checkedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		found = err == nil
+		return err
+	})
+	restore()
+	if err := db.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("read whether the row of %s#%d keeps its read at %s: %w", repo, number, head, err)
+	}
+	if !found {
+		return nil, nil
 	}
 	return &stored, nil
 }
@@ -507,6 +517,13 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err != nil {
 		return headWritten{}, err
 	}
+	var heldBefore attributedOpenHead
+	if stored && broker != nil {
+		heldBefore, err = readAttributedOpenHead(ctx, tx, head.Repo, head.Number)
+		if err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+	}
 	if !stored {
 		before, err := attributionBefore(ctx, tx, head.Repo, head.Number)
 		if err != nil {
@@ -544,6 +561,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		return headWritten{}, err
 	}
 	written := headWritten{repo: head.Repo, applied: applied, overtaken: overtaken}
+	recordMove := false
 	if applied {
 		if head.windowClaimRead {
 			if _, err := tx.Exec(ctx, storeWindowClaim, head.Repo, head.Number, head.windowClaimKey,
@@ -565,14 +583,11 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
-		recordMove := records && !sameText(left, head.IssueKey)
+		recordMove = records && !sameText(left, head.IssueKey)
 		if recordMove {
 			if _, err := claimEffect(ctx, tx, effectAttribution); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
-		}
-		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
-			return headWritten{}, markHeadNotStored(err)
 		}
 	}
 	if head.windowAttributionPending && applied {
@@ -587,6 +602,19 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	if err := writeHeadLifetime(ctx, tx, head); err != nil {
 		return headWritten{}, err
+	}
+	var closeWakes []taskCloseWaitWake
+	if broker != nil && (applied || head.Reopened) {
+		heldAfter, err := readAttributedOpenHead(ctx, tx, head.Repo, head.Number)
+		if err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+		closeWakes = taskCloseWaitChanges(head.Repo, head.Number, heldBefore, heldAfter)
+	}
+	if applied || len(closeWakes) != 0 {
+		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove, closeWakes...); err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
 	}
 	if seedsBranch {
 		if err := writeBranchCommit(ctx, tx, head.Repo, head.BaseRef, head.MergeCommitSHA, true, time.Now()); err != nil {
@@ -730,12 +758,14 @@ func attributionMoveEvents(repo string, number int, url string, from, to *string
 
 func writeHeadAttributionAndLinkRead(
 	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove bool,
+	closeWakes ...taskCloseWaitWake,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	var joined []string
 	if recordMove {
 		changes = attributionMoveEvents(head.Repo, head.Number, head.URL, left, head.IssueKey, head.AttributionSource, head.AttributionReason)
 	}
+	closeWakeAt := len(changes)
 	if broker != nil && head.State != "open" {
 		finalized, err := finalizedEvents(ctx, tx, []string{head.Repo}, []int{head.Number})
 		if err != nil {
@@ -747,11 +777,20 @@ func writeHeadAttributionAndLinkRead(
 		}
 		changes = append(changes, finalized...)
 	}
-	if len(changes) > 0 {
-		if err := broker.LockOwners(ctx, tx, changes...); err != nil {
+	owners := changes
+	for _, wake := range closeWakes {
+		owners = append(owners, wake.event)
+	}
+	if len(owners) > 0 {
+		if err := broker.LockOwners(ctx, tx, owners...); err != nil {
 			return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
 		}
 	}
+	wakes, err := selectedTaskCloseWaitChanges(ctx, tx, closeWakes)
+	if err != nil {
+		return nil, err
+	}
+	changes = slices.Insert(changes, closeWakeAt, wakes...)
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for i, event := range changes {
 			if err := broker.QueueAppend(batch, event, func(written model.Event) {

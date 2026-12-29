@@ -15,14 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// An authorized reopen of an issue whose merged work verifies starts one next change that carries
-// the plan in force, so only the requested work runs (R22: "Authorized reopen starts only the
-// requested work."). Under the task workflow the issue stands in verifying at generation 3, its
-// plan holding a, done, and x, waiting on a. A person's request starts the change at generation 4,
-// and its plan holds a still done and x still waiting: a does not run again.
-//
-// The fault it catches is a next change that carries no plan (workflow.Engine.pendingVersion or
-// carryVersion), under which generation 4 holds no a and no x.
+// An authorized reopen of a verified-closed issue starts one next change. The plan carried
+// into it keeps the old completed task marked as ended without a merge, and its dependent
+// task still waiting.
 func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
@@ -30,7 +25,8 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	putIssue(t, pool, record.Issue{
 		Key: root, Tree: root, Project: testProject, Title: "reopen carries the plan", Rank: "A", HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Verifying,
-		OwnState: record.IssueVerifying, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 15,
+		OwnState: record.IssueVerifying, Generation: 3, ClosedOnChecksAt: new(fixedNow),
+		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, LastDispatchSeq: 15,
 	})
 	version := record.PlanVersion{Issue: root, Generation: 3, Version: 1, ArtifactID: pathsArtifact, Source: record.PlanSourceOwner,
 		GivenBy: architectClaim(t, root), GivenAt: fixedNow.Add(-time.Hour)}
@@ -66,8 +62,8 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	}); err != nil {
 		t.Fatalf("start the authorized change of %s: %v", root, err)
 	}
-	if started == nil || started.Generation != 4 {
-		t.Fatalf("the authorized reopen of %s started %+v, want one change at generation 4", root, started)
+	if started == nil || started.Generation != 4 || started.NextChange != 4 || started.Tree != root {
+		t.Fatalf("the authorized reopen of %s started %+v, want its own next change at generation 4", root, started)
 	}
 	carried := storedPlanAt(t, pool, root, 4)
 	if carried == nil {
@@ -75,9 +71,8 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	}
 	a, heldA := carried.TaskOf("a")
 	x, heldX := carried.TaskOf("x")
-	t.Logf("the change's plan: a %s (held %t), x %s (held %t)", a.State, heldA, x.State, heldX)
-	if !heldA || a.State != record.TaskDone || !heldX || x.State != record.TaskWaiting {
-		t.Fatalf("the change of %s holds a %s (held %t) and x %s (held %t); want the plan in force carried: a done, x waiting",
-			root, a.State, heldA, x.State, heldX)
+	if !heldA || a.State != record.TaskDone || !a.EndedUnmerged || !heldX || x.State != record.TaskWaiting {
+		t.Fatalf("the carried plan of %s holds a %s (present %t, ended unmerged %t), x %s (present %t), want a done and ended unmerged, x waiting",
+			root, a.State, heldA, a.EndedUnmerged, x.State, heldX)
 	}
 }

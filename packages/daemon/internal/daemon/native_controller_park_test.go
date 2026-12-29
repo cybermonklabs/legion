@@ -129,6 +129,7 @@ func TestNativeControllerStatusParksAndResumesAVerifyingChild(t *testing.T) {
 				}
 			}
 
+			beforeEnds := endSessionRows(t, work, child)
 			write(301, 11, parked)
 			got := read()
 			if got.Phase != phase.Verifying || got.Status != parked || got.DispatchStatus != parked || got.Generation != 1 {
@@ -139,6 +140,42 @@ func TestNativeControllerStatusParksAndResumesAVerifyingChild(t *testing.T) {
 				t.Fatalf("after the controller's %s, %s is stopped by %q, want %q", parked, child, got.StoppedBy, child)
 			}
 			keptWait("after the park", got)
+
+			parkedRecord := got
+			ends := endSessionRows(t, work, child)
+			if ends <= beforeEnds {
+				t.Fatalf("the original %s did not queue a session end for %s: before %d, after %d", parked, child, beforeEnds, ends)
+			}
+			effects := func() int {
+				t.Helper()
+				count, err := store.ReadOnly(ctx, pool, "count the parked child's outbox rows",
+					func(ctx context.Context, tx pgx.Tx) (int, error) {
+						var count int
+						err := tx.QueryRow(ctx, `select count(*) from outbox where issue = $1`, child).Scan(&count)
+						return count, err
+					})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return count
+			}
+			beforeReplay := effects()
+			requireUnchanged := func(when string) {
+				t.Helper()
+				after := read()
+				if after.Generation != parkedRecord.Generation || after.LastDispatchSeq != parkedRecord.LastDispatchSeq ||
+					after.Phase != parkedRecord.Phase || after.Status != parked || after.StoppedBy != child ||
+					after.StopSeq != parkedRecord.StopSeq || effects() != beforeReplay || endSessionRows(t, work, child) != ends {
+					t.Fatalf("%s changed the parked child or repeated an effect: child=%+v outbox=%d end_session=%d", when, after, effects(), endSessionRows(t, work, child))
+				}
+				keptWait(when, after)
+			}
+			if err := queue.reconcile(ctx, intake.IssueHint{Issue: child, Revision: 11, Event: 301, Kind: "issue.updated", Lifecycle: true}); err != nil {
+				t.Fatalf("redeliver the controller's committed %s event: %v", parked, err)
+			}
+			requireUnchanged("the same delivered event")
+			write(303, 11, parked)
+			requireUnchanged("a second event at the same committed sequence")
 
 			write(302, 12, "todo")
 			got = read()

@@ -21,7 +21,7 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
 			rig := newTaskWorkflowRig(t)
-			keep := map[string]any{"id": "keep", "role": "implementer"}
+			keep := map[string]any{"id": "keep", "role": "implementer", "needs": []string{}}
 			drop := map[string]any{"id": "drop", "role": "implementer"}
 			rig.setPlan(t, keep, drop)
 			// A plan event is a row no issue owns (plan_recorded_test.go), so it is found by the
@@ -91,7 +91,7 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 			if after := planEvents(); len(after) != len(before) {
 				t.Errorf("replays left %d plan events, want the original %d", len(after), len(before))
 			}
-			document := uploadVersionsTo(t, rig.handler, rig.issue.Key, "plan.md", ":::plan_task{#keep}\nKeep the work.\n:::\n")
+			document := uploadVersionsTo(t, rig.handler, rig.issue.Key, "plan.md", ":::plan_task{#keep role=\"implementer\"}\nKeep the work.\n:::\n")
 			wantStatus(t, "select a new document version under the same plan id", put(map[string]any{
 				"source": "owner", "generation": 2, "artifact_id": document, "version": 1, "tasks": []any{keep},
 			}), http.StatusOK)

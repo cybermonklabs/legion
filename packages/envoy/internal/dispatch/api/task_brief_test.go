@@ -38,7 +38,7 @@ Docs: docs/first.md
 		t.Helper()
 		wantStatus(t, fmt.Sprintf("select plan version %d", version), rig.call(t, http.MethodPut, "/plans/"+planID, rig.daemon, map[string]any{
 			"source": "owner", "generation": 1, "artifact_id": document.ID, "version": version,
-			"tasks": []map[string]any{{"id": "audit", "role": role, "type": "testing", "agent": agent, "model": modelName}},
+			"tasks": []map[string]any{{"id": "audit", "role": role, "type": "testing", "agent": agent, "model": modelName, "needs": []string{}}},
 		}), status)
 	}
 	writeVersion := func(version int, edits [][2]string) {

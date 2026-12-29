@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -209,7 +211,11 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	tasks := input.storeTasks()
 	textEdit, taskForm := input.planForm(tasks)
 	hasDisposition := input.hasDisposition()
-	if textEdit && (unchanged == nil || input.Tasks == nil || len(tasks) != 0 || len(input.Archives) != 0 ||
+	if input.Tasks == nil {
+		writeError(w, r, apicode.PlanInput, "tasks must be an array")
+		return
+	}
+	if textEdit && (unchanged == nil || len(tasks) != 0 || len(input.Archives) != 0 ||
 		hasDisposition || input.ProductionCheckRole != nil) {
 		writeError(w, r, apicode.PlanInput, "an imported plan text edit can only change its document version")
 		return
@@ -245,7 +251,12 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		if taskForm && !unchanged(held) || !taskForm && !input.matchesLegacyPlan(held) {
 			return false
 		}
-		WriteJSON(w, http.StatusOK, planRecord(held))
+		reply, err := planWriteReply(ctx, q, held, false)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return true
+		}
+		WriteJSON(w, http.StatusOK, reply)
 		return true
 	}
 	graphWrite := false
@@ -425,7 +436,12 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			WriteJSON(w, http.StatusOK, planRecord(*previous))
+			reply, err := planWriteReply(ctx, tx, *previous, false)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			WriteJSON(w, http.StatusOK, reply)
 			return
 		}
 		previous.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
@@ -498,6 +514,11 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	record := planRecord(written)
+	reply, err := planWriteReply(ctx, tx, written, false)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if hasDisposition {
 		if dispositionWrite == nil || selected == nil || selected.ID != written.ID ||
 			selected.Document != nil && selected.Document.Version != dispositionWrite.version ||
@@ -505,17 +526,17 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			writeError(w, r, apicode.PlanInput, "task dispositions require a newly selected plan version")
 			return
 		}
-		s.commitPlanDisposition(w, r, tx, dispositionWrite, actor, set, record, selected, waiting, cancelledWorkers, obsoletePulls, eligibility)
+		s.commitPlanDisposition(w, r, tx, dispositionWrite, actor, set, record, reply, selected, waiting, cancelledWorkers, obsoletePulls, eligibility)
 		return
 	}
 	if len(waiting) != 0 && selected != nil && selected.ID == written.ID {
-		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, waiting, eligibility)
+		s.commitPlanWithNotices(w, r, tx, actor, set, record, reply, selected, waiting, eligibility)
 		return
 	}
 	// A plan's plan.recorded is a record about its issue that no issue owns, so it moves no issue's sequence.
 	s.commitRecordWrite(w, r, tx, nil, actor, set, model.PlanRecordedEventType, func(changed []string) any {
 		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed}
-	}, record, eligibility...)
+	}, reply, eligibility...)
 }
 
 type planDispositionWrite struct {
@@ -556,7 +577,7 @@ func (s *server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, tx pgx.Tx, sent *planDispositionWrite,
-	actor model.Actor, set []string, record model.PlanRecord, selected *workflowstore.Plan, waiting removedTaskWaits, cancelledWorkers, obsoletePulls []taskNoticeMessage,
+	actor model.Actor, set []string, record, reply model.PlanRecord, selected *workflowstore.Plan, waiting removedTaskWaits, cancelledWorkers, obsoletePulls []taskNoticeMessage,
 	eligibility []model.Event,
 ) {
 	ctx, ledger := s.deps.Docs.Join(r.Context(), tx)
@@ -594,14 +615,14 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		}
 		_, err := tx.Exec(ctx, `insert into workflow_plan_cancellation_answers
 			(plan_id, plan_version, request_body, answer, event_id, event_ids)
-			values ($1, $2, $3, $4, $5, $6)`, sent.id, sent.version, sent.body, record, event.ID, ids)
+			values ($1, $2, $3, $4, $5, $6)`, sent.id, sent.version, sent.body, reply, event.ID, ids)
 		return err
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(ctx, committed...)
-	WriteJSON(w, http.StatusOK, record)
+	WriteJSON(w, http.StatusOK, reply)
 }
 
 func (input planRecordInput) matchesLegacyPlan(held workflowstore.Plan) bool {
@@ -715,11 +736,10 @@ func (s *server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 }
 
 func (s *server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor,
-	written workflowstore.Plan, set []string, selected *workflowstore.Plan, waiting removedTaskWaits, eligibility []model.Event,
+	set []string, record, reply model.PlanRecord, selected *workflowstore.Plan, waiting removedTaskWaits, eligibility []model.Event,
 ) {
 	ctx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	record := planRecord(written)
 	planEvent, err := s.queueEvent(ledger, model.Event{Type: model.PlanRecordedEventType, Actor: actor,
 		Payload: model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}})
 	if err != nil {
@@ -736,7 +756,7 @@ func (s *server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	s.publish(ctx, append(appendedEvents(append([]*model.Event{planEvent}, notices...)...), eligibility...)...)
-	WriteJSON(w, http.StatusOK, record)
+	WriteJSON(w, http.StatusOK, reply)
 }
 
 func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []workflowstore.PlanTask) bool {
@@ -799,8 +819,11 @@ func heldAttestForms(held, tasks []workflowstore.PlanTask) []workflowstore.PlanT
 }
 
 func (s *server) bindPlanTaskIdentities(ctx context.Context, q queryer, issue string, document workflowstore.PlanDocument, tasks []workflowstore.PlanTask) error {
-	if document.ArtifactID == "" || document.Version == 0 {
+	if document.ArtifactID == "" && document.Version == 0 {
 		return nil
+	}
+	if document.ArtifactID == "" || document.Version < 1 {
+		return errorf(apicode.PlanInput, "a task plan document requires an artifact id and a positive version")
 	}
 	ref, markdown, blocks, err := s.readPlanTaskBlocks(ctx, q, issue, document)
 	if err != nil {
@@ -811,6 +834,9 @@ func (s *server) bindPlanTaskIdentities(ctx context.Context, q queryer, issue st
 		if block.Type == "plan_task" && block.BlockID != "" {
 			byID[block.ID] = block
 		}
+	}
+	if err := validateAuthoredPlanTasks(ref, document.Version, blocks, tasks); err != nil {
+		return err
 	}
 	for i := range tasks {
 		block := byID[tasks[i].ID]
@@ -836,6 +862,236 @@ func (s *server) bindPlanTaskIdentities(ctx context.Context, q queryer, issue st
 		}
 	}
 	return bindPlanTaskBriefs(markdown, ref, blocks, byID, tasks)
+}
+
+func validateAuthoredPlanTasks(document string, version int, blocks []model.ArtifactBlock, tasks []workflowstore.PlanTask) error {
+	byID := make(map[string]model.ArtifactBlock, len(blocks))
+	roles := make(map[string]model.ArtifactBlock)
+	for _, block := range blocks {
+		byID[block.ID] = block
+		switch block.Type {
+		case "plan_role":
+			roles[block.ID] = block
+		case "plan_task":
+			if planBlockAttribute(block, "steps") != "" || planBlockAttribute(block, "owner") != "" {
+				return errorf(apicode.PlanInput, "task %s in plan version %d uses a positional definition", block.ID, version)
+			}
+		}
+	}
+	details := make(map[string]string)
+	runnable := make(map[string]model.ArtifactBlock)
+	for _, block := range blocks {
+		if block.Type != "plan_task" {
+			continue
+		}
+		parent, err := authoredTaskParent(block, document, version, byID)
+		if err != nil {
+			return err
+		}
+		if parent != "" {
+			if planBlockAttribute(block, "role") != "" || planBlockAttribute(block, "merges") != "" || planBlockAttribute(block, "issue") != "" {
+				return errorf(apicode.PlanInput, "detail block %s in plan version %d cannot declare a role, merge or child issue", block.ID, version)
+			}
+			details[block.ID] = parent
+		} else {
+			if planBlockAttribute(block, "role") == "" {
+				return errorf(apicode.PlanInput, "runnable task %s in plan version %d needs one authored role", block.ID, version)
+			}
+			runnable[block.ID] = block
+		}
+	}
+	checked := make(map[string]bool, len(details))
+	for id := range details {
+		path := make(map[string]bool)
+		for at := id; details[at] != "" && !checked[at]; at = details[at] {
+			if path[at] {
+				return errorf(apicode.PlanInput, "detail block %s in plan version %d has a parent cycle", at, version)
+			}
+			path[at] = true
+		}
+		for at := range path {
+			checked[at] = true
+		}
+	}
+	sent := make(map[string]bool, len(tasks))
+	for i := range tasks {
+		task := &tasks[i]
+		block, ok := runnable[task.ID]
+		if !ok || sent[task.ID] {
+			return errorf(apicode.PlanInput, "task %s does not name a distinct runnable block in plan version %d", task.ID, version)
+		}
+		sent[task.ID] = true
+		if err := bindAuthoredPlanTask(task, block, roles[task.Role], document, version, runnable, details); err != nil {
+			return err
+		}
+	}
+	for _, block := range blocks {
+		if _, ok := runnable[block.ID]; ok && !sent[block.ID] {
+			return errorf(apicode.PlanInput, "the plan omits runnable task %s from version %d", block.ID, version)
+		}
+	}
+	return nil
+}
+
+func authoredTaskParent(block model.ArtifactBlock, document string, version int, byID map[string]model.ArtifactBlock) (string, error) {
+	parent := planBlockAttribute(block, "parent")
+	if parent == "" {
+		return "", nil
+	}
+	ref, ok := text.CanonicalBlockRef(parent)
+	if !ok {
+		return "", errorf(apicode.PlanInput, "task %s requires one Dispatch block reference as its parent", block.ID)
+	}
+	if ref.IssueKey+"/"+ref.ID != document {
+		return "", nil
+	}
+	target, found := byID[ref.Block]
+	if !found || !planReferenceSelectsVersion(ref, target, version) {
+		return "", errorf(apicode.PlanInput, "task %s names parent %s outside the selected plan version", block.ID, parent)
+	}
+	if target.Type != "plan_task" {
+		return "", nil
+	}
+	return target.ID, nil
+}
+
+func bindAuthoredPlanTask(task *workflowstore.PlanTask, block, role model.ArtifactBlock, document string, version int,
+	runnable map[string]model.ArtifactBlock, details map[string]string,
+) error {
+	differs := func(field string) error {
+		return errorf(apicode.PlanInput, "task %s must use the %s authored in plan version %d", task.ID, field, version)
+	}
+	if task.Role != planBlockAttribute(block, "role") || len(task.Steps) != 0 || task.Attesters != nil {
+		return differs("role without positional steps or attesters")
+	}
+	if task.Agent != planBlockAttribute(block, "agent") {
+		return differs("agent")
+	}
+	roleType := builtinPlanRoleType(task.Role)
+	model := planBlockAttribute(block, "model")
+	if roleType == "" && role.ID != "" {
+		roleType = planBlockAttribute(role, "type")
+		if model == "" {
+			model = planBlockAttribute(role, "model")
+		}
+	}
+	if task.Type != "" && task.Type != roleType {
+		return differs("role type")
+	}
+	task.Type = roleType
+	if task.Model != "" && task.Model != model {
+		return differs("model")
+	}
+	if explicit := planBlockAttribute(block, "model"); explicit != "" && task.Model != explicit {
+		return differs("model override")
+	}
+	task.Model = model
+	if task.Needs == nil {
+		return errorf(apicode.PlanInput, "task %s needs must be an array", task.ID)
+	}
+	for _, field := range []struct {
+		name string
+		sent []string
+	}{
+		{"needs", *task.Needs},
+		{"attests", task.Attests},
+	} {
+		want, err := authoredPlanReferences(block, field.name, document, version, runnable, details)
+		if err != nil {
+			return err
+		}
+		got := slices.Clone(field.sent)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			return differs(field.name)
+		}
+	}
+	merges := ""
+	if task.Merges != nil {
+		merges = strconv.FormatBool(*task.Merges)
+	}
+	if merges != planBlockAttribute(block, "merges") {
+		return differs("merges")
+	}
+	if pull := planBlockAttribute(block, "pull_request"); pull != "" {
+		repository, number, ok := openingPullURLParts(pull)
+		if !ok || !strings.EqualFold(task.Repository, repository) || strconv.Itoa(task.PullRequest) != number {
+			return differs("pull_request")
+		}
+	} else if task.Repository != "" || task.PullRequest != 0 {
+		return differs("pull_request")
+	}
+	return nil
+}
+
+func authoredPlanReferences(block model.ArtifactBlock, field, document string, version int,
+	runnable map[string]model.ArtifactBlock, details map[string]string,
+) ([]string, error) {
+	var references []string
+	for _, word := range strings.Fields(planBlockAttribute(block, field)) {
+		ref, isBlock := text.CanonicalBlockRef(word)
+		if field == "needs" && workflowstore.IsQualifiedNeed(word) &&
+			!strings.HasPrefix(word, "dispatch://"+strings.SplitN(document, "/", 2)[0]+"/") &&
+			word != "dispatch://"+strings.SplitN(document, "/", 2)[0] {
+			references = append(references, word)
+			continue
+		}
+		name := word
+		if isBlock && ref.IssueKey+"/"+ref.ID == document {
+			name = ref.Block
+			if field == "needs" && details[name] != "" && ref.Pin <= version {
+				continue
+			}
+			target, found := runnable[name]
+			if !found || !planReferenceSelectsVersion(ref, target, version) {
+				return nil, errorf(apicode.PlanInput, "task %s %s names %s outside the selected plan version", block.ID, field, word)
+			}
+		}
+		if field == "needs" && details[name] != "" {
+			continue
+		}
+		if _, found := runnable[name]; !found {
+			return nil, errorf(apicode.PlanInput, "task %s %s names %s outside the selected plan version", block.ID, field, word)
+		}
+		references = append(references, name)
+	}
+	slices.Sort(references)
+	return slices.Compact(references), nil
+}
+
+func planReferenceSelectsVersion(ref text.Ref, block model.ArtifactBlock, version int) bool {
+	if ref.Pin == 0 {
+		return true
+	}
+	_, since, _ := strings.Cut(block.BlockID, "@")
+	first, _ := strconv.Atoi(since)
+	return first <= ref.Pin && ref.Pin <= version
+}
+
+func planBlockAttribute(block model.ArtifactBlock, name string) string {
+	for _, attribute := range block.Attributes {
+		if attribute.Name == name {
+			return strings.TrimSpace(attribute.Value)
+		}
+	}
+	return ""
+}
+
+func builtinPlanRoleType(role string) string {
+	switch role {
+	case "planner":
+		return "planning"
+	case "implementer":
+		return "implementation"
+	case "tester":
+		return "testing"
+	case "reviewer", "acceptance":
+		return "review"
+	case "joiner":
+		return "joining"
+	default:
+		return ""
+	}
 }
 
 func (s *server) readPlanTaskBlocks(ctx context.Context, q queryer, issue string, document workflowstore.PlanDocument) (string, string, []model.ArtifactBlock, error) {
@@ -902,7 +1158,7 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 			s.writeHandlerError(w, r, errReportStale)
 			return
 		}
-		reply, err := importedPlanTextReply(ctx, tx, *held)
+		reply, err := planWriteReply(ctx, tx, *held, true)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -943,7 +1199,7 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 		return
 	}
 	record := planRecord(written)
-	reply, err := importedPlanTextReply(ctx, tx, written)
+	reply, err := planWriteReply(ctx, tx, written, true)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -953,15 +1209,71 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 	}, reply)
 }
 
-func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstore.Plan) (model.PlanRecord, error) {
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, selected.Issue)
+func (s *server) refreshTaskPlanReplay(r *http.Request, stored []byte) ([]byte, error) {
+	input := v2Body[planRecordInput](r)
+	writer, err := s.requestWriter(r, input.Actor)
+	if err != nil {
+		return nil, err
+	}
+	var kept model.PlanRecord
+	if err := json.Unmarshal(stored, &kept); err != nil {
+		return nil, err
+	}
+	ctx, key := r.Context(), r.PathValue("key")
+	var attempts []model.PlanAttemptSummary
+	err = s.inReadSnapshot(ctx, func(tx pgx.Tx) error {
+		var project string
+		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
+			return err
+		}
+		if err := requireTaskPlanSelection(ctx, tx, writer, key, project, input.PlanAttempt, input.ArchitectSession); err != nil {
+			return err
+		}
+		if input.hasDisposition() || kept.ArtifactID == nil || kept.Version == nil {
+			return nil
+		}
+		held, found, err := workflowstore.PlanOfIssue(ctx, tx, key, kept.ID)
+		if err != nil || !found || held.Document == nil ||
+			held.Document.ArtifactID != *kept.ArtifactID || held.Document.Version != *kept.Version {
+			return err
+		}
+		reply, err := planWriteReply(ctx, tx, held, false)
+		attempts = reply.Attempts
+		return err
+	})
+	if err != nil || input.hasDisposition() || slices.Equal(attempts, kept.Attempts) {
+		return nil, err
+	}
+	var answer map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &answer); err != nil {
+		return nil, err
+	}
+	delete(answer, "attempts")
+	if len(attempts) != 0 {
+		answer["attempts"], err = json.Marshal(attempts)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(answer)
+}
+
+func planWriteReply(ctx context.Context, q queryer, selected workflowstore.Plan, requireSelected bool) (model.PlanRecord, error) {
+	record := planRecord(selected)
+	if !selected.TaskForm() || selected.Document == nil {
+		return record, nil
+	}
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, q, selected.Issue)
 	if err != nil {
 		return model.PlanRecord{}, err
 	}
 	if workflow.Plan == nil || workflow.Plan.ID != selected.ID || workflow.Plan.Document == nil || *workflow.Plan.Document != *selected.Document {
-		return model.PlanRecord{}, errReportStale
+		if requireSelected {
+			return model.PlanRecord{}, errReportStale
+		}
+		return record, nil
 	}
-	waits, err := workflow.TaskWaits(ctx, tx)
+	waits, err := workflow.TaskWaits(ctx, q)
 	if err != nil {
 		return model.PlanRecord{}, err
 	}
@@ -971,13 +1283,12 @@ func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstor
 			waiting[wait.Attempt] = true
 		}
 	}
-	record := planRecord(selected)
 	for _, slot := range workflow.Tasks {
 		if slot.ClosedAt != nil || slot.Cancelled {
 			continue
 		}
 		attempt := workflow.Attempt(slot.Attempt)
-		if attempt == nil || !attempt.Current || attempt.PlanID != selected.ID || attempt.TaskKey != slot.Key || attempt.Report != nil {
+		if attempt == nil || !attempt.Current || attempt.TaskKey != slot.Key || attempt.Report != nil {
 			continue
 		}
 		state := "waiting"

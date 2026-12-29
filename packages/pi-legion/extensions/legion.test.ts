@@ -122,6 +122,7 @@ import {
   type TrialExposure,
   type TrialStatus,
 } from "../src/vendor-base-trial";
+import { planIssue, planTaskVersion } from "../test/plan-version";
 import { settledInRealTime } from "../test/settled-in-real-time";
 import type legionEntryDefault from "./legion";
 import type {
@@ -8829,7 +8830,8 @@ describe("the register requests an architect's call builds at its first use", ()
     operation: "register_gate" | "register_plan",
     parameters: Record<string, unknown>,
     route: string,
-    golden: string
+    golden: string,
+    versionRead?: { path: string; body: unknown; issue: string; artifactId: string }
   ) => {
     const answer = JSON.parse(
       await readFile(
@@ -8842,9 +8844,22 @@ describe("the register requests an architect's call builds at its first use", ()
         role: "architect",
         issue: "REPO-42",
         sessionId: `ses_first_use_${operation}`,
-        extraRoutes: (url) => (url.pathname === route ? Response.json(answer) : undefined),
+        extraRoutes: (url) => {
+          if (url.pathname === route) return Response.json(answer);
+          if (versionRead !== undefined && url.pathname === `/api/v1/issues/${versionRead.issue}`) {
+            return Response.json(planIssue(versionRead.issue, versionRead.artifactId));
+          }
+          if (url.pathname === versionRead?.path && url.searchParams.get("blocks") === "true") {
+            return Response.json(versionRead.body);
+          }
+          return undefined;
+        },
       })
     );
+    if (versionRead !== undefined) {
+      process.env.DISPATCH_URL = "http://dispatch.test";
+      process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
+    }
     const legion = pane.tools.find((tool) => tool.name === "legion");
     if (legion === undefined) throw new Error("the legion tool was not registered");
     const { value: result, used: atCall } = await usedBy(() =>
@@ -8890,7 +8905,13 @@ describe("the register requests an architect's call builds at its first use", ()
       "register_plan",
       { issue: "REPO-43", artifactId, version: 4 },
       "/legion/v1/plans/register",
-      "plan-register.json"
+      "plan-register.json",
+      {
+        path: `/api/v1/artifacts/${artifactId}/versions/4`,
+        issue: "REPO-43",
+        artifactId,
+        body: planTaskVersion(4, { a: { role: "implementer" } }),
+      }
     );
 
     expect(atStart).not.toContain("LegionGateRegisterRequest");
@@ -8898,7 +8919,13 @@ describe("the register requests an architect's call builds at its first use", ()
     expect(atCall).toContain("LegionPlanRegisterRequest");
     expect(atCall).not.toContain("LegionGateRegisterRequest");
     expect(sent).toEqual([
-      { grantId: expect.any(String), issue: "REPO-43", artifactId, version: 4 },
+      {
+        grantId: expect.any(String),
+        issue: "REPO-43",
+        artifactId,
+        version: 4,
+        tasks: [{ id: "a", role: "implementer", needs: [] }],
+      },
     ]);
     expect(result).toEqual({
       content: [{ type: "text", text: JSON.stringify(answer) }],

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type TaskWorkflowImport struct {
@@ -92,6 +93,26 @@ type TaskImportPersonWait struct {
 type TaskWorkflowImportReceipt struct {
 	ID   string `json:"import_id"`
 	Plan string `json:"plan_id"`
+}
+
+// SelectedTaskPlanImport is the read receipt of the selected workflow plan.
+type SelectedTaskPlanImport TaskWorkflowImportReceipt
+
+// ReadImportedPlan names the import only when its plan is still the selected plan.
+func (w *TaskWorkflow) ReadImportedPlan(ctx context.Context, q store.Queryer) (*SelectedTaskPlanImport, error) {
+	if w.Plan == nil || w.Plan.ID == "" {
+		return nil, nil
+	}
+	var receipt SelectedTaskPlanImport
+	err := q.QueryRow(ctx, `select import_id::text, plan_id::text from workflow_task_imports
+		where issue_key = $1 and plan_id::text = $2`, w.Issue, w.Plan.ID).Scan(&receipt.ID, &receipt.Plan)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &receipt, nil
 }
 
 func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflowImport, actor model.Actor, at time.Time) (TaskWorkflowImportReceipt, bool, error) {

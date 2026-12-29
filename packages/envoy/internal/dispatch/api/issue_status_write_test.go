@@ -354,6 +354,24 @@ func TestAMarkedStatusWriteAtAStaleSequenceAnswersAsPatchAndWritesNoEvent(t *tes
 	}
 }
 
+func TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	createReferenceAPIProject(t, handler, markedStatusWriteProject)
+	issue := markedIssue(t, handler, "A write at a future sequence")
+	before := readMarkedIssueState(t, database, issue.Key)
+	for _, version := range []string{"v1", "v2"} {
+		marked := sendMarkedStatusWrite(t, handler, version, issue.Key, markedStatusWriteBody("todo", before.lastSeq+1, uuid.NewString()), "")
+		code, _ := refusalOf(t, marked)
+		if marked.Code != http.StatusConflict || code != apicode.IssueChanged.Name() {
+			t.Fatalf("at /api/%s the future marked write answered %d %s, want 409 %s", version, marked.Code, marked.Body.String(), apicode.IssueChanged.Name())
+		}
+		if after := readMarkedIssueState(t, database, issue.Key); after != before {
+			t.Fatalf("the future marked write at /api/%s left %s %+v, want %+v", version, issue.Key, after, before)
+		}
+	}
+}
+
 func TestAMarkedStatusWriteRefusesWhomPatchRefuses(t *testing.T) {
 	t.Parallel()
 

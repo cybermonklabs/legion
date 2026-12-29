@@ -3,11 +3,15 @@ import { readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import type { LegionRole } from "@legion/contracts";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { fakeDispatchFetch } from "@legion/envoy-client/test/fake-dispatch";
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi-types";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { z } from "zod";
+import { planIssue, planTaskVersion } from "../test/plan-version";
 import { createLegionTool } from "./tools";
 
 const CONTRACT = 60;
@@ -126,7 +130,8 @@ function toolFor(
   role: LegionRole,
   client: LegionDaemonClient,
   clock: { readonly now: () => number; readonly sleep: (ms: number) => Promise<void> },
-  tree = role === "architect" ? "LEGION-207" : "LEGION-208"
+  tree = role === "architect" ? "LEGION-207" : "LEGION-208",
+  board?: DispatchClient
 ) {
   return createLegionTool({
     pi,
@@ -152,6 +157,7 @@ function toolFor(
     handoffReport: async () => ({ commit: COMMIT, report: REPORT }),
     branchHead: async () => "",
     dispatch: async () => {
+      if (board !== undefined) return board;
       throw new Error("no Dispatch read expected");
     },
     restartClock: { now: clock.now, sleep: clock.sleep },
@@ -284,7 +290,19 @@ test("register_plan and stop_task wait out a restarting daemon", async () => {
     const live = liveDaemon();
     const clock = virtualClock();
     const client = restartingClient(live.url, refusingOrigin(), 2);
-    const tool = toolFor("architect", client, clock, "LEGION-208");
+    const versionPath = `/api/v1/artifacts/${plan}/versions/4`;
+    const board = fakeDispatchFetch({
+      routes: {
+        "/api/v1/issues/LEGION-209": planIssue("LEGION-209", plan),
+        [versionPath]: planTaskVersion(4, { a: { role: "implementer" } }),
+      },
+    });
+    const dispatch = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential(fixtureSecret("dsp")),
+      board.fetchImpl
+    );
+    const tool = toolFor("architect", client, clock, "LEGION-208", dispatch);
 
     const { result, updates } = await run(tool, parameters);
 
@@ -293,6 +311,11 @@ test("register_plan and stop_task wait out a restarting daemon", async () => {
     expect(live.answered).toEqual(["/legion/v1/grants", route]);
     expect(clock.waits).toEqual([500, 1000]);
     expect(updates).toHaveLength(1);
+    expect(board.paths).toEqual(
+      parameters.op === "register_plan"
+        ? ["/api/v1/issues/LEGION-209?referenced_by_count=none", `${versionPath}?blocks=true`]
+        : []
+    );
   }
 });
 

@@ -111,6 +111,11 @@ func newRouteTour(t *testing.T) *routeTour {
 
 func newRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *routeTour {
 	t.Helper()
+	return newRouteTourOn(t, nil, queryTracer)
+}
+
+func newRouteTourOn(t *testing.T, database *store.Store, queryTracer pgx.QueryTracer) *routeTour {
+	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
 	listenerURL := tourDeliveryListener(t, fakeURL)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
@@ -140,6 +145,7 @@ func newRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *routeTour {
 	serviceTokens := newServiceTokenIssuer(t)
 	requests := newRouteRequests()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		store:                    database,
 		testHooks:                routeTourTestHooks,
 		envoyURL:                 listenerURL,
 		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
@@ -358,8 +364,9 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 }
 
 type tourGitHub struct {
-	mu      sync.Mutex
-	answers map[string]http.HandlerFunc
+	mu       sync.Mutex
+	answers  map[string]http.HandlerFunc
+	requests atomic.Int64
 }
 
 func (g *tourGitHub) answer(method, path string, handler http.HandlerFunc) {
@@ -369,6 +376,7 @@ func (g *tourGitHub) answer(method, path string, handler http.HandlerFunc) {
 }
 
 func (g *tourGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	g.requests.Add(1)
 	g.mu.Lock()
 	handler, ok := g.answers[r.Method+" "+r.URL.Path]
 	g.mu.Unlock()

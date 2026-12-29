@@ -128,21 +128,7 @@ func TestTaskPlanCancellationSettlesItsLastOwedRoundMember(t *testing.T) {
 
 func TestTaskReviewCannotConfirmAtHeadOlderThanItsReportedContribution(t *testing.T) {
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
-	recordCurrentPullProof := func(revision string) {
-		t.Helper()
-		seedExec(t, f.database, "record the pull's verified repository at its exact head", `
-			update pull_request_heads set attribution_complete = true,
-				verified_head_repository = repo, verified_repository_head_sha = head_sha,
-				verified_repository_event_at = event_at
-			where repo = $1 and number = $2 and issue_key = $3 and head_sha = $4`,
-			settlementRepo, settlementPull, f.issue.Key, revision)
-		head, err := workflowstore.ReadTaskPullHead(t.Context(), f.database.Pool, settlementRepo, settlementPull)
-		if err != nil || head.Head != revision || head.InRepository == nil || !*head.InRepository ||
-			!head.AttributionComplete || !head.Identified() {
-			t.Fatalf("the fixture did not record the identified same-repository pull at %s: %+v (%v)", revision, head, err)
-		}
-	}
-	recordCurrentPullProof(taskWorkflowHead)
+	f.recordCurrentPullProof(t, taskWorkflowHead)
 	join := f.take(t, "join", f.team)
 	f.reportJoin(t, join, taskWorkflowHead, lifecycleNextHead)
 	attempt := f.take(t, "review", f.team)
@@ -158,7 +144,7 @@ func TestTaskReviewCannotConfirmAtHeadOlderThanItsReportedContribution(t *testin
 	body["readiness_revision"] = f.launchRevision(t, attempt)
 	wantStatus(t, "refuse the new head until its repository is verified",
 		f.call(t, http.MethodPut, path, f.daemon, body), http.StatusConflict)
-	recordCurrentPullProof(lifecycleNextHead)
+	f.recordCurrentPullProof(t, lifecycleNextHead)
 	body["readiness_revision"] = f.launchRevision(t, attempt)
 	answer := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the same attempt after the pull request catches up",
 		f.call(t, http.MethodPut, path, f.daemon, body), http.StatusOK))
@@ -482,6 +468,7 @@ func TestReaddedDefaultTaskNeedsOldLaunchEndAndFreshCustody(t *testing.T) {
 
 func TestReaddedTaskWaitsForRoundThatStillOwesItsCancelledAttempt(t *testing.T) {
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("fail"), reviewOfJoin("owed"), reviewOfJoin("last"))
+	f.recordCurrentPullProof(t, taskWorkflowHead)
 	join := f.take(t, "join", f.team)
 	joiner := f.reportJoin(t, join, taskWorkflowHead, taskWorkflowHead)
 	fail, owed, last := f.take(t, "fail", f.team), f.take(t, "owed", f.team), f.take(t, "last", f.team)

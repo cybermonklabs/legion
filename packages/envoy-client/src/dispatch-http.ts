@@ -638,6 +638,10 @@ export interface AsOfRead {
   absent?(pointers: readonly string[]): void;
 }
 
+interface DocumentVersionRead extends AsOfRead {
+  readonly blocks?: boolean;
+}
+
 export interface DocumentRead extends AsOfRead {
   retired?(): void;
 }
@@ -2557,20 +2561,28 @@ export class DispatchClient {
   }
 
   async docRead(id: string, version?: undefined, read?: AsOfRead): Promise<ArtifactText>;
-  async docRead(id: string, version: number, read?: AsOfRead): Promise<ArtifactVersionText>;
+  async docRead(
+    id: string,
+    version: number,
+    read?: DocumentVersionRead
+  ): Promise<ArtifactVersionText>;
   async docRead(
     id: string,
     version?: number,
-    read?: AsOfRead
+    read?: DocumentVersionRead
   ): Promise<ArtifactText | ArtifactVersionText>;
   async docRead(
     id: string,
     version?: number,
-    read: AsOfRead = {}
+    read: DocumentVersionRead = {}
   ): Promise<ArtifactText | ArtifactVersionText> {
     return version === undefined
       ? this.#liveText(id, undefined, read)
-      : this.#read(["api", "v1", "artifacts", id, "versions", String(version)], undefined, read);
+      : this.#read(
+          ["api", "v1", "artifacts", id, "versions", String(version)],
+          read.blocks ? { blocks: true } : undefined,
+          read
+        );
   }
 
   async specForm(id: string, version?: number): Promise<SpecFormRead> {

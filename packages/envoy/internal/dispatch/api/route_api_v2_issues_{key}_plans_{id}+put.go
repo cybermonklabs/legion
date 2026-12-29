@@ -60,7 +60,12 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: model.PlanRecord{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		KeyedFor: func(r *http.Request) (keyedRoute, bool) {
-			return keyedRoute{unkeyed: true}, v2Body[planRecordInput](r).PreviousVersion != nil
+			input := v2Body[planRecordInput](r)
+			textEdit, taskForm := input.planForm(input.storeTasks())
+			if textEdit {
+				return keyedRoute{unkeyed: true}, true
+			}
+			return keyedRoute{refreshStoredSuccess: s.refreshTaskPlanReplay}, taskForm
 		},
 		IDs: &idRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 		Refusals: []apicode.Refusal{

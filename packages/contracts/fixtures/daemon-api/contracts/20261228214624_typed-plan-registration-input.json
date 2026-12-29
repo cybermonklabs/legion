@@ -1,0 +1,26 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/plans/register",
+      "addFieldPaths": [
+        "tasks",
+        "tasks.*",
+        "tasks.*.agent",
+        "tasks.*.attests",
+        "tasks.*.attests.*",
+        "tasks.*.id",
+        "tasks.*.issue",
+        "tasks.*.merges",
+        "tasks.*.model",
+        "tasks.*.needs",
+        "tasks.*.needs.*",
+        "tasks.*.pullRequest",
+        "tasks.*.role",
+        "tasks.*.workspace"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

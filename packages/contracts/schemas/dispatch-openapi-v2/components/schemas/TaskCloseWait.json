@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "inFlight": {
+      "items": {
+        "$ref": "#/components/schemas/TaskCloseWaitHead"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "inFlight"
+  ],
+  "type": "object"
+}

@@ -209,6 +209,9 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
+	if err := s.projectTaskCloseWaits(ctx, tx, state.Issues); err != nil {
+		return api.State{}, nil, err
+	}
 	if s.registrations != nil {
 		state = api.WithRegistrations(state, claims, s.registrations())
 	}
@@ -319,6 +322,9 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 	if err != nil {
 		return api.State{}, err
 	}
+	if err := s.projectTaskCloseWaits(ctx, tx, state.Issues); err != nil {
+		return api.State{}, err
+	}
 	if s.registrations != nil {
 		state = api.WithRegistrations(state, entryClaims, s.registrations())
 	}
@@ -335,6 +341,33 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 	}
 	state.Issues[key] = view
 	return state, nil
+}
+
+func (s *source) projectTaskCloseWaits(ctx context.Context, tx pgx.Tx, issues map[string]api.Issue) error {
+	if len(issues) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(issues))
+	for key := range issues {
+		keys = append(keys, key)
+	}
+	waits, err := store.ReadTaskCloseWaits(ctx, tx, s.project, keys)
+	if err != nil {
+		return fmt.Errorf("read task close waits for %s: %w", s.project, err)
+	}
+	for key, heads := range waits {
+		view := issues[key]
+		if view.CloseWait == nil {
+			view.CloseWait = &api.CloseWaitView{}
+		}
+		inFlight := make([]api.CloseWaitHeadView, len(heads))
+		for i, head := range heads {
+			inFlight[i] = api.CloseWaitHeadView{Task: head.Task, Head: head.Head, Since: head.Since}
+		}
+		view.CloseWait.InFlight = inFlight
+		issues[key] = view
+	}
+	return nil
 }
 
 func (s *source) recordIssues(key string, issues []record.Issue, live map[string]struct{}) []string {

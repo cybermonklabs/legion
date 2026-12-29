@@ -247,6 +247,155 @@ func TestTaskLaunchDoesNotSpawnUntilDispatchConfirms(t *testing.T) {
 	}
 }
 
+func TestRepairsAndRetryLeaveACancelledSameRoleTaskAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		wantTakes int
+	}{
+		{name: "held attempt"},
+		{name: "pending take refused", wantTakes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const cancelled, live = "review-cancelled", "review-live"
+			const cancelledAttempt = "8028c277-70f7-4c66-9414-be1725601933"
+			const role = claim.RoleReviewer
+			ctx := t.Context()
+			st := taskCustodyTestStore(t)
+			if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, custodyTestIssue); err != nil {
+				t.Fatal(err)
+			}
+			r := newIssueRig(t)
+			if _, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+				t.Fatal(err)
+			}
+			obsolete, err := st.ReserveTaskTake(ctx, custodyTestIssue, cancelled, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, live, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			worker, err := claim.AgentToken(r.project, custodyTestIssue, live)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reserved, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{
+				Issue: custodyTestIssue, Task: live, Attempt: custodyTestAttempt, Launch: 1,
+			}, take.TeamRun, worker)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			definition := dispatch.WorkflowTask{ID: live, Role: string(role), Agent: live}
+			snapshot := dispatch.WorkflowSnapshot{
+				Issue: custodyTestIssue, Project: "LEGION", Status: "in_progress", Open: true, Labeled: true, Revision: 6,
+				Admission: dispatch.WorkflowAdmission{Eligible: true},
+				Plan:      &dispatch.WorkflowPlan{ID: "selected-plan", Tasks: []dispatch.WorkflowTask{definition}},
+				Tasks: []dispatch.WorkflowTaskSlot{
+					{ID: cancelled, Key: cancelled, Role: string(role), Cancelled: true, CancelReason: new("remove the duplicate review"), ReadinessRevision: 6},
+					{ID: live, Key: live, Role: string(role), Attempt: custodyTestAttempt, TeamRun: take.TeamRun, LaunchReady: true, ReadinessRevision: 6},
+				},
+				Attempts: []dispatch.WorkflowAttempt{
+					{ID: custodyTestAttempt, TaskKey: live, TeamRun: take.TeamRun, Definition: definition, Current: true},
+				},
+			}
+			stale := snapshot.Tasks[0]
+			if tc.wantTakes == 0 {
+				if err := st.RecordTaskTake(ctx, obsolete, cancelledAttempt); err != nil {
+					t.Fatal(err)
+				}
+				stale.Attempt, stale.TeamRun, stale.LaunchReady = cancelledAttempt, obsolete.TeamRun, true
+				snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{
+					ID: cancelledAttempt, TaskKey: cancelled, TeamRun: obsolete.TeamRun,
+					Definition: dispatch.WorkflowTask{ID: cancelled, Role: string(role), Agent: cancelled},
+				})
+			}
+			var takes int
+			client := &cancelledSlotTestClient{
+				taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6},
+				take: func(issue, task string, input dispatch.TaskTake) (dispatch.TaskGrant, error) {
+					takes++
+					want := dispatch.TaskTake{TeamRun: obsolete.TeamRun, RequestID: obsolete.RequestID, ReadinessRevision: 5}
+					if issue != custodyTestIssue || task != cancelled || !reflect.DeepEqual(input, want) {
+						t.Errorf("take for %s/%s = %+v, want the saved %s/%s take %+v", issue, task, input, custodyTestIssue, cancelled, want)
+					}
+					return dispatch.TaskGrant{}, &dispatch.Error{Status: http.StatusConflict}
+				},
+			}
+			workflow := func(sup *supervisor) *workflowRuntime {
+				sup.store, sup.deps.Store, sup.deps.Runtime = st, st, r.rt
+				sup.deps.TaskClaim, sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+				return &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
+					outbox: &outbox{supervisor: sup}, log: quietLogger()}
+			}
+			w := workflow(r.sup)
+			reconcile := func(stage string) store.SavedTaskLaunch {
+				t.Helper()
+				if err := w.launchSelectedTask(ctx, snapshot, stale); err != nil {
+					t.Fatalf("%s: reconsider the cancelled slot: %v", stage, err)
+				}
+				if launches, err := st.TaskLaunches(ctx, custodyTestIssue, cancelled); err != nil || len(launches) != 0 {
+					t.Fatalf("%s: cancelled slot's launches = %+v, error %v, want none", stage, launches, err)
+				}
+				if err := w.applyTaskSnapshot(ctx, snapshot, nil, nil); err != nil {
+					t.Fatalf("%s: apply the task snapshot: %v", stage, err)
+				}
+				spawns, resumes := r.rt.CallsOf("Spawn"), r.rt.CallsOf("Resume")
+				launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, live, custodyTestAttempt)
+				if err != nil || !found || launch.TaskLaunch != reserved.TaskLaunch || launch.BindingID != reserved.BindingID ||
+					launch.ProcessGeneration == 0 || launch.ProcessLocator == nil || launch.EndedAt != nil ||
+					len(spawns) != 1 || spawns[0].Spec.Claim != worker || spawns[0].Spec.Role != role || len(resumes) != 0 {
+					t.Fatalf("%s: live launch %+v, found %t, error %v, spawns %+v, resumes %+v, want one start of the sibling under binding %s",
+						stage, launch, found, err, spawns, resumes, reserved.BindingID)
+				}
+				return launch
+			}
+			started := reconcile("repair the saved launch")
+			if tc.wantTakes != 0 {
+				if _, err := st.ReserveTaskTake(ctx, custodyTestIssue, cancelled, 5); !errors.Is(err, store.ErrTaskCustodyChanged) {
+					t.Fatalf("the cancelled take's original request lacks a durable refusal: %v", err)
+				}
+			}
+			snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: started.Launch, ReportWriteRoute: report.DurableWriteRoute,
+				Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue}}}
+			slices.Reverse(snapshot.Tasks)
+			reconcile("duplicate readiness notice")
+
+			saved, found, err := st.ReadClaim(ctx, worker)
+			if err != nil || !found || saved.Locator == nil || saved.Generation != started.ProcessGeneration {
+				t.Fatalf("read the sibling's claim for restart: %+v, found %t, error %v", saved, found, err)
+			}
+			r.sup.stop()
+			restarted := newIssueRig(t)
+			w = workflow(restarted.sup)
+			if _, err := restarted.sup.restore(ctx, []supervise.Claim{saved}); err != nil {
+				t.Fatalf("restore the sibling's claim from its stored process: %v", err)
+			}
+			after := reconcile("roster after restart")
+			if after.ProcessGeneration != started.ProcessGeneration || !reflect.DeepEqual(after.ProcessLocator, started.ProcessLocator) {
+				t.Fatalf("restart moved the sibling's process from %+v to %+v", started, after)
+			}
+			if takes != tc.wantTakes {
+				t.Fatalf("Dispatch received %d takes for the cancelled slot, want %d", takes, tc.wantTakes)
+			}
+		})
+	}
+}
+
+type cancelledSlotTestClient struct {
+	taskConfirmationTestClient
+	take func(string, string, dispatch.TaskTake) (dispatch.TaskGrant, error)
+}
+
+func (c *cancelledSlotTestClient) TakeTask(_ context.Context, issue, task string, input dispatch.TaskTake) (dispatch.TaskGrant, error) {
+	return c.take(issue, task, input)
+}
+
 func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

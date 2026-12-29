@@ -190,18 +190,21 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := drop(ctx, tx, issue.Key); err != nil {
 			return intake.Result{}, err
 		}
-		if fact.Status == record.DoneStatus && closedAgain {
-			return intake.Result{}, nil
-		}
 		left := *issue
-		if fact.Status == record.DoneStatus {
-			if person := fact.DispatchUser(); taskRootClose && !verifiedTaskRootClose && person != "" &&
-				(issue.Phase == phase.Verifying || record.OnNextChange(*issue)) {
+		if person := fact.DispatchUser(); taskClose && !verifiedTaskClose && person != "" {
+			if taskRootClose && !closedAgain && (issue.Phase == phase.Verifying || record.OnNextChange(*issue)) {
 				if err := e.recordManualRootClose(ctx, tx, issue.Key, person); err != nil {
 					return intake.Result{}, err
 				}
 				left.NextChange = 0
+			} else if err := e.withdrawClosingPersonsRequests(ctx, tx, issue.Key, person); err != nil {
+				return intake.Result{}, err
 			}
+		}
+		if closedAgain {
+			return intake.Result{}, nil
+		}
+		if fact.Status == record.DoneStatus {
 			left.Status = fact.Status
 			if err := e.WriteIssue(ctx, tx, left); err != nil {
 				return intake.Result{}, err
@@ -267,6 +270,23 @@ func (e *Engine) wakeParentOfCancelledChild(ctx context.Context, tx pgx.Tx, pare
 	e.logOnCommit(ctx, "workflow: a cancelled child ends its parent's wait", "issue", parentKey, "child", child,
 		"tree", parent.Tree, "phase", parent.Phase)
 	return e.ReturnFromChildren(ctx, tx, *parent)
+}
+
+func (e *Engine) withdrawClosingPersonsRequests(ctx context.Context, tx pgx.Tx, issue, person string) error {
+	open, err := e.store.OpenDefects(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	at := e.now()
+	for _, request := range open {
+		if request.Kind != record.DefectKindRequest || request.Role != record.RequesterPerson || request.Person != person {
+			continue
+		}
+		if _, err := e.store.WithdrawDefect(ctx, tx, issue, request.ID, record.DefectClosedByPerson, at); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (e *Engine) recordManualRootClose(ctx context.Context, tx pgx.Tx, issue, person string) error {

@@ -90,6 +90,131 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanRelaysTypedTasksWithoutReadingTheDocument(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	const selected = "291ed4bc-059e-4722-9e7a-0f2d03429c0d"
+	h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{
+		issue: {Issue: issue, Project: "LEGION", Open: true, Plan: &dispatch.WorkflowPlan{ID: selected, Generation: 1, Group: "owner"}},
+	}, "")
+	seedTree(t, h, issue)
+	documents.documents[planDoc] = issue
+	documents.approvals[planDoc] = dispatch.Approval{LatestVersion: 1}
+	documents.givePlan(planDoc, 1, dispatch.DocumentBlock{
+		ID: "from-document", BlockID: "54471dd0-900d-47c9-8d1b-ce4b9233a9cc",
+		Type: plan.TaskBlockType, Text: "Read from the document.",
+		Attributes: map[string]string{"role": "implementer"},
+	})
+	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+	documents.reads = nil
+
+	answer := h.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{
+		"grantId": grant, "issue": issue, "artifactId": planDoc, "version": 1,
+		"tasks": []map[string]any{{"id": "from-request", "role": "implementer", "needs": []string{}}},
+	}, nil)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("register typed tasks: HTTP %d %s", answer.Code, answer.Body)
+	}
+	got := requireTaskPlanWrite(t, writes)
+	if len(got.Tasks) != 1 || got.Tasks[0].ID != "from-request" {
+		t.Errorf("Dispatch received tasks %+v, want the one task from the request", got.Tasks)
+	}
+	if got.PlanDocument == nil || got.ArtifactID != planDoc || got.Version != 1 {
+		t.Errorf("Dispatch received document reference %+v, want version 1 of %s", got.PlanDocument, planDoc)
+	}
+	for _, read := range documents.reads {
+		if strings.HasPrefix(read, "plan:") || strings.HasPrefix(read, "approval:") {
+			t.Errorf("typed registration read a Dispatch document: %s", read)
+		}
+	}
+}
+
+func TestRegisterTypedPlanRejectsInvalidTaskListsWithoutReadingDocuments(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{
+		issue: {Issue: issue, Project: "LEGION", Open: true, Plan: &dispatch.WorkflowPlan{ID: "authored", Generation: 1, Group: "owner"}},
+	}, "")
+	seedTree(t, h, issue)
+	documents.documents[planDoc] = issue
+	documents.approvals[planDoc] = dispatch.Approval{LatestVersion: 1}
+	documents.givePlan(planDoc, 1, dispatch.DocumentBlock{
+		ID: "build", BlockID: "54471dd0-900d-47c9-8d1b-ce4b9233a9cc", Type: plan.TaskBlockType,
+		Attributes: map[string]string{"role": "implementer"}, Text: "Build the widget.",
+	})
+	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+	for _, tc := range []struct {
+		name  string
+		tasks any
+	}{
+		{name: "null task list", tasks: nil},
+		{name: "omitted needs", tasks: []map[string]any{{"id": "build", "role": "implementer"}}},
+		{name: "null needs", tasks: []map[string]any{{"id": "build", "role": "implementer", "needs": nil}}},
+		{name: "forged type", tasks: []map[string]any{{"id": "build", "role": "implementer", "needs": []string{}, "type": "testing"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			documents.reads = nil
+			answer := h.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{
+				"grantId": grant, "issue": issue, "artifactId": planDoc, "version": 1, "tasks": tc.tasks,
+			}, nil)
+			if answer.Code != http.StatusBadRequest {
+				t.Errorf("invalid typed tasks: HTTP %d %s, want 400", answer.Code, answer.Body)
+			}
+			if len(documents.reads) != 0 {
+				t.Errorf("invalid typed tasks read Dispatch documents: %v", documents.reads)
+			}
+			requireNoTaskPlanWrite(t, writes)
+		})
+	}
+}
+
+func TestRegisterTypedPlanRelaysCustodyAndReturnedAttempts(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	const attempt = "86e7a510-52ae-4016-aef3-9779bbbf02b6"
+	const buildAttempt = "55cea32a-070d-41a6-9ec3-293c7096e8b9"
+	const reviewAttempt = "0999b383-4477-43f0-afcb-7456e6fc9a11"
+	h, _, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{
+		issue: {
+			Issue: issue, Project: testDispatchProject, Open: true,
+			Plan:     &dispatch.WorkflowPlan{ID: "authored", Generation: 1, Group: "owner"},
+			PlanTask: &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Attempt: attempt},
+			Attempts: []dispatch.WorkflowAttempt{{ID: attempt, Task: "@plan", TaskKey: "@plan", Current: true, TeamIssue: issue}},
+		},
+	}, "",
+		dispatch.PlanAttemptSummary{Task: "build", TaskKey: "build-slot", Attempt: buildAttempt, State: "running"},
+		dispatch.PlanAttemptSummary{Task: "review", TaskKey: "review-slot", Attempt: reviewAttempt, State: "waiting"},
+	)
+	seedTree(t, h, issue)
+	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
+	answer := h.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{
+		"grantId": architect.grant(t), "issue": issue, "artifactId": planDoc, "version": 1,
+		"tasks": []map[string]any{
+			{"id": "build", "role": "implementer", "needs": []string{}},
+			{"id": "review", "role": "reviewer", "model": "sonnet", "needs": []string{"build"}, "attests": []string{"build"}},
+		},
+	}, nil)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("register typed work: HTTP %d %s", answer.Code, answer.Body)
+	}
+	got := requireTaskPlanWrite(t, writes)
+	if got.PlanAttempt != attempt || got.ArchitectSession != architect.session || got.Actor.ID != dispatch.DaemonSession(testDispatchProject) {
+		t.Errorf("typed write has attempt %q, session %q and actor %q", got.PlanAttempt, got.ArchitectSession, got.Actor.ID)
+	}
+	if len(got.Tasks) != 2 || got.Tasks[1].Role != "reviewer" || got.Tasks[1].Model != "sonnet" {
+		t.Errorf("typed write lost the explicit review role or model: %+v", got.Tasks)
+	}
+	var receipt PlanRegisterResponse
+	decodeInto(t, answer, &receipt)
+	want := []RegisteredAttempt{
+		{Task: "build", TaskKey: "build-slot", Attempt: buildAttempt, State: "running"},
+		{Task: "review", TaskKey: "review-slot", Attempt: reviewAttempt, State: "waiting"},
+	}
+	if !slices.Equal(receipt.Plan.Attempts, want) {
+		t.Errorf("attempts = %+v, want %+v", receipt.Plan.Attempts, want)
+	}
+}
+
 func TestRegisterTaskPlanRelaysDocumentReferences(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -371,7 +496,7 @@ type taskPlanWireWrite struct {
 	body  json.RawMessage
 }
 
-func newPlanWireHarness(t *testing.T, snapshots map[string]dispatch.WorkflowSnapshot, rejectIssue string) (*harness, *statusRecorder, <-chan taskPlanWireWrite) {
+func newPlanWireHarness(t *testing.T, snapshots map[string]dispatch.WorkflowSnapshot, rejectIssue string, selectedAttempts ...dispatch.PlanAttemptSummary) (*harness, *statusRecorder, <-chan taskPlanWireWrite) {
 	t.Helper()
 	writes := make(chan taskPlanWireWrite, 1)
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -411,6 +536,7 @@ func newPlanWireHarness(t *testing.T, snapshots map[string]dispatch.WorkflowSnap
 			}
 			_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{
 				ID: id, Generation: int64(got.Generation), Group: got.Group, ArtifactID: &got.ArtifactID, Version: &got.Version, Tasks: got.Tasks,
+				Attempts: selectedAttempts,
 			})
 		default:
 			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)

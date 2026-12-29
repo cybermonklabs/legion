@@ -2553,14 +2553,23 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
 	seedMergedPullRequestSettings(t, pair.database)
+	run := strings.ToLower(uniqueProjectKey(t, ""))
+	audit := installFrozenHolderAudit(t, pair, run)
+	audit.control(t)
 	fake := newMergedPullRequestFake()
+	fake.frozenHolderEvidence = true
 	envFor := func(process string) map[string]string {
 		env := githubAppEnv(t, fake.serve(t, process))
+		env["DATABASE_URL"] = releaseDSN(t, pair.databaseURL(t), "application_name", audit.prefix+process)
 		env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = (10 * time.Second).String()
 		env["DISPATCH_TEST_DELIVERY_SHORT_HOLDS"] = "1"
 		return env
 	}
 	pair.startEach(t, envFor("A"), envFor("B"))
+	for _, process := range []*dispatchProcess{pair.a, pair.b} {
+		t.Logf("frozen holder process=%s os_pid=%d server_registration=%s database_application=%s",
+			pair.name(process), process.Cmd.Process.Pid, roleRegistryInstance(t, pair.database, process), audit.prefix+pair.name(process))
+	}
 
 	conn := testnats.Connect(t, pair.nats)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -2577,13 +2586,15 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	}
 	requireOneHoldPerDurable(t, pair)
 
-	frozen := holders[bus.DispatchDeliveryDurable]
+	durable := bus.DispatchDeliveryDurable
+	frozen := holders[durable]
 	standby := pair.other(frozen)
-	run := strings.ToLower(uniqueProjectKey(t, ""))
-	before := publishMergedPullRequests(t, js, run, 1, 2, 0)
-	waitForHandled(t, pair, fake, before, frozenHolderHandledWithin)
-	requireHandledBy(t, pair, fake, before, frozen, "before the freeze")
-	waitForDurableDrained(t, pair.buffers, js, bus.DispatchDeliveryDurable, "before the freeze")
+	initialBinding := bindings[durable]
+	audit.requireBinding(t, initialBinding, frozen, "before the freeze")
+	before := publishFrozenHolderPulls(t, js, run, 1, 2, 0)
+	waitFrozenHolderAck(t, pair, js, before[len(before)-1].seq, "before the freeze")
+	waitForDurableDrained(t, pair.buffers, js, durable, "before the freeze")
+	audit.firstEffects(t, audit.read(t), "before the freeze", before, frozen, initialBinding)
 	reconciledBefore := countLease(pair.a, leaseRan, "delivery-reconcile") + countLease(pair.b, leaseRan, "delivery-reconcile")
 
 	boundBeforeFreeze, standbyBoundBeforeFreeze := map[string]int{}, map[string]int{}
@@ -2604,12 +2615,14 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	})
 	waitFrozen(t, frozen, 10*time.Second)
 
-	whileFrozen := publishMergedPullRequests(t, js, run, 3, 3, 0)
-	durable := bus.DispatchDeliveryDurable
+	whileFrozen := publishFrozenHolderPulls(t, js, run, 3, 3, 0)
 	waitUntil(t, frozenHolderTakeOverWithin-time.Since(frozenAt), "the frozen holder's deliveries to be pending", func() bool {
 		info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(testwait.Context(t)))
-		return err == nil && info.Config.DeliverSubject == bindings[durable].subject && info.NumAckPending >= len(whileFrozen)
+		return err == nil && info.Config.DeliverSubject == bindings[durable].subject && info.NumAckPending >= len(whileFrozen) &&
+			info.Delivered.Stream >= whileFrozen[len(whileFrozen)-1].seq && info.AckFloor.Stream < whileFrozen[0].seq
 	})
+	t.Logf("frozen holder phase=%q subject=%s pending_stream_sequences=%d..%d",
+		"frozen on original binding", initialBinding.subject, whileFrozen[0].seq, whileFrozen[len(whileFrozen)-1].seq)
 	for _, durable := range deliveryDurables {
 		if holders[durable] != frozen {
 			continue
@@ -2620,10 +2633,13 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 			time.Since(frozenAt).Round(time.Millisecond), pair.name(frozen), bindings[durable])
 	}
 	requireOneHoldPerDurable(t, pair)
-	waitForHandled(t, pair, fake, whileFrozen, frozenHolderHandledWithin)
-	afterTakeOver := publishMergedPullRequests(t, js, run, 6, 3, 0)
-	waitForHandled(t, pair, fake, afterTakeOver, frozenHolderHandledWithin)
-	requireHandledBy(t, pair, fake, slices.Concat(whileFrozen, afterTakeOver), standby, "while the holder was frozen")
+	takeoverBinding := bindings[durable]
+	audit.requireBinding(t, takeoverBinding, standby, "standby takeover")
+	waitFrozenHolderAck(t, pair, js, whileFrozen[len(whileFrozen)-1].seq, "takeover of pending deliveries")
+	audit.firstEffects(t, audit.read(t), "takeover of pending deliveries", whileFrozen, standby, takeoverBinding)
+	afterTakeOver := publishFrozenHolderPulls(t, js, run, 6, 3, 0)
+	waitFrozenHolderAck(t, pair, js, afterTakeOver[len(afterTakeOver)-1].seq, "while the old holder is frozen")
+	audit.firstEffects(t, audit.read(t), "while the old holder is frozen", afterTakeOver, standby, takeoverBinding)
 
 	resumedAt := frozen.signal(t, syscall.SIGCONT)
 	resumed = true
@@ -2631,30 +2647,18 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 		`msg="dispatch delivery: the intake's hold is lost; it stops delivering"`, "name="+bus.DispatchDeliveryDurable)
 	t.Logf("the resumed process reported its hold of %s lost %v after it resumed", bus.DispatchDeliveryDurable,
 		time.Since(resumedAt).Round(time.Millisecond))
-	afterResume := publishMergedPullRequests(t, js, run, 9, 6, frozenHolderResumedWindow/6)
-	waitForHandled(t, pair, fake, afterResume, frozenHolderHandledWithin)
-	requireHandledBy(t, pair, fake, afterResume, standby, "after the frozen process resumed")
+	afterResume := publishFrozenHolderPulls(t, js, run, 9, 6, frozenHolderResumedWindow/6)
+	waitFrozenHolderAck(t, pair, js, afterResume[len(afterResume)-1].seq, "after the old holder resumed")
+	audit.firstEffects(t, audit.read(t), "after the old holder resumed", afterResume, standby, takeoverBinding)
 	waitUntil(t, 30*time.Second, "a delivery reconcile pass with the row's pull requests stored", func() bool {
 		return countLease(pair.a, leaseRan, "delivery-reconcile")+countLease(pair.b, leaseRan, "delivery-reconcile") > reconciledBefore
 	})
 
 	published := slices.Concat(before, whileFrozen, afterTakeOver, afterResume)
-	handled := fake.handled()
-	for _, number := range published {
-		if handlings := handled[number]; len(handlings) != 1 {
-			t.Errorf("pull request %d was handled %d times (%v), want exactly once across the two processes: every message the standby took over is one the frozen process never handled, and the standby handles each once.\n%s",
-				number, len(handlings), handlings, pair.buffers())
-		}
-	}
-	for number, handlings := range handled {
-		for _, handling := range handlings {
-			if handling.process == pair.name(frozen) && !handling.at.Before(frozenAt) {
-				t.Errorf("the frozen process handled pull request %d at %s, %v after it was frozen and %v after it resumed, holding no hold of %s by then.\n%s",
-					number, handling.at.Format("15:04:05.000"), handling.at.Sub(frozenAt).Round(time.Millisecond),
-					handling.at.Sub(resumedAt).Round(time.Millisecond), bus.DispatchDeliveryDurable, pair.buffers())
-			}
-		}
-	}
+	audit.waitForIdentityReads(t, fake, published)
+	beforeReplay, beforeReplayReads := audit.read(t), fake.handled()
+	audit.checkIdentityReads(t, beforeReplay, beforeReplayReads, published)
+	audit.replay(t, js, fake, published, standby, beforeReplay, beforeReplayReads)
 	reading := testwait.Context(t)
 	for _, durable := range deliveryDurables {
 		if bound := deliveryOutcomeFor(frozen, durable).bound; len(bound) > boundBeforeFreeze[durable] {
@@ -2725,8 +2729,9 @@ func seedMergedPullRequestSettings(t *testing.T, database *store.Store) {
 }
 
 type mergedPullRequestFake struct {
-	mu   sync.Mutex
-	done map[int][]pullRequestHandling
+	mu                   sync.Mutex
+	done                 map[int][]pullRequestHandling
+	frozenHolderEvidence bool
 }
 
 type pullRequestHandling struct {
@@ -2745,7 +2750,7 @@ func (f *mergedPullRequestFake) serve(t *testing.T, process string) string {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		number, err := strconv.Atoi(r.PathValue("number"))
-		if err != nil {
+		if err != nil || (f.frozenHolderEvidence && (r.PathValue("owner") != "acme" || r.PathValue("repo") != "deploy")) {
 			http.NotFound(w, r)
 			return
 		}
@@ -2753,6 +2758,24 @@ func (f *mergedPullRequestFake) serve(t *testing.T, process string) string {
 		f.done[number] = append(f.done[number], pullRequestHandling{process: process, at: time.Now()})
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		if f.frozenHolderEvidence {
+			base := map[string]any{"ref": "main", "repo": map[string]any{"full_name": "acme/deploy"}}
+			headRepo := map[string]any{"full_name": "acme/deploy"}
+			pull := map[string]any{
+				"number": number, "title": "A merged pull request", "html_url": fmt.Sprintf("https://github.com/acme/deploy/pull/%d", number),
+				"user": map[string]string{"login": mergedPullRequestAuthor}, "labels": []map[string]string{{"name": "non-task"}},
+				"state": "closed", "merged": true, "created_at": "2026-10-26T00:00:00Z", "merged_at": frozenHolderMergedAt,
+				"merge_commit_sha": fmt.Sprintf("%040d", number), "additions": 1, "deletions": 1,
+				"head": map[string]any{"ref": "a-branch", "sha": fmt.Sprintf("%040d", number), "repo": headRepo}, "base": base,
+			}
+			if frozenHolderHasIDs(number) {
+				pull["id"] = frozenHolderPullID(number)
+				base["repo"] = map[string]any{"full_name": "acme/deploy", "id": frozenHolderRepoID}
+				headRepo["id"] = frozenHolderRepoID
+			}
+			_ = json.NewEncoder(w).Encode(pull)
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"number":%d,"title":"A merged pull request","html_url":"https://github.com/acme/deploy/pull/%d",`+
 			`"user":{"login":%q},"labels":[{"name":"non-task"}],"state":"closed","merged":true,`+
 			`"created_at":"2026-10-26T00:00:00Z","merged_at":"2026-10-27T00:00:00Z","merge_commit_sha":"%040d",`+
@@ -2794,33 +2817,12 @@ func publishMergedPullRequests(t *testing.T, js natsgo.JetStreamContext, run str
 			time.Sleep(every)
 		}
 		number := first + index
-		id := fmt.Sprintf("frozen-holder-%s-%d", run, number)
-		payload, err := json.Marshal(map[string]string{
-			"kind": "pr", "action": "closed", "merged": "true",
-			"repo": "acme/deploy", "number": strconv.Itoa(number), "author": mergedPullRequestAuthor,
-			"title": "A merged pull request", "url": fmt.Sprintf("https://github.com/acme/deploy/pull/%d", number),
-			"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", number),
-			"base_ref": "main", "merge_commit_sha": fmt.Sprintf("%040d", number),
-			"updated_at": time.Now().UTC().Format(time.RFC3339),
-		})
-		if err != nil {
-			t.Fatalf("encode the payload of pull request %d: %v", number, err)
-		}
-		envelope := contracts.Envelope{
-			EventID:       id,
-			Source:        "github",
-			SourceEventID: id,
-			Topic:         contracts.GithubResourceSubject("acme", "deploy", "pr", strconv.Itoa(number)),
-			DedupeKey:     id,
-			IssuedAt:      time.Now().UnixMilli(),
-			Payload:       string(payload),
-			TraceID:       id,
-		}
+		envelope := mergedPullRequestEnvelope(t, run, number, false)
 		data, err := json.Marshal(envelope)
 		if err != nil {
 			t.Fatalf("encode the envelope of pull request %d: %v", number, err)
 		}
-		if _, err := js.Publish(envelope.Topic, data, natsgo.MsgId(id), acknowledged); err != nil {
+		if _, err := js.Publish(envelope.Topic, data, natsgo.MsgId(envelope.EventID), acknowledged); err != nil {
 			t.Fatalf("publish %s: %v", envelope.Topic, err)
 		}
 		numbers = append(numbers, number)
@@ -2828,44 +2830,609 @@ func publishMergedPullRequests(t *testing.T, js natsgo.JetStreamContext, run str
 	return numbers
 }
 
-func waitForHandled(t *testing.T, pair *dispatchPair, fake *mergedPullRequestFake, numbers []int, within time.Duration) {
+func mergedPullRequestEnvelope(t *testing.T, run string, number int, evidence bool) contracts.Envelope {
 	t.Helper()
-	deadline := time.Now().Add(within)
+	id := fmt.Sprintf("frozen-holder-%s-%d", run, number)
+	fields := map[string]string{
+		"kind": "pr", "action": "closed", "merged": "true",
+		"repo": "acme/deploy", "number": strconv.Itoa(number), "author": mergedPullRequestAuthor,
+		"title": "A merged pull request", "url": fmt.Sprintf("https://github.com/acme/deploy/pull/%d", number),
+		"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", number),
+		"base_ref": "main", "merge_commit_sha": fmt.Sprintf("%040d", number),
+		"updated_at": time.Now().UTC().Format(time.RFC3339),
+	}
+	if evidence {
+		fields["merged_at"] = frozenHolderMergedAt
+		if frozenHolderHasIDs(number) {
+			fields["pull_repository_id"] = strconv.Itoa(frozenHolderRepoID)
+			fields["pull_request_id"] = strconv.Itoa(frozenHolderPullID(number))
+		}
+	}
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("encode the payload of pull request %d: %v", number, err)
+	}
+	return contracts.Envelope{
+		EventID:       id,
+		Source:        "github",
+		SourceEventID: id,
+		Topic:         contracts.GithubResourceSubject("acme", "deploy", "pr", strconv.Itoa(number)),
+		DedupeKey:     id,
+		IssuedAt:      time.Now().UnixMilli(),
+		Payload:       string(payload),
+		TraceID:       id,
+	}
+}
+
+const (
+	frozenHolderRepoID     = 1
+	frozenHolderMergedAt   = "2026-10-27T00:00:00Z"
+	frozenHolderHeadTable  = "pull_request_heads"
+	frozenHolderMergeTable = "delivery_pull_requests"
+	frozenHolderClaimTable = "applied_deliveries"
+	frozenHolderHoldTable  = "duty_holds"
+)
+
+func frozenHolderHasIDs(number int) bool { return number%2 == 0 }
+
+func frozenHolderPullID(number int) int { return 7000 + number }
+
+type frozenHolderPublication struct {
+	number   int
+	envelope contracts.Envelope
+	body     []byte
+	seq      uint64
+}
+
+func publishFrozenHolderPulls(t *testing.T, js natsgo.JetStreamContext, run string, first, count int, every time.Duration) []frozenHolderPublication {
+	t.Helper()
+	published := make([]frozenHolderPublication, 0, count)
+	for number := first; number < first+count; number++ {
+		if number > first && every > 0 {
+			time.Sleep(every)
+		}
+		envelope := mergedPullRequestEnvelope(t, run, number, true)
+		body, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq := publishFrozenHolderEnvelope(t, js, envelope.Topic, envelope.EventID, body)
+		published = append(published, frozenHolderPublication{number: number, envelope: envelope, body: body, seq: seq})
+	}
+	return published
+}
+
+func publishFrozenHolderEnvelope(t *testing.T, js natsgo.JetStreamContext, topic, msgID string, body []byte) uint64 {
+	t.Helper()
+	ack, err := js.Publish(topic, body, natsgo.MsgId(msgID), natsgo.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("publish %s on %s: %v", msgID, topic, err)
+	}
+	if ack.Duplicate || ack.Stream != bus.Stream || ack.Sequence == 0 {
+		t.Fatalf("%s did not get a new sequence on %s: %+v", msgID, bus.Stream, ack)
+	}
+	return ack.Sequence
+}
+
+func waitFrozenHolderAck(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContext, seq uint64, phase string) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	deadline := time.Now().Add(frozenHolderHandledWithin)
 	for {
-		handled := fake.handled()
+		info, err := js.ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable, natsgo.Context(reading))
+		if err == nil && info.AckFloor.Stream >= seq && info.NumAckPending == 0 && info.NumPending == 0 {
+			t.Logf("frozen holder phase=%q last_stream_sequence=%d ack_floor=%d delivered_stream=%d", phase, seq, info.AckFloor.Stream, info.Delivered.Stream)
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not acknowledge through stream sequence %d: consumer=%+v err=%v\n%s", phase, seq, info, err, pair.buffers())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+const frozenHolderAuditDDL = `
+create table frozen_holder_audit (
+	ord bigint generated always as identity primary key,
+	relation text not null,
+	operation text not null,
+	application text not null default current_setting('application_name'),
+	backend integer not null default pg_backend_pid(),
+	xid text not null default pg_current_xact_id()::text,
+	at timestamptz not null default clock_timestamp(),
+	before_row jsonb not null,
+	after_row jsonb not null,
+	material boolean not null,
+	holder text not null,
+	token text not null,
+	live boolean not null
+);
+create function frozen_holder_audit_change() returns trigger language plpgsql as $$
+declare
+	before_row jsonb := '{}';
+	after_row jsonb := '{}';
+	row_image jsonb;
+	columns text[];
+	material boolean := false;
+	holder text;
+	token text;
+	live boolean;
+begin
+	if TG_OP <> 'INSERT' then before_row := to_jsonb(OLD); end if;
+	if TG_OP <> 'DELETE' then after_row := to_jsonb(NEW); end if;
+	row_image := case when TG_OP = 'DELETE' then before_row else after_row end;
+	if TG_TABLE_NAME = 'duty_holds' then
+		if row_image->>'name' <> TG_ARGV[0] or
+			(TG_OP = 'UPDATE' and before_row->'holder' = after_row->'holder' and before_row->'token' = after_row->'token') then
+			return null;
+		end if;
+	elsif TG_TABLE_NAME = 'applied_deliveries' then
+		if not starts_with(row_image->>'delivery_id', TG_ARGV[1]) then return null; end if;
+	else
+		if not (coalesce(lower(before_row->>'repo') = 'acme/deploy', false) or
+			coalesce(lower(after_row->>'repo') = 'acme/deploy', false)) then return null; end if;
+		if TG_TABLE_NAME = 'pull_request_heads' then
+			columns := array['repo','number','state','head_sha','head_ref','base_ref','merge_commit_sha','merged_at','issue_key','title','url'];
+		else
+			columns := array['repo','number','merge_commit_sha','merged_at','first_commit_at','created_at','author','title','url','issue_key','additions','deletions','partial','rework','sessions'];
+		end if;
+		select exists (select from unnest(columns) as k(name) where before_row->k.name is distinct from after_row->k.name) into material;
+	end if;
+	select h.holder::text, h.token, h.expires_at > clock_timestamp() into holder, token, live
+	from duty_holds h where h.name = TG_ARGV[0];
+	insert into frozen_holder_audit(relation, operation, before_row, after_row, material, holder, token, live)
+	values (coalesce(TG_ARGV[2], TG_TABLE_NAME), TG_OP, before_row, after_row, material,
+		coalesce(holder, ''), coalesce(token, ''), coalesce(live, false));
+	return null;
+end
+$$;
+create trigger frozen_holder_audit_hold after insert or update or delete on duty_holds
+	for each row execute function frozen_holder_audit_change('%[1]s', '%[2]s');
+create trigger frozen_holder_audit_claim after insert or update or delete on applied_deliveries
+	for each row execute function frozen_holder_audit_change('%[1]s', '%[2]s');
+create trigger frozen_holder_audit_head after insert or update or delete on pull_request_heads
+	for each row execute function frozen_holder_audit_change('%[1]s', '%[2]s');
+create trigger frozen_holder_audit_merge after insert or update or delete on delivery_pull_requests
+	for each row execute function frozen_holder_audit_change('%[1]s', '%[2]s');
+create trigger frozen_holder_audit_head_upsert after update of head_sha, state, merge_commit_sha on pull_request_heads
+	for each row execute function frozen_holder_audit_change('%[1]s', '%[2]s', 'head_upsert');
+create trigger frozen_holder_audit_merge_upsert after update of merge_commit_sha, merge_event_at on delivery_pull_requests
+	for each row execute function frozen_holder_audit_change('%[1]s', '%[2]s', 'merge_upsert');
+`
+
+type frozenHolderAudit struct {
+	pair   *dispatchPair
+	prefix string
+}
+
+type frozenHolderRow struct {
+	Number     int        `json:"number"`
+	DeliveryID string     `json:"delivery_id"`
+	Effect     string     `json:"effect"`
+	Holder     string     `json:"holder"`
+	Token      string     `json:"token"`
+	Repo       string     `json:"repo"`
+	Head       string     `json:"head_sha"`
+	State      string     `json:"state"`
+	HeadRef    string     `json:"head_ref"`
+	BaseRef    string     `json:"base_ref"`
+	Merge      string     `json:"merge_commit_sha"`
+	MergedAt   *time.Time `json:"merged_at"`
+	PullID     int        `json:"pull_request_id"`
+	RepoID     int        `json:"pull_repository_id"`
+	Rule       int        `json:"attribution_rule"`
+	CheckedAt  *time.Time `json:"checked_at"`
+	AppliedAt  *time.Time `json:"applied_at"`
+	Title      string     `json:"title"`
+	URL        string     `json:"url"`
+	Author     string     `json:"author"`
+	Partial    bool       `json:"partial"`
+	Additions  int        `json:"additions"`
+	Deletions  int        `json:"deletions"`
+}
+
+type frozenHolderWrite struct {
+	ord                           int64
+	relation, operation, app, xid string
+	backend                       int
+	at                            time.Time
+	before, after                 frozenHolderRow
+	material, live                bool
+	holder, token                 string
+}
+
+func (w frozenHolderWrite) summary() string {
+	return fmt.Sprintf("%d %s/%s application=%s backend=%d xid=%s at=%s holder=%s token=%q live=%t material=%t ids=%d/%d->%d/%d rule=%d->%d",
+		w.ord, w.relation, w.operation, w.app, w.backend, w.xid, w.at.UTC().Format(time.RFC3339Nano), w.holder, w.token,
+		w.live, w.material, w.before.RepoID, w.before.PullID, w.after.RepoID, w.after.PullID, w.before.Rule, w.after.Rule)
+}
+
+func installFrozenHolderAudit(t *testing.T, pair *dispatchPair, run string) frozenHolderAudit {
+	t.Helper()
+	audit := frozenHolderAudit{pair: pair, prefix: "frozen-holder-" + run + "-"}
+	ddl := fmt.Sprintf(frozenHolderAuditDDL, "delivery-intake-"+bus.DispatchDeliveryDurable, audit.prefix)
+	if _, err := pair.database.Pool.Exec(testwait.Context(t), ddl); err != nil {
+		t.Fatalf("install the audit in this fixture's test database: %v", err)
+	}
+	return audit
+}
+
+func (a frozenHolderAudit) read(t *testing.T) []frozenHolderWrite {
+	t.Helper()
+	rows, err := a.pair.database.Pool.Query(testwait.Context(t), `
+		select ord, relation, operation, application, backend, xid, at, before_row, after_row, material, holder, token, live
+		from frozen_holder_audit order by ord`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var observed []frozenHolderWrite
+	for rows.Next() {
+		var w frozenHolderWrite
+		var before, after []byte
+		if err := rows.Scan(&w.ord, &w.relation, &w.operation, &w.app, &w.backend, &w.xid, &w.at, &before, &after, &w.material, &w.holder, &w.token, &w.live); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(before, &w.before); err != nil {
+			t.Fatalf("decode before row %d of %s: %v", w.ord, w.relation, err)
+		}
+		if err := json.Unmarshal(after, &w.after); err != nil {
+			t.Fatalf("decode after row %d of %s: %v", w.ord, w.relation, err)
+		}
+		observed = append(observed, w)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return observed
+}
+
+func (a frozenHolderAudit) requireBinding(t *testing.T, binding durableBinding, process *dispatchProcess, phase string) {
+	t.Helper()
+	app := a.prefix + a.pair.name(process)
+	for _, w := range a.read(t) {
+		if w.relation == frozenHolderHoldTable && w.after.Holder == binding.hold.holder && w.after.Token == binding.subject {
+			if strings.SplitN(w.app, "/", 2)[0] != app || w.backend == 0 || !w.live {
+				t.Fatalf("%s: the durable binding was written by %s, want application %s with a live hold", phase, w.summary(), app)
+			}
+			t.Logf("frozen holder phase=%q process=%s os_pid=%d subject=%s hold=%s", phase, a.pair.name(process), process.Cmd.Process.Pid, binding.subject, w.summary())
+			return
+		}
+	}
+	t.Fatalf("%s: no committed hold token from %s matched %s\n%s", phase, app, binding, a.pair.buffers())
+}
+
+func frozenHolderPullWrites(rows []frozenHolderWrite, number int, id string) []frozenHolderWrite {
+	var writes []frozenHolderWrite
+	for _, w := range rows {
+		if w.before.Number == number || w.after.Number == number ||
+			(w.relation == frozenHolderClaimTable && (w.before.DeliveryID == id || w.after.DeliveryID == id)) {
+			writes = append(writes, w)
+		}
+	}
+	return writes
+}
+
+func frozenHolderMaterialWrites(rows []frozenHolderWrite, relation string) []frozenHolderWrite {
+	var writes []frozenHolderWrite
+	for _, w := range rows {
+		if w.relation == relation && w.material {
+			writes = append(writes, w)
+		}
+	}
+	return writes
+}
+
+func frozenHolderNewWrites(rows, seen []frozenHolderWrite) (writes []frozenHolderWrite) {
+	ids := make(map[int64]bool, len(seen))
+	for _, w := range seen {
+		ids[w.ord] = true
+	}
+	for _, w := range rows {
+		if !ids[w.ord] {
+			writes = append(writes, w)
+		}
+	}
+	return writes
+}
+
+func frozenHolderFirstHeadShape(writes []frozenHolderWrite) bool {
+	if len(writes) == 0 || len(writes) > 2 || writes[0].operation != "INSERT" {
+		return false
+	}
+	return len(writes) == 1 || (writes[0].xid == writes[1].xid && writes[0].after.Merge == "" &&
+		writes[1].operation == "UPDATE" && writes[1].before.Merge == "" && writes[1].after.Merge != "")
+}
+
+func frozenHolderFirstMergeShape(writes []frozenHolderWrite) bool {
+	return len(writes) == 1 && writes[0].operation == "INSERT"
+}
+
+func (a frozenHolderAudit) control(t *testing.T) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	write := func(sql string, commit bool) {
+		t.Helper()
+		tx, err := a.pair.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, a.prefix+"control"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+		if !commit {
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`
+		insert into pull_request_heads (repo, number, head_sha, state) values ('acme/deploy', 91, repeat('1', 40), 'merged');
+		update pull_request_heads set merge_commit_sha = repeat('1', 40), merged_at = now()
+		where repo = 'acme/deploy' and number = 91;
+		update pull_request_heads set read_inputs_digest = 'control'
+		where repo = 'acme/deploy' and number = 91;
+		insert into delivery_pull_requests (repo, number, title, url, author, merged_at, merge_commit_sha)
+		values ('acme/deploy', 91, 'control', '', 'octocat', now(), repeat('1', 40));`, true)
+	initial := frozenHolderPullWrites(a.read(t), 91, a.prefix+"91")
+	if head := frozenHolderMaterialWrites(initial, frozenHolderHeadTable); len(head) != 2 || !frozenHolderFirstHeadShape(head) {
+		t.Fatalf("the control's provisional insert and completion did not form one head effect: %+v", head)
+	}
+	if merge := frozenHolderMaterialWrites(initial, frozenHolderMergeTable); !frozenHolderFirstMergeShape(merge) {
+		t.Fatalf("the control's first merge did not form one merge effect: %+v", merge)
+	}
+	if !slices.ContainsFunc(initial, func(w frozenHolderWrite) bool {
+		return w.relation == frozenHolderHeadTable && w.operation == "UPDATE" && !w.material
+	}) {
+		t.Fatal("the control did not see metadata written alongside the first head effect")
+	}
+	write(`
+		update pull_request_heads set head_sha = repeat('2', 40) where repo = 'acme/deploy' and number = 91;
+		update delivery_pull_requests set merge_commit_sha = repeat('2', 40) where repo = 'acme/deploy' and number = 91;`, true)
+	planted := frozenHolderPullWrites(a.read(t), 91, a.prefix+"91")
+	if head := frozenHolderMaterialWrites(planted, frozenHolderHeadTable); len(head) != 3 || frozenHolderFirstHeadShape(head) {
+		t.Fatalf("the planted extra head change escaped the first-effect check: %+v", head)
+	}
+	if merge := frozenHolderMaterialWrites(planted, frozenHolderMergeTable); len(merge) != 2 || frozenHolderFirstMergeShape(merge) {
+		t.Fatalf("the planted extra merge change escaped the first-effect check: %+v", merge)
+	}
+	write(`
+		update pull_request_heads set head_sha = head_sha, checked_at = now(), pull_repository_id = 1, pull_request_id = 7091
+		where repo = 'acme/deploy' and number = 91;
+		update delivery_pull_requests set merge_commit_sha = merge_commit_sha, attribution_checked_at = now()
+		where repo = 'acme/deploy' and number = 91;`, true)
+	write(`
+		update pull_request_heads set head_sha = repeat('3', 40) where repo = 'acme/deploy' and number = 91;
+		update delivery_pull_requests set merge_commit_sha = repeat('3', 40) where repo = 'acme/deploy' and number = 91;`, false)
+
+	rows := frozenHolderPullWrites(a.read(t), 91, a.prefix+"91")
+	delta := frozenHolderNewWrites(rows, planted)
+	if len(delta) != 4 {
+		t.Fatalf("expected two row updates and their audit markers after the same-value control and rollback, got %+v", delta)
+	}
+	for _, w := range rows {
+		if w.app != a.prefix+"control" || w.backend == 0 || w.xid == "" {
+			t.Fatalf("the control write ran without its PostgreSQL connection marker: %s", w.summary())
+		}
+	}
+	for _, w := range delta {
+		if w.material || w.operation != "UPDATE" {
+			t.Fatalf("the control accepted a rolled-back or material change as a refresh: %s", w.summary())
+		}
+	}
+	t.Logf("frozen holder control pull=91 provisional_head=1 head_completion=1 first_merge=1 planted_extra_head=1 planted_extra_merge=1 same_value_updates=2 rolled_back_writes=0")
+	write(`delete from delivery_pull_requests where repo = 'acme/deploy' and number = 91;
+		delete from pull_request_heads where repo = 'acme/deploy' and number = 91;`, true)
+}
+
+func (a frozenHolderAudit) firstEffects(t *testing.T, rows []frozenHolderWrite, phase string, published []frozenHolderPublication, process *dispatchProcess, binding durableBinding) {
+	t.Helper()
+	app := a.prefix + a.pair.name(process)
+	for _, p := range published {
+		id := p.envelope.SourceEventID
+		writes := frozenHolderPullWrites(rows, p.number, id)
+		claims := make(map[string]frozenHolderWrite)
+		for _, w := range writes {
+			if w.relation != frozenHolderClaimTable {
+				continue
+			}
+			_, duplicate := claims[w.after.Effect]
+			if duplicate || w.operation != "INSERT" || w.after.DeliveryID != id || w.after.AppliedAt == nil ||
+				w.app != app || w.backend == 0 || w.xid == "" || w.holder != binding.hold.holder || !w.live {
+				t.Fatalf("%s %s: invalid committed claim, want process %s and live holder %s: %s", phase, id, app, binding.hold.holder, w.summary())
+			}
+			claims[w.after.Effect] = w
+		}
+		headClaim, hasHead := claims["pull_request_head"]
+		mergeClaim, hasMerge := claims["pull_request"]
+		if len(claims) != 2 || !hasHead || !hasMerge || headClaim.xid == mergeClaim.xid || headClaim.ord >= mergeClaim.ord {
+			t.Fatalf("%s %s: expected ordered head and merge claims in separate transactions, got %+v\n%s", phase, id, claims, a.pair.buffers())
+		}
+		var stored []string
+		if err := a.pair.database.Pool.QueryRow(testwait.Context(t), `select array(select effect from applied_deliveries where delivery_id = $1 order by effect)`, id).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(stored, []string{"pull_request", "pull_request_head"}) {
+			t.Fatalf("%s %s: stored claims %v", phase, id, stored)
+		}
+		headWrites := frozenHolderMaterialWrites(writes, frozenHolderHeadTable)
+		mergeWrites := frozenHolderMaterialWrites(writes, frozenHolderMergeTable)
+		if !frozenHolderFirstHeadShape(headWrites) || !frozenHolderFirstMergeShape(mergeWrites) {
+			t.Fatalf("%s %s: unexpected material head/merge writes: head=%+v merge=%+v", phase, id, headWrites, mergeWrites)
+		}
+		for _, w := range append(slices.Clone(headWrites), mergeWrites...) {
+			claim := headClaim
+			if w.relation == frozenHolderMergeTable {
+				claim = mergeClaim
+			}
+			if w.xid != claim.xid || w.backend != claim.backend || w.app != claim.app || w.holder != claim.holder || !w.live || w.ord <= claim.ord {
+				t.Fatalf("%s %s: write %s does not belong to claim %s", phase, id, w.summary(), claim.summary())
+			}
+			t.Logf("frozen holder id=%s material_write=[%s] head=%q->%q merge=%q->%q",
+				id, w.summary(), w.before.Head, w.after.Head, w.before.Merge, w.after.Merge)
+		}
+		head := headWrites[len(headWrites)-1].after
+		merge := mergeWrites[0].after
+		sha := fmt.Sprintf("%040d", p.number)
+		url := fmt.Sprintf("https://github.com/acme/deploy/pull/%d", p.number)
+		mergedAt, err := time.Parse(time.RFC3339, frozenHolderMergedAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if head.Repo != "acme/deploy" || head.State != "merged" || head.Head != sha || head.Merge != sha || head.HeadRef != "a-branch" || head.BaseRef != "main" ||
+			head.MergedAt == nil || !head.MergedAt.Equal(mergedAt) || head.Title != "A merged pull request" || head.URL != url ||
+			merge.Repo != "acme/deploy" || merge.Merge != sha || merge.MergedAt == nil || !merge.MergedAt.Equal(mergedAt) || merge.Partial ||
+			merge.Author != mergedPullRequestAuthor || merge.Title != head.Title || merge.URL != url || merge.Additions != 1 || merge.Deletions != 1 {
+			t.Fatalf("%s %s: wrong material values, head=%+v merge=%+v", phase, id, head, merge)
+		}
+		if frozenHolderHasIDs(p.number) {
+			if head.RepoID != frozenHolderRepoID || head.PullID != frozenHolderPullID(p.number) || head.Rule != delivery.AttributionRuleVersion || head.CheckedAt == nil {
+				t.Fatalf("%s %s: valid IDs did not settle in the first head transaction: %+v", phase, id, head)
+			}
+		} else if head.RepoID != 0 || head.PullID != 0 || head.Rule != 0 || head.CheckedAt == nil {
+			t.Fatalf("%s %s: missing IDs did not leave the envelope head due for refresh: %+v", phase, id, head)
+		}
+		t.Logf("frozen holder phase=%q id=%s pull=%d stream_sequence=%d process=%s os_pid=%d bound_subject=%s head_claim=[%s applied_at=%s] merge_claim=[%s applied_at=%s] head_material=%d merge_material=%d",
+			phase, id, p.number, p.seq, a.pair.name(process), process.Cmd.Process.Pid, binding.subject,
+			headClaim.summary(), headClaim.after.AppliedAt.UTC().Format(time.RFC3339Nano), mergeClaim.summary(), mergeClaim.after.AppliedAt.UTC().Format(time.RFC3339Nano), len(headWrites), len(mergeWrites))
+	}
+}
+
+func (a frozenHolderAudit) waitForIdentityReads(t *testing.T, fake *mergedPullRequestFake, published []frozenHolderPublication) {
+	t.Helper()
+	deadline := time.Now().Add(frozenHolderHandledWithin)
+	for {
+		rows, reads := a.read(t), fake.handled()
 		var missing []int
-		for _, number := range numbers {
-			if len(handled[number]) == 0 {
-				missing = append(missing, number)
+		for _, p := range published {
+			if frozenHolderHasIDs(p.number) {
+				continue
+			}
+			observed := false
+			for _, w := range frozenHolderPullWrites(rows, p.number, p.envelope.SourceEventID) {
+				if w.relation == "head_upsert" && w.before.Rule == 0 && w.after.Rule == delivery.AttributionRuleVersion && len(reads[p.number]) >= 2 {
+					observed = true
+				}
+			}
+			if !observed {
+				missing = append(missing, p.number)
 			}
 		}
 		if len(missing) == 0 {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("pull requests %v of %v were not handled within %v: the process holding %s's hold delivers them, and no other does.\n%s",
-				missing, numbers, within, bus.DispatchDeliveryDurable, pair.buffers())
+			t.Fatalf("pulls %v did not record their missing-ID refresh and a separate GET: reads=%v\n%s", missing, reads, a.pair.buffers())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 }
 
-func requireHandledBy(t *testing.T, pair *dispatchPair, fake *mergedPullRequestFake, numbers []int, process *dispatchProcess, when string) {
+func (a frozenHolderAudit) checkIdentityReads(t *testing.T, rows []frozenHolderWrite, reads map[int][]pullRequestHandling, published []frozenHolderPublication) {
 	t.Helper()
-	handled := fake.handled()
-	want := pair.name(process)
-	for _, number := range numbers {
-		handlings := handled[number]
-		if len(handlings) == 0 {
-			t.Errorf("pull request %d, published %s, was handled by neither process.\n%s", number, when, pair.buffers())
-			continue
-		}
-		for _, handling := range handlings {
-			if handling.process != want {
-				t.Errorf("pull request %d, published %s, was handled by %s, want %s, the process delivering from %s then.\n%s",
-					number, when, handling, want, bus.DispatchDeliveryDurable, pair.buffers())
+	for _, p := range published {
+		id := p.envelope.SourceEventID
+		writes := frozenHolderPullWrites(rows, p.number, id)
+		var headXID, intakeProcess string
+		var claims int
+		for _, w := range writes {
+			if w.relation == frozenHolderClaimTable {
+				claims++
+				if w.operation != "INSERT" {
+					t.Fatalf("%s: existing effect row changed after its first commit: %s", id, w.summary())
+				}
+				if w.after.Effect == "pull_request_head" {
+					headXID = w.xid
+					intakeProcess = strings.TrimPrefix(w.app, a.prefix)
+				}
 			}
 		}
+		headMaterial := frozenHolderMaterialWrites(writes, frozenHolderHeadTable)
+		if !frozenHolderFirstHeadShape(headMaterial) || !frozenHolderFirstMergeShape(frozenHolderMaterialWrites(writes, frozenHolderMergeTable)) {
+			t.Fatalf("%s: extra material writes before replay: %+v", id, writes)
+		}
+		var refresh []frozenHolderWrite
+		var effectUpserts int
+		for _, w := range writes {
+			if w.relation == "head_upsert" {
+				if w.xid == headXID {
+					effectUpserts++
+				} else {
+					refresh = append(refresh, w)
+				}
+			}
+			if w.relation == "merge_upsert" {
+				t.Fatalf("%s: unexpected merge upsert even if its values stayed the same: %s", id, w.summary())
+			}
+		}
+		if effectUpserts != len(headMaterial)-1 {
+			t.Fatalf("%s: first head transaction made %d upserts for %d material row writes", id, effectUpserts, len(headMaterial))
+		}
+		gets := reads[p.number]
+		intakeGet := slices.ContainsFunc(gets, func(get pullRequestHandling) bool { return get.process == intakeProcess })
+		if claims != 2 || headXID == "" || !intakeGet {
+			t.Fatalf("%s: expected two claims and a provider GET from %s, got claims=%d reads=%v", id, intakeProcess, claims, gets)
+		}
+		if frozenHolderHasIDs(p.number) {
+			if len(refresh) != 0 {
+				t.Fatalf("%s: valid-ID control had %d extra head upserts, provider GETs %v", id, len(refresh), gets)
+			}
+		} else {
+			if len(refresh) != 1 || len(gets) < 2 {
+				t.Fatalf("%s: missing-ID control wanted one reconcile upsert and a separate GET, got %+v and %v", id, refresh, gets)
+			}
+			w := refresh[0]
+			which := strings.TrimPrefix(w.app, a.prefix)
+			process := a.pair.a
+			if which == "B" {
+				process = a.pair.b
+			}
+			reread := slices.ContainsFunc(gets, func(get pullRequestHandling) bool { return get.process == which })
+			if (which != "A" && which != "B") || !reread || w.backend == 0 || w.material || w.before.Rule != 0 ||
+				w.after.Rule != delivery.AttributionRuleVersion || w.after.CheckedAt == nil || w.after.PullID != 0 || w.after.RepoID != 0 {
+				t.Fatalf("%s: invalid missing-ID refresh: %s, GETs %v", id, w.summary(), gets)
+			}
+			process.awaitLog(t, leaseRan, "lease=delivery-reconcile")
+			t.Logf("frozen holder id=%s provider_identity=absent refresh=[%s]", id, w.summary())
+		}
+		t.Logf("frozen holder id=%s valid_ids=%t provider_gets_before_replay=%v", id, frozenHolderHasIDs(p.number), gets)
+	}
+}
+
+func (a frozenHolderAudit) replay(t *testing.T, js natsgo.JetStreamContext, fake *mergedPullRequestFake, published []frozenHolderPublication, standby *dispatchProcess, before []frozenHolderWrite, getsBefore map[int][]pullRequestHandling) {
+	t.Helper()
+	var last uint64
+	replayed := make(map[int]uint64, len(published))
+	for _, p := range published {
+		msgID := p.envelope.EventID + "-fixture-replay"
+		last = publishFrozenHolderEnvelope(t, js, p.envelope.Topic, msgID, p.body)
+		if last <= p.seq {
+			t.Fatalf("%s replay was not a new copy: original=%d replay=%d", msgID, p.seq, last)
+		}
+		replayed[p.number] = last
+	}
+	waitFrozenHolderAck(t, a.pair, js, last, "after same-delivery replay")
+	after, getsAfter := a.read(t), fake.handled()
+	delta := frozenHolderNewWrites(after, before)
+	for _, p := range published {
+		id := p.envelope.SourceEventID
+		writes := frozenHolderPullWrites(delta, p.number, id)
+		for _, w := range writes {
+			if w.relation == frozenHolderClaimTable || w.material || w.relation == "head_upsert" || w.relation == "merge_upsert" {
+				t.Fatalf("%s replay produced a committed apply: %s", id, w.summary())
+			}
+		}
+		added := getsAfter[p.number][len(getsBefore[p.number]):]
+		t.Logf("frozen holder id=%s replay_stream_sequence=%d standby=%s provider_gets_during_replay=%v new_claims=0 material_writes=0 head_or_merge_upserts=0 metadata_writes=%d",
+			id, replayed[p.number], a.pair.name(standby), added, len(writes))
 	}
 }
 

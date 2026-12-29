@@ -66,7 +66,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		t.Fatalf("seed the running deploy run the job intake tracks: %v", err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into projects (key, name, default_assignee) values ('CALL', 'CALL', 'alice'), ('ARCH', 'ARCH', 'alice');
+		insert into projects (key, name, default_assignee) values ('CALL', 'CALL', 'alice'), ('ARCH', 'ARCH', 'alice'), ('GHI', 'GHI', 'alice');
 		insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', '`+ciResultsRepo+`');
 		insert into project_repository_ids (project, repo, repository_id) values ('CALL', 'acme/deploy', 4242);
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -100,7 +100,25 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		defer pathsMu.Unlock()
 		return paths[path]
 	}
+	const intakeRepositoryID = 4242
+	var intakeIssueKey atomic.Pointer[string]
 	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/acme/deploy/pulls/78/commits" &&
+			strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_") {
+			key := intakeIssueKey.Load()
+			if key == nil {
+				http.Error(w, "no issue was recorded for the identified pull", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("X-RateLimit-Resource", githubrate.Core)
+			w.Header().Set("X-RateLimit-Limit", "5000")
+			w.Header().Set("X-RateLimit-Used", "250")
+			w.Header().Set("X-RateLimit-Remaining", "4750")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(fake.coreReset, 10))
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"sha": fmt.Sprintf("%040d", 78),
+				"commit": map[string]string{"message": *key + ": complete the work"}}})
+			return
+		}
 		if !ciResults.serve(w, r) {
 			fake.serve(w, r)
 		}
@@ -241,6 +259,17 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		from document_blocks where artifact_id = $3::uuid and block_id = 'c2'`,
 		botIssue.Key, botResultCommit, botDocument.Artifact.ID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("store c2's pass at %s: %d rows, %v", botResultCommit, tag.RowsAffected(), err)
+	}
+
+	var intakeIssue struct{ Key string }
+	if err := json.Unmarshal(call(t, http.MethodPost, "/api/v1/issues",
+		`{"project":"GHI","title":"The intake's pull request","repo":"acme/deploy"}`, http.StatusCreated), &intakeIssue); err != nil || intakeIssue.Key == "" {
+		t.Fatalf("decode the issue for the identified pull: %+v, %v", intakeIssue, err)
+	}
+	intakeIssueKey.Store(&intakeIssue.Key)
+	if _, err := database.Pool.Exec(t.Context(), `insert into project_repository_ids (project, repo, repository_id)
+		values ('GHI', 'acme/deploy', $1) on conflict (project, repo) do update set repository_id = excluded.repository_id`, intakeRepositoryID); err != nil {
+		t.Fatalf("record the identified pull's project repository ID: %v", err)
 	}
 
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
@@ -432,17 +461,71 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			evaluator.Pass(t.Context())
 		}},
 		{"github_intake", "the GitHub intake's handling of a merged pull request", "webhook_intake", func(t *testing.T) {
-			publishGitHubEvent(t, eventPublisher, contracts.GithubResourceSubject("acme", "deploy", "pr", "77"), map[string]string{
-				"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/deploy", "number": "77", "author": "octocat",
-				"pull_repository_id": "4242", "pull_request_id": "77",
-				"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", 77),
-			})
-			testwait.Eventually(t, "the GitHub intake to handle and acknowledge the merged pull request", func() bool {
-				events := consumer(bus.DispatchDeliveryDurable)
-				return events != nil && events.AckFloor.Consumer >= 1 && events.NumAckPending == 0 && kinds.rowTotal() > 0
-			})
+			for _, tc := range []struct {
+				name                 string
+				number               int
+				repositoryID, pullID int64
+				wantOwner            string
+				wantCommitRead       bool
+			}{
+				{name: "unidentified", number: 77},
+				{name: "different repository ID at the same name", number: 79, repositoryID: 981992, pullID: 981992079},
+				{name: "known identity", number: 78, repositoryID: intakeRepositoryID, pullID: 4242078,
+					wantOwner: *intakeIssueKey.Load(), wantCommitRead: true},
+			} {
+				pullPath := fmt.Sprintf("/repos/acme/deploy/pulls/%d", tc.number)
+				before := consumer(bus.DispatchDeliveryDurable)
+				if before == nil || before.NumAckPending != 0 || before.NumPending != 0 {
+					t.Fatalf("%s: delivery consumer is not idle before publishing: %+v", tc.name, before)
+				}
+				oldCalls, oldPulls, oldCommits := kinds.rowTotal(), sentTo(pullPath), sentTo(pullPath+"/commits")
+				payload := map[string]string{
+					"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/deploy", "number": strconv.Itoa(tc.number),
+					"author": "octocat", "head_repo": "acme/deploy", "head_ref": "a-branch", "base_ref": "main",
+					"head_sha": fmt.Sprintf("%040d", tc.number),
+				}
+				if tc.repositoryID != 0 {
+					payload["merge_commit_sha"] = fmt.Sprintf("%040x", 1000+tc.number)
+					payload["pull_repository_id"] = strconv.FormatInt(tc.repositoryID, 10)
+					payload["pull_request_id"] = strconv.FormatInt(tc.pullID, 10)
+				}
+				publishGitHubEvent(t, eventPublisher, contracts.GithubResourceSubject("acme", "deploy", "pr", payload["number"]), payload)
+				wantAck := before.Delivered.Consumer + 1
+				testwait.Until(t, tc.name+": the GitHub intake to acknowledge its delivery", func() (string, bool) {
+					now := consumer(bus.DispatchDeliveryDurable)
+					if now == nil {
+						return "the delivery consumer is unavailable", false
+					}
+					return fmt.Sprintf("ack floor %d, want %d", now.AckFloor.Consumer, wantAck), now.AckFloor.Consumer >= wantAck
+				})
+				now := consumer(bus.DispatchDeliveryDurable)
+				if now == nil || now.NumAckPending != 0 || now.NumPending != 0 {
+					t.Fatalf("%s: the acknowledged delivery left pending work: %+v", tc.name, now)
+				}
+				settle(t)
+				calls, pulls, commits := kinds.rowTotal()-oldCalls, sentTo(pullPath)-oldPulls, sentTo(pullPath+"/commits")-oldCommits
+				t.Logf("%s: ack_floor=%d want=%d ack_pending=%d pending=%d caller_count=%d pull_GETs=%d commit_GETs=%d",
+					tc.name, now.AckFloor.Consumer, wantAck, now.NumAckPending, now.NumPending, calls, pulls, commits)
+				if tc.wantCommitRead && (calls == 0 || commits != 1) || !tc.wantCommitRead && (calls != 0 || commits != 0) || pulls != 0 {
+					t.Errorf("%s: GitHub calls=%d, commit-list GETs=%d, pull GETs=%d, want commit-list read=%t only",
+						tc.name, calls, commits, pulls, tc.wantCommitRead)
+				}
+				var state, owner, mergeCommit string
+				var repositoryID, pullID int64
+				err := database.Pool.QueryRow(t.Context(), `select state, coalesce(issue_key, ''), coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0), coalesce(merge_commit_sha, '')
+					from pull_request_heads where repo = 'acme/deploy' and number = $1`, tc.number).Scan(&state, &owner, &repositoryID, &pullID, &mergeCommit)
+				if err != nil || state != "merged" || owner != tc.wantOwner || repositoryID != tc.repositoryID || pullID != tc.pullID || mergeCommit != payload["merge_commit_sha"] {
+					t.Errorf("%s: stored head state=%q owner=%q IDs=%d/%d merge=%q, want merged owner=%q IDs=%d/%d merge=%q: %v",
+						tc.name, state, owner, repositoryID, pullID, mergeCommit, tc.wantOwner, tc.repositoryID, tc.pullID, payload["merge_commit_sha"], err)
+				}
+			}
 		}},
 		{"github_intake_ci_results", "the GitHub intake's read of a completed CI-results run (delivery.CIResults.Read, from readCIResultsRun)", "webhook_intake", func(t *testing.T) {
+			before := consumer(bus.DispatchDeliveryDurable)
+			if before == nil {
+				t.Fatal("the GitHub delivery consumer is unavailable before publishing CI results")
+			}
+			wantAck := before.Delivered.Consumer + 1
 			owner, name, _ := strings.Cut(ciResultsRepo, "/")
 			file := strings.ReplaceAll(contracts.CIResultsPushPath[strings.LastIndex(contracts.CIResultsPushPath, "/")+1:], ".", "_")
 			publishGitHubEvent(t, eventPublisher, contracts.GithubWorkflowSubject(owner, name, file, "completed"), map[string]string{
@@ -453,7 +536,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			callerFile := "/repos/" + ciResultsRepo + "/contents/" + contracts.CIResultsPushPath
 			testwait.Eventually(t, "the GitHub intake to read the push run as far as its caller's file, and acknowledge it", func() bool {
 				events := consumer(bus.DispatchDeliveryDurable)
-				return ciResults.saw(callerFile) && events != nil && events.AckFloor.Consumer >= 2 && events.NumAckPending == 0
+				return ciResults.saw(callerFile) && events != nil && events.AckFloor.Consumer >= wantAck && events.NumAckPending == 0 && events.NumPending == 0
 			})
 		}},
 		{"job_intake", "the job intake's read of a tracked deploy run's jobs", "webhook_intake", func(t *testing.T) {

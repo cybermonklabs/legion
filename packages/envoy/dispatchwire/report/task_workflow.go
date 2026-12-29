@@ -70,14 +70,18 @@ type LaunchEnd struct {
 	BindingID string `json:"binding_id,omitempty"`
 }
 
-// TaskLaunchQuery identifies the task the authenticated worker asks about.
+// TaskLaunchQuery identifies the task and optionally the exact pull head the caller observed.
 type TaskLaunchQuery struct {
-	Task string `query:"task" required:"true"`
+	Task           string  `query:"task" required:"true"`
+	PullRepository *string `query:"pull_repository" description:"The repository of this launch's pull request. Send it together with pull_number and pull_head."`
+	PullNumber     *int    `query:"pull_number" minimum:"1" description:"The number of this launch's pull request. Send it together with pull_repository and pull_head."`
+	PullHead       *string `query:"pull_head" description:"The commit of this launch's observed pull request head. Send it together with pull_repository and pull_number."`
 }
 
 // TaskLaunchEligibility confirms that the exact bound launch may receive work.
 type TaskLaunchEligibility struct {
-	Eligible bool `json:"eligible"`
+	Eligible bool           `json:"eligible"`
+	TaskText *SavedTaskText `json:"task_text,omitempty" description:"When the launch's task text was saved and first read. It never holds the text."`
 }
 
 // IssueWorkflowSnapshot is the answer to GET /api/v2/issues/{key}/workflow.

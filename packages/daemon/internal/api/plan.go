@@ -27,6 +27,7 @@ type PlanRegisterRequest struct {
 	Issue         string                          `json:"issue"`
 	ArtifactID    string                          `json:"artifactId"`
 	Version       int                             `json:"version"`
+	Tasks         planTaskList                    `json:"tasks,omitempty"`
 	Cancellations []dispatch.PlanTaskCancellation `json:"cancellations,omitempty"`
 
 	Transfers planDispositionList[dispatch.PlanTaskTransfer] `json:"transfers,omitempty"`
@@ -42,6 +43,38 @@ func (list *planDispositionList[T]) UnmarshalJSON(encoded []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(encoded))
 	decoder.DisallowUnknownFields()
 	return decoder.Decode((*[]T)(list))
+}
+
+type planTaskList []PlanTaskRequest
+
+func (list *planTaskList) UnmarshalJSON(encoded []byte) error {
+	if bytes.Equal(encoded, []byte("null")) {
+		return errors.New("tasks must be an array")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode((*[]PlanTaskRequest)(list)); err != nil {
+		return err
+	}
+	for _, task := range *list {
+		if task.Needs == nil {
+			return fmt.Errorf("task %q must give needs as an array", task.ID)
+		}
+	}
+	return nil
+}
+
+type PlanTaskRequest struct {
+	ID          string   `json:"id"`
+	Role        string   `json:"role"`
+	Agent       string   `json:"agent,omitempty"`
+	Model       string   `json:"model,omitempty"`
+	Needs       []string `json:"needs"`
+	Attests     []string `json:"attests,omitempty"`
+	Workspace   *string  `json:"workspace,omitempty"`
+	Merges      *bool    `json:"merges,omitempty"`
+	PullRequest string   `json:"pullRequest,omitempty"`
+	Issue       string   `json:"issue,omitempty"`
 }
 
 type PlanRegisterResponse struct {
@@ -131,7 +164,11 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_VERSION", "version must be positive")
 		return
 	}
-	artifactID := strings.ToLower(req.ArtifactID)
+	if req.Tasks != nil && len(req.Tasks) == 0 {
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_TASKS", "tasks must contain at least one runnable task")
+		return
+	}
+	req.ArtifactID = strings.ToLower(req.ArtifactID)
 	grant, ok := s.architectGrant(w, r, req.GrantID)
 	if !ok {
 		return
@@ -152,22 +189,26 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, registerPlanRoute, req.Version)
+	if req.Tasks != nil {
+		s.registerTaskPlan(w, r, req, generation, grant, nil, outside)
+		return
+	}
+	approval, ok := s.documentOfIssue(w, r, req.ArtifactID, req.Issue, registerPlanRoute, req.Version)
 	if !ok {
 		return
 	}
 	if req.Version > approval.LatestVersion {
 		s.writeFailure(w, r, http.StatusConflict, "VERSION_NOT_IN_DISPATCH", fmt.Sprintf(
-			"Dispatch shows %s at version %d, not %d; give register_plan a version that Dispatch has", artifactID, approval.LatestVersion, req.Version))
+			"Dispatch shows %s at version %d, not %d; give register_plan a version that Dispatch has", req.ArtifactID, approval.LatestVersion, req.Version))
 		return
 	}
 	reference := dispatch.DocumentRef(req.Issue, approval.Primary, approval.Slug)
-	given, blocks, ok := s.planAt(w, r, artifactID, reference, req.Version, req.Issue)
+	given, blocks, ok := s.planAt(w, r, req.ArtifactID, reference, req.Version, req.Issue)
 	if !ok {
 		return
 	}
 	if given.TaskForm() {
-		s.registerTaskPlan(w, r, req, generation, grant, given, outside)
+		s.registerTaskPlan(w, r, req, generation, grant, &given, outside)
 		return
 	}
 	if !localOwner {

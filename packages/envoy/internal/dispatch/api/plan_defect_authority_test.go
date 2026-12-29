@@ -29,7 +29,8 @@ Check inventory labels independently of the repair.
 	selectPlan := apiRoute{routeRow: routeRow{Method: http.MethodPut, Pattern: "/api/v2/issues/" + rig.issue + "/plans/" + planID}}
 	body := map[string]any{
 		"source": "owner", "generation": 1, "artifact_id": document.ID, "version": 1,
-		"tasks": []any{closeTask("repair", nil), closeTask("unrelated", map[string]any{"fixes_defect": receipt})},
+		"tasks": []any{closeTask("repair", map[string]any{"needs": []string{}}),
+			closeTask("unrelated", map[string]any{"needs": []string{}, "fixes_defect": receipt})},
 	}
 	wantStatus(t, "select a stored plan with an authored defect", rig.serve(rig.request(t, selectPlan, tourRequest{As: rig.daemon, Body: body}, "")), http.StatusOK)
 

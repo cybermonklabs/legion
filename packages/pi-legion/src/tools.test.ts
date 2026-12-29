@@ -33,6 +33,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import pkg from "../package.json";
+import { planIssue, planTaskVersion } from "../test/plan-version";
 import { createLegionTool, type LegionToolSession } from "./tools";
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
@@ -1613,25 +1614,271 @@ test("take_task sends the source task with a grant for the architect's current i
   expect(posted).toHaveLength(2);
 });
 
+test("register_plan sends the tasks from the requested Dispatch version", async () => {
+  const artifactId = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
+  const issue = "LEGION-209";
+  const version = 3;
+  const versions = `/api/v1/artifacts/${artifactId}/versions`;
+  const url = `${versions}/${version}`;
+  const issuePath = `/api/v1/issues/${issue}`;
+  const remoteNeed = "dispatch://LEGION-210/artifact/upstream-md#b-revision@v2";
+  const localNeed = "dispatch://LEGION-209/artifact/plan-md#b-build";
+  const otherDocument = "dispatch://LEGION-209/artifact/other-md#b-build";
+  const blocks = [
+    {
+      id: "widget",
+      type: "requirement",
+      attributes: {},
+      text: "The widget has a public interface.",
+    },
+    {
+      id: "build",
+      attributes: {
+        role: "implementer",
+        workspace: "worktree",
+        merges: "true",
+        parent: "dispatch://LEGION-209/artifact/plan-md#b-widget",
+      },
+      text: "Build the widget.",
+    },
+    {
+      id: "review",
+      attributes: {
+        role: "reviewer",
+        agent: "widget-review",
+        model: "sonnet",
+        needs: `${localNeed} ${remoteNeed}`,
+        attests: localNeed,
+        parent: otherDocument,
+      },
+      text: "Review the widget.",
+    },
+    {
+      id: "build-detail",
+      attributes: { parent: localNeed },
+      text: "Keep the Widget interface public.",
+    },
+  ];
+  const encoder = new TextEncoder();
+  let markdown = "# Widget plan\n\n";
+  const wireBlocks = blocks.map(({ id, type = "plan_task", attributes, text }) => {
+    const fields = Object.entries(attributes);
+    const from = encoder.encode(markdown).length;
+    const opener = fields.map(([name, value]) => ` ${name}="${value}"`).join("");
+    markdown += `:::${type}{#${id}${opener}}\n${text}\n:::`;
+    const to = encoder.encode(markdown).length;
+    markdown += "\n\n";
+    return {
+      id,
+      type,
+      from,
+      to,
+      token: `sha256:${id}`,
+      references: {},
+      attributes: fields.map(([name, value]) => ({ name, value, kind: "string" })),
+    };
+  });
+  const board = fakeDispatchFetch({
+    routes: {
+      [issuePath]: planIssue(issue, artifactId),
+      [`${versions}/5`]: planTaskVersion(5, {
+        build: { role: "implementer" },
+        review: { role: "reviewer", needs: otherDocument },
+      }),
+      [`${versions}/6`]: planTaskVersion(6, {
+        build: { role: "implementer" },
+        review: { role: "reviewer", attests: otherDocument },
+      }),
+      [`${versions}/7`]: planTaskVersion(7, {
+        build: { role: "implementer" },
+        detail: { role: "reviewer", parent: localNeed },
+      }),
+      [`${versions}/8`]: planTaskVersion(8, {
+        build: { role: "implementer" },
+        detail: { merges: "false", parent: localNeed },
+      }),
+      [`${versions}/9`]: planTaskVersion(9, {
+        build: { role: "implementer", parent: "dispatch://LEGION-209/artifact/plan-md#b-detail" },
+        detail: { parent: localNeed },
+      }),
+      [`${versions}/10`]: planTaskVersion(10, {
+        build: { role: "implementer" },
+        change: { steps: "implementer reviewer", parent: otherDocument },
+      }),
+      [url]: {
+        number: version,
+        markdown,
+        named: true,
+        summary: null,
+        authors: [],
+        created_at: "2026-12-25T00:00:00Z",
+        blocks: wireBlocks,
+      },
+    },
+  });
+  const taken = {
+    plan: {
+      version,
+      tasks: [
+        { id: "build", role: "implementer", steps: [], needs: [] },
+        {
+          id: "review",
+          role: "reviewer",
+          agent: "widget-review",
+          model: "sonnet",
+          steps: [],
+          needs: ["build", remoteNeed],
+        },
+      ],
+    },
+  };
+  const { daemon, posted } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/plans/register": { status: 200, body: taken },
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential(DISPATCH_TOKEN), board.fetchImpl),
+    session: () => claimSession("architect", issue),
+  });
+  await expect(
+    tool.execute(
+      "",
+      { op: "register_plan", issue, artifactId, version },
+      undefined,
+      undefined,
+      context()
+    )
+  ).resolves.toMatchObject({ details: taken });
+  expect(board.paths).toEqual([`${issuePath}?referenced_by_count=none`, `${url}?blocks=true`]);
+  expect(posted.filter(([route]) => route === "/legion/v1/plans/register")).toEqual([
+    [
+      "/legion/v1/plans/register",
+      {
+        grantId: "grant-for-one-command",
+        issue,
+        artifactId,
+        version,
+        tasks: [
+          { id: "build", role: "implementer", needs: [], workspace: "worktree", merges: true },
+          {
+            id: "review",
+            role: "reviewer",
+            agent: "widget-review",
+            model: "sonnet",
+            needs: ["build", remoteNeed],
+            attests: ["build"],
+          },
+        ],
+      },
+    ],
+  ]);
+
+  await expect(
+    tool.execute(
+      "",
+      { op: "register_plan", issue, artifactId, version: 4 },
+      undefined,
+      undefined,
+      context()
+    )
+  ).resolves.toMatchObject({ isError: true });
+  expect(board.paths).toEqual([
+    `${issuePath}?referenced_by_count=none`,
+    `${url}?blocks=true`,
+    `${issuePath}?referenced_by_count=none`,
+    `${versions}/4?blocks=true`,
+  ]);
+  for (const [requestedVersion, reason] of [
+    [5, 'needs "dispatch://LEGION-209/artifact/other-md#b-build"'],
+    [6, 'attests "dispatch://LEGION-209/artifact/other-md#b-build"'],
+    [7, "detail block detail cannot declare"],
+    [8, "detail block detail cannot declare"],
+    [9, "parent cycle"],
+    [10, "task change needs one role"],
+  ] as const) {
+    const result = await tool.execute(
+      "",
+      { op: "register_plan", issue, artifactId, version: requestedVersion },
+      undefined,
+      undefined,
+      context()
+    );
+    expect(result.isError).toBe(true);
+    expect(result.content).toEqual([{ type: "text", text: expect.stringContaining(reason) }]);
+    expect(posted.filter(([route]) => route === "/legion/v1/plans/register")).toHaveLength(1);
+  }
+});
+
+test("register_plan leaves an imported positional version for the daemon to read or edit", async () => {
+  const issue = "LEGION-209";
+  const artifactId = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
+  const version = 4;
+  const board = fakeDispatchFetch({
+    routes: {
+      [`/api/v1/issues/${issue}`]: planIssue(issue, artifactId),
+      [`/api/v1/artifacts/${artifactId}/versions/${version}`]: planTaskVersion(version, {
+        change: { steps: "implementer reviewer" },
+      }),
+    },
+  });
+  const taken = {
+    plan: { version, tasks: [{ id: "change", steps: ["implementer", "reviewer"], needs: [] }] },
+  };
+  const { daemon, posted } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/plans/register": { status: 200, body: taken },
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential(DISPATCH_TOKEN), board.fetchImpl),
+    session: () => claimSession("architect", issue),
+  });
+  await expect(
+    tool.execute(
+      "",
+      { op: "register_plan", issue, artifactId, version },
+      undefined,
+      undefined,
+      context()
+    )
+  ).resolves.toMatchObject({ details: taken });
+  expect(posted.filter(([route]) => route === "/legion/v1/plans/register")).toEqual([
+    ["/legion/v1/plans/register", { grantId: "grant-for-one-command", issue, artifactId, version }],
+  ]);
+});
+
 test("register_plan takes the document reference the Dispatch tools take and answers the plan Legion took", async () => {
   const plan = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
+  const versionPath = `/api/v1/artifacts/${plan}/versions/3`;
   const taken = {
     plan: {
       version: 3,
       added: ["b"],
       tasks: [
-        {
-          id: "a",
-          steps: ["implementer", "reviewer"],
-          needs: [],
-          running: [{ kind: "step", place: 2, role: "reviewer" }],
-        },
-        { id: "b", steps: ["implementer", "reviewer"], needs: ["a"] },
+        { id: "a", role: "implementer", steps: [], needs: [] },
+        { id: "b", role: "reviewer", steps: [], needs: ["a"] },
       ],
     },
   };
   const board = fakeDispatchFetch({
     routes: {
+      [versionPath]: planTaskVersion(3, {
+        a: { role: "implementer" },
+        b: { role: "reviewer", needs: "a", attests: "a" },
+      }),
       "/api/v1/issues/LEGION-209": {
         key: "LEGION-209",
         artifacts: [
@@ -1676,10 +1923,21 @@ test("register_plan takes the document reference the Dispatch tools take and ans
   await expect(
     run({ issue: "LEGION-209", artifactId: plan, version: 3 }, "LEGION-209")
   ).resolves.toMatchObject({ details: taken });
-  const lookups = board.paths.length;
-  expect(lookups).toBeGreaterThan(0);
-  expect(board.paths.every((path) => path.startsWith("/api/v1/issues/LEGION-209"))).toBe(true);
-  const registration = { grantId: "grant-208", issue: "LEGION-209", artifactId: plan, version: 3 };
+  const versionReads = board.paths.filter((path) => path === `${versionPath}?blocks=true`);
+  expect(versionReads).toHaveLength(2);
+  const issueReads = board.paths.filter((path) => path.startsWith("/api/v1/issues/LEGION-209"));
+  expect(issueReads.length).toBeGreaterThan(0);
+  expect(board.paths).toHaveLength(versionReads.length + issueReads.length);
+  const registration = {
+    grantId: "grant-208",
+    issue: "LEGION-209",
+    artifactId: plan,
+    version: 3,
+    tasks: [
+      { id: "a", role: "implementer", needs: [] },
+      { id: "b", role: "reviewer", needs: ["a"], attests: ["a"] },
+    ],
+  };
   expect(calls.filter(([route]) => route === "planRegister")).toEqual([
     ["planRegister", registration],
     ["planRegister", registration],
@@ -1708,6 +1966,7 @@ test("register_plan takes the document reference the Dispatch tools take and ans
   ]);
 
   const before = calls.length;
+  const lookups = board.paths.length;
   for (const [parameters, text] of [
     [{ artifactId: "plan", version: 1 }, "register_plan requires issue"],
     [{ issue: "LEGION-209", version: 1 }, "register_plan requires artifactId"],
@@ -1735,7 +1994,16 @@ test("register_plan takes the document reference the Dispatch tools take and ans
 });
 
 test("register_plan forwards native disposition from the public tool schema to the daemon", async () => {
-  const taken = { plan: { version: 2, tasks: [] } };
+  const artifactId = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
+  const dispatch = fakeDispatchFetch({
+    routes: {
+      "/api/v1/issues/LEGION-208": planIssue("LEGION-208", artifactId),
+      [`/api/v1/artifacts/${artifactId}/versions/2`]: planTaskVersion(2, {
+        continued: { role: "implementer" },
+      }),
+    },
+  });
+  const taken = { plan: { version: 2, tasks: [{ id: "continued", role: "implementer", steps: [] }] } };
   const real = goldenDaemon({
     "/legion/v1/grants": "grant.json",
     "/legion/v1/plans/register": { status: 200, body: taken },
@@ -1747,12 +2015,13 @@ test("register_plan forwards native disposition from the public tool schema to t
     onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
     branchHead: noBranchHead,
-    dispatch: noDispatch,
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential(DISPATCH_TOKEN), dispatch.fetchImpl),
     session: () => claimSession("architect"),
   });
   const request = {
     issue: "LEGION-208",
-    artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
+    artifactId,
     version: 2,
     cancellations: [{ task: "duplicate", reason: "Keep its previous work." }],
     transfers: [{ task: "obsolete", binding: "continued" }],
@@ -1773,7 +2042,14 @@ test("register_plan forwards native disposition from the public tool schema to t
     tool.execute("", parameters, undefined, undefined, context())
   ).resolves.toMatchObject({ details: taken });
   expect(real.posted.filter(([route]) => route === "/legion/v1/plans/register")).toEqual([
-    ["/legion/v1/plans/register", { grantId: "grant-for-one-command", ...request }],
+    [
+      "/legion/v1/plans/register",
+      {
+        grantId: "grant-for-one-command",
+        ...request,
+        tasks: [{ id: "continued", role: "implementer", needs: [] }],
+      },
+    ],
   ]);
 });
 
@@ -1786,6 +2062,13 @@ test("register_plan passes on the daemon's refusal of a plan with its code and e
     { code: "PLAN_REFUSED" }
   );
   const { daemon } = recordingDaemon({ answers: { planRegister: refusal } });
+  const artifactId = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
+  const dispatch = fakeDispatchFetch({
+    routes: {
+      "/api/v1/issues/LEGION-208": planIssue("LEGION-208", artifactId),
+      [`/api/v1/artifacts/${artifactId}/versions/2`]: planTaskVersion(2, { a: { role: "prober" } }),
+    },
+  });
   const result = await createLegionTool({
     pi,
     daemon,
@@ -1793,14 +2076,15 @@ test("register_plan passes on the daemon's refusal of a plan with its code and e
     onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
     branchHead: noBranchHead,
-    dispatch: noDispatch,
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential(DISPATCH_TOKEN), dispatch.fetchImpl),
     session: () => claimSession("architect"),
   }).execute(
     "",
     {
       op: "register_plan",
       issue: "LEGION-208",
-      artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
+      artifactId,
       version: 2,
     },
     undefined,

@@ -2033,6 +2033,13 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if snapshot.Project != w.dispatchProject {
 		return outsideErr
 	}
+	var heads []report.TaskCloseWaitHead
+	if snapshot.CloseWait != nil && snapshot.Open {
+		heads = snapshot.CloseWait.InFlight
+	}
+	if err := w.bootStore.PutTaskCloseWait(ctx, snapshot.Project, snapshot.Issue, snapshot.Revision, heads); err != nil {
+		return fmt.Errorf("store the close wait of %s: %w", snapshot.Issue, err)
+	}
 	if err := w.closeDelivered(ctx, snapshot); err != nil {
 		return err
 	}

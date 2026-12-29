@@ -70,6 +70,7 @@ type keyedRoute struct {
 	reread                 keyedReread
 	readsRow               func(w http.ResponseWriter, r *http.Request) bool
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	refreshStoredSuccess   func(*http.Request, []byte) ([]byte, error)
 	replayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool
 }
 
@@ -1267,13 +1268,26 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			!route.authorizeStoredSuccess(w, r, held.response) {
 			return
 		}
-		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
+		response := held.response
+		refreshed := false
+		if route.refreshStoredSuccess != nil && *held.status >= 200 && *held.status < 300 {
+			current, err := route.refreshStoredSuccess(r, response)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if current != nil {
+				response = current
+				refreshed = true
+			}
+		}
+		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, response)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		headers := held.headers
-		if projected && headers.Get("Content-Length") != "" {
+		if (refreshed || projected) && headers.Get("Content-Length") != "" {
 			headers = headers.Clone()
 			headers.Del("Content-Length")
 		}

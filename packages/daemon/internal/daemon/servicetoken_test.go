@@ -17,12 +17,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -333,6 +335,7 @@ func TestABootedDaemonPresentsItsServiceTokenOnEveryConnectionThroughTheAuthServ
 func newScopedBusRig(t *testing.T, scope string) (*busRig, *testnatscallout.Hub) {
 	t.Helper()
 	cfg := workflowConfig(t, "")
+	cfg.Revision = ""
 	hub := testnatscallout.Start(t, "daemon/-/"+scope+"="+tokenAccount, readServiceToken,
 		testnatscallout.DaemonProjects(tokenAccount, cfg.Project))
 	cfg.NatsURLs = []string{hub.URL()}
@@ -350,30 +353,31 @@ func newScopedBusRig(t *testing.T, scope string) (*busRig, *testnatscallout.Hub)
 	return newBusRigOn(newLiveProofThrough(t, cfg, js, true)), hub
 }
 
-func requireScopedIntake(r *busRig, hub *testnatscallout.Hub, issue int) {
+func requireScopedIntake(r *busRig, hub *testnatscallout.Hub, issue int, previous uint64, connectsBefore int) uint64 {
 	r.t.Helper()
 	connections := func() []hubConnection {
 		return slices.DeleteFunc(hubConnections(r.t, hub, "auth=true&subs=true"), func(c hubConnection) bool {
 			return c.AuthorizedUser != tokenUser
 		})
 	}
-	testwait.Eventually(r.t, "the daemon to connect to the hub", func() bool { return len(connections()) > 0 })
-	key := r.key(issue)
-	r.board.show(key, "backlog")
-	event := r.storeNext(key, func(seq int64) busEvent { return r.issueUpdated(key, "backlog", seq) })
-	r.applied(event)
-	recorded := r.recorded(key)
-	if recorded.StoppedBy != key || recorded.StopSeq != event.Seq || recorded.Status != "backlog" ||
-		recorded.DispatchStatus != "backlog" || recorded.LastDispatchSeq != event.Seq {
-		r.t.Fatalf("after dispatch-%d, %s is stopped by %q at %d, status %q, Dispatch status %q, cursor %d; want it stopped by itself at %d, backlog in both, cursor %d",
-			event.ID, key, recorded.StoppedBy, recorded.StopSeq, recorded.Status, recorded.DispatchStatus, recorded.LastDispatchSeq, event.Seq, event.Seq)
-	}
+	name := "legion-daemon " + r.cfg.Project
+	connection := testwait.Until(r.t, "the workflow receiver "+name+" to authenticate with its service token", func() (hubConnection, bool) {
+		for _, c := range connections() {
+			if c.Name == name && len(hub.Tokens()) > connectsBefore {
+				return c, true
+			}
+		}
+		return hubConnection{}, false
+	})
 
 	rows, err := natsgrant.DaemonConsumers(r.cfg.Project)
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	retired := "legion-go-" + r.cfg.Project + "-github"
+	if _, err := r.js.Consumer(r.t.Context(), "ENVOY_NOTIFICATIONS", retired); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		r.t.Fatalf("read the retired GitHub durable %s: got %v, want consumer not found", retired, err)
+	}
 	for _, row := range rows {
 		if !row.Intake || row.Name == retired {
 			continue
@@ -398,6 +402,75 @@ func requireScopedIntake(r *busRig, hub *testnatscallout.Hub, issue int) {
 	if replies == 0 {
 		r.t.Error("the hub lists no reply subscription of the daemon")
 	}
+
+	key := r.key(issue)
+	event := r.storeNext(key, func(seq int64) busEvent { return r.issueUpdated(key, "backlog", seq) })
+	r.board.show(key, "backlog")
+	r.board.sequence(key, "A1", event.Seq)
+	r.board.feed(key, event.Seq)
+	r.board.showWorkflow(key, dispatch.WorkflowSnapshot{
+		Issue: key, Project: r.cfg.Project, Revision: event.Seq, Open: true, Labeled: true, Status: "backlog",
+	})
+
+	durable := "legion-go-" + r.cfg.Project + "-dispatch"
+	consumer, err := r.js.Consumer(r.t.Context(), "ENVOY_NOTIFICATIONS", durable)
+	if err != nil {
+		r.t.Fatalf("read %s before publishing dispatch-%d: %v", durable, event.ID, err)
+	}
+	if got := consumer.CachedInfo().AckFloor.Stream; got != previous {
+		r.t.Fatalf("%s held stream acknowledgement %d before dispatch-%d, want %d", durable, got, event.ID, previous)
+	}
+	subject := dispatchSubject(key, event.Type)
+	streamSeq := r.publishOn(subject, event.ID, event)
+	if streamSeq <= previous {
+		r.t.Fatalf("dispatch-%d published at stream sequence %d, want after %d", event.ID, streamSeq, previous)
+	}
+	r.t.Logf("published dispatch-%d for %s at revision %d on %s (stream sequence %d, receiver %s authorized as %s, connection %d)",
+		event.ID, key, event.Seq, subject, streamSeq, connection.Name, connection.AuthorizedUser, connection.CID)
+	bound := testwait.Bounded(r.t, 15*time.Second, testwait.Margin())
+	ctx, cancel := context.WithTimeout(r.t.Context(), bound)
+	defer cancel()
+	var info *jetstream.ConsumerInfo
+	testwait.WithinPolling(r.t, bound, testwait.Poll, fmt.Sprintf("%s to acknowledge dispatch-%d at stream sequence %d", durable, event.ID, streamSeq), func() bool {
+		consumer, err := r.js.Consumer(ctx, "ENVOY_NOTIFICATIONS", durable)
+		if err != nil {
+			return false
+		}
+		info = consumer.CachedInfo()
+		return info.AckFloor.Stream >= streamSeq
+	})
+	if info.Name != durable || info.AckFloor.Stream != streamSeq || info.AckFloor.Consumer == 0 ||
+		info.Config.FilterSubject != "notifications.dispatch.issue.>" {
+		r.t.Fatalf("dispatch-%d acknowledgement is %+v on %s with filter %q, want exact stream sequence %d on %s",
+			event.ID, info.AckFloor, info.Name, info.Config.FilterSubject, streamSeq, durable)
+	}
+	r.t.Logf("receiver durable %s acknowledged dispatch-%d: ack_stream=%d ack_consumer=%d", info.Name, event.ID, info.AckFloor.Stream, info.AckFloor.Consumer)
+	reads := r.board.idReadsOf(event.ID)
+	if len(reads) == 0 || slices.ContainsFunc(reads, func(read liveDispatchIDRead) bool { return read.Issue != key }) {
+		r.t.Errorf("receiver read dispatch-%d as %v, want reads by ID for %s", event.ID, reads, key)
+	}
+	row := r.recorded(key)
+	var holder, actor string
+	r.seed("read the event's stop at the recipient", func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		holder, actor, err = r.records.IssueStop(ctx, tx, key)
+		return err
+	})
+	processed := r.processed(event.ID)
+	r.t.Logf("recipient state after dispatch-%d: issue=%s status=%s revision=%d stop_revision=%d holder=%s actor=%s processed=%t",
+		event.ID, key, row.DispatchStatus, row.LastDispatchSeq, row.StopSeq, holder, actor, processed)
+	if row.DispatchStatus != "backlog" || row.LastDispatchSeq != event.Seq || row.StopSeq != event.Seq ||
+		row.Status != "backlog" || row.StoppedBy != key ||
+		holder != key || actor != "user:smoke" {
+		r.t.Fatalf("dispatch-%d left %s with Dispatch status %q, revision %d, stop revision %d, holder %q, actor %q; want the person's backlog stop at revision %d",
+			event.ID, key, row.DispatchStatus, row.LastDispatchSeq, row.StopSeq, holder, actor, event.Seq)
+	}
+	if !processed {
+		r.t.Fatalf("the receiver has no processed_events row for dispatch-%d", event.ID)
+	}
+	r.t.Logf("receiver applied dispatch-%d for %s: id_reads=%v status=%s revision=%d stop_revision=%d holder=%s actor=%s durable=%s ack_stream=%d ack_consumer=%d processed=%t",
+		event.ID, key, reads, row.DispatchStatus, row.LastDispatchSeq, row.StopSeq, holder, actor, info.Name, info.AckFloor.Stream, info.AckFloor.Consumer, processed)
+	return streamSeq
 }
 
 func TestABootedDaemonTakesTheScopedIntakeAcrossAReconnect(t *testing.T) {
@@ -417,11 +490,12 @@ func TestABootedDaemonTakesTheScopedIntakeAcrossAReconnect(t *testing.T) {
 			if lines := linesNaming(r.logs.String(), "legion daemon connects to NATS", `"scopedIntake":true`); len(lines) != 1 {
 				t.Errorf("the boot logs %d lines that say it connects to NATS with the scoped intake, want 1", len(lines))
 			}
-			requireScopedIntake(r, hub, 1)
+			previous := requireScopedIntake(r, hub, 1, 0, 0)
+			connectsBefore := len(hub.Tokens())
 
 			hub.StopServer(t)
 			hub.StartServer(t)
-			requireScopedIntake(r, hub, 2)
+			requireScopedIntake(r, hub, 2, previous, connectsBefore)
 
 			refused := linesNaming(tokenPermissionRefusals(r.logs, hub), "violation")
 			if scope == "*" {

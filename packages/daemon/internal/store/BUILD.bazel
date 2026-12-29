@@ -44,6 +44,7 @@ go_library(
         "start_queued.go",
         "state_events.go",
         "store.go",
+        "task_close_waits.go",
         "task_custody.go",
         "task_wait.go",
         "task_workflow_import.go",

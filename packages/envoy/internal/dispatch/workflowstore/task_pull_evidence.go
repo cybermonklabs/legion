@@ -74,6 +74,32 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 	return current, err
 }
 
+// ReadTaskBoundPullIdentity reads the original IDs of a pull bound directly to this task.
+func ReadTaskBoundPullIdentity(ctx context.Context, q store.Queryer, issue, task, repository string, number int) (ReportPullIdentity, error) {
+	var identity ReportPullIdentity
+	err := q.QueryRow(ctx, `select coalesce(original_repository_id, 0), coalesce(original_pull_request_id, 0)
+		from workflow_task_pull_requests where repo = $1 and number = $2 and issue_key = $3 and task_key = $4`,
+		strings.ToLower(repository), number, issue, task).Scan(&identity.RepositoryID, &identity.PullID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ReportPullIdentity{}, nil
+	}
+	return identity, err
+}
+
+// TaskPullObservationStands refuses a head that another spelling of the same pull has overtaken.
+func TaskPullObservationStands(ctx context.Context, q store.Queryer, observed TaskPullHead, number int) (bool, error) {
+	var stands bool
+	err := q.QueryRow(ctx, `select not exists (
+		select from pull_request_heads other
+		where other.number = h.number and lower(other.repo) <> lower(h.repo)
+		  and other.pull_repository_id = h.pull_repository_id and other.pull_request_id = h.pull_request_id
+		  and (other.state, other.head_sha) is distinct from (h.state, h.head_sha)
+		  and (coalesce(other.event_at, '-infinity'::timestamptz), coalesce(other.checked_at, '-infinity'::timestamptz)) >=
+		      (coalesce(h.event_at, '-infinity'::timestamptz), coalesce(h.checked_at, '-infinity'::timestamptz)))
+		from pull_request_heads h where h.repo = $1 and h.number = $2`, observed.Repository, number).Scan(&stands)
+	return stands, err
+}
+
 // ReadOpeningGitHubReference reads the immutable opening subject and any later verification of that subject.
 func ReadOpeningGitHubReference(ctx context.Context, q store.Queryer, issue string, repository *string) (*model.OpeningGitHubReference, error) {
 	var opened struct {

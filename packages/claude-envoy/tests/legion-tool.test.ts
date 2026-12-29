@@ -358,7 +358,7 @@ test("handoff_complete sends the report it is given and the commit the pane find
   ])
 })
 
-test("Claude sends a bound review using the head in the report, not the review clone or daemon", async () => {
+test.each(["accepted", "historical", "applied"])("Claude sends the report's head in a bound review with a %s receipt", async (status) => {
   const { client, requests } = await daemon()
   const run = "00000000-0000-4000-8000-000000000001"
   const binding = "00000000-0000-4000-8000-000000000002"
@@ -376,7 +376,7 @@ test("Claude sends a bound review using the head in the report, not the review c
     session: "ses_reviewer",
     summary: "Reviewed.",
     body: report,
-    status: "accepted",
+    status,
   }
   const sent: Request[] = []
   const fetchReport = (async (input, init) => {
@@ -387,7 +387,7 @@ test("Claude sends a bound review using the head in the report, not the review c
     })
     return Response.json(receipt)
   }) as typeof fetch
-  const answer = await executeLegionTool(
+  const answer = executeLegionTool(
     {
       daemon: client,
       claim: () => ({ ...implementer, role: "reviewer", sessionID: "ses_reviewer" }),
@@ -411,7 +411,11 @@ test("Claude sends a bound review using the head in the report, not the review c
       },
     },
   )
-  expect(answer).toEqual(receipt)
+  if (status === "applied") {
+    await expect(answer).rejects.toThrow("Dispatch did not return a receipt for this task report.")
+  } else {
+    await expect(answer).resolves.toEqual(receipt)
+  }
   expect(sent).toEqual([
     {
       method: "PUT",
