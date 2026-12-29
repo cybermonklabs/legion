@@ -603,16 +603,33 @@ func TestTheCloseStateListsEveryBlockerInRuleOrder(t *testing.T) {
 	t.Parallel()
 	rig := newCloseRig(t, "VCLB")
 	child := createChildIssue(t, rig.handler, rig.project, rig.issue, "A child spec\n")
-	writeHead(t, rig.database, closeRepo, 71, newHeadCommit, "open", rig.issue)
-	state := rig.closeState(t, tourPerson("alice"))
+	writeHead(t, rig.database, closeRepo, 71, headCommit, "open", rig.issue)
+	writeHead(t, rig.database, closeRepo, 72, newHeadCommit, "open", rig.issue)
+	actor := tourPerson("alice")
+	state := rig.closeState(t, actor)
 	var rules []string
 	for _, blocker := range state.Blockers {
 		rules = append(rules, blocker.Rule)
 	}
 	want := []string{apicode.CloseChildOpen.Name(), apicode.ClosePullRequestOpen.Name(), apicode.CloseDeliveryMissing.Name()}
-	if state.State != "open" || state.Disposition != nil || state.Request != nil || strings.Join(rules, ",") != strings.Join(want, ",") ||
-		state.Blockers[0].Keys[0] != child.Key || state.Blockers[1].Keys[0] != closeRepo+"#71" || state.Revision != int64(rig.revision(t)) {
-		t.Fatalf("the close state is %+v, want open with the rules %v naming %s and %s#71", state, want, child.Key, closeRepo)
+	if state.State != "open" || state.Disposition != nil || state.Request != nil || !slices.Equal(rules, want) ||
+		!slices.Equal(state.Blockers[0].Keys, []string{child.Key}) || state.Revision != int64(rig.revision(t)) {
+		t.Fatalf("the close state is %+v, want open with the rules %v and child %s", state, want, child.Key)
+	}
+	if blocker, pulls := state.Blockers[1], []string{closeRepo + "#71", closeRepo + "#72"}; blocker.Count != len(pulls) || !slices.Equal(blocker.Keys, pulls) {
+		t.Fatalf("open-pull blocker = %+v, want count %d and keys %v", blocker, len(pulls), pulls)
+	}
+
+	rig.protectedMerge(t, 71)
+	state = rig.closeState(t, actor)
+	var openPulls []issueCloseBlocker
+	for _, blocker := range state.Blockers {
+		if blocker.Rule == apicode.ClosePullRequestOpen.Name() {
+			openPulls = append(openPulls, blocker)
+		}
+	}
+	if len(openPulls) != 1 || openPulls[0].Count != 1 || !slices.Equal(openPulls[0].Keys, []string{closeRepo + "#72"}) {
+		t.Fatalf("after pull #71 merged, the open-pull blockers are %+v, want only %s#72 with count 1", openPulls, closeRepo)
 	}
 }
 
