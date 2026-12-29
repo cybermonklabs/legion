@@ -709,7 +709,8 @@ _RELEASE_WORKFLOW_DATA = [
     for name, module, case in [
         ("release_publish_test", "release_workflows_test", "ReleaseWorkflowsTest"),
         ("release_publish_reservation_test", "release_workflows_test", "ReleaseWorkflowReservationTest"),
-        ("release_publish_states_test", "release_workflows_states_test", "ReleaseWorkflowStatesTest"),
+        ("release_publish_deferred_states_test", "release_workflows_states_test", "ReleaseWorkflowDeferredStatesTest"),
+        ("release_publish_final_states_test", "release_workflows_states_test", "ReleaseWorkflowFinalStatesTest"),
         ("release_publish_failures_test", "release_workflows_states_test", "ReleaseWorkflowFailuresTest"),
         ("release_publish_images_test", "release_workflows_images_test", "ReleaseWorkflowImagesTest"),
         ("release_publish_image_tags_test", "release_workflows_images_test", "ReleaseWorkflowImageTagsTest"),

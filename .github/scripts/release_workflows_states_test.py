@@ -17,8 +17,22 @@ CIPHER_GROUPS = ("pi_cipher", "claude_code_cipher", "codex_cipher")
 DISPATCH_GROUPS = ("claude_code_dispatch", "codex_dispatch")
 
 
-class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
-    def test_family_states_preserve_independent_publications(self):
+class _StatesMixin:
+    """Shared plan-state assertions for deferred, skipped and superseded cases."""
+
+    def _assert_states(self, name, options, groups):
+        run = WorkflowRun(name, self.world(name), **options)
+        run.assert_published(*groups, "postgres")
+        plan = json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])
+        for family in FAMILIES:
+            state = "superseded" if family in options.get("superseded", ()) else "skipped" if family in options.get("skipped", ()) else "deferred" if family in options.get("deferred", ()) else "reserved"
+            self.assertEqual(plan[family]["state"], state)
+            self.assertEqual(run.results["plan_and_reserve"]["outputs"][family + "_state"], state)
+        return run
+
+
+class ReleaseWorkflowDeferredStatesTest(_StatesMixin, ReleaseWorkflowTestCase):
+    def test_deferred_states_preserve_independent_publications(self):
         cases = (
             ("pi-envoy-deferred", dict(deferred=["pi_envoy"]), ("pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("pi-legion-deferred", dict(deferred=["pi_legion"]), ("pi_envoy", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
@@ -28,6 +42,17 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
             ("legion-deferred", dict(deferred=["legion"]), (*PLUGIN_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("mixed-deferred", dict(deferred=["legion_envoy", "envoy_infra"]), (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, "nats")),
             ("all-deferred", dict(deferred=list(FAMILIES)), ("nats",)),
+        )
+        for name, options, groups in cases:
+            with self.subTest(name=name):
+                run = self._assert_states(name, options, groups)
+                summary = (run.root / "plan_and_reserve__reserve_releases.summary").read_text()
+                self.assertIn("Its changes remain unreleased for the next eligible main push.", summary)
+
+
+class ReleaseWorkflowFinalStatesTest(_StatesMixin, ReleaseWorkflowTestCase):
+    def test_skipped_and_superseded_states_preserve_independent_publications(self):
+        cases = (
             ("pi-envoy-skipped", dict(skipped=["pi_envoy"], unnoted=["envoy_infra"]), ("pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
             ("all-skipped", dict(skipped=list(FAMILIES)), ("worker", "listener", "nats")),
             ("pi-envoy-superseded", dict(superseded=["pi_envoy"]), ("pi_legion", "pi_dispatch", *CIPHER_GROUPS, *DISPATCH_GROUPS, *CLAUDE_GROUPS, *CODEX_GROUPS, *ENVOY_GROUPS, "infra", "nats")),
@@ -38,13 +63,7 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
         )
         for name, options, groups in cases:
             with self.subTest(name=name):
-                run = WorkflowRun(name, self.world(name), **options)
-                run.assert_published(*groups, "postgres")
-                plan = json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])
-                for family in FAMILIES:
-                    state = "superseded" if family in options.get("superseded", ()) else "skipped" if family in options.get("skipped", ()) else "deferred" if family in options.get("deferred", ()) else "reserved"
-                    self.assertEqual(plan[family]["state"], state)
-                    self.assertEqual(run.results["plan_and_reserve"]["outputs"][family + "_state"], state)
+                run = self._assert_states(name, options, groups)
                 if name == "pi-envoy-skipped":
                     self.assertIn(("consume", "legion", "linux/amd64", "11.2.3", "32.3.4", "44.5.6"), run.ledger("consume"))
                     [worker] = run.ledger("worker-input")
@@ -53,9 +72,6 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
                 if options.get("superseded") and name != "all-superseded" and name != "codex-superseded":
                     self.assertEqual(run.job_results["legion_build"]["result"], "skipped")
                     self.assertEqual(run.job_results["worker_image"]["result"], "skipped")
-                if options.get("deferred"):
-                    summary = (run.root / "plan_and_reserve__reserve_releases.summary").read_text()
-                    self.assertIn("Its changes remain unreleased for the next eligible main push.", summary)
 
 
 class ReleaseWorkflowFailuresTest(ReleaseWorkflowTestCase):
