@@ -13,6 +13,12 @@ REVIEW_PUBLIC_WRITE_TESTS = [
     "TestReviewPublicWriteSetupFailure",
     "TestReviewPublicWriteUsesServingRepository",
     "TestReviewPublicWriteRecoversWithoutWriting",
+    "TestReviewPublicWriteResolvedSettings",
+    "TestReviewPublicWriteResolvedSettingsUnavailable",
+    "TestReviewPublicWriteTextNamesNoDaemonFile",
+    "TestReviewPublicWriteCheckerHasNoDaemonCredentials",
+    "TestReviewPublicWriteLogsOnlySetupFailures",
+    "TestReviewPublicWriteAttemptStartsAfterChecks",
 ]
 
 go_library(

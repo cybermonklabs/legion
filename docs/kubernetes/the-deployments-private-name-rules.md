@@ -42,6 +42,8 @@ A replay or recovery of a review already posted makes no GitHub write and does n
 A match answers `422 REVIEW_TEXT_REFUSED`; a checker setup failure answers `503 REVIEW_TEXT_CHECK_FAILED`.
 Each refusal names `body` or `comments[<index>].body` and makes no GitHub write.
 Other daemon GitHub writes do not gain this check.
+The route uses the resolved `private_name_rules_file` and `leak_check` settings from `legion.yaml`.
+It refuses a configured shared check it cannot run and keeps the daemon's credentials out of the checker's environment.
 The Legion-specific check reads `PRIVATE_NAMES_GITLEAKS_CONFIG`, or `gitleaks/private-names.toml` under `$XDG_CONFIG_HOME` if nonempty and `$HOME/.config` otherwise.
 Install the deployment's rules file at that path in both the worker's and the daemon's environment before deploying this check.
 An unconfigured shared check is skipped, as it is for `legion gh`; the review route does not require one.
