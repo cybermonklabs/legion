@@ -30,16 +30,27 @@ psql -X --no-password -v ON_ERROR_STOP=1 -c \
   'update public.document_block_text_compaction set paused = true where singleton'
 ```
 
-While idle, the pass checks the pause flag and advisory lock about once a minute.
-It keeps its scan position across a pause in the same process.
-A server restart starts the scan from the beginning.
-After a complete pass, it waits six hours before scanning again.
+The statement waits for a running batch, at most about a second, and no batch shortens a text once it returns.
+While the pass is paused, or a rollback holds its advisory lock, it checks again about once a minute.
+
+One server process at a time runs two kinds of pass:
+
+- A short pass reads only the documents with a version created after the last short pass began, less 12 hours.
+  The next one is due six hours after the last one began, and a restart starts an unfinished one again.
+
+- A pass over the whole table is due about seven days after the last one.
+  It finds texts that changed without a new version, tries skipped versions again, and lets a due short pass go first between two batches.
+
+The same row of `document_block_text_compaction` says when each kind is due (`changed_due_at`, `whole_due_at`).
+It also names the last text that an unfinished pass over the whole table read (`whole_artifact`, `whole_block`, `whole_version`).
+After a restart, a pause or a move to another process, that pass goes on from there.
 
 The pass shares `DISPATCH_MEANING_FILL_DUTY` (default `0.25`) and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND` (default `2097152`) with the existing fill workers.
 Dispatch reads these settings at startup.
 Restart Dispatch to apply a setting change.
 
-Every 30 seconds and at the end of a pass, the progress log reports `shortened`, `rows_skipped`, `versions_skipped`, `artifact`, `block` and `version`.
+Every 30 seconds and at the end of a pass, the progress log reports `pass`, `shortened`, `rows_skipped`, `versions_skipped`, `scanned`, `artifact`, `block` and `version`.
+The line at the end of a pass adds `took`.
 Each document timeout logs its UUID as `skipped_document` and its version.
 
 ### Roll back to the earlier schema
@@ -65,7 +76,17 @@ The database role must own the affected tables and views.
    packages/envoy/scripts/rollback-block-texts.sh --batch-size 100
    ```
 
-3. Deploy the earlier release after the script exits successfully.
+3. Right before the deploy, check that the table has the column `text`:
+
+   ```sh
+   psql -X --no-password -v ON_ERROR_STOP=1 -At -c \
+     "select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'document_block_texts' and column_name = 'text'"
+   ```
+
+   Where this prints `0`, a server of this release restarted after step 2 and applied the migrations again, and the earlier release cannot read the table.
+   Run step 2 again: the pass is paused after those migrations too.
+
+4. Deploy the earlier release.
 
 The script holds the pass's advisory lock across its restore batches.
 Each batch commits independently, and each progress notice follows that commit.
@@ -83,6 +104,15 @@ The final schema changes acquire their locks without waiting and release all acq
 A busy database can make that step fail after 30 seconds.
 Restart the command when the locks are available.
 Validation scans for remaining marks before the final exclusive lock, while reads and saves can continue.
+
+To give up a rollback and stay on this release, drop the constraint that a failed run can leave on the table, and only then start the pass again:
+
+```sh
+psql -X --no-password -v ON_ERROR_STOP=1 -c "set lock_timeout = '5s'" -c \
+  'alter table public.document_block_texts drop constraint if exists document_block_texts_rollback_whole'
+```
+
+While that constraint stands, every batch that shortens a text fails.
 
 ## e2e-local.sh
 

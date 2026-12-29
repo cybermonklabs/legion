@@ -611,6 +611,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The view cuts that range through `artifact_version_text` and refuses a read whose SHA-256 differs.
   Every write of `kept_text`, a removal included, clears the mark in the same transaction, so a save or second indexing can replace a shortened text.
   The pass in `internal/dispatch/docs` starts paused, shares the meaning vector fill's time and WAL controls, and takes only versions at least twelve hours old because the nightly export copies the two tables hours apart.
+  Every six hours it reads only the documents with a version created after the last such pass began, less those twelve hours: a text becomes past when a later version arrives or when its own version turns old enough, and both leave a version inside that bound.
+  Every seven days it reads the whole table, which finds a row that changed without a new version and tries again each version that ran out of time.
+  The whole-table pass gives way to a due short pass between two batches, so its length does not delay a text that just became past.
+  `document_block_text_compaction` holds the pause, when each kind of pass is due and the place of the whole-table pass, which each batch writes in its own fenced transaction, so another process goes on where one stopped.
   A read takes `text` only for a row it gives, ranks or compares: `present` says whether the block stood, `text_sha256` compares two texts, and `opening` is a text's first 300 characters.
   The view has `security_invoker`, so its caller needs the right to the table, and a row policy there judges the caller.
   `TestABlocksTextIsReadThroughItsView` in `internal/textcheck` refuses any other mention of the table in a string of the Go code and any read of it in the web app, a script or a SQL file, lists each exception with its reason, and skips the migrations and the test files.

@@ -75,7 +75,6 @@ func TestShortenedBlockHistoryChecksVersionBytes(t *testing.T) {
 					t.Errorf("%s: %v, want undefined_column", query, err)
 				}
 			}
-			// The last version holds the bytes that version 1 is read from, in either form.
 			if _, err := s.Pool.Exec(ctx, `update artifact_versions v set markdown = 'damaged' where v.artifact_id = $1
 				and v.number = (select max(number) from artifact_versions where artifact_id = $1)`, artifact); err != nil {
 				t.Fatal(err)
@@ -93,8 +92,6 @@ func TestShortenedBlockHistoryChecksVersionBytes(t *testing.T) {
 	}
 }
 
-// storeFirstVersionAsChanges adds a version 2 that lacks prefix, and keeps version 1 as that prefix
-// and a copy of version 2's bytes, so a range of version 1 is no range of any stored text.
 func storeFirstVersionAsChanges(t *testing.T, s *Store, artifact, prefix, value string) {
 	t.Helper()
 	next := value + "\nend"

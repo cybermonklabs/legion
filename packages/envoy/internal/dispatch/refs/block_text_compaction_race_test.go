@@ -223,8 +223,6 @@ func TestBlockTextCompactionHoldsASaveUnderASecond(t *testing.T) {
 		where artifact_id = $1 and block_id = 'block' and version = 1`, artifact, replacement); err != nil {
 		t.Fatal(err)
 	}
-	// A loaded machine adds to the wait, so the second is held by the limits and the clock only shows
-	// that they end the update.
 	if waited := time.Since(began); waited > 10*time.Second {
 		t.Errorf("the save waited %s for the pass, whose update sleeps 30 s", waited)
 	}
@@ -429,4 +427,109 @@ func TestBlockTextCompactionRechecksEligibilityAfterPlanning(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBlockTextCompactionReachesTheEndWhenEachBatchFollowsARestart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	slow, later := strings.Repeat("slow ", 1000), strings.Repeat("later ", 1000)
+	database, artifact := compactionFixture(t, slow)
+	if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 2`, artifact, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into document_block_text_store (artifact_id, block_id, version, kept_text)
+		values ($1, 'block-2', 1, $2), ($1, 'block-2', 2, $3), ($1, 'block-2', 3, 'newest')`, artifact, slow, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `create or replace function artifact_version_text(p_artifact uuid, p_number integer)
+		returns text language plpgsql stable strict parallel safe as $$ begin
+			if p_number = 1 then perform pg_sleep(30); end if;
+			return (select markdown from public.artifact_versions where artifact_id = p_artifact and number = p_number);
+		end $$`); err != nil {
+		t.Fatal(err)
+	}
+	limits := blockTextCompactionDefaults
+	limits.rows, limits.update, limits.transaction = 2, 20*time.Second, 20*time.Second
+	var skipped []DocumentVersion
+	var shortened int64
+	for batches := 0; ; batches++ {
+		if batches > 10 {
+			t.Fatalf("the pass did not reach the end in %d batches: skipped %v, shortened %d", batches, skipped, shortened)
+		}
+		batch, err := compactBlockTextsWithin(ctx, database.Pool, BlockTextCompactionCursor{}, limits)
+		if err != nil {
+			t.Fatalf("batch %d: %v", batches, err)
+		}
+		if batch.Skipped != nil {
+			skipped = append(skipped, *batch.Skipped)
+		}
+		shortened += batch.Shortened
+		if batch.Done {
+			break
+		}
+	}
+	if want := []DocumentVersion{{artifact, 1}, {artifact, 1}}; !slices.Equal(skipped, want) || shortened != 1 {
+		t.Errorf("skipped %v and shortened %d texts, want version 1 skipped at each of its two blocks and the one text of version 2", skipped, shortened)
+	}
+}
+
+func TestBlockTextCompactionStandsBackFromAnOpenWriteOfItsPause(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	value := strings.Repeat("kept ", 1000)
+	database, artifact := compactionFixture(t, value)
+	operator, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer operator.Rollback(context.Background())
+	if _, err := operator.Exec(ctx, `update document_block_text_compaction set paused = true where singleton`); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := CompactBlockTextsBatch(ctx, database.Pool, BlockTextCompactionCursor{})
+	if err != nil || !batch.Busy || batch.Skipped != nil {
+		t.Errorf("a batch beside the open write: %+v, %v, want it to stand back and to skip no version", batch, err)
+	}
+	requireCompactionText(t, database, artifact, value, false)
+}
+
+func TestAPauseWrittenWhileABatchRunsHolds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	value := strings.Repeat("kept ", 1000)
+	database, artifact := compactionFixture(t, value)
+	if _, err := database.Pool.Exec(ctx, `create function block_text_compaction_slow() returns trigger language plpgsql as $$
+		begin perform pg_sleep(30); return null; end $$;
+		create trigger block_text_compaction_slow after update on document_block_texts
+		for each row when (new.shortened_version is not null) execute function block_text_compaction_slow()`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := CompactBlockTextsBatch(ctx, database.Pool, BlockTextCompactionCursor{})
+		done <- err
+	}()
+	testwait.Until(t, "the batch to run its update", func() (bool, bool) {
+		var runs bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+			where datname = current_database() and wait_event = 'PgSleep')`).Scan(&runs); err != nil {
+			t.Fatal(err)
+		}
+		return runs, runs
+	})
+	began := time.Now()
+	if _, err := database.Pool.Exec(ctx, `update public.document_block_text_compaction set paused = true where singleton`); err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(began); waited > 10*time.Second {
+		t.Errorf("the pause waited %s for the batch, whose update sleeps 30 s", waited)
+	}
+	if err := testwait.Receive(t, "the batch beside the pause", done); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := CompactBlockTextsBatch(ctx, database.Pool, BlockTextCompactionCursor{})
+	if err != nil || !batch.Paused {
+		t.Errorf("the batch after the pause: %+v, %v, want paused", batch, err)
+	}
+	requireCompactionText(t, database, artifact, value, false)
 }

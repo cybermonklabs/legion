@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -15,14 +16,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// The nightly export copies artifact_versions and document_block_texts up to its time limit of
-// 7 h 50 min apart, and a shortened text whose version the export lacks makes the foreign key refuse
-// the load of the table.
 const blockTextCompactionVersionAge = 12 * time.Hour
 
 const blockTextCompactionAdvisoryKey int64 = 728803
 
 const blockTextCompactionIdle = 200 * time.Millisecond
+
+const (
+	changedBlockTextsPeriod = 6 * time.Hour
+	wholeBlockTextsPeriod   = 7 * 24 * time.Hour
+	changedDocumentsTimeout = 2 * time.Minute
+)
 
 type blockTextCompactionLimits struct {
 	rows, versions               int
@@ -30,21 +34,93 @@ type blockTextCompactionLimits struct {
 	rebuild, update, transaction time.Duration
 }
 
-// A save waits only for the update's row locks, so update and blockTextCompactionIdle together stay
-// under a second. The rebuild before it holds no lock that a read or a save waits for.
 var blockTextCompactionDefaults = blockTextCompactionLimits{
 	rows: 512, versions: 512, versionBytes: 1 << 20,
 	rebuild: 750 * time.Millisecond, update: 750 * time.Millisecond, transaction: 900 * time.Millisecond,
 }
 
-// BlockTextCompactionCursor is the last row a pass has judged. Its zero value starts a pass.
+// BlockTextCompactionCursor is what a process keeps of a pass between two batches: the last row the
+// pass judged, and when it Began on the caller's clock, from which the time of the next pass of its
+// kind counts. ChangedBlockTexts starts a pass over the changed documents. Every other cursor, the
+// zero value included, is a pass over the whole table, whose batches go on after the row that
+// document_block_text_compaction names and not after this one. The cursor also holds the versions of
+// Artifact that ran out of time: a version's rows lie apart in the table's key order, so each of its
+// blocks would run out of time again.
 type BlockTextCompactionCursor struct {
+	Began    time.Time
 	Artifact string
 	Block    string
 	Version  int
-	// The versions of Artifact that ran out of time. A version's rows lie apart in the table's key
-	// order, so without them each of its blocks would run out of time again.
-	slow []int
+	slow     []int
+
+	since     time.Time
+	documents []string
+}
+
+func (c BlockTextCompactionCursor) whole() bool { return c.since.IsZero() }
+
+func (c BlockTextCompactionCursor) at(artifact, block string, version int) BlockTextCompactionCursor {
+	if artifact != c.Artifact {
+		first, _ := slices.BinarySearch(c.documents, artifact)
+		c.slow, c.documents = nil, c.documents[first:]
+	}
+	c.Artifact, c.Block, c.Version = artifact, block, version
+	return c
+}
+
+// BlockTextCompactionState is what document_block_text_compaction says of the two kinds of pass: the
+// operator's pause, and when the next pass over the changed documents and over the whole table is
+// due. WholeDue stays in the past until such a pass ends, and ChangedDue is zero until the first
+// pass over the whole table has begun.
+type BlockTextCompactionState struct {
+	Paused               bool
+	ChangedDue, WholeDue time.Time
+}
+
+// ReadBlockTextCompactionState reads the state that the batches of every process share.
+func ReadBlockTextCompactionState(ctx context.Context, q store.Queryer) (BlockTextCompactionState, error) {
+	var state BlockTextCompactionState
+	var changed, whole *time.Time
+	if err := q.QueryRow(ctx, `select paused, changed_due_at, whole_due_at from document_block_text_compaction where singleton`).
+		Scan(&state.Paused, &changed, &whole); err != nil {
+		return state, fmt.Errorf("read block text compaction's state: %w", err)
+	}
+	if changed != nil {
+		state.ChangedDue = *changed
+	}
+	if whole != nil {
+		state.WholeDue = *whole
+	}
+	return state, nil
+}
+
+// ChangedBlockTexts starts a pass over the documents that can hold a text that became past since the
+// last such pass began. A text becomes one when a later version arrives or when its own version turns
+// old enough, so its document has a version created after that time less blockTextCompactionVersionAge.
+// It reads the whole of artifact_versions, which has no index on created_at, so a pass reads it once.
+func ChangedBlockTexts(ctx context.Context, pool blockTextCompactionPool, began time.Time) (BlockTextCompactionCursor, error) {
+	cursor := BlockTextCompactionCursor{Began: began}
+	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(changedDocumentsTimeout)); err != nil {
+			return err
+		}
+		var last time.Time
+		if err := tx.QueryRow(ctx, `select statement_timestamp(), coalesce(changed_since, statement_timestamp())
+			from document_block_text_compaction where singleton`).Scan(&cursor.since, &last); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `select artifact_id::text from artifact_versions
+			where created_at > $1::timestamptz - $2::interval group by artifact_id order by artifact_id`, last, blockTextCompactionVersionAge)
+		if err != nil {
+			return err
+		}
+		cursor.documents, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if err != nil {
+		return BlockTextCompactionCursor{}, fmt.Errorf("list the documents changed since the last block text compaction: %w", err)
+	}
+	return cursor, nil
 }
 
 // DocumentVersion names one version of a document.
@@ -69,6 +145,7 @@ type BlockTextCompactionBatch struct {
 
 	versions []DocumentVersion
 	selected int
+	read     time.Time
 }
 
 type blockTextCompactionPool interface {
@@ -76,8 +153,15 @@ type blockTextCompactionPool interface {
 	duty.Writer
 }
 
-// CompactBlockTextsBatch shortens the next past texts after the cursor in one transaction. A batch
+// CompactBlockTextsBatch shortens the next past texts of the cursor's pass in one transaction, which
+// also keeps the place of a pass over the whole table and the end of either kind of pass. A batch
 // takes its first version whatever its size, so a large version cannot stop a pass.
+//
+// A save waits only for the row locks of the batch's update, and the time limits of the update and
+// of an idle transaction keep that wait under a second. The rebuild before it holds no lock that a
+// read or a save waits for. The update asks again whether the row still holds the text that found
+// the range: after a wait for a save PostgreSQL judges the update on the row as the save left it,
+// but writes the range that was found before.
 func CompactBlockTextsBatch(ctx context.Context, pool blockTextCompactionPool, after BlockTextCompactionCursor) (BlockTextCompactionBatch, error) {
 	return compactBlockTextsWithin(ctx, pool, after, blockTextCompactionDefaults)
 }
@@ -109,6 +193,9 @@ func compactBlockTextsWithin(ctx context.Context, pool blockTextCompactionPool, 
 		}
 		batch, err = tryCompactBlockTexts(ctx, pool, after, limits)
 	}
+	if err == nil && batch.Skipped != nil {
+		err = batch.keepPastSkipped(ctx, pool, limits)
+	}
 	if err != nil {
 		return BlockTextCompactionBatch{Next: after}, err
 	}
@@ -118,7 +205,6 @@ func compactBlockTextsWithin(ctx context.Context, pool blockTextCompactionPool, 
 	return batch, nil
 }
 
-// PostgreSQL's transaction_timeout, which also closes the connection. pgerrcode has no name for it.
 const transactionTimeout = "25P04"
 
 func tryCompactBlockTexts(ctx context.Context, pool blockTextCompactionPool, after BlockTextCompactionCursor, limits blockTextCompactionLimits) (BlockTextCompactionBatch, error) {
@@ -129,7 +215,7 @@ func tryCompactBlockTexts(ctx context.Context, pool blockTextCompactionPool, aft
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true), set_config('transaction_timeout', $2, true),
-		set_config('idle_in_transaction_session_timeout', $3, true)`,
+		set_config('idle_in_transaction_session_timeout', $3, true), set_config('plan_cache_mode', 'force_custom_plan', true)`,
 		milliseconds(limits.rebuild), milliseconds(limits.transaction), milliseconds(blockTextCompactionIdle)); err != nil {
 		return batch, fmt.Errorf("bound block text compaction: %w", err)
 	}
@@ -141,8 +227,20 @@ func tryCompactBlockTexts(ctx context.Context, pool blockTextCompactionPool, aft
 		batch.Busy = true
 		return batch, nil
 	}
-	if err := tx.QueryRow(ctx, `select paused from document_block_text_compaction where singleton`).Scan(&batch.Paused); err != nil {
-		return batch, fmt.Errorf("read block text compaction's pause: %w", err)
+	var artifact, block string
+	var version int
+	err = tx.QueryRow(ctx, `select paused, statement_timestamp(), coalesce(whole_artifact::text, ''), coalesce(whole_block, ''), coalesce(whole_version, 0)
+		from document_block_text_compaction where singleton for update skip locked`).
+		Scan(&batch.Paused, &batch.read, &artifact, &block, &version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		batch.Busy = true
+		return batch, nil
+	}
+	if err != nil {
+		return batch, fmt.Errorf("read block text compaction's pause and place: %w", err)
+	}
+	if after.whole() {
+		batch.Next = after.at(artifact, block, version)
 	}
 	if batch.Paused {
 		return batch, nil
@@ -153,6 +251,9 @@ func tryCompactBlockTexts(ctx context.Context, pool blockTextCompactionPool, aft
 	}
 	ranges, err := batch.findRanges(ctx, tx, chosen)
 	if err != nil {
+		return batch, err
+	}
+	if err := batch.keepPlace(ctx, tx); err != nil {
 		return batch, err
 	}
 	if len(ranges.blocks) > 0 {
@@ -170,6 +271,53 @@ func tryCompactBlockTexts(ctx context.Context, pool blockTextCompactionPool, aft
 		return batch, fmt.Errorf("commit block text compaction: %w", err)
 	}
 	return batch, nil
+}
+
+func (batch *BlockTextCompactionBatch) keepPlace(ctx context.Context, tx pgx.Tx) error {
+	next := batch.Next
+	var err error
+	switch {
+	case !next.whole() && !batch.Done:
+		return nil
+	case !next.whole():
+		_, err = tx.Exec(ctx, `update document_block_text_compaction set changed_since = $1, changed_due_at = $2 where singleton`,
+			next.since, next.Began.Add(changedBlockTextsPeriod))
+	default:
+		var artifact, block *string
+		var version *int
+		var due *time.Time
+		if batch.Done {
+			due = new(next.Began.Add(wholeBlockTextsPeriod))
+		} else {
+			artifact, block, version = &next.Artifact, &next.Block, &next.Version
+		}
+		_, err = tx.Exec(ctx, `update document_block_text_compaction set whole_artifact = $1, whole_block = $2, whole_version = $3,
+			whole_due_at = coalesce($4, whole_due_at), changed_since = coalesce(changed_since, $5),
+			changed_due_at = coalesce(changed_due_at, $6) where singleton`,
+			artifact, block, version, due, batch.read, next.Began.Add(changedBlockTextsPeriod))
+	}
+	if err != nil {
+		return fmt.Errorf("keep the place of block text compaction: %w", err)
+	}
+	return nil
+}
+
+func (batch *BlockTextCompactionBatch) keepPastSkipped(ctx context.Context, pool blockTextCompactionPool, limits blockTextCompactionLimits) error {
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(limits.update)); err != nil {
+		return fmt.Errorf("bound the place past a skipped version: %w", err)
+	}
+	if err := batch.keepPlace(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the place past a skipped version: %w", err)
+	}
+	return nil
 }
 
 func milliseconds(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }
@@ -192,8 +340,9 @@ type blockTextRanges struct {
 func (batch *BlockTextCompactionBatch) plan(ctx context.Context, tx pgx.Tx, limits blockTextCompactionLimits) (blockTextKeys, error) {
 	var chosen blockTextKeys
 	after := batch.Next
+	window := after.documents[:min(limits.rows, len(after.documents))]
 	rows, err := tx.Query(ctx, scanCompactionBlockTexts, after.Artifact, after.Block, after.Version, limits.rows,
-		blockTextCompactionVersionAge)
+		blockTextCompactionVersionAge, after.whole(), window)
 	if err != nil {
 		return chosen, fmt.Errorf("scan block texts for compaction: %w", err)
 	}
@@ -228,14 +377,13 @@ func (batch *BlockTextCompactionBatch) plan(ctx context.Context, tx pgx.Tx, limi
 			chosen.add(r.artifact, r.block, r.version)
 			batch.selected++
 		}
-		next := BlockTextCompactionCursor{Artifact: r.artifact, Block: r.block, Version: r.version}
-		if r.artifact == batch.Next.Artifact {
-			next.slow = batch.Next.slow
-		}
-		batch.Next = next
+		batch.Next = batch.Next.at(r.artifact, r.block, r.version)
 		batch.Scanned++
 	}
-	batch.Done = len(scanned) < limits.rows
+	if len(scanned) < limits.rows {
+		batch.Next.documents = after.documents[len(window):]
+		batch.Done = len(batch.Next.documents) == 0
+	}
 	return chosen, nil
 }
 
@@ -267,14 +415,14 @@ func (batch *BlockTextCompactionBatch) findRanges(ctx context.Context, tx pgx.Tx
 	return ranges, nil
 }
 
-// A save can replace a text between the scan and the range's read, so both ask this of the text.
 const compactableBlockText = `octet_length(b.kept_text) >= 4096
 	and (b.kept_text !~ '^ *:{3,}[a-z][a-z_]*' or b.kept_text ~ '^ *:{3,}plan_task([ {\r\n]|$)')`
 
 var scanCompactionBlockTexts = `with scanned as materialized (
 	select b.artifact_id, b.block_id, b.version, b.kept_text
 	from document_block_texts b
-	where $1 = '' or (b.artifact_id, b.block_id, b.version) > (nullif($1, '')::uuid, $2, $3)
+	where ($1 = '' or (b.artifact_id, b.block_id, b.version) > (nullif($1, '')::uuid, $2, $3))
+		and ($6 or b.artifact_id = any($7::uuid[]))
 	order by b.artifact_id, b.block_id, b.version limit $4
 )
 select b.artifact_id::text, b.block_id, b.version,
@@ -299,8 +447,6 @@ select t.artifact_id::text, t.block_id, t.version, coalesce(position(t.bytes in 
 	octet_length(t.bytes), encode(sha256(t.bytes), 'hex'), t.kept_text
 from texts t join markdown m on m.artifact = t.artifact_id and m.number = t.version`
 
-// After a wait for a save, PostgreSQL judges the update's conditions on the row as the save left it,
-// but keeps the values of r. Equality with the text used to find the range prevents a stale mark.
 const shortenBlockTexts = `update document_block_texts b set
 	shortened_offset = r.place, shortened_length = r.length, shortened_sha256 = r.sum,
 	shortened_opening = left(b.kept_text, 300), shortened_version = b.version, kept_text = null
