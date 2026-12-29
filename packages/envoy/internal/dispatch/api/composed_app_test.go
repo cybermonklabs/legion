@@ -9,7 +9,8 @@ import (
 
 func init() {
 	api.SetComposition(app.MountAPI, func(deps api.Deps) []api.Route {
-		composed, faults := app.Compose(app.Modules(), deps)
+		modules := append(app.Modules(), app.Module{Name: "keyed-scratch", Bindings: api.ScratchKeyedBindings})
+		composed, faults := app.Compose(modules, deps)
 		if len(faults) > 0 {
 			panic("the composition refused the module list: " + strings.Join(faults, "; "))
 		}
