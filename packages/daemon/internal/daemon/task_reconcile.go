@@ -2075,7 +2075,17 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		case taskgraph.SelectDefault:
 			err = w.selectDefaultTaskPlan(ctx, plans, snapshot, uint64(max(1, local.generation)), defaults)
 		case taskgraph.Launch:
-			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task])
+			slot := slots[action.Task]
+			if slot.LaunchReady && slot.Role == "implementer" && slices.ContainsFunc(snapshot.Tasks, func(other dispatch.WorkflowTaskSlot) bool {
+				if other.Key >= slot.Key || other.Role != slot.Role || other.Cancelled || other.ClosedAt != nil {
+					return false
+				}
+				attempt, found := taskAttemptOf(snapshot, other.Attempt)
+				return other.Ready || other.LaunchReady || found && attempt.Current && attempt.Report == nil
+			}) {
+				continue
+			}
+			err = w.launchSelectedTask(ctx, snapshot, slot)
 		case taskgraph.Release:
 			err = w.releaseSelectedTask(ctx, snapshot, slots[action.Task])
 		case taskgraph.RequestClose:
