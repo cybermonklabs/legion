@@ -120,7 +120,8 @@ func TestTwoBuildsSaveTheBlocksOfADocumentInTurn(t *testing.T) {
 		}
 	})
 
-	previous.stopped(t)
+	previous.Terminate(t)
+	previous.WaitExit(t, "SIGTERM")
 	if _, err := builds.database.Pool.Exec(testwait.Context(t), `
 		begin;
 		drop view document_block_text_store;
