@@ -543,7 +543,11 @@ func (s *server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	read, err := writeDocumentRead(r.Context(), s.deps.Store.Pool, model.CanonicalLogin(actor.ID), document.ID, *input.Version)
+	var read model.DocumentRead
+	err = pgx.BeginFunc(r.Context(), s.deps.Store.Pool, func(tx pgx.Tx) (err error) {
+		read, err = writeDocumentRead(r.Context(), tx, model.CanonicalLogin(actor.ID), document.ID, *input.Version)
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -63,7 +63,9 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 	if excludedRepos == nil {
 		excludedRepos = []string{}
 	}
-	return ScanSettings(pool.QueryRow(ctx, `
+	var stored DeliverySettings
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) (err error) {
+		stored, err = ScanSettings(tx.QueryRow(ctx, `
 		with cleared as (delete from delivery_reconcile_progress)
 		insert into delivery_settings (
 			singleton, deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name,
@@ -88,10 +90,13 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 			updated_by = excluded.updated_by,
 			updated_at = now()
 		returning `+SettingsColumns,
-		settings.DeployRepo, settings.DeployWorkflowPath, settings.ProductionJobNames, settings.ProductionApplyStepName,
-		settings.PRChecksWorkflowPath, populationAuthors, excludedRepos,
-		settings.StagingE2EJobName, settings.StagingApplyJobName, settings.PRChecksRollupJobName, actorJSON,
-	))
+			settings.DeployRepo, settings.DeployWorkflowPath, settings.ProductionJobNames, settings.ProductionApplyStepName,
+			settings.PRChecksWorkflowPath, populationAuthors, excludedRepos,
+			settings.StagingE2EJobName, settings.StagingApplyJobName, settings.PRChecksRollupJobName, actorJSON,
+		))
+		return err
+	})
+	return stored, err
 }
 
 func RecordEventAt(ctx context.Context, pool *store.Pool) error {

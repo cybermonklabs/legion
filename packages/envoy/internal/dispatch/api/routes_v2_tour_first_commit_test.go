@@ -62,8 +62,6 @@ var firstCommitDifferences = map[string]firstCommitDifference{
 			return http.MethodPatch + " /api/v2/issues/" + key
 		},
 	},
-	"PUT /api/v1/me/documents/{id}/read": {Tables: []string{"user_document_reads"}, Reason: oneStatement},
-	"PUT /api/v1/settings/delivery":      {Tables: []string{"delivery_changes", "delivery_settings"}, Reason: oneStatement},
 }
 
 const (
@@ -74,7 +72,6 @@ const (
 	turnHasEnded   = "It writes only for messages that a stopped turn hands back, and the tour names a turn that has ended."
 	storesNoRank   = "It answers an order that it computes and stores nothing."
 	storesNoCheck  = "It answers what it read of the pull request and stores nothing."
-	oneStatement   = "It is one statement on the pool itself, which has no transaction whose commit can be refused."
 )
 
 var routesWithNoCommitToRefuse = map[string]string{
@@ -108,8 +105,6 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"POST /api/v1/projects/{key}/related":                    relatedSearchRefresh,
 	"POST /api/v1/delivery-rank":                             storesNoRank,
 	"POST /api/v1/projects/{key}/delivery-rank":              storesNoRank,
-	"PUT /api/v1/me/documents/{id}/read":                     oneStatement,
-	"PUT /api/v1/settings/delivery":                          oneStatement,
 	"POST /api/v1/signins/{id}/revoke":                       brokerWrites,
 }
 
@@ -274,6 +269,27 @@ func testFirstCommitRefused(t *testing.T, table []apiRoute) {
 			}
 		})
 	}
+	prepared, sends := preparedFirstCommitWrites(), callerWriteSends()
+	for _, route := range table {
+		name := route.Method + " " + route.Pattern
+		if route.Version != apiV2 || route.Method == http.MethodGet || steps[name] > 0 || strings.Contains(route.Pattern, "/_test") {
+			continue
+		}
+		named[name] = true
+		steps[name]++
+		t.Run(name, func(t *testing.T) {
+			tour, write, known := knownFirstCommitWrite(t, tour, name, prepared, sends)
+			if !known {
+				t.Fatalf("%s is no step of the tour and nothing here sends it: give it a step, or a request in callerWriteSends", name)
+			}
+			write.name, write.unkeyed = name, !keyedMethod(route)
+			if requireFirstCommitRefused(t, tour, write) {
+				refused[name]++
+			} else {
+				unrefused[name]++
+			}
+		})
+	}
 	for name := range firstCommitDifferences {
 		if strings.Contains(name, " /api/v2/") && !named[name] {
 			t.Errorf("firstCommitDifferences names %s, which is no step of the tour", name)
@@ -309,8 +325,22 @@ func firstCommitSend(send callerSend, as tourCaller) firstCommitWrite {
 	}}
 }
 
-func v1FirstCommitWrites() map[string]func(*testing.T, *routeTour) (*routeTour, firstCommitWrite) {
-	type prepare = func(*testing.T, *routeTour) (*routeTour, firstCommitWrite)
+type prepareFirstCommit func(*testing.T, *routeTour) (*routeTour, firstCommitWrite)
+
+func knownFirstCommitWrite(t *testing.T, tour *routeTour, name string, prepared map[string]prepareFirstCommit, sends map[string]callerWrite) (*routeTour, firstCommitWrite, bool) {
+	t.Helper()
+	if prepare, held := prepared[name]; held {
+		tour, write := prepare(t, tour)
+		return tour, write, true
+	}
+	if send, held := sends[name]; held {
+		return tour, firstCommitSend(send(t, tour), tourPerson("alice")), true
+	}
+	return tour, firstCommitWrite{}, false
+}
+
+func preparedFirstCommitWrites() map[string]prepareFirstCommit {
+	type prepare = prepareFirstCommit
 	sends, alice, agent := callerWriteSends(), tourPerson("alice"), tourBearer("agent-token")
 	byTheAgent := func(name string) prepare {
 		return func(t *testing.T, tour *routeTour) (*routeTour, firstCommitWrite) {
@@ -325,6 +355,19 @@ func v1FirstCommitWrites() map[string]func(*testing.T, *routeTour) (*routeTour, 
 			ownDismissComment(t, tour.handler, comments, map[string]any{"body": "Checks passed.", "reply_to": root.ID}, "bob")
 			return tour, firstCommitSend(callerSend{method: http.MethodPost, target: target,
 				body: body(tour.projectOf(t, made), time.Now().UTC().Format(time.RFC3339Nano))}, alice)
+		}
+	}
+	onDeliverySettings := func(target string) prepare {
+		return func(t *testing.T, _ *routeTour) (*routeTour, firstCommitWrite) {
+			options := architectureAppOptions(t, deliverySettingsGitHub())
+			options.testHooks = true
+			handler, database, _, served := newRegisteredTestServer(t, options)
+			return &routeTour{handler: handler, database: database, served: served}, firstCommitSend(callerSend{
+				method: http.MethodPut, target: target, body: map[string]any{
+					"deploy_repo": "acme/widgets", "deploy_workflow_path": "deploy.yml", "production_job_names": []string{"release"},
+					"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},
+				},
+			}, alice)
 		}
 	}
 	return map[string]prepare{
@@ -363,24 +406,15 @@ func v1FirstCommitWrites() map[string]func(*testing.T, *routeTour) (*routeTour, 
 					return sending
 				}}
 		},
-		"PUT /api/v1/settings/delivery": func(t *testing.T, _ *routeTour) (*routeTour, firstCommitWrite) {
-			options := architectureAppOptions(t, deliverySettingsGitHub())
-			options.testHooks = true
-			handler, database, _, served := newRegisteredTestServer(t, options)
-			return &routeTour{handler: handler, database: database, served: served}, firstCommitSend(callerSend{
-				method: http.MethodPut, target: "/api/v1/settings/delivery", body: map[string]any{
-					"deploy_repo": "acme/widgets", "deploy_workflow_path": "deploy.yml", "production_job_names": []string{"release"},
-					"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},
-				},
-			}, alice)
-		},
+		"PUT /api/v1/settings/delivery": onDeliverySettings("/api/v1/settings/delivery"),
+		"PUT /api/v2/settings/delivery": onDeliverySettings("/api/v2/settings/delivery"),
 	}
 }
 
 func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
-	prepared, sends, steps := v1FirstCommitWrites(), callerWriteSends(), callerTourWrites()
+	prepared, sends, steps := preparedFirstCommitWrites(), callerWriteSends(), callerTourWrites()
 	mounted := map[string]bool{}
 	for _, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
@@ -389,22 +423,18 @@ func TestAV1WriteLeavesNothingWhenItsFirstCommitIsRefused(t *testing.T) {
 		}
 		mounted[name] = true
 		t.Run(name, func(t *testing.T) {
-			tour := tour
-			var write firstCommitWrite
-			if prepare, held := prepared[name]; held {
-				tour, write = prepare(t, tour)
-			} else if send, held := sends[name]; held {
-				write = firstCommitSend(send(t, tour), tourPerson("alice"))
-			} else if step, held := steps[name]; held {
+			tour, write, known := knownFirstCommitWrite(t, tour, name, prepared, sends)
+			if step, held := steps[name]; !known && held {
 				var request tourRequest
 				tour, request = step.setup(t, tour)
-				write = firstCommitWrite{as: request.As, request: func(t *testing.T, key string) *http.Request {
+				write, known = firstCommitWrite{as: request.As, request: func(t *testing.T, key string) *http.Request {
 					return tour.request(t, apiRoute{routeRow: routeRow{Method: route.Method, Pattern: route.Pattern}}, request, key)
-				}}
+				}}, true
 				if step.Status >= http.StatusMultipleChoices {
 					write.status = step.Status
 				}
-			} else {
+			}
+			if !known {
 				t.Fatalf("no request is known for %s: give it one in callerWriteSends", name)
 			}
 			write.name, write.unkeyed = name, !keyedMethod(route)
