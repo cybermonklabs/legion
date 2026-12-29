@@ -9,14 +9,13 @@ import {
   heartbeat,
   type ListCall,
   newFollows,
-  nextList,
   reconnect,
   retryList,
   saveNews,
   signIn,
-  startList,
 } from "../native/follows";
 import { takeAnswer, wholeList } from "../native/list-answer";
+import { nextList, startList } from "../native/session-list";
 import type { TopicChange } from "../native/session-news";
 
 const follow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "follow" });

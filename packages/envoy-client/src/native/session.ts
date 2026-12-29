@@ -237,7 +237,8 @@ function take(turn: Turn, event: SessionEvent): void {
   switch (event.kind) {
     case "up":
       reset(turn, false);
-      update(turn, { up: true, barred: false, offSince: undefined });
+      update(turn, { up: true, barred: false, offSince: undefined,
+        follows: event.context_id === undefined ? turn.state.follows : { ...turn.state.follows, context_id: event.context_id } });
       return;
     case "down":
       reset(turn, false);
@@ -249,7 +250,12 @@ function take(turn: Turn, event: SessionEvent): void {
       return;
     case "rights":
       reset(turn, true);
-      update(turn, { up: false, barred: false, offSince: turn.state.offSince ?? turn.now });
+      update(turn, { up: false, barred: false, offSince: turn.state.offSince ?? turn.now,
+        follows: event.context_id === undefined ? turn.state.follows : { ...turn.state.follows, context_id: event.context_id } });
+      return;
+    case "signed-in-again":
+      if (turn.state.signingIn !== undefined)
+        update(turn, { follows: { ...turn.state.follows, refreshedFor: turn.state.signingIn }, signingIn: undefined });
       return;
     case "presence-ended":
       if (turn.state.end?.sent) update(turn, { end: { ...turn.state.end, presence: true } });

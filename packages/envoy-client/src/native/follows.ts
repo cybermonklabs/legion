@@ -31,6 +31,7 @@ export interface PendingChange extends TopicChange {
 export interface ListCall extends Omit<SessionListChange, "request_id"> {
   readonly call: number;
   readonly version: number;
+  readonly context_id?: string;
   readonly signIn: boolean;
   readonly topics: readonly string[];
   readonly changes: readonly PendingChange[];
@@ -40,6 +41,12 @@ export interface Follows extends NewsQueue {
   readonly base?: SessionListBase & { readonly list_id?: string };
   readonly firstList?: SessionListBase;
   readonly due?: "start" | "whole" | "rights";
+  readonly context_id?: string;
+  readonly listContext?: string;
+  readonly refreshedFor?: number;
+  readonly foreignDue?: boolean;
+  readonly storedContext?: string;
+  readonly rightsLists?: ReadonlyMap<string, number>;
   readonly changes: ReadonlyMap<string, PendingChange>;
   readonly isNew: boolean;
   readonly version: number;
@@ -137,73 +144,6 @@ export function signIn(state: Follows, why: "rights" | "log" | "start"): Follows
   };
 }
 
-export function nextList(state: Follows, now: number): ListCall | undefined {
-  if (state.endIsOut || state.open !== undefined) return undefined;
-  if (state.recovery === "saving" && state.news.some(({ news }) => news.list !== undefined))
-    return undefined;
-  const restoring = typeof state.whole === "object" ? state.whole : undefined;
-  const isMarkBeingSaved = state.news.some(({ news }) => news.listWasAsked);
-  if (
-    state.due === "whole" &&
-    (restoring === undefined
-      ? state.whole !== "ready-empty" && state.whole !== "ready-list"
-      : isMarkBeingSaved)
-  )
-    return undefined;
-  let changes: readonly PendingChange[] = [];
-  if (state.due === "whole") {
-    changes =
-      state.whole === "ready-empty" || restoring !== undefined
-        ? []
-        : [...state.changes.values()].filter((word) => word.kind === "follow");
-  } else if (state.due === undefined) {
-    changes = [...state.changes.values()].filter(
-      (word) =>
-        (word.until === undefined || now >= word.until) && !isAnswerBeingSaved(state, word.id)
-    );
-    const splitting = changes.filter((word) => state.split.includes(word.id));
-    if (splitting.length > 0) {
-      const ends = splitting.filter((word) => word.kind === "unfollow");
-      changes = ends.length > 0 ? ends : splitting.slice(0, 1);
-    }
-    if (changes.length === 0 && state.saved.size === 0 && state.otherList === undefined)
-      return undefined;
-  }
-  return {
-    call: state.calls + 1,
-    version: state.version,
-    signIn: state.due !== undefined,
-    start: state.due === "start" || state.due === "whole",
-    whole: state.due === "whole",
-    base:
-      restoring !== undefined
-        ? listBase(restoring.at)
-        : state.due === "whole" || state.base === undefined
-          ? null
-          : listBase(listAt(state.base)),
-    topics: restoring?.topics ?? state.list?.topics ?? state.savedList?.topics ?? [],
-    new_session: state.isNew,
-    ...((state.due === "start" || state.due === "whole") && state.pathChangeSaved !== undefined
-      ? { path_change_saved: state.pathChangeSaved }
-      : {}),
-    add:
-      restoring?.topics ??
-      changes.filter((word) => word.kind === "follow").map((word) => word.topic),
-    remove: changes.filter((word) => word.kind === "unfollow").map((word) => word.topic),
-    saved: [...state.saved],
-    changes,
-  };
-}
-
-export function startList(
-  state: Follows,
-  now: number
-): { readonly state: Follows; readonly call: ListCall } | undefined {
-  const call = nextList(state, now);
-  return call === undefined
-    ? undefined
-    : { state: { ...state, calls: call.call, open: call }, call };
-}
 
 export function withWhole(
   state: Follows,

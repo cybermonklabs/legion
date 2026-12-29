@@ -83,8 +83,9 @@ function takeChanged(
   before: Follows,
   state: Follows,
   call: ListCall,
-  { list }: Exclude<Taken, Stored>
+  { list, context_id }: Exclude<Taken, Stored>
 ): Follows {
+  state = { ...state, listContext: context_id, foreignDue: state.context_id !== undefined && context_id !== state.context_id };
   if (isListLost(before, call, list)) {
     const { base, firstList, list: old, ...rest } = state;
     return { ...rest, due: "whole", whole: "wanted", recovery: { list } };
@@ -146,6 +147,9 @@ function takeStored(
   return queueNews(
     {
       ...adopted,
+      listContext: call.context_id,
+      storedContext: call.context_id,
+      foreignDue: false,
       ...(!call.signIn && due !== undefined ? { due } : {}),
       changes,
       saved: new Set([...state.saved].filter((topic) => !call.saved.includes(topic))),

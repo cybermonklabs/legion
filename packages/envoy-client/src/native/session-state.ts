@@ -48,7 +48,8 @@ export interface HeartbeatFence {
 
 export type SessionEvent =
   | { readonly kind: "time"; readonly isStarting?: boolean }
-  | { readonly kind: "up" | "down" | "rights" | "no-rights" | "beat" | "presence-ended" }
+  | { readonly kind: "up" | "rights"; readonly context_id?: string }
+  | { readonly kind: "down" | "no-rights" | "beat" | "presence-ended" | "signed-in-again" }
   | {
       readonly kind: "live";
       readonly own: boolean;
@@ -80,7 +81,7 @@ export type SessionAct =
   | { readonly kind: "call"; readonly call: number; readonly request: SessionRequest }
   | { readonly kind: "give"; readonly call: number; readonly item: SessionItem }
   | { readonly kind: "save"; readonly id: number; readonly news: SessionNews }
-  | { readonly kind: "whole" | "ready" | "end-presence" }
+  | { readonly kind: "whole" | "ready" | "end-presence" | "sign-in-again" }
   | { readonly kind: "tell"; readonly notice: SessionMailNotice }
   | { readonly kind: "beat-by"; readonly at: number }
   | { readonly kind: "project-removed"; readonly messageId: string; readonly project: string }
@@ -141,6 +142,7 @@ export interface Session {
   readonly unknownSince?: number;
   readonly offSince?: number;
   readonly whole?: { readonly until?: number };
+  readonly signingIn?: number;
   readonly saving?: { readonly id: number; readonly until?: number };
   readonly changeSince: ReadonlyMap<string, number>;
   readonly watched: SessionWatch;
