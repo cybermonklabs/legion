@@ -43,8 +43,18 @@ type treeCursor struct {
 	Offset                                      int                      `json:",omitempty"`
 }
 
-func (c treeCursor) encode() *string {
+func (c treeCursor) encode(compactSource func(string) (string, bool)) *string {
 	raw, _ := json.Marshal(c)
+	if base64.RawURLEncoding.EncodedLen(len(raw)) > 4096 && c.Source != "" && compactSource != nil {
+		if id, ok := compactSource(c.Source); ok {
+			c.SourceArtifact, c.Source = id, ""
+			raw, _ = json.Marshal(c)
+		}
+	}
+	if base64.RawURLEncoding.EncodedLen(len(raw)) > 4096 && c.Branch != "" {
+		c.BranchDigest, c.Branch = treeBranchDigest(c.Branch), ""
+		raw, _ = json.Marshal(c)
+	}
 	text := base64.RawURLEncoding.EncodeToString(raw)
 	return &text
 }
@@ -174,7 +184,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 	source := issuetree.NewStoreSource(tx, key, who, viewer)
 	if asked.view == "plan" {
-		s.writeIssuePlan(w, r, key, source, asked)
+		s.writeIssuePlan(w, r, key, source, asked, tx)
 		return
 	}
 	position := issuetree.Position{Kind: "issue", ID: key}
@@ -238,8 +248,9 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		c := treeCursor{Issue: key, Branch: p.ID, Reader: asked.reader, Source: p.After}
 		if p.Kind == "issue" && p.ID == key {
 			c.Before, c.Window = before, window
+			return c.encode(source.ArtifactOrderID)
 		}
-		return c.encode()
+		return c.encode(nil)
 	}
 	if window != nil && window.HasOlder {
 		value := window.Oldest.MadeAt.UTC().Format(threadActivityTime) + "," + window.Oldest.ID
@@ -259,7 +270,9 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer, err = issuetree.Page(ctx, source, position, root, answer, cursor, issuetree.MaxChildren)
+	trees := wantsDisplayTrees(r)
+	pageSource := &issueTreeTextSource{Rows: source, query: tx, trees: trees}
+	answer, err = issuetree.Page(ctx, pageSource, position, root, answer, cursor, issuetree.MaxChildren)
 	if errors.Is(err, issuetree.ErrNodeTooLarge) {
 		err = errorf(apicode.TreeNodeTooLarge, "a tree node cannot fit on a page")
 	}

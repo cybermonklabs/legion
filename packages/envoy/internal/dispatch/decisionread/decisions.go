@@ -268,12 +268,12 @@ func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[i
 	return facts, rows.Err()
 }
 
-func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int][]model.DecisionLink, error) {
+func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int][]displaymodel.DecisionLink, error) {
 	rows, err := q.Query(ctx, `
 		select w.n, s.to_id, s.at, s.source_event,
 		       coalesce(target.block_id, ''), coalesce(target.excerpt, ''), target.changed_version, target_version.created_at,
 		       `+versionEventRead("doc", "target.changed_version")+`,
-		       doc.id is not null, coalesce(doc.ref_key, ''), coalesce(doc.slug, ''), coalesce(doc.kind, ''),
+		       doc.id::text, coalesce(doc.ref_key, ''), coalesce(doc.slug, ''), coalesce(doc.kind, ''),
 		       doc.issue_key, doc.project_key, doc.session_id, coalesce(doc.is_primary, false),
 		       coalesce((select r.created_version from block_refs r
 		                 where r.node_kind = w.kind and r.node_address = w.id and r.kind = '`+refs.TupleShaped+`'
@@ -296,15 +296,15 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 		return nil, fmt.Errorf("read the decision nodes' shaped links: %w", err)
 	}
 	defer rows.Close()
-	links := map[int][]model.DecisionLink{}
+	links := map[int][]displaymodel.DecisionLink{}
 	for rows.Next() {
 		var n int64
 		var address string
 		var event int64
-		var link model.DecisionLink
+		var link displaymodel.DecisionLink
 		var changedVersion *int
 		var changedEvent *int64
-		var document bool
+		var document *string
 		var refKey, slug, artifactKind string
 		var issueKey, project, session *string
 		var primary bool
@@ -315,10 +315,11 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 			return nil, fmt.Errorf("read a decision node's shaped link: %w", err)
 		}
 		link.To.Kind, link.To.ID = refs.BlockNodeKind, address
-		if link.To.BlockID == "" && document {
+		if link.To.BlockID == "" && document != nil {
 			link.To.BlockID = strings.TrimPrefix(address, refKey+"#")
 		}
-		if document {
+		if document != nil {
+			link.ToArtifactID = *document
 			link.To.Document = refs.ArtifactRef(issueKey, stringOf(project), session, slug, artifactKind, primary)
 			link.To.Ref = refs.BlockRef(link.To.Document, link.To.BlockID)
 		}
@@ -347,7 +348,7 @@ func versionEventRead(doc, number string) string {
 		        order by e.id desc limit 1)`
 }
 
-func textChangedAfterTie(link model.DecisionLink) bool {
+func textChangedAfterTie(link displaymodel.DecisionLink) bool {
 	if link.TextChangedAt == nil {
 		return false
 	}
@@ -362,14 +363,14 @@ func (node heldNode) isDecision() bool {
 		node.kind == refs.BlockNodeKind && node.supertag == refs.DecisionSupertag && node.state != graphstore.StateGone
 }
 
-func (node heldNode) decision(ctx context.Context, versions *walker, facts []fact, links []model.DecisionLink) (displaymodel.Decision, staleBasis, error) {
+func (node heldNode) decision(ctx context.Context, versions *walker, facts []fact, links []displaymodel.DecisionLink) (displaymodel.Decision, staleBasis, error) {
 	decision := displaymodel.Decision{
 		NodeKind: node.kind, NodeID: node.id,
 		BlockID: node.blockID, Asks: []string{}, Links: links,
 	}
 	basis := staleBasis{artifactID: node.artifactID, blockID: node.blockID}
 	if decision.Links == nil {
-		decision.Links = []model.DecisionLink{}
+		decision.Links = []displaymodel.DecisionLink{}
 	}
 	for index := range decision.Links {
 		decision.Links[index].FromBlock = node.blockID

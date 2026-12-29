@@ -67,11 +67,11 @@ func newIssueChildrenFixture(t *testing.T) issueChildrenFixture {
 		return decodeBody[model.Issue](t, response)
 	}
 	root := create("Root", nil)
-	branch := create("Branch", map[string]any{"parent": root.Key})
+	branch := create("The **branch** title", map[string]any{"parent": root.Key})
 	grandchild := create("Grandchild", map[string]any{"parent": branch.Key})
 	create("Great-grandchild", map[string]any{"parent": grandchild.Key})
-	leaf := create("Leaf", map[string]any{"parent": root.Key})
-	blockers := []string{create("First blocker", nil).Key, create("Second blocker", nil).Key}
+	leaf := create("The **leaf** title", map[string]any{"parent": root.Key})
+	blockers := []string{create("The **visible** blocker", nil).Key, create("The *hidden* blocker", nil).Key}
 	slices.Sort(blockers)
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+leaf.Key, map[string]any{
 		"blocked_by": blockers,
@@ -125,7 +125,6 @@ func issueChildrenRows(t *testing.T, database *store.Store, statement, key strin
 	return read
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheIssueChildrenAnswerWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueChildrenFixture(t)
@@ -139,7 +138,6 @@ func TestTheIssueChildrenAnswerWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueChildrenFixture(t)
@@ -243,6 +241,59 @@ func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
 	}
 	if _, sent := fields[fixture.leaf]["blocked_by"]; sent {
 		t.Errorf("a child sends blocked_by %s, which is the issue's own name and no child's", fields[fixture.leaf]["blocked_by"])
+	}
+
+	for _, target := range []string{"/api/v1/issues/" + fixture.root, "/api/v2/issues/" + fixture.root + "?include=children"} {
+		for _, trees := range []bool{false, true} {
+			response := treesRequest(t, fixture.handler, target, trees)
+			if answer := response.Body.String(); !strings.Contains(answer, `"The **leaf** title"`) || strings.Contains(answer, `"title_tree"`) {
+				t.Errorf("GET %s trees=%v answers a child's or a blocker's title with a tree, or no child: %s", target, trees, answer)
+			}
+		}
+	}
+
+	qmSetNodeVisibility(t, fixture.database, "issue", fixture.blockers[1], "author", `{"kind":"user","id":"bob"}`)
+	target := "/api/v2/issues/" + fixture.root + "/tree?kind=issue"
+	for _, trees := range []bool{false, true} {
+		response := treesRequest(t, fixture.handler, target, trees)
+		answer := decodeBody[struct {
+			Nodes []struct {
+				ID    string `json:"id"`
+				Child struct {
+					Needs    []string `json:"needs"`
+					Blockers []struct {
+						Key string `json:"key"`
+					} `json:"blockers"`
+				} `json:"child"`
+			} `json:"nodes"`
+		}](t, response)
+		if len(answer.Nodes) != 2 {
+			t.Fatalf("GET %s: got %d nodes, want the branch and leaf", target, len(answer.Nodes))
+		}
+		for index, node := range answer.Nodes {
+			at := fmt.Sprintf("nodes.%d.", index)
+			switch node.ID {
+			case fixture.branch:
+				if trees {
+					requireTextTrees(t, target, response, at, []writtenText{{"text", "The **branch** title"}}, nil)
+				}
+			case fixture.leaf:
+				if !slices.Equal(node.Child.Needs, fixture.blockers[:1]) || len(node.Child.Blockers) != 1 || node.Child.Blockers[0].Key != fixture.blockers[0] {
+					t.Errorf("visible child needs=%v blockers=%+v, want only %s", node.Child.Needs, node.Child.Blockers, fixture.blockers[0])
+				}
+				if trees {
+					requireTextTrees(t, target, response, at, []writtenText{{"text", "The **leaf** title"}}, nil)
+				}
+			default:
+				t.Errorf("GET %s: unexpected node %s", target, node.ID)
+			}
+		}
+		if strings.Contains(response.Body.String(), fixture.blockers[1]) || strings.Contains(response.Body.String(), "hidden") {
+			t.Errorf("GET %s trees=%v discloses the hidden blocker: %s", target, trees, response.Body.String())
+		}
+		if !trees {
+			requireNoTrees(t, target, response)
+		}
 	}
 }
 
