@@ -263,6 +263,76 @@ func TestAnAttemptALaterReleaseTakesBeforeItsSendIsLeftToIt(t *testing.T) {
 	}
 }
 
+func TestAStaleFindingEndsOnlyAnAttemptThisBuildHolds(t *testing.T) {
+	t.Parallel()
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		"s-takes": {title: "takes", capabilities: []string{"steer"}},
+	}, nil)
+	check := storetest.NewStatementGate()
+	rig := newIntentRig(t, "FND", listener, nil, testServerOptions{tracer: check})
+	rowsOf := func(t *testing.T, message string) string {
+		t.Helper()
+		var rows string
+		if err := rig.database.Pool.QueryRow(context.WithoutCancel(t.Context()), `
+			select (select jsonb_agg(d order by d.attempt) from message_deliveries d where d.message_id = $1)::text
+			       || (select jsonb_agg(i order by i.post_kind) from delivery_intents i where i.post_id = $1)::text
+		`, message).Scan(&rows); err != nil {
+			t.Fatalf("read the attempt and the intents of %s: %v", message, err)
+		}
+		return rows
+	}
+	for _, taken := range []bool{false, true} {
+		t.Run(fmt.Sprintf("taken by a later release %t", taken), func(t *testing.T) {
+			message := rig.issueMessage(t, t.Name(), "session:s-takes")
+			if _, err := rig.database.Pool.Exec(t.Context(), `update delivery_intents set dedupe_id = $2 where post_id = $1`,
+				message, taskFixFindingIntentPrefix+"run:receipt:fix:1"); err != nil {
+				t.Fatalf("make the message a finding of a fix that nobody holds: %v", err)
+			}
+			intent := intentsOf(t, rig.database, message)[0]
+			var checked bool
+			var held string
+			check.Arm(readsTheWorkflowOfAnIssue, func(context.Context, *pgx.Conn) {
+				checked = true
+				if !taken {
+					return
+				}
+				laterReleaseTakesTheAttempt(t, rig.database, message)
+				if _, err := rig.database.Pool.Exec(t.Context(), `
+					with claim as (update message_deliveries set claimed_at = now() where message_id = $1)
+					update delivery_intents set claimed_at = now() where post_id = $1 and post_kind = 'comment'
+				`, message); err != nil {
+					t.Errorf("claim the attempt for the later release: %v", err)
+				}
+				held = rowsOf(t, message)
+			})
+			outcome, err := rig.served.background().RelayIntent(t.Context(), intent, nil, model.Fence{})
+			if err != nil || !checked || outcome.Settled == taken {
+				t.Fatalf("the relay answered %+v, %v, with the finding checked %t; want it settled only where this build holds the attempt", outcome, err, checked)
+			}
+			if sends := rig.listened.sendsOf(t.Name()); len(sends) != 0 {
+				t.Errorf("the listener took %v, want no send of a stale finding", sends)
+			}
+			if taken {
+				if now := rowsOf(t, message); now != held {
+					t.Errorf("the later release's attempt and the intents read\n%s\nwant them as it left them\n%s", now, held)
+				}
+				return
+			}
+			attempt, err := loadMessageDeliveryAttempt(t.Context(), rig.database.Pool, message, 1)
+			if err != nil || attempt.State != model.DeliveryStateFailed || deref(attempt.Error) != errStaleFixFinding.Error() {
+				t.Errorf("the stale finding's attempt reads %+v, %v; want it failed as stale", attempt, err)
+			}
+			if ended := intentsOf(t, rig.database, message)[0]; ended.State != model.IntentRefused || ended.FirstTriedAt != nil {
+				t.Errorf("the stale finding's intent reads %+v, want it refused with no first try", ended)
+			}
+		})
+	}
+}
+
+func readsTheWorkflowOfAnIssue(data pgx.TraceQueryStartData) bool {
+	return strings.Contains(data.SQL, "e.payload->'close'->>'disposition' = $2")
+}
+
 func stampsAFirstTry(data pgx.TraceQueryStartData) bool {
 	return strings.Contains(data.SQL, "set first_tried_at = now()")
 }
