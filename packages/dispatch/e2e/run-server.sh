@@ -346,7 +346,7 @@ push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
-    DISPATCH_* | ENVOY_* | NATS_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
+    DISPATCH_* | ENVOY_* | NATS_*) unset "$name" ;;
   esac
 done
 

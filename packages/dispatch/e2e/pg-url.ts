@@ -27,7 +27,12 @@ export function splitDatabaseUrl(url: string): { url: string; password: string |
       refuse("a raw ? before @ makes the user information ambiguous; encode it as %3F");
     }
     if (colon !== -1 && colon < credentials.length - 1) {
-      if (credentials.slice(colon + 1).replace(/^ +| +$/g, "").includes(" ")) {
+      if (
+        credentials
+          .slice(colon + 1)
+          .replace(/^ +| +$/g, "")
+          .includes(" ")
+      ) {
         refuse("its password holds an interior raw space; encode it as %20");
       }
       password = decode(credentials.slice(colon + 1), "its password");
@@ -101,16 +106,23 @@ export type DatabaseAddress =
   | { readonly host: string; readonly port: number };
 
 const addressParams = ["host", "port"];
-const otherParams = ["application_name", "connect_timeout", "password", "sslmode", "user"];
+const otherParams = [
+  "application_name",
+  "connect_timeout",
+  "dbname",
+  "password",
+  "sslmode",
+  "user",
+];
 const knownParams = [...addressParams, ...otherParams];
 
-/** The one address that libpq and pgx connect to for `url`. It refuses each query key it does not know, since `hostaddr`, `service` or a `host` with a space beside it gives libpq another address. */
 export function databaseAddress(url: string): DatabaseAddress {
   const parts = partsOf(url);
   const hosts = parts.hosts === "" ? [] : parts.hosts.split(",").map(hostAndPort);
   let host = decode(hosts.map((entry) => entry.host).join(","), "its host");
   let port = decode(hosts.map((entry) => entry.port).join(","), "its port");
   for (const param of parts.params ?? []) {
+    if (param === "") continue;
     const name = paramName(param);
     if (!knownParams.includes(name)) {
       refuse(`its query string holds a key other than ${knownParams.join(", ")}`);

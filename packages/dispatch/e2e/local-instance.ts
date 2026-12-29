@@ -8,6 +8,7 @@ import {
   agentViewRefusal,
   awaitPostgres,
   databaseUrlRefusal,
+  dropConnectionRedirects,
   Interrupted,
   otherRunRefusal,
   type PostgresProbe,
@@ -56,6 +57,7 @@ let harness: Harness | undefined;
 async function main(): Promise<void> {
   const otherRun = otherRunRefusal(process.env);
   if (otherRun !== undefined) throw new Error(otherRun);
+  dropConnectionRedirects(process.env);
   if (harnessProcessCount !== 1) {
     throw new Error(
       "unset DISPATCH_E2E_PROCESSES: this command runs one Dispatch server; " +

@@ -303,6 +303,10 @@ export function otherRunRefusal(env: NodeJS.ProcessEnv): string | undefined {
   return `unset ${named}: it names the servers and the database of another run, and this command truncates its database`;
 }
 
+export function dropConnectionRedirects(env: NodeJS.ProcessEnv): void {
+  for (const name of ["PGHOSTADDR", "PGPORT", "PGSERVICE", "PGSERVICEFILE"]) delete env[name];
+}
+
 const loopbackHosts = ["127.0.0.1", "localhost", "::1"];
 
 export function databaseUrlRefusal(raw: string): string | undefined {
@@ -317,7 +321,7 @@ export function databaseUrlRefusal(raw: string): string | undefined {
     throw error;
   }
   if ("path" in address || loopbackHosts.includes(address.host.toLowerCase())) return undefined;
-  return `${rule}: it names ${address.host}`;
+  return `${rule}: it names another host (the URL is not printed)`;
 }
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
