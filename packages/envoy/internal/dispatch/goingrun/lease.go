@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -489,7 +491,18 @@ func ReleaseUnfinished(ctx context.Context, pool *store.Pool, id, token string) 
 		return err
 	}
 	if kills >= unfinishedTries {
-		return commitEnd(ctx, tx, id, End{State: "failed", Reason: "CALL_FAILED: the approved changes could not be written on three tries"})
+		rows, err := tx.Query(ctx, `select r.row from going_plan_rows r
+			where r.run_id = $1::uuid and r.state = 'approved'
+			  and r.plan = (select max(p.plan) from going_plans p where p.run_id = $1::uuid)
+			order by r.row`, id)
+		if err != nil {
+			return err
+		}
+		unmade, err := pgx.CollectRows(rows, pgx.RowTo[int])
+		if err != nil {
+			return err
+		}
+		return commitEnd(ctx, tx, id, End{State: "failed", Reason: "CALL_FAILED: " + unmadeChanges(unmade)})
 	}
 	if err := requeueRuns(ctx, tx, []string{id}); err != nil {
 		return err
@@ -497,12 +510,26 @@ func ReleaseUnfinished(ctx context.Context, pool *store.Pool, id, token string) 
 	return tx.Commit(ctx)
 }
 
-// ReleaseUnfinishedEnds reports whether ReleaseUnfinished under this lease would end the run
-// instead of returning it to the queue.
-func ReleaseUnfinishedEnds(ctx context.Context, q store.Queryer, id, token string) (bool, error) {
+func unmadeChanges(rows []int) string {
+	names := make([]string, len(rows))
+	for i, row := range rows {
+		names[i] = strconv.Itoa(row + 1)
+	}
+	switch len(names) {
+	case 0:
+		return "the work on this run stopped three times"
+	case 1:
+		return "approved change " + names[0] + " was not made"
+	}
+	return "approved changes " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1] + " were not made"
+}
+
+// ReleaseUnfinishedEnds reports whether ReleaseUnfinished would end the run instead of returning it
+// to the queue. It reads no lease: the final try and ReleaseUnfinished each hold the lease, so a
+// worker that lost it changes nothing either way.
+func ReleaseUnfinishedEnds(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	var ends bool
-	err := q.QueryRow(ctx, `select kills + 1 >= $3 from going_runs
-		where id = $1::uuid and lease_token = $2::uuid and state = 'working'`, id, token, unfinishedTries).Scan(&ends)
+	err := q.QueryRow(ctx, `select kills + 1 >= $2 from going_runs where id = $1::uuid`, id, unfinishedTries).Scan(&ends)
 	return ends, err
 }
 

@@ -86,7 +86,12 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCal
 	return rows, nil
 }
 
-func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller, final bool) (agentwire.CallAnswer, *agentwire.Error) {
+type goingTry struct {
+	final bool
+	named *agentwire.Error
+}
+
+func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller, try goingTry) (agentwire.CallAnswer, *agentwire.Error) {
 	var none agentwire.CallAnswer
 	denied := func(reason string) (agentwire.CallAnswer, *agentwire.Error) {
 		return none, goingAgentRefusal(agentwire.CodeWriteNotApproved, "%s", reason)
@@ -175,7 +180,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	landing := goingplan.Landing{Plan: plan.Number, Row: row.Number, Step: request.Step, Call: request.Call}
 	skip := func(why string) (agentwire.CallAnswer, *agentwire.Error) {
 		landing.Answer = agentwire.CallAnswer{Status: http.StatusFailedDependency, Body: goingRowRefusal(agentwire.CodeRowSkipped, why)}
-		if err := a.finishGoingCall(ctx, request, landing, "skipped"); err != nil {
+		if _, err := a.finishGoingCall(ctx, request, landing, "skipped"); err != nil {
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		return none, goingAgentRefusal(agentwire.CodeRowSkipped, "%s", why)
@@ -299,20 +304,31 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	if answer.Status < 400 {
 		return none, goingAgentRefusal(agentwire.CodeCallFailed, "the canonical route did not record the row's outcome")
 	}
-	if code == apicode.SigninUnavailable.Name() {
-		return none, goingAgentRefusal(agentwire.CodeSignInUnavailable, "the server could not confirm the reviewer's sign-in")
+	named := code != "" && code != apicode.InternalError.Name()
+	refusedAs := func(agentCode string) (agentwire.CallAnswer, *agentwire.Error) {
+		return none, &agentwire.Error{Code: agentCode, Message: goingAnswerMessage(answer), Reason: code}
 	}
-	if !final && answer.Status >= 500 {
+	switch {
+	case code == apicode.SigninUnavailable.Name():
+		return refusedAs(agentwire.CodeSignInUnavailable)
+	case !try.final && named && (answer.Status >= 500 || goingPassingCodes[code]):
+		return refusedAs(agentwire.CodeCallFailed)
+	case !try.final && answer.Status >= 500:
 		return none, goingAgentRefusal(agentwire.CodeCallFailed, "the canonical route did not record the row's outcome")
 	}
-	if !final && goingPassingCodes[code] {
-		return none, goingAgentRefusal(agentwire.CodeCallFailed, "the canonical route answered %s, which passes by itself", code)
+	told := goingAnswerMessage(answer)
+	if !named && answer.Status >= 500 {
+		code, told = apicode.InternalError.Name(), goingRowUnwrittenWords
+		if try.named != nil {
+			code, told = try.named.Reason, try.named.Message
+		}
 	}
-	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: goingRowRefusal(code, goingAnswerMessage(answer)), ContentType: "application/json"}
-	if err := a.finishGoingCall(ctx, request, landing, "failed"); err != nil {
+	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: goingRowRefusal(code, told), ContentType: "application/json"}
+	kept, err := a.finishGoingCall(ctx, request, landing, "failed")
+	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	return landing.Answer, nil
+	return kept, nil
 }
 
 var goingPassingCodes = map[string]bool{
@@ -366,29 +382,39 @@ func goingLandedAnswer(status int, effect *goingplan.Effect) agentwire.CallAnswe
 	return answer
 }
 
-func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallRequest, landing goingplan.Landing, state string) error {
+func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallRequest, landing goingplan.Landing, state string) (agentwire.CallAnswer, error) {
+	var none agentwire.CallAnswer
 	tx, err := a.s.begin(ctx)
 	if err != nil {
-		return err
+		return none, err
 	}
 	defer tx.Rollback(ctx)
 	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
-		return err
+		return none, err
+	}
+	landed, err := goingplan.Landings(ctx, tx, req.Run)
+	if err != nil {
+		return none, err
+	}
+	for _, l := range landed {
+		if l.Plan == landing.Plan && l.Row == landing.Row {
+			return l.Answer, nil
+		}
 	}
 	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
-		return refusal
+		return none, refusal
 	}
 	lease, err := goingrun.ReadLease(ctx, tx, req.Run, req.LeaseToken)
 	if err != nil {
-		return err
+		return none, err
 	}
 	if err := a.s.confirmGoingApproval(ctx, tx, req.Run, landing.Plan, lease.Login); err != nil {
-		return err
+		return none, err
 	}
 	if err := goingplan.KeepLanding(ctx, tx, req.Run, landing, state); err != nil {
-		return err
+		return none, err
 	}
-	return tx.Commit(ctx)
+	return landing.Answer, tx.Commit(ctx)
 }
 
 func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallRequest, plan goingplan.Plan, index int, before goingplan.Observation) *agentwire.Error {

@@ -10,7 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-const goingRowRefusedWords = "Dispatch refused this change."
+const (
+	goingRowRefusedWords   = "Dispatch refused this change."
+	goingRowUnwrittenWords = "Dispatch failed while it wrote this change, and did not make it."
+)
 
 var goingWordsKey = regexp.MustCompile(text.IssueKeyShape)
 

@@ -397,4 +397,20 @@ func TestARunWhoseChangesCannotBeWrittenIsTriedThreeTimes(t *testing.T) {
 	}
 }
 
+func TestARunThatEndsUnfinishedNamesEachApprovedChangeItDidNotMake(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		rows []int
+		want string
+	}{
+		{nil, "the work on this run stopped three times"},
+		{[]int{1}, "approved change 2 was not made"},
+		{[]int{0, 2, 3}, "approved changes 1, 3 and 4 were not made"},
+	} {
+		if got := unmadeChanges(tc.rows); got != tc.want {
+			t.Errorf("unmadeChanges(%v) = %q, want %q", tc.rows, got, tc.want)
+		}
+	}
+}
+
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
