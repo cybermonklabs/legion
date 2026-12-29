@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -21,6 +22,7 @@ type goingProjectSettings struct {
 	Owner             string   `json:"owner"`
 	Visibility        string   `json:"visibility"`
 	People            []string `json:"people"`
+	LegionStateURL    string   `json:"legion_state_url"`
 }
 
 type goingPersonMembership struct {
@@ -46,6 +48,11 @@ func (b *planBackend) projectSettings(ctx context.Context, ref string) (json.Raw
 	if record.People != nil {
 		settings.People = record.People
 	}
+	daemon, err := legion.GetSettings(ctx, b.q, key)
+	if err != nil && !errors.Is(err, legion.ErrNoSettings) {
+		return nil, err
+	}
+	settings.LegionStateURL = daemon.StateURL
 	return json.Marshal(settings)
 }
 

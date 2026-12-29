@@ -147,6 +147,11 @@ func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	_, err = tx.Exec(r.Context(), `
 		insert into new_issue_settings (singleton, label, session, updated_by)
 		values (true, $1, $2, $3)
@@ -156,6 +161,16 @@ func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if mutation != nil {
+		if mutation.item != "new-issue" {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		if err := mutation.keep(r.Context(), tx, nil, http.StatusOK); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -174,9 +189,24 @@ func (s *server) deleteNewIssueSettings(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if _, err := tx.Exec(r.Context(), `delete from new_issue_settings where singleton`); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if mutation != nil {
+		if mutation.item != "new-issue" {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		if err := mutation.keep(r.Context(), tx, nil, http.StatusNoContent); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)

@@ -22,6 +22,7 @@ var goingSettingOperation = map[string]string{
 	"visibility":         "dispatch_project_access",
 	"listed":             "dispatch_project_member",
 	"member_kind":        "dispatch_member_kind",
+	"legion_daemon":      "dispatch_legion_daemon",
 }
 
 // goingSettingVisible answers whether the person running the Undo still reads the record a
@@ -98,6 +99,21 @@ func goingSettingUndoCall(operation string, effect *goingplan.Effect, body map[s
 		return goingplan.Call{Method: method, Path: "/api/v2/projects/" + url.PathEscape(effect.Item) +
 			"/access/persons/" + url.PathEscape(effect.Person)}, nil
 	}
+	if operation == "dispatch_legion_daemon" {
+		var stateURL string
+		if err := json.Unmarshal(body["legion_daemon"], &stateURL); err != nil {
+			return goingplan.Call{}, errGoingMutation
+		}
+		path := "/api/v2/projects/" + url.PathEscape(effect.Item) + "/legion/daemon"
+		if stateURL == "" {
+			return goingplan.Call{Method: http.MethodDelete, Path: path}, nil
+		}
+		sent, err := json.Marshal(map[string]string{"state_url": stateURL})
+		if err != nil {
+			return goingplan.Call{}, err
+		}
+		return goingplan.Call{Method: http.MethodPut, Path: path, Body: sent}, nil
+	}
 	tool, bound := goingtools.Lookup(operation)
 	if !bound || len(tool.Routes) == 0 || len(tool.Routes[0].UndoRoutes) == 0 {
 		return goingplan.Call{}, errGoingMutation
@@ -147,6 +163,7 @@ func (b *planBackend) settingValues(ctx context.Context, operation, item, person
 		"owner":              goingValue(read.Owner),
 		"visibility":         goingValue(read.Visibility),
 		"listed":             goingValue(person != "" && containsLogin(read.People, person)),
+		"legion_daemon":      goingValue(read.LegionStateURL),
 	}
 	return values, nil
 }

@@ -104,7 +104,7 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if unchanged != nil {
+	if unchanged != nil && goingMutation(r.Context()) == nil {
 		stored, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 and repo = $2`, key, owner+"/"+name)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -133,6 +133,11 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	source, err := architecture.ScanSource(tx.QueryRow(r.Context(), `
 		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
 		values ($1, $2, $3, true, $4, $5)
@@ -157,6 +162,16 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if mutation != nil {
+		if mutation.item != key {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		if err := mutation.keep(r.Context(), tx, nil, http.StatusOK); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -214,6 +229,11 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer tx.Rollback(r.Context())
+	mutation := goingMutation(r.Context())
+	if err := mutation.prepareIssueWrite(r.Context(), tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	source, err := architecture.ScanSource(tx.QueryRow(r.Context(), `
 		delete from architecture_sources where project_key = $1 and repo = $2
 		returning `+architecture.SourceColumns,
@@ -236,6 +256,16 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if mutation != nil {
+		if mutation.item != key {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		if err := mutation.keep(r.Context(), tx, nil, http.StatusNoContent); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
