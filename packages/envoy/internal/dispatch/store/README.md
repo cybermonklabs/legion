@@ -433,7 +433,7 @@ A read, a lock and a write of a bookkeeping table leave it as it is.
 The release of a savepoint hands its record to the level outside, and a rollback to it drops the record.
 An end of a savepoint that failed keeps the record, because the server may have rolled nothing back.
 A begin query or a commit query of a caller's own (`pgx.TxOptions`) is refused, and so is an `IsoLevel`, an `AccessMode` or a `DeferrableMode` that is none of `pgx`'s constants, since `pgx` sends each as it stands.
-Begin a transaction that needs a setting before its first statement with `BeginSet`.
+Begin a transaction that needs a setting before its first statement with `Pool.BeginSet`, which sends the settings in one message behind the begin.
 The transaction of a `ReadSnapshot` is not the type: it is read-only, so Postgres refuses a write in it, and its commit takes no step.
 
 At `COMMIT` the type takes the steps of the context (`WithBeforeCommit`) only where the record holds a write, and the mark of a request's `Idempotency-Key` is such a step.
@@ -449,20 +449,28 @@ It takes one form of it: a batch of reads and locks alone whose first statement 
 A batch that begins a transaction (`pgx.Batch.BeginTx`) is refused as well, on the pool and in a transaction.
 A test sends a script that begins or ends a transaction with `storetest.RunScript`.
 The pool and a transaction send a batch as copies of its items, so set each callback before the send: one set later is never called.
+An argument that calls its own transaction while `pgx` encodes it is refused: the statement is judged and recorded by then, and a savepoint rolled back in between would take its write out of the record.
 Use `BackendPID`, `TxStatus` and `ConnClosed` for what a caller reads from the connection, and `Begin`, `Commit`, `Rollback` and `RollbackAndRelease` for a savepoint.
 A statement on the pool itself, or on a connection that `Acquire` or a separate pool gives, reaches no record and marks no key.
 
 ### Where Postgres reads the text otherwise
 
 A class is right only where Postgres reads the text as `ClassOf` did, with `standard_conforming_strings` on and `client_encoding` `UTF8`: under another value a backslash can end a string elsewhere, and the rest of the string runs.
-Before each send, the pool and the transaction compare the values that Postgres last reported for the connection, which takes no round trip, and refuse the statement where one differs (`TextSettingError`).
-The pool closes such a connection.
+Before each send, the pool and the transaction compare the values that Postgres last reported for the connection, which takes no round trip.
+Where one differs, the transaction refuses the statement (`TextSettingError`), and the pool closes the connection and takes another one.
 
 A setting that a batch itself changes is not reported before the batch is sent.
 So a batch of several statements needs a connection in `pgx`'s query mode `cache_statement`, the default, in which Postgres parses each new text of the batch before it runs the first statement.
 In `cache_describe`, `describe_exec` and `exec` Postgres parses a text after it ran the statements before it, and `simple_protocol` joins the texts to one.
 The store refuses such a batch there, and `PoolConfig` and `ConnConfig` refuse a database URL that sets another mode.
-A mode that is an argument of one statement stays allowed: that statement is a send of its own.
+A mode that is an argument of one statement stays allowed, since that statement is a send of its own, but in `simple_protocol` only without other arguments: `pgx` writes those into the text, and its reader of the text can take a string's end for an escape.
+Write a value that has to stand in the text, as the BM25 search's query must, with `WithLiterals`: it finds the parameters with PostgreSQL's lexer, and the text that it gives is judged whole.
+
+`pgx` looks each text up among the names of the connection's prepared statements, its own cache's among them.
+So a statement that a borrower of `Acquire` prepared under another text's name, or while a text setting differed, would run for a later transaction that sends that text.
+A tracer (`preparedWatch`) marks such a connection when the statement is prepared, and the pool replaces it before the next transaction or bare statement.
+A SQL `PREPARE` under a name that `pgx` gives its own statements marks the connection too, and the pool and a transaction refuse it; under any other name it stays allowed.
+The tracer sees what goes through `pgx`: do not prepare such a name with `pgconn`, in a `DO` block or in a function.
 
 A one-trip batch at a cut keeps no prepared statement (`SendTxBatchUnnamed`), so Postgres parses it text by text.
 It goes only in a transaction that began read-only, where Postgres refuses a write that a text hides, and such a transaction refuses a `SET` of its modes, which could make it writable before its first read.

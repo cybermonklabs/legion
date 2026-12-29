@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Each text is one string to a session of the default settings. With the setting beside it, a
@@ -169,25 +170,43 @@ func TestAStatementIsRefusedWhereItsConnectionReadsTextOtherwise(t *testing.T) {
 						}
 					})
 				}
+				if !level.cut {
+					level.run(t, pool, func(ctx context.Context, tx pgx.Tx) {
+						if err := execOf(setting)(ctx, tx); err != nil {
+							t.Fatal(err)
+						}
+						var refused *store.TextSettingError
+						if _, err := tx.CopyFrom(ctx, pgx.Identifier{"hidden_rows"}, nil, pgx.CopyFromRows([][]any{{}})); !errors.As(err, &refused) {
+							t.Errorf("CopyFrom: %v, want a *store.TextSettingError", err)
+						}
+					})
+				}
 				requireNoHiddenRow(t, database)
 			})
 		}
 	}
 }
 
-func TestThePoolGivesUpAConnectionThatReadsTextOtherwise(t *testing.T) {
+func TestThePoolReplacesAConnectionThatReadsTextOtherwise(t *testing.T) {
 	t.Parallel()
 	database := openHiddenWrite(t)
 	pool := storetest.SingleConnection(t, database).Pool
 	ways := statementSenders(pool)
 	ways["SendBatch"] = batchOfOne(pool.SendBatch)
 	ways["SendBatchInOneTrip"] = batchOfOne(pool.SendBatchInOneTrip)
-	ways["Begin"] = func(ctx context.Context, _ string, _ ...any) error {
+	ways["Begin"] = func(ctx context.Context, sql string, _ ...any) error {
 		tx, err := pool.Begin(ctx)
-		if err == nil {
-			_ = tx.Rollback(ctx)
+		if err != nil {
+			return err
 		}
+		return errors.Join(execOf(sql)(ctx, tx), tx.Commit(ctx))
+	}
+	ways["CopyFrom"] = func(ctx context.Context, _ string, _ ...any) error {
+		_, err := pool.CopyFrom(ctx, pgx.Identifier{"copied_rows"}, []string{"note"}, pgx.CopyFromRows([][]any{{"copied"}}))
 		return err
+	}
+	if _, err := pool.Exec(t.Context(), `create table copied_rows (note text)`); err != nil {
+		t.Fatal(err)
 	}
 	for setting, hidden := range map[string]string{
 		`set standard_conforming_strings = off`: hiddenByStrings,
@@ -196,15 +215,18 @@ func TestThePoolGivesUpAConnectionThatReadsTextOtherwise(t *testing.T) {
 		for way, send := range ways {
 			t.Run(way+", "+setting, func(t *testing.T) {
 				ctx := t.Context()
+				var before, after int
+				if err := pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&before); err != nil {
+					t.Fatal(err)
+				}
 				if _, err := pool.Exec(ctx, setting); err != nil {
 					t.Fatal(err)
 				}
-				var refused *store.TextSettingError
-				if err := send(ctx, hidden); !errors.As(err, &refused) {
-					t.Errorf("the send answered %v, want a *store.TextSettingError", err)
-				}
 				if err := send(ctx, hidden); err != nil {
-					t.Errorf("the next send, on a new connection: %v", err)
+					t.Errorf("the send: %v, want it to run on another connection", err)
+				}
+				if err := pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&after); err != nil || after == before {
+					t.Errorf("backend %d follows %d, %v; want another one", after, before, err)
 				}
 			})
 		}
@@ -249,14 +271,20 @@ func TestABatchIsSentOnlyWherePostgresParsesItWholeFirst(t *testing.T) {
 						judge(t, err)
 						return
 					}
+					requireNoHiddenRow(t, database)
 					// At a cut SendBatch sends each statement alone, and a one-trip batch prepares nothing.
+					if sender == "SendBatch" && mode == pgx.QueryExecModeSimpleProtocol {
+						if !refusedMethod(err) {
+							t.Errorf("the batch at a cut answered %v, want its argument refused", err)
+						}
+						return
+					}
 					var setting *store.TextSettingError
 					var readOnly *pgconn.PgError
 					if !errors.As(err, &setting) && (!errors.As(err, &readOnly) || readOnly.Code != pgerrcode.ReadOnlySQLTransaction) ||
 						(setting != nil) != (sender == "SendBatch") {
 						t.Errorf("the batch at a cut answered %v, want the setting refused, or by Postgres the write in a read-only transaction", err)
 					}
-					requireNoHiddenRow(t, database)
 				})
 			}
 		}
@@ -333,7 +361,8 @@ func TestATransactionThatBeganReadOnlyStaysSo(t *testing.T) {
 	pool := openHiddenWrite(t).Pool
 	flips := []string{
 		`set transaction read write`, `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ WRITE`, `set local transaction_read_only = off`,
-		`set "transaction_read_only" to default`, `select 1; set transaction read write`,
+		`set "transaction_read_only" to default`, `set U&"transaction_read_only" = off`, `select 1; set transaction read write`,
+		`set transaction snapshot '00000003-00000001-1'; set transaction read write`,
 	}
 	for _, savepoint := range []bool{false, true} {
 		outer, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
@@ -357,6 +386,14 @@ func TestATransactionThatBeganReadOnlyStaysSo(t *testing.T) {
 		if err := execOf(`set local statement_timeout = 5000`)(ctx, tx); err != nil {
 			t.Errorf("another setting after the refusals: %v", err)
 		}
+	}
+	importing, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = importing.Rollback(ctx) }()
+	if err := execOf(`set local statement_timeout = 5000; set transaction snapshot '00000003-00000001-1'`)(ctx, importing); err == nil || refusedMethod(err) {
+		t.Errorf("a setting before a snapshot's import: %v, want Postgres's own answer for a snapshot that nobody exported", err)
 	}
 	writable, err := pool.Begin(ctx)
 	if err != nil {
@@ -484,13 +521,22 @@ func TestABeginSentWithTextOfItsOwnIsRefused(t *testing.T) {
 	}
 }
 
-func TestBeginSetHoldsItsSettingsFromTheFirstStatement(t *testing.T) {
+func TestBeginSetSendsItsSettingsWithTheBegin(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	pool := storetest.SingleConnection(t, store.OpenTestStore(t)).Pool
-	tx, err := store.BeginSet(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, store.StatementTimeoutSetting(7*time.Second)+`; set local lock_timeout = 300`)
+	sent := new(storetest.SentStatements)
+	pool := storetest.SentStore(t, store.OpenTestStore(t), sent, storetest.SentStoreWithMaxConns(1)).Pool
+	if _, err := pool.Exec(ctx, `create table tx_items (note text)`); err != nil {
+		t.Fatal(err)
+	}
+	before, trips := len(sent.Statements()), sent.RoundTripCount()
+	settings := store.StatementTimeoutSetting(7*time.Second) + `; set local lock_timeout = 300`
+	tx, err := pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, settings)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if began := sent.Statements()[before:]; sent.RoundTripCount() != trips+1 || began[0].SQL != `begin isolation level repeatable read; `+settings {
+		t.Errorf("the begin took %d round trips for %v, want one with the settings behind it", sent.RoundTripCount()-trips, began)
 	}
 	var isolation, statement, lock string
 	if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation'), current_setting('statement_timeout'), current_setting('lock_timeout')`).Scan(&isolation, &statement, &lock); err != nil ||
@@ -500,10 +546,32 @@ func TestBeginSetHoldsItsSettingsFromTheFirstStatement(t *testing.T) {
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.BeginSet(ctx, pool, pgx.TxOptions{}, `set local lock_timeout = 'no bound'`); err == nil {
+
+	before = len(sent.Statements())
+	var control *store.TransactionControlError
+	if _, err := pool.BeginSet(ctx, pgx.TxOptions{}, `set local lock_timeout = 300; `+recordedWrite+`; commit; begin`); !errors.As(err, &control) {
+		t.Errorf("settings that end the transaction: %v, want a *store.TransactionControlError", err)
+	}
+	if _, err := pool.BeginSet(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}, `set transaction read write`); !refusedMethod(err) {
+		t.Errorf("settings that make a read-only transaction writable: %v, want them refused", err)
+	}
+	if after := sent.Statements()[before:]; len(after) != 0 {
+		t.Errorf("the refused settings sent %v, want nothing", after)
+	}
+	if _, err := pool.BeginSet(ctx, pgx.TxOptions{}, `set local lock_timeout = 'no bound'`); err == nil {
 		t.Error("a setting that Postgres refuses began a transaction")
 	}
-	if held := pool.Stat().AcquiredConns(); held != 0 {
-		t.Errorf("the refused setting holds %d connections, want none", held)
+	testwait.Eventually(t, "the refused begin's connection to leave the pool", func() bool { return pool.Stat().AcquiredConns() == 0 })
+
+	stepped := false
+	writing, err := pool.BeginSet(store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
+		stepped = true
+		return nil
+	}), pgx.TxOptions{}, recordedWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writing.Commit(ctx); err != nil || !stepped {
+		t.Errorf("the commit after settings that wrote took its step: %t, %v; want true", stepped, err)
 	}
 }

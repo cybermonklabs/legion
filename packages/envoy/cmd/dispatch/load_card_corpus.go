@@ -214,8 +214,9 @@ func fillLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string, 
 
 func stepFailed(err error) error {
 	var answered *pgconn.PgError
-	var refused *store.TransactionControlError
-	if errors.As(err, &answered) || errors.As(err, &refused) {
+	var control *store.TransactionControlError
+	var setting *store.TextSettingError
+	if errors.As(err, &answered) || errors.As(err, &control) || errors.As(err, &setting) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", err, errLoadMayBeWritten)

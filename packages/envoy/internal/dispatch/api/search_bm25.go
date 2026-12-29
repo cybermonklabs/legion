@@ -898,12 +898,17 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, n
 	if encoded, ok := credential.(json.RawMessage); ok {
 		credential = string(encoded)
 	}
-	arguments := append(append([]any{pgx.QueryExecModeSimpleProtocol}, searchBM25FilterArguments(parameters, engine)...),
-		credential, string(access.VisibilityArgument(parameters.viewer)))
+	arguments := append(searchBM25FilterArguments(parameters, engine), credential, string(access.VisibilityArgument(parameters.viewer)))
 	if names {
 		arguments = append(arguments, store.SearchNameWords(engine.ranked))
 	}
 	return arguments
+}
+
+// searchBM25ReadText is statement with its arguments as literals: pg_textsearch plans its ranked top-k
+// path for a query that it finds in the text.
+func searchBM25ReadText(statement string, parameters searchParameters, engine searchEngine, names bool) (string, error) {
+	return store.WithLiterals(statement, searchBM25ReadArguments(parameters, engine, names)...)
 }
 
 func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
@@ -976,7 +981,11 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters searchParameters, eng
 	if statement == "" {
 		return read, false, nil
 	}
-	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, names)...)
+	text, err := searchBM25ReadText(statement, parameters, engine, names)
+	if err != nil {
+		return searchBM25Read{path: read.path}, false, err
+	}
+	rows, err := tx.Query(ctx, text)
 	if err != nil {
 		return searchBM25Read{path: read.path}, true, err
 	}

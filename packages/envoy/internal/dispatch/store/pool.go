@@ -162,15 +162,26 @@ func (p *Pool) under(decorators []Decorator) *Pool {
 type baseConn struct{ p *Pool }
 
 func (c baseConn) hold(ctx context.Context) (*pgxpool.Conn, error) {
-	conn, err := c.p.pgxFor(ctx).Acquire(ctx)
-	if err != nil {
-		return nil, err
+	return checkedConn(ctx, c.p.pgxFor(ctx))
+}
+
+// checkedConn is a connection of pool on which each text runs as ClassOf reads it. It replaces one that an
+// earlier borrower left otherwise, and gives up once a whole pool of connections was refused.
+func checkedConn(ctx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
+	for discarded := int32(0); ; discarded++ {
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			return nil, err
+		}
+		refused := refuseConn(conn.Conn())
+		if refused == nil {
+			return conn, nil
+		}
+		discard(ctx, conn)
+		if discarded >= pool.Stat().MaxConns() {
+			return nil, refused
+		}
 	}
-	if err := refusePoolConn(ctx, conn.Conn()); err != nil {
-		conn.Release()
-		return nil, err
-	}
-	return conn, nil
 }
 
 func (c baseConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -178,17 +189,27 @@ func (c baseConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows,
 	if err != nil {
 		return failedRows(err), err
 	}
+	if err := refuseWrittenArguments(conn.Conn(), args); err != nil {
+		conn.Release()
+		return failedRows(err), err
+	}
 	rows, err := conn.Query(ctx, sql, args...)
 	if err != nil {
 		conn.Release()
 		return rows, err
 	}
-	return &trackedRows{Rows: rows, release: conn.Release}, nil
+	return &heldRows{trackedRows{Rows: rows, release: conn.Release}}, nil
 }
+
+type heldRows struct{ trackedRows }
 
 func (c baseConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	conn, err := c.hold(ctx)
 	if err != nil {
+		return errRow{err: err}
+	}
+	if err := refuseWrittenArguments(conn.Conn(), args); err != nil {
+		conn.Release()
 		return errRow{err: err}
 	}
 	return heldRow{row: conn.QueryRow(ctx, sql, args...), release: conn.Release}
@@ -200,6 +221,9 @@ func (c baseConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.Com
 		return pgconn.CommandTag{}, err
 	}
 	defer conn.Release()
+	if err := refuseWrittenArguments(conn.Conn(), args); err != nil {
+		return pgconn.CommandTag{}, err
+	}
 	return conn.Exec(ctx, sql, args...)
 }
 
@@ -239,43 +263,67 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 	if err := refuseBeginOptions(options); err != nil {
 		return nil, err
 	}
-	pool := c.p.pgxFor(ctx)
-	acquireCtx, _ := ctx.Value(acquireBoundKey{}).(context.Context)
-	var tx pgx.Tx
-	var err error
-	releaseConn := func() {}
-	if acquireCtx == nil {
-		tx, err = pool.BeginTx(ctx, options)
-	} else {
-		tx, releaseConn, err = beginWithinAcquireBound(ctx, acquireCtx, pool, options)
-	}
+	state := &transactionState{beforeCommit: beforeCommitOf(ctx), readOnly: options.AccessMode == pgx.ReadOnly}
+	settings, _ := ctx.Value(beginSettingsKey{}).(string)
+	class, err := state.admittedClass(settings, nil)
 	if err != nil {
 		return nil, err
 	}
-	if err := refusePoolConn(ctx, tx.Conn()); err != nil {
-		_ = tx.Rollback(ctx)
-		releaseConn()
+	if settings != "" {
+		options.BeginQuery = beginText(options) + "; " + settings
+	}
+	conn, err := c.acquireToBegin(ctx)
+	if err != nil {
 		return nil, err
 	}
-	state := &transactionState{
-		beforeCommit: beforeCommitOf(ctx),
-		release:      poolguard.Hold(ctx),
-		releaseConn:  releaseConn,
-		readOnly:     options.AccessMode == pgx.ReadOnly,
+	tx, err := beginOn(ctx, conn, options, state)
+	if err != nil {
+		return nil, err
 	}
-	return newClassedTx(AttemptFrom(ctx).transaction(tx, state), state), nil
+	state.release = poolguard.Hold(ctx)
+	state.record(settings, class)
+	return tx, nil
+}
+
+func (c baseConn) acquireToBegin(ctx context.Context) (*pgxpool.Conn, error) {
+	pool := c.p.pgxFor(ctx)
+	acquireCtx, _ := ctx.Value(acquireBoundKey{}).(context.Context)
+	if acquireCtx == nil {
+		return checkedConn(ctx, pool)
+	}
+	conn, err := acquireAtOnce(acquireCtx, pool)
+	if err != nil {
+		return nil, err
+	}
+	if refuseConn(conn.Conn()) != nil {
+		discard(ctx, conn)
+		return nil, ErrAcquireWait
+	}
+	return conn, nil
 }
 
 func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
-	tx, err := c.p.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	conn, err := checkedConn(ctx, c.p.pool)
 	if err != nil {
 		return nil, err
 	}
-	if err := refusePoolConn(ctx, tx.Conn()); err != nil {
-		_ = tx.Rollback(ctx)
+	return beginOn(ctx, conn, pgx.TxOptions{AccessMode: pgx.ReadOnly}, &transactionState{readOnly: true, release: func() {}})
+}
+
+func beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOptions, state *transactionState) (pgx.Tx, error) {
+	inner, err := conn.BeginTx(ctx, options)
+	if err != nil {
+		conn.Release()
 		return nil, err
 	}
-	return newClassedTx(tx, &transactionState{release: func() {}, releaseConn: func() {}, readOnly: true}), nil
+	state.releaseConn = conn.Release
+	return newClassedTx(AttemptFrom(ctx).transaction(inner, state), state), nil
+}
+
+func beginText(options pgx.TxOptions) string {
+	var sent pgx.Batch
+	sent.BeginTx(options)
+	return sent.QueuedQueries[0].SQL
 }
 
 func (c baseConn) CheckContext(context.Context, string) error { return nil }
@@ -2109,9 +2157,14 @@ func (p *Pool) CopyFrom(
 	if err := p.conn.CheckContext(ctx, "CopyFrom"); err != nil {
 		return 0, err
 	}
+	conn, err := baseConn{p}.hold(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Release()
 	attempt := AttemptFrom(ctx)
 	attempt.bareCopy()
-	count, err := p.pgxFor(ctx).CopyFrom(ctx, table, columns, source)
+	count, err := conn.CopyFrom(ctx, table, columns, source)
 	attempt.refused(err, AtStatement)
 	return count, err
 }
@@ -2173,32 +2226,35 @@ func (p *Pool) BeginTxWithAcquireBound(ctx, acquireCtx context.Context, options 
 	return p.conn.BeginTx(context.WithValue(ctx, acquireBoundKey{}, acquireCtx), options)
 }
 
-func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool, options pgx.TxOptions) (pgx.Tx, func(), error) {
+func acquireAtOnce(acquireCtx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
 	waited := pool.Stat().EmptyAcquireCount()
 	conn, err := pool.Acquire(acquireCtx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	release := conn.Release
-	defer func() {
-		if release != nil {
-			release()
-		}
-	}()
 	if err := acquireCtx.Err(); err != nil {
-		return nil, nil, err
+		conn.Release()
+		return nil, err
 	}
 	// The counter also includes other callers. Refresh when any wait overlaps
 	// this acquisition. Health pings and scheduling delays do not increment it.
 	if pool.Stat().EmptyAcquireCount() != waited {
-		return nil, nil, ErrAcquireWait
+		conn.Release()
+		return nil, ErrAcquireWait
 	}
-	tx, err := conn.BeginTx(ctx, options)
-	if err != nil {
-		return nil, nil, err
+	return conn, nil
+}
+
+type beginSettingsKey struct{}
+
+// BeginSet opens a transaction as BeginTx does and sends settings, such as StatementTimeoutSetting's,
+// in one message behind the begin, so each bound that they set holds from the start. settings is judged
+// as a statement of the transaction is.
+func (p *Pool) BeginSet(ctx context.Context, options pgx.TxOptions, settings string) (pgx.Tx, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
 	}
-	release = nil
-	return tx, conn.Release, nil
+	return p.conn.BeginTx(context.WithValue(ctx, beginSettingsKey{}, settings), options)
 }
 
 type errRow struct {
