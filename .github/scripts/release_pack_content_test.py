@@ -271,6 +271,24 @@ def _run_decision(test_case, work, baseline_tgz, pkg_dir, npm_name, pre_build):
 # mutation while each target stays well under 60 s.
 
 
+def _preflight_baselines(test_case, stage_families):
+    """Check that STAGE_FAMILIES matches FAMILIES and every baseline exists.
+
+    Returns the staged family list.  Raises AssertionError before any
+    decision or mutation if a baseline is missing.
+    """
+    baselines = _stage["baselines"]
+    staged = [f for f in FAMILIES if f[0] in stage_families]
+    test_case.assertEqual(
+        len(staged), len(stage_families),
+        f"STAGE_FAMILIES {sorted(stage_families)} does not match FAMILIES")
+    for family, _, _, _ in staged:
+        test_case.assertIn(
+            family, baselines,
+            f"no baseline for {family}; _ensure_stage did not build it")
+    return staged
+
+
 class _IdentityTestBase:
     """Base for identity tests.  Subclass sets STAGE_FAMILIES."""
     STAGE_FAMILIES = None
@@ -281,14 +299,10 @@ class _IdentityTestBase:
 
     def test_identity_unchanged(self):
         """Packing the same content twice gives 'unchanged' for staged families."""
+        staged = _preflight_baselines(self, self.STAGE_FAMILIES)
         work = _stage["work"]
         baselines = _stage["baselines"]
-        staged = [f for f in FAMILIES if f[0] in self.STAGE_FAMILIES]
-        self.assertEqual(len(staged), len(self.STAGE_FAMILIES),
-                         f"STAGE_FAMILIES {sorted(self.STAGE_FAMILIES)} does not match FAMILIES")
         for family, pkg_dir, npm_name, pre_build in staged:
-            self.assertIn(family, baselines,
-                          f"no baseline for {family}; _ensure_stage did not build it")
             with self.subTest(family=family):
                 decision = _run_decision(
                     self, work, baselines[family],
@@ -324,6 +338,7 @@ class _MutationTestBase:
         _ensure_stage(stage_families=cls.STAGE_FAMILIES)
 
     def test_mutation_detects_correct_families(self):
+        staged = _preflight_baselines(self, self.STAGE_FAMILIES)
         mutation = MUTATIONS[self.MUTATION_INDEX]
         work = _stage["work"]
         baselines = _stage["baselines"]
@@ -339,13 +354,8 @@ class _MutationTestBase:
         self.assertNotEqual(target.read_text(), original,
                             f"mutation had no effect on {mutation['file']}")
         try:
-            staged = [f for f in FAMILIES if f[0] in self.STAGE_FAMILIES]
-            self.assertEqual(len(staged), len(self.STAGE_FAMILIES),
-                             f"STAGE_FAMILIES {sorted(self.STAGE_FAMILIES)} does not match FAMILIES")
             actual_changed = set()
             for family, pkg_dir, npm_name, pre_build in staged:
-                self.assertIn(family, baselines,
-                              f"no baseline for {family}; _ensure_stage did not build it")
                 decision = _run_decision(
                     self, work, baselines[family],
                     work / pkg_dir, npm_name, pre_build)
@@ -545,13 +555,14 @@ class PackContentControlTest(unittest.TestCase):
                              f"{ws}/package.json should be a real copy, not a symlink")
 
     def test_missing_baseline_one_family_fails(self):
-        """Removing one family's baseline from an identity or mutation check
-        raises AssertionError naming the missing family."""
+        """Removing the last family's baseline raises AssertionError before
+        any decision runs, proving the preflight checks the entire list."""
         _ensure_stage(stage_families=_GROUP_A)
         baselines = _stage["baselines"]
         staged = [f for f in FAMILIES if f[0] in _GROUP_A]
-        # Deterministic victim: first GROUP_A family in FAMILIES order.
-        victim = staged[0][0]
+        # Last GROUP_A family in FAMILIES order: earlier families have
+        # baselines, so only a full-list preflight catches this.
+        victim = staged[-1][0]
         # Preflight: every required key is present.
         for family, _, _, _ in staged:
             self.assertIn(family, baselines,
