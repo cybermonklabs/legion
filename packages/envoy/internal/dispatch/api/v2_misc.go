@@ -256,7 +256,10 @@ type searchResultsV2 struct {
 }
 
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
-	record := s.startSearchRecord(w, r)
+	record, admitted := s.startSearchRecord(w, r)
+	if !admitted {
+		return
+	}
 	defer record.finish()
 	w, r = &record.writer, record.request
 	who, viewer, ok := s.actingViewer(w, r)

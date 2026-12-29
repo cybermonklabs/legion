@@ -229,6 +229,11 @@ func (s *server) resumeDefinition(ctx context.Context, id, person string) error 
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("claim a stopped Define: %w", err)
 	}
+	worker, admitted := s.detached.Reserve()
+	if !admitted {
+		return fmt.Errorf("claim a stopped Define: %w", errShuttingDown)
+	}
+	defer worker.Release()
 	claiming, cancel := s.clock().WithTimeout(s.postContext(), definitionClaimWait)
 	defer cancel()
 	run := definitionRun{id: id, person: person, model: s.deps.RewriteDefine.config.Model}
@@ -250,7 +255,7 @@ func (s *server) resumeDefinition(ctx context.Context, id, person string) error 
 		return fmt.Errorf("claim a stopped Define: %w", err)
 	}
 	if !ended {
-		s.detached.Go(func() { s.runDefinition(run, nil, model.Actor{}) })
+		worker.Go(func() { s.runDefinition(run, nil, model.Actor{}) })
 	}
 	return nil
 }

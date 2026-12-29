@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -61,10 +62,10 @@ func (exit *natsExitWait) arm(deadline time.Time) {
 	exit.expire()
 }
 
-func (s *server) runSubscription(ctx context.Context, life func(ctx context.Context)) *runningSubscription {
+func (s *server) runSubscription(ctx context.Context, counted *duty.Work, life func(ctx context.Context)) *runningSubscription {
 	ctx, cancel := context.WithCancel(ctx)
 	running := &runningSubscription{cancel: cancel, done: make(chan struct{})}
-	if !s.subscriptions.Go(func() {
+	if !counted.Go(func() {
 		defer close(running.done)
 		defer cancel()
 		life(ctx)

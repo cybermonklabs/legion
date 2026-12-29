@@ -15,6 +15,7 @@ type serverLiveState struct {
 	socketHandlers         duty.Work
 	agentListeners         duty.Work
 	subscriptions          duty.Work
+	agentSubscriptions     duty.Work
 	agentInterrupts        duty.Work
 	upgradedLiveSockets    atomic.Int64
 	socketAccess           store.AccessChanges

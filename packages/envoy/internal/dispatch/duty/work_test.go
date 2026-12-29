@@ -358,3 +358,83 @@ func TestGoBatchRacingStopAdmitsAllOrNone(t *testing.T) {
 		}
 	})
 }
+
+func TestAReservationHeldBeforeStopStartsItsWorkAndIsWaitedFor(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var w Work
+		reserved, ok := w.Reserve()
+		if !ok {
+			t.Fatal("Reserve refused a place before Stop")
+		}
+		requireRunning(t, &w, true)
+		w.Stop()
+		returned := waitIn(&w)
+		requireBlocked(t, "Wait", returned)
+		started, release := make(chan struct{}), make(chan struct{})
+		reserved.Go(func() { close(started); <-release })
+		synctest.Wait()
+		select {
+		case <-started:
+		default:
+			t.Fatal("the reservation held before Stop did not start its work once Stop had run")
+		}
+		reserved.Release()
+		requireBlocked(t, "Wait", returned)
+		close(release)
+		requireReturned(t, "Wait", returned)
+	})
+}
+
+func TestAReservationAfterStopIsRefusedAndHoldsNothing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var w Work
+		w.Stop()
+		if reserved, ok := w.Reserve(); ok || reserved != nil {
+			t.Fatalf("Reserve after Stop answered %v, %t, want nothing held", reserved, ok)
+		}
+		requireRunning(t, &w, false)
+	})
+}
+
+func TestAReleasedReservationGivesItsPlaceBack(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var w Work
+		reserved, ok := w.Reserve()
+		if !ok {
+			t.Fatal("Reserve refused a place before Stop")
+		}
+		returned := waitIn(&w)
+		requireBlocked(t, "Wait", returned)
+		reserved.Release()
+		reserved.Release()
+		requireReturned(t, "Wait", returned)
+		requireRunning(t, &w, false)
+	})
+}
+
+func TestAReservationStartsOnlyOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		first func(*Reservation)
+	}{
+		{"after its Go", func(reserved *Reservation) { reserved.Go(func() {}) }},
+		{"after its Release", func(reserved *Reservation) { reserved.Release() }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var w Work
+			reserved, _ := w.Reserve()
+			row.first(reserved)
+			defer func() {
+				if recover() == nil {
+					t.Fatal("a second start of one reservation did not panic")
+				}
+			}()
+			reserved.Go(func() {})
+		})
+	}
+}

@@ -1185,13 +1185,17 @@ type Background struct {
 	// Wait is shutdown's one join of every kind of work the server counts (Running names them).
 	// It waits for the agent subscriptions and the agent interrupts, which wait on the agent
 	// stream's NATS connection, until the exit deadline (ArmExit), and there logs one WARN that
-	// names each of those two kinds still running with its count. It waits for every other kind
-	// with no bound. Shutdown calls it after Stop, and closes the database pools once it returns.
+	// names each of those two kinds still running with its count. It waits for every other kind,
+	// the event-feed subscriptions among them, with no bound. Shutdown calls it after Stop, and
+	// closes the database pools once it returns.
 	Wait func()
 	// Stop refuses new work of every kind Wait joins, all at once. Shutdown calls it once HTTP has
 	// drained or once its HTTP drain bound has passed, whichever comes first, so a request still
-	// in flight at that bound starts no more of this work. A socket's handler, which net/http stops
-	// tracking at its upgrade, enters its count before the upgrade, so Wait covers it.
+	// in flight at that bound starts no more of this work. A request that starts work after its
+	// first commit reserves that work's place before the commit (duty.Work.Reserve), so Stop
+	// refuses it before it commits and never drops what it committed. A socket's handler, which
+	// net/http stops tracking at its upgrade, enters its count before the upgrade, so Wait covers
+	// it.
 	Stop func()
 	// Running counts the work still running of each kind Wait joins, leaving out a kind with
 	// none, so shutdown can name what it stopped waiting for.
@@ -1312,7 +1316,8 @@ func (s *server) backgroundKinds() []countedWork {
 		{kind: "detached", work: &s.detached},
 		{kind: "sockets", work: &s.liveSockets.serving},
 		{kind: "socket_handlers", work: &s.socketHandlers},
-		{kind: "subscriptions", work: &s.subscriptions, passable: true},
+		{kind: "subscriptions", work: &s.subscriptions},
+		{kind: "agent_subscriptions", work: &s.agentSubscriptions, passable: true},
 		{kind: "interrupts", work: &s.agentInterrupts, passable: true},
 		{kind: "hub", work: &s.deliveryHub.running},
 		{kind: "relay", work: &s.eventRelay.running},

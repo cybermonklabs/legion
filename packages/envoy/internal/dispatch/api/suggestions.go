@@ -839,14 +839,17 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 		s.log().Warn(message+": too many records are already being retried", logged(err)...)
 		return
 	}
-	s.detached.Go(func() {
+	if !s.detached.Go(func() {
 		defer s.relatedRecordRetrying.Add(-1)
 		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
 		defer cancel()
 		if err := write(ctx); err != nil {
 			s.log().Warn(message, logged(err)...)
 		}
-	})
+	}) {
+		s.relatedRecordRetrying.Add(-1)
+		s.log().Warn(message, logged(err)...)
+	}
 }
 
 func (s *server) insertRelatedChecks(ctx context.Context, inserts [][]any) error {
