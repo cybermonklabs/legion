@@ -5980,7 +5980,6 @@ describe("push check PATH-stub integration (no injected lookups)", () => {
         echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
       { preconnect(): void {} }
     );
-    // Do NOT inject resolveGitRemote or queryPullRequest
 
     const origPath = process.env.PATH;
     const origGhToken = process.env.GH_TOKEN;
@@ -6282,7 +6281,6 @@ describe("push check PATH-stub integration (no injected lookups)", () => {
     );
 
     const gitArgv = readCapture(captureDir, "git-argv.txt").trim().split("\n");
-    // The URL must always start with https://github.com/ regardless of the repo name
     expect(gitArgv[3]).toBe("https://github.com/evil-org/evil-repo.git");
     expect(gitArgv[0]).toBe("ls-remote");
     expect(gitArgv[1]).toBe("--heads");
