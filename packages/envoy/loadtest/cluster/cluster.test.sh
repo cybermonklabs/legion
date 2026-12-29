@@ -5828,9 +5828,11 @@ part_named_prepare() {
 prepare_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-named-prepare
-LOADTEST_RUN_NAME=own7 FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+LOADTEST_RUN_NAME=own7 FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" \
+  --github-fake sample --github-fake-image "$requests_image" --merge-window-no-record "the test's merge window worker has no record"
 ((RC == 0)) || fail "prepare under a name of its own exited $RC: $(cat "$tmp/out")"
 named_calls_hold prepare
+end_run_created prepare
 pass "prepare under a name of its own names and selects only what its manifests hold under that name"
 }
 
@@ -5843,6 +5845,7 @@ LOADTEST_RUN_NAME=own7 run_cluster shape "${up_args[@]}" --dispatch-commit "$com
   --prewarm restart,stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank --prewarm-duration 1m --prewarm-at 30s
 ((RC == 0)) || fail "shape under a name of its own exited $RC: $(cat "$tmp/out")"
 named_calls_hold shape
+end_run_created shape
 pass "shape under a name of its own names and selects only what its manifests hold under that name"
 }
 
@@ -5855,6 +5858,7 @@ LOADTEST_RUN_NAME=own7 FAKE_CALIBRATE_PROFILE=$nprofile run_cluster calibrate "$
 ((RC == 0)) || fail "calibrate under a name of its own exited $RC: $(cat "$tmp/out")"
 named_calls_hold calibrate
 pass "calibrate under a name of its own names and selects only what its manifests hold under that name"
+end_run_created calibrate
 }
 
 part_github_fake_up() {
@@ -9482,6 +9486,11 @@ for bad in "|--prod-address <ip> is required" "--prod-address $cloudsql_prod_add
   run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_base[@]}" "${flags[@]}"
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "prepare took '${bad%%|*}': $(cat "$tmp/out")"
 done
+for bad in 29m 30s 1h30m 0h; do
+  run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --m1-life "$bad"
+  { ((RC != 0)) && grep -qF -- '--m1-life' "$tmp/out" && no_create; } ||
+    fail "prepare took --m1-life $bad or made resources before refusing it: $(cat "$tmp/out")"
+done
 for flag in --mark-sql --guard-sql --neighbour-prefix; do
   flags=()
   for ((i = 0; i < ${#prep_args[@]}; i++)); do
@@ -12003,6 +12012,20 @@ FAKE_RUNNER_ENDED="Failed OOMKilled" run_cluster calibrate "${up_args[@]}" --dis
   fail "calibrate whose runner died in its pause exited $RC or does not say so: $(cat "$tmp/out")"
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] || fail "calibrate whose runner died in its pause did not delete the instance: $(scratch_verbs)"
 
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-leftover
+mkdir -p "$fake/runner/work/steps/calibrate"
+cp -- "$nprofile" "$fake/runner/work/steps/calibrate/profile.json"
+run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_core[@]}" --tier db-custom-32-212992 --profile-wait 30s
+{ ((RC == 1)) && ! grep -q '^calibrate-whole ' "$fake/runner-starts"; } ||
+  fail "calibrate took a file that was in the runner before its pause as the answer to it: exit $RC: $(cat "$tmp/out")"
+
+pass "no profile by --profile-wait, a dead runner during the pause, and a profile left from before the pause each end calibrate before its hour, deleting the instance"
+}
+
+part_calibrate_profile_files() {
+
+calibrate_setup
 local broken=$tmp/calibrate-broken.json bad
 printf '{"databases": [' >"$broken"
 reset_fake
@@ -12015,14 +12038,6 @@ done
 ! grep -q '^calibrate-trial-2 ' "$fake/runner-starts" || fail "calibrate drove a trial on a file it cannot take"
 grep -q '^calibrate-whole ' "$fake/runner-starts" && cmp -s "$nprofile" "$fake/runner/work/steps/calibrate/neighbour-profile-2.json" ||
   fail "calibrate did not drive the hour on the trial's profile, handed in after four files it refused: $(cat "$fake/runner-starts")"
-
-reset_fake
-export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-leftover
-mkdir -p "$fake/runner/work/steps/calibrate"
-cp -- "$nprofile" "$fake/runner/work/steps/calibrate/profile.json"
-run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_core[@]}" --tier db-custom-32-212992 --profile-wait 30s
-{ ((RC == 1)) && ! grep -q '^calibrate-whole ' "$fake/runner-starts"; } ||
-  fail "calibrate took a file that was in the runner before its pause as the answer to it: exit $RC: $(cat "$tmp/out")"
 
 local by_hand=$tmp/calibrate-by-hand.json reason file cal_json=$fake/runner/work/steps/calibrate/calibrate.json
 printf '{"stop": "no ruling on the reads of legion_infra within 20 minutes"}\n' >"$by_hand"
@@ -12043,7 +12058,7 @@ for file in "$stopped" "$by_hand"; do
   [ "$file" = "$by_hand" ] || { grep -qE 'broker: .*[^0-9.]0\.9[^0-9].*[^0-9.]2[^0-9.].*[^0-9.]0\.999([^0-9]|$)' "$tmp/out" && grep -qE 'legion_infra: .*[^0-9.]1\.267[^0-9].*[^0-9.]1\.1[^0-9].*[^0-9.]1\.025([^0-9]|$)' "$tmp/out"; } ||
     fail "calibrate handed the stop $file does not print the cost and the number of each database's reads and its CPU of its target: $(cat "$tmp/out")"
 done
-pass "no profile by --profile-wait and a stop, with a setting or a reason alone, each end calibrate before its hour, deleting the instance; a stop is recorded in calibrate.json and shipped; a file that is no JSON object, one made from another run's trial, and one made from this one that holds neither a stop nor a database or names no minutes for its trial are each named with why, and the run waits on for the profile it can take; a file left from before the pause answers nothing"
+pass "calibrate names each handed-in file it cannot take with why (no JSON object, another run's trial, neither a stop nor a database, no minutes for its trial) and waits on for the profile it can take; a stop, with a setting or a reason alone, ends it before its hour, deleting the instance, and is recorded in calibrate.json and shipped"
 }
 
 part_calibrate_no_trial() {
