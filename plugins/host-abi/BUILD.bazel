@@ -45,6 +45,7 @@ bun_script_test(
     name = "typecheck",
     command = ["bun", "x", "--no-install", "tsgo", "--noEmit"],
     data = glob(["**"]),
+    tools = ["node"],
 )
 
 filegroup(

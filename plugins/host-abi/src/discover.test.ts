@@ -1,7 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { HostAbiClient } from "./client";
 import { discoverSocketPath, findHostAbiPointerFile } from "./discover";
 import { type HostAbiServer, startHostAbiServer } from "./server";
 import { HOST_ABI_MAJOR, hostAbiPointerFilename } from "./types";
@@ -68,6 +69,34 @@ describe("discoverSocketPath", () => {
     const result = await findHostAbiPointerFile(dir);
     expect(result).toBeUndefined();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("pointer with nonexistent parent directory is created on startup", async () => {
+    delete process.env.HOST_ABI_SOCKET;
+    delete process.env.HOST_ABI_POINTER_FILE;
+    const root = mkdtempSync(join(tmpdir(), "discover-nested-"));
+    const nestedDir = join(root, "a", "b", "c");
+    const pointerFile = join(nestedDir, hostAbiPointerFilename(process.pid));
+
+    const server = await startHostAbiServer({
+      hostPid: process.pid,
+      socketDir: mkdtempSync(join(tmpdir(), "discover-nested-sock-")),
+      pointerFile,
+    });
+    server.register({ session: "nested-sess", major: HOST_ABI_MAJOR, capabilities: [] });
+
+    expect(existsSync(nestedDir)).toBe(true);
+    expect(existsSync(pointerFile)).toBe(true);
+
+    const result = await discoverSocketPath(nestedDir);
+    expect(result).toBe(server.socketPath);
+
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect("nested-sess");
+    conn.close();
+
+    await server.stop();
+    rmSync(root, { recursive: true, force: true });
   });
 
   describe("two simultaneous hosts (Claude Code sessions)", () => {
