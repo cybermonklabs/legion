@@ -25,9 +25,6 @@ import (
 // the row drops in its own database: the issue keeps its row at the old log's id, which stands
 // above the new log's horizon, so changed_after=0 leaves it out after the new event and the row's
 // reads fail.
-//
-// Base verdict: fails at the base commit (changed_after is 400 QUERY_KEY_UNKNOWN, and no item
-// carries last_event_id).
 func TestTheLastEventIDFollowsAResetOfTheEventLog(t *testing.T) {
 	t.Parallel()
 

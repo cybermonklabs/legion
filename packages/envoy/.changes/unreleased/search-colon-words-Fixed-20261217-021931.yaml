@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch search finds URLs written with their scheme and host names written with their port. It keeps colon-bearing words intact without changing how a single leading dash excludes a term or how quoted phrases match. This also applies to searches at a past time.
-time: 2026-12-17T02:19:31Z
-custom:
-  Issue: search-colon-words

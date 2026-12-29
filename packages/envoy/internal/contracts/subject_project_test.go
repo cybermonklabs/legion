@@ -30,6 +30,25 @@ type subjectProjectFixture struct {
 		Repo    string `json:"repo"`
 		OK      bool   `json:"ok"`
 	} `json:"subjectProject"`
+	PerSessionForm []struct {
+		Subject string             `json:"subject"`
+		Prefix  bool               `json:"prefix"`
+		Kind    PerSessionFormKind `json:"kind"`
+		Session string             `json:"session"`
+	} `json:"perSessionForm"`
+	PerSessionFormBound []struct {
+		Fill    string             `json:"fill"`
+		Repeat  int                `json:"repeat"`
+		Bytes   int                `json:"bytes"`
+		Kind    PerSessionFormKind `json:"kind"`
+		Session string             `json:"session"`
+	} `json:"perSessionFormBound"`
+	PerSessionFormSessionBound []struct {
+		Subject string             `json:"subject"`
+		Fill    string             `json:"fill"`
+		Repeat  int                `json:"repeat"`
+		Kind    PerSessionFormKind `json:"kind"`
+	} `json:"perSessionFormSessionBound"`
 	CanonicalTopic []struct {
 		Topic     string `json:"topic"`
 		Canonical string `json:"canonical"`
@@ -79,20 +98,55 @@ func readSubjectProjectFixture(t *testing.T) subjectProjectFixture {
 		t.Fatalf("read the shared cases: %v", err)
 	}
 	for section, count := range map[string][2]int{
-		"builders":       {len(fixture.Builders), 7},
-		"issueProject":   {len(fixture.IssueProject), 8},
-		"roleProject":    {len(fixture.RoleProject), 10},
-		"subjectProject": {len(fixture.SubjectProject), 38},
-		"canonicalTopic": {len(fixture.CanonicalTopic), 23},
-		"legacyTwin":     {len(fixture.LegacyTwin), 20},
-		"canonicalRole":  {len(fixture.CanonicalRole), 8},
-		"topicForms":     {len(fixture.TopicForms), 7},
-		"roleClaimKey":   {len(fixture.RoleClaimKey), 9},
-		"issueEventKey":  {len(fixture.IssueEventKey), 13},
-		"claimProject":   {len(fixture.ClaimProject), 12},
+		"builders":                   {len(fixture.Builders), 7},
+		"issueProject":               {len(fixture.IssueProject), 8},
+		"roleProject":                {len(fixture.RoleProject), 10},
+		"subjectProject":             {len(fixture.SubjectProject), 85},
+		"perSessionForm":             {len(fixture.PerSessionForm), 43},
+		"perSessionFormBound":        {len(fixture.PerSessionFormBound), 4},
+		"perSessionFormSessionBound": {len(fixture.PerSessionFormSessionBound), 8},
+		"canonicalTopic":             {len(fixture.CanonicalTopic), 23},
+		"legacyTwin":                 {len(fixture.LegacyTwin), 20},
+		"canonicalRole":              {len(fixture.CanonicalRole), 8},
+		"topicForms":                 {len(fixture.TopicForms), 7},
+		"roleClaimKey":               {len(fixture.RoleClaimKey), 9},
+		"issueEventKey":              {len(fixture.IssueEventKey), 13},
+		"claimProject":               {len(fixture.ClaimProject), 12},
 	} {
 		if count[0] < count[1] {
 			t.Fatalf("the shared cases' %s section holds %d rows, want at least %d", section, count[0], count[1])
+		}
+	}
+	forms := map[string]bool{}
+	for _, row := range fixture.PerSessionForm {
+		switch {
+		case row.Kind != "":
+			forms["of the "+string(row.Kind)+" form"] = true
+		case row.Prefix:
+			forms["under a form's prefix that names no session"] = true
+		default:
+			forms["outside every form's prefix"] = true
+		}
+	}
+	for _, want := range []string{"of the dispatch form", "of the merge_state form", "of the broker_wake form", "of the notice form", "under a form's prefix that names no session", "outside every form's prefix"} {
+		if !forms[want] {
+			t.Fatalf("the shared cases' perSessionForm section holds no row %s", want)
+		}
+	}
+	names := map[bool]bool{}
+	for _, row := range fixture.PerSessionFormBound {
+		names[row.Kind != ""] = true
+	}
+	if !names[true] || !names[false] {
+		t.Fatalf("the shared cases' perSessionFormBound section holds a row that names a session: %t, one that names none: %t; want both", names[true], names[false])
+	}
+	bounded := map[PerSessionFormKind]bool{}
+	for _, row := range fixture.PerSessionFormSessionBound {
+		bounded[row.Kind] = true
+	}
+	for _, kind := range []PerSessionFormKind{PerSessionFormDispatch, PerSessionFormMergeState, PerSessionFormBrokerWake, PerSessionFormNotice, ""} {
+		if !bounded[kind] {
+			t.Fatalf("the shared cases' perSessionFormSessionBound section holds no row of kind %q", kind)
 		}
 	}
 	return fixture
@@ -148,6 +202,46 @@ func TestEachFamilysNameIsReadForItsProject(t *testing.T) {
 		if project != row.Project || repo != row.Repo || ok != row.OK {
 			t.Errorf("SubjectProject(%q) = %q, %q, %v; want %q, %q, %v", row.Subject, project, repo, ok, row.Project, row.Repo, row.OK)
 		}
+	}
+}
+
+// A stored notice to a project's daemon, notifications.envoy.kept.daemon.<PROJECT>.<role>, names
+// its project as the token after daemon. and by nothing else. The shared table holds names of the
+// family that name a project, each the very token after daemon., and names that name none: a
+// missing project token, NoProject and a wildcard, one of them beside a role whose own name gives
+// a project (RoleProject), which the reader must not take. Each reads as the table says.
+//
+// It fails if the kept row stops reading the daemon family (the rows naming INFRA and PRIV then
+// read as no project), and if it reads a name without a project token from its role (the row
+// without one then reads as INFRA).
+func TestTheKeptDaemonFamilyNamesItsProject(t *testing.T) {
+	t.Parallel()
+	const family = "notifications.envoy.kept.daemon."
+	named, unnamed, roleWouldName := 0, 0, 0
+	for _, row := range readSubjectProjectFixture(t).SubjectProject {
+		rest, ok := strings.CutPrefix(row.Subject, family)
+		if !ok {
+			continue
+		}
+		if project, repo, read := SubjectProject(row.Subject); project != row.Project || repo != row.Repo || read != row.OK {
+			t.Errorf("SubjectProject(%q) = %q, %q, %v; want %q, %q, %v", row.Subject, project, repo, read, row.Project, row.Repo, row.OK)
+		}
+		tokens := strings.Split(rest, ".")
+		if row.Project != NoProject {
+			named++
+			if len(tokens) < 2 || tokens[0] != row.Project {
+				t.Errorf("the shared table reads %q as project %q, which is not the token after %s", row.Subject, row.Project, family)
+			}
+			continue
+		}
+		unnamed++
+		if RoleProject(tokens[len(tokens)-1]) != NoProject {
+			roleWouldName++
+		}
+	}
+	if named < 2 || unnamed < 3 || roleWouldName < 1 {
+		t.Fatalf("the shared table holds %d names of %s that name a project, %d that name none and %d of those beside a role that names one; want at least 2, 3 and 1",
+			named, family, unnamed, roleWouldName)
 	}
 }
 

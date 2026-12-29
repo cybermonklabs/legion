@@ -328,9 +328,9 @@ export function stripJS(
     }
     if (ts.isJSDoc(node)) {
       if (
-        ts.isInternalDeclaration(node, tree) ||
         node.tags?.some((tag) => {
           if (
+            tag.tagName.text === "internal" ||
             ts.isJSDocDeprecatedTag(tag) ||
             ts.isJSDocOverloadTag(tag) ||
             ts.isJSDocImportTag(tag)

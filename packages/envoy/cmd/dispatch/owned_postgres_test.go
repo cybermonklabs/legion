@@ -110,7 +110,8 @@ func (p *ownedPostgres) dispatchDatabase(t *testing.T, login string) string {
 	t.Helper()
 	database := "dispatch_of_" + login
 	if login != ownedSuperuser {
-		p.exec(t, "postgres", "create role "+login+" login")
+		p.exec(t, "postgres", "create role "+login+" login",
+			"do $$ begin create role dispatch_reader nologin; exception when duplicate_object or unique_violation then null; end $$")
 	}
 	p.exec(t, "postgres", "create database "+database+" owner "+login+" template template0")
 	p.exec(t, database, "create extension vector")

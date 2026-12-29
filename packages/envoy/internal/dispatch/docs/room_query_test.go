@@ -110,19 +110,17 @@ func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 
 func TestAShareReturnsTheOtherProcessesInFlightAppend(t *testing.T) {
 	t.Parallel()
-	pair := newQueryProcesses(t)
+	pair := newQueryProcessesTo(t, nil, clocktest.New(time.Now()))
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	paragraph := "Bob's long paragraph " + strings.Repeat("with many words ", 1200) + "ends."
 	pair.heldEditOnB(t, 1, bob, appendBlocks(t, paragraph+"\n"))
 
-	started := time.Now()
-	answers, asked, err := pair.taskA.roomQueries.ask(context.Background(), pair.database.Pool, pair.artifactID, roomQueryShare)
-	waited := time.Since(started)
+	answers, asked, err := pair.taskA.roomQueries.ask(testwait.Context(t), pair.database.Pool, pair.artifactID, roomQueryShare)
 	if err != nil || !asked {
 		t.Fatalf("task A's share = asked %t, %v; want task B asked", asked, err)
 	}
 	if len(answers) != 1 || !answers[0].holds || answers[0].tooLarge {
-		t.Fatalf("task A's share answers = %+v after %v, want task B's one, holding the room", answers, waited)
+		t.Fatalf("task A's share answers = %+v, want task B's one, holding the room", answers)
 	}
 	if len(answers[0].updates) <= roomSyncPayloadLimit {
 		t.Fatalf("task B shared %d bytes, which fit one notification; the test wants an answer in parts", len(answers[0].updates))
@@ -262,13 +260,24 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	}
 	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 	mark := logs.Len()
-	answered := func() (int, bool) {
-		pair.taskA.roomQueries.mu.Lock()
-		defer pair.taskA.roomQueries.mu.Unlock()
-		for _, pending := range pair.taskA.roomQueries.pending {
-			return len(pending.answers), len(pending.answers) == 1
+	answered := func() (string, bool) {
+		queries := pair.taskA.roomQueries
+		queries.mu.Lock()
+		defer queries.mu.Unlock()
+		if len(queries.pending) != 1 {
+			return fmt.Sprintf("%d queries pending", len(queries.pending)), false
 		}
-		return 0, false
+		var answeredBy, waitingOn []string
+		for _, pending := range queries.pending {
+			for _, answer := range pending.answers {
+				answeredBy = append(answeredBy, answer.process)
+			}
+			for member := range pending.waiting {
+				waitingOn = append(waitingOn, member)
+			}
+		}
+		return fmt.Sprintf("answered by %v, waiting on %v", answeredBy, waitingOn),
+			slices.Equal(answeredBy, []string{pair.taskB.ProcessID()}) && slices.Equal(waitingOn, []string{silent})
 	}
 	type asked struct {
 		answers []roomAnswer
@@ -282,7 +291,7 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 			returned <- asked{answers, members, err}
 		}()
 		fake.AwaitArmedAt(t, kind+"'s wait for the members' answers", fake.Now().Add(roomQueryWait))
-		testwait.UntilBeforeAnswer(t, "task B's answer to "+kind, kind, returned, answered)
+		testwait.UntilBeforeAnswer(t, "task B's answer filed under task A's "+kind+" query, which waits on the silent member alone", kind, returned, answered)
 		fake.Advance(roomQueryWait)
 		got := testwait.Receive(t, kind+" to return once its wait ran out", returned)
 		if got.err != nil || !got.asked {
@@ -292,8 +301,15 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 			t.Fatalf("%s answers = %+v, want task B's alone", kind, got.answers)
 		}
 	}
-	if warned := linesHolding(logs.String()[mark:], "did not answer a document room query"); strings.Count(warned, silent) != 3 {
+	warned := linesHolding(logs.String()[mark:], "did not answer a document room query")
+	if strings.Count(warned, silent) != 3 {
 		t.Fatalf("task A logged %q; want a WARN naming the silent member for each of its three queries", warned)
+	}
+	waited := "waited=" + roomQueryWait.String()
+	for line := range strings.Lines(warned) {
+		if !strings.Contains(line, waited) {
+			t.Fatalf("task A logged %q; want %s, the wait the fake moved through, on each WARN", line, waited)
+		}
 	}
 }
 

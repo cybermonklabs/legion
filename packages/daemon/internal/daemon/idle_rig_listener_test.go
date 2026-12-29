@@ -28,6 +28,7 @@ type idleRigListener struct {
 	logs   string
 	cmd    *exec.Cmd
 	port   int
+	bearer string
 	stop   func()
 }
 
@@ -41,8 +42,13 @@ func startIdleRigListener(t *testing.T, natsURL, machine string, env ...string) 
 
 func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
 	t.Helper()
-	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
 	testbuild.ProvisionFixtureBuckets(t, natsURL)
+	return startProvisionedListener(t, natsURL, machine, socket, port, env...)
+}
+
+func startProvisionedListener(t *testing.T, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
+	t.Helper()
+	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
 	home := testtmp.Dir(t, "listener.log")
 	logs := filepath.Join(home, "listener.log")
 	file, err := os.Create(logs)
@@ -214,6 +220,9 @@ func (l *idleRigListener) call(path string, body map[string]any) (int, string) {
 
 func (l *idleRigListener) answer(request *http.Request) (int, string) {
 	l.t.Helper()
+	if l.bearer != "" {
+		request.Header.Set("Authorization", "Bearer "+l.bearer)
+	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		l.t.Fatalf("%s %s: %v", request.Method, request.URL.Path, err)

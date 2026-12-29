@@ -24,6 +24,7 @@ import {
   graphNodeKey,
   ISSUE_ROUTE_STATUSES,
   issueReferenceSections,
+  POINTER_KINDS,
 } from "@legion/contracts";
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, textHead } from "../ask-answer";
@@ -32,7 +33,7 @@ import { humanEditHead } from "../human-edit";
 import { LEFT_OUT, leftOutAt, orLeftOut, type ReadCut } from "./as-of";
 import { approvalLine, documentListLines } from "./document-targets";
 import { linkFor } from "./links";
-import { edgeLine, graphSectionLines, inboundWords } from "./render-graph";
+import { edgeLine, graphReferences, graphSectionLines, inboundWords } from "./render-graph";
 
 function componentsLine(components: IssueComponents, asOf: string | undefined): string {
   const ids = components.ids ?? [];
@@ -280,10 +281,54 @@ export function olderServerWarnings(issue: {
 
 export const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "blocked_by"];
 
-export function referencedByReadsEveryEdgeIn(
-  references: IssueReferencesAnswer | string
-): references is string | (IssueReferencesAnswer & { links?: undefined }) {
-  return typeof references === "string" || references.links === undefined;
+const SET_ON_PURPOSE_EDGES_IN: readonly GraphEdgeKind[] = [
+  ...STRUCTURAL_EDGES_IN,
+  "part_of",
+  "followed_by",
+  "affects",
+  "depends_on",
+  ...POINTER_KINDS,
+];
+
+export type IssueReferencesRead =
+  | {
+      readonly refusal: string;
+      readonly answer?: undefined;
+      readonly incoming: GraphReferences | string;
+    }
+  | {
+      readonly refusal?: undefined;
+      readonly answer: IssueReferencesAnswer;
+      readonly incoming: GraphReferences | string;
+    };
+
+function referencedByReadsEveryEdgeIn(
+  references: IssueReferencesAnswer
+): references is IssueReferencesAnswer & { links?: undefined } {
+  return references.links === undefined;
+}
+
+// After a refusal, Referenced by says that every link set on purpose to the issue is listed, which
+// holds only for the kinds read here, so this function alone chooses the read the line stands on.
+export async function readIssueReferences(
+  client: DispatchClient,
+  issueRef: string,
+  references: IssueReferencesAnswer | string,
+  structuralIn: GraphReferences | string,
+  cut: ReadCut | undefined
+): Promise<IssueReferencesRead> {
+  if (typeof references === "string") {
+    return {
+      refusal: references,
+      incoming: await graphReferences(client, { to: issueRef, kind: SET_ON_PURPOSE_EDGES_IN }, cut),
+    };
+  }
+  return {
+    answer: references,
+    incoming: referencedByReadsEveryEdgeIn(references)
+      ? await graphReferences(client, { to: issueRef }, cut)
+      : structuralIn,
+  };
 }
 
 function referenceLinkLine({ kinds, node, via }: ReferenceLink, near: "via" | "to"): string {
@@ -310,15 +355,22 @@ function memberLines(references: Pick<IssueReferencesAnswer, "members" | "trunca
 }
 
 function referenceSections(
-  references: IssueReferencesAnswer | string,
-  incoming: GraphReferences | string,
+  read: IssueReferencesRead,
   outgoing: GraphReferences | string
 ): { readonly references: readonly string[]; readonly referencedBy?: readonly string[] } {
-  if (referencedByReadsEveryEdgeIn(references)) {
+  const incoming = read.incoming;
+  if (read.refusal !== undefined) {
+    if (typeof incoming === "string") return { references: [`- ${read.refusal}`] };
     return {
-      references: typeof references === "string" ? [`- ${references}`] : memberLines(references),
+      references: [`- ${read.refusal}`],
+      referencedBy: [
+        ...(incoming.edges ?? []).map((edge) => edgeLine(edge, "in")),
+        `- links from text, and links to this issue's documents: not read (${read.refusal}). The links set on purpose to the issue itself are all listed here.`,
+      ],
     };
   }
+  const references = read.answer;
+  if (referencedByReadsEveryEdgeIn(references)) return { references: memberLines(references) };
   const sections = issueReferenceSections(references);
   const structural =
     typeof incoming === "string"
@@ -349,12 +401,9 @@ function referenceSections(
 export function issueSummary(
   issue: IssueDetails,
   events: readonly DispatchEvent[],
-  references: IssueReferencesAnswer | string,
+  references: IssueReferencesRead,
   pictures: readonly string[],
-  graph: {
-    readonly incoming: GraphReferences | string;
-    readonly outgoing: GraphReferences | string;
-  },
+  outgoing: GraphReferences | string,
   linkBase: string | undefined,
   coverage: IssueCoverage | string,
   agents?: LiveAgents,
@@ -363,7 +412,7 @@ export function issueSummary(
   const asks = issue.open_asks ?? [];
   const labels = issue.labels ?? [];
   const links = issue.external_links ?? [];
-  const sections = referenceSections(references, graph.incoming, graph.outgoing);
+  const sections = referenceSections(references, outgoing);
   const spec = issue.artifacts?.find((artifact) => artifact.primary);
   const specApproval =
     spec === undefined ? undefined : approvalLine(spec, typeof issue.closed_at === "string");
@@ -414,7 +463,7 @@ export function issueSummary(
     "Events:",
     ...(events.length === 0 ? ["- none"] : events.map(eventLine)),
     ...pictures,
-    ...graphSectionLines(graph.incoming, graph.outgoing, sections.referencedBy),
+    ...graphSectionLines(references.incoming, outgoing, sections.referencedBy),
   ].join("\n");
 }
 
@@ -492,8 +541,14 @@ function eventHead(event: DispatchEvent): string | undefined {
         : `${head} · forced past ${forced.past.join(", ")}`;
     }
     case "issue.updated":
-    case "issue.closed":
       return `status ${event.payload.status}`;
+    case "issue.closed": {
+      const close = event.payload.close;
+      if (close?.disposition === "cancelled" && close.folded_into !== undefined) {
+        return `status ${event.payload.status} · folded into dispatch://${close.folded_into}`;
+      }
+      return `status ${event.payload.status}`;
+    }
     case "issue.pull_request_attribution_changed": {
       const { repo, number, from, to, source, reason } = event.payload;
       return `Pull request ${repo}#${number} moved from ${from ?? "no issue"} to ${to ?? "no issue"}, decided by ${source}${reason ? `: ${reason}` : ""}`;

@@ -391,6 +391,7 @@ func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
 	}
 	report := &entryReport{fields: []reportField{
 		textField("source", p.Source),
+		textField("loginAlias", loginAliasWord(p)),
 		textField("tier", cmp.Or(p.Tier, sourcesWord)),
 		listOr("requesters", p.Requesters, sourcesWord),
 		textField("maxGrant", maxGrant),
@@ -426,6 +427,16 @@ func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
 	}
 	report.blocks = []reportBlock{github, google, proxy}
 	return report
+}
+
+func loginAliasWord(p *policy.Profile) string {
+	switch {
+	case p.ReplacesSourceName:
+		return "yes, in place of its source's name"
+	case p.LoginAlias:
+		return "yes"
+	}
+	return "no"
 }
 
 func writeFileChanges(out io.Writer, old, now policy.Profiles) {

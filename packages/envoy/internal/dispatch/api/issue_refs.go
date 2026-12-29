@@ -19,9 +19,6 @@ type issueRefResolved struct {
 }
 
 func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key, err := s.resolveIssueRef(r.Context(), r.URL.Query().Get("ref"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

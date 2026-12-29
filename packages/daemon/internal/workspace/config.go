@@ -185,66 +185,14 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	if command.Timeout <= 0 {
 		return Result{}, fmt.Errorf("workspace command has no timeout: %s", strings.Join(command.Argv, " "))
 	}
-	if !filepath.IsAbs(command.Dir) {
-		return Result{}, fmt.Errorf("workspace command names no absolute working directory of its own (%q): %s", command.Dir, strings.Join(command.Argv, " "))
-	}
 	bounded, cancelDeadline := context.WithTimeout(ctx, command.Timeout)
 	defer cancelDeadline()
-
-	executable, ok := r.tools[command.Argv[0]]
-	if !ok {
-		return Result{}, fmt.Errorf("workspace command %s is not a tool the daemon resolved at boot", command.Argv[0])
-	}
-	args := command.Argv[1:]
-	if command.Argv[0] == "jj" {
-		root := jjWorkspaceRoot(command)
-		if root == "" {
-			if err := refuseEnclosingWorkspace(command.Dir); err != nil {
-				return Result{}, err
-			}
-		}
-		guarded, err := guardWorkspace(root, command.Clone, true)
-		if err != nil {
-			return Result{}, err
-		}
-		if err := disarmLegacyConfig(guarded.jjDir, guarded.repo); err != nil {
-			return Result{}, err
-		}
-		git, ok := r.tools["git"]
-		if !ok {
-			return Result{}, errors.New("workspace command jj needs the git the daemon resolved at boot")
-		}
-		args = append([]string{"--config=git.executable-path=" + TOMLString(git)}, args...)
-	}
-	child := exec.CommandContext(bounded, executable, args...)
-	child.Dir = command.Dir
-	environ := r.environ
-	if environ == nil {
-		environ = os.Environ()
-	}
-	base := merge(runtime.WithoutNATSSeeds(environ), transportEnvironment)
-	if !r.podGitConfig {
-		base = slices.DeleteFunc(base, isGitConfigPair)
-	}
-	env, err := mergeGitConfigEnvironment(base, command.Env)
+	child, killed, err := r.child(bounded, command)
 	if err != nil {
 		return Result{}, err
 	}
-	env, err = pinGitConfig(without(env, "GIT_CONFIG_PARAMETERS"))
-	if err != nil {
-		return Result{}, err
-	}
-	child.Env = env
 	if command.Stdin != "" {
 		child.Stdin = strings.NewReader(command.Stdin)
-	}
-	graceNow := r.graceNow
-	if graceNow == nil {
-		graceNow = time.Now
-	}
-	killed := procgroup.ConfigureOn(child, graceNow)
-	if r.enter != nil {
-		r.enter(child.SysProcAttr)
 	}
 	var stdout, stderr bytes.Buffer
 	var limited *boundedStdout
@@ -274,6 +222,65 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	}
 	result.ExitCode = child.ProcessState.ExitCode()
 	return result, nil
+}
+
+func (r execRunner) child(ctx context.Context, command Command) (*exec.Cmd, func() bool, error) {
+	if !filepath.IsAbs(command.Dir) {
+		return nil, nil, fmt.Errorf("workspace command names no absolute working directory of its own (%q): %s", command.Dir, strings.Join(command.Argv, " "))
+	}
+	executable, ok := r.tools[command.Argv[0]]
+	if !ok {
+		return nil, nil, fmt.Errorf("workspace command %s is not a tool the daemon resolved at boot", command.Argv[0])
+	}
+	args := command.Argv[1:]
+	if command.Argv[0] == "jj" {
+		root := jjWorkspaceRoot(command)
+		if root == "" {
+			if err := refuseEnclosingWorkspace(command.Dir); err != nil {
+				return nil, nil, err
+			}
+		}
+		guarded, err := guardWorkspace(root, command.Clone, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := disarmLegacyConfig(guarded.jjDir, guarded.repo); err != nil {
+			return nil, nil, err
+		}
+		git, ok := r.tools["git"]
+		if !ok {
+			return nil, nil, errors.New("workspace command jj needs the git the daemon resolved at boot")
+		}
+		args = append([]string{"--config=git.executable-path=" + TOMLString(git)}, args...)
+	}
+	child := exec.CommandContext(ctx, executable, args...)
+	child.Dir = command.Dir
+	environ := r.environ
+	if environ == nil {
+		environ = os.Environ()
+	}
+	base := merge(runtime.WithoutNATSSeeds(environ), transportEnvironment)
+	if !r.podGitConfig {
+		base = slices.DeleteFunc(base, isGitConfigPair)
+	}
+	env, err := mergeGitConfigEnvironment(base, command.Env)
+	if err != nil {
+		return nil, nil, err
+	}
+	env, err = pinGitConfig(without(env, "GIT_CONFIG_PARAMETERS"))
+	if err != nil {
+		return nil, nil, err
+	}
+	child.Env = env
+	graceNow := r.graceNow
+	if graceNow == nil {
+		graceNow = time.Now
+	}
+	killed := procgroup.ConfigureOn(child, graceNow)
+	if r.enter != nil {
+		r.enter(child.SysProcAttr)
+	}
+	return child, killed, nil
 }
 
 type guardedWorkspace struct {
@@ -868,8 +875,171 @@ func configureCloneReads(ctx context.Context, run Runner, cloneDir string) error
 	return err
 }
 
-func configureIssueCloneMaintenance(ctx context.Context, run Runner, cloneDir string) error {
-	return replaceCloneConfig(ctx, run, cloneDir, noAutoMaintenance)
+const agentMaintenanceMigration = "legion.agentMaintenanceMigration"
+
+var ErrAgentMaintenanceMigration = errors.New("agent Git maintenance migration did not finish")
+
+func restoreAgentMaintenance(ctx context.Context, run Runner, workspace Workspace, previousDirs ...string) error {
+	cloneDir := workspace.Clone
+	gitDir := filepath.Join(cloneDir, ".git")
+	config := func(location []string, absent int, args ...string) (string, error) {
+		command := slices.Concat([]string{"git", "--git-dir=" + gitDir, "config", "--no-includes"}, location, args)
+		result, err := runCommand(ctx, run, command, nil, cloneDir)
+		if err := answered(command, result, err); err != nil {
+			return "", err
+		}
+		switch result.ExitCode {
+		case 0:
+			return result.Stdout, nil
+		case absent:
+			return "", nil
+		default:
+			return "", commandFailure(command, result)
+		}
+	}
+	state, err := config([]string{"--local"}, 1, "--null", "--get-all", agentMaintenanceMigration)
+	if err != nil || state != "" {
+		return err
+	}
+
+	path := filepath.Join(gitDir, "config")
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("cannot record agent maintenance decision in non-regular config %s", path)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	staged, err := os.CreateTemp(gitDir, "config-agent-maintenance-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(staged.Name())
+	_, writeErr := staged.Write(original)
+	if err := errors.Join(writeErr, staged.Close()); err != nil {
+		return err
+	}
+	location := []string{"--file", staged.Name()}
+	read := func(key string) (string, error) {
+		return config(location, 1, "--null", "--get-all", key)
+	}
+	if state, err := read(agentMaintenanceMigration); err != nil || state != "" {
+		return err
+	}
+
+	legacy := workspace.Bookmark != ""
+	for _, setting := range noAutoMaintenance {
+		if !legacy {
+			break
+		}
+		value, err := read(setting[0])
+		if err != nil {
+			return err
+		}
+		legacy = value == setting[1]+"\x00"
+	}
+	// Both provisioners install this issue's narrow refspec in the clone before the
+	// old writer ran. The clone retains it when a workspace is reset or falls back.
+	if legacy {
+		fetch, err := read("remote.origin.fetch")
+		if err != nil {
+			return err
+		}
+		defaultRef, issueRefs, _ := strings.Cut(fetch, "\x00")
+		defaultBranch, _, _ := strings.Cut(strings.TrimPrefix(defaultRef, "+refs/heads/"), ":")
+		tagOpt, err := read("remote.origin.tagOpt")
+		if err != nil {
+			return err
+		}
+		configured, err := read("core.warnAmbiguousRefs")
+		if err != nil {
+			return err
+		}
+		refspecs := strings.Join(issuePodRefspecs(defaultBranch, workspace.Bookmark), "\x00") + "\x00"
+		configuredByLegion := defaultBranch != "" && !strings.Contains(defaultBranch, "*") &&
+			tagOpt == "--no-tags\x00" && configured == "false\x00"
+		legacy = configuredByLegion && fetch == refspecs
+		partial := configuredByLegion && !legacy && strings.HasPrefix(refspecs, fetch)
+		if partial && issueRefs == "" {
+			imports, err := runCheckedOnClone(ctx, run, cloneDir, "op", "log", "--no-graph", "-T", initialGitImportTemplate)
+			if err != nil {
+				return err
+			}
+			operations := OutputLines(imports.Stdout)
+			partial = len(operations) == 1 && operationID.MatchString(operations[0])
+		}
+		if partial {
+			created, err := maintenanceCreationRecorded(cloneDir, append([]string{workspace.Dir}, previousDirs...))
+			if err != nil {
+				return err
+			}
+			if created {
+				tags, err := runCheckedOnClone(ctx, run, cloneDir, "config", "list", "--repo", "--include-overridden",
+					"-T", `value ++ "\n"`, "remotes.origin.fetch-tags")
+				if err != nil {
+					return err
+				}
+				legacy = strings.TrimSpace(tags.Stdout) == `"~*"`
+			}
+		}
+	}
+	decision := "preserved"
+	if legacy {
+		for _, setting := range noAutoMaintenance {
+			if _, err := config(location, -1, "--fixed-value", "--unset", setting[0], setting[1]); err != nil {
+				return err
+			}
+		}
+		decision = "complete"
+	}
+	if _, err := config(location, -1, agentMaintenanceMigration, decision); err != nil {
+		return err
+	}
+	if err := os.Chmod(staged.Name(), info.Mode().Perm()); err != nil {
+		return err
+	}
+
+	// Hold Git's config lock only for the compare and rename. The config and marker
+	// become visible together, and an intervening Git write invalidates the staged edit.
+	lock := path + ".lock"
+	if err := os.Link(staged.Name(), lock); err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(lock)
+		}
+	}()
+	currentInfo, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	current, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, currentInfo) || info.Mode() != currentInfo.Mode() || !bytes.Equal(original, current) {
+		return errors.New("repository config changed during agent maintenance migration")
+	}
+	if err := os.Rename(lock, path); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+func migrateIssueAgentMaintenance(ctx context.Context, run Runner, workspace Workspace, previousDirs ...string) error {
+	if err := restoreAgentMaintenance(ctx, run, workspace, previousDirs...); err != nil {
+		// Provisioning can install the same Git settings that identify an old clone.
+		// Stop before doing that if the migration could not record its decision.
+		return fmt.Errorf("%w for %s: %w", ErrAgentMaintenanceMigration, workspace.Clone, err)
+	}
+	return nil
 }
 
 func UseWatchman(ctx context.Context, run Runner, cloneDir string) error {

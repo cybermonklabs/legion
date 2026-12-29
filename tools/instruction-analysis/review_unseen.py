@@ -15,7 +15,7 @@ from tempfile import NamedTemporaryFile
 from sources import FIELD_LIMIT, WITHHELD_FIELD, SourceError, redact_credentials, write_json
 
 KINDS = ('success', 'value', 'state')
-DISCOVERY = 'claude-opus-5-5'
+DISCOVERY = 'claude-opus-5-6'
 READER = 'claude-fable-5-1'
 MAX_FINDINGS = 12
 MAX_QUOTE = 1200

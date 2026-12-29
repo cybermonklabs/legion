@@ -13,6 +13,7 @@ import (
 )
 
 type intakeTuning struct {
+	repository              string
 	messageTimeout          time.Duration
 	maxAckPending           int
 	ackLanding              time.Duration
@@ -68,11 +69,15 @@ func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts 
 // StartIntakes and NewHeldDurable take them.
 type IntakeOption func(*intakeTuning)
 
-// WithTakeDeadline ends each try to take the durable, the hold's read and take and the step
-// before a take-over, at deadline in place of production's bounds from the try's start
-// (intakeTuning.takeDeadline). Every process passes it, and only a test process gives it a deadline
-// other than the zero value (DISPATCH_TEST_INTAKE_TAKE_DEADLINE in cmd/dispatch): the moment its
-// own waits give up.
+// WithIntakeRepository limits GitHub delivery and job intake to the broker reader's repository.
+func WithIntakeRepository(repository string) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.repository = repository }
+}
+
+// WithTakeDeadline ends each try to take the durable's hold, its read and its take, at deadline in
+// place of production's bound from the try's start (intakeTuning.takeDeadline). Every process passes
+// it, and only a test process gives it a deadline other than the zero value
+// (DISPATCH_TEST_INTAKE_TAKE_DEADLINE in cmd/dispatch): the moment its own waits give up.
 func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
 }
@@ -90,11 +95,19 @@ func WithMergedHeadClock(c clock.Clock) IntakeOption {
 // ShortTestIntakeRenewal is the renewal and check period used with WithShortTestHolds.
 const ShortTestIntakeRenewal = intakeHoldRenew / 2
 
+const shortTestHeadWriteRedeliverAfter = time.Second
+
 // WithShortTestHolds halves the expiry, renewal and standby poll intervals together, so a
 // subprocess test need not move the database's clock ahead of the stopped holder's loss timer.
-// The loss margin, statement budgets and ownership checks are unchanged.
+// An event whose write was not stored is delivered again after shortTestHeadWriteRedeliverAfter,
+// not headWriteRedeliverAfter. The loss margin, statement budgets and ownership checks are unchanged.
 func WithShortTestHolds(enabled bool) IntakeOption {
-	return func(tuning *intakeTuning) { tuning.shortHolds = enabled }
+	return func(tuning *intakeTuning) {
+		tuning.shortHolds = enabled
+		if enabled {
+			tuning.headWriteRedeliverAfter = shortTestHeadWriteRedeliverAfter
+		}
+	}
 }
 
 // WithTestStandbyReports reports every actual standby decision without changing timers or ownership.

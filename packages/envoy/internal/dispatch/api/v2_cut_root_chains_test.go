@@ -175,9 +175,9 @@ func cutChainCondition(stored cutChainAnswer, from string) string {
 // so no tree stops deciding anything.
 //
 // Each read, each level, none, the four levels, every level with none, advances= of each priority
-// and of none, and own=true beside each priority, pages through its whole answer: with the fills
-// of priority_members and issue_resolved recorded not done, when the server sends the walking
-// texts, and recorded done, when it sends the stored texts, each priority= read once on each side
+// and of none, and own=true beside each priority, pages through its whole answer: with pinned=true
+// over issues every reader pinned, when the server sends the walking texts, and without it, when
+// it sends the stored texts, each priority= read once on each side
 // of the stored rows (prioritySideDrops); each page is held to the texts of its phase and side.
 // For each restricted reader the fixture holds issues it may read in each condition its stored
 // row of issue_resolved and the project of that row's source can put it in (cutChainConditions),
@@ -282,19 +282,27 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 		{"/api/v2/projects/SEEN/issues", func(m storedIssueMeta) bool { return m.Project == "SEEN" }},
 	}
 	names := v2TextNames()
+	logins := make([]string, len(readers))
+	for index, reader := range readers {
+		logins[index] = reader.login
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into user_issue_state (login, issue_key, pinned)
+		select reader.login, i.key, true from issues i cross join unnest($1::text[]) as reader(login)`, logins); err != nil {
+		t.Fatalf("pin every issue for each reader: %v", err)
+	}
 	for _, phase := range []struct {
-		name   string
-		filled bool
-	}{{"with the fills recorded not done", false}, {"with the fills recorded done", true}} {
+		name, query string
+		stored      bool
+	}{{"pinned, by the walking texts", "&pinned=true", false}, {"by the stored texts", "", true}} {
 		t.Run(phase.name, func(t *testing.T) {
-			recordV2ChainFills(t, database, phase.filled)
 			trace := &speedTrace{}
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
 			answered := map[string][]string{}
 			for _, reader := range readers {
 				for _, route := range routes {
 					for _, read := range reads {
-						target := route.path + "?" + read.query
+						target := route.path + "?" + read.query + phase.query
 						want := []string{}
 						for _, key := range slices.Sorted(maps.Keys(issues)) {
 							if m := issues[key]; reader.sees(m) && route.keep(m) && read.keeps(issues, stated, key, reader.sees) {
@@ -305,12 +313,12 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 							t.Fatalf("%s as %s answers no issue by the oracle, so it proves nothing", target, reader.name)
 						}
 						sides := []prioritySide{prioritySideOfStatistics}
-						if phase.filled && read.advances == "" {
+						if phase.stored && read.advances == "" {
 							sides = []prioritySide{prioritySideKeep, prioritySideDrop}
 						}
 						for _, side := range sides {
 							served.prioritySide = side
-							got := readCutChainKeys(t, handler, trace, names, reader.login, target, phase.filled, side == prioritySideDrop)
+							got := readCutChainKeys(t, handler, trace, names, reader.login, target, phase.stored, side == prioritySideDrop)
 							answered[reader.login+" "+target] = got
 							if !slices.Equal(got, want) {
 								t.Errorf("%s as %s on side %d answered %d issues, want %d: missing %v, extra %v", target, reader.name, side, len(got), len(want),
@@ -321,7 +329,7 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 					}
 				}
 			}
-			if !phase.filled {
+			if !phase.stored {
 				return
 			}
 			for _, reader := range readers[1:] {
@@ -360,7 +368,6 @@ func TestAStoredPriorityReadTestsTheSmallerSideOfTheStoredRows(t *testing.T) {
 	database := storetest.Open(t)
 	writeCutChains(t, database)
 	seedExec(t, database, "WIDE's padding at level 2", `update issues set priority = 2 where project_key = 'WIDE' and number > 4`)
-	recordV2ChainFills(t, database, true)
 	seedExec(t, database, "the planner's statistics of issue_resolved", `analyze issue_resolved`)
 
 	reads := []cutChainRead{
