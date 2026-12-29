@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -134,11 +133,7 @@ func TestDirectPlanSelectionFollowsTheQualifiedNeedWriterSchema(t *testing.T) {
 	task := graphTask("work", producer.need("work"))
 	withWriter := func(t *testing.T, version int) {
 		t.Helper()
-		restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, version))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(restore)
+		t.Cleanup(useManifestAsOf(t, version))
 	}
 
 	t.Run("staged need at version 25", func(t *testing.T) {
@@ -166,7 +161,7 @@ func TestDirectPlanSelectionFollowsTheQualifiedNeedWriterSchema(t *testing.T) {
 
 func useQualifiedPlanWriter(t *testing.T) {
 	t.Helper()
-	t.Cleanup(pmdoc.CreateStagedForTest())
+	t.Cleanup(createStaged(t))
 }
 
 func TestPlanDependencyConcurrentSelections(t *testing.T) {

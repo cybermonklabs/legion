@@ -519,6 +519,7 @@ go_test(
         "room_appends_test.go",
         "room_behind_head_hooks_test.go",
         "room_behind_head_test.go",
+        "room_catch_up_hooks_test.go",
         "room_catch_up_test.go",
         "room_change_hooks_test.go",
         "room_change_test.go",

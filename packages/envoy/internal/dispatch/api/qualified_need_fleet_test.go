@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -82,11 +81,7 @@ func seedHeldQualifiedNeed(t *testing.T, database *store.Store, consumer, produc
 
 func useQualifiedNeedWriterSchema(t *testing.T, version int) {
 	t.Helper()
-	restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, version))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(restore)
+	t.Cleanup(useManifestAsOf(t, version))
 }
 
 const missingQualifiedNeedActivation = "the deployment has not confirmed that every Dispatch process"

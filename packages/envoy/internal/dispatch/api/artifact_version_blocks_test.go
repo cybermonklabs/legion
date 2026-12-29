@@ -365,13 +365,21 @@ func requireCommittedFixture(t *testing.T, dir, name string, answer []byte, same
 	}
 }
 
-func manifestAsOf(t *testing.T, version int) []byte {
+// What changes the process's block manifest, which only the testhooks build can
+// (block_manifest_hooks_test.go).
+var (
+	// manifestAsOf answers the manifest that a build of an earlier schema version read.
+	manifestAsOf = func(t *testing.T, _ int) []byte { return needsManifestHooks[[]byte](t) }
+	// useManifestAsOf installs that manifest until the returned restore runs.
+	useManifestAsOf = func(t *testing.T, _ int) (restore func()) { return needsManifestHooks[func()](t) }
+	// createStaged makes the process create what its manifest only stages, until restore runs.
+	createStaged = func(t *testing.T) (restore func()) { return needsManifestHooks[func()](t) }
+)
+
+func needsManifestHooks[T any](t *testing.T) (none T) {
 	t.Helper()
-	manifest, err := pmdoc.ManifestAsOfForTest(version)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return manifest
+	t.Skip("changing the block manifest needs the testhooks build (pmdoc.UseManifestForTest, pmdoc.CreateStagedForTest)")
+	return none
 }
 
 const sizedPlanLists = " skills=\"[&#x22;developing-ci&#x22;]\" docs=\"[&#x22;README.md&#x22;]\""

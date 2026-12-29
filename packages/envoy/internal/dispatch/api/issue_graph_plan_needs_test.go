@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -20,16 +19,6 @@ type graphViewPlanNeed struct {
 	Issue     string `json:"issue"`
 	Task      string `json:"task"`
 	Reference string `json:"reference"`
-}
-
-// graphViewWriter installs the document writer schema of version until the returned restore runs.
-func graphViewWriter(t *testing.T, version int) func() {
-	t.Helper()
-	restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, version))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return restore
 }
 
 // graphViewPlanTuples reads every page of the root's Plan view as login and answers its tuples.
@@ -132,11 +121,11 @@ func TestIssueGraphViewsCarryStoredPlanNeeds(t *testing.T) {
 		wantStatus(t, "place the issue under the root", tour.serve(child.requestFor(t, http.MethodPatch, "",
 			tourPerson("alice"), map[string]any{"parent": root.Key})), http.StatusOK)
 	}
-	restore := graphViewWriter(t, 26)
+	restore := useManifestAsOf(t, 26)
 	wantStatus(t, "select a task that needs a task of the sibling and of an issue outside the tree",
 		tour.serve(waiter.selection(t, uuid.NewString(), 2, graphTask("work", target.need("work"), hidden.need("work")))), http.StatusOK)
 	restore()
-	t.Cleanup(graphViewWriter(t, 25))
+	t.Cleanup(useManifestAsOf(t, 25))
 	makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(hidden.issue.Key))
 	wantStatus(t, "the reader cannot open the private target", hidden.call(t, http.MethodGet, "", tourPerson("bob"), nil), http.StatusNotFound)
 
@@ -247,7 +236,7 @@ func TestIssueGraphViewsCarryStoredPlanNeeds(t *testing.T) {
 
 	// The waiter's next selected plan also needs mid and buried, both under target; buried's
 	// project then turns private. The task restates the hidden need, so the plan keeps it.
-	restoreLinks := graphViewWriter(t, 26)
+	restoreLinks := useManifestAsOf(t, 26)
 	wantStatus(t, "place buried under mid", tour.serve(buried.requestFor(t, http.MethodPatch, "",
 		tourPerson("alice"), map[string]any{"parent": mid.issue.Key})), http.StatusOK)
 	wantStatus(t, "place mid under target", tour.serve(mid.requestFor(t, http.MethodPatch, "",

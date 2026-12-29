@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 //nolint:paralleltest // The fixture enables the staged workspace attribute for the document writer.
@@ -16,7 +15,7 @@ func TestADocumentBackedTaskPlanUsesItsStoredDefectAndWorkspace(t *testing.T) {
 	rig := newCloseRig(t, "VCLQ")
 	rig.protectedMerge(t, 70)
 	receipt := rig.seedDefect(t)
-	t.Cleanup(pmdoc.CreateStagedForTest())
+	t.Cleanup(createStaged(t))
 	document := createIssueDocument(t, rig.handler, rig.issue, "plan.md", fmt.Sprintf(`:::plan_task{#repair role="implementer" workspace="worktree" fixes_defect="%s"}
 Repair the recorded defect in the delivered work.
 :::
