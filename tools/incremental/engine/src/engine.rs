@@ -151,6 +151,9 @@ enum Told {
 /// that the engine answered itself, and the places that it names.
 type SharedLists = HashMap<(String, Vec<String>), (Notes, Vec<NoteNo>, BTreeSet<String>)>;
 
+/// Nothing where the outputs of a unit are in their places, why it has to run, or why it can do neither.
+pub type Placed = std::result::Result<Option<Why>, String>;
+
 /// A unit that ended: how, its outputs, and what the engine itself saw of it.
 type Over = (Ran, BTreeMap<String, Kept>, Vec<Asked>);
 
@@ -1245,24 +1248,41 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// Notes the outputs of a unit that has its end.
-    fn settle_with(&mut self, unit: &str, outputs: BTreeMap<String, Kept>) {
+    /// Notes the outputs of a unit that has its end. Gives what was noted of it before.
+    fn settle_with(&mut self, unit: &str, outputs: BTreeMap<String, Kept>) -> Option<Settled> {
         if let Some(before) = self.settled.get(unit) {
             if before.outputs != outputs {
                 self.lists.made_another();
             }
             self.made.retain(|other| other != unit);
         }
-        let name: Rc<str> = unit.into();
+        self.note_made(unit, &outputs);
+        // A unit that can read them starts after the next decision, whose tick of the clock gives their moment.
+        self.settled.insert(unit.to_owned(), Settled { turn: self.turn, at: None, outputs })
+    }
+
+    /// Notes that this unit makes what is at the paths of these outputs.
+    fn note_made(&mut self, unit: &str, outputs: &BTreeMap<String, Kept>) {
+        let unit: Rc<str> = unit.into();
         for kept in outputs.values() {
             if let Kept::Path(path, _) = kept
                 && let Some(at) = self.world.places().at(path)
             {
-                self.made.insert(&at, &name);
+                self.made.insert(&at, &unit);
             }
         }
-        // A unit that can read them starts after the next decision, whose tick of the clock gives their moment.
-        self.settled.insert(unit.to_owned(), Settled { turn: self.turn, at: None, outputs });
+    }
+
+    /// Takes back that these units were settled ([`Engine::settle_with`]), each of which gave this.
+    fn unsettle(&mut self, units: HashMap<&str, Option<Settled>>) {
+        self.made.retain(|unit| !units.contains_key(unit));
+        for (unit, before) in units {
+            self.settled.remove(unit);
+            if let Some(before) = before {
+                self.note_made(unit, &before.outputs);
+                self.settled.insert(unit.to_owned(), before);
+            }
+        }
     }
 
     /// Why the result of this record may not be given to anybody.
@@ -1310,19 +1330,66 @@ impl<'a> Engine<'a> {
     /// settles the unit. Where that can no longer be done, the unit has to run. Where an output can not be put in its place,
     /// gives why: the unit can not be kept, and it does not run either.
     pub fn give(&mut self, unit: &str) -> Result<std::result::Result<Verdict, String>> {
+        let given = self.give_all(&[unit])?.pop();
+        let kept = self.held.get(unit).and_then(|held| held.kept.clone());
+        Ok(match given.zip(kept) {
+            Some((Ok(None), (observed_by, outputs))) => Ok(Verdict::Keep { observed_by, outputs }),
+            Some((Ok(Some(why)), _)) => Ok(Verdict::Run(why)),
+            Some((Err(why), _)) => Err(why),
+            None => return Err(Error::new(format!("{unit} has no result to give out"))),
+        })
+    }
+
+    /// The same for several units, one after the other: for each nothing where its result is given out, or why it has to
+    /// run, or why it can do neither.
+    ///
+    /// Whoever calls this starts nothing on one of these results before it has them all. So the withdrawals are looked at
+    /// before the first unit and after the last, and one that came in between counts for all: then none of them is given out.
+    pub fn give_all(&mut self, units: &[&str]) -> Result<Vec<Placed>> {
         let _span = profile::Span::new(profile::Class::Give);
-        let held = self.held.get(unit).and_then(|held| Some((held.number, held.kept.clone()?)));
-        let (number, (observed_by, outputs)) =
-            held.ok_or_else(|| Error::new(format!("{unit} has no result to give out")))?;
-        let withdrawn = || Why::Excluded("something was withdrawn since it was decided".to_owned());
-        if self.store.withdrawn()?.number != number {
-            return Ok(Ok(Verdict::Run(withdrawn())));
+        let withdrawn = || Ok(Some(Why::Excluded("something was withdrawn since it was decided".to_owned())));
+        let number = self.store.withdrawn()?.number;
+        let (mut given, mut before) = (Vec::with_capacity(units.len()), HashMap::new());
+        for unit in units {
+            let held = self.held.get(*unit).and_then(|held| Some((held.number, &held.kept.as_ref()?.1)));
+            let (decided, outputs) = held.ok_or_else(|| Error::new(format!("{unit} has no result to give out")))?;
+            if decided != number {
+                given.push(withdrawn());
+                continue;
+            }
+            let outputs = outputs.clone();
+            let placed = self.place(unit, &outputs);
+            if matches!(placed, Ok(None)) {
+                let was = self.settle_with(unit, outputs);
+                before.entry(*unit).or_insert(was);
+            }
+            given.push(placed);
         }
-        if let Some(why) = self.other_maker(unit, &outputs) {
-            return Ok(Ok(Verdict::Run(Why::Excluded(why))));
+        if self.store.withdrawn()?.number != number {
+            self.unsettle(before);
+            given.iter_mut().filter(|one| matches!(one, Ok(None))).for_each(|one| *one = withdrawn());
+            return Ok(given);
+        }
+        for (unit, _) in units.iter().zip(&given).filter(|(_, one)| matches!(one, Ok(None))) {
+            self.out.insert((*unit).to_owned(), number);
+            let Some(held) = self.held.get_mut(*unit) else { continue };
+            if let Some(record) = &held.record {
+                self.store.uses(record);
+            }
+            if let Some(again) = held.again.take() {
+                self.keep_later(again);
+            }
+        }
+        Ok(given)
+    }
+
+    /// Puts these outputs of a unit in their places. Gives what [`Engine::give_all`] gives for it.
+    fn place(&self, unit: &str, outputs: &BTreeMap<String, Kept>) -> Placed {
+        if let Some(why) = self.other_maker(unit, outputs) {
+            return Ok(Some(Why::Excluded(why)));
         }
         let mut is_back = false;
-        for (name, kept) in &outputs {
+        for (name, kept) in outputs {
             if let Kept::Path(path, content) = kept
                 && !self.world.has(path, content)
             {
@@ -1331,26 +1398,15 @@ impl<'a> Engine<'a> {
                 let at = self.world.places().at(path).filter(|_| self.world.places().is_below(path));
                 match at.map_or(Ok(false), |at| self.store.restore(content, &at)) {
                     Ok(true) => is_back = true,
-                    Ok(false) => return Ok(Ok(Verdict::Run(Why::OutputLost(name.clone())))),
-                    Err(error) => return Ok(Err(format!("its output {name} can not be put back: {error}"))),
+                    Ok(false) => return Ok(Some(Why::OutputLost(name.clone()))),
+                    Err(error) => return Err(format!("its output {name} can not be put back: {error}")),
                 }
             }
         }
-        if is_back && let Err(error) = self.clear_others(unit, &outputs) {
-            return Ok(Err(format!("a file of another result of it can not be taken away: {error}")));
+        if is_back && let Err(error) = self.clear_others(unit, outputs) {
+            return Err(format!("a file of another result of it can not be taken away: {error}"));
         }
-        if self.store.withdrawn()?.number != number {
-            return Ok(Ok(Verdict::Run(withdrawn())));
-        }
-        self.settle_with(unit, outputs.clone());
-        self.out.insert(unit.to_owned(), number);
-        if let Some(record) = self.held.get(unit).and_then(|held| held.record.as_ref()) {
-            self.store.uses(record);
-        }
-        if let Some(again) = self.held.get_mut(unit).and_then(|held| held.again.take()) {
-            self.keep_later(again);
-        }
-        Ok(Ok(Verdict::Keep { observed_by, outputs }))
+        Ok(None)
     }
 
     /// Takes away the files that other results of this unit left and that this one does not have: they are not what a run would

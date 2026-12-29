@@ -341,6 +341,10 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
         }
         let verdicts = self.engine.hold(&units)?;
+        let is_kept = |verdict: &Verdict| !matches!(verdict, Verdict::Run(_));
+        let kept = units.iter().zip(&verdicts).filter(|(_, verdict)| is_kept(verdict));
+        let kept: Vec<&str> = kept.map(|(unit, _)| unit.unit.as_str()).collect();
+        let mut given = self.engine.give_all(&kept)?.into_iter();
         for (unit, verdict) in units.into_iter().zip(verdicts) {
             let before = self.settled.get(&unit.unit).map(|one| &one.end);
             let has_made =
@@ -356,9 +360,9 @@ impl<'a, 'b> Drive<'a, 'b> {
                 Verdict::Keep { observed_by, .. } => End::Kept(observed_by),
                 Verdict::Restore { observed_by, .. } => End::Restored(observed_by),
             };
-            match self.engine.give(&unit.unit)? {
-                Ok(Verdict::Run(why)) => self.queue.push((unit, why)),
-                Ok(_) => self.end(&unit, kept)?,
+            match given.next().unwrap_or_else(|| Err("nobody said whether it is given out".to_owned())) {
+                Ok(None) => self.end(&unit, kept)?,
+                Ok(Some(why)) => self.queue.push((unit, why)),
                 Err(why) => self.end(&unit, End::Unplaced(why))?,
             }
         }
