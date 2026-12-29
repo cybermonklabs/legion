@@ -16,14 +16,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const OPENS: &str = "opens";
 
 /// Whether this user can read and write what is at `path` now, each with the number of the error where not. A directory on the
-/// way that is none, or that this user may not search, gives its own error.
+/// way that is none, or that this user may not search, gives its own error. A path that leads through a file is `no directory`,
+/// the word that the engine and the recorder say for it, and not its number.
 pub fn answer(path: &Path) -> Answer {
     let Ok(path) = CString::new(path.as_os_str().as_bytes()) else { return Answer::Unknown };
     let can = |mode| {
         // SAFETY: the path ends with a zero byte and lives until the call ends, which only reads it.
         match unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, libc::AT_EACCESS) } {
             0 => "yes".to_owned(),
-            _ => format!("error {}", io::Error::last_os_error().raw_os_error().unwrap_or_default()),
+            _ => match io::Error::last_os_error().raw_os_error().unwrap_or_default() {
+                libc::ENOTDIR => "no directory".to_owned(),
+                number => format!("error {number}"),
+            },
         }
     };
     Answer::Found(format!("to read: {}, to write: {}", can(libc::R_OK), can(libc::W_OK)))
@@ -125,7 +129,7 @@ mod tests {
         let dir = Dir::new("answers");
         assert_eq!(dir.says("file"), "to read: yes, to write: yes");
         assert_eq!(dir.says("none/x"), "to read: error 2, to write: error 2");
-        assert_eq!(dir.says("file/x"), "to read: error 20, to write: error 20");
+        assert_eq!(dir.says("file/x"), "to read: no directory, to write: no directory");
         if is_bound(&dir) {
             dir.mode("file", 0o444);
             assert_eq!(dir.says("file"), "to read: yes, to write: error 13");
@@ -162,7 +166,7 @@ mod tests {
         let began = dir.began();
         assert_eq!(dir.says("late/x"), "to read: error 2, to write: error 2");
         fs::write(dir.0.join("late"), "").unwrap();
-        assert_eq!(dir.says("late/x"), "to read: error 20, to write: error 20");
+        assert_eq!(dir.says("late/x"), "to read: no directory, to write: no directory");
         assert!(!began.is_missing_as_before("late/x"));
     }
 }

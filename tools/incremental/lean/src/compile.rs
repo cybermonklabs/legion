@@ -1377,7 +1377,7 @@ fn reads_of(
         }
         // The import header and the loader look where this program says. The module's own code can have a path from anywhere.
         let did = row[1].as_str();
-        if phases == "h" || !["open", "digest", "mmap", "exists", "readdir"].contains(&did) {
+        if phases == "h" {
             continue;
         }
         let name = project.name(Path::new(path)).display().to_string();
@@ -1385,8 +1385,9 @@ fn reads_of(
         // compile elsewhere reads here too.
         knows_place |= !Path::new(&name).is_absolute();
         let is_absent = state == "absent";
-        // That it is there, and the names in a directory, are in the other answer.
-        if !is_absent && ["exists", "readdir"].contains(&did) {
+        // That it is there, its bytes and the names in a directory are in the other answer, and so is that nothing is at a
+        // path; which error it was there is in none, whichever way the compile looked, the loader's `dlopen` among them.
+        if !is_absent && !["open", "digest", "mmap"].contains(&did) {
             continue;
         }
         let answer = opens::answer(&project.root.join(&name));

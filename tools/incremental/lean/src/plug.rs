@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 /// Goes up with each change of what a key means, of what a module's compile gets, or of what is recorded of it.
-const VERSION: &str = "3";
+const VERSION: &str = "4";
 
 /// How a module compiles: by the compiler, or in a test by taking the files that another build made ([`crate::taken`]).
 pub trait Compiler: Send + Sync {
