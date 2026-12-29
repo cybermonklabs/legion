@@ -679,6 +679,23 @@ def _copied(rule, attrs):
             copied[key] = list(value) if type(value) == "tuple" else value
     return copied
 
+def _library_sources(name, library):
+    """The srcs and embedsrcs given to the go_library `library`, as lists.
+
+    //bazel/go:library.bzl's go_library gives rules_go each of them as a select of its
+    control-patched copy, so the rule reads back a select here. The sources as given are on the
+    library's `<library>_control_sources` target (control_sources, bazel/control/defs.bzl).
+    """
+    srcs, embedsrcs = library["srcs"], library.get("embedsrcs") or []
+    if type(srcs) == "select" or type(embedsrcs) == "select":
+        given = native.existing_rule(library["name"] + "_control_sources")
+        if not given:
+            fail("%s: %s selects its sources and has no control_sources target to read them from" % (name, library["name"]))
+        srcs, embedsrcs = given["srcs"], given.get("embedsrcs") or []
+    if type(srcs) == "select" or type(embedsrcs) == "select":
+        fail("%s: %s selects its sources, so no fault can name the files it patches" % (name, library["name"]))
+    return {"srcs": list(srcs), "embedsrcs": list(embedsrcs)}
+
 def _patched_pick(name, fault, part, tree, originals):
     if not originals:
         return []
@@ -726,8 +743,10 @@ def go_fault_binaries(name, baseline, faults = {}, runfile_faults = {}, go_test 
         libraries[library["name"]] = library
         pending += [e for e in (library.get("embed") or []) if native.package_relative_label(e).name not in libraries]
     files = list(root["srcs"]) + list(root.get("embedsrcs") or [])
+    sources = {}
     for library in libraries.values():
-        files += list(library["srcs"]) + list(library.get("embedsrcs") or [])
+        sources[library["name"]] = _library_sources(name, library)
+        files += sources[library["name"]]["srcs"] + sources[library["name"]]["embedsrcs"]
     binaries = {}
     for fault, patch in faults.items():
         tree = "%s_%s_tree" % (name, fault)
@@ -735,8 +754,8 @@ def go_fault_binaries(name, baseline, faults = {}, runfile_faults = {}, go_test 
         for library in libraries.values():
             _go_library(
                 name = "%s_%s_%s" % (name, fault, library["name"]),
-                srcs = _patched_pick(name, fault, library["name"] + "_srcs", tree, library["srcs"]),
-                embedsrcs = _patched_pick(name, fault, library["name"] + "_embedsrcs", tree, library.get("embedsrcs")),
+                srcs = _patched_pick(name, fault, library["name"] + "_srcs", tree, sources[library["name"]]["srcs"]),
+                embedsrcs = _patched_pick(name, fault, library["name"] + "_embedsrcs", tree, sources[library["name"]]["embedsrcs"]),
                 embed = [_fault_target(name, fault, e) for e in (library.get("embed") or [])],
                 testonly = True,
                 visibility = ["//visibility:private"],
