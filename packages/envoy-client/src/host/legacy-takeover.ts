@@ -156,7 +156,6 @@ export type CommandDecision =
   | { readonly kind: "answered"; readonly command: Extract<CommandPayload, { state: "answered" }> }
   | { readonly kind: "result-not-known"; readonly command?: CommandPayload };
 
-/** Whether a command may start. One text of an attempt that has started keeps every other text of it from starting. */
 export function decideCommand(
   view: RecordView,
   identity: HandledIdentity,

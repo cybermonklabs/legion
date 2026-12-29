@@ -9,7 +9,6 @@ const LISTS = ["topics", "unfollowed", "unreleasedShortKeys"] as const;
 
 type FollowSets = Readonly<Record<(typeof LISTS)[number], Set<string>>>;
 
-/** What the records say of a session's follows: `state` is for its ledger, `position` for its relay consumer. */
 export interface SavedFollows {
   readonly state: LedgerState | undefined;
   readonly position: ConsumerDeliverySnapshot | undefined;
@@ -37,13 +36,6 @@ function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSet
   return next;
 }
 
-/**
- * Folds the follow and position records of one session, which several of its processes can have
- * written. A position holds only the times that its own process knows, so a topic that the session
- * still follows keeps its earlier time where a later position does not name it. A topic that was left
- * keeps its time until a position comes: a start finds by it a topic whose end was never saved. A topic
- * that no position named has no time, so nothing it is owed counts as too old.
- */
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
   let position: ConsumerDeliverySnapshot | undefined;
@@ -90,7 +82,6 @@ function stateOf({ topics, unfollowed, unreleasedShortKeys }: FollowSets): Ledge
   };
 }
 
-/** What one process changed in its follows since it last saved them, or nothing where they are the same. */
 export function followChange(
   saved: LedgerState | undefined,
   next: LedgerState

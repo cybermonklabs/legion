@@ -48,7 +48,6 @@ export type StopOutcome =
   | (Extract<NoDisplayOutcome, { reason: string }> & { readonly kind: "withdrawn" })
   | Extract<NoDisplayOutcome, { kind: "stop-not-known" }>;
 
-/** No answer of Dispatch about an attempt. `refused` says that Dispatch itself refused the read. */
 export class StopUnreadError extends Error {
   override readonly name = "StopUnreadError";
   readonly refused: boolean;

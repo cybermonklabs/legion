@@ -4,7 +4,6 @@ export type RepeatCase = {
   readonly name: string;
   readonly held: HandledIdentity;
   readonly next: HandledIdentity;
-  /** How long before `next` arrives the agent saw `held`. */
   readonly hours: number;
   readonly repeats: boolean;
 };
@@ -50,7 +49,6 @@ const RETRY: HandledIdentity = {
 const { dedupeKey: _postKey, ...KEYLESS_POST } = POST;
 const { dedupeKey: _retryKey, ...KEYLESS_RETRY } = RETRY;
 
-/** What a second copy is to a message that the agent saw. Every place that compares two copies answers these alike. */
 export const REPEAT_CASES: readonly RepeatCase[] = [
   {
     name: "one event by two routes",
