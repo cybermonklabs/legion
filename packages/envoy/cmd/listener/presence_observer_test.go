@@ -963,6 +963,31 @@ func TestAStreamReadThatARelayStartOvertakesRetiresNothingOfTheRelaysStream(t *t
 	rig.requireRemoved(t, 0)
 }
 
+// A read of the stream removes what lies below its first sequence only where the relay last pulled it
+// before the read began: 5 goes at once, while 6, which the relay pulls again during the read, and 7,
+// which it pulls then for the first time, wait for the next read. Control: a read that removes each of
+// them at once, or never.
+func TestAMessagePulledDuringAStreamReadWaitsForTheNextRead(t *testing.T) {
+	t.Parallel()
+	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 9})
+	const sessionID = "ses_presence_pulled"
+	rig.owe(sessionID, presenceStream, 5, 6)
+	rig.stream.during = func() { rig.owe(sessionID, presenceStream, 6, 7) }
+	rig.cycle(t)
+	if owed := rig.owedOf(sessionID); !slices.Equal(owed, []uint64{6, 7}) {
+		t.Errorf("after a read during which the relay pulled 6 and 7 it owes %v, want both", owed)
+	}
+	rig.requireRemoved(t, 1)
+	rig.stream.mu.Lock()
+	rig.stream.during = nil
+	rig.stream.mu.Unlock()
+	rig.cycle(t)
+	if owed := rig.owedOf(sessionID); len(owed) != 0 {
+		t.Errorf("after the next read the relay owes %v, want nothing", owed)
+	}
+	rig.requireRemoved(t, 3)
+}
+
 func TestTheHeldFirstSequenceFollowsTheStreamWithNoRegistration(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.team.presence-held"

@@ -534,7 +534,7 @@ func TestAFrontThatMovesDuringAJudgementIsToldOnce(t *testing.T) {
 
 // Each presence cycle holds the stream's front before its expiry walk begins, so a heartbeat that
 // comes while the walk runs is judged by the front of that cycle. The walk here takes its whole
-// budget: 30 s at the read of its place, and then the record of another running session until the
+// budget: 29 s at the read of its place, and then the record of another running session until the
 // budget ends the walk. The stream's front moves 1 s after one cycle's read, and the heartbeat 9 s
 // into the next cycle tells the gap. Where the walk had seen each message that left, the same
 // heartbeat tells none. Control: walk first, and the heartbeat still judges by the old front, so the
@@ -664,6 +664,76 @@ func TestAHeartbeatDuringACyclesExpiryWalkIsJudgedByThatCyclesFront(t *testing.T
 			requireCounts(t, met, want)
 		})
 	}
+}
+
+// A read of the stream removes no message that the relay pulled after the read began. The stream's
+// front stands at 9 when a cycle reads it. While that cycle's walk runs, the stream is restored under
+// its own identity with an earlier front, and a relay pulls a role message at 7 that the session
+// answers received. Once the cycle has ended, the session's done still completes the message and
+// sends its role receipt. Control: judge every message by that read, and the message counts as
+// removed from the stream, with no completion and no receipt.
+func TestAMessagePulledDuringTheExpiryWalkOutlivesTheFrontReadBeforeIt(t *testing.T) {
+	t.Parallel()
+	const holder, role, key = "ses_expiry_restored", "expiry-restored", "legion-outbox:88"
+	fake, reads, relay := clocktest.New(time.Now()), &knownLeaderReads{}, expiryRelay(t)
+	relay.relays.clock = fake
+	met := countOutcomes(relay)
+	rig := unwalkedExpiryRigOn(t, relay, session.WithKnownSessionBucketWrap(reads.wrap))
+	reads.open(t, rig.url)
+	rig.pass(t, 0)
+	rig.relays.setOwned(true)
+	for rig.storeBeside(t) < 9 {
+	}
+	rig.ageOut(t, 8)
+
+	walking, walked := make(chan struct{}), make(chan struct{})
+	reach, release := sync.OnceFunc(func() { close(walking) }), sync.OnceFunc(func() { close(walked) })
+	reads.arm(session.ExpiryWalkKey, func(ctx context.Context, _ int) error {
+		reach()
+		select {
+		case <-walked:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}, nil)
+	ctx, stop := context.WithCancel(context.Background())
+	due := fake.Now().Add(presenceInterval)
+	done := startPresenceObserver(ctx, rig.relays, streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client},
+		fake, presenceInterval, logging.New("test"))
+	t.Cleanup(func() {
+		release()
+		stop()
+		testwait.Receive(t, "the presence observer to stop", done)
+	})
+	fake.AwaitArmedAt(t, "the presence observer's first cycle", due)
+	fake.Set(due)
+	testwait.Receive(t, "the walk to read its place", walking)
+	if held := rig.deps.consumers.heldStream.Load(); held == nil || held.firstSeq != 9 {
+		t.Fatalf("UNKNOWN: the cycle left the listener holding %+v before its walk, want the front at 9", held)
+	}
+
+	recreateStream(t, rig.harness.client, true)
+	for range 6 {
+		rig.storeBeside(t)
+	}
+	standIn := startSessionStandIn(t, rig.url, holder, nil)
+	rig.join(t, holder)
+	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
+	seq := storeOwed(t, rig.relayRig, holder, item, header)
+	if seq != 7 {
+		t.Fatalf("UNKNOWN: the restored stream stored the role message at %d, want 7, below the front that the cycle read", seq)
+	}
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, item)
+	standIn.reply(frame, bus.RelayReplyReceived)
+	awaitCounts(t, met, outcomeCounts{openReceiptsMetric: 1})
+	release()
+	fake.AwaitArmedAt(t, "the presence cycle to end", due.Add(presenceInterval))
+	standIn.reply(frame, bus.RelayReplyDone)
+	awaitAcked(t, rig.consumers, holder, seq)
+	requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeDone): 1, openReceiptsMetric: 0, expirySeries(expiryStreamRemoved): 0})
+	requireReceipt(t, rig.relayRig, item, id, key, holder, role)
 }
 
 var errFrontUnread = errors.New("the stream's front was not read")

@@ -1159,6 +1159,9 @@ An owed message is a stored message the listener framed to a session and saw no 
 Each cycle reads the stream's identity, first sequence and `num_deleted` once, and then:
 
 1. An owed message below the first sequence was removed: it counts one `stream_removed`, with no message read, unless the relay acknowledged it, and then it counts nothing and stays in the record.
+   This judges only a message that the relay last pulled before the cycle's read of the stream began (`relayIdentity.pulled`).
+   The expiry walk runs between that read and this step, and a restore of the stream can bring a message below the old first sequence back meanwhile.
+   So a message pulled since then waits for an exact read of this cycle (step 3), or for the next cycle's read.
 
 2. With `num_deleted` at 0, every owed message at or above the first sequence is present, and the cycle reads nothing more.
    Under limits retention the stream discards new messages when it is full and its age limit removes the oldest first, so only a `DeleteMsg` or a purge of a subject makes a hole.
@@ -1166,7 +1169,7 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
    It covers neither envoy lane that a deployment can add to the stream (`streamFilterLanes`), so there the acknowledgement of the last consumer that wants a message removes it, from inside the stream too.
    The server counts every hole inside the stream in `num_deleted`, whatever made it.
 
-3. With `num_deleted` above 0, under either retention, the cycle selects the owed messages at or above the first sequence that the relay has not acknowledged and whose successful read is not cached since the first sequence or `num_deleted` last changed.
+3. With `num_deleted` above 0, under either retention, the cycle selects the owed messages at or above the first sequence, or pulled since the read of it began, that the relay has not acknowledged and whose successful read is not cached since the first sequence or `num_deleted` last changed.
    A read of a message the relay acknowledged counts nothing (step 4), so such a message stays in the gauge of the oldest owed message, and in the awaiting gauge where no receipt of it was counted, but takes none of the cycle's reads, and acknowledged messages never hold back the read of an unacknowledged one behind them.
    Reads are shared across sessions by stream and sequence, at most 256 a cycle.
    They go in sweeps, in the order of the sequences: a sweep reaches to the highest sequence owed when it began, each of its cycles goes on where the one before it stopped, and what comes later waits for the next sweep.
@@ -1218,7 +1221,7 @@ A cycle records every recipient of a message before the place passes it, so a li
 A known-session store that is closed, incomplete or unreadable holds the place, and so does a copy that has not caught up with its bucket when the walk begins: a store that names no session is no proof that nobody was owed the message.
 
 - **How far one cycle goes:** a cycle has a 40 s budget (`expiryWalkBudget`), walks in the first 30 s of it (`expiryWalkTime`) and keeps the rest for the calls that it has begun, for saving the place and for the sessions the listener runs.
-  The cycle's read of the stream's state goes before it and takes at most 5.25 s, so the walk ends 14 s or more before the next presence cycle.
+  The cycle's read of the stream's state goes before it and takes at most 5.25 s.
   The exact reads of the presence observer follow the walk, and have no time limit of their own.
   The walk stops at any recipient, and the place moves through the last message whose recipients are all recorded, whether the budget, an error or the last old message ended the walk.
   A message with more recipients than one cycle records holds the place for several cycles, and each of them goes on from the recipients the last one left: the walk records the recipients of each 4 floors that it reads before it reads the next ones.

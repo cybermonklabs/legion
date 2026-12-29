@@ -29,8 +29,7 @@ const (
 
 // The walk starts no message after expiryWalkTime, which is 30,000 numbers in a cycle at the pace of the reads by
 // number. A call that it has begun ends within expiryWalkCalls, and expiryWalkBudget leaves the records of the running
-// sessions the last 5 s and more. It follows the presence observer's read of the stream's state, which takes at most
-// 5.25 s, so it ends 14 s or more before the observer's next cycle.
+// sessions the last 5 s and more. It follows the presence observer's read of the stream's state.
 const (
 	expiryWalkTime   = 30 * time.Second
 	expiryWalkCalls  = expiryWalkTime + 5*time.Second

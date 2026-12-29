@@ -296,7 +296,7 @@ type sessionRelays struct {
 	judgingAnswers  map[string]bool
 	lines           inflight
 	streamStarts    map[string]uint64
-	lastStreamStart uint64
+	presenceReads   uint64
 	runStarts       uint64
 
 	gaps                 gapNotices

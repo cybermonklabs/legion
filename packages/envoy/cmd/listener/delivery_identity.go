@@ -122,6 +122,7 @@ type relayIdentity struct {
 	entry, entries uint32
 	forgotten      []*relayToken
 	lastCopySent   bool
+	pulled         uint64
 }
 
 type seqRanges []seqRange
@@ -440,6 +441,7 @@ func (r *relayRecord) stillFramesLocked(streamID string) bool {
 func (m *sessionRelays) identityLocked(record *relayRecord, key relayIdentityKey) *relayIdentity {
 	m.floorPassedLocked(record, key)
 	if identity, ok := record.identities[key]; ok {
+		identity.pulled = m.presenceReads
 		return identity
 	}
 	if done := record.done[key.streamID]; done != nil && done.contains(key.seq) {
@@ -451,7 +453,7 @@ func (m *sessionRelays) identityLocked(record *relayRecord, key relayIdentityKey
 	if record.identities == nil {
 		record.identities = map[relayIdentityKey]*relayIdentity{}
 	}
-	identity := &relayIdentity{key: key}
+	identity := &relayIdentity{key: key, pulled: m.presenceReads}
 	record.identities[key] = identity
 	return identity
 }
