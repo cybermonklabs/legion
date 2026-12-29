@@ -1254,6 +1254,19 @@ func (names *keyedNames) object(t *testing.T, id string) string {
 		}
 	}
 	slices.Sort(holders)
+	if strings.Contains(t.Name(), "TestEveryKeyedWriteLandsOnceThroughARetry14") {
+		for _, state := range []keyedState{names.after, names.before} {
+			for _, row := range state.rows["user_threads"] {
+				var thread struct {
+					ID string `json:"thread_id"`
+				}
+				if json.Unmarshal([]byte(row), &thread) == nil && thread.ID == id {
+					t.Logf("KEYED_THREAD_HOLDERS %s", strings.Join(holders, "\n"))
+					break
+				}
+			}
+		}
+	}
 	digest := sha256.Sum256([]byte(strings.Join(holders, "\n")))
 	name := fmt.Sprintf("<object %x>", digest[:6])
 	names.objects[id] = name
