@@ -7,7 +7,6 @@ use crate::plugin::WithoutRun;
 use crate::store::Record;
 use crate::{Early, Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -197,11 +196,14 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
 fn unordered(engine: &Engine, plan: &Plan, now: &mut BTreeMap<String, Now>) {
     let is_settled = |is: &Now| matches!(is, Now::Holds(_) | Now::Restores(..) | Now::Unplaced(_));
     let places = |unit: &str| engine.places_of(unit, plan.unit(unit).map_or(&[][..], |unit| &unit.writes));
-    let mut writes: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut writes = engine.writes();
     for (unit, _) in now.iter().filter(|(_, is)| !is_settled(is)) {
         for place in places(unit) {
-            writes.entry(place).or_insert_with(|| unit.clone());
+            writes.add(&place, unit);
         }
+    }
+    if !engine.may_read_at(&writes) {
+        return;
     }
     while !writes.is_empty() {
         let held = now.iter().filter(|(_, is)| matches!(is, Now::Holds(_) | Now::Restores(..)));
@@ -212,7 +214,7 @@ fn unordered(engine: &Engine, plan: &Plan, now: &mut BTreeMap<String, Now>) {
         }
         for (unit, by) in found {
             for place in places(&unit) {
-                writes.entry(place).or_insert_with(|| unit.clone());
+                writes.add(&place, &unit);
             }
             now.insert(unit, Now::Waits(by));
         }

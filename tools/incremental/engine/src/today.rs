@@ -476,6 +476,14 @@ impl Today {
         false
     }
 
+    /// Every question on which an answer of the plug-in rests, for whoever asks: each to which
+    /// [`Today::rests_on_or_layered`] can come from another question, and more.
+    pub fn rested<'s>(&'s self, facts: &'s crate::facts::Facts) -> impl Iterator<Item = QuestionNo> + 's {
+        let under = self.found.values().filter_map(|found| found.under.as_deref()).flatten().copied();
+        let notes = self.layers.values().flat_map(|layer| layer.notes.iter());
+        under.chain(notes.map(|note| facts.notes.get(*note).question))
+    }
+
     /// [`Today::rests_on`], also through the layers that the store kept, for an answer that a layer gave in this attempt
     /// and that nobody found anew: what that layer rests on.
     pub fn rests_on_or_layered(

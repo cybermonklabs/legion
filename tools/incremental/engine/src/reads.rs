@@ -93,6 +93,8 @@ pub struct Reads {
     above: HashMap<PathBuf, Above>,
     /// How many questions were compared with the outputs.
     compared: usize,
+    /// Whether a call left the questions of its units out, as nobody made anything yet.
+    left_out: bool,
 }
 
 impl Reads {
@@ -112,6 +114,7 @@ impl Reads {
         units.iter().for_each(|unit| self.take_writes(world, unit));
         let mut reads = BTreeMap::new();
         if self.made.is_empty() {
+            self.left_out |= !units.is_empty();
             return reads;
         }
         let looks = world.looks_number();
@@ -160,6 +163,14 @@ impl Reads {
         makers.for_each(|maker| self.take(store, world, maker));
         let falls: BTreeSet<MakerNo> = self.falls(at).into_iter().map(|maker| maker & !SAID).collect();
         falls.into_iter().map(|maker| self.makers.get(maker).clone()).collect()
+    }
+
+    /// Each question that a record of a unit of an earlier call asks, with where it asks where that was worked out with the
+    /// looks of now. `None` where a call left the questions of its units out.
+    pub fn asked<'s>(&'s self, world: &World) -> Option<impl Iterator<Item = (QuestionNo, Option<Option<&'s At>>)>> {
+        let now = world.looks_number().filter(|now| Some(*now) == self.looks);
+        let is_now = move |one: &Compared| now.is_some() && one.turn == self.turn;
+        (!self.left_out).then(|| self.of.iter().map(move |(no, one)| (*no, is_now(one).then_some(one.at.as_ref()))))
     }
 
     /// How many questions were compared with the outputs of the project, each time that it was done.

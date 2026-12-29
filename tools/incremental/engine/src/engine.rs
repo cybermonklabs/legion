@@ -19,8 +19,11 @@ use crate::today::{
 use crate::world::{self, At, Moment, Since, Stamps, WRITTEN_TO, Ways, World};
 use crate::{Early, Error, On, Result, foreseen};
 use serde::de::DeserializeOwned;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::ops::Bound;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -1834,7 +1837,7 @@ impl<'a> Engine<'a> {
         let older = self.store.older(unit).iter().take(OLDER);
         let records = self.store.records(unit).iter().chain(older);
         let rest = |rest: &Question| World::answers(rest).then(|| self.world.foreseen_by(rest)).flatten();
-        self.find_asked(unit, records, |question| self.world.untold(question), rest)
+        self.find_asked(unit, records, |_, question| self.world.untold(question), |_, question| rest(question))
     }
 
     /// Where a run of this unit writes: the places of the outputs that its results name, also where an output that is a link
@@ -1851,22 +1854,28 @@ impl<'a> Engine<'a> {
         at.flat_map(|at| ways.of_output(&at).as_output().map(Path::to_owned).collect::<Vec<_>>()).collect()
     }
 
+    /// No places yet where units write, for [`Engine::reads_from`].
+    pub fn writes(&self) -> Writes<'_> {
+        Writes { at: BTreeMap::new(), ways: RefCell::new(Ways::new(&self.world)), found: RefCell::default() }
+    }
+
+    /// Whether a question that a record of a unit asks, or on which an answer of the plug-in rests, can ask about one of these
+    /// places. Where none can, [`Engine::reads_from`] finds nothing for any unit, and nothing is compared unit by unit.
+    pub fn may_read_at(&self, writes: &Writes) -> bool {
+        let Some(asked) = self.reads.asked(&self.world) else { return true };
+        let facts = &self.store.facts;
+        let falls = |no: QuestionNo| !writes.of(no, facts.questions.get(no)).is_empty();
+        let mut asked = asked.map(|(no, at)| at.map_or_else(|| falls(no), |at| at.is_some_and(|at| writes.falls(at))));
+        asked.any(|falls| falls) || self.today.rested(facts).any(falls)
+    }
+
     /// The unit, of those that write at these places (`writes`), at whose output the record of this unit asks about a path,
     /// itself or through what an answer of the plug-in rests on. The plan orders a unit only by the paths that its records
     /// ask about themselves ([`Reads`]), so nothing orders these two: the run decides this unit before that one writes
     /// there, or after.
-    pub fn reads_from(&self, unit: &str, writes: &BTreeMap<PathBuf, String>) -> Option<String> {
-        let ways = std::cell::RefCell::new(Ways::new(&self.world));
-        let other = |by: &&String| *by != unit;
-        let writer = |question: &Question| {
-            // Where it asks, through links: a write at that place or above it, or below it where it asks about that too.
-            let at = ways.borrow_mut().of(question)?;
-            at.places().find_map(|(place, has_below)| {
-                let mut above = place.ancestors().filter_map(|above| writes.get(above));
-                let below = writes.range(place.to_owned()..).take_while(|(one, _)| one.starts_with(place));
-                above.find(other).or_else(|| below.map(|(_, by)| by).filter(|_| has_below).find(other)).cloned()
-            })
-        };
+    pub fn reads_from(&self, unit: &str, writes: &Writes) -> Option<String> {
+        let writer =
+            |no: QuestionNo, question: &Question| writes.of(no, question).iter().find(|by| *by != unit).cloned();
         match self.used(unit) {
             Some(record) => self.find_asked(unit, std::iter::once(&record), writer, writer),
             None => {
@@ -1882,8 +1891,8 @@ impl<'a> Engine<'a> {
         &self,
         unit: &str,
         records: impl Iterator<Item = &'r Rc<Record>>,
-        asked: impl Fn(&Question) -> Option<T>,
-        rest: impl Fn(&Question) -> Option<T>,
+        asked: impl Fn(QuestionNo, &Question) -> Option<T>,
+        rest: impl Fn(QuestionNo, &Question) -> Option<T>,
     ) -> Option<T> {
         let facts = &self.store.facts;
         let asker = self.held.get(unit).and_then(|held| held.asker);
@@ -1892,11 +1901,11 @@ impl<'a> Engine<'a> {
         questions.into_iter().find_map(|number| {
             let question = facts.questions.get(number);
             if World::answers(question) {
-                return asked(question);
+                return asked(number, question);
             }
-            let by = std::cell::RefCell::new(None);
+            let by = RefCell::new(None);
             self.today.rests_on_or_layered(facts, asker, number, |one| {
-                let Some(found) = rest(facts.questions.get(one)) else { return false };
+                let Some(found) = rest(one, facts.questions.get(one)) else { return false };
                 by.borrow_mut().get_or_insert(found);
                 true
             });
@@ -2796,5 +2805,61 @@ fn is_in_part(question: &Question, parts: &[InPart]) -> bool {
             is_below(path) || parts.iter().any(|(part, start)| *start && part == path)
         }
         _ => false,
+    }
+}
+
+/// Where the units that can run in this run write, each place with the first of them that writes there
+/// ([`Engine::reads_from`]). While no place is added, what was found at each question serves the next unit that asks it,
+/// and so does the way of each directory: nothing is written meanwhile.
+pub struct Writes<'e> {
+    /// Each place by the bytes of its path, as [`Path::components`] gives it.
+    at: BTreeMap<Vec<u8>, String>,
+    ways: RefCell<Ways<'e>>,
+    found: RefCell<HashMap<QuestionNo, Rc<[String]>>>,
+}
+
+impl Writes<'_> {
+    /// Adds a place where this unit writes, unless another one was added there first.
+    pub fn add(&mut self, place: &Path, unit: &str) {
+        if let std::collections::btree_map::Entry::Vacant(vacant) = self.at.entry(place.as_os_str().as_bytes().to_vec())
+        {
+            vacant.insert(unit.to_owned());
+            self.found.get_mut().clear();
+        }
+    }
+
+    /// Whether there is no place.
+    pub fn is_empty(&self) -> bool {
+        self.at.is_empty()
+    }
+
+    /// The units that write where this question asks, through links, nearest first: at each of its places or above it, or
+    /// below it where it asks about that too.
+    fn of(&self, no: QuestionNo, question: &Question) -> Rc<[String]> {
+        if let Some(found) = self.found.borrow().get(&no) {
+            return found.clone();
+        }
+        let at = self.ways.borrow_mut().of(question);
+        let found: Rc<[String]> = at.as_ref().map_or_else(Vec::new, |at| self.writers(at).cloned().collect()).into();
+        self.found.borrow_mut().insert(no, found.clone());
+        found
+    }
+
+    /// Whether a unit writes where a question asks that asks there.
+    fn falls(&self, at: &At) -> bool {
+        self.writers(at).next().is_some()
+    }
+
+    /// The units that write where a question asks that asks there, nearest first.
+    fn writers<'s>(&'s self, at: &'s At) -> impl Iterator<Item = &'s String> + 's {
+        at.places().flat_map(move |(place, has_below)| {
+            let above = place.ancestors().filter_map(|above| self.at.get(above.as_os_str().as_bytes()));
+            let bytes = place.as_os_str().as_bytes();
+            let below = self.at.range::<[u8], _>((Bound::Included(bytes), Bound::Unbounded));
+            let below = below.take_while(move |(one, _)| has_below && one.starts_with(bytes));
+            // The bytes of a path that only begins as this one does sort among those below it.
+            let below = below.filter(move |(one, _)| one.len() > bytes.len() && one[bytes.len()] == b'/');
+            above.chain(below.map(|(_, by)| by))
+        })
     }
 }
