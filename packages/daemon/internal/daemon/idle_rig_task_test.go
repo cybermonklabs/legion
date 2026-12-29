@@ -73,7 +73,8 @@ func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/workflow" && len(w.givenTo(key)) != 0:
 		w.serveWorkflow(key, rw, req)
 	case req.Method == http.MethodPost && key != "" && w.releaseOf(key, req.URL.Path) != "":
-		w.closeRelease(key, w.releaseOf(key, req.URL.Path), rw, req)
+		task, operation, _ := strings.Cut(w.releaseOf(key, req.URL.Path), " ")
+		w.answerRelease(key, task, operation, rw, req)
 	default:
 		w.rig.board.ServeHTTP(rw, req)
 	}
@@ -88,19 +89,24 @@ func (w *idleRigTaskWork) releaseOf(key, path string) string {
 	if !split || operation != "close" && operation != "open" || len(w.givenTo(key)) == 0 {
 		return ""
 	}
-	return task
+	return task + " " + operation
 }
 
-func (w *idleRigTaskWork) closeRelease(key, task string, rw http.ResponseWriter, req *http.Request) {
-	var closed dispatch.TaskReleaseClose
-	if err := json.NewDecoder(req.Body).Decode(&closed); err != nil {
-		w.rig.t.Errorf("decode the release of the %s task of %s: %v", task, key, err)
+func (w *idleRigTaskWork) answerRelease(key, task, operation string, rw http.ResponseWriter, req *http.Request) {
+	var asked struct {
+		ReleaseID string `json:"release_id"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&asked); err != nil {
+		w.rig.t.Errorf("decode the %s of the release of the %s task of %s: %v", operation, task, key, err)
 		rw.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	at := time.Now().UTC()
-	writeOutsideTaskTestJSON(w.rig.t, rw, dispatch.TaskRelease{Task: task, ReleaseID: cmp.Or(closed.ReleaseID, uuid.NewString()),
-		ClosedAt: &at, Launches: []dispatch.TaskLaunchEnd{}})
+	answer := dispatch.TaskRelease{Task: task, ReleaseID: cmp.Or(asked.ReleaseID, uuid.NewString()), Launches: []dispatch.TaskLaunchEnd{}}
+	if operation == "close" {
+		at := time.Now().UTC()
+		answer.ClosedAt = &at
+	}
+	writeOutsideTaskTestJSON(w.rig.t, rw, answer)
 }
 
 func (w *idleRigTaskWork) confirmLaunch(issue string, rw http.ResponseWriter, req *http.Request) {
@@ -196,6 +202,7 @@ func (r *idleWakeRig) tookItsDelivery() func(api.OperatorClaim) bool {
 		r.t.Fatalf("read the claims holding the delivery of a task launch: %v", err)
 	}
 	return func(c api.OperatorClaim) bool {
-		return c.Pending == nil || held[string(c.Token)] && idleRigWorking(c)
+		return c.Pending == nil || held[string(c.Token)] &&
+			(idleRigWorking(c) || c.State == string(api.ClaimQueued) && c.Locator == nil)
 	}
 }
