@@ -13,21 +13,21 @@ import (
 
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func endSnippetAuthority(t *testing.T, rig *snippetAuthorityRig, change store.GitHubAuthorityChange, browser bool) {
+func endSnippetAuthority(t *testing.T, rig *snippetAuthorityRig, change github.AuthorityChange, browser bool) {
 	t.Helper()
 	tx, err := rig.database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(t.Context())
-	if _, err := store.EndGitHubAuthority(t.Context(), tx, change); err != nil {
+	if _, err := github.EndAuthority(t.Context(), tx, change); err != nil {
 		t.Fatal(err)
 	}
 	if browser {
@@ -74,7 +74,7 @@ func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, serve
 		}
 		return conn, err
 	}}
-	wake := hub.Wake(store.GitHubAuthorityChannel)
+	wake := hub.Wake(github.AuthorityChannel)
 	hub.OnConnected(func() { connected <- struct{}{} })
 	hub.OnDisconnected(func() { disconnected <- struct{}{} })
 	hubDone, loopDone := make(chan struct{}), make(chan struct{})
@@ -145,7 +145,7 @@ func TestGitHubAuthorityEventHintEvictsBothProcessesAndReachesBrowserRelay(t *te
 		t.Fatal(err)
 	}
 	defer subscription.cancel()
-	endSnippetAuthority(t, rig, store.GitHubAuthorityChange{RepositoryIDs: []int64{3130}}, true)
+	endSnippetAuthority(t, rig, github.AuthorityChange{RepositoryIDs: []int64{3130}}, true)
 	for _, served := range rig.servers {
 		awaitSnippetEviction(t, served)
 	}
@@ -179,7 +179,7 @@ func TestGitHubAuthorityEventMissedHintUsesDurableStateAndReconnectCatchup(t *te
 	rig.github.mu.Lock()
 	rig.github.visibility = "PRIVATE"
 	rig.github.mu.Unlock()
-	endSnippetAuthority(t, rig, store.GitHubAuthorityChange{RepositoryIDs: []int64{3130}}, false)
+	endSnippetAuthority(t, rig, github.AuthorityChange{RepositoryIDs: []int64{3130}}, false)
 	for process := range rig.servers {
 		answer, body := snippetAnswer(t, rig.response(t, process, "alice", snippetBranchHead, "main.go"))
 		requireNoSnippet(t, "durable invalidation with no notification listener", answer, body)
@@ -208,7 +208,7 @@ func TestGitHubAuthorityEventHeldPublicAnswerCannotRestoreAuthority(t *testing.T
 	rig.github.mu.Lock()
 	rig.github.visibility = "PRIVATE"
 	rig.github.mu.Unlock()
-	endSnippetAuthority(t, rig, store.GitHubAuthorityChange{RepositoryIDs: []int64{3130}}, false)
+	endSnippetAuthority(t, rig, github.AuthorityChange{RepositoryIDs: []int64{3130}}, false)
 	release()
 	answer, body := snippetAnswer(t, testwait.Receive(t, "held answer after event", responses))
 	requireNoSnippet(t, "held PUBLIC answer invalidated by numeric repository id", answer, body)
