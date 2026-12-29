@@ -39,7 +39,7 @@ func (r Route) Handled() bool { return r.route.Handler != nil }
 func (r Route) HandlerKey() HandlerKey { return r.route.handlerKey }
 
 // Bindings is the routes module api serves on a server built with deps: its rows at each version
-// they are served at and, with Deps.TestHooksEnabled, its test hooks.
+// they are served at and, with Deps.TestHooks on, its test hooks.
 func Bindings(deps Deps) []Route { return registryRoutes(deps, moduleAPI) }
 
 // V1LegacyBindings is the routes module v1legacy serves: the frozen /api/v1 route files.
