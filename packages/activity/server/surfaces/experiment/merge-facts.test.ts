@@ -566,6 +566,84 @@ describe("the merge facts step, through a recording store", () => {
     expect(counts(await refreshed(model(), store))).toEqual({ merges: 1, proofs: 1, unknown: 0 });
   });
 
+  test.each([
+    ["the larger name first", "acme/renamed", "acme/Original", "two-launch-1"],
+    ["the smaller name first", "acme/Original", "acme/renamed", "one-launch-1"],
+  ])(
+    "uses the minimum repository name per revision with %s",
+    async (_, earlierName, laterName, expectedRun) => {
+      const one = { repo: earlierName };
+      const two = { experimentId: "exp-two", runKey: "two-launch-1", repo: laterName };
+      const otherRevision = { repo: "acme/Independent", registrationVersion: "2" };
+      const scope = [experiment, "exp-two"];
+      const { store } = answering({
+        [experiment]: [
+          coverage(one),
+          coverage(otherRevision),
+          mergeRow("renamed-merge", 7, "2026-12-25 10:00:00.000", one),
+          mergeRow("separate-merge", 8, "2026-12-25 11:00:00.000", otherRevision),
+          { ...commitRow("renamed-push", "direct", "2026-12-25 12:00:00.000"), ...one },
+        ],
+        "exp-two": [
+          coverage(two),
+          mergeRow("renamed-merge", 7, "2026-12-25 10:00:00.000", two),
+          { ...commitRow("renamed-push", "direct", "2026-12-25 12:00:00.000"), ...two },
+        ],
+      });
+      using db = model(scope);
+      const delivered = await refreshed(db, store, { scope });
+      expect({
+        ...counts(delivered),
+        pulls: delivered.pulls.map(({ repo, repositoryId, runKey, sha, number, kind }) => ({
+          repo,
+          repositoryId,
+          runKey,
+          sha,
+          number,
+          kind,
+        })),
+        commits: delivered.commits.map(({ repo, repositoryId, runKey, sha, kind }) => ({
+          repo,
+          repositoryId,
+          runKey,
+          sha,
+          kind,
+        })),
+      }).toEqual({
+        merges: 2,
+        proofs: 2,
+        unknown: 0,
+        pulls: [
+          {
+            repo: "acme/Original",
+            repositoryId: 4001,
+            runKey: expectedRun,
+            sha: "renamed-merge",
+            number: 7,
+            kind: "proof",
+          },
+          {
+            repo: "acme/Independent",
+            repositoryId: 4001,
+            runKey: "one-launch-1",
+            sha: "separate-merge",
+            number: 8,
+            kind: "proof",
+          },
+        ],
+        commits: [
+          {
+            repo: "acme/Original",
+            repositoryId: 4001,
+            runKey: expectedRun,
+            sha: "renamed-push",
+            kind: "proof",
+          },
+        ],
+      });
+    }
+  );
+
   test("two experiments of one scope sharing a repository and a pull request count it once", async () => {
     const two = { experimentId: "exp-two", runKey: "two-launch-1" };
     const { store } = answering({

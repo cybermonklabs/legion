@@ -542,7 +542,11 @@ function byRevision(facts: readonly FactRow[], kind: FactRow["kind"]) {
     const key = JSON.stringify([fact.repositoryId, fact.sha]);
     revisions.set(key, [...(revisions.get(key) ?? []), fact]);
   }
-  return [...revisions.values()] as [FactRow, ...FactRow[]][];
+  const groups = [...revisions.values()] as [FactRow, ...FactRow[]][];
+  return groups.map((group) => ({
+    group,
+    fact: group.reduce((minimum, row) => (row.repo < minimum.repo ? row : minimum)),
+  }));
 }
 
 /**
@@ -639,13 +643,14 @@ export function readMerges(
     .all({ ids: idList, project: savedProject });
 
   const files = filesOf(db, idList, savedProject);
-  const revisions = byRevision(facts, "merge").map((group) => {
+  const revisions = byRevision(facts, "merge").map(({ group, fact }) => {
     const times = new Set(group.map((fact) => fact.mergedAt));
     const numbers = new Set(group.map((fact) => fact.number));
     const [number] = numbers.size === 1 ? [...numbers] : [null];
     const [mergedAt] = times.size === 1 ? [...times] : [null];
     return {
       group,
+      fact,
       number: number ?? null,
       mergedAt: mergedAt ?? null,
       matched:
@@ -664,8 +669,8 @@ export function readMerges(
     number,
     { revisions: number; inWindow: boolean; missingCandidates: string | null }
   >();
-  for (const { group, mergedAt } of revisions) {
-    const { repositoryId, repo } = group[0];
+  for (const { group, fact, mergedAt } of revisions) {
+    const { repositoryId, repo } = fact;
     const inWindow = mergedAt !== null && mergedAt >= firstPoint && mergedAt < to;
     const candidates = new Set(
       group.flatMap(({ candidateNumbers }) => JSON.parse(candidateNumbers ?? "[]") as number[])
@@ -712,8 +717,7 @@ export function readMerges(
   };
   const pulls = revisions
     .filter(({ mergedAt }) => mergedAt !== null && mergedAt >= firstPoint && mergedAt < to)
-    .map(({ group, number, mergedAt, matched }) => {
-      const [fact] = group;
+    .map(({ group, fact, number, mergedAt, matched }) => {
       const { kind, gap } = matched
         ? agreedKind(group, files)
         : { kind: "unknown" as const, gap: "attribution" as const };
@@ -739,8 +743,7 @@ export function readMerges(
 
   const direct: Delivered["commits"] = [];
   const unresolvedDays = new Set<number | null>();
-  for (const group of byRevision(facts, "commit")) {
-    const [fact] = group;
+  for (const { group, fact } of byRevision(facts, "commit")) {
     const times = new Set(group.map((each) => each.committedAt));
     const [committedAt] = times.size === 1 ? [...times] : [null];
     const at = committedAt ?? null;
