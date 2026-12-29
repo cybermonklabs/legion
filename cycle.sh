@@ -46,7 +46,7 @@ R=Z_REPLAY=$RP
 do_trees() { true; }
 ready() { local mt mb was ph; git fetch -q --no-tags $URL refs/heads/main && mt=$(git rev-parse FETCH_HEAD); git fetch -q --no-tags $URL $H; mb=$(git merge-base $mt $H) || return 1; B=$M; git merge-base --is-ancestor $mb $M || B=$mb
   local landed=$(git log --first-parent --format='%H %s' $M..$mt 2>/dev/null | grep -F '(#15601)' | tail -1 | cut -c1-40); if [ -n "$landed" ] && git merge-base --is-ancestor $landed $B; then B=$(git rev-parse $landed^); echo "NAMED REFERENCE: #15601 is on main as $landed, so answers are compared with the last main before it"; fi
-  echo "NAMED ROUND $T, fixture $F: head $H of $BRANCH, which holds main at $mb; answers are compared with main $B; kit $KITSHA; $(date -u +%T)"
+  plans; echo "NAMED ROUND $T, fixture $F: head $H of $BRANCH, which holds main at $mb; answers are compared with main $B; kit $KITSHA; $(date -u +%T)"
   ph=$(cat $L/probe/*.go | sha256sum | cut -c1-12); was=$(cat $S/base 2>/dev/null); if [ "$was" != "$B $ph" ] || [ ! -e /work/tmp/bins/exact.test ]; then tree base $B && tree exact $B && echo "$B $ph" > $S/base || return 1; fi; migrate base || return 1
   [ "$(cat $S/tree-rank 2>/dev/null)" = "$H $B $ph" ] || { tree rank $H && echo "$H $B $ph" > $S/tree-rank || return 1; }; migrate rank || return 1
   if [ -n "$P" ]; then git fetch -q --no-tags $URL $P; [ "$(cat $S/tree-par 2>/dev/null)" = "$P $B $ph" ] || { tree par $P && echo "$P $B $ph" > $S/tree-par || P=; }; fi; [ -z "$P" ] || migrate par || P=
@@ -74,7 +74,7 @@ twice() { local side=$1 port=$2; shift 2; serve $side $side $port $R "$@" || ret
 ports() { [ -e $L/TWO ] && echo "$1+$(($1 + 10))" || echo $1; }
 decided() { local side=$1 port=$2 name=$3; shift 3; twice $side $port "$@" || return 1; lane 8 $name-at8 3 $side=$(ports $port); if ! judge $side $name-at8 8:$O/$name-at8.jsonl; then
     grep -q 'FAIL.*\(p95\|p99\|failed\|degraded\)' <(python3 $L/verdict.py search $O/$T-rows.json $O/$T-count.jsonl $side 8:$O/$name-at8.jsonl) && { lane 5 $name-at5 3 $side=$(ports $port); judge $side $name-at5 8:$O/$name-at8.jsonl 5:$O/$name-at5.jsonl; }; fi; down; true; }
-plans() { local d f; for d in $O/explain-*; do f=$O/plans-${d##*/explain-}.tar; [ -d $d ] && [ ! -e $f ] && [ -n "$(ls $d)" ] && tar cf $f -C $d . && emit $f; done; true; }
+plans() { local d f; for d in $O/explain-*; do f=$O/plans-${d##*/explain-}.tar; [ -d $d ] && [ ! -e $f ] && [ -n "$(ls $d)" ] && tar cf $f -C $d . && emit $f; done; for f in $O/*-records.tsv; do [ -s $f ] && [ ! -e $f.sent ] && emit $f && touch $f.sent; done; true; }
 do_eight() { { [ -z "$P" ] || decided par 18202 $T-par; } && decided rank 18203 $T; }
 do_one() { local two=; [ -z "$P" ] || { two=par=$(ports 18202); twice par 18202 || return 1; }; mkdir -p $O/explain-$T; twice base 18201 && twice rank 18203 || return 1
   FEWER=main:1 EXPLAIN=$O/explain-$T BLOCKS=1 lane 1 $T-at1 ${PASSES:-3} main=$(ports 18201) $two rank=$(ports 18203); down
