@@ -1316,3 +1316,79 @@ func TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic(t *testing.T) {
 // which keep a row by its repository (cmd/dispatch's
 // TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository).
 var repositoryViews = []string{"github_deliveries_public", "ci_jobs_public", "ci_runs_public", "ci_markers_public"}
+
+
+// INFRA-9347 profile of TestTheReaderRolesReadTheStoreUnderTheirLimits's per-table loop; not for merge.
+func TestReaderRolesProbeFreshSeq(t *testing.T)    { readerRolesProbe(t, 1) }
+func TestReaderRolesProbeFreshPar(t *testing.T)    { readerRolesProbe(t, 4) }
+func TestReaderRolesProbeRestoredSeq(t *testing.T) { readerRolesProbe(t, 1) }
+func TestReaderRolesProbeRestoredPar(t *testing.T) { readerRolesProbe(t, 4) }
+
+func readerRolesProbe(t *testing.T, workers int) {
+	began := time.Now()
+	store := migratedStore(t)
+	migrated := time.Since(began)
+	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
+	arguments, problems := sampleArguments(t, store)
+	sampled := time.Since(began)
+	for _, problem := range problems {
+		t.Error(problem)
+	}
+	type timing struct {
+		table, user string
+		took        time.Duration
+		err         error
+	}
+	var mu sync.Mutex
+	var timings []timing
+	loopStart := time.Now()
+	jobs := make(chan string)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for table := range jobs {
+				statement := "SELECT count() FROM events." + table + arguments[table] + " FORMAT TabSeparated"
+				for _, login := range []telemetry.Login{telemetrytest.DispatchReader, telemetrytest.Reader} {
+					start := time.Now()
+					_, err := store.Client(login).Query(t.Context(), statement)
+					took := time.Since(start)
+					if login == telemetrytest.Reader && slices.Contains(readerWithheld, table) && telemetry.IsCode(err, accessDenied) {
+						err = nil
+					}
+					mu.Lock()
+					timings = append(timings, timing{table, login.User, took, err})
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	for _, table := range tables {
+		jobs <- table
+	}
+	close(jobs)
+	wg.Wait()
+	loop := time.Since(loopStart)
+	loopEnd := time.Now()
+	slices.SortFunc(timings, func(a, b timing) int { return cmp.Compare(b.took, a.took) })
+	var sum time.Duration
+	for _, x := range timings {
+		sum += x.took
+		if x.err != nil {
+			t.Errorf("probe: %s as %s after %s: %v", x.table, x.user, x.took, x.err)
+		}
+	}
+	t.Logf("probe: workers %d, %d tables: start and migrate %s, sample arguments done at %s, loop %s, reads summed %s", workers, len(tables), migrated, sampled, loop, sum)
+	for _, x := range timings[:min(30, len(timings))] {
+		t.Logf("probe: read events.%s as %s: %s", x.table, x.user, x.took)
+	}
+	store.Query(t, telemetrytest.Admin, "SYSTEM FLUSH LOGS")
+	window := fmt.Sprintf("event_time_microseconds >= toDateTime64(%f, 6) AND event_time_microseconds <= toDateTime64(%f, 6)", float64(loopStart.UnixMicro())/1e6, float64(loopEnd.UnixMicro())/1e6)
+	t.Logf("probe: server side, the loop's reads (user, queries, ms summed, ms max, user+system CPU s, OS CPU wait s):\n%s", store.Query(t, telemetrytest.Admin,
+		"SELECT user, count(), sum(query_duration_ms), max(query_duration_ms), round(sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) / 1e6, 2), round(sum(ProfileEvents['OSCPUWaitMicroseconds']) / 1e6, 2) FROM system.query_log WHERE type != 'QueryStart' AND user IN ('legion_dispatch', 'legion_read') AND "+window+" GROUP BY user ORDER BY user"))
+	t.Logf("probe: server side, the slowest 12 (user, ms, CPU ms, query):\n%s", store.Query(t, telemetrytest.Admin,
+		"SELECT user, query_duration_ms, intDiv(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'], 1000), substring(query, 1, 110) FROM system.query_log WHERE type != 'QueryStart' AND user IN ('legion_dispatch', 'legion_read') AND "+window+" ORDER BY query_duration_ms DESC LIMIT 12"))
+	t.Logf("probe: whole server CPU during the loop, from the metric log (s): %s", store.Query(t, telemetrytest.Admin,
+		"SELECT round(sum(ProfileEvent_UserTimeMicroseconds + ProfileEvent_SystemTimeMicroseconds) / 1e6, 2) FROM system.metric_log WHERE event_time >= toDateTime("+fmt.Sprint(loopStart.Unix())+") AND event_time <= toDateTime("+fmt.Sprint(loopEnd.Unix()+1)+")"))
+}

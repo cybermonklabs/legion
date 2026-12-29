@@ -283,6 +283,18 @@ CONTAINER_PARTS = {
     "telemetry_containers_lane_private_rows_test": [
         "TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic",
     ],
+    "telemetry_containers_rr_probe_fresh_seq_test": [
+        "TestReaderRolesProbeFreshSeq",
+    ],
+    "telemetry_containers_rr_probe_fresh_par_test": [
+        "TestReaderRolesProbeFreshPar",
+    ],
+    "telemetry_containers_rr_probe_restored_seq_test": [
+        "TestReaderRolesProbeRestoredSeq",
+    ],
+    "telemetry_containers_rr_probe_restored_par_test": [
+        "TestReaderRolesProbeRestoredPar",
+    ],
     "telemetry_containers_5_test": [
         "TestTheReaderRolesReadTheStoreUnderTheirLimits",
         "TestTheRunnerRecordsWhenItAppliedEachVersion",
@@ -520,6 +532,8 @@ _EXPANDED_MIGRATED_CLICKHOUSE = ("clickhouse_volume_migrated", 2500)
 _TIMELINE_CLICKHOUSE = ("clickhouse_volume_timeline", 2500)
 
 _CLICKHOUSE_SERVICE = {
+    "telemetry_containers_rr_probe_restored_par_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_rr_probe_restored_seq_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_10_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_11_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_13_test": _MIGRATED_CLICKHOUSE,
