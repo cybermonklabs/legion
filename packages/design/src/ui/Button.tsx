@@ -103,16 +103,34 @@ export function PressButton({
   );
 }
 
-export type ButtonProps = Omit<PressProps, "variant"> & { readonly children: string } & (
+interface ButtonCount {
+  readonly value: number;
+  readonly unit: string;
+  readonly marks?: Readonly<Record<`data-${string}`, string>>;
+}
+
+export type ButtonProps = Omit<PressProps, "variant"> & {
+  readonly children: string;
+  readonly count?: ButtonCount;
+} & (
     | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
     | { readonly variant: OwnLookVariant; readonly icon?: never }
   );
 
-export function Button({ children, icon, ...props }: ButtonProps) {
+export function Button({ children, count, icon, ...props }: ButtonProps) {
   return (
     <PressButton {...props} square={false}>
       {icon === undefined ? null : <Icon name={icon} />}
-      {children}
+      {count === undefined ? (
+        children
+      ) : (
+        <span>
+          {children}
+          {" · "}
+          <span {...count.marks}>{count.value}</span>
+          {` ${count.unit}`}
+        </span>
+      )}
     </PressButton>
   );
 }

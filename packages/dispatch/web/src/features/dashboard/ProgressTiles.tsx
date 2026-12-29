@@ -6,11 +6,11 @@ import { drawnInProgress } from "../../components/list/status-glyph";
 import { pageHairBorder, pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import {
   pageInkText,
-  pageLineBorder,
   pageMutedText,
   pageQuietText,
   pageSegmentDoneBg,
 } from "../../theme/shell-classes";
+import { PageButton } from "../issue-page/PageButton";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
 import { citesPost } from "../refs/post-citation";
@@ -164,16 +164,12 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
         })}
       </ul>
       {left > 0 ? (
-        <button
-          className={`rounded-lg border px-3 py-1 text-xs font-medium ${pageLineBorder} ${pageMutedText}`}
+        <PageButton
+          count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: left }}
           onClick={() => setPages((count) => count + 1)}
-          type="button"
-          {...pageChrome}
         >
-          {`${DASHBOARD_WORDS.next_twenty} · `}
-          <span {...authorText}>{left}</span>
-          {` ${DASHBOARD_WORDS.left}`}
-        </button>
+          {DASHBOARD_WORDS.next_twenty}
+        </PageButton>
       ) : null}
     </div>
   );

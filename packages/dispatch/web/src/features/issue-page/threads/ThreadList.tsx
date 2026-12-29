@@ -18,13 +18,14 @@ import {
 import { isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
-import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { agentRoleWord } from "../agent-role";
+import { PageButton } from "../PageButton";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
@@ -460,15 +461,12 @@ export function ThreadList({
           ))}
         </ol>
       )}
-      <ShowNext busy={view.busy} left={view.left} onShow={showNext} />
-      <button
-        className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
-        onClick={onNewThread}
-        type="button"
-        {...pageChrome}
-      >
-        {THREADS_WORDS.new_thread}
-      </button>
+      <div className="flex flex-col items-start gap-3 md:any-pointer-coarse:gap-4">
+        <ShowNext busy={view.busy} left={view.left} onShow={showNext} />
+        <PageButton onClick={onNewThread} variant="secondary">
+          {THREADS_WORDS.new_thread}
+        </PageButton>
+      </div>
     </div>
   );
 }

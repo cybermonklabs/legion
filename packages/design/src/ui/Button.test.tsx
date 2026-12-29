@@ -29,6 +29,29 @@ test("a small secondary button keeps the native focus outline", () => {
   expect(button.className).not.toContain("outline");
 });
 
+test("a button with a count says its label, the number and the unit, each a text of its own, and marks the number alone", () => {
+  render(
+    <Button count={{ marks: { "data-value": "" }, unit: "left", value: 12 }}>Show more</Button>
+  );
+  const button = screen.getByRole("button", { name: "Show more · 12 left" });
+  expect(button.children).toHaveLength(1);
+  const texts = [...(button.firstElementChild?.childNodes ?? [])];
+  expect(texts.map((text) => text.textContent)).toEqual(["Show more", " · ", "12", " left"]);
+  const marked: readonly Node[] = [...document.querySelectorAll("[data-value]")];
+  expect(marked).toEqual(texts.slice(2, 3));
+});
+
+test("a count of none is drawn, and a button without a count draws its label alone", () => {
+  render(
+    <>
+      <Button count={{ unit: "left", value: 0 }}>Show more</Button>
+      <Button>Show all</Button>
+    </>
+  );
+  expect(screen.getByRole("button", { name: "Show more · 0 left" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Show all" }).innerHTML).toBe("Show all");
+});
+
 test.each([
   ["link", ["text-primary", "dark:text-accent"]],
   ["link-danger", ["text-danger"]],
