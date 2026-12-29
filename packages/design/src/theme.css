@@ -35,6 +35,7 @@
   --color-danger: var(--color-rose-700);
   --color-success: var(--color-emerald-700);
   --color-progress: var(--color-sky-500);
+  --color-backdrop: var(--color-slate-950);
   --color-merged: #57534e;
   /* Issue rings match the issue page's palette. Keep them in @theme so a build that does not
      use the forms does not emit a separate dark-palette override for them. */
