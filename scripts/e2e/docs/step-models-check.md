@@ -11,7 +11,7 @@
   A deployed Dispatch, the operator's credential, the daemon's JSON log and each agent's transcript, and it starts nothing
 
 ```sh
-scripts/e2e/step-models-check.sh --issue <KEY> [--issue <KEY> …] --daemon-log <file> --agents <file> [--observations <file> --receipts <file> --workflow <KEY> <file> … --verdicts <file>] [--lower-one]     # → "c-real: PASS", exit 0
+scripts/e2e/step-models-check.sh --issue <KEY> [--issue <KEY> …] --daemon-log <file> --agents <file> [--observations <file> --receipts <file> --workflow <KEY> <file> … --events <KEY> <file> … --verdicts <file>] [--lower-one]     # → "c-real: PASS", exit 0
 ```
 
 The check `c-real` after the release, and a second comparison beside it, `live-at-both-reads`.
@@ -54,13 +54,17 @@ Each item below names an input, then what it means.
   It takes the launch the attempt's report names, by that report's launch number and session, and the attempt's last launch where it has no report, as Dispatch's own projection of a task record does.
   The record's session, agent and model must be that launch's, its set model its task's, and its start its attempt's.
   Its result must follow the decision the workflow shows with its report: `passed` for `pass`, `failed` for `fail`, and any of `passed`, `failed` or `-` for `waiting`, since Dispatch can show a test as waiting while its record keeps the result it was given; without a report, a retired launch gives `stopped` and any other launch `-`.
-  A stopped record's end must be its launch's end.
+  A reported record's end must be the time Dispatch accepted its report, the earliest `workflow.report.accepted` event of the issue that names the report and the attempt, whatever the report's status; a record whose report has no such event, and a record with no report, must end when its launch ended, and a stopped record's launch must have ended.
   A report must name its own attempt and issue, and a launch the attempt holds.
   It refuses a second workflow of one issue, a workflow of an issue it does not judge, an issue with no workflow, an attempt whose outer id or task differs from its record's, a record that disagrees with the launch or report that produced it, and a workflow and a steps answer that hold different records or disagree on one.
   Every observation of a stopped record's ordinal must name that attempt, that session and that launch, so the reads of one attempt cannot stand for another.
 
+- `--events` names an issue and a file of that issue's event log as Dispatch gave it, a JSON array of events, and is given once for each issue that a `--workflow` names.
+  The check reads from it the acceptance time of each report, which the workflow does not carry and the record's end must equal.
+  It refuses a second log of one issue, a log of an issue it does not judge, an issue with no log, and an acceptance event with no time, receipt or run.
+
 - `--verdicts` names a file this check writes: the refusal, if it refused; the two verdicts; one entry for each record it judged, with the comparison, the claim, the issue, the task, the attempt's ordinal and id, the verdict and the reasons as codes; and one entry for each harness whose records it did not find.
-  The codes are `set-model-mismatch`, `count-mismatch`, `model-not-counted`, `model-unheld`, `no-window`, `zero-responses`, `no-repeat-model`, `attempt-mismatch`, `session-mismatch`, `launch-mismatch`, `too-few-live-reads`, `out-of-window`, `no-stop`, `live-reads-overlap`, `not-retired`, `retired-read-before-stop`, `retired-read-before-end`, `ended-before-stop`, and for a harness `no-ended-record` or `no-stopped-record`.
+  The codes are `set-model-mismatch`, `count-mismatch`, `model-not-counted`, `model-unheld`, `no-window`, `zero-responses`, `no-repeat-model`, `attempt-mismatch`, `session-mismatch`, `launch-mismatch`, `too-few-live-reads`, `out-of-window`, `no-stop`, `live-reads-overlap`, `not-retired`, `retired-read-before-stop`, `retired-read-before-end`, `retired-read-unended`, `ended-before-stop`, and for a harness `no-ended-record` or `no-stopped-record`.
   A negative control reads this file to require its own failure, with its own reason, on its own record, the run's own verdict on every other record, and PASS on each record it changes before it changes it.
 
 - `--receipts` names a JSON array of the conversation receipts of the run, collected independently of this check and of Dispatch.
@@ -151,7 +155,7 @@ Each item below names a comparison of a run of the task engine, then what it tak
   It needs two of them live, neither ended nor retired, inside the run its record gives, taken in the order of their times and not of the file.
   The second must be asked after the first was answered.
   Between the first's answer and the second's request, the transcript of that session must hold a counted response and the receipts an answer of their own.
-  After the second, the architect's `stop_task` must have been answered 200, and every observation that holds the launch retired must be asked after that answer and answered at or after the launch's recorded end.
+  After the second, the architect's `stop_task` must have been answered 200, and every observation that holds the launch retired must also hold it ended, be asked after that answer, and be answered at or after the launch's recorded end.
   The record must end at or after the stop was asked, and its set model must be the agent's `setModel`.
   A response before a stop alone establishes nothing: the two observations of one session, with a counted response between them, are what show the launch was live at both.
 

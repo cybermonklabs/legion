@@ -518,7 +518,45 @@ function nullable(value: unknown): string | null {
   return typeof value === "string" && value !== "" && value !== "-" ? value : null;
 }
 
-function recordedAttempts(issue: string, path: string): Map<string, RecordedAttempt> {
+function acceptances(issue: string, path: string): Map<string, bigint> {
+  const refuse = (reason: string): never => {
+    throw new Unknown([`the events file ${path} ${reason}`], {
+      code: "workflow-inconsistent",
+      issue,
+      file: path,
+    });
+  };
+  const text = readText(path, "the events file");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return refuse("is no JSON");
+  }
+  if (!Array.isArray(parsed)) return refuse("is no JSON array of events");
+  const accepted = new Map<string, bigint>();
+  for (const value of parsed) {
+    const event = object(value);
+    if (event === null || typeof event.type !== "string") return refuse("holds an event with no type");
+    if (event.issue_key !== issue || event.type !== "workflow.report.accepted") continue;
+    const at = instant(event.created_at);
+    const payload = object(event.payload);
+    if (at === null || payload === null || typeof payload.receipt !== "string" || typeof payload.run !== "string") {
+      return refuse(`holds the acceptance event ${String(event.id)} with no time, receipt and run`);
+    }
+    const key = `${payload.receipt} ${payload.run}`;
+    const earlier = accepted.get(key);
+    if (earlier === undefined || at < earlier) accepted.set(key, at);
+  }
+  return accepted;
+}
+
+function recordedAttempts(
+  issue: string,
+  path: string,
+  log: string,
+  accepted: Map<string, bigint>
+): Map<string, RecordedAttempt> {
   const refuse = (reason: string, record?: string): never => {
     throw new Unknown([`the workflow file ${path} ${reason}`], {
       code: "workflow-inconsistent",
@@ -647,15 +685,15 @@ function recordedAttempts(issue: string, path: string): Map<string, RecordedAtte
         key
       );
     }
-    if (report === null || report.status !== "accepted") {
-      if (endedAt !== ended || (result === "stopped" && ended === null)) {
-        return refuse(
-          `gives the record ${key} the end ${String(held.ended_at)}, and its launch ${launch.number} the end ${String(launch.ended_at ?? null)}`,
-          key
-        );
-      }
-    } else if (endedAt === null) {
-      return refuse(`gives the record ${key} an accepted report and no end`, key);
+    let end = ended;
+    let ends = `its launch ${launch.number} the end ${String(launch.ended_at ?? null)}`;
+    const acceptance = report === null ? undefined : accepted.get(`${String(report.id)} ${String(attempt.id)}`);
+    if (report !== null && acceptance !== undefined) {
+      end = acceptance;
+      ends = `the events file ${log} the acceptance of its report ${String(report.id)} at ${acceptance}`;
+    }
+    if (endedAt !== end || (result === "stopped" && ended === null)) {
+      return refuse(`gives the record ${key} the end ${String(held.ended_at)}, and ${ends}`, key);
     }
     recorded.set(key, {
       id: held.id,
@@ -1368,7 +1406,8 @@ function judgeNativeStop(
     const retired = observations.filter((seen) => ofOrdinal(seen) && seen.retired);
     const early = retired.find((seen) => seen.asked <= stop.at);
     const end = step.endedAt;
-    const unended = retired.find((seen) => seen.at < end);
+    const beforeEnd = retired.find((seen) => seen.at < end);
+    const unended = retired.find((seen) => !seen.ended);
     if (retired.length === 0) {
       fault("not-retired", "its launch was not observed retired after the stop");
     }
@@ -1378,10 +1417,16 @@ function judgeNativeStop(
         `its launch was observed retired by a read asked at ${early.asked}, before the stop was answered at ${stop.at}`
       );
     }
-    if (unended !== undefined) {
+    if (beforeEnd !== undefined) {
       fault(
         "retired-read-before-end",
-        `its launch was observed retired by a read answered at ${unended.at}, before the launch's recorded end at ${end}`
+        `its launch was observed retired by a read answered at ${beforeEnd.at}, before the launch's recorded end at ${end}`
+      );
+    }
+    if (unended !== undefined) {
+      fault(
+        "retired-read-unended",
+        `its launch was observed retired with no end by a read answered at ${unended.at}`
       );
     }
     if (step.endedAt < stop.asked) {
@@ -1403,6 +1448,7 @@ function judgeNativeStop(
 interface Inputs {
   steps: Array<[string, string]>;
   workflows: Array<[string, string]>;
+  events: Array<[string, string]>;
   verdicts: string;
   daemonLog: string;
   agents: string;
@@ -1415,6 +1461,7 @@ function inputsOf(argv: string[]): Inputs {
   const inputs: Inputs = {
     steps: [],
     workflows: [],
+    events: [],
     verdicts: "",
     daemonLog: "",
     agents: "",
@@ -1429,6 +1476,9 @@ function inputsOf(argv: string[]): Inputs {
       index += 2;
     } else if (flag === "--workflow" && index + 2 < argv.length) {
       inputs.workflows.push([argv[index + 1], argv[index + 2]]);
+      index += 2;
+    } else if (flag === "--events" && index + 2 < argv.length) {
+      inputs.events.push([argv[index + 1], argv[index + 2]]);
       index += 2;
     } else if (flag === "--verdicts" && index + 1 < argv.length) {
       inputs.verdicts = argv[++index];
@@ -1517,6 +1567,24 @@ function nativeWorkflows(steps: StepLine[], inputs: Inputs): Map<string, Recorde
     }
     given.set(issue, path);
   }
+  const logs = new Map<string, string>();
+  for (const [issue, path] of inputs.events) {
+    if (!issues.includes(issue)) {
+      throw new Unknown([`--events names ${issue}, which no --steps names`], {
+        code: "workflow-unknown-issue",
+        issue,
+        file: path,
+      });
+    }
+    if (logs.has(issue)) {
+      throw new Unknown([`--events names ${issue} twice, with ${logs.get(issue)} and ${path}`], {
+        code: "workflow-twice",
+        issue,
+        file: path,
+      });
+    }
+    logs.set(issue, path);
+  }
   const recorded = new Map<string, RecordedAttempt>();
   for (const issue of issues) {
     const path = given.get(issue);
@@ -1526,7 +1594,14 @@ function nativeWorkflows(steps: StepLine[], inputs: Inputs): Map<string, Recorde
         issue,
       });
     }
-    const held = recordedAttempts(issue, path);
+    const log = logs.get(issue);
+    if (log === undefined) {
+      throw new Unknown([`no --events names ${issue}, and a task run needs the event log of each issue`], {
+        code: "workflow-missing",
+        issue,
+      });
+    }
+    const held = recordedAttempts(issue, path, log, acceptances(issue, log));
     recordsAgree(
       issue,
       path,

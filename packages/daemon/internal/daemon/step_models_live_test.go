@@ -698,6 +698,7 @@ type stepModelsLive struct {
 	sessions                                        map[claim.Token][]stepModelsSession
 	compared                                        *stepModelsCompared
 	compareWorkflows                                [][2]string
+	compareEvents                                   [][2]string
 	captures                                        map[string]*stepModelsCapture
 	failedAt                                        string
 	stops                                           []stepModelsStop
@@ -736,6 +737,9 @@ func TestStepModelsLive(t *testing.T) {
 	r.run("control-live-reads-overlap", r.controlLiveReadsOverlap)
 	r.run("control-observation-order", r.controlObservationOrder)
 	r.run("control-workflow-waiting", r.controlWorkflowWaiting)
+	r.run("control-report-applied", r.controlReportApplied)
+	r.run("control-acceptance-time", r.controlAcceptanceTime)
+	r.run("control-retired-unended", r.controlRetiredUnended)
 	r.run("claude-capture", r.claudeCapture)
 	r.run("set-model-held", r.setModelHeld)
 	if !t.Failed() {
@@ -1622,8 +1626,10 @@ func (r *stepModelsLive) observationOf(issue *stepModelsIssue, token claim.Token
 		seen.Ended, seen.Retired = launch.EndedAt != nil, launch.Retired
 		state = "live"
 		switch {
-		case launch.Retired:
+		case launch.Retired && launch.EndedAt != nil:
 			state = "retired"
+		case launch.Retired:
+			state = "retired, not ended"
 		case launch.EndedAt != nil:
 			state = "ended"
 		}
@@ -2124,9 +2130,48 @@ func (r *stepModelsLive) compareWorkflowFiles() [][2]string {
 			name := "workflow-at-compare-" + issue.name + ".json"
 			r.writeEvidence(name, snapshot)
 			r.compareWorkflows = append(r.compareWorkflows, [2]string{issue.key, r.evidenceFileAt(name)})
+			logged := "events-at-compare-" + issue.name + ".json"
+			r.writeEvidenceJSON(logged, r.eventsOf(issue))
+			r.compareEvents = append(r.compareEvents, [2]string{issue.key, r.evidenceFileAt(logged)})
 		}
 	}
 	return slices.Clone(r.compareWorkflows)
+}
+
+func (r *stepModelsLive) compareEventFiles() [][2]string {
+	r.t.Helper()
+	r.compareWorkflowFiles()
+	return slices.Clone(r.compareEvents)
+}
+
+const stepModelsEventPage = 200
+
+func (r *stepModelsLive) eventsOf(issue *stepModelsIssue) []json.RawMessage {
+	r.t.Helper()
+	var events []json.RawMessage
+	for offset := 0; ; offset += stepModelsEventPage {
+		request, err := http.NewRequest(http.MethodGet,
+			fmt.Sprintf("%s/api/v2/issues/%s/events?limit=%d&offset=%d", r.dispatch.base, issue.key, stepModelsEventPage, offset), nil)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		request.Header.Set("X-Dispatch-User", handoffRecordsUser)
+		status, answer := r.dispatch.do(request)
+		if status != http.StatusOK {
+			r.t.Fatalf("Dispatch GET the events of %s = %d %s, want 200", issue.key, status, answer)
+		}
+		var page struct {
+			Items []json.RawMessage `json:"items"`
+			Total int               `json:"total"`
+		}
+		if err := json.Unmarshal(answer, &page); err != nil {
+			r.t.Fatalf("decode the events of %s: %v", issue.key, err)
+		}
+		events = append(events, page.Items...)
+		if offset+stepModelsEventPage >= page.Total {
+			return events
+		}
+	}
 }
 
 func (r *stepModelsLive) compare(name, agents string, extra ...string) stepModelsCompared {
@@ -2135,6 +2180,11 @@ func (r *stepModelsLive) compare(name, agents string, extra ...string) stepModel
 }
 
 func (r *stepModelsLive) compareWith(name string, workflows [][2]string, agents string, extra ...string) stepModelsCompared {
+	r.t.Helper()
+	return r.compareWithEvents(name, workflows, nil, agents, extra...)
+}
+
+func (r *stepModelsLive) compareWithEvents(name string, workflows, logs [][2]string, agents string, extra ...string) stepModelsCompared {
 	r.t.Helper()
 	if !r.chained {
 		r.fails("the chain", "the chain's turns did not reach both stops and each issue's records, so there is nothing to compare")
@@ -2154,6 +2204,12 @@ func (r *stepModelsLive) compareWith(name string, workflows [][2]string, agents 
 		"--verdicts", verdicts)
 	for _, workflow := range workflows {
 		args = append(args, "--workflow", workflow[0], workflow[1])
+	}
+	if logs == nil {
+		logs = r.compareEventFiles()
+	}
+	for _, logged := range logs {
+		args = append(args, "--events", logged[0], logged[1])
 	}
 	out, code := r.personsShell().run([]string{r.personsPath}, "bash", append(args, extra...)...)
 	compared := stepModelsCompared{out: string(out.stdout) + string(out.stderr), code: code}
@@ -2804,13 +2860,14 @@ func (r *stepModelsLive) controlWorkflowDisagrees() {
 			stopped["started_at"] = "2000-01-01T00:00:00Z"
 		}},
 		{"report-decision", "workflow-inconsistent", reportedKey, func(_ map[string]any, _, reported attempt) {
-			if reported["decision"] == "pass" {
+			if record, _ := reported["step"].(map[string]any); record != nil && record["result"] == "passed" {
 				reported["decision"] = "fail"
 			} else {
 				reported["decision"] = "pass"
 			}
 		}},
 		{"record-start", "workflow-records", stoppedKey, func(_ map[string]any, stopped, _ attempt) {
+			stopped["started_at"] = "2000-01-01T00:00:00Z"
 			if record, ok := stopped["step"].(map[string]any); ok {
 				record["started_at"] = "2000-01-01T00:00:00Z"
 			}
@@ -2998,8 +3055,8 @@ func (r *stepModelsLive) controlObservationOrder() {
 	r.requireVerdicts("the order control", compared, nil)
 }
 
-func (r *stepModelsLive) controlWorkflowWaiting() {
-	issue := r.issueNamed("B")
+func (r *stepModelsLive) workflowChanged(issue *stepModelsIssue, name string, change func(attempt map[string]any) bool) ([][2]string, int) {
+	r.t.Helper()
 	files := r.compareWorkflowFiles()
 	at := slices.IndexFunc(files, func(file [2]string) bool { return file[0] == issue.key })
 	if at == -1 {
@@ -3014,28 +3071,142 @@ func (r *stepModelsLive) controlWorkflowWaiting() {
 		r.fails("the workflow", "decode the workflow of %s: %v", issue.key, err)
 	}
 	attempts, _ := snapshot["attempts"].([]any)
-	shown := 0
+	changed := 0
 	for _, value := range attempts {
-		held, _ := value.(map[string]any)
-		if _, reported := held["report"].(map[string]any); held == nil || !reported || held["task"] != stepModelsCheckTask {
-			continue
+		if held, _ := value.(map[string]any); held != nil && change(held) {
+			changed++
 		}
-		held["decision"] = "waiting"
-		shown++
 	}
-	if shown == 0 {
-		r.fails("the workflow", "the workflow of %s holds no reported attempt of task %s to show waiting", issue.key, stepModelsCheckTask)
-	}
-	changed, err := json.Marshal(snapshot)
+	encoded, err := json.Marshal(snapshot)
 	if err != nil {
 		r.fails("the workflow", "encode the workflow of %s: %v", issue.key, err)
 	}
-	r.writeEvidence("workflow-waiting.json", changed)
+	r.writeEvidence(name, encoded)
 	given := slices.Clone(files)
-	given[at][1] = r.evidenceFileAt("workflow-waiting.json")
+	given[at][1] = r.evidenceFileAt(name)
+	return given, changed
+}
+
+func (r *stepModelsLive) controlWorkflowWaiting() {
+	issue := r.issueNamed("B")
+	given, shown := r.workflowChanged(issue, "workflow-waiting.json", func(held map[string]any) bool {
+		if _, reported := held["report"].(map[string]any); !reported || held["task"] != stepModelsCheckTask {
+			return false
+		}
+		held["decision"] = "waiting"
+		return true
+	})
+	if shown == 0 {
+		r.fails("the workflow", "the workflow of %s holds no reported attempt of task %s to show waiting", issue.key, stepModelsCheckTask)
+	}
 	compared := r.compareWith("workflow-waiting", given, r.evidenceFileAt("agents.json"))
 	r.note("with %d reported attempts of %s's task %s shown waiting, as Dispatch shows a test whose pass no longer stands, the comparator exited %d", shown, issue.key, stepModelsCheckTask, compared.code)
 	r.requireVerdicts("the waiting control", compared, nil)
+}
+
+func (r *stepModelsLive) controlReportApplied() {
+	issue := r.issueNamed("B")
+	given, applied := r.workflowChanged(issue, "workflow-applied.json", func(held map[string]any) bool {
+		report, _ := held["report"].(map[string]any)
+		if report == nil {
+			return false
+		}
+		report["status"] = "applied"
+		return true
+	})
+	if applied == 0 {
+		r.fails("the workflow", "the workflow of %s holds no report to show applied", issue.key)
+	}
+	compared := r.compareWith("report-applied", given, r.evidenceFileAt("agents.json"))
+	r.note("with %d reports of %s shown applied, as Dispatch shows a report the daemon applied, the comparator exited %d", applied, issue.key, compared.code)
+	r.requireVerdicts("the applied control", compared, nil)
+}
+
+func (r *stepModelsLive) controlAcceptanceTime() {
+	issue := r.issueNamed("B")
+	workflows := r.compareWorkflowFiles()
+	logs := r.compareEventFiles()
+	from := slices.IndexFunc(workflows, func(file [2]string) bool { return file[0] == issue.key })
+	at := slices.IndexFunc(logs, func(file [2]string) bool { return file[0] == issue.key })
+	if from == -1 || at == -1 {
+		r.fails("the events", "the comparison was given no workflow or no events of %s", issue.key)
+	}
+	var snapshot struct {
+		Attempts []struct {
+			ID     string `json:"id"`
+			Task   string `json:"task"`
+			Report *struct {
+				ID string `json:"id"`
+			} `json:"report"`
+			Step *struct {
+				Task    string `json:"task"`
+				Step    int    `json:"step"`
+				Kind    string `json:"kind"`
+				Attempt int    `json:"attempt"`
+			} `json:"step"`
+		} `json:"attempts"`
+	}
+	body, err := os.ReadFile(workflows[from][1])
+	if err == nil {
+		err = json.Unmarshal(body, &snapshot)
+	}
+	if err != nil {
+		r.fails("the workflow", "read the workflow of %s: %v", issue.key, err)
+	}
+	run, receipt, record := "", "", ""
+	for _, attempt := range snapshot.Attempts {
+		if attempt.Task == stepModelsCheckTask && attempt.Report != nil && attempt.Step != nil {
+			run, receipt = attempt.ID, attempt.Report.ID
+			record = fmt.Sprintf("%s %s %d %s attempt %d", issue.key, attempt.Step.Task, attempt.Step.Step, attempt.Step.Kind, attempt.Step.Attempt)
+			break
+		}
+	}
+	if receipt == "" {
+		r.fails("the workflow", "the workflow of %s holds no reported attempt of task %s with a record", issue.key, stepModelsCheckTask)
+	}
+	var events []map[string]any
+	logged, err := os.ReadFile(logs[at][1])
+	if err == nil {
+		err = json.Unmarshal(logged, &events)
+	}
+	if err != nil {
+		r.fails("the events", "read the events of %s: %v", issue.key, err)
+	}
+	moved := 0
+	for _, event := range events {
+		payload, _ := event["payload"].(map[string]any)
+		if event["type"] != "workflow.report.accepted" || payload == nil || payload["receipt"] != receipt || payload["run"] != run {
+			continue
+		}
+		created, err := time.Parse(time.RFC3339Nano, fmt.Sprint(event["created_at"]))
+		if err != nil {
+			r.fails("the events", "the acceptance of %s's report %s holds the time %v: %v", issue.key, receipt, event["created_at"], err)
+		}
+		event["created_at"] = created.Add(time.Second).Format(time.RFC3339Nano)
+		moved++
+	}
+	if moved == 0 {
+		r.fails("the events", "the events of %s hold no acceptance of the report %s of run %s", issue.key, receipt, run)
+	}
+	r.writeEvidenceJSON("events-acceptance-moved.json", events)
+	given := slices.Clone(logs)
+	given[at][1] = r.evidenceFileAt("events-acceptance-moved.json")
+	compared := r.compareWithEvents("acceptance-moved", workflows, given, r.evidenceFileAt("agents.json"))
+	r.note("with the acceptance of %s's report %s moved one second later in its events the comparator exited %d, printing %q", issue.key, receipt, compared.code,
+		stepModelsLineWith(stepModelsOutputLines(compared.out), "UNKNOWN: "))
+	r.requireRefused("the acceptance control", compared, stepModelsRefusal{Code: "workflow-inconsistent", Issue: issue.key, File: workflows[from][1], Record: record})
+}
+
+func (r *stepModelsLive) controlRetiredUnended() {
+	issue, stop, reads, _, _, retired := r.stoppedTesterReads()
+	reads[retired].Retired, reads[retired].Ended = true, false
+	r.writeEvidenceJSON("observations-retired-unended.json", reads)
+	compared := r.compare("retired-unended", r.evidenceFileAt("agents.json"), "--observations", r.evidenceFileAt("observations-retired-unended.json"))
+	r.note("with the read after %s's stop showing its launch retired with no end the comparator exited %d, printing %q", issue.tester, compared.code,
+		stepModelsLineWith(stepModelsOutputLines(compared.out), "live-at-both-reads: "))
+	r.requireVerdicts("the unended control", compared, []stepModelsWant{
+		{comparison: "live-at-both-reads", issue: issue.key, task: stop.task, attempt: stop.attempt, codes: []string{"retired-read-unended"}},
+	})
 }
 
 func (r *stepModelsLive) controlEarlyRetirement() {
