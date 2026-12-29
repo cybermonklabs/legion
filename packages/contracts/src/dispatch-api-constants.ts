@@ -420,7 +420,7 @@ export const SETTLED_DELIVERY_STATES = [
 
 export type SettledDeliveryState = (typeof SETTLED_DELIVERY_STATES)[number];
 
-export const WRITE_RECEIPTS = ["pending", "written"] as const;
+export const WRITE_RECEIPTS = ["pending", "unconfirmed", "written", "not_written"] as const;
 
 export type WriteReceipt = (typeof WRITE_RECEIPTS)[number];
 

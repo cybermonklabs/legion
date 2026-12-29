@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `WRITE_RECEIPTS` adds `unconfirmed` (Dispatch found the session gone with its promised receipt
+  never sent; never read as not delivered) and `not_written` (the session reports the post's row is
+  not in its conversation). The OpenAPI documents describe the `not_written` state of
+  `PUT /api/v1|v2/comments/{id}/deliveries/{attempt}/state` (`CommentNotWrittenInput`) and the four
+  values of an attempt's `write_receipt`, and the Dispatch frame schema takes all four.
+time: 2026-12-29T10:55:21Z
+custom:
+    Issue: INFRA-10057

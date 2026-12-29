@@ -275,12 +275,14 @@ test("comment attempts and the written event carry a write receipt, and an attem
     { write_receipt: null, write_receipt_at: null },
     { write_receipt: "pending", write_receipt_at: "2026-12-01T00:00:01Z" },
     { write_receipt: "written", write_receipt_at: "2026-12-01T00:00:02Z" },
+    { write_receipt: "not_written", write_receipt_at: "2026-12-01T00:00:03Z" },
+    { write_receipt: "unconfirmed", write_receipt_at: "2026-12-01T00:00:04Z" },
   ] as const) {
     const shape = { ...attempt, ...mark };
     expect(WrittenCommentDeliverySchema.parse(shape)).toEqual(shape);
   }
   expect(
-    WrittenCommentDeliverySchema.safeParse({ ...attempt, write_receipt: "not_written" }).success
+    WrittenCommentDeliverySchema.safeParse({ ...attempt, write_receipt: "delivered" }).success
   ).toBe(false);
   const written = {
     comment_id: attempt.comment_id,
@@ -292,6 +294,10 @@ test("comment attempts and the written event carry a write receipt, and an attem
     write_receipt_at: "2026-12-01T00:00:02Z",
   } as const;
   expect(CommentWrittenEventPayloadSchema.parse(written)).toEqual(written);
+  for (const receipt of ["not_written", "unconfirmed"] as const) {
+    const settled = { ...written, write_receipt: receipt };
+    expect(CommentWrittenEventPayloadSchema.parse(settled)).toEqual(settled);
+  }
   expect(
     CommentWrittenEventPayloadSchema.safeParse({ ...written, body: "not carried" }).success
   ).toBe(false);

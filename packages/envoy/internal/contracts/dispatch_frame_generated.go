@@ -941,7 +941,9 @@ const dispatchFrameSchemaJSON = `{
                     "type": "string",
                     "enum": [
                       "pending",
-                      "written"
+                      "unconfirmed",
+                      "written",
+                      "not_written"
                     ]
                   },
                   {
