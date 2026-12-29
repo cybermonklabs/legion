@@ -14,6 +14,18 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 mkdir -p "$root/bazel" "$TMPDIR" "$work/trusted"
 cp "$script_dir/check-inventory.sh" "$script_dir/bazel_patterns.py" "$root/bazel/"
 
+echo "case: apostrophes in the candidate's exclusion reasons"
+reader=$work/read-exclusions.sh
+sed '/^scratch=/,$d' "$script_dir/test-inventory.sh" > "$reader"
+expected=$(awk '/^[[:alnum:]_.-]+\// {print $1}' "$reader")
+[[ -n $expected ]]
+printf '%s\n' 'printf "%s\n" "${excluded_patterns[@]}"' >> "$reader"
+patterns=$(bash "$reader")
+check "the candidate reads every exclusion in order" "$(is "$patterns" "$expected")"
+sed -E "s|^([[:alnum:]_.-]+/[^[:space:]]+) .*|\\1 the runner's release check's inputs|" "$reader" > "$reader.quoted"
+patterns=$(bash "$reader.quoted")
+check "punctuation in a reason cannot change the patterns" "$(is "$patterns" "$expected")"
+
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -79,6 +91,33 @@ old_base=$(git -C "$root" rev-parse HEAD)
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 set -euo pipefail
+[[ $# == 2 && $1 == --rules ]]
+echo '::error::both trees have this finding'
+echo "test inventory: complete"
+exit 1
+INVENTORY
+git -C "$root" commit -q -am "base without finding records"
+annotation_base=$(git -C "$root" rev-parse HEAD)
+
+cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 2 && $1 == --rules ]]
+{
+  echo '{"file":"","message":"both trees have this finding"}'
+  if grep -qF '//a:candidate_test' "$2"; then
+    echo '{"file":"bazel/query-input.py","message":"only the candidate has this finding"}'
+  fi
+} > "$LEGION_INVENTORY_FINDINGS"
+echo "test inventory: complete"
+exit 1
+INVENTORY
+git -C "$root" commit -q -am "base with a finding in the candidate alone"
+finding_base=$(git -C "$root" rev-parse HEAD)
+
+cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
+#!/usr/bin/env bash
+set -euo pipefail
 rules= base_rules=
 while (( $# )); do
   case $1 in
@@ -96,7 +135,7 @@ from pathlib import Path
 def label(path):
     return json.loads(Path(path).read_text())["rule"]["name"]
 
-print(Path.cwd().name, label(sys.argv[1]), label(sys.argv[2]), sep="\t")
+sys.stdout.write("\t".join([Path.cwd().name, label(sys.argv[1]), label(sys.argv[2])]) + "\n")
 PY
 "$BAZEL" build //bazel/bun:typescript
 "$BAZEL" info bazel-bin
@@ -111,13 +150,16 @@ base=$(git -C "$root" rev-parse HEAD)
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s\n' "$#" > "$RULE_LOG.count"
+if [[ ${EDIT_DURING_INVENTORY:-} == yes ]]; then
+  printf 'changed\n' >> bazel/query-input.py
+fi
 "$BAZEL" build //a:tool
 : > "$LEGION_INVENTORY_FINDINGS"
 echo "test inventory: complete"
 INVENTORY
 printf '# candidate\n' > "$root/bazel/query-input.py"
 git -C "$root" commit -q -am "change the checker"
-printf '# dirty\n' > "$root/bazel/query-input.py"
 
 : > "$STUB_LOG"
 : > "$RULE_LOG"
@@ -132,6 +174,7 @@ scratch_cache() { [[ $1 == "$TMPDIR/"* ]] && echo true || echo false; }
 echo "case: a change to a checker file"
 check "the base tree's graph query and checker both run Bazel" "$(is "$(commands base-tree)" "build info query")"
 check "the current checker runs in the candidate checkout without querying again" "$(is "$(commands candidate)" build)"
+check "the clean candidate gets both saved graphs" "$(is "$(<"$RULE_LOG.count")" 4)"
 check "the candidate's snapshot is queried and replayed" "$(is "$(commands head-tree)" "build info query")"
 check "both replays read the committed graphs for their own tree and the comparison base" \
   "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t//a:base_test\t//a:base_test\nhead-tree\t//a:candidate_test\t//a:base_test')"
@@ -143,18 +186,70 @@ check "a finding that names Bazel is the same finding in both trees" "$(is "$sta
 check "the base tree's contents cache is deleted" "$(is "$(ls -A "$TMPDIR")" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
-echo "case: the historical checker uses the trusted compiler and queries its own comparison graph"
+echo "case: an ignored source changes the candidate graph"
+printf '*.LOCAL.*\n' >> "$root/.git/info/exclude"
+touch "$root/extra.LOCAL.foo_test.go"
+status=0
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "Git status ignores the extra source" "$(is "$(git -C "$root" status --porcelain)" '')"
+check "the ignored source prevents graph reuse" "$(is "$(<"$RULE_LOG.count")" 0)"
+check "the candidate can still run its own query" "$(is "$status" 0)"
+rm "$root/extra.LOCAL.foo_test.go"
+
+echo "case: an edit during the candidate inventory invalidates the saved graph"
+status=0
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  EDIT_DURING_INVENTORY=yes bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "the candidate started with both saved graphs" "$(is "$(<"$RULE_LOG.count")" 4)"
+check "the checker refuses the stale result" "$(is "$status" 1)"
+check "the checker explains the change" "$(is "$(grep -c 'candidate changed during inventory' <<< "$output")" 1)"
+
+echo "case: the working tree no longer matches the captured candidate"
+printf '# dirty\n' > "$root/bazel/query-input.py"
+: > "$RULE_LOG"
+: > "$RULE_LOG.count"
+status=0
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "the dirty candidate runs without saved graphs" "$(is "$(<"$RULE_LOG.count")" 0)"
+check "the committed replays still use the captured candidate and comparison base" \
+  "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t//a:base_test\t//a:base_test\nhead-tree\t//a:candidate_test\t//a:base_test')"
+check "checking the working tree still succeeds" "$(is "$status" 0)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: an older base's checker uses the trusted compiler and queries its own comparison graph"
 : > "$STUB_LOG"
 status=0
 output=$(GITHUB_WORKSPACE="$work/trusted" LEGION_TARGET_BAZEL="$work/bazel" \
   LEGION_INVENTORY_BAZEL="$work/bazel" BAZEL="$work/inventory-bazel" LEGION_BASE_SHA="$old_base" \
-  bash "$root/bazel/check-inventory.sh" --legacy 2>&1) || status=$?
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
 check "both replays build and find the compiler in the trusted checkout" "$(is "$(commands trusted)" "build build info info")"
 check "the comparison capture and replay both run a graph query" "$(is "$(commands base-tree)" "query query")"
 check "the comparison queries use a contents cache in scratch" "$(scratch_cache "$(caches base-tree)")"
 check "the comparison queries do not also use the shared cache" "$(is "$(caches base-tree | wc -l)" 1)"
-check "legacy mode does not run the current candidate checker" "$(is "$(commands candidate)" "")"
-check "the historical check completes without new findings" "$(is "$status" 0)"
+check "the current checker runs in the candidate checkout" "$(is "$(commands candidate)" build)"
+check "the check completes without new findings" "$(is "$status" 0)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: the base's checker finds a fault in the candidate alone"
+status=0
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$finding_base" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "the finding only in the candidate is new, and the finding in both trees is not" \
+  "$(is "$(grep '^::error::' <<< "$output")" \
+    "::error::The checker of the change base ($finding_base) finds in this tree: bazel/query-input.py: only the candidate has this finding")"
+check "the new finding fails the check" "$(is "$status" 1)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: an older base's checker writes no finding records"
+status=0
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$annotation_base" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+check "the check names the base whose inventory writes no records" "$(contains "$output" \
+  "::error::The checker of the change base: the inventory of $annotation_base writes no finding records; comparison UNKNOWN.")"
+check "no inventory runs" "$(is "$(grep -c '^::group::Test inventory on' <<< "$output" || true)" 0)"
+check "the check fails" "$(is "$status" 1)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 summary "check-inventory.sh"

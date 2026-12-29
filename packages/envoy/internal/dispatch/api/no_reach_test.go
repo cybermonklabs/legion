@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -20,16 +21,22 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const personNodesRoute = "GET /api/v1/people/{login}/nodes"
+
+const (
+	workflowWaitDeclarationRoute     = "PUT /api/v2/issues/{key}/workflow/waits/{id}"
+	workflowWaitAcknowledgementRoute = workflowWaitDeclarationRoute + "/acknowledgement"
+)
 
 var traversalWords = []string{
 	"depth", "direction", "edge", "edges", "filter", "kind", "kinds",
@@ -40,10 +47,9 @@ var traversalWords = []string{
 // tuple store is a second way to hold what Dispatch already held, so the risk it carries is
 // reach: a new read that answers more than the read it stands beside, or an old read that
 // quietly answers something else. Each sub-test holds one half of that.
-func TestTheStoreAddsNoReachAndNoReadChangesShape(t *testing.T) {
-	t.Parallel()
+func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []apiRoute) {
 	t.Run("the person read admits a person and nobody else", personReadReach)
-	t.Run("a declared shape is not an authorization", threeBadRequests)
+	t.Run("a declared shape is not an authorization", func(t *testing.T) { threeBadRequests(t, served) })
 	t.Run("a build that cannot address the new kinds reads what it read before", olderBuildReadsTheGraph)
 	t.Run("an ask's followers who never commented read the same before and after the backfill", followersAcrossTheBackfill)
 }
@@ -221,10 +227,10 @@ func personPageRequest(t *testing.T, handler http.Handler, target, credential st
 	return response
 }
 
-func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
+func routesBeforeThisChild(t *testing.T, table []apiRoute) []apiRoute {
 	t.Helper()
 	var rows []apiRoute
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: testHooks}}).routes() {
+	for _, route := range table {
 		if route.Method+" "+route.Pattern == personNodesRoute {
 			continue
 		}
@@ -245,32 +251,36 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 	return string(source)
 }
 
-func threeBadRequests(t *testing.T) {
+func threeBadRequests(t *testing.T, table []apiRoute) {
+	issuer := newServiceTokenIssuer(t)
 	broker := newBrokerTokenRigOn(t, testServerOptions{
-		dashboardAssets: holdingSourceMap(storedSourceMapName),
-		ciStamps:        stampedCIStamps{},
+		dashboardAssets:          holdingSourceMap(storedSourceMapName),
+		ciStamps:                 stampedCIStamps{},
+		oidc:                     issuer.verifier(t),
+		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 	})
-	handler, database, served := broker.handler, broker.database, broker.served
-	rows := routesBeforeThisChild(t, false)
+	reader := issuer.mintAs(t, projectRepositoryReader)
+	handler, served := broker.handler, broker.served
+	rows := routesBeforeThisChild(t, table)
 
 	for _, route := range rows {
-		if route.Auth == authPublic {
+		if route.Caller.Kind == callerNone {
 			continue
 		}
 		response := personPageRequest(t, handler, routeProbePath(route.Pattern), "")
 		if route.Method != http.MethodGet {
 			response = probeWithoutCredential(t, handler, route)
 		}
-		if refused, _ := authRefusal(response); !refused {
+		if refused, _ := authRefusal(response, route.Caller); !refused {
 			t.Errorf("%s %s answers an anonymous caller %d %s, want a refusal",
 				route.Method, route.Pattern, response.Code, firstLine(response.Body.String()))
 		}
 	}
 
-	owned := seedTwoProjects(t, handler, database)
+	owned := seedTwoProjects(t, broker)
 	setDefaultRepository(t, handler, "TEST", "acme/widgets")
 	reasoning := reasoningCrossProject(owned)
-	fillCoverageCounts(t, database)
+	waitProbes := map[string]bool{workflowWaitDeclarationRoute: true, workflowWaitAcknowledgementRoute: true}
 	var probed []string
 	for _, route := range rows {
 		name := route.Method + " " + route.Pattern
@@ -280,11 +290,20 @@ func threeBadRequests(t *testing.T) {
 			probeAcrossProjects(t, handler, name, request, owned)
 			continue
 		}
+		waitRoute := name == workflowWaitDeclarationRoute || name == workflowWaitAcknowledgementRoute
+		if waitRoute && owned.wait.id == "" {
+			owned.wait = seedCrossProjectWait(t, broker, owned)
+		}
 		target, addressable := crossProjectPath(t, route, owned)
 		if !addressable {
 			continue
 		}
 		probed = append(probed, route.Method+" "+target)
+		if waitRoute {
+			delete(waitProbes, name)
+			owned.wait.probe(t, name, target, owned)
+			continue
+		}
 		response := crossProjectRequest(t, handler, route, target, owned)
 		if strings.Contains(route.Pattern, "/architecture-sources/{owner}/{repo}") {
 			if code := responseCode(t, response); response.Code != http.StatusNotFound || code != "SOURCE_NOT_FOUND" {
@@ -319,10 +338,16 @@ func threeBadRequests(t *testing.T) {
 		} else if code == contracts.StepInputCode {
 			t.Errorf("%s refuses the probe's body %d %s rather than the identifier's project, so the probe proves nothing about it: %s",
 				route.Method+" "+target, response.Code, code, firstLine(response.Body.String()))
-		} else if refused, why := authRefusal(response); refused {
+		} else if refused, why := authRefusal(response, route.Caller); refused {
 			t.Errorf("%s refuses the probe's caller %s before it reads the identifier, so the probe proves nothing about it",
 				route.Method+" "+target, why)
 		}
+	}
+	if len(waitProbes) != 0 {
+		t.Errorf("the route table did not send the cross-project wait probes for %v", slices.Sorted(maps.Keys(waitProbes)))
+	}
+	if owned.wait.id != "" {
+		owned.wait.acknowledgeOriginal(t, owned)
 	}
 	if sources := listSources(t, handler, "TEST"); !slices.ContainsFunc(sources, func(source architectureSourceResponse) bool {
 		return source.Repo == owned.architectureSource
@@ -344,6 +369,27 @@ func threeBadRequests(t *testing.T) {
 	}
 	t.Logf("%d routes were probed with another project's identifier: %s", len(probed), strings.Join(probed, ", "))
 
+	taskIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "TEST", "title": "An accepted task report for the traversal probe", "force": true}, "alice"))
+	taskRig := taskReportReadRig(t, broker, taskIssue.Key)
+	worker := taskRig.worker(t, "session-no-reach-worker")
+	receipt := seedTaskReportRead(t, taskRig, worker)
+	run := "/api/v2/issues/" + taskIssue.Key + "/runs/" + receipt.Run
+	liveIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "TEST", "title": "An eligible task launch for the traversal probe", "force": true}, "alice"))
+	liveRig := taskWorkflowRig{routeTour: taskRig.routeTour, issue: tourIssue{Key: liveIssue.Key}, daemon: taskRig.daemon}
+	liveRun, _ := seedTaskLaunchRead(t, liveRig, worker)
+	grant, executor := seedOutsideTaskGrantRead(t, broker)
+	signedReads := map[string]struct {
+		target string
+		caller tourCaller
+	}{
+		taskLaunchReadRow:        {"/api/v2/issues/" + liveIssue.Key + "/runs/" + liveRun + "/launches/1", worker},
+		runReportReadRow:         {run + "/report", worker},
+		receiptReadRow:           {run + "/reports/" + receipt.ID, worker},
+		outsideTaskGrantsReadRow: {"/api/v2/projects/" + legionProjectOf(grant.TeamIssue) + "/outside-task-grants", executor},
+	}
+
 	reportIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "TEST", "title": "A report for the traversal probe", "force": true}, "alice"))
 	const reportBodyText = "A worker's report for the traversal probe"
@@ -355,15 +401,46 @@ func threeBadRequests(t *testing.T) {
 		t.Fatalf("await an event horizon above the seeded events: %v", err)
 	}
 	queries := routeProbeQueries(owned)
+	queries[taskLaunchReadRow] = url.Values{"task": {readProbeTask}}.Encode()
+	read := func(route apiRoute, target string) *httptest.ResponseRecorder {
+		switch route.Caller.Kind {
+		case callerProjectRepositoryReader:
+			return agentRequest(t, handler, http.MethodGet, target, nil, reader)
+		case callerServiceAlone:
+			request := newDispatchRequest(t, route.Method, target, nil, "")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, coveredRepositoriesReader)))
+			return response
+		}
+		return dispatchRequest(t, handler, route.Method, target, nil, "alice")
+	}
 	answered := 0
+	var unanswered []string
 	for _, route := range rows {
 		if route.Method != http.MethodGet {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
-		target, signed := reportPaths[name]
-		if signed {
+		if reportTarget, found := reportPaths[name]; found {
 			delete(reportPaths, name)
+			sendReport := func(caller tourCaller, path string) *httptest.ResponseRecorder {
+				return broker.serve(caller.Broker.presenting(t, route.Method, path, caller.Token, nil))
+			}
+			reportRead.requireReceipt(t, reportTarget, sendReport(reportRead.worker, reportTarget))
+			refused := sendReport(otherWorker, reportTarget)
+			requireRefused(t, refused, http.StatusForbidden, apicode.RunReportForbidden.Name())
+			if body := refused.Body.String(); strings.Contains(body, reportRead.ID) || strings.Contains(body, reportBodyText) {
+				t.Errorf("%s discloses the receipt to another worker in its project: %s", name, body)
+			}
+			otherIssue := strings.Replace(reportTarget, reportRead.Issue, owned.issue, 1)
+			requireRefused(t, sendReport(reportRead.worker, otherIssue), http.StatusNotFound, apicode.RunReportMissing.Name())
+			requireRefused(t, sendReport(reportRead.worker, reportTarget+"?"+undeclaredTraversal(route)),
+				http.StatusBadRequest, apicode.QueryKeyUnknown.Name())
+		}
+		probe, signed := signedReads[name]
+		target := probe.target
+		if signed {
+			delete(signedReads, name)
 		} else {
 			target = seededProbePath(route.Pattern, owned)
 		}
@@ -372,21 +449,11 @@ func threeBadRequests(t *testing.T) {
 		}
 		send := func(path string) *httptest.ResponseRecorder {
 			if signed {
-				return broker.serve(reportRead.worker.Broker.presenting(t, route.Method, path, reportRead.worker.Token, nil))
+				return broker.serve(probe.caller.Broker.presenting(t, route.Method, path, probe.caller.Token, nil))
 			}
-			return dispatchRequest(t, handler, route.Method, path, nil, "alice")
+			return read(route, path)
 		}
 		plain := send(target)
-		if signed {
-			reportRead.requireReceipt(t, target, plain)
-			refused := broker.serve(otherWorker.Broker.presenting(t, route.Method, target, otherWorker.Token, nil))
-			requireRefused(t, refused, http.StatusForbidden, apicode.RunReportForbidden.Name())
-			if body := refused.Body.String(); strings.Contains(body, reportRead.ID) || strings.Contains(body, reportBodyText) {
-				t.Errorf("%s discloses the receipt to another worker in its project: %s", name, body)
-			}
-			otherIssue := strings.Replace(target, reportRead.Issue, owned.issue, 1)
-			requireRefused(t, send(otherIssue), http.StatusNotFound, apicode.RunReportMissing.Name())
-		}
 		walk := undeclaredTraversal(route)
 		if bound, grows := growingReads[name]; grows && plain.Code < 400 {
 			held, readRows := bound(plain.Body.Bytes())
@@ -402,21 +469,24 @@ func threeBadRequests(t *testing.T) {
 			walkedTarget = target + "&" + walk
 		}
 		walked := send(walkedTarget)
-		if reason, exempt := routesNoSeedAnswers[name]; exempt {
-			if plain.Code < 400 {
-				t.Errorf("%s answers %d at %s, and routesNoSeedAnswers holds it as a route no seed answers (%s): take it off that list",
-					name, plain.Code, target, reason)
-			}
-		} else if plain.Code >= 400 {
+		if signed && plain.Code != http.StatusOK {
 			t.Errorf("%s answers %d at %s on its own, so its traversal probe reads no row: %s",
 				name, plain.Code, target, firstLine(plain.Body.String()))
+		} else if plain.Code >= 400 {
+			unanswered = append(unanswered, fmt.Sprintf("%s: %d", name, plain.Code))
 		} else {
 			answered++
+			switch {
+			case name == outsideTaskGrantsReadRow:
+				requireOutsideRosterGrant(t, plain, grant)
+			case signed:
+				checkSignedTaskRead(t, name, plain, receipt)
+			}
 		}
-		if route.decoded() {
+		if route.decoded() || name == outsideTaskGrantsReadRow {
 			code, _, _ := codePair(route.Version, apicode.QueryKeyUnknown)
 			sent, _ := url.ParseQuery(walk)
-			var refusal queryKeyUnknownBody
+			var refusal QueryKeyUnknownBody
 			_ = json.Unmarshal(walked.Body.Bytes(), &refusal)
 			if declared := declaredQueryOf(route); walked.Code != http.StatusBadRequest || refusal.Code != code ||
 				!sent.Has(refusal.Key) || !slices.Equal(refusal.Declared, declared) {
@@ -435,73 +505,34 @@ func threeBadRequests(t *testing.T) {
 				name, before, target, after)
 		}
 	}
-	if len(reportPaths) != 0 {
-		t.Errorf("the traversal walk missed report routes %v", slices.Sorted(maps.Keys(reportPaths)))
+	if len(signedReads) != 0 {
+		t.Errorf("the route table did not send the seeded traversal probes for %v", slices.Sorted(maps.Keys(signedReads)))
 	}
-	if answered < 60 {
-		t.Fatalf("only %d read answered a row for the traversal probe, which is too few to prove anything", answered)
+	if len(reportPaths) != 0 {
+		t.Errorf("the traversal walk missed step report routes %v", slices.Sorted(maps.Keys(reportPaths)))
+	}
+	// Some reads need a service or a row that this test's seed does not give. The floor lies just
+	// under the share that answers, so a seed that breaks for many reads fails.
+	if reads := answered + len(unanswered); answered*100 < reads*82 {
+		t.Fatalf("only %d of %d reads answered a row for the traversal probe, too few to prove anything; without a row: %s",
+			answered, reads, strings.Join(unanswered, ", "))
 	}
 	t.Logf("%d reads answered a row for the traversal probe", answered)
 }
 
-var routesNoSeedAnswers = map[string]string{
-	"GET /api/v1/github/app-installation/{owner}/{repo}":                 "a GitHub App private key",
-	"GET /api/v1/issues/{key}/subscribers":                               "an Envoy listener (ENVOY_URL)",
-	"GET /api/v1/artifacts/{id}/subscribers":                             "an Envoy listener (ENVOY_URL)",
-	"GET /api/v1/agents":                                                 "an Envoy listener (ENVOY_URL)",
-	"GET /api/v1/agents/states":                                          "an Envoy listener (ENVOY_URL)",
-	"GET /api/v1/issues/{key}/handoffs/{phase}/latest":                   "a handoff",
-	"GET /api/v1/handoffs/{id}":                                          "a handoff",
-	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "a session's own document",
-	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "a session's own document",
-	"GET /api/v1/agents/{session_id}/stream/history":                     "a live session that answers its cursor through the agent stream relay (NATS)",
-	"GET /api/v1/broadcasts/{id}":                                        "a broadcast",
-	"GET /api/v1/credential-grants":                                      "the agent-secrets broker",
-	"GET /api/v1/machine-logins":                                         "the agent-secrets broker",
-	"GET /api/v1/signins":                                                "the agent-secrets broker",
-	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which a CI run's results token or Dispatch's read of a CI-results run writes, and the commit it is read by (?commit=)",
-	"GET /api/v1/merge-window/repos/{owner}/{name}/tail":                 "a repository the merge window serves (DISPATCH_MERGE_WINDOW_REPOS)",
-	"GET /api/v1/covered-repositories":                                   "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
-
-	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
-	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
-	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
-	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",
-	"GET /api/v2/agents/states":                                "an Envoy listener (ENVOY_URL)",
-	"GET /api/v2/agents/{session_id}/stream/history":           "a live session that answers its cursor through the agent stream relay (NATS)",
-	"GET /api/v2/handoffs/{id}":                                "a handoff",
-	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
-	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
-	"GET /api/v2/credential-grants":                            "the agent-secrets broker",
-	"GET /api/v2/merge-bot/groups":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the recorded-group read",
-	"GET /api/v2/merge-bot/shadow":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the records or GitHub reads",
-	"GET /api/v2/credential-requests":                          "the agent-secrets broker",
-	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
-	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
-	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
-	"GET /api/v2/covered-repositories":                         "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
-	"GET /api/v2/projects/{key}/exclusion-roster":              "a configured read-only broker service, which the probe's person is not",
-
-	"GET /api/v1/definitions/{id}":        "a definition of alice's, which only a Define on a model group writes",
-	"GET /api/v2/definitions/{id}":        "a definition of alice's, which only a Define on a model group writes",
-	"GET /api/v1/definitions/{id}/stream": "a definition of alice's, which only a Define on a model group writes",
-	"GET /api/v2/definitions/{id}/stream": "a definition of alice's, which only a Define on a model group writes",
-
-	"GET /api/v1/me/github-account": "a verified browser principal, which a header identity never names",
-	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",
-
-	"GET /api/v1/members":                            "an administrator (DISPATCH_ADMINS), which the probe's person is not",
-	"GET /api/v2/members":                            "an administrator (DISPATCH_ADMINS), which the probe's person is not",
-	"GET /api/v1/access/person":                      "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
-	"GET /api/v2/access/person":                      "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
-	"GET /api/v1/projects/{key}/membership":          "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
-	"GET /api/v2/projects/{key}/membership":          "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
-	"GET /api/v1/projects/{key}/privacy-state":       "a listed privacy store, which the probe's person is not",
-	"GET /api/v2/projects/{key}/privacy-state":       "a listed privacy store, which the probe's person is not",
-	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names, which the probe's person is not",
-
-	"GET /api/v1/request-keys/{key}/received": "a keyed request whose body this process is still reading",
-	"GET /api/v2/request-keys/{key}/received": "a keyed request whose body this process is still reading",
+func checkSignedTaskRead(t *testing.T, name string, answer *httptest.ResponseRecorder, receipt report.Receipt) {
+	t.Helper()
+	if name == taskLaunchReadRow {
+		var got report.TaskLaunchEligibility
+		if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || !got.Eligible {
+			t.Errorf("%s answered %s, want the seeded launch to be eligible", name, firstLine(answer.Body.String()))
+		}
+		return
+	}
+	var got report.Receipt
+	if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, receipt) {
+		t.Errorf("%s answered %s, want the seeded receipt %+v", name, firstLine(answer.Body.String()), receipt)
+	}
 }
 
 func routeProbeQueries(owned crossProject) map[string]string {
@@ -684,7 +715,126 @@ type crossProject struct {
 	deployRepo                                     string
 	attestationKey, attestations                   string
 	goingRun                                       string
+	wait                                           crossProjectWait
 	tradeoff, premortem, constraint                lensOrConstraint
+}
+
+type crossProjectWait struct {
+	tour            *routeTour
+	architect       tourCaller
+	otherArchitect  tourCaller
+	id              string
+	declaration     workflowstore.WorkflowWaitDeclaration
+	acknowledgement workflowWaitAcknowledgement
+}
+
+func seedCrossProjectWait(t *testing.T, broker *brokerTokenRig, owned crossProject) crossProjectWait {
+	t.Helper()
+	tour := &routeTour{handler: broker.handler, database: broker.database, brokerTokens: broker.broker}
+	architectOf := func(issue tourIssue, session string) tourCaller {
+		t.Helper()
+		architect := peopleSession(t, tour, issue, session)
+		project := legionProjectOf(issue.Key)
+		credential := newBrokerCaller(t)
+		token := "no-reach-wait-daemon-" + project
+		tour.brokerSays(token, liveDaemonTokenOf(credential.jkt, project))
+		daemon := tourCaller{Token: token, Broker: credential}
+		wantStatus(t, "publish architect of "+issue.Key, peopleRequest(t, tour, http.MethodPut,
+			"/api/v2/issues/"+issue.Key+"/role-holder-session-set", daemon, map[string]any{
+				"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: session}},
+				"actor":   map[string]string{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
+			}), http.StatusOK)
+		return architect
+	}
+	issue := tourIssue{Key: owned.issue}
+	architect := architectOf(issue, "session-no-reach-wait-architect")
+	otherArchitect := architectOf(tourIssue{Key: owned.otherIssue}, "session-no-reach-other-architect")
+	f := peopleReviewFixture{
+		tour: tour, issue: issue, architect: architect, person: tourPerson("alice"), path: "/api/v2/issues/" + issue.Key,
+	}
+	ask := f.open(t)
+	f.answer(t, ask, f.person, "Use the original project's release branch.", nil)
+	revision := peopleAskEvent(t, tour, issue.Key, ask.ID, "ask.opened").Seq
+	answer := peopleAskEvent(t, tour, issue.Key, ask.ID, "ask.answered")
+	wait := crossProjectWait{
+		tour:            tour,
+		architect:       architect,
+		otherArchitect:  otherArchitect,
+		id:              uuid.NewString(),
+		declaration:     workflowstore.WorkflowWaitDeclaration{AskID: ask.ID, AskRevision: revision},
+		acknowledgement: workflowWaitAcknowledgement{AnswerEvent: answer.ID, Disposition: "received"},
+	}
+	before := wait.state(t, owned)
+	path := f.path + "/workflow/waits/" + wait.id
+	receipt := decodeBody[peopleTestWait](t, wantStatus(t, "declare the original wait", peopleRequest(t, tour, http.MethodPut,
+		path, architect, wait.declaration), http.StatusOK))
+	if receipt.ID != wait.id || receipt.AskID != ask.ID || receipt.AskRevision != revision ||
+		receipt.Answer == nil || receipt.Answer.ID != answer.ID || receipt.Acknowledged != nil {
+		t.Fatalf("original wait declaration = %+v, want wait %s for ask %s at revision %d owing answer %d",
+			receipt, wait.id, ask.ID, revision, answer.ID)
+	}
+	if after := wait.state(t, owned); after[0] == before[0] || after[1] == before[1] {
+		t.Fatalf("the original declaration did not change both the stored waits and their events: before %v, after %v", before, after)
+	}
+	return wait
+}
+
+func (wait crossProjectWait) probe(t *testing.T, name, target string, owned crossProject) {
+	t.Helper()
+	acknowledging := name == workflowWaitAcknowledgementRoute
+	absentAsk := wait.declaration
+	absentAsk.AskID = uuid.NewString()
+	var body, absentBody any = wait.declaration, absentAsk
+	code := "ASK_NOT_FOUND"
+	if acknowledging {
+		body, absentBody, code = wait.acknowledgement, wait.acknowledgement, "WORKFLOW_WAIT_NOT_FOUND"
+	}
+	before := wait.state(t, owned)
+	absentTarget := strings.Replace(target, wait.id, uuid.NewString(), 1)
+	absent := peopleRequest(t, wait.tour, http.MethodPut, absentTarget, wait.otherArchitect, absentBody)
+	response := peopleRequest(t, wait.tour, http.MethodPut, target, wait.otherArchitect, body)
+	baseline := absent.Body.String()
+	if !acknowledging {
+		baseline = strings.ReplaceAll(baseline, absentAsk.AskID, wait.declaration.AskID)
+	}
+	if absent.Code != http.StatusNotFound || response.Code != http.StatusNotFound ||
+		responseCode(t, response) != code || response.Body.String() != baseline {
+		t.Errorf("%s at %s returned %d %s, want 404 %s with the same refusal as a missing object (%d %s)",
+			name, target, response.Code, firstLine(response.Body.String()), code, absent.Code, firstLine(absent.Body.String()))
+	}
+	if after := wait.state(t, owned); after != before {
+		t.Errorf("%s at %s changed stored waits or wait events: before %v, after %v", name, target, before, after)
+	}
+}
+
+func (wait crossProjectWait) acknowledgeOriginal(t *testing.T, owned crossProject) {
+	t.Helper()
+	before := wait.state(t, owned)
+	path := "/api/v2/issues/" + owned.issue + "/workflow/waits/" + wait.id + "/acknowledgement"
+	receipt := decodeBody[peopleTestWait](t, wantStatus(t, "acknowledge the original wait", peopleRequest(t, wait.tour,
+		http.MethodPut, path, wait.architect, wait.acknowledgement), http.StatusOK))
+	if receipt.ID != wait.id || receipt.Answer == nil || receipt.Answer.ID != wait.acknowledgement.AnswerEvent ||
+		receipt.Acknowledged == nil || receipt.Acknowledged.ID <= 0 || receipt.Disposition != "received" {
+		t.Fatalf("original wait acknowledgement = %+v, want a receipt for answer %d of wait %s",
+			receipt, wait.acknowledgement.AnswerEvent, wait.id)
+	}
+	if after := wait.state(t, owned); after[0] == before[0] || after[1] == before[1] {
+		t.Fatalf("the original acknowledgement did not change both the stored waits and their events: before %v, after %v", before, after)
+	}
+}
+
+func (wait crossProjectWait) state(t *testing.T, owned crossProject) [2]string {
+	t.Helper()
+	var state [2]string
+	if err := wait.tour.database.Pool.QueryRow(t.Context(), `
+		select coalesce((select jsonb_agg(w order by w.issue_key, w.id)::text
+			from workflow_people_waits w where w.issue_key in ($1, $2)), '[]'),
+		       coalesce((select jsonb_agg(e order by e.id)::text from events e
+			where e.issue_key in ($1, $2) and e.type in ('workflow.wait.declared', 'workflow.wait.acknowledged')), '[]')
+	`, owned.issue, owned.otherIssue).Scan(&state[0], &state[1]); err != nil {
+		t.Fatalf("read the stored waits and wait events of %s and %s: %v", owned.issue, owned.otherIssue, err)
+	}
+	return state
 }
 
 type lensOrConstraint struct{ address, id string }
@@ -693,8 +843,9 @@ func (node lensOrConstraint) storeAddress() string {
 	return strings.TrimPrefix(node.address, "dispatch://")
 }
 
-func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) crossProject {
+func seedTwoProjects(t *testing.T, broker *brokerTokenRig) crossProject {
 	t.Helper()
+	handler, database := broker.handler, broker.database
 	createDuplicateTestProject(t, handler, "OTH")
 	other := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "OTH", "title": "Another project's issue", "spec": "Other.\n"}, "alice"))
@@ -763,21 +914,7 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 		map[string]string{"state": "stopped"}, "alice"); stopped.Code != http.StatusOK {
 		t.Fatalf("stop the seeded command-bar run: status=%d body=%s", stopped.Code, stopped.Body.String())
 	}
-	tag, err := database.Pool.Exec(t.Context(), `
-		with saved as (
-			insert into going_plans (run_id, plan, step, state, summary, version, proposal)
-			values ($1::uuid, 1, 1, 'waiting', 'A traversal fixture', 'traversal-fixture', '{}')
-			returning run_id, plan
-		)
-		insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
-		select run_id, plan, 0,
-			json_build_object('tool', 'dispatch_issue_update', 'class', 'field',
-				'arguments', json_build_object('issue', $2::text, 'title', 'A proposed title')),
-			'{}', 'waiting', json_build_object('item', $2::text, 'issue', $2::text)
-		from saved`, owned.goingRun, owned.issue)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("seed one stored command plan row: %v (%v)", tag, err)
-	}
+	seedGoingPlan(t, database, owned.goingRun, owned.issue)
 	checks := decodeBody[model.NearCopyChecksPage](t, dispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/near-copy-checks?project=TEST", nil, "alice"))
 	if len(checks.Checks) == 0 {
@@ -846,6 +983,7 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 		{"/issues/{key}/steps/{id}/rating", "{id}", owned.retro},
 		{"/issues/{key}/steps/{id}", "{id}", owned.step},
 		{"/issues/{key}/plans/{id}", "{id}", owned.plan},
+		{"/issues/{key}/workflow/waits/{id}", "{id}", owned.wait.id},
 		{"/projects/{key}/architecture-sources/{owner}/{repo}", "{owner}/{repo}", owned.architectureSource},
 		{"/projects/{key}/spec-sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},
 		{"/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",

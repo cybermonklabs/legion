@@ -498,8 +498,8 @@ func TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff(t *testing.T) {
 			{"the third refusal", 400 * time.Millisecond},
 			{"the fourth refusal", 500 * time.Millisecond},
 			{"the fifth refusal", 500 * time.Millisecond},
-			{"a renewal granting a lease of 30 units", leasetime.RenewAfter(lease)},
-			{"a renewal whose lease had already ended", leasetime.RenewAfter(unit)},
+			{"a renewal granting a lease of 30 units", 10 * unit},
+			{"a renewal whose lease had already ended", unit / 3},
 			{"the first refusal after a renewal", 100 * time.Millisecond},
 		}
 		at := renewStart

@@ -10,6 +10,7 @@ go_library(
         "exchange.go",
         "issuer_keys.go",
         "minted.go",
+        "old_sessions.go",
         "pane_sessions.go",
         "result_grants.go",
         "session_bindings.go",
@@ -20,6 +21,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/fold",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//handler/oauth2",
         "@com_authelia_provider_oauth2//handler/rfc8628",
@@ -46,11 +48,17 @@ go_test(
         "exchange_test.go",
         "export_test.go",
         "issuer_keys_test.go",
+        "old_sessions_test.go",
         "pod_session_test.go",
         "refresh_sweep_test.go",
         "result_grants_test.go",
         "session_actor_test.go",
+        "session_held_kind_test.go",
+        "session_pane_test.go",
+        "session_signin_take_test.go",
         "store_test.go",
+        "token_claims_test.go",
+        "token_facts_test.go",
     ],
     data = [
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep

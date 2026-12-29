@@ -34,7 +34,6 @@ import {
   LegionSignOffRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
-  LegionWaveReleaseRequest,
 } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type ZodSafeParseResult, z } from "zod";
@@ -639,8 +638,6 @@ function ownerBody(
       return parseBody("LegionPhaseBackwardRequest", LegionPhaseBackwardRequest.safeParse(body));
     case "/legion/v1/tasks/stop":
       return parseBody("LegionTaskStopRequest", LegionTaskStopRequest.safeParse(body));
-    case "/legion/v1/waves/release":
-      return parseBody("LegionWaveReleaseRequest", LegionWaveReleaseRequest.safeParse(body));
     case "/legion/v1/gates/register":
       return parseBody("LegionGateRegisterRequest", LegionGateRegisterRequest.safeParse(body));
     default:
@@ -718,13 +715,14 @@ function noPostRoute(route: string): Answer {
 
 const OUTBOX_NUMBER_MOST = 9_223_372_036_854_775_807n;
 
-function outboxKeyRow(key: string): { id: bigint; timed: boolean } | undefined {
-  const parts = /^legion-outbox:([1-9][0-9]*)(?::([1-9][0-9]*))?$/.exec(key);
+function outboxKeyRow(key: string): { id: bigint; row: string | undefined } | undefined {
+  const parts = /^legion-outbox:([1-9][0-9]*)(?::([1-9][0-9]*)(?::r([1-9][0-9]*))?)?$/.exec(key);
   if (parts?.[1] === undefined) return undefined;
   const id = BigInt(parts[1]);
-  if (id > OUTBOX_NUMBER_MOST) return undefined;
-  if (parts[2] !== undefined && BigInt(parts[2]) > OUTBOX_NUMBER_MOST) return undefined;
-  return { id, timed: parts[2] !== undefined };
+  if (parts.slice(1).some((part) => part !== undefined && BigInt(part) > OUTBOX_NUMBER_MOST)) {
+    return undefined;
+  }
+  return { id, row: parts[2] === undefined ? undefined : `legion-outbox:${parts[1]}:${parts[2]}` };
 }
 
 async function controllerNotice(body: unknown): Promise<Response> {
@@ -757,7 +755,9 @@ async function controllerNotice(body: unknown): Promise<Response> {
     }
   }
   const kept = published.find((each) =>
-    asked.timed ? each.key === key : outboxKeyRow(each.key)?.id === asked.id
+    asked.row === undefined
+      ? outboxKeyRow(each.key)?.id === asked.id
+      : outboxKeyRow(each.key)?.row === asked.row
   );
   if (kept?.issue === undefined || kept.notice === undefined) {
     return failure(

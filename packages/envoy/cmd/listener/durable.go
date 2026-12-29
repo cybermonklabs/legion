@@ -117,12 +117,7 @@ func startListenerSubscription(ctx context.Context, client *bus.Client, consumer
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return client.Subscribe(
-		"",
-		handler,
-		nats.Bind(bus.Stream, consumer),
-		nats.ManualAck(),
-	)
+	return client.Subscribe("", bus.Stream, consumer, handler, nats.ManualAck())
 }
 
 func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler, acquisition *bindAcquisition) error {
@@ -369,6 +364,12 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
 		return durableDeliver, 0
 	}
+	if session, underForm := formSession(subject); underForm {
+		if session == "" {
+			return durableAcknowledge, 0
+		}
+		return agentSubjectNeedsDelivery(cfg, session, storedSeq, heldForConsumer)
+	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject), storedSeq, heldForConsumer)
 	}
@@ -404,9 +405,9 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 	return durableAcknowledge, skipped
 }
 
-// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject. Every message
-// on it is the session's own consumer's to deliver, so this listener delivers none of them; what
-// it decides is whether that consumer took the copy.
+// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject, or one of its
+// per-session forms. Every message on it is the session's own consumer's to deliver, so this
+// listener delivers none of them; what it decides is whether that consumer took the copy.
 //
 // A copy whose session has a cached record that is not past the gone horizon, and whose consumer
 // that record says holds the copy (session.SessionEntry.ConsumerHoldsStored), is held for that
@@ -456,6 +457,9 @@ func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID stri
 }
 
 func agentSubjectSession(subject string) string {
+	if form, ok := contracts.PerSessionFormOf(subject); ok {
+		return form.Session
+	}
 	if twin, ok := contracts.LegacyTwin(subject); ok {
 		subject = twin
 	}

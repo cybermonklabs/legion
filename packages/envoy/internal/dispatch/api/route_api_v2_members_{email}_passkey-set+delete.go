@@ -12,7 +12,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/members/{email}/passkey-set", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodDelete, Pattern: "/members/{email}/passkey-set", Caller: callerRule{Kind: callerAdminApprove}, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Description: "Delete an email's passkeys as an administrator and clear its passkey confirmation. " +
 			"When either existed, end every browser session of the person in the same transaction. " +
@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Answers 204 even when the email holds none. Needs the person and approve scopes.",
 		Handler:  s.deletePasskeys,
 		Resource: "passkey-set", Kind: kindSingleton,
-		Scope: scopeDeployment, OAuthScopes: v2SettlesScope,
+		Scope: scopeDeployment,
 		Shape: routeShape{Status: http.StatusNoContent},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, adminRequiredRefusal, passkeyDatabaseRefusal,
 			{Condition: apicode.MemberInputInvalid, Code: apicode.MemberInput}},
@@ -28,9 +28,6 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 func (s *server) deletePasskeys(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
 	email, err := access.PersonPrincipal(r.PathValue("email"))
 	if err != nil {
 		writeError(w, r, apicode.MemberInput, err.Error())

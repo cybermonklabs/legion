@@ -39,6 +39,7 @@ import {
   applyInsertion,
   pickerWordsFor,
   REF_PICKER_DEFAULT_WORDS,
+  type RefPickerDoor,
   type RefPickerInsertion,
   type RefPickerWords,
 } from "../refs/ref-picker";
@@ -197,6 +198,7 @@ export function MentionField({
   body,
   className,
   describedBy,
+  doors,
   fieldClassName,
   fieldRef,
   held = false,
@@ -228,6 +230,7 @@ export function MentionField({
   readonly body: string;
   readonly className?: string;
   readonly describedBy?: readonly string[];
+  readonly doors?: readonly RefPickerDoor[];
   readonly fieldClassName?: string;
   readonly fieldRef?: Ref<MentionFieldHandle | null>;
   readonly held?: boolean;
@@ -285,6 +288,7 @@ export function MentionField({
   const picker = useRefPicker({
     caret,
     delivers: delivered,
+    doors,
     enabled: !readOnly && !held && focused,
     issueKey,
     project,

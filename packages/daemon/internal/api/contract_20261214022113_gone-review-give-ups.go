@@ -14,7 +14,7 @@ import (
 // an open give-up of `GET /legion/v1/state` (`intakeGiveUps.newest.*.reason`) gains `gone`, which
 // `LEGION_INTAKE_GIVE_UP_REASONS` names from this entry on. A reader before this entry parses the
 // field with a `z.enum` of the five reasons before it and refuses the whole body for a sixth, so a
-// caller whose contract (the one it states, else its pod's lowest) is below it is served the state
+// caller that states a contract below this entry is served the state
 // without the open give-ups of such a reason in `newest` (withoutUnadmittedGiveUpReasons, this
 // entry's value strip). No older reason stands for `gone`, so the record is left out rather than
 // rewritten; each consumer's `open` count and `newestSeq` in `consumers` still count it, and the

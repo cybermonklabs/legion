@@ -32,7 +32,7 @@ export function temporaryDirectories(
   prefix: string,
   options: TemporaryDirectoriesOptions = {}
 ): TemporaryDirectoryMaker {
-  const root = options.root ?? tmpdir();
+  const root = resolve(options.root ?? tmpdir());
   const made: Made[] = [];
   const removed: Made[] = [];
   let rowsEnded = 0;
@@ -68,7 +68,7 @@ export function temporaryDirectories(
     );
   }, NO_HOOK_LIMIT);
   return (suffix) => {
-    const directory = mkdtempSync(join(resolve(root), nameTemplate(prefix, suffix)));
+    const directory = mkdtempSync(join(root, nameTemplate(prefix, suffix)));
     made.push({ directory, madeAt: madeAt() });
     return directory;
   };
@@ -135,8 +135,8 @@ export function temporaryDirectory(
   prefix: string,
   options: TemporaryDirectoryOptions = {}
 ): string {
-  const root = options.root ?? tmpdir();
-  const parent = options.real === true ? realpathSync(root) : resolve(root);
+  const root = resolve(options.root ?? tmpdir());
+  const parent = options.real === true ? realpathSync(root) : root;
   const directory = join(
     parent,
     `${nameTemplate(prefix, undefined)}${randomBytes(4).toString("hex")}`
@@ -162,16 +162,25 @@ function nameTemplate(prefix: string, suffix: string | undefined): string {
 async function removeEvery(directories: readonly string[]): Promise<void> {
   if (directories.length === 0) return;
   const part = `the removal of ${directories.join(", ")}`;
-  const removal = await onHookClock(() =>
-    spawnWithinAsync(
-      { part: `${part} by /bin/rm`, boundMs: Number.POSITIVE_INFINITY },
-      ["/bin/rm", "-rf", "--", ...directories],
-      { cwd: import.meta.dir },
-      { part, command: [process.execPath, REMOVAL_SCRIPT, ...directories] }
-    )
-  );
+  const run = (part: string, command: string[]) =>
+    spawnWithinAsync({ part, boundMs: Number.POSITIVE_INFINITY }, command, {
+      cwd: import.meta.dir,
+    });
+  const removal = await onHookClock(async () => {
+    const first = await run(`${part} by /bin/rm`, ["/bin/rm", "-rf", "--", ...directories]).catch(
+      notStarted
+    );
+    if (first?.exitCode === 0) return first;
+    return await run(part, [process.execPath, REMOVAL_SCRIPT, ...directories]);
+  });
   if (removal.exitCode !== 0) {
     const said = removal.stderr.trim();
     throw new Error(said === "" ? `${part} exited ${removal.exitCode}` : said);
   }
+}
+
+function notStarted(error: unknown): undefined {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === "ENOENT" || code === "EACCES") return undefined;
+  throw error;
 }

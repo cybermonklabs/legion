@@ -30,6 +30,7 @@ func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	heads := map[int]string{}
 	var prs []mergewindow.PullRequest
 	for n := 1; n <= 4; n++ {
@@ -639,6 +640,102 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	if installed != len(bases)+1 {
 		t.Fatalf("the worker installed %d bases, want %d including the intermediate base before the hold", installed, len(bases)+1)
 	}
+}
+
+// A request at an older base can reach the worker after a newer base is installed. It is answered
+// at its own base, where #4 merges, and leaves the newer base, which #4 conflicts with, installed.
+func TestARequestAtTheOlderBaseThatArrivesLateIsAnsweredAndMovesNoBase(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	older := h.Commit(h.Origin.SHA("main"), "older base", map[string]string{"base.txt": "older\n"})
+	newer := h.Commit(older, "newer base", map[string]string{"base.txt": "newer\n"})
+	var heads []string
+	var prs []mergewindow.PullRequest
+	for i, files := range []map[string]string{{"s.txt": "1\n"}, {"s.txt": "2\n"}, {"t.txt": "3\n"}, {"base.txt": "4\n"}} {
+		n := i + 1
+		heads = append(heads, h.Commit(older, fmt.Sprintf("head %d", n), files))
+		prs = append(prs, pull(n, issueAt("ACME", n), atHead(heads[i])))
+	}
+	s := window(prs...)
+	s.Repo, s.BaseSHA = mergewindowtest.Repo, older
+	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
+
+	worker := conflicts.NewHandler(t.TempDir(), h.Origin.URL(), 4)
+	arrived, letGo := make(chan struct{}, 8), make(chan struct{})
+	replies := make(chan []byte, 8)
+	held := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/conflicts" {
+			worker.ServeHTTP(w, r)
+			return
+		}
+		arrived <- struct{}{}
+		select {
+		case <-letGo:
+		case <-r.Context().Done():
+			return
+		}
+		rec := httptest.NewRecorder()
+		worker.ServeHTTP(rec, r)
+		replies <- rec.Body.Bytes()
+		maps.Copy(w.Header(), rec.Header())
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
+	}))
+	t.Cleanup(held.Close)
+	release := sync.OnceFunc(func() { close(letGo) })
+	t.Cleanup(release)
+	h.Evaluator.Worker = conflicts.NewClient(held.URL, held.Client())
+	direct := httptest.NewServer(worker)
+	t.Cleanup(direct.Close)
+	mover := conflicts.NewClient(direct.URL, direct.Client())
+	requireMoves := func(want int, after string) {
+		t.Helper()
+		stats, _ := conflicts.Stats(worker, mergewindowtest.Repo)
+		if len(stats.BaseMoves) != want || slices.ContainsFunc(stats.BaseMoves, func(m conflicts.BaseMove) bool { return m.Error != "" }) {
+			t.Fatalf("%s the worker records the base moves %+v, want %d with no error", after, stats.BaseMoves, want)
+		}
+	}
+	move := func(base string) {
+		t.Helper()
+		q := conflicts.Question{Head: heads[1], Protected: heads[0]}
+		if _, err := mover.Conflicts(testwait.Context(t), conflicts.Request{Repo: mergewindowtest.Repo, Base: base, Questions: []conflicts.Question{q}}); err != nil {
+			t.Fatalf("the mover's comparison at base %s: %v", base, err)
+		}
+	}
+
+	move(older)
+	requireMoves(1, "after a request at the older base")
+	done := make(chan struct{})
+	go func() { defer close(done); h.Pass() }()
+	testwait.Receive(t, "the pass's request at the older base", arrived)
+	move(newer)
+	requireMoves(2, "after a request at the newer base")
+	release()
+	testwait.Receive(t, "the pass to end", done)
+
+	if len(replies) != 1 {
+		t.Fatalf("the pass sent %d requests, want one", len(replies))
+	}
+	var response conflicts.Response
+	if reply := <-replies; json.Unmarshal(reply, &response) != nil {
+		t.Fatalf("read the worker's reply to the late request: %s", reply)
+	}
+	got := map[conflicts.Question]string{}
+	for _, a := range response.Answers {
+		got[a.Question] = fmt.Sprint(a.Verdict, a.Files)
+	}
+	want := map[conflicts.Question]string{}
+	for _, q := range mergewindow.Needed(s) {
+		want[q] = fmt.Sprint(conflicts.VerdictClean, []string{})
+		if q.Head == heads[1] && q.Protected == heads[0] {
+			want[q] = fmt.Sprint(conflicts.VerdictConflict, []string{"s.txt"})
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("the worker answered the late request %v, want %v", got, want)
+	}
+	requireMoves(2, "after the late request at the older base")
 }
 
 func waitForChurnPass(watchdog context.Context, done <-chan struct{}, advanceClock func()) bool {

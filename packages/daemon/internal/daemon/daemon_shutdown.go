@@ -91,10 +91,17 @@ func closeStore(st *store.Store, log *slog.Logger) {
 	}
 }
 
+func (p plan) beginStop() {
+	if p.stopBegan != nil {
+		p.stopBegan()
+	}
+}
+
 func (s *supervision) halt(cause error) {
 	s.haltOnce.Do(func() {
 		now := time.Now()
 		s.stopBy, s.drainBy = now.Add(s.plan.stopBudget), now.Add(drainOf(s.plan.stopBudget))
+		s.plan.beginStop()
 		if s.plan.projectHold != nil {
 			s.plan.projectHold.stopCheck("stop")
 		}

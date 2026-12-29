@@ -16,7 +16,7 @@ const passkeyLinkPattern = "/members/{email}/passkey-links"
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: passkeyLinkPattern, Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: passkeyLinkPattern, Caller: callerRule{Kind: callerAdminApprove}, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Description: "Make an invited email's single-use passkey enrollment link as an administrator. " +
 			"A project must name the email directly, and a Workspace address signs in through Google alone. " +
@@ -26,10 +26,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"with no link. Needs the person and approve scopes; a box sign-in cannot make a credential.",
 		Handler:  s.createPasskeyLink,
 		Resource: "passkey-links", Kind: kindCollection,
-		Scope: scopeDeployment, OAuthScopes: v2SettlesScope,
+		Scope:             scopeDeployment,
 		CreatesCredential: true, AnswerHoldsSecret: true,
-		CheckRequestKeyOnly: !s.deps.PasskeyLinksAvailable,
-		Shape:               routeShape{Status: http.StatusCreated, Response: passkeyLinkAnswer{}},
+		// A held link creation writes nothing, so it keeps no request key either.
+		KeyedFor: func(*http.Request) (keyedRoute, bool) {
+			return keyedRoute{unkeyed: true}, !s.deps.PasskeyLinksAvailable
+		},
+		Shape: routeShape{Status: http.StatusCreated, Response: passkeyLinkAnswer{}},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, adminRequiredRefusal, passkeyDatabaseRefusal,
 			{Condition: apicode.MemberInputInvalid, Code: apicode.MemberInput},
 			{Condition: apicode.PasskeyEmailNotInvited, Code: apicode.PasskeyLinkNotInvited},
@@ -46,9 +49,6 @@ type passkeyLinkAnswer struct {
 }
 
 func (s *server) createPasskeyLink(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
 	email, err := access.PersonPrincipal(r.PathValue("email"))
 	if err != nil {
 		writeError(w, r, apicode.MemberInput, err.Error())
@@ -58,9 +58,8 @@ func (s *server) createPasskeyLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.PasskeyLinkWorkspaceEmail, "a Workspace address signs in with Google alone")
 		return
 	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	madeBy, _ := actorPerson(actor)

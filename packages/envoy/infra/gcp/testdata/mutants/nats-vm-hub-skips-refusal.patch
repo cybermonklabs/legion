@@ -12,6 +12,6 @@
 +			u.Permissions.Publish.Deny = append(u.Permissions.Publish.Deny, core.RequiredDenySubjects()...)
 +		}
 +	}
- 	auth, err := authorization(args.Users, hubListener, args.SessionUser, args.AuthCallout, args.PrivateProjects, nil)
+ 	auth, err := authorization(args.Users, hubListener, args.SessionUser, args.AuthCallout, args.PrivateProjects, nil, args.ProtectedConsumers)
  	if err != nil {
  		return settings{}, err

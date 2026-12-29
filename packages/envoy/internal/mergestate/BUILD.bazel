@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "model_go_case_cap")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part", "model_go_case_cap")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_library(
@@ -9,13 +9,17 @@ go_library(
         "github.go",
         "listener.go",
         "move.go",
+        "read_counts.go",
         "reader.go",
         "record.go",
         "resolver.go",
+        "run.go",
+        "topics.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/mergestate",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
@@ -30,30 +34,96 @@ MODEL_TESTS = [
     "TestMergeStateClaimClockAgreesWithTheModel",
 ]
 
+SMALL_PARTS = {
+    "limit_unknown": ["TestMergeStateReadsKeepTheirHourlyLimitWhenEachAnswerIsUnknown"],
+    "limit_ten_times": ["TestMergeStateReadsKeepTheirHourlyLimitAtTenTimesThePushes"],
+    "limit_twenty_times": ["TestMergeStateReadsKeepTheirHourlyLimitAtTwentyTimesThePushes"],
+    "limit_repositories_failures": [
+        "TestManyThatFailLeaveTheOthersTheirTurn",
+        "TestMergeStateReadsKeepTheirHourlyLimitOverManyRepositories",
+        "TestMergeStateReadsKeepTheirHourlyLimitOverManyRepositoriesAtTwice",
+        "TestMergeStateReadsKeepTheirHourlyLimitWhenEveryQueryFails",
+        "TestMergeStateReadsKeepTheirHourlyLimitWithAPullRequestThatAlwaysFails",
+    ],
+    "limit_listener_start": ["TestMergeStateReadsKeepTheirHourlyLimitAtAListenerStart"],
+    "limit_reader_stops": ["TestMergeStateReadsKeepTheirHourlyLimitWhenTheReaderStops"],
+    "notices_recorded_hour": ["TestMergeStateNoticesComeInTimeInARecordedHour"],
+    "notices_late_hour": ["TestMergeStateNoticesComeInTimeInARecordedHourWhenGitHubIsLate"],
+    "notices_quiet_base": [
+        "TestMergeStateNoticesComeInTimeInsideTheMinute",
+        "TestMergeStateNoticesComeInTimeOnAQuietBase",
+    ],
+    "notices_failures": [
+        "TestMergeStateNoticesComeInTimeAfterTenMinutesOfFailures",
+        "TestMergeStateNoticesComeInTimeWhenNATSIsLostAfterTheAnswers",
+        "TestMergeStateNoticesComeInTimeWhenNATSIsLostAfterTheSecondAnswers",
+        "TestMergeStateNoticesComeInTimeWhenNATSIsLostInTheClaims",
+        "TestMergeStateNoticesComeInTimeWithOneThatAlwaysFails",
+        "TestMergeStateNoticesComeInTimeWithOneThatAlwaysFailsAmongEight",
+    ],
+    "paced_reader": [
+        "TestAFailedSetGetsItsTurnUnderAlternatingPushes",
+        "TestAFailingLookupFailsItsRepositoryAlone",
+        "TestAFailingPullRequestBlocksNoOtherInASmallSet",
+        "TestAFailingPullRequestIsAskedAloneAndLessOften",
+        "TestALoneFailureGoesToTheBackOfTheLine",
+        "TestANewHoldStartsWithoutTheOldWaits",
+        "TestAPushDuringAQueryIsReadInTheNextOne",
+        "TestAQueryThatWasNotSentChargesNobody",
+        "TestARateLimitRestsTheInstallationUntilItEnds",
+        "TestAReaderAsksNothingOnceItsHoldIsShort",
+        "TestAReaderThatCannotWriteWaits",
+        "TestAReaderThatIsCutOffGivesTheHoldUp",
+        "TestAReaderThatLostGitHubLeavesTheHoldInTime",
+        "TestARepositoryWithoutTheAppWaitsAlone",
+        "TestASetThatGitHubRefusesPullByPullIsHalved",
+        "TestAStopDuringALookupWritesNoWait",
+        "TestAnInstallationRestsAsLongAsItsQueryTook",
+        "TestAnOutageLeavesTheSetsWhole",
+        "TestAnUnknownAnswerIsAskedAgainFirst",
+        "TestFailingLookupsHideNoOtherInstallation",
+        "TestLostAnswersChargeNobody",
+        "TestOneReaderAsksAndTheOtherStandsBy",
+        "TestShortLossesOfNATSKeepTheHold",
+        "TestSlowClaimsShrinkTheQuery",
+        "TestSlowTopicListsHoldBackNoPullRequest",
+        "TestTheLongestUnaskedComesFirst",
+        "TestTwoProcessesWithoutGitHubKeepAsking",
+    ],
+}
+
 go_test(
     name = "mergestate_test",
     srcs = [
+        "callers_recovery_drive_test.go",
         "canonical_replay_test.go",
         "claim_clock_replay_test.go",
         "closed_identity_review_test.go",
         "delivery_review_test.go",
         "interest_review_test.go",
+        "load_reader_test.go",
+        "load_test.go",
         "mergestate_test.go",
         "move_review_test.go",
         "namespace_review_test.go",
         "number_review_test.go",
+        "paced_reader_test.go",
+        "read_counts_test.go",
         "replay_test.go",
         "resolver_test.go",
         "retention_review_test.go",
         "retirement_review_test.go",
         "review_test.go",
+        "row_test.go",
+        "start_reads_regression_test.go",
+        "start_reads_test.go",
         "terminal_review_test.go",
         "unresolved_topic_review_test.go",
         "unsubscribed_trigger_review_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(MODEL_TESTS),
+        anchored(MODEL_TESTS + [test for tests in SMALL_PARTS.values() for test in tests]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/mergestate/mergestate_test.tsv",
     data = [
@@ -63,13 +133,35 @@ go_test(
     shared_inner = True,  # The model supplies its own selector.
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/topology",
         "//packages/envoy/modelreplay",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = "mergestate_%s_test" % what,
+        size = "small",
+        timeout = "short",
+        of = "mergestate_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["cpu:2"],
+    )
+    for what, tests in SMALL_PARTS.items()
+]
 
 # keep
 with_tools_test(
@@ -122,7 +214,6 @@ with_tools_test(
     ],
     data = _GO_REPLAY.data + [
         ":mergestate_test_inner",
-        ":test_files",
         "//bazel/go:test2json",
         "//tests/models:model_reads",
         "//tests/models:stall_notice_envoy",
@@ -135,6 +226,8 @@ with_tools_test(
         "model": "stall-notice-envoy",
         "module": "packages/envoy",
         "package": "./internal/mergestate",
+        "run": anchored(MODEL_TESTS),
+        "tags": ["testhooks"],
         "test2json": "$(rlocationpath //bazel/go:test2json)",
     })},
     tags = [

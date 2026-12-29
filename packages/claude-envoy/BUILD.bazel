@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_build", "bun_output", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "bun_build", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -14,10 +14,11 @@ _PACKAGE = glob(
 
 _BUILD_SOURCES = _PACKAGE + [
     "//packages/contracts:daemon_api_fixtures",
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
+    "//scripts:plugin-skills.ts",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
@@ -60,11 +61,6 @@ _BUILT = "(cd packages/claude-envoy && bash scripts/pack-skills.sh --restore)\n"
 
 _BUILT_ENV = {"BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT": "$(rlocationpath :built)"}
 
-_BUILD_READS = """
-mkdir -p packages/claude-envoy/.cache
-cp "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/build-reads.json" packages/claude-envoy/.cache/build-reads.json
-"""
-
 bun_output(
     name = "built",
     srcs = _BUILD_SOURCES,
@@ -106,6 +102,8 @@ bun_script_test(
 
 bun_script_test(
     name = "typecheck",
+    size = "small",
+    timeout = "moderate",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -121,11 +119,6 @@ bun_script_test(
     tools = ["tar"],
 )
 
-_SAME_TEST_SCRIPT = same_test_script(
-    "packages/claude-envoy",
-    "bun run test:main && bun run test:alone",
-)
-
 _ALONE = [
     "tests/open-asks-hook.test.ts",
     "tests/answers-claude.test.ts",
@@ -135,9 +128,11 @@ _ALONE = [
     "tests/codex-real-terminal.test.ts",
 ]
 
-_BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
-
-_ANSWERS_TESTS = ["tests/answers-hook.test.ts"]
+_ANSWERS_TESTS = [
+    "tests/answers-hook.test.ts",
+    "tests/answers-hook-device-login.test.ts",
+    "tests/answers-hook-unwritable-outcome.test.ts",
+]
 
 _ARTIFACT_TESTS = [
     "tests/build-out.test.ts",
@@ -160,6 +155,11 @@ _CODEX_SHARED_TESTS = [
 
 _CODEX_NO_PROC_TEST = "tests/codex-no-proc.test.ts"
 
+_TRANSCRIPT_SOURCES_TESTS = [
+    "tests/transcript-sources.test.ts",
+    "tests/transcript-sources-codex.test.ts",
+]
+
 _CODEX_WORKING_COPY_TEST = "tests/codex-working-copy-git-boundary.test.ts"
 
 _CODEX_HANDOFF_BOUNDARY_TEST = "tests/codex-role-handoff-boundary.test.ts"
@@ -171,12 +171,30 @@ _CODEX_PARTITIONS = {
     "bun_test_codex_native_relay_refusal_recovery": "tests/codex-native-relay-refusal-recovery.test.ts",
     "bun_test_codex_native_relay_admission": "tests/codex-native-relay-admission.test.ts",
     "bun_test_codex_native_relay_admission_restart": "tests/codex-native-relay-admission-restart.test.ts",
-    "bun_test_codex_role_server": "tests/codex-role-server.test.ts",
-    "bun_test_codex_role_waits": "tests/codex-role-waits.test.ts",
 }
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _CODEX_PARTITIONS.values() + [
-    _BUILD_INPUTS_TEST,
+_CODEX_ROLE_TESTS = {
+    "bun_test_codex_role_server": [
+        "tests/codex-lifecycle-end.test.ts",
+        "tests/codex-phase-lock.test.ts",
+        "tests/codex-role-outcomes.test.ts",
+        "tests/codex-role-server.test.ts",
+        "tests/codex-role-stale-plugin.test.ts",
+    ],
+    "bun_test_codex_role_waits": [
+        "tests/codex-declare-wait-lock.test.ts",
+        "tests/codex-role-waits.test.ts",
+        "tests/codex-role-waits-declaration.test.ts",
+        "tests/codex-role-waits-hook.test.ts",
+        "tests/codex-role-waits-relay.test.ts",
+    ],
+}
+
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + [
+    test_file
+    for test_files in _CODEX_ROLE_TESTS.values()
+    for test_file in test_files
+] + [
     _CODEX_NO_PROC_TEST,
     _CODEX_WORKING_COPY_TEST,
     _CODEX_HANDOFF_BOUNDARY_TEST,
@@ -184,13 +202,20 @@ _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TE
     "tests/envoy-channel-stall.test.ts",
 ]
 
-_CHANNEL_TESTS = glob(
+_CHANNEL_START_TESTS = glob(
     [
         "tests/channel-*.test.ts",
+        "tests/envoy-channel-registry.test.ts",
+    ],
+    exclude = _SEPARATE_TESTS,
+)
+
+_CHANNEL_TESTS = glob(
+    [
         "tests/envoy-channel-*.test.ts",
         "tests/envoy-client.test.ts",
     ],
-    exclude = _SEPARATE_TESTS,
+    exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS,
 )
 
 _CODEX_TESTS = glob(
@@ -203,9 +228,8 @@ bun_test(
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _SEPARATE_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
+        exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
     ),
-    before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
@@ -259,9 +283,21 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_transcript_sources",
+    size = "small",
+    srcs = _TRANSCRIPT_SOURCES_TESTS,
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
     name = "bun_test_codex",
     size = "small",
-    srcs = _CODEX_TESTS,
+    # The channel's start tests are here because a target with a new name may give existing tests
+    # only Bun's 5 s default (bazel/casecap/bun_timeouts.py).
+    srcs = _CODEX_TESTS + _CHANNEL_START_TESTS,
     data = _TEST_DATA,
     script = "test:main",
     tags = ["cpu:4"],
@@ -281,6 +317,21 @@ bun_test(
         tools = ["codex"],
     )
     for name, test_file in _CODEX_PARTITIONS.items()
+]
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = test_files,
+        bun_args = ["--timeout=30000"],
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+        tools = ["codex"],
+    )
+    for name, test_files in _CODEX_ROLE_TESTS.items()
 ]
 
 bun_test(
@@ -332,7 +383,6 @@ bun_test(
     size = "large",
     timeout = "long",
     srcs = _ALONE,
-    before = _SAME_TEST_SCRIPT,
     case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
     data = _TEST_DATA,
     script = "test:alone",
@@ -345,24 +395,6 @@ bun_test(
         "claude",
         "codex",
     ],
-)
-
-bun_test(
-    name = "bun_test_build_inputs",
-    srcs = [_BUILD_INPUTS_TEST],
-    before = _BUILD_READS,
-    bun_args = [
-        "--timeout=60000",
-        _BUILD_INPUTS_TEST,
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_build_inputs.tsv",
-    data = _BUILD_DATA + _PACKS + [
-        ":built",
-        "//packages/test-fixtures:srcs",
-    ],
-    env = _BUILT_ENV,
-    script = None,
-    tmpdir_left_empty = True,
 )
 
 bun_script_test(
@@ -438,7 +470,8 @@ filegroup(
         "//:.agents/plugins/marketplace.json",
         "//:bun_install_inputs",
         "//packages/contracts:daemon_api_fixtures",
-        "//packages/envoy-client:dispatch_cli",
+        "//packages/dispatch-client:dispatch_cli",
+        "//scripts:plugin-skills.ts",
         "//scripts:third-party-notices.ts",
     ],
     visibility = ["//scripts:__pkg__"],
@@ -447,6 +480,11 @@ filegroup(
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],
+)
+
+exports_files(
+    ["codex/.codex-plugin/plugin.json"],
+    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
 )
 
 filegroup(
@@ -464,14 +502,9 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 all_files()
 
 workspace_sources(name = "tree")
-
-exports_files(
-    ["ARCHITECTURE.md"],
-    visibility = ["//scripts:__pkg__"],
-)

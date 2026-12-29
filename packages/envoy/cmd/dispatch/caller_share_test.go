@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -142,20 +141,16 @@ func heldListRequest(t *testing.T, database *store.Store, process *dispatchProce
 	}
 }
 
-var callerKindField = regexp.MustCompile(` caller_kind=(\S+) `)
-
 func chargedOnLines(t *testing.T, output string) map[string]int64 {
 	t.Helper()
 	sums := map[string]int64{}
 	for _, line := range accesslogtest.Lines(output) {
 		kind := "address"
-		if match := callerKindField.FindStringSubmatch(line); match != nil {
-			switch match[1] {
-			case accesslog.KindUser:
-				kind = "person"
-			case accesslog.KindSession:
-				kind = "session"
-			}
+		switch accesslogtest.Field(line, "caller_kind") {
+		case accesslog.KindUser:
+			kind = "person"
+		case accesslog.KindSession:
+			kind = "session"
 		}
 		sums[kind] += accesslogtest.Timings(t, line)[0]
 	}

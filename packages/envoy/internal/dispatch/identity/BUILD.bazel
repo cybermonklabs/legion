@@ -55,7 +55,7 @@ go_test(
         "//packages/contracts:fixtures/chromium-passkey-get.json",  # keep
     ],
     embed = [":identity"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

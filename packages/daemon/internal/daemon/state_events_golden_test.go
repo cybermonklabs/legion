@@ -126,7 +126,7 @@ func (r *stateGoldenRig) stamped(t *testing.T, live time.Time) time.Time {
 
 func (r *stateGoldenRig) fixedKey(t *testing.T, key string) string {
 	t.Helper()
-	id, createdAt, ok := record.ParseOutboxKey(key)
+	id, createdAt, _, ok := record.ParseOutboxKey(key)
 	if !ok || createdAt.IsZero() {
 		t.Fatalf("a state message went out under %q, which names no row and its created_at", key)
 	}

@@ -253,7 +253,7 @@ func TestAPoolOpenReturnsAndItsFillPoolDoNotEnsureAVersionTwice(t *testing.T) {
 
 func TestConcurrentEnsuresOfOneVersionMakeOnePartition(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	store := openTestStore(t)
 	pools := make([]*Pool, 8)
 	for i := range pools {
@@ -266,7 +266,11 @@ func TestConcurrentEnsuresOfOneVersionMakeOnePartition(t *testing.T) {
 		for _, pool := range pools {
 			ensures.Go(func() {
 				<-start
-				errs <- EnsureTextTreePartition(ctx, pool, version)
+				err := EnsureTextTreePartition(ctx, pool, version)
+				for ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+					err = EnsureTextTreePartition(ctx, pool, version)
+				}
+				errs <- err
 			})
 		}
 		close(start)
@@ -279,7 +283,7 @@ func TestConcurrentEnsuresOfOneVersionMakeOnePartition(t *testing.T) {
 		}
 		var made int
 		for _, p := range readPartitions(t, store) {
-			if p.Name == fmt.Sprintf("text_trees_v%d", version) {
+			if p.covers(version) {
 				made++
 			}
 		}

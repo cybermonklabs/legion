@@ -1,0 +1,5 @@
+kind: Added
+body: >-
+  A Kubernetes controller can use `legion controller exec` to run a command in a named issue pod.
+  The controller's service account needs access to `pods/exec` and can keep its pod reads restricted.
+time: 2026-12-25T16:52:49Z

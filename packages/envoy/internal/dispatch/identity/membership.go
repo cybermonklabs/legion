@@ -26,7 +26,6 @@ type Refresher interface {
 
 type Membership struct {
 	People   auth.PeopleStore
-	Sessions auth.SessionStore
 	SignIn   Refresher
 	Rule     SignInRule
 	Passkeys PasskeyConfirmer
@@ -119,11 +118,14 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 		return MembershipMaxAge, nil
 	}
 	if !m.Rule.CanRefresh(membership.Subject) {
-		return 0, m.end(ctx, email, membership.Subject, "the address's sign-in recorded no Google account to confirm")
+		return 0, m.end(ctx, email, membership, "the address's sign-in recorded no Google account to confirm")
 	}
 	session, err := m.SignIn.Refresh(ctx, membership.RefreshToken)
 	if errors.Is(err, oidc.ErrGrantRefused) {
-		return 0, m.end(ctx, email, membership.Subject, err.Error())
+		if err := m.end(ctx, email, membership, oidc.ErrGrantRefused.Error()); !errors.Is(err, ErrSignInReplaced) {
+			return 0, err
+		}
+		return m.replacement(ctx, email, membership)
 	}
 	if err != nil {
 		slog.Warn("dispatch: the sign-in issuer could not confirm a lapsed membership; the request is refused and the sign-in kept", "error", redact.Class(err))
@@ -131,25 +133,53 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	}
 	person, err := m.Rule.Person(session.Claims)
 	if err != nil {
-		return 0, m.end(ctx, email, membership.Subject, err.Error())
+		return 0, m.end(ctx, email, membership, err.Error())
 	}
 	if person != email {
-		return 0, m.end(ctx, email, membership.Subject, "the refreshed sign-in names "+person)
+		return 0, m.end(ctx, email, membership, "the refreshed sign-in names "+person)
 	}
-	subject, err := m.Rule.ConfirmSubject(session.Claims, membership.Subject)
+	if err := m.Rule.ConfirmSubject(session.Claims, membership.Subject); err != nil {
+		return 0, m.end(ctx, email, membership, err.Error())
+	}
+	confirmed, err := m.People.ConfirmJudged(ctx, email, membership, session.RefreshToken)
 	if err != nil {
-		return 0, m.end(ctx, email, membership.Subject, err.Error())
-	}
-	if err := m.Rule.WriteConfirm(ctx, m.People, email, subject, session.RefreshToken); err != nil {
 		return 0, err
+	}
+	if !confirmed {
+		m.Cache.ForgetLogin(email)
+		return m.replacement(ctx, email, membership)
 	}
 	return MembershipMaxAge, nil
 }
 
-func (m *Membership) end(ctx context.Context, email, subject, reason string) error {
-	err := m.Rule.End(ctx, m.People, m.Sessions, email, subject, reason)
+// replacement answers for the sign-in that replaced judged while the issuer answered, once that
+// answer says nothing against the person: it stands for the rest of its own confirmation where the
+// same account holds it, since another process may have confirmed first and the issuer may give a
+// new refresh token with each refresh, after which it refuses the old one.
+func (m *Membership) replacement(ctx context.Context, email string, judged auth.PersonMembership) (time.Duration, error) {
+	current, found, err := m.People.Membership(ctx, email)
+	if err != nil {
+		return 0, err
+	}
+	left := m.timeLeft(current)
+	if !found || current.Subject != judged.Subject || left <= 0 {
+		return 0, ErrSignInReplaced
+	}
+	return left, nil
+}
+
+func (m *Membership) end(ctx context.Context, email string, judged auth.PersonMembership, reason string) error {
+	ended, err := m.People.EndJudged(ctx, email, judged)
 	m.Cache.ForgetLogin(email)
-	return err
+	if err != nil {
+		return err
+	}
+	if !ended {
+		slog.Info("dispatch: a failed confirmation ended nothing: a newer sign-in or confirmation has replaced the refresh token it judged, or that sign-in had already ended", "email", email, "reason", reason)
+		return ErrSignInReplaced
+	}
+	m.Rule.EndLog(email, reason)
+	return ErrNoIdentity
 }
 
 func (m *Membership) timeLeft(membership auth.PersonMembership) time.Duration {

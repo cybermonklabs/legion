@@ -369,7 +369,7 @@ func TestALateAttemptOfATickSendsTheBytesEveryAttemptOfItsRowSends(t *testing.T)
 	r.queueTick(t)
 	id := r.onlyTick(t)
 	ctx := context.Background()
-	gate := &stallingPublisher{outboxNotices: r.runner.notices, entered: make(chan struct{}), release: make(chan struct{})}
+	gate := &stallingPublisher{Roles: r.runner.notices, entered: make(chan struct{}), release: make(chan struct{})}
 	r.runner.notices = gate
 	from := len(r.publisher.publishes())
 
@@ -415,20 +415,20 @@ func TestALateAttemptOfATickSendsTheBytesEveryAttemptOfItsRowSends(t *testing.T)
 }
 
 type stallingPublisher struct {
-	outboxNotices
+	notify.Roles
 	once    sync.Once
 	entered chan struct{}
 	release chan struct{}
 }
 
-func (g *stallingPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
+func (g *stallingPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 	first := false
 	g.once.Do(func() { first = true })
 	if first {
 		close(g.entered)
 		<-g.release
 	}
-	return g.outboxNotices.Publish(ctx, topic, message, payload, key)
+	return g.Roles.Publish(ctx, topic, message, payload, key)
 }
 
 func TestADueTickNeverChangesATickARunHasClaimed(t *testing.T) {
