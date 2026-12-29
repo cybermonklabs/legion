@@ -212,6 +212,14 @@ export async function resendSavedRequest(
     };
   }
 
+  const secrets = new Set<string>();
+  function redact(text: string): string {
+    for (const s of secrets) {
+      text = text.replaceAll(s, "[REDACTED]");
+    }
+    return text;
+  }
+
   try {
     const afterLock = readSavedAnswer(savedDir, saved.key);
     if (afterLock !== undefined) {
@@ -222,14 +230,6 @@ export async function resendSavedRequest(
         refusalReason: undefined,
         receiptFetched: false,
       };
-    }
-
-    const secrets = new Set<string>();
-    function redact(text: string): string {
-      for (const s of secrets) {
-        text = text.replaceAll(s, "[REDACTED]");
-      }
-      return text;
     }
 
     const url = `${options.dispatchUrl}${reportSubmitPath(saved.path)}`;
@@ -303,13 +303,10 @@ export async function resendSavedRequest(
       receiptFetched: false,
     };
   } catch (error) {
-    throw new Error(
-      (() => {
-        const msg = error instanceof Error ? error.message : String(error);
-        const putSecret = options.credential.secret();
-        return putSecret !== "" ? msg.replaceAll(putSecret, "[REDACTED]") : msg;
-      })()
-    );
+    const catchSecret = options.credential.secret();
+    if (catchSecret !== "") secrets.add(catchSecret);
+    const msg = error instanceof Error ? error.message : String(error);
+    throw new Error(redact(msg));
   } finally {
     releaseLock(lockFd);
   }

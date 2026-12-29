@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { closeSync, mkdtempSync, openSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bearerCredential } from "../bearer";
+import { bearerCredential, type RequestCredential } from "../bearer";
 import { brokerCredential } from "../broker-credential";
 import { brokerStandIns } from "./broker-stand-ins";
 import { IDEMPOTENCY_REPLAYED_HEADER } from "@legion/contracts/dispatch-api-constants";
@@ -824,5 +824,95 @@ describe("broker credential loopback in resend", () => {
         expect(savedLeaks).toBe(false);
       }
     }
+  });
+});
+
+describe("credential rotation redaction on exception", () => {
+  function rotatingCredential(secrets: string[]): RequestCredential {
+    let callIndex = 0;
+    let current = "";
+    return {
+      scheme: "Bearer",
+      headers: () => {
+        current = secrets[callIndex] ?? secrets[secrets.length - 1];
+        callIndex += 1;
+        return { Authorization: `Bearer ${current}` };
+      },
+      secret: () => current,
+    };
+  }
+
+  test("exception after rotation redacts both presented secrets", async () => {
+    const dir = tempDir();
+    const { filePath } = sampleReport(dir);
+    const secretA = "uuid-A-XVNBQWKLRTZMPYSDCFHJ";
+    const secretB = "uuid-B-GHJTMWXRQKPYLVZSDNCF";
+    const marker = "receipt-fetch-network-failure";
+    const credential = rotatingCredential([secretA, secretB]);
+
+    let threw = false;
+    try {
+      await resendSavedRequest(filePath, {
+        credential,
+        dispatchUrl: "http://localhost:9999",
+        fetchImpl: async (_input, init) => {
+          const method = init?.method ?? "GET";
+          if (method === "PUT") {
+            return new Response(
+              JSON.stringify({ code: "KEY_COMMITTED" }),
+              { status: 409 }
+            );
+          }
+          throw new Error(`${marker} ${secretA} ${secretB}`);
+        },
+      });
+    } catch (error) {
+      threw = true;
+      const msg = error instanceof Error ? error.message : String(error);
+      const msgLeaksA = msg.includes(secretA);
+      expect(msgLeaksA).toBe(false);
+      const msgLeaksB = msg.includes(secretB);
+      expect(msgLeaksB).toBe(false);
+      const msgKeepsMarker = msg.includes(marker);
+      expect(msgKeepsMarker).toBe(true);
+      const msgHasRedacted = msg.includes("[REDACTED]");
+      expect(msgHasRedacted).toBe(true);
+    }
+    expect(threw).toBe(true);
+  });
+
+  test("first-send catch receives redacted error from resend", async () => {
+    const dir = tempDir();
+    const { filePath } = sampleReport(dir);
+    const secretA = "uuid-A-WKPLRTZXVNBQMYSDCFHJ";
+    const secretB = "uuid-B-RTZGHJTMWXQKPYLVZNBF";
+    const marker = "first-send-network-failure";
+    const credential = rotatingCredential([secretA, secretB]);
+
+    let caughtMessage = "";
+    try {
+      await resendSavedRequest(filePath, {
+        credential,
+        dispatchUrl: "http://localhost:9999",
+        fetchImpl: async (_input, init) => {
+          const method = init?.method ?? "GET";
+          if (method === "PUT") {
+            return new Response(
+              JSON.stringify({ code: "KEY_COMMITTED" }),
+              { status: 409 }
+            );
+          }
+          throw new Error(`${marker} ${secretA} ${secretB}`);
+        },
+      });
+    } catch (error) {
+      caughtMessage = error instanceof Error ? error.message : String(error);
+    }
+    const outerLeaksA = caughtMessage.includes(secretA);
+    expect(outerLeaksA).toBe(false);
+    const outerLeaksB = caughtMessage.includes(secretB);
+    expect(outerLeaksB).toBe(false);
+    const outerKeepsMarker = caughtMessage.includes(marker);
+    expect(outerKeepsMarker).toBe(true);
   });
 });
