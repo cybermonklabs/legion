@@ -275,13 +275,15 @@ func (s *mixSetup) mixRatePlan(base float64, start, winStart time.Time) []rateSe
 }
 
 type mixScheduleMinute struct {
-	Minute  int       `json:"minute"`
-	At      time.Time `json:"at"`
-	Factor  float64   `json:"factor"`
-	Seconds float64   `json:"seconds"`
-	Offered int64     `json:"offered"`
-	Dropped int64     `json:"dropped"`
-	Sent    int64     `json:"sent"`
+	Minute       int       `json:"minute"`
+	At           time.Time `json:"at"`
+	Factor       float64   `json:"factor"`
+	Seconds      float64   `json:"seconds"`
+	Offered      int64     `json:"offered"`
+	Dropped      int64     `json:"dropped"`
+	Sent         int64     `json:"sent"`
+	TopUpOffered int64     `json:"top_up_offered,omitempty"`
+	TopUpSent    int64     `json:"top_up_sent,omitempty"`
 }
 
 type mixScheduleRecord struct {
@@ -342,7 +344,8 @@ func (s *mixSetup) planSchedule(duration time.Duration) *mixPlanSchedule {
 }
 
 type mixMinuteCounts struct {
-	offered, dropped, sent atomic.Int64
+	offered, dropped, sent  atomic.Int64
+	topUpOffered, topUpSent atomic.Int64
 }
 
 type mixScheduleLedger struct {
@@ -375,6 +378,8 @@ func (mr *mixRun) recordedSchedule() *mixScheduleRecord {
 		out.Minutes[i].Offered = l.rows[i].offered.Load()
 		out.Minutes[i].Dropped = l.rows[i].dropped.Load()
 		out.Minutes[i].Sent = l.rows[i].sent.Load()
+		out.Minutes[i].TopUpOffered = l.rows[i].topUpOffered.Load()
+		out.Minutes[i].TopUpSent = l.rows[i].topUpSent.Load()
 	}
 	return out
 }

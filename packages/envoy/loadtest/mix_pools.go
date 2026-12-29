@@ -170,7 +170,7 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 			}
 		}
 	}
-	issueDocKeys, projectDocKeys, phaseKeys := docRouteKeys(s.doc.Routes)
+	issueDocKeys, projectDocKeys, phaseKeys := docRouteKeys(s.replayRoutes())
 	if err := loadMixDocs(ctx, conn, &p, s, issueDocKeys, false); err != nil {
 		return p, fmt.Errorf("mix pools: issue documents: %w", err)
 	}
@@ -474,7 +474,7 @@ func docRouteKeys(routes []mixRoute) (issueKeys, projectKeys, phaseKeys []string
 func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup, keys []string, project bool) error {
 	var routes []mixRoute
 	sourceLimit := 0
-	for _, route := range s.doc.Routes {
+	for _, route := range s.replayRoutes() {
 		if !slices.Contains(routeHoles(route.Route), "slug") {
 			continue
 		}

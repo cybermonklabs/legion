@@ -2896,3 +2896,24 @@ func TestShapesReportSaysWhyARunNamesNoIndexRebuildInItsMeasuredHour(t *testing.
 		said[u.Says] = dir
 	}
 }
+
+func TestShapesReportNamesTopUpRatesOfferedAndSent(t *testing.T) {
+	t.Parallel()
+	top := &mixTopUpRecord{Name: "top-up.json", SHA256: "hash", Source: mixTopUpSource{Day: "2026-12-26", Hour: time.Date(2026, 12, 26, 20, 0, 0, 0, time.UTC), Multiple: 10, CountSource: "request-counter"},
+		Routes: []mixTopUpRate{{Method: "GET", Route: "/api/v1/search", MixPerSecond: 3.9, GivenPerSecond: 8.6, PerSecond: 8.6, Offered: 860, Sent: 850}}}
+	r := shared("prod-32", 4000, passingLines())
+	r.files = map[string]any{summaryFileName: summary{Mix: &mixRecord{TopUp: top}}}
+	sum, err := runShapesReportOn(t, r, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sum.Shapes) != 1 || len(sum.Shapes[0].Runs) != 2 || sum.Shapes[0].Runs[0].TopUp == nil || sum.Shapes[0].Runs[1].TopUp == nil {
+		t.Fatalf("shape JSON lost top-up: %+v", sum)
+	}
+	md := renderShapesMarkdown(sum)
+	for _, want := range []string{"GET /api/v1/search", "3.9", "8.6", "860", "850"} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("shapes report lacks %q", want)
+		}
+	}
+}
