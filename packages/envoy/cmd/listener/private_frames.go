@@ -108,11 +108,14 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 	return verdict
 }
 
+// handOffVerdict judges a message that a Legion daemon would get whole. A nil p is a list that nobody
+// read, not one that names no project.
 func (p *privateProjects) handOffVerdict(scope copyScope) frameVerdict {
-	if p == nil {
-		return framePasses()
+	current := func() ([]string, bool) { return nil, false }
+	if p != nil {
+		current = p.current
 	}
-	verdict := privateFrameVerdict(sessionScope{known: true}, p.current, scope)
+	verdict := privateFrameVerdict(sessionScope{known: true}, current, scope)
 	if verdict.projected != nil {
 		return frameDrops(withheldPrivateProject)
 	}

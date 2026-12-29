@@ -291,6 +291,7 @@ Every listener but an edge one and the one beside Dispatch holds a request made 
 `ENVOY_DISPATCH_ENDPOINTS` is `off`, the default and the meaning of an unset or empty value, or `on`; any other value stops the listener at startup.
 With `on`, the listener that connects as Dispatch's NATS user also answers five request subjects for that Dispatch, on core NATS (`cmd/listener/dispatch_endpoints.go`).
 With `off` it subscribes to none of them, so a request gets NATS's no-responders answer.
+`on` needs a login through the NATS auth service, which alone gives Dispatch's user the read of the private projects: beside an nkey seed it stops the listener at startup.
 No Dispatch build sends these requests yet.
 
 `<identity>` is the listener's machine id as `bus.ListenerSpelling` spells it, which is also the machine id of Dispatch's grant.
@@ -334,6 +335,8 @@ For a session with no entry the answer is `stopped`, `unknown` or `refused`, and
 A message with no `project` named is handed off only where the rule for a stored message that no session took lets its daemon have it ("Role delivery and exceptions" below).
 One that holds anything of a private project, such as a private parent or a quoted private comment, is answered and its agent woken as for an item of a private project.
 While the list of private projects cannot be read, a message that this rule needs the list for is `unavailable`, with nothing handed off or woken.
+The requester asks again after `retry_after_ms`: a listener can lose the list for seconds at a time in normal operation.
+A missing list, or one that Dispatch has not finished, counts as unread here from the first read, and never as a list that names no project.
 A session with an entry has no hand-off, and neither has a message that Dispatch sends with `handoff` false or `connected_only` true, so the list has no say in those answers.
 A read names no message, so its `handoff` says that a daemon could take a message for the session, and not that it will take a given one.
 For a direct Send to a live session that can prove first handling, the answer also carries the receiver's epoch and the stream's id, which Dispatch stores with the message.

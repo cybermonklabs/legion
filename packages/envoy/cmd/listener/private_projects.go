@@ -194,13 +194,13 @@ type privateProjectsView struct {
 }
 
 type privateProjects struct {
-	conn         func() *nats.Conn
-	logger       *logging.Logger
-	now          func() time.Time
-	stale        time.Duration
-	static       bool
-	operatorMade bool
-	view         atomic.Pointer[privateProjectsView]
+	conn            func() *nats.Conn
+	logger          *logging.Logger
+	now             func() time.Time
+	stale           time.Duration
+	static          bool
+	missingIsUnread bool
+	view            atomic.Pointer[privateProjectsView]
 
 	mu            sync.Mutex
 	kv            bus.KeyValue
@@ -221,19 +221,23 @@ func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *private
 	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
 }
 
-func privateProjectsFor(cfg config.Service, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
-	if len(cfg.EdgeProjects) != 0 || cfg.NoSessionConsumerGrant {
+// privateProjectsFor answers nil for a listener that acts on no list of private projects. One that
+// serves the endpoints for Dispatch acts on it for each hand-off, whatever its session-consumer grant,
+// and never before its first synced listing, since it cannot take back a private message that a Legion
+// daemon has.
+func privateProjectsFor(cfg config.Service, endpointsOn bool, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
+	if len(cfg.EdgeProjects) != 0 || cfg.NoSessionConsumerGrant && !endpointsOn {
 		return nil
 	}
 	private := newPrivateProjects(client.Connection, logger)
 	private.static = bus.ConnectsAsStaticUser(lookup)
-	private.operatorMade = client.StreamsOperatorMade()
+	private.missingIsUnread = client.StreamsOperatorMade() || endpointsOn
 	return private
 }
 
 func validateNoSessionConsumerGrant(cfg config.Service, broker listenerBrokerConfig) error {
 	if cfg.NoSessionConsumerGrant && broker.configured() {
-		return fmt.Errorf("%s=true with %s set: the listener reads no list of private projects, so it may take no broker token",
+		return fmt.Errorf("%s=true with %s set: the listener holds no broker token to the private projects, so it may take none",
 			bus.NoSessionConsumerGrantEnvVar, EnvBrokerURL)
 	}
 	return nil
@@ -299,7 +303,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	case err == nil:
 		p.seenSynced = true
 		p.recordRead(projects, "")
-	case !p.seenSynced && !p.operatorMade && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
+	case !p.seenSynced && !p.missingIsUnread && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
 		if bus.BucketMissing(err) {
 			p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
 		}

@@ -731,11 +731,16 @@ func TestAPrivateItemToAStoppedSessionReportsOnlyTheWake(t *testing.T) {
 	t.Run("while the list of private projects cannot be read", func(t *testing.T) {
 		unread := newPrivateProjects(nil, rig.harness.config.logger)
 		unread.now = func() time.Time { return now }
-		rig.deps.privateProjects = unread
 		public := send(waiting, item("INFRA")(waiting))
-		for _, what := range []string{"a public item", "its repeat"} {
-			requireRefusal(t, what, rig.resolve(t, public), listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
-			rig.requireHandoffs(t, waiting, 0)
+		for _, list := range []struct {
+			name string
+			held *privateProjects
+		}{{"no list", nil}, {"a list that was never read", unread}} {
+			rig.deps.privateProjects = list.held
+			for _, what := range []string{"a public item", "its repeat"} {
+				requireRefusal(t, what+", "+list.name, rig.resolve(t, public), listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
+				rig.requireHandoffs(t, waiting, 0)
+			}
 		}
 		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, waiting)
 		rig.requireOutcome(t, "an item to a session with an entry", send(live, item("INFRA")(live)), listenerwire.DispatchOutcomeConnected)
