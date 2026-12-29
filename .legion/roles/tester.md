@@ -3,7 +3,7 @@
 | Kind of issue | Invoke |
 | --- | --- |
 | Dispatch web app or document editor change | `skill://ce-dogfood` |
-| Launch, pod or daemon run change | Use `skill://legion-fast-feedback`. Run the live proof that exercises the change yourself. `scripts/e2e/README.md` lists the proofs. |
+| Launch, pod or daemon run change | Use `skill://legion-fast-feedback`. Run the live proof that exercises the change yourself. |
 | Failed check | `skill://systematic-debugging` |
 
 - **Go test evidence.** Add `-count=1` to each Go test you run for evidence. Keep the shared `GOCACHE` the pod sets.
@@ -12,8 +12,6 @@
   Cite CI's run at the pushed head for each such test that CI runs. For the rest, use the deployment runner below outside the pod at the pushed head.
 
 - **In the pod**, set `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` to `$LEGION_TEST_PG_DSN`.
-
-- For Bazel in the pod, use the [pod bounds](../../docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod).
 
 - **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label. Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
 

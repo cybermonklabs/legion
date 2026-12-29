@@ -2,7 +2,7 @@
 
 The Go module `github.com/sjawhar/envoy` holds three of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the Dispatch server and the secrets broker.
 Agent sessions reach the first two through `@legion/envoy-client`; the daemon calls both and reads Envoy's stream.
-`AGENTS.md` says how to work here, `docs/architecture.md` describes the transport and the listener's API, and `docs/site/src/content/docs/dispatch/envoy.md` at the repository root lists the topics and payloads a subscriber receives.
+`AGENTS.md` says how to work here, and `docs/site/src/content/docs/dispatch/envoy.md` at the repository root lists the topics and payloads a subscriber receives.
 
 ## Parts
 
@@ -425,7 +425,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The listener never creates a bucket it copies (`bus.CopiedBuckets`), since recreating one under running writers loses writes the old bucket acknowledged.
   A missing copied bucket is named on `/healthz`, and the listener answers 503 for writes that need it.
   The known-session bucket is the one the listener can serve without.
-  The [infrastructure bucket command](infra/docs/buckets.md) owns operator creation and recreation, and `bus.EnsureKeyValue` creates a copied bucket only on a fixture connection.
+  The infrastructure bucket command owns operator creation and recreation, and `bus.EnsureKeyValue` creates a copied bucket only on a fixture connection.
 
 - A head's CI records and the read requests are listed from the stream's leader (`bus.KeyValue.StoredKeys`), and no end marker of a new watch is taken for the end of such a list.
   A watch made while a write replaces a message can deliver its end marker before that key, with no error.
@@ -640,7 +640,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 ## Where to start
 
-- `docs/architecture.md`, then `cmd/listener/main.go`.
+- `cmd/listener/main.go`.
 
 - `cmd/dispatch/main.go`, `internal/dispatch/app/compose.go` and `internal/dispatch/api/routes_table.go`.
 

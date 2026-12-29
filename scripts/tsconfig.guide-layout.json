@@ -12,7 +12,6 @@
   "include": [
     "semantic-line-breaks.ts",
     "semantic-line-breaks.*.ts",
-    "markdown-tree.ts",
-    "e2e-guide-links.test.ts"
+    "markdown-tree.ts"
   ]
 }

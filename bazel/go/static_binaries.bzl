@@ -56,7 +56,7 @@ static_binaries = rule(
             doc = "Each go_binary or go_test, and the file name its binary takes in the directory.",
         ),
         "configuration_tags": attr.string_list(
-            doc = "Additional Go build tags of each binary. A third-party package takes only those that docs/testing/running-tests-with-bazel.md says reach it.",
+            doc = "Additional Go build tags of each binary.",
         ),
         "_allowlist_function_transition": attr.label(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",

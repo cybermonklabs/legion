@@ -112,8 +112,8 @@ function cmdlines(pid: number): string[] {
   return seen;
 }
 
-/** What the recorders run, read before any row puts a directory of its own first on PATH
- *  (docs/testing/bun-tests.md). The rows that drive them run only where hostGate finds both. */
+/** What the recorders run, read before any row puts a directory of its own first on PATH.
+ *  The rows that drive them run only where hostGate finds both. */
 const realPython = hostTool("python3");
 const realEnv = hostTool("env");
 

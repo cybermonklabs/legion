@@ -1,8 +1,6 @@
 package main
 
 import (
-	"os"
-	"slices"
 	"strings"
 	"testing"
 
@@ -13,47 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const (
-	moveWindowsBegin = "<!-- binding-move-windows:begin -->"
-	moveWindowsEnd   = "<!-- binding-move-windows:end -->"
-)
-
-var bindingMoveWindows = []string{
-	"live-unseen-relay",
-	"ended-recreated-undelivered",
-	"registered-after-holder-seen",
-	"second-unbound-process",
-	"holder-never-relayed",
-	"rebind-unseen-holder",
-	"clustered-clock-skew",
-}
-
-func docsMoveWindows(t *testing.T) []string {
-	t.Helper()
-	raw, err := os.ReadFile(architectureDoc)
-	if err != nil {
-		t.Fatalf("read %s: %v", architectureDoc, err)
-	}
-	_, rest, begun := strings.Cut(string(raw), moveWindowsBegin)
-	list, _, ended := strings.Cut(rest, moveWindowsEnd)
-	if !begun || !ended {
-		t.Fatalf("%s holds no list between %s and %s", architectureDoc, moveWindowsBegin, moveWindowsEnd)
-	}
-	var windows []string
-	for line := range strings.Lines(list) {
-		item, isItem := strings.CutPrefix(line, "- `")
-		if !isItem {
-			continue
-		}
-		window, _, closed := strings.Cut(item, "`")
-		if !closed {
-			t.Fatalf("the docs list's item %q names no window in backquotes", strings.TrimSpace(line))
-		}
-		windows = append(windows, window)
-	}
-	return windows
-}
 
 type windowSession struct {
 	setup, u string
@@ -98,8 +55,7 @@ func nextOf(t *testing.T, standIn *listenertest.StandIn, text string) listenerte
 // framed by A and answered received, never done; A's next request is held and its standing request
 // expires; B pulls, and after U's acknowledgement wait the server sends U to B, which the session
 // answers received. Before A's health probe goes on: U counts once as delivered at each listener,
-// and B counts no binding move. The docs list every window of the estimate. Every step waits at a
-// barrier or on an event.
+// and B counts no binding move. Every step waits at a barrier or on an event.
 func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -180,11 +136,4 @@ func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	}
 	requireProcessMoves(t, b, 0, 0)
 	a.Control.Release(t, health.ID)
-
-	windows := docsMoveWindows(t)
-	for _, window := range bindingMoveWindows {
-		if !slices.Contains(windows, window) {
-			t.Errorf("%s's list of the binding-move estimate's windows does not name %s; it names %v", architectureDoc, window, windows)
-		}
-	}
 }

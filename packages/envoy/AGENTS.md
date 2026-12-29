@@ -32,7 +32,7 @@ Run each command from `packages/envoy`, unless it names another directory.
   `scripts/database-skips.sh` fails a run on any skip.
 
 - Open a copied bucket in tests with `bus.EnsureKeyValue` on a connection from `internal/bus/bustest`.
-  See [Envoy's copied-bucket rules](ARCHITECTURE.md#invariants) and the [bucket command guide](infra/docs/buckets.md) for creation and recovery.
+  See [Envoy's copied-bucket rules](ARCHITECTURE.md#invariants) for creation and recovery.
 
 - See [The Dispatch server](ARCHITECTURE.md#the-dispatch-server) for listener reads, event locks and credential-bearing responses.
 
