@@ -26,7 +26,9 @@ type openWriteReceipt struct {
 }
 
 func (s *server) settleCommentReceipts(ctx context.Context) error {
-	gone := map[string]bool{}
+	// A session can start again while the pass is at work, so gone is asked again before each settle.
+	// Only a live answer is kept: acting on an old one leaves a promise pending, the safe side.
+	alive := map[string]bool{}
 	total := 0
 	defer func() {
 		if total > 0 {
@@ -43,17 +45,17 @@ func (s *server) settleCommentReceipts(ctx context.Context) error {
 			if sweepStopped(ctx) {
 				return nil
 			}
-			sessionGone, asked := gone[receipt.sessionID]
-			if !asked {
-				sessionGone, err = s.sessionGone(ctx, receipt.sessionID)
-				if err != nil {
-					slog.Warn("dispatch: the listener could not say whether a session is gone; its write receipts wait",
-						"session", receipt.sessionID, "error", err)
-					return nil
-				}
-				gone[receipt.sessionID] = sessionGone
+			if alive[receipt.sessionID] {
+				continue
+			}
+			sessionGone, err := s.sessionGone(ctx, receipt.sessionID)
+			if err != nil {
+				slog.Warn("dispatch: the listener could not say whether a session is gone; its write receipts wait",
+					"session", receipt.sessionID, "error", err)
+				return nil
 			}
 			if !sessionGone {
+				alive[receipt.sessionID] = true
 				continue
 			}
 			settled, err := s.settleCommentReceipt(ctx, receipt)

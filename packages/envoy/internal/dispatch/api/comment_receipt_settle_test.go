@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 )
 
@@ -136,6 +137,39 @@ func TestAPromiseOfAGoneSessionPastTheGraceReadsUnconfirmed(t *testing.T) {
 		if events := rig.receiptEvents(t, post); events != "[unconfirmed]" {
 			t.Fatalf("after a second pass the comment.written events of %s = %s, want the one unconfirmed", post, events)
 		}
+	}
+}
+
+// A session the listener answers gone can start again while the pass is at work, and begin to
+// report on its conversation. The pass asks the listener again before it settles each promise, so a
+// promise it reaches after the session came back stays pending, on a later page or on the same one.
+// The pass reads the promises of one session in the order of their comment ids.
+func TestAPromiseOfASessionThatCameBackDuringThePassStaysPending(t *testing.T) {
+	t.Parallel()
+	for _, batch := range []int{1, deliverySweepBatch} {
+		t.Run(fmt.Sprintf("a page of %d", batch), func(t *testing.T) {
+			t.Parallel()
+			rig := newDirectPostRig(t)
+			rig.served.sweepBatch = batch
+			posts := []string{rig.promisedPost(t), rig.promisedPost(t)}
+			slices.Sort(posts)
+			for _, post := range posts {
+				rig.receiptDatedBack(t, post, "1 hour")
+			}
+			rig.listener.answerNextReads(directSession, readAsBeforeEnded)
+			if err := rig.served.settleCommentReceipts(context.Background()); err != nil {
+				t.Fatalf("settle the write receipts: %v", err)
+			}
+			if got := receiptOf(rig.readAttempt(t, posts[0])); got != "unconfirmed" {
+				t.Fatalf("the promise the pass reached while S was gone reads %s, want unconfirmed", got)
+			}
+			if got := receiptOf(rig.readAttempt(t, posts[1])); got != "pending" {
+				t.Fatalf("the promise the pass reached after S came back reads %s, want pending", got)
+			}
+			if events := rig.receiptEvents(t, posts[1]); events != "[]" {
+				t.Fatalf("comment.written events of the promise reached after S came back = %s, want none", events)
+			}
+		})
 	}
 }
 
