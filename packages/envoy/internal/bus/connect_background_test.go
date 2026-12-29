@@ -53,7 +53,7 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}
-	durable := releaseDurable(t, owner, "before-the-first-connection")
+	durable := allNotificationsDurable(t, owner, "before-the-first-connection", natsgo.DeliverNewPolicy)
 	owner.Close()
 	srv.Stop(t)
 

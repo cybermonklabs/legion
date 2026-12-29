@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/natsconn"
 )
 
@@ -30,6 +31,7 @@ func deliveryAddress(consumer PushConsumer, js nats.JetStreamContext) (string, e
 		return consumer.DeliverSubject, nil
 	}
 	info, err := unwatchedJetStream(js).ConsumerInfo(consumer.Stream, consumer.Name)
+	eventline.APIError("deliveryAddress", "CONSUMER.INFO", err)
 	if err != nil {
 		return "", err
 	}

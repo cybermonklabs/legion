@@ -3456,10 +3456,9 @@ func TestHealthzConsumerLag(t *testing.T) {
 	defer bustest.Close(t, client)
 
 	consumerName := "listener-test-machine"
-	if _, err := client.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable: consumerName, DeliverSubject: natsgo.NewInbox(), AckPolicy: natsgo.AckExplicitPolicy, FilterSubjects: bus.StreamSubjects(),
-	}); err != nil {
-		t.Fatalf("create the durable: %v", err)
+	durable := natsgo.ConsumerConfig{Durable: consumerName, DeliverSubject: client.Connection().NewInbox(), AckPolicy: natsgo.AckExplicitPolicy, FilterSubjects: bus.StreamSubjects()}
+	if _, err := client.JS().AddConsumer(bus.Stream, &durable); err != nil {
+		t.Fatalf("failed to create the consumer: %v", err)
 	}
 	if _, err := client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: consumerName}, func(msg *natsgo.Msg) { _ = msg.Ack() }); err != nil {
 		t.Fatalf("failed to create subscription: %v", err)

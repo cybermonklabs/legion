@@ -23,6 +23,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsconn"
@@ -1228,7 +1229,8 @@ func (c *Client) markHooksDueLocked() {
 }
 
 // Subscribe hands handler every message that consumer delivered, whatever headers it has: only a
-// message that the consumer did not deliver can be a request of the server's.
+// message that the consumer did not deliver can be a request of the server's. It never creates the
+// consumer, and the client subscribes again on each connection that replaces its own.
 func (c *Client) Subscribe(consumer PushConsumer, handler nats.MsgHandler) (*nats.Subscription, error) {
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
@@ -2307,11 +2309,14 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 	willNotTake := func(ctx context.Context) bool {
 		return streamWillNotTake(ctx, msg.Subject, c,
 			func() (*nats.StreamInfo, error) {
-				return c.JS().StreamInfo(expected, nats.Context(ctx))
+				info, err := c.JS().StreamInfo(expected, nats.Context(ctx))
+				eventline.APIError("Client.sendStored", "STREAM.INFO", err)
+				return info, err
 			},
 			func(readCtx context.Context) (bool, error) {
 				return refusedBy(c, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
 					name, err := c.JS().StreamNameBySubject(msg.Subject, nats.Context(readCtx))
+					eventline.APIError("Client.sendStored", "STREAM.NAMES", err)
 					if err != nil {
 						return false, err
 					}

@@ -187,9 +187,25 @@ func failIfReturned[A any](t *testing.T, call, what string, answered <-chan A) {
 	}
 }
 
+func allNotificationsDurable(t *testing.T, client *bus.Client, durable string, policy natsgo.DeliverPolicy) string {
+	t.Helper()
+	config := natsgo.ConsumerConfig{
+		Durable:        durable,
+		DeliverSubject: client.Connection().NewInbox(),
+		DeliverPolicy:  policy,
+		AckPolicy:      natsgo.AckExplicitPolicy,
+		FilterSubjects: bus.StreamSubjects(),
+	}
+	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
+		t.Fatalf("create the durable %s: %v", durable, err)
+	}
+	return durable
+}
+
 func subscribeAllNotifications(t *testing.T, client *bus.Client, name string, handler natsgo.MsgHandler) *natsgo.Subscription {
 	t.Helper()
-	sub, err := client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: releaseDurable(t, client, name)}, handler)
+	durable := allNotificationsDurable(t, client, name, natsgo.DeliverNewPolicy)
+	sub, err := client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: durable}, handler)
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
