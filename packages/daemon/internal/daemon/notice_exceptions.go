@@ -184,11 +184,11 @@ func (r *outbox) noticeUnread(ctx context.Context, row record.OutboxRow, payload
 			if err != nil {
 				return err
 			}
-			if _, err := r.records.ReleaseKeptClaims(ctx, tx, row.ID); err != nil || !first {
+			if _, err := r.records.ReleaseKeptClaims(ctx, tx, row.ID); err != nil {
 				return err
 			}
 			forgotten, err := r.forgottenFor(ctx, tx, row.Issue, key, *payload.CatchUp)
-			if err != nil || len(forgotten.Decisions) == 0 && forgotten.Approved == 0 {
+			if err != nil || !first || len(forgotten.Decisions) == 0 && forgotten.Approved == 0 {
 				return err
 			}
 			return r.returnUnread(ctx, tx, row.Issue, payload, forgotten, false)
