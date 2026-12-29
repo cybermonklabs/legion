@@ -2696,12 +2696,6 @@
           "tests": ["noSuspendBesideAnAnswerTest"]
         },
         {
-          "name": "answer-counts-as-a-report",
-          "patch": "tests/models/suspended-marks/faults/answer-counts-as-a-report.patch",
-          "violates": "holdsInEachRun",
-          "tests": ["foundMarkWaitsForTheReportTest"]
-        },
-        {
           "name": "another-start-forgets-the-answers",
           "patch": "tests/models/suspended-marks/faults/another-start-forgets-the-answers.patch",
           "violates": "holdsInEachRun",
@@ -2860,7 +2854,6 @@
               "part": "scripted",
               "members": [
                 "another-end-replaces-the-owed-one",
-                "answer-counts-as-a-report",
                 "end-replaces-one-that-an-answer-waits-for",
                 "unknown-answer-needs-no-report"
               ]

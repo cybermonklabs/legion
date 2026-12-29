@@ -684,7 +684,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A record holds each thing that is owed in a field of its own, and each one goes only by its own proof: the end of its mark, the way to the last answer, the end of a mark that it did not name, and the agent's next report.
   No start, report, deletion or later mark takes one of them away.
   The key of a mark holds one end, so the owner writes the one that an answer can wait for, also over another mark that stands there, and the next one only once that answer has gone.
-  `marks/walk_test.go` searches the changes of the record alone, by the acts that the loop takes: how the loop and a runtime carry them out has tests of its own.
+  `marks.Agent.OwnEnd` is the one rule for an end that the owner writes: whether it may go out, and under which mark's name.
+  No end goes out while the record waits for a report, whatever a look finds, since the agent can sleep under a mark that the record does not name.
+  Two bounded searches use that rule and the other methods of the record as the loop does: `marks/walk_test.go` over what a record can become, and `marks/restore_test.go` over each such record that comes back beside newer keys, answers and agents.
+  How the loop and a runtime carry the acts out has tests of its own.
   The connections of an owner never come back once they are closed, and the server closes each within 15 minutes, long before an end goes by its age, so no older write lands after it.
   Each record names the store of marks in which its mark was set, so a record that cannot be read leaves the marks of the owner's other agents right.
 

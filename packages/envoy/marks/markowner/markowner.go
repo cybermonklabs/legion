@@ -26,9 +26,11 @@
 //
 // A mark can stand that the record of its agent does not name: an old process has written it late, the servers have lost
 // its end, a server is behind, or the record has come back from before the suspend. In the last case the agent is frozen.
-// So the loop notes that mark in the record, and ends it only after the agent's next report (marks.Agent.Adopts). What the
-// owner owes for the mark that the record names goes on meanwhile. Only a mark of an agent that the owner has no more, or
-// that it deletes, ends at once.
+// So the loop notes that mark in the record, and ends it only after the agent's next report (marks.Agent.Adopts). An answer to
+// a mark that the record does not know is noted in the same way. Until that report no end of the owner's goes out for the
+// agent, whatever a look finds, since one can bring any other value in the place of that mark. What the owner owes stays in
+// the record. Only a mark of an agent that the owner has no more, or that it deletes, ends at once. marks.Agent.OwnEnd is the
+// one rule for all of this.
 //
 // It judges what its readers bring between two passes in the same way. It finds a key first, then reads the
 // record, and then does what marks.Agent says about the two: with the other order, a paused process of the
@@ -62,6 +64,9 @@
 // a mark until two looks have found none. An answer about an agent at rest, or about a session that the owner does not
 // know, leads to the same look. No end takes an answer away that names no mark. Its service does that, and the record
 // waits for it.
+//
+// The key holds one end. So the owner writes the end of a mark over that of another one only once two looks have shown that no
+// answer waits for that one. Where an answer does, the owner owes that end first.
 //
 // The owner looks at both answers before the first mark of a suspend, too: its record can be from before a suspend that
 // they are about. An answer counts as gone only once a second look, begun marks.SecondLookAfter after the first one, has
@@ -98,10 +103,13 @@
 //
 // # Reports
 //
-// The record waits for a report of the agent after each start, and after a look that found a mark that it does not name.
+// The record waits for a report of the agent after each start, and after a look that found a mark that it does not name, or
+// an answer to one.
 // Each time marks.Agent.ReportID is a new id. The program notes that id once it has read the record, and calls
 // marks.Agent.ReportBack with it once the agent has sent a call after that, and after its start. A report under an earlier id
-// changes nothing: the agent can have sent it before it went to sleep, or before the record came back from a backup.
+// changes nothing: the agent can have sent it before it went to sleep, or before the record came back from a backup. A record
+// that comes back can wait for a report under an id that the program has noted once and answered, or replaced since. So the
+// program notes the id of each record that it reads, whatever it has noted before.
 //
 // # Side by side
 //

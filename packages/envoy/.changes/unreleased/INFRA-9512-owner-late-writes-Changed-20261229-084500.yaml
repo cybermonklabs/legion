@@ -14,8 +14,10 @@ body: |-
   An owner no longer ends a mark because its record does not name it, since the record can have come back from before the
   suspend. It notes the mark (`marks.Agent.FoundID`), and ends it once the agent has reported back after that
   (`marks.Agent.Adopts`). Each report answers a question with an id of its own (`marks.Agent.ReportID`), and
-  `marks.Agent.ReportBack` takes that id, so an earlier report counts for no later question. The program compares its records with its runtime in each pass, and
-  starts an agent that sleeps against its record (`marks.Agent.FoundSuspended`).
+  `marks.Agent.ReportBack` takes that id, so an earlier report counts for no later question. The program compares its
+  records with its runtime in each pass, and starts an agent that sleeps against its record (`marks.Agent.FoundSuspended`).
+  `marks.Agent.OwnEnd` is the one rule for an end that the owner writes itself, and `markstore.Owner.Set` writes it, so
+  `markstore.Owner.End` and `markowner.Keys.End` are gone.
   The record says in `marks.Agent.MayHaveAnswers` that an answer to one of its marks can be left. No start, deletion or
   later mark takes that away, nor the end that is owed.
   An end by an operator or by fan-out (`markstore.Store.End`) no longer goes after 72 hours. It stays until the owner
