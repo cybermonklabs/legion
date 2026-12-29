@@ -7,7 +7,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -85,4 +87,13 @@ func roleRegistryHas(t *testing.T, database *store.Store, id string) bool {
 		t.Fatalf("read server_processes: %v", err)
 	}
 	return present
+}
+
+func (p *dispatchProcess) signal(t *testing.T, sig syscall.Signal) time.Time {
+	t.Helper()
+	at := time.Now()
+	if err := p.Cmd.Process.Signal(sig); err != nil {
+		t.Fatalf("send %v to the process: %v", sig, err)
+	}
+	return at
 }

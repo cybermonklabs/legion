@@ -878,15 +878,6 @@ func TestEveryProcessOfAPairReportsALostStream(t *testing.T) {
 	waitForBoth([]string{})
 }
 
-func (p *dispatchProcess) signal(t *testing.T, sig syscall.Signal) time.Time {
-	t.Helper()
-	at := time.Now()
-	if err := p.Cmd.Process.Signal(sig); err != nil {
-		t.Fatalf("send %v to the process: %v", sig, err)
-	}
-	return at
-}
-
 type outboxLine struct {
 	at        time.Time
 	message   string
