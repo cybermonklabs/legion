@@ -374,7 +374,17 @@ func readThrough(t *testing.T, p *dispatchProcess) func(versionRead) versionAnsw
 		default:
 			t.Fatalf("GET %s: the answer says Content-Encoding %q, which the read-back does not decode", read.target, encoding)
 		}
-		return versionAnswer{status: response.StatusCode, header: response.Header, body: body, signedIn: true}
+		return versionAnswer{status: response.StatusCode, header: response.Header, body: body}
+	}
+}
+
+func requireSuccessesNameTheirCaller(t *testing.T, build string, reading versionManifest) {
+	t.Helper()
+	for _, read := range reading.reads {
+		answer := reading.answers[read.key()]
+		if callers := answer.header.Values(addedCallerHeader); answer.status < http.StatusBadRequest && (len(callers) != 1 || callers[0] == "") {
+			t.Errorf("the %s answers the signed-in read %s with %d and the callers %q, want one", build, read, answer.status, callers)
+		}
 	}
 }
 
@@ -674,6 +684,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	awaitNothingOwed(t, builds.database)
 	awaitKeywordFillPast(t, builds.database, world.cut, store.TextVersionsRules)
 	currentReading := readEvery(reads, readThrough(t, current))
+	requireSuccessesNameTheirCaller(t, builds.currentName(), currentReading)
 	currentReading = manifest.withCompatibleResultsAbsentMarker(builds.build.commit, currentReading)
 	previousReading := readEvery(reads, readThrough(t, previous))
 	var problems []string
@@ -1071,6 +1082,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 		if group.reader == previousSide {
 			previousReading, currentReading = readerReading, writerReading
 		}
+		requireSuccessesNameTheirCaller(t, currentSide.name, currentReading)
 		lines, additions := previousReading.differences(currentReading, acrossBuilds)
 		for _, line := range lines {
 			t.Errorf("the %s reads otherwise than the %s, which wrote it, with the %s's answers as the manifest: %s", group.reader.name, group.writer.name, previousSide.name, line)
