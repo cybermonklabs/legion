@@ -4,30 +4,16 @@ body: |-
   server writes; slog's JSON, which the `github_rate_reading`, `github_rate_conflict` and
   `github_native_cost_receipt` lines take, and so do the lines that the CI reconcile's `cistore`
   writer and watch log; and the JSON that Cloud Logging reads as `jsonPayload`, with `time`,
-  `severity` and `message`. They are the freeze test, `legionbench`, the browser tests with their
+  `severity` and `message`. They are the browser tests with their
   harness, `dev-stack.sh`, `card-questions.sh`, `excerpt-writes.sh`, the acceptance looks and the
-  end-to-end scripts. The Go readers share the public `dispatchlog`, and the TypeScript harnesses,
+  end-to-end scripts. The TypeScript harnesses,
   the shell drivers and the Python scripts each share one reader. The shared text readers reject a
   repeated field name and a quoted value followed immediately by other characters.
-
-  The new public package `githubreceipts` reads GitHub native-cost receipts in either log envelope,
-  and `github-native-cost` calls it. `githubrate` no longer holds the reader `ReadNativeCost` with its
-  manifest and membership types, so the Go `legion`, which writes receipts through `githubrate`, links
-  no log reader.
-
-  The load-test cluster scrapes `/metrics` through Dispatch's HTTP Service on port 8766 instead of an
-  unused metrics Service on port 6062.
-
-  `aws:Dispatch` counts each of its two log alarms' lines in both forms: beside the text filters
-  `<N>-stream-subject-dropped-filter` and `<N>-nested-pool-acquire-filter` it registers
-  `<N>-stream-subject-dropped-json-filter` and `<N>-nested-pool-acquire-json-filter`, CloudWatch
-  JSON filters on the line's `severity` and `message`, each counting into its text filter's metric
-  (`StreamSubjectsDropped`, `NestedPoolAcquire`). An apply of this release creates the two filters.
 
   Readers that `main` added after 21 December may still take slog's text alone, until the server's
   log format changes.
 
-  To go back, revert the later parts of this change first, then this one.
+  To go back, revert the merge of this change, after #10477's where that is on `main` too.
 time: 2026-12-28T20:10:00Z
 custom:
     Issue: INFRA-7396

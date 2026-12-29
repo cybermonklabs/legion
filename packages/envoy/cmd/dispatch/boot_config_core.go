@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -131,6 +132,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	}
 	boot.NATSReplicas, err = natsReplicas(env)
 	problems.invalid(bus.ReplicasEnvVar, err)
+	_, err = bus.ParseStreamsOperatorMade(env.get(bus.StreamsOperatorMadeEnvVar))
+	problems.invalid(bus.StreamsOperatorMadeEnvVar, err)
 	if problems.stop() {
 		return boot
 	}
@@ -187,6 +190,9 @@ func agentSecretsURLRefusal(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Path != "" {
 		return fmt.Errorf("DISPATCH_AGENT_SECRETS_URL=%q (expected an absolute http(s) URL with no path)", redact.URL(raw))
+	}
+	if cipherclient.ProxiedLocalhost(raw) {
+		return fmt.Errorf("DISPATCH_AGENT_SECRETS_URL %w", cipherclient.ErrProxiedLocalhost)
 	}
 	return nil
 }

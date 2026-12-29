@@ -510,7 +510,7 @@ comparisons and any newly captured baselines under its test outputs.
 wide widths, and that resizing an open Inbox approval raises no browser error. The machine
 sign-in spec checks its real page for columns that exceed the available room.
 
-Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
+Point 5 of the [layout rule](ARCHITECTURE.md#layout) sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a
 property that seems to serve no reader in place until that page's owner decides otherwise and the
 decision is recorded. A list row, a card, a table cell, a settings row and a status bar keep the
@@ -691,7 +691,7 @@ Replace each placeholder with the pod names, proof links and evidence links of t
 ```
 
 A deployment that still serves gives no `until`, and only the latest-starting deployment may omit it.
-`podBuilds` maps each serving Dispatch pod's name, `resource.labels.pod_name` in Cloud Logging, to the commit its NATS identity line names: the line whose message is `envoy nats connected` and whose attribute `name` is `dispatch legion@<commit>`, in slog's text line, as the server writes it, or in a JSON line.
+`podBuilds` maps each serving Dispatch pod's name, `resource.labels.pod_name` in Cloud Logging, to the commit its NATS identity line names (`msg="envoy nats connected"` with `name="dispatch legion@<commit>"`).
 Each deployment must give `rumEvidence`, an HTTPS link to the evidence of whether its serving intervals had RUM's settings, from the merge's first serving process through the first day read; it names each setting's presence and never its value.
 The file may also give `listenerImages`, a list of objects with `image`, `commit` and `proof`.
 Each `image` is a registry reference pinned by `@sha256:<64 hex digits>`, such as `ghcr.io/example/envoy@sha256:<digest>`, `commit` is its 40-digit commit, and `proof` an HTTPS link.

@@ -84,8 +84,8 @@ type ProjectAccess struct {
 	NotSignedIn            []string   `json:"not_signed_in"`
 }
 
-// AccessGroup is a named list of full members that an access list can name: its one owner, the
-// full member who made it or was given it, and its members, sorted and never null.
+// AccessGroup is a named list of people, full or restricted members, that an access list can name:
+// its one owner, the full member who made it or was given it, and its members, sorted and never null.
 type AccessGroup struct {
 	Name        string   `json:"name"`
 	Owner       string   `json:"owner"`

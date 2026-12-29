@@ -272,11 +272,11 @@ Through A it writes two projects, an issue in each whose `verification.md` holds
 It then posts a signed `pull_request` delivery through the listener (`post_github_webhook`) and waits until the intake has written the head and recorded its effect in `applied_deliveries`, the fact by which a server knows it hears GitHub's `pull_request` events.
 It makes one result commit a commit GitHub no longer holds, clears the fake's counts and boots process B.
 Its header names each pull request, commit and row.
-Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `envoy-dispatch` every process serves, default `$TMPDIR/bin/envoy-dispatch`; the fakes, `natsd` and the listener are always this tree's), `DEV_SIGNIN_LOGIN` (the projects' default assignee, default `alice`) and `RESULTS_COMMIT_PULLS_EVIDENCE_DIR`.
+Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `dispatchd-test` every process serves, default `$TMPDIR/bin/dispatchd-test`; the fakes, `natsd` and the listener are always this tree's), `DEV_SIGNIN_LOGIN` (the projects' default assignee, default `alice`) and `RESULTS_COMMIT_PULLS_EVIDENCE_DIR`.
 From the repository root:
 
 ```bash
-go -C packages/envoy build -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
+go -C packages/envoy build -tags testhooks -o "$TMPDIR/bin/dispatchd-test" ./cmd/dispatch
 createdb -h 127.0.0.1 -U postgres results_commit_pulls
 DATABASE_URL=postgres://postgres@127.0.0.1:5432/results_commit_pulls?sslmode=disable \
   RESULTS_COMMIT_PULLS_EVIDENCE_DIR="$TMPDIR/results-commit-pulls" \
@@ -386,8 +386,8 @@ GitHub's compare (`identical` or `ahead`).
 probe.
 The server writes a line once, when every live server process serves one build
 (`packages/envoy/internal/dispatch/startup/started.go`):
-its message is `dispatch: every live server process serves one build; announced it`, in slog's text line or in a JSON line.
-The look reads the newest such line, in either form, of the deployment's container logs over the 7 days before now.
+`msg="dispatch: every live server process serves one build; announced it"`.
+The look reads the newest such line of the deployment's container logs over the 7 days before now.
 Where that line's `commit` field names the fleet's commit, a look's three hours start at the
 moment the fleet began to serve it: `FLEET_SINCE` is the time of that log entry, a fraction of a
 second counted as a whole one.
@@ -482,7 +482,7 @@ Before it reads the log, `/healthz`'s `fleet_commit`, the commit every live serv
 must carry `MERGE_SHA` by GitHub's compare (`identical` or `ahead`), and the three hours from
 `FLEET_SINCE` must have passed.
 `FLEET_SINCE` is the start of a look's three hours, as it is for the look above.
-The server writes the line `dispatch: every live server process serves one build; announced it` once,
+The server writes `msg="dispatch: every live server process serves one build; announced it"` once,
 when every live server process serves one build
 (`packages/envoy/internal/dispatch/startup/started.go`), and the look reads the newest such line of
 the deployment's container logs over the 7 days before now.
@@ -554,7 +554,7 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
 ```
 
 `e2e/acceptance/model-aid-timing.sh` reads in production how soon Rewrite and Define showed people their words, by build, for each aid a file of `e2e/acceptance/model-aid-timing.d/` names (`<aid>.env`: the aid's value in the page's RUM action and in the server's run record, the run record's outcome of a run whose words were stored, and how many shown presses make an after window ready, 10 for Rewrite and 5 for Define).
-Its mode `visible` reads the page's RUM action `dispatch.model-aid` with `pup rum events` in the RUM environment `RUM_ENV`, split by its `web_build`; its mode `server` reads the run records, the lines of Dispatch's container logs whose message is `dispatch: model aid run`, in either form, slog's text line or a JSON line, with `gcloud logging read` in `LOGGING_PROJECT`, split by their `build`.
+Its mode `visible` reads the page's RUM action `dispatch.model-aid` with `pup rum events` in the RUM environment `RUM_ENV`, split by its `web_build`; its mode `server` reads the run records, the lines `msg="dispatch: model aid run"` of Dispatch's container logs, with `gcloud logging read` in `LOGGING_PROJECT`, split by their `build`.
 `AFTER_BUILD` names the after window's builds and `BEFORE_BUILD` the before window's, each one build or several split by commas, and `BEFORE_BUILD` may be `none`; each read covers the last `DAYS` days (30 unless set), and `AID` reads one aid alone.
 For each aid and window it prints one line with the count of each outcome, the failed share and the p50 and p90 of each time, a p90 being the value at rank ceil(0.9 n), the largest where there are fewer than 10 values, and the line says so; a failed or abandoned press enters no time.
 It exits 0 when every after window it read is ready, 3 when one is not, with when to read again, and 2 with `UNKNOWN` and what it could not read when an input is unset, a read fails or the RUM answer is cut short.
@@ -824,10 +824,11 @@ run's session. Each row runs whatever the rows before it showed:
 
 Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may
 drop) and optionally `DISPATCH_E2E_SERVER_BIN` (the binary it serves, default
-`$TMPDIR/bin/envoy-dispatch`, this head's build), `DEV_SIGNIN_LOGIN` (the project's owner, default
-`alice`) and `PARENT_PULL_REQUESTS_EVIDENCE_DIR`, a directory it writes its evidence to: the
-server's log (`server.log`), each answer of `GET /__fixture/requests` it read with the row that read
-it (`fixture-requests.jsonl`), each `psql` answer with its SQL (`psql-answers.txt`), the scrape of
+`$TMPDIR/bin/dispatchd-test`, this head's build with `-tags testhooks`), `DEV_SIGNIN_LOGIN` (the
+project's owner, default `alice`) and `PARENT_PULL_REQUESTS_EVIDENCE_DIR`, a directory it writes
+its evidence to: the server's log (`server.log`), each answer of `GET /__fixture/requests` it read
+with the row that read it (`fixture-requests.jsonl`), each `psql` answer with its SQL
+(`psql-answers.txt`), the scrape of
 `/metrics` (`metrics.txt`) and each results read. Each passing check prints `PASS: <row> <what>`;
 a row's first failing check prints `FAIL: <row> <what>: <observed>` and ends that row, and the run
 exits 1 after the last row where any failed. Its negative control is a server built from
@@ -861,7 +862,7 @@ with its own stamped process, never moves the row, and fails row `control`. Its 
 `OLD_SERVER_BIN` and optionally `ROLL_EVIDENCE_DIR`.
 
 ```bash
-(cd packages/envoy && go build -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
+(cd packages/envoy && go build -tags testhooks -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
 # OLD: the same build of the release before, from its own checkout, stamped with its commit.
 createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests_roll
 DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests_roll?sslmode=disable \
@@ -904,7 +905,7 @@ with the flags and terms it is given, through which `access_log` reads; `access_
 or as a text line; `access_fields`, the members a step names
 of each of those lines, read by name in either form; `request_numbers`, the status and the elapsed
 time of such a line as numbers; `announcement`, the server's newest announcement
-of a build in those logs, in either form; `fleet_since`, the start of a look's three hours;
+of a build in those logs; `fleet_since`, the start of a look's three hours;
 `fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3); and
 the probe's steps: `probe_numbers`, the probe's numbers, which each look sets first;
 `probe_inputs`, an earlier look's probe given back to it; `probe_replays`, the look that reads such

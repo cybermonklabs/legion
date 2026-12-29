@@ -14,9 +14,11 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -76,8 +78,17 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			}
 			p.WaitExit(t, "the stream check")
 			out := p.Output.String()
-			if p.Cmd.ProcessState.ExitCode() != 1 || !p.loggedLine(logLine("dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream", bus.Stream).at("ERROR")) {
-				t.Errorf("exit code %d, want exit 1 naming the missing stream:\n%s", p.Cmd.ProcessState.ExitCode(), out)
+			const want = "ENVOY_NOTIFICATIONS is missing: restart the hub's session listener (envoy-nats-listener), whose start makes it (nats: stream not found)"
+			naming := p.linesMatching(logLineStarting("").at("ERROR").where("naming "+bus.Stream, func(line dispatchlog.Line) bool {
+				return strings.Contains(line.Raw, bus.Stream)
+			}))
+			if p.Cmd.ProcessState.ExitCode() != 1 || len(naming) != 1 {
+				t.Errorf("exit code %d and %d ERROR lines naming %s, want exit 1 and one line, the refused start:\n%s", p.Cmd.ProcessState.ExitCode(), len(naming), bus.Stream, out)
+			}
+			for _, line := range naming {
+				if !logLine("dispatch: refusing the start", "stream", bus.Stream, "error", want).holds(line) {
+					t.Errorf("Dispatch logged the ERROR line\n%s\nwant only its refused start, with msg %q, stream %s and the error\n%s", line.Raw, "dispatch: refusing the start", bus.Stream, want)
+				}
 			}
 			for _, forbidden := range []string{"address already in use", "dispatch: listening", "dispatch: pprof listening"} {
 				if strings.Contains(out, forbidden) {
@@ -258,6 +269,10 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	bustest.TakeSubjectsInto(t, conn, other, []string{"notifications.dispatch.issue.>"})
 	key, _ := p.createIssue(t)
 	issue := waitForStreamCheckBackoff(t, database, key, "expected stream "+strconv.Quote(bus.Stream))
+	testwait.Until(t, "the event that stays pending to show its age on /metrics", func() (float64, bool) {
+		age := metricSample(t, scrapeMetrics(t, p), outbox.OldestUnsentMetric)
+		return age, age > 0
+	})
 	info, err := js.StreamInfo(other)
 	if err != nil || info.State.Msgs != 0 {
 		t.Fatalf("read %s after the refused publish: %+v, %v; want no message stored", other, info, err)
