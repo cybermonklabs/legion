@@ -136,4 +136,48 @@ describe("followNatsCredential within a bound", () => {
     await failing();
     expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_from", "ses_to"]);
   });
+
+  for (const [does, next, asked] of [
+    ["reconnects after it where a renewal", "ses_to", 1],
+    ["leaves the reconnect to a second switch that", "ses_third", 0],
+  ] as const) {
+    test(`a switch in its flush ${does} lands a token to try again`, async () => {
+      const broker = stubBroker(600);
+      let session = "ses_from";
+      const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
+      await credential.ready();
+      credential.authenticator("nonce-1");
+      credential.admitted();
+      const flushes: (() => void)[] = [];
+      const fake = fakeConnection(() => credential.authenticator("nonce-again"));
+      const connection = {
+        ...fake.connection,
+        flush: () => new Promise<void>((resolve) => flushes.push(resolve)),
+      };
+      session = "ses_to";
+      broker.state.seconds = 4;
+      const first = ending(followNatsCredential(connection, credential));
+      await turnsUntil("the switch at its flush", () => flushes.length === 1);
+      jest.advanceTimersByTime(2_000);
+      session = next;
+      broker.state.seconds = 600;
+      broker.state.pathProblem = "try_again";
+      if (next === "ses_to") await credential.renew();
+      else {
+        ending(followNatsCredential(connection, credential));
+        await turnsUntil("the second switch at its flush", () => flushes.length === 2);
+      }
+      expect(credential.asksAgain()).toBe(true);
+      flushes[0]?.();
+      for (let turns = 0; turns < 20; turns++) await turn();
+      expect(fake.reconnects.length).toBe(asked);
+      if (next !== "ses_to") flushes[1]?.();
+      await turnsUntil("the one reconnect", () => fake.reconnects.length === 1);
+      expect(credential.needsReconnect()).toBe(false);
+      fake.push("reconnect");
+      await turnsUntil("the first switch's end", () => first.outcome() !== undefined);
+      expect(first.outcome()).toBe("followed");
+      expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_from", "ses_to", next]);
+    });
+  }
 });
