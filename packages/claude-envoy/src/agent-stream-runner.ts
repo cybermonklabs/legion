@@ -18,6 +18,7 @@ import {
   createClaudeAgentStream,
   isEngineAttachment,
 } from "./agent-stream-claude"
+import { WorkHold } from "./agent-work"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement, type ProjectedRow } from "./claude-placement"
@@ -146,13 +147,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     now,
     publish: (subject, payload) => control.publish(subject, payload),
   })
-  const work = new ClaudeWork({
-    publish: (plan, subagents) => {
-      publisher.setPlan(framesSubject(), plan)
-      publisher.setSubagents(framesSubject(), subagents)
-    },
-    startedAt: now(),
+  const hold = new WorkHold((plan, subagents) => {
+    publisher.setPlan(framesSubject(), plan)
+    publisher.setSubagents(framesSubject(), subagents)
   })
+  const work = new ClaudeWork({ publish: hold.publish, startedAt: now() })
   work.publish()
   const placement = new ClaudePlacement({
     framesSubject,
@@ -287,6 +286,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if (!control.stopped) {
         for (const row of read?.rows ?? []) placement.publish(row)
         placement.releaseHeld()
+        hold.release()
       }
     } finally {
       placement.reset()
@@ -303,6 +303,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const owner = followClaudeTranscriptEvents({
       backfill: (rows, through) => {
         if (current()) placement.backfill(rows, through)
+      },
+      caughtUp: () => {
+        if (current()) hold.release()
       },
       configDir: options.transcript.configDir,
       ...(options.transcript.discover === undefined
@@ -324,6 +327,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       warn,
     })
     transcript = owner
+    if (owner !== undefined) hold.hold()
   }
 
   const readThrough = (): void => {
@@ -670,7 +674,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publishSettings()
     },
     stop(): void {
-      if (!control.stopped) work.stop(now())
+      if (!control.stopped) {
+        work.stop(now())
+        hold.release()
+      }
       control.stop()
       stopTranscript()
       options.paneCards?.move(undefined)

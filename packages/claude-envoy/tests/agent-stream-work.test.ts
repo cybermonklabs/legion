@@ -220,6 +220,41 @@ test("a stopping Claude Code host sends each subagent still running as incomplet
   }
 })
 
+test("a Claude Code host that reads its transcript while a viewer watches sends each list once, as it stands after the read", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const live = running(undefined, SESSION, {
+    now: () => BEFORE_ROWS,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until("the lists before the read", () => shown(workFrames(live.nats, SESSION)).subagents)
+    const watched = live.nats.published.length - 1
+    await writeFile(join(project, `${SESSION}.jsonl`), claudeRows())
+    await until(
+      "the to-do list after the read",
+      () =>
+        JSON.stringify(shown(workFrames(live.nats, SESSION, watched)).plan) ===
+        JSON.stringify(FINISHED_PLAN),
+    )
+    await Bun.sleep(200)
+    const read = workFrames(live.nats, SESSION, watched)
+    await live.control(SESSION, replayRequest, "_INBOX.read")
+    await until("the replay after the read", () => live.answered("_INBOX.read"))
+    const after = shown(workAfterReply(live.nats, SESSION, "_INBOX.read"))
+    expect(after.subagents?.map(({ id, state }) => [id, state])).toEqual([
+      ["toolu_msg_007_1", "completed"],
+    ])
+    expect(read.map(({ kind }) => kind)).toEqual(["plan", "subagents"])
+    expect(shown(read)).toEqual(after)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 const CODEX_SESSION = "codex-work"
 
 async function codexRollout(lines: readonly string[]) {
@@ -279,7 +314,7 @@ test("a Codex session sends the work its rollout records, and both frames again 
   }
 })
 
-test("a Codex session drops its work when it follows another rollout or binds another session", async () => {
+test("a Codex session drops its work when it follows another rollout, one not yet written, or binds another session", async () => {
   const first = await codexRollout(fixture("codex/work-0.174.0-collaboration.jsonl"))
   const second = await codexRollout(["{}"])
   const nats = new FakeNats()
@@ -309,6 +344,16 @@ test("a Codex session drops its work when it follows another rollout or binds an
     follower = followRollout({ ...first, pollMs: 20, stream, warn: () => {} })
     await follower.read()
     expect(shown(workFrames(nats, CODEX_SESSION)).plan).toEqual(FINISHED_PLAN)
+
+    follower.stop()
+    const unwritten = join(temp(), "rollout.jsonl")
+    follower = followRollout({ ...second, path: unwritten, pollMs: 20, stream, warn: () => {} })
+    await until(
+      "the lists dropped for a rollout not yet written",
+      () =>
+        JSON.stringify(shown(workFrames(nats, CODEX_SESSION))) ===
+        JSON.stringify({ plan: [], subagents: [] }),
+    )
     stream.rebind(`${CODEX_SESSION}-moved`)
     await watch(`${CODEX_SESSION}-moved`)
     expect(shown(workFrames(nats, `${CODEX_SESSION}-moved`))).toEqual({ plan: [], subagents: [] })
@@ -474,5 +519,122 @@ test("a stopping Codex host sends each subagent still running as incomplete", as
     follower.stop()
     stream.stop()
     await nats.close()
+  }
+})
+
+const MANY_TURNS = "codex/work-0.174.0-many-turns.jsonl"
+
+async function watchedCodex(nats: FakeNats): Promise<number> {
+  nats.emit(agentStreamControlSubject(CODEX_SESSION), JSON.stringify(watchRequest))
+  await until("the lists before the read", () => shown(workFrames(nats, CODEX_SESSION)).subagents)
+  expect(shown(workFrames(nats, CODEX_SESSION))).toEqual({ plan: [], subagents: [] })
+  return nats.published.length - 1
+}
+
+test("a Codex host that reads its rollout while a viewer watches sends each list once, as it stands after the read", async () => {
+  const rollout = await codexRollout(fixture(MANY_TURNS))
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({
+    connection: nats,
+    now: () => BEFORE_ROWS,
+    sessionId: CODEX_SESSION,
+  })
+  const watched = await watchedCodex(nats)
+  const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+  try {
+    await follower.read()
+    await Bun.sleep(100)
+    const read = workFrames(nats, CODEX_SESSION, watched)
+    nats.emit(
+      agentStreamControlSubject(CODEX_SESSION),
+      JSON.stringify(replayRequest),
+      "_INBOX.read",
+    )
+    await until("the replay after the read", () => nats.repliesOn("_INBOX.read")[0])
+    const after = shown(workAfterReply(nats, CODEX_SESSION, "_INBOX.read"))
+    expect(after.subagents?.map(({ state, title }) => [title, state])).toEqual([
+      ["checker_2_a", "completed"],
+      ["checker_2_b", "completed"],
+    ])
+    expect(read.map(({ kind }) => kind)).toEqual(["subagents"])
+    expect(shown(read).subagents).toEqual(after.subagents)
+  } finally {
+    follower.stop()
+    stream.stop()
+    await nats.close()
+  }
+})
+
+test("a Codex host whose first read fails, stops or moves half-way sends the lists it knows then", async () => {
+  const rollout = await codexRollout(fixture(MANY_TURNS))
+  const other = await codexRollout(fixture(MANY_TURNS))
+  const moved = `${CODEX_SESSION}-moved`
+  const a = ["checker_1_a", "completed"]
+  const turnTwo = [
+    ["checker_2_a", "completed"],
+    ["checker_2_b", "completed"],
+  ]
+  for (const [how, at, session, known] of [
+    ["fails", 3, CODEX_SESSION, [a]],
+    ["stops", 3, CODEX_SESSION, [a, ["checker_1_b", "running"]]],
+    ["host stops", 4, CODEX_SESSION, [a, ["checker_1_b", "incomplete"]]],
+    ["moves", 3, moved, []],
+    ["follows another rollout", 1, CODEX_SESSION, turnTwo],
+  ] as const) {
+    const nats = new FakeNats()
+    const warnings: string[] = []
+    const stream = startCodexAgentStream({
+      connection: nats,
+      now: () => BEFORE_ROWS,
+      sessionId: CODEX_SESSION,
+    })
+    const watched = await watchedCodex(nats)
+    let activities = 0
+    let next: TranscriptFollower | undefined
+    const follower: TranscriptFollower = followRollout({
+      ...rollout,
+      onEvent: (event) => {
+        if (event.kind !== "subagent" || event.item.type !== "activity") return
+        if (++activities !== at) return
+        if (how === "stops") follower.stop()
+        else if (how === "follows another rollout") {
+          follower.stop()
+          next = followRollout({ ...other, pollMs: 20, stream, warn: () => {} })
+        } else if (how === "host stops") stream.stop()
+        else {
+          if (how === "moves") stream.rebind(moved)
+          throw new Error("the disk failed")
+        }
+      },
+      pollMs: 20,
+      stream,
+      warn: (text) => void warnings.push(text),
+    })
+    try {
+      await until(`a read that ${how} half-way`, () => activities >= at)
+      if (how === "moves") {
+        nats.emit(agentStreamControlSubject(moved), JSON.stringify(watchRequest))
+      }
+      const after = session === moved ? -1 : watched
+      await until(`the lists the read knows when it ${how}`, () =>
+        workFrames(nats, session, after).find(({ kind }) => kind === "subagents"),
+      )
+      await Bun.sleep(100)
+      const read = workFrames(nats, session, after)
+      expect(read.map(({ kind }) => kind)).toEqual(
+        how === "moves" ? ["plan", "subagents"] : ["subagents"],
+      )
+      expect(shown(read).subagents?.map(({ state, title }) => [title, state])).toEqual(
+        known.map((row) => [...row]),
+      )
+      expect(warnings.some((text) => text.includes("could not read"))).toBe(
+        how === "fails" || how === "moves",
+      )
+    } finally {
+      next?.stop()
+      follower.stop()
+      stream.stop()
+      await nats.close()
+    }
   }
 })

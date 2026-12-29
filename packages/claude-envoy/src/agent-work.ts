@@ -15,6 +15,32 @@ export interface WorkDeps {
   ) => void
 }
 
+export class WorkHold {
+  readonly #send: WorkDeps["publish"]
+  #held = false
+  #lists: Parameters<WorkDeps["publish"]> | undefined
+
+  constructor(send: WorkDeps["publish"]) {
+    this.#send = send
+  }
+
+  readonly publish: WorkDeps["publish"] = (plan, subagents) => {
+    if (this.#held) this.#lists = [plan, subagents]
+    else this.#send(plan, subagents)
+  }
+
+  hold(): void {
+    this.#held = true
+  }
+
+  release(): void {
+    const lists = this.#lists
+    this.#held = false
+    this.#lists = undefined
+    if (lists !== undefined) this.#send(...lists)
+  }
+}
+
 export type Fields = Readonly<Record<string, unknown>>
 
 export function fields(value: unknown): Fields | undefined {

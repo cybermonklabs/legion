@@ -906,6 +906,7 @@ export function followTranscript(
     readonly pollMs?: number
     readonly warn?: (text: string) => void
     readonly name?: string
+    readonly caughtUp?: () => void
   } = {},
 ): TranscriptFollower {
   const pollMs = options.pollMs ?? TRANSCRIPT_POLL_MS
@@ -917,6 +918,12 @@ export function followTranscript(
   let again = false
   let opened: HeldFile | undefined
   let lastLine: Uint8Array | undefined
+  let caughtUp = options.caughtUp
+  const firstReadEnded = (): void => {
+    const ended = caughtUp
+    caughtUp = undefined
+    ended?.()
+  }
   const release = (): void => {
     letGo(opened)
     opened = undefined
@@ -1009,6 +1016,7 @@ export function followTranscript(
         if (opened === undefined) return
         const { handle } = opened
         await handOver(handle, file ?? (await handle.stat()))
+        firstReadEnded()
         finishRead(through)
         if (watcher === undefined && !stopped) {
           try {
@@ -1024,6 +1032,7 @@ export function followTranscript(
     } finally {
       reading = false
       if (stopped) release()
+      firstReadEnded()
     }
   }
 

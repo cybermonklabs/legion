@@ -1,6 +1,7 @@
 import { type AgentStreamControlMessage, agentStreamFramesSubject } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { WorkHold } from "../agent-work"
 import type { ChannelConnection } from "../channel-topics"
 import { redactFields } from "../claude-transcript-events"
 import { controlSubscription } from "../control-subscription"
@@ -14,7 +15,7 @@ import { CodexWork } from "./codex-work"
 
 export interface CodexAgentStream {
   event(event: CodexTranscriptEvent, read?: RolloutRead): void
-  attachRollout(rollout: CodexRollout): void
+  attachRollout(rollout: CodexRollout): () => void
   rebind(sessionId: string): void
   useConnection(connection: ChannelConnection): void
   stop(): void
@@ -188,13 +189,11 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     now,
     publish: (subject, payload) => control.publish(subject, payload),
   })
-  const work = new CodexWork({
-    publish: (plan, subagents) => {
-      publisher.setPlan(framesSubject(), plan)
-      publisher.setSubagents(framesSubject(), subagents)
-    },
-    startedAt: now(),
+  const hold = new WorkHold((plan, subagents) => {
+    publisher.setPlan(framesSubject(), plan)
+    publisher.setSubagents(framesSubject(), subagents)
   })
+  const work = new CodexWork({ publish: hold.publish, startedAt: now() })
   let rollout: CodexRollout | undefined
   let allocated = 0
   let context: CodexRowContext = { model: undefined, paths: [] }
@@ -386,15 +385,20 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       if (event.kind === "turn-started") opening = []
     },
     attachRollout(next) {
-      if (control.stopped) return
+      if (control.stopped) return () => undefined
+      hold.hold()
       forget()
       publisher.resetConversation()
       work.reset()
       rollout = next
       publisher.attachHistory(session, next)
+      return () => {
+        if (rollout === next) hold.release()
+      }
     },
     rebind(next) {
       if (control.stopped || next === session) return
+      hold.release()
       session = next
       publisher.reset()
       forget()
@@ -406,7 +410,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       control.useConnection(next)
     },
     stop() {
-      if (!control.stopped) work.stop(now())
+      if (!control.stopped) {
+        work.stop(now())
+        hold.release()
+      }
       control.stop()
     },
   }

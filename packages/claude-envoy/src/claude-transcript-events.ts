@@ -669,11 +669,13 @@ export interface ClaudeTranscriptFollowing {
   readonly warn: (message: string) => void
   readonly failed: () => void
   readonly row?: (row: Record<string, unknown>) => void
+  readonly caughtUp?: () => void
   readonly discover?: typeof waitForTranscript
 }
 
 export function followClaudeTranscriptEvents({
   backfill,
+  caughtUp,
   configDir,
   discover = waitForTranscript,
   failed,
@@ -762,6 +764,7 @@ export function followClaudeTranscriptEvents({
         },
         {
           name: "Claude Code",
+          ...(caughtUp === undefined ? {} : { caughtUp }),
           warn: (message) => {
             if (!abort.signal.aborted) warn(message)
           },
