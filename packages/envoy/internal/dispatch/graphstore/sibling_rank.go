@@ -74,7 +74,7 @@ var siblingsSQL = `with below(kind, id, made_at) as (
 		and ` + treePlacedUnder("placed.from_kind", "placed.from_id") + ` = $1::text || '/' || $2::text
 )
 select b.kind, b.id, ` + SiblingPlaceSQL(`(select case when v.asserted then v.to_id end from graph_tuples v
-		where v.from_kind = b.kind and v.from_id = b.id and v.kind = '`+AttributeRank+`' and v.to_kind = '`+KindValue+`'
+		where v.from_kind = b.kind and v.from_id = b.id and v.kind = '`+AttributePlace+`' and v.to_kind = '`+KindValue+`'
 		order by v.seq desc limit 1)`, `b.made_at`, `b.id`) + `
 from below b`
 
@@ -217,5 +217,5 @@ func nextTimePlace(place string) (next string, more bool) {
 
 // RankTuple is the rank value tuple that stands kind/id at the place key among its siblings.
 func RankTuple(kind, id, key string, who model.Actor, at time.Time, event int64) Tuple {
-	return Tuple{FromKind: kind, FromID: id, Kind: AttributeRank, ToKind: KindValue, ToID: key, At: at, Who: who, SourceEvent: event, Asserted: true}
+	return Tuple{FromKind: kind, FromID: id, Kind: AttributePlace, ToKind: KindValue, ToID: key, At: at, Who: who, SourceEvent: event, Asserted: true}
 }

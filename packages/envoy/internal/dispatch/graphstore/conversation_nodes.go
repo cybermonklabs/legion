@@ -27,13 +27,16 @@ const (
 )
 
 // TupleOfIssue and TupleServes are the tuples only a requirement or a check carries: the issue it
-// belongs to and a requirement a check serves. AttributeRank is the place a write named for a node
+// belongs to and a requirement a check serves. AttributePlace is the place a write named for a node
 // of the conversation tree among its siblings (SiblingPlaceSQL): a requirement, a check, an ask or a
-// comment written with after.
+// comment written with after. It is not the rank value an earlier release wrote on each
+// requirement and check in the order of a write's ops: no read takes that value, so such a node
+// stands at the time it was made, as a node written with no after does, also where a process of
+// that release writes it while a newer one serves.
 const (
-	TupleOfIssue  = "of_issue"
-	TupleServes   = "serves"
-	AttributeRank = "rank"
+	TupleOfIssue   = "of_issue"
+	TupleServes    = "serves"
+	AttributePlace = "place"
 )
 
 // IsConversationKind reports whether kind is a requirement or a check.

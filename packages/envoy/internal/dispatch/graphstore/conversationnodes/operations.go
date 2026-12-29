@@ -364,7 +364,7 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 		if err != nil {
 			return key, err
 		}
-		tuples = append(tuples, b.tuple(key, graphstore.AttributeRank, graphstore.KindValue, position, true))
+		tuples = append(tuples, b.tuple(key, graphstore.AttributePlace, graphstore.KindValue, position, true))
 	}
 	for _, name := range slices.Sorted(maps.Keys(fields)) {
 		tuples = append(tuples, b.tuple(key, name, graphstore.KindValue, fields[name], true))
@@ -458,7 +458,7 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 		if !stays {
 			changes = append(changes, b.tuple(key, graphstore.TuplePartOf, parent.kind, parent.id, true))
 		}
-		changes = append(changes, b.tuple(key, graphstore.AttributeRank, graphstore.KindValue, position, true))
+		changes = append(changes, b.tuple(key, graphstore.AttributePlace, graphstore.KindValue, position, true))
 	}
 	if len(changes) == 0 {
 		return nil

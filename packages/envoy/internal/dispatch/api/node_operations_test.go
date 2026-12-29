@@ -273,7 +273,7 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 
 	for _, node := range []nodeOperationAnswer{first, second} {
 		if ranks := countRows(t, rig.database, `select count(*) from graph_tuples where from_kind = 'requirement' and from_id = $1 and kind = $2`,
-			node.Address[len(node.Address)-36:], graphstore.AttributeRank); ranks != 0 {
+			node.Address[len(node.Address)-36:], graphstore.AttributePlace); ranks != 0 {
 			t.Fatalf("the requirement %s, written with no after, holds %d ranks, want none: it stands by its time", node.Address, ranks)
 		}
 	}
