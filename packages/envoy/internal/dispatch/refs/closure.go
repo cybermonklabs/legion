@@ -412,7 +412,6 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 	if err != nil {
 		return References{}, err
 	}
-	hideStatusProjects(nodes, origins, who.Viewer)
 	members := []Member{}
 	for _, row := range out {
 		node, found := nodes[[2]string{row.kind, row.id}]

@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -95,7 +94,13 @@ var personNodeKinds = append([]string{graphstore.KindComment, graphstore.KindInt
 var commentsStored, commentStoredColumns, commentSeen = refs.StoredComments("h.from_id",
 	`array(select from_id from related where from_kind = '`+graphstore.KindComment+`')`, "$2")
 
-var personNodesQuery = personNodeTies + `, related as (
+var (
+	personNodesQuery       = personNodesShowing("c.body")
+	personNodesHidingQuery = personNodesShowing(refs.StatusCommentBodySQL("c.body", "c.author", "$6"))
+)
+
+func personNodesShowing(body string) string {
+	return personNodeTies + `, related as (
 		select from_kind, from_id, array_agg(distinct relation order by relation) as relations
 		from (select * from authored union all select * from received) ties
 		where ` + graphstore.AddressKindSQL("from_kind", "from_id") + ` in (` + store.QuoteLiterals(personNodeKinds) + `)
@@ -138,7 +143,7 @@ var personNodesQuery = personNodeTies + `, related as (
 	         when comment.issue_key is not null then '/issues/' || comment.issue_key || '/comments/' || page.id
 	         else '/projects/' || comment.project_key || '/documents/' || comment.slug || '?comment=' || page.id
 	       end,
-	       page.stored_state, page.stored_visibility, comment.author, comment.edited_at, comment.deleted_at, comment.deleted_by,
+	       page.stored_state, page.stored_visibility, comment.edited_at, comment.deleted_at, comment.deleted_by,
 	       ` + refs.ScopeColumnByKind("page.kind", store.CastableUUID("page.id"), "$2") + `
 	from (
 		select count(*) over () as total, items.*
@@ -148,7 +153,7 @@ var personNodesQuery = personNodeTies + `, related as (
 		limit $3 offset $4
 	) page
 	left join lateral (
-		select c.body, c.issue_key, c.author, c.edited_at, c.deleted_at, c.deleted_by, owner.project_key, owner.slug
+		select ` + body + ` as body, c.issue_key, c.edited_at, c.deleted_at, c.deleted_by, owner.project_key, owner.slug
 		from comments c
 		left join artifacts owner on owner.id = c.artifact_id
 		where page.kind = '` + graphstore.KindComment + `' and c.id::text = page.id
@@ -160,6 +165,7 @@ var personNodesQuery = personNodeTies + `, related as (
 		limit 1
 	) stored on true
 	order by page.created_at desc, page.kind, page.id desc`
+}
 
 func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 	credential, _, ok := s.admittedCaller(w, r)
@@ -218,7 +224,11 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 	if s.betweenPersonPageReads != nil {
 		s.betweenPersonPageReads()
 	}
-	rows, err := tx.Query(ctx, personNodesQuery, login, seen, limit, offset, projects, viewer)
+	query := personNodesQuery
+	if !access.SeesEveryRow(*reader.Viewer) {
+		query = personNodesHidingQuery
+	}
+	rows, err := tx.Query(ctx, query, login, seen, limit, offset, projects, viewer)
 	if err != nil {
 		return personNodes{}, false, err
 	}
@@ -228,20 +238,13 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 		var body string
 		var stored refs.StoredNode
 		var editedAt, deletedAt *time.Time
-		var author, deletedBy []byte
+		var deletedBy []byte
 		var scope *string
 		if err := rows.Scan(&response.Total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
-			&stored.State, &stored.Visibility, &author, &editedAt, &deletedAt, &deletedBy, &scope); err != nil {
+			&stored.State, &stored.Visibility, &editedAt, &deletedAt, &deletedBy, &scope); err != nil {
 			return personNodes{}, false, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
-		if author != nil {
-			var by model.Actor
-			if err := json.Unmarshal(author, &by); err != nil {
-				return personNodes{}, false, fmt.Errorf("decode the author of comment %s: %w", row.ID, err)
-			}
-			body = projectStatusComment(ctx, by, body)
-		}
 		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.deps.Origins, personNodeTitleRunes)
 		row.CreatedAt = row.CreatedAt.UTC()
 		if editedAt != nil {

@@ -2,7 +2,6 @@ package refs
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -55,9 +53,6 @@ type Viewer struct {
 	Origins   text.Origins
 	Projects  model.Viewer
 	Documents bool
-	// SeesStatusProject says whether the viewer may read a project that a generated status comment
-	// names (ReplyBlocks); nil hides nothing.
-	SeesStatusProject func(project string) bool
 }
 
 type Scope struct {
@@ -131,10 +126,13 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		table, column = "comments", "body"
 	}
 	var args queryArgs
-	documents := ""
+	documents, body := "", `item.`+column
 	if viewer.Documents {
 		args.reader(who)
 		documents = `, ` + candidateScopeColumns()[kind]
+	}
+	if kind == "comment" && !access.SeesEveryRow(viewer.Projects) {
+		body = StatusCommentBodySQL(body, "item.author", args.viewer(viewer.Projects))
 	}
 	low, high := args.param(lower), args.param(upper)
 	scoped := ""
@@ -147,7 +145,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	visible := ItemKind(kind).andOwned("item") + args.andVisible(who, kind, `item.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
 		return access.OwnedRowClause(`coalesce(issue.project_key, doc.project_key)`, `doc.session_id`, bound)
 	})
-	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`, item.author,
+	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), `+body+`,
 		       `+ItemKind(kind).postMarkColumns("item")+documents+`
 		from `+table+` item
 		left join issues issue on issue.key = item.issue_key
@@ -162,23 +160,13 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	for rows.Next() {
 		var id, project, slug, body string
 		var issueKey, named *string
-		var author []byte
 		var marks postMarks
-		targets := append([]any{&id, &issueKey, &project, &slug, &body, &author}, marks.targets()...)
+		targets := append([]any{&id, &issueKey, &project, &slug, &body}, marks.targets()...)
 		if viewer.Documents {
 			targets = append(targets, &named)
 		}
 		if err := rows.Scan(targets...); err != nil {
 			return nil, fmt.Errorf("scan the %s an id prefix names: %w", table, err)
-		}
-		if kind == "comment" && viewer.SeesStatusProject != nil {
-			var by model.Actor
-			if err := json.Unmarshal(author, &by); err != nil {
-				return nil, fmt.Errorf("decode the author of comment %s: %w", id, err)
-			}
-			if contracts.IsDispatchStatusCommentActor(by.Kind, by.ID) {
-				body, _ = contracts.RedactDispatchStatusComment(body, viewer.SeesStatusProject)
-			}
 		}
 		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, viewer.Origins, marks)
 		if err != nil {
@@ -471,10 +459,14 @@ func (a *queryArgs) andReads(reads model.Viewer, clause func(viewerParam string)
 	if reads.All {
 		return ""
 	}
+	return ` and ` + clause(a.viewer(reads))
+}
+
+func (a *queryArgs) viewer(reads model.Viewer) string {
 	if a.reads == "" {
 		a.reads = a.param(access.VisibilityArgument(reads))
 	}
-	return ` and ` + clause(a.reads)
+	return a.reads
 }
 
 func uuidRange(prefix string) (lower, upper string, ok bool) {

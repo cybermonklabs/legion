@@ -600,7 +600,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 	var rootScope, replyScope *string
 	if err := scanned.Scan(
 		&row.ThreadID, &row.Kind, &row.Ref,
-		&issueKey, &issueTitle, &project, &slug, &name,
+		&issueKey, &issueTitle, &row.IssueStatus, &project, &slug, &name,
 		&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
 		&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 		&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
@@ -635,13 +635,14 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 		if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
 			return displaymodel.MyReplyRow{}, false, fmt.Errorf("decode my reply author: %w", err)
 		}
+		body = shownCommentBody(ctx, row.Reply.Author, body)
 	}
 	if rootAuthor != nil {
 		row.RootAuthor = &model.Actor{}
 		if err := json.Unmarshal(rootAuthor, row.RootAuthor); err != nil {
 			return displaymodel.MyReplyRow{}, false, fmt.Errorf("decode my reply root author: %w", err)
 		}
-		subject = projectStatusComment(ctx, *row.RootAuthor, subject)
+		subject = shownCommentBody(ctx, *row.RootAuthor, subject)
 	}
 	row.Subject, row.SubjectPiece = refs.FirstLine(subject, origins)
 	if len(anchor) > 0 {
@@ -651,7 +652,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 		}
 		row.Anchor = &value
 	}
-	row.Reply.FirstLine, _ = refs.FirstLine(projectStatusComment(ctx, row.Reply.Author, body), origins)
+	row.Reply.FirstLine, _ = refs.FirstLine(body, origins)
 	row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(rootScope))
 	row.Reply.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(replyScope))
 	return row, answerWrite, nil

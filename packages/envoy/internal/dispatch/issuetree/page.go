@@ -44,8 +44,8 @@ type Rows interface {
 }
 
 // Source is the rows of a page and what the page does to each before it admits
-// it. Prepare hides what a node's reader may not read of its text and adds the
-// display trees the reader asked for, within an allowance of serialized bytes.
+// it. Prepare adds the display trees the reader asked for, within an allowance
+// of serialized bytes.
 type Source interface {
 	Rows
 	Prepare(context.Context, *displaymodel.IssueTreeNode, int) error

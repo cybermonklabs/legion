@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -167,7 +168,7 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 				t.Errorf("Go status projection of %q = %q, want %q", status, goProjected, wantStatus)
 			}
 			var projected string
-			if err := database.Pool.QueryRow(context.Background(), `select `+searchStatusCommentBodySQL("$1::text", "$2::jsonb", "$3"),
+			if err := database.Pool.QueryRow(context.Background(), `select `+refs.StatusCommentBodySQL("$1::text", "$2::jsonb", "$3"),
 				status, parentStatusRuleActor, access.VisibilityArgument(model.Viewer{Sees: []string{"TEST"}})).Scan(&projected); err != nil {
 				t.Fatalf("project the status line %q: %v", status, err)
 			}

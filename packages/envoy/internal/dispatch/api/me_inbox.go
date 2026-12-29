@@ -394,6 +394,7 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts
 		if err != nil {
 			return askThreadParts{}, fmt.Errorf("scan inbox ask reply: %w", err)
 		}
+		comment.Body = shownCommentBody(ctx, comment.Author, comment.Body)
 		comment.Scope = model.ScopeNamed(bodyScope)
 		replyScopes[comment.ID] = model.ScopeNamed(blockScope)
 		parts.replies = append(parts.replies, comment)

@@ -231,11 +231,6 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	if err != nil {
 		return err
 	}
-	for index, target := range named {
-		if whole, held := texts[target]; held && answers[index].Author != nil {
-			texts[target] = projectStatusComment(ctx, *answers[index].Author, whole)
-		}
-	}
 	var placing []refs.DocumentBlock
 	var targets []refs.Target
 	var wholes []string
