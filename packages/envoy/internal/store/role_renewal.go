@@ -146,11 +146,13 @@ type claimRenewal struct {
 // request may learn what came of it. The caller then answers the whole request an outage, which
 // names no role, so the renewal of every role runs under a statement that adopts no claim: an
 // adoption raises the claim's epoch, and the process, not told, would be refused as superseded when
-// it next states the one it knows. The failure to read the rule is recorded against each role whose
-// claim that renewal would else have adopted, and against each role in Unjudged that it refuses as
-// superseded, since the process is told of neither. It is recorded against no other role: a claim of
-// another process, or none, is not this registration's to renew, and no renewal of its own would
-// clear the record.
+// it next states the one it knows. The failure to read the rule is recorded in two cases, since the
+// process is told of neither: against each role whose claim names no process and which this renewal
+// would else have written, to adopt it or, for a registration that states no process, to renew it
+// for the first time; and against each role in Unjudged that this renewal refuses as superseded,
+// whichever process the claim names. No other role gets the record, one that an earlier renewal of
+// the same request refused included. A claim of another process that is not refused so, or no claim,
+// is not this registration's to renew, and no renewal of its own would clear the record.
 //
 // stated is what the registration states of the roles it renews (HolderStatement); the zero
 // statement states nothing. A role it states an epoch for is read from the role bucket stream's
@@ -158,9 +160,9 @@ type claimRenewal struct {
 // epoch than the stated one, before the write or in the leader's read made once more after a
 // write that lost its compare-and-swap (writeRoleClaim): such a role is answered in
 // RoleRenewal.Superseded with the epoch of that claim, and is no failure, nor recorded as one
-// unless it is in Unjudged. A role it states no epoch for, or maps to 0, and a claim whose holder
-// its holder test does not show, are renewed as the paragraphs above say and are never refused as superseded
-// (HolderStatement.of, renewRoleClaim). Under a statement a renewal earlier in the same request
+// unless its rule could not be read, as above. A role it states no epoch for, or maps to 0, and a
+// claim whose holder its holder test does not show, are renewed as the paragraphs above say and are
+// never refused as superseded (HolderStatement.of, renewRoleClaim). Under a statement a renewal earlier in the same request
 // judged (HolderStatement.JudgedBy), each role that renewal refused is answered as it refused it,
 // whether or not it is in this renewal's set, once holds is asked of it, with no read or write of
 // its claim; and every other role is weighed against the stated epoch, as above, except that the

@@ -591,7 +591,8 @@ func (rule RoleRule) refuses(roleKey string) bool {
 // HolderStatement is a request's stated holder epochs together with the holder test they are
 // weighed under, one value so that no route can state the epochs and leave the test behind. It
 // holds the epochs as the caller stated them and no rule over which roles the request may hold,
-// which is asked where each claim is weighed (RoleRule). The zero value states nothing.
+// which a release asks where it weighs each claim and a renewal before it writes any (RoleRule). The
+// zero value states nothing.
 type HolderStatement struct {
 	epochs     HolderEpochs
 	shown      HolderShown
@@ -606,9 +607,9 @@ func NewHolderStatement(epochs HolderEpochs, shown HolderShown) HolderStatement 
 	return HolderStatement{epochs: epochs, shown: shown}
 }
 
-// AdoptingNone is s for the renewal of a registration that is answered an outage, before its
-// admission or by the renewal itself: that renewal keeps the claims the registration's process
-// already renews, and takes over none that names no process yet (Registry.RenewRoleClaims).
+// AdoptingNone is s for the renewal of a registration that is answered an outage met before its
+// renewal or by it: that renewal keeps the claims the registration's process already renews, and
+// takes over none that names no process yet (Registry.RenewRoleClaims).
 func (s HolderStatement) AdoptingNone() HolderStatement {
 	s.adoptsNone = true
 	return s
