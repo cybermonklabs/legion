@@ -1,0 +1,20 @@
+{
+  "id": "20261228130000-testcheckout",
+  "kind": "file_rename",
+  "sources": [
+    "tools/internal/testcheckout"
+  ],
+  "destinations": [
+    "tools/internal/moved/testcheckout"
+  ],
+  "non_go_targets": [
+    "**/BUILD.bazel",
+    "**/*.bzl"
+  ],
+  "bazel_format": true,
+  "writes": [
+    "**/*.go",
+    "**/BUILD.bazel",
+    "**/*.bzl"
+  ]
+}
