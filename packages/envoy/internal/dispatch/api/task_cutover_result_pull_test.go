@@ -342,6 +342,7 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 }
 
 func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T) {
+	t.Parallel()
 	const repo, renamed, number = "acme/widgets", "acme/widgets-renamed", 70
 	repositoryID, pullID := testPullIDs(repo, number)
 	merge, otherHead := strings.Repeat("c", 40), strings.Repeat("b", 40)
