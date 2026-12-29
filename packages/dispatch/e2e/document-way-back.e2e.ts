@@ -4,6 +4,7 @@
 import { expect, type Page, test } from "@playwright/test";
 
 import {
+  changeIssueStatus,
   claimIssue,
   createIssue,
   createIssueArtifact,
@@ -205,4 +206,31 @@ test("a pointer press of the title form's Cancel, then of its Save, as Safari ma
     correct,
     "a pointer press of Save closed the form as its correction landed and the focus did not go back to Correct title"
   ).toBeFocused();
+});
+
+// SLOW(>=2s): the document's live editor mounts on a closed issue.
+test("a document of a closed issue offers its Name version refused, on the Tab path and saying why, and a press opens nothing", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "# Launch\n", title: "Shipped" });
+  const { artifact } = await createIssueArtifact(issue.key, {
+    content: "# Launch notes\n",
+    name: "Launch notes",
+  });
+  await changeIssueStatus(issue.key, { status: "done" });
+  await page.goto(`/issues/${issue.key}/artifacts/${artifact.slug}`);
+  await expect(documentEditor(page)).toBeAttached();
+  const header = page.getByTestId("artifact-header");
+  const nameVersion = header.getByRole("button", { exact: true, name: "Name version" });
+  const reason = "This issue is closed. Reopen it to name a version.";
+  await expect(nameVersion).toHaveAttribute("aria-disabled", "true");
+  await expect(nameVersion).toHaveAccessibleDescription(reason);
+  await expect(nameVersion).toHaveAttribute("title", reason);
+  await header.getByRole("button", { exact: true, name: "Delete" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(nameVersion).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(nameVersion).toBeFocused();
 });
