@@ -134,8 +134,6 @@ func (s *server) commitMessageRetryIntent(
 
 const acceptedAsUserTurn = "user_turn"
 
-var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
-
 const acceptFresh = `created_at >= now() - interval '1 minute'`
 
 const acceptByAuthor = `coalesce(

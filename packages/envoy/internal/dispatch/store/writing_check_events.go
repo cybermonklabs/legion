@@ -8,8 +8,6 @@ import (
 
 const WritingCheckRewriteRequested = "rewrite_requested"
 
-var WritingCheckOutcomes = []string{WritingCheckRewriteRequested}
-
 type WritingCheckEvent struct {
 	Route      string
 	Method     string

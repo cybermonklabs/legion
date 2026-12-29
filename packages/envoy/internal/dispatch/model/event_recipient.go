@@ -38,14 +38,3 @@ const (
 	RecipientReasonController       = "controller"
 	RecipientReasonPublished        = "published"
 )
-
-// EventRecipientKinds and EventRecipientReasons are every value the addressee_kind and reason
-// checks of event_recipients allow.
-var (
-	EventRecipientKinds   = []string{RecipientKindSession, RecipientKindRole}
-	EventRecipientReasons = []string{
-		RecipientReasonRoute, RecipientReasonClaimant, RecipientReasonCredit, RecipientReasonAuthor,
-		RecipientReasonFollower, RecipientReasonAnswerParty, RecipientReasonPreviousClaimant,
-		RecipientReasonController, RecipientReasonPublished,
-	}
-)

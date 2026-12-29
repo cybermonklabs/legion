@@ -34,9 +34,6 @@ const (
 	RoleUndeliveredCopyGone = "copy_gone"
 )
 
-// RoleUndeliveredReasons are the reasons an undelivered role copy may be recorded.
-var RoleUndeliveredReasons = []string{RoleUndeliveredExpired, RoleUndeliveredCopyGone}
-
 // RoleUndeliveredEventPayload is the payload of role.undelivered (RoleUndeliveredEventType): the
 // event whose copy reached no session (EventID, EventType), the role it was routed to, how many
 // times its copy was kept on the role's kept lane, when the last copy was kept and when Envoy
@@ -150,9 +147,6 @@ const (
 // later attempt, where every other failure ends its delivery (sessionanswers.pendingIntents). Two
 // builds serve one store while a release rolls, so its words are a stored format.
 const MessageSupersededByModeChange = "superseded by a retry in another mode; it may already have been delivered"
-
-// DeliveryStates are the states a comment or message delivery attempt may hold.
-var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
 
 // MentionSweepWindow is how far back the delivery sweep resumes an owed mention attempt
 // (OwedMentionAttemptSQL): the window in which a repeat of a send is still recognised as a
@@ -487,9 +481,6 @@ type MessageDelivery struct {
 }
 
 const connectedOnlyMark = "connected_only"
-
-// ConnectedOnlyMarks are the non-null markers for connected-only message delivery.
-var ConnectedOnlyMarks = []string{connectedOnlyMark}
 
 // ConnectedOnlySQL reads message_deliveries.connected_only as a bool, for a select list or a
 // returning clause over that table.

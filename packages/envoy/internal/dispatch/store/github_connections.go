@@ -43,8 +43,6 @@ const (
 	GitHubUnlinked          = "unlinked"
 )
 
-var GitHubConnectionStates = []string{GitHubConnected, GitHubReconnectRequired, GitHubUnlinked}
-
 const githubConnectionColumns = `state, coalesce(github_user_id, 0), coalesce(github_login, ''),
 	connection_generation, token_generation, access_expires_at, refresh_expires_at, clock_timestamp()`
 

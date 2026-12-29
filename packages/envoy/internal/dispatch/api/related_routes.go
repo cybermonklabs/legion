@@ -197,17 +197,6 @@ select count(distinct ws.source_ask_id)
 
 var relatedSourceKinds = map[string]bool{"issue": true, "ask": true, "decision_block": true}
 
-var (
-	RelatedCheckOutcomes    = []string{relatedFound, relatedNone, relatedNotMade}
-	RelatedCheckSearchModes = []string{relatedMeaningAndKeywords, relatedKeywordsOnly}
-)
-
-var RelatedCheckReasons = []string{
-	relatedReasonBlankText, relatedReasonTimeout, relatedReasonCancelled, relatedReasonSearchFailed,
-	relatedReasonAlreadyExists, relatedReasonProjectUnresolved, relatedReasonNoEmbedder, relatedReasonMeaningTimeout,
-	relatedReasonEmbedFailed, relatedReasonMeaningFailed, relatedReasonKeywordsRequested, relatedReasonTooManyBlocks,
-}
-
 func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	var report model.RelatedChecksReport

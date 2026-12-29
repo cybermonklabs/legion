@@ -44,8 +44,6 @@ const (
 	searchOutcomeCanceled = "canceled"
 )
 
-var SearchRecordStatuses = []string{searchOutcomeOK, searchOutcomeFailed, searchOutcomeTimedOut, searchOutcomeCanceled}
-
 const (
 	searchFallbackNoEmbedder     = "no_embedder"
 	searchFallbackEmbedTimeout   = "embed_timeout"
@@ -53,10 +51,6 @@ const (
 	searchFallbackEmbedFailed    = "embed_failed"
 	searchFallbackMeaningTimeout = contracts.SearchDegradedMeaningTimeout
 )
-
-var SearchRecordFallbackReasons = []string{
-	searchFallbackNoEmbedder, searchFallbackEmbedTimeout, searchFallbackEmbedCancelled, searchFallbackEmbedFailed, searchFallbackMeaningTimeout,
-}
 
 const searchRecordProjectKeys = 10
 

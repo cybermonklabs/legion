@@ -275,8 +275,6 @@ const EarlierTurns = 8
 
 const RunNewIssue = "new_issue"
 
-var RunKinds = []string{RunNewIssue}
-
 type Turn struct {
 	Run   string   `json:"run"`
 	Words string   `json:"words"`

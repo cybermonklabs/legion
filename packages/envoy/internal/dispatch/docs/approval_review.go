@@ -35,9 +35,6 @@ const (
 	ReviewKindParentOwner = "parent_owner"
 )
 
-// ReviewKinds are the kinds that may be recorded on an artifact review.
-var ReviewKinds = []string{ReviewKindPerson, ReviewKindPlanReview, ReviewKindParentOwner}
-
 const recordedParentApprovalSQL = `(kind = '` + ReviewKindParentOwner + `' and actor->>'kind' = 'session' and actor->>'id' <> ''
 	and actor->>'proven' = 'true' and state = 'approved' and carries_version is null and parent_issue_key is not null)`
 

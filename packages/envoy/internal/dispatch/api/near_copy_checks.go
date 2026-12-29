@@ -27,15 +27,11 @@ const (
 	nearCopyNotMade = "not_made"
 )
 
-var NearCopyOutcomes = []string{nearCopyRefused, nearCopyForced, nearCopyNudged, nearCopyPassed, nearCopyNotMade}
-
 const (
 	nearCopyNotMadeBound      = "bound"
 	nearCopyNotMadeFailed     = "failed"
 	nearCopyNotMadeUnrecorded = "unrecorded"
 )
-
-var NearCopyNotMadeReasons = []string{nearCopyNotMadeBound, nearCopyNotMadeFailed, nearCopyNotMadeUnrecorded}
 
 const (
 	nearCopyStageConnect = "connect"
@@ -43,8 +39,6 @@ const (
 	nearCopyStageKeys    = "keys"
 	nearCopyStageScore   = "score"
 )
-
-var NearCopyReadStages = []string{nearCopyStageConnect, nearCopyStageTerms, nearCopyStageKeys, nearCopyStageScore}
 
 const nearCopyRecordTimeout = time.Second
 

@@ -25,16 +25,12 @@ const (
 	bodyFromCut     = "cut"
 )
 
-var BodySources = []string{bodyFromEvent, bodyFromRow, bodyFromHistory, bodyFromBlocks, bodyFromCut}
-
 const (
 	kindIssue   = "issue"
 	kindComment = "comment"
 	kindMessage = "message"
 	kindAsk     = "ask"
 )
-
-var ItemKinds = []string{kindIssue, kindComment, kindMessage, kindAsk}
 
 var versionRules = map[string]rule{
 	"issue.created":    issueCreated,

@@ -12,11 +12,7 @@ import (
 
 const WordQuestionFromDefine = "define"
 
-var WordQuestionSources = []string{WordQuestionFromDefine}
-
 const WordQuestionDone = "done"
-
-var WordQuestionStates = []string{WordQuestionDone}
 
 type DefineUse struct {
 	DefinitionID string
