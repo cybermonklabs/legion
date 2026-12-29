@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -39,6 +40,20 @@ func completesFirstRequest(t *testing.T, store, conn *natsgo.Conn, kind string) 
 	first := reviewedRequestsOfKind(t, kind)[0]
 	provideReviewedStores(t, store, []apiRequest{first}, 1)
 	requireSucceeded(t, conn, first)
+}
+
+func handsASendToAListener(t *testing.T, url string, roles *rigClient) {
+	t.Helper()
+	listener, err := service(t, url, natsgrant.KindListener, "", "")
+	require.NoError(t, err)
+	_, err = listener.QueueSubscribe(native.RolePassSubject, native.RolePassQueue, func(m *natsgo.Msg) {
+		_ = m.Respond([]byte("stored " + string(m.Data)))
+	})
+	require.NoError(t, err)
+	require.NoError(t, listener.Flush())
+	answer, err := roles.RequestWithContext(rigContext(t), native.RolePassSubject, []byte("a send"))
+	require.NoError(t, err, "no listener answered the role service")
+	require.Equal(t, "stored a send", string(answer.Data))
 }
 
 const auditDrillDelete = "$JS.API.STREAM.DELETE." + natsgrant.AuditDrillStream
@@ -92,6 +107,8 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				hearsAnAuditEvent(t, store, c.Conn)
 			case natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl:
 				requireAPIError(t, c.Conn, auditDrillDelete, nil, natsserver.JSStreamNotFoundErr)
+			case natsgrant.KindRoleService:
+				handsASendToAListener(t, s.url, c)
 			default:
 				completesFirstRequest(t, store, c.Conn, entry.kind)
 			}

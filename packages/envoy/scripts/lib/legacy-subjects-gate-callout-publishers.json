@@ -18,6 +18,7 @@
     "ossv-find-consumers": false,
     "probe": false,
     "proof-frontier": false,
+    "role-service": false,
     "session-move": false,
     "stepdown": false,
     "topology": false,
