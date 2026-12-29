@@ -1675,8 +1675,10 @@ function installSessionRestore(
     });
     vars.activeSessionContext = context;
     if (resetTurn) publishAgentStreamTurn(vars.sessionID);
-    const branch = context.sessionManager.getBranch?.() ?? [];
-    later.agentStreamWork.restore(branch, starting || previousSessionID !== vars.sessionID);
+    let read: readonly unknown[] | undefined;
+    const readBranch = () => (read ??= context.sessionManager.getBranch?.() ?? []);
+    later.agentStreamWork.restore(readBranch, starting || previousSessionID !== vars.sessionID);
+    const branch = readBranch();
     resetAskAwarenessForSession({ vars, abortSelfCheck });
     restoreLegionManagedTranscript({ vars, branch });
     const entries = context.sessionManager.getEntries();
@@ -5812,25 +5814,25 @@ function installAgentStream(
     publish: (plan, subagents) => {
       const session = vars.sessionID;
       if (session === "") return;
-      try {
-        const ring = agentStreamOf(session);
-        ring.setPlan(agentStreamFramesSubject(session), plan);
-        ring.setSubagents(agentStreamFramesSubject(session), subagents);
-      } catch (error) {
-        logger.warn("envoy: could not publish the agent stream's to-do list and subagents", {
-          error: messageFor(error),
-          sessionID: session,
-        });
-      }
+      const ring = agentStreamOf(session);
+      ring.setPlan(agentStreamFramesSubject(session), plan);
+      ring.setSubagents(agentStreamFramesSubject(session), subagents);
     },
     sessionFile: () => vars.activeSessionContext?.sessionManager.getSessionFile(),
+    failed: (action, error) =>
+      logger.warn(
+        action === "read"
+          ? "envoy: could not read the session's to-do list for the agent stream"
+          : "envoy: could not publish the agent stream's to-do list and subagents",
+        { error: messageFor(error), sessionID: vars.sessionID }
+      ),
   });
   later.agentStreamWork = agentStreamWork;
   const rereadPlanSoon = (context: SessionContext): void => {
     const session = context.sessionManager.getSessionId();
     context.setTimeout(() => {
       if (!sessionOpen(session)) return;
-      agentStreamWork.refresh(context.sessionManager.getBranch?.() ?? []);
+      agentStreamWork.refresh(() => context.sessionManager.getBranch?.() ?? []);
     }, PLAN_REREAD_MS);
   };
   later.rereadPlanSoon = rereadPlanSoon;
@@ -6322,7 +6324,7 @@ function installAgentStream(
           }
           const live = vars.activeSessionContext;
           if (session === vars.sessionID && live !== undefined) {
-            agentStreamWork.refresh(live.sessionManager.getBranch?.() ?? []);
+            agentStreamWork.refresh(() => live.sessionManager.getBranch?.() ?? []);
           }
           const ring = agentStreamOf(session);
           if (vars.activeSessionContext !== undefined) {
@@ -8616,7 +8618,7 @@ function installSessionLifecycle(
         context,
         reason,
       });
-      agentStreamWork.restore(context.sessionManager.getBranch?.() ?? [], false);
+      agentStreamWork.restore(() => context.sessionManager.getBranch?.() ?? [], false);
     }
     const held = registrationState.heldRole();
     const launchRoleRefused = held !== undefined && sessionRoleRefusal(host, held) !== undefined;
@@ -8987,7 +8989,7 @@ function installRunHooks(
       vars.agentStreamTurn = { id: crypto.randomUUID(), session };
       publishAgentStreamTurn(session, vars.agentStreamTurn.id);
       if (session === vars.sessionID) {
-        agentStreamWork.turnStarted(context.sessionManager.getBranch?.() ?? []);
+        agentStreamWork.turnStarted(() => context.sessionManager.getBranch?.() ?? []);
       }
     }
     runSeq += 1;
