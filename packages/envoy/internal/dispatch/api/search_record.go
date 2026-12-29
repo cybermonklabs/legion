@@ -34,6 +34,12 @@ const (
 	searchStepEmbedWait       = "embed_wait"
 	searchStepBM25Read        = "bm25_read"
 	searchStepStatement       = "statement"
+	searchStepCount           = "statement_count"
+	searchStepRound1          = "statement_round_1"
+	searchStepSlowestWalk     = "statement_slowest_walk"
+	searchStepSlowestExact    = "statement_slowest_exact"
+	searchStepRound2          = "statement_round_2"
+	searchStepPage            = "statement_page"
 	searchStepKeywordFallback = "keyword_fallback"
 	searchStepPostMarks       = "post_marks"
 	searchStepAsksAtCut       = "asks_at_cut"
@@ -240,6 +246,7 @@ type searchTrace struct {
 	noted, notedCause       string
 	degraded, degradedCause string
 	ownLine                 bool
+	vectorArms              bool
 	embedder                string
 	textVersion             int
 	embedUS                 *int64
@@ -253,7 +260,7 @@ type searchTrace struct {
 }
 
 func newSearchTrace() *searchTrace {
-	return &searchTrace{id: uuid.NewString(), started: time.Now(), steps: make([]searchStep, 0, 9),
+	return &searchTrace{id: uuid.NewString(), started: time.Now(), steps: make([]searchStep, 0, 15),
 		resultKinds: []string{}, resultIDs: []string{}}
 }
 
@@ -283,7 +290,7 @@ func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParamete
 	t.words, t.wordsCut = searchRecordWords(parameters.text)
 	t.filters = searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.keywordsOnly, parameters.limit, parameters.offset
-	t.ownLine = parameters.logKey != ""
+	t.ownLine, t.vectorArms = parameters.logKey != "", parameters.vectorArms
 }
 
 func searchRecordWords(written string) (words string, cut bool) {
@@ -298,6 +305,12 @@ type searchStepClock struct {
 
 func (t *searchTrace) start(name string) searchStepClock {
 	return searchStepClock{trace: t, name: name, started: time.Now()}
+}
+
+func (t *searchTrace) recordPart(name string, elapsed time.Duration, outcome string) {
+	if t != nil {
+		t.steps = append(t.steps, searchStep{Name: name, US: elapsed.Microseconds(), Outcome: outcome})
+	}
 }
 
 func (c searchStepClock) end(outcome string) int64 {
@@ -319,7 +332,7 @@ func (t *searchTrace) startStatement(name string) {
 }
 
 func (t *searchTrace) startBM25() searchStepClock {
-	if t == nil || t.statement.trace == nil {
+	if t == nil {
 		return searchStepClock{}
 	}
 	return t.start(searchStepBM25Read)
@@ -530,7 +543,7 @@ func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	if !trace.origin.Valid() {
 		return
 	}
-	if trace.degraded != "" && trace.status == searchOutcomeOK {
+	if trace.degraded != "" && trace.status == searchOutcomeOK && !trace.vectorArms {
 		s.searchDegraded.Inc(searchDegradedLabels(trace.degraded, trace.degradedCause)...)
 	}
 	storing := poolguard.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))

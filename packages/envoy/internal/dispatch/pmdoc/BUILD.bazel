@@ -193,6 +193,7 @@ go_test(
         "differential_test.go",
         "directive_fence_test.go",
         "directive_like_text_test.go",
+        "display_answer_test.go",
         "display_body_test.go",
         "display_bytes_test.go",
         "display_cache_heap_test.go",

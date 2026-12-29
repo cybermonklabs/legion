@@ -27,7 +27,7 @@ func TestAPastedAccountTokenPrintsInNeitherTheAnswerNorTheLog(t *testing.T) {
 		envoy.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))}}
 
 	response := httptest.NewRecorder()
-	s.writeSubscribers(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
+	s.subscribersOf(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
 	body := response.Body.String()
 	const why = "ENVOY_ACCOUNT_TOKEN_FILE names a file that cannot be read: it does not exist"
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) || !strings.Contains(body, why) {

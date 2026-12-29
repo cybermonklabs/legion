@@ -41,24 +41,37 @@ var _ = declareRow(func(s *server) routeRow {
 			"where its meaning half met several; beside embedder_unavailable, slots_busy where every meaning slot is held, otherwise " +
 			"the fallback_reason no_embedder, embed_timeout, embed_cancelled or embed_failed; null for any other mark and where it carried none. The vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
-			"back), each step that ran in the order it began {name, us, outcome}, the bm25_read step with path besides (wide, " +
+			"back), each step that ran {name, us, outcome}, the bm25_read step with path besides (wide, " +
 			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
 			strconv.Itoa(searchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
 			"kind is missing, or builtin, matched in the text index over every kind and ordered by how many of the " +
 			"query's words each holds, then Postgres's own rank, then the newest, where the database does not hold " +
-			"pg_textsearch or a recorded move from built-in ranking is waiting for every search index to be built; " +
-			"an always-BM25 database keeps its BM25 path during a build; absent where the read failed before it " +
-			"chose one, and in a record an older build stored); the embed step holds calls besides (each HTTP " +
-			"call its query embedding sent to the model service, in the order they began, as deployment, us, " +
-			"outcome, taken, idle_us, and headers and other_headers where an answer came; absent for an " +
-			"embedder other than Azure's and in a record an older build stored); a cold_dropped step holds dropped {count, sample}, " +
+			"pg_textsearch; absent where the read failed before it chose one, and in a record an older build " +
+			"stored); the embed step holds calls besides (each HTTP call its query embedding sent to the " +
+			"model service, in the order they began, as deployment, us, outcome, taken, idle_us, and headers " +
+			"and other_headers where an answer came; absent for an embedder other than Azure's and in a " +
+			"record an older build stored); a cold_dropped step holds dropped {count, sample}, " +
 			"the full number of meaning items dropped before their walk because the cold budget ended, and at most " +
 			strconv.Itoa(searchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
 			"one for each kind whose count pass ended in a search filtered by status, author or a written time that " +
 			"held the process's extended-budget place, holds path besides (document or comment), its us the pass's " +
 			"time, and its outcome ok (a complete count), row_bound (it read past its row bound), timed_out (its " +
-			"time bound ended it) or indexes_missing (one of its indexes was not valid, ready and live); total_us, " +
+			"time bound ended it) or indexes_missing (one of its indexes was not valid, ready and live). " +
+			"Each search also holds statement_count (its separate capped keyword count at the present), " +
+			"statement_page (the page query and the reads that draw its hits), and, where a meaning search joins a vector queue, " +
+			"statement_round_1 (its remaining wait for the reach read, walks and exact reads until the merge), " +
+			"statement_slowest_walk and statement_slowest_exact (the slowest single read of each, exact reads after a short walk " +
+			"and by counted codes included), then statement_round_2 (from the merge through the candidate statements until it leaves the queue). " +
+			"These times use us, microseconds. Both slowest steps always appear for a joined queue, zero where none ran, " +
+			"with no kind, project or item count. They hold full item wall times, including settings and any rollback, not sums over connections, " +
+			"and can overlap the other steps. The two round times start no earlier than conn 0's join after its count and embedding wait; " +
+			"where helpers already merged, round 1 is zero. Count, rounds and page do not overlap; their sum is at most statement, " +
+			"which stays the whole time less bm25_read and embed_wait. Add neither the parts nor the maxima to statement. " +
+			"A count within a page query is not timed separately. A keyword-only or built-in search has the same count and page steps, " +
+			"but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
+			"and before keyword_fallback; these can overlap that wait or a hedged meaning search, so do not sum them into total_us. " +
+			"Completed steps are appended as they end, except embed, whose place is reserved at its start; total_us, " +
 			"embed_us (the time " +
 			"of the query embedding it waited for, null where none ran or where it ended before collecting it; a " +
 			"search of the present embeds beside its bm25_read step, so the two overlap, and its embed_wait step " +
