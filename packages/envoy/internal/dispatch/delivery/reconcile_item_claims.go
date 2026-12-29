@@ -302,23 +302,11 @@ func (r *Reconcile) storeObservedItemClaims(ctx context.Context, pull PullReques
 		attributed.messages = facts.CommitMessages
 		head := headRow(spelling, "", payload, attributed, &now)
 		head.attributionCheck = &headAttributionCheck{attributor: r.attributor, facts: facts, headRepo: headRepo}
-		credit, err := readStoredCredit(ctx, tx, spelling, pull.Number)
+		prepared, err := prepareHead(ctx, tx, r.events, head)
 		if err != nil {
 			return err
 		}
-		heldOwners := slices.Clone(ahead)
-		if r.events != nil {
-			predicted, err := predictedFinalizationOwners(ctx, tx, head, credit)
-			if err != nil {
-				return err
-			}
-			heldOwners = append(heldOwners, predicted...)
-		}
-		for _, issue := range []*string{credit.issue, head.IssueKey} {
-			if issue != nil {
-				heldOwners = append(heldOwners, store.IssueOwner(*issue))
-			}
-		}
+		heldOwners := slices.Concat(ahead, prepared.owners, issueOwners(prepared.credited, head.IssueKey))
 		if err := store.LockOwners(ctx, tx, heldOwners...); err != nil {
 			return err
 		}
@@ -343,7 +331,7 @@ func (r *Reconcile) storeObservedItemClaims(ctx context.Context, pull PullReques
 			where repo = $1 and number = $2 and (own_claims_unread or own_words_unread is distinct from false) and xmin::text = $3`, pull.Repo, pull.Number, itemBefore); err != nil {
 			return err
 		}
-		written, err = upsertPullRequestHeadInTx(ctx, tx, r.events, head, heldOwners...)
+		written, err = upsertPreparedHeadInTx(ctx, tx, r.events, head, heldOwners)
 		if err != nil {
 			return err
 		}

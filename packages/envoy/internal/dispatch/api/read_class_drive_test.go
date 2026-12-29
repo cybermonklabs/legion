@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -37,6 +38,8 @@ type rowDrive struct {
 	provenDaemon     bool
 	expiredLink      bool
 	stored           string
+	readsForWriter   bool
+	answers          func(w *driveWorld, t *testing.T, what string, answer *httptest.ResponseRecorder)
 }
 
 func statementOf(pattern string) *regexp.Regexp {
@@ -188,7 +191,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/resolve":          {target: "/api/v1/issues/resolve?ref=$issue", statement: statementOf(`\bselect\s+key\s+from\s+issues\s+where\s+key\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}":            {target: "/api/v1/issues/$issue", statement: statementOf(`\bfrom\s+design_gates\s+where\s+issue\b`)},
 	"GET /api/v1/issues/{key}/map":        {target: "/api/v1/issues/$issue/map", statement: issueMapReadStatement},
-	"GET /api/v2/issues/{key}/close":      {target: "/api/v2/issues/$issue/close", statement: statementOf(`\bfrom\s+issue_close_requests\b`)},
+	"GET /api/v2/issues/{key}/close":      {target: "/api/v2/issues/$issue/close", statement: statementOf(`\bfrom\s+issue_close_requests\b`), readsForWriter: true, answers: (*driveWorld).requireCloseState},
 	"GET /api/v2/issues/{key}/map":        {target: "/api/v2/issues/$issue/map", statement: issueMapReadStatement},
 	"GET /api/v2/issues/{key}/tree": {target: "/api/v2/issues/$issue/tree",
 		statement: statementOf(`\bfrom\s+comments\s+c\s+where\s+c\.issue_key\s*=\s*\$1\s+and\s+c\.deleted_at\s+is\s+null`)},
@@ -728,6 +731,12 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 			checkSignedTaskRead(t, name, wantStatus(t, what, answer, http.StatusOK), w.taskReportRead)
 		}
 	}
+	if drive.answers != nil {
+		checkAnswer = func(t *testing.T, what string, answer *httptest.ResponseRecorder) {
+			t.Helper()
+			drive.answers(w, t, what, answer)
+		}
+	}
 	if drive.stepReportTarget != "" {
 		t.Run("step report", func(t *testing.T) {
 			w.driveReadTarget(t, name, drive.stepReportTarget, drive, tally, w.reportRead.requireReceipt)
@@ -739,6 +748,25 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 		w.driveReadTarget(t, name, drive.target, drive, tally, checkAnswer)
 	}
 	tally.rows++
+}
+
+func (w *driveWorld) requireCloseState(t *testing.T, what string, answer *httptest.ResponseRecorder) {
+	t.Helper()
+	want := issueCloseState{
+		Issue: w.values["issue"],
+		State: "open",
+		Blockers: []issueCloseBlocker{
+			{Rule: apicode.CloseChildOpen.Name(), Keys: []string{w.values["child"]}, Count: 1},
+			{Rule: apicode.CloseCheckPending.Name(), Keys: []string{"k1", "k4"}, Count: 2},
+			{Rule: apicode.CloseAskOpen.Name(), Keys: []string{w.values["openAsk"], w.values["ask"]}, Count: 2},
+		},
+	}
+	if err := w.raw.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, want.Issue).Scan(&want.Revision); err != nil {
+		t.Fatalf("read the revision of %s: %v", want.Issue, err)
+	}
+	if got := decodeBody[issueCloseState](t, answer); !reflect.DeepEqual(got, want) {
+		t.Errorf("%s: the close state is %+v, want %+v", what, got, want)
+	}
 }
 
 func (w *driveWorld) driveReadTarget(t *testing.T, name, path string, drive rowDrive, tally *driveTally, checkAnswer func(*testing.T, string, *httptest.ResponseRecorder)) {
@@ -825,9 +853,15 @@ func (w *driveWorld) driveReadTarget(t *testing.T, name, path string, drive rowD
 			continue
 		}
 		oracle := writer.request(t, target)
-		oracle = oracle.WithContext(context.WithValue(oracle.Context(), writingOracle{}, true))
-		answered := w.rig.serve(oracle)
-		w.tracer.settle(t, "after "+writer.who+" on "+target)
+		var answered *httptest.ResponseRecorder
+		if drive.readsForWriter {
+			what := writer.who + " on " + target
+			requireReadsWrites(t, what, w.tracer.window(t, what, 0, func() { answered = w.rig.serve(oracle) }))
+		} else {
+			oracle = oracle.WithContext(context.WithValue(oracle.Context(), writingOracle{}, true))
+			answered = w.rig.serve(oracle)
+			w.tracer.settle(t, "after "+writer.who+" on "+target)
+		}
 		if drive.readOnlyRefused {
 			if why := notTheGatesRefusal(answer, contracts.DispatchReadOnlyToken, ""); why != "" {
 				t.Errorf("%s: %s, want 403 %s", what, why, contracts.DispatchReadOnlyToken)

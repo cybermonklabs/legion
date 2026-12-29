@@ -103,8 +103,12 @@ func finalizedEventOwners(changes []model.Event) []store.Owner {
 }
 
 func requireFinalizationOwners(held []store.Owner, changes []model.Event) error {
+	return requirePreparedOwners(held, finalizedEventOwners(changes))
+}
+
+func requirePreparedOwners(held, needed []store.Owner) error {
 	var missing []store.Owner
-	for _, owner := range finalizedEventOwners(changes) {
+	for _, owner := range needed {
 		if !slices.Contains(held, owner) {
 			missing = append(missing, owner)
 		}
