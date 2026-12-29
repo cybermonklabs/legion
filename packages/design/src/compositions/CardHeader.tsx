@@ -28,6 +28,7 @@ import { Icon } from "../ui/Icon";
 import { KindGlyph, type KindGlyphName } from "../ui/KindGlyph";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/Popover";
 import { useTooltipsOn } from "../ui/TooltipsOff";
+import { kindTakesCompact, useFittedTitle } from "./card-head-fit";
 import {
   type ActionValue,
   type ButtonActionValue,
@@ -130,48 +131,7 @@ export interface CardHeaderProps {
 }
 
 export function CardHeaderIssueTitle({ title }: { readonly title: string }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  const [shown, setShown] = useState(title);
-  useLayoutEffect(() => {
-    const element = ref.current;
-    const context = document.createElement("canvas").getContext("2d");
-    if (element === null || context === null) return;
-    const ends = Array.from(title.matchAll(/\S+(?=\s|$)/gu), (word) => word.index + word[0].length);
-    const measure = () => {
-      const room = element.clientWidth;
-      if (room <= 0) return;
-      const style = getComputedStyle(element);
-      context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-      const spacing = Number.parseFloat(style.letterSpacing) || 0;
-      const width = (words: string) =>
-        context.measureText(words).width + Math.max(0, Array.from(words).length - 1) * spacing;
-      if (width(title) <= room) {
-        setShown(title);
-        return;
-      }
-      let low = 0;
-      let high = ends.length - 1;
-      let fit = width("…") <= room ? "…" : "";
-      while (low <= high) {
-        const middle = Math.floor((low + high) / 2);
-        const candidate = `${title.slice(0, ends[middle])}…`;
-        if (width(candidate) <= room) {
-          fit = candidate;
-          low = middle + 1;
-        } else high = middle - 1;
-      }
-      setShown(fit);
-    };
-    measure();
-    const observer =
-      typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
-    observer?.observe(element);
-    document.fonts?.addEventListener("loadingdone", measure);
-    return () => {
-      observer?.disconnect();
-      document.fonts?.removeEventListener("loadingdone", measure);
-    };
-  }, [title]);
+  const { ref, shown } = useFittedTitle(title, "keep");
   return (
     <span
       className="w-0 min-w-0 flex-1 overflow-hidden whitespace-nowrap font-medium text-text"
@@ -654,13 +614,18 @@ export function CardHeader({
       for (const place of parts.children)
         controlsWidth += place.getBoundingClientRect().width + gap;
       controlsWidth = Math.max(0, controlsWidth - gap);
-      const remaining =
-        key !== undefined
-          ? width - outerWidth / 2 - key.width - headGap - (sameLine ? controlsWidth + headGap : 0)
-          : showIssue
-            ? width / 2
-            : width - controlsWidth - headGap;
-      setCompactKind(glyph.getBoundingClientRect().width + 8 + wordWidth > remaining + 0.5);
+      setCompactKind(
+        kindTakesCompact({
+          controls: controlsWidth,
+          headGap,
+          key: key?.width,
+          kind: glyph.getBoundingClientRect().width + 8 + wordWidth,
+          outer: outerWidth,
+          sameLine,
+          showIssue,
+          width,
+        })
+      );
     };
     measure();
     const observer =

@@ -1805,6 +1805,9 @@ test("a same-tick double click on Approve sends only one answer", async () => {
 test("a whole-request approval stays pending when the reader leaves its pane and comes back", async () => {
   const answer = Promise.withResolvers<Ask>();
   const answerAsk = answerAskAnswers().mockReturnValue(answer.promise);
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
+  );
   const ask = twoDocumentApproval();
   const next = approvalAsk(undefined, SECOND_REQUEST);
   const { answered, client, rerender, view } = renderPane({
@@ -1837,6 +1840,7 @@ test("a whole-request approval stays pending when the reader leaves its pane and
     view.unmount();
     answer.resolve(ask);
     answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
   }
 });
 

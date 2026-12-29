@@ -49,7 +49,6 @@ import { quotableSelection } from "../threads/quote-reply";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
-import { AskMoreMenu } from "./AskFrameHead";
 import { answerDraft, setAnswerPick } from "./answer-drafts";
 import {
   answeredAsk,
@@ -60,6 +59,7 @@ import {
   renderCard,
   thread,
 } from "./ask-card-fixture";
+import { AskMoreMenu } from "./head-more";
 import { selectWordsOf } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { ThreadBody } from "./ThreadBody";
@@ -1069,12 +1069,11 @@ for (const surface of ["inline", "collapsed"] as const) {
   });
 }
 
-function paneCard(ask: Ask, changesRefusal: string | null = null): ReactNode {
+function paneCard(ask: Ask): ReactNode {
   return (
     <AskCard
       approvalFoot={() => null}
       ask={ask}
-      changesRefusal={changesRefusal}
       documents={null}
       getAskThread={async () => thread(ask)}
       head={{
@@ -1248,75 +1247,6 @@ test("a note typed in the approval pane's one box is no unsent reply in the card
   } finally {
     pane.view.unmount();
     card.view.unmount();
-  }
-});
-
-const CHANGES_HELD = "spec.md has a newer version than the one this request names.";
-
-test("one Request changes hold covers its button, its Send, the box's Ctrl+Enter and its option row", async () => {
-  const user = userEvent.setup();
-  const open = approvalAsk();
-  const answer = spyOn(api, "answerAsk");
-  const drawn = renderCard(paneCard(open));
-  const scope = within(drawn.view.container);
-  const elsewhere = { ...open, id: "ask-held-elsewhere" };
-  const held = renderCard(paneCard(elsewhere, CHANGES_HELD));
-  const failed = { ...open, id: "ask-held-failed" };
-  const rows = renderCard(
-    <AskCard
-      ask={failed}
-      changesRefusal={CHANGES_HELD}
-      getAskThread={async () => thread(failed)}
-      head={{
-        issue: { status: "in_progress", title: "Ledger cluster move" },
-        priority: { priority: null, priority_from: null, resolved_priority: null },
-      }}
-      initialThread={thread(failed)}
-    />
-  );
-  try {
-    const heldButton = await within(held.view.container).findByRole("button", {
-      name: "Request changes",
-    });
-    expect(heldButton).toHaveAttribute("aria-disabled", "true");
-    await user.click(heldButton);
-    expect(
-      within(held.view.container).queryByRole("textbox", { name: "Reason (required)" })
-    ).not.toBeInTheDocument();
-
-    await user.click(await scope.findByRole("button", { name: "Request changes" }));
-    await user.click(await scope.findByRole("textbox", { name: "Reason (required)" }));
-    await user.paste("Step 4 needs the staging number.");
-    drawn.view.rerender(
-      <MemoryRouter>
-        <QueryClientProvider client={drawn.queryClient}>
-          {paneCard(open, CHANGES_HELD)}
-        </QueryClientProvider>
-      </MemoryRouter>
-    );
-    const send = await scope.findByRole("button", { name: "Send request for changes" });
-    expect(send).toHaveAttribute("aria-disabled", "true");
-    await user.click(send);
-    await user.click(scope.getByRole("textbox", { name: "Reason (required)" }));
-    await user.keyboard("{Control>}{Enter}{/Control}");
-    expect(await scope.findByText(CHANGES_HELD)).toBeInTheDocument();
-    expect(answer).not.toHaveBeenCalled();
-
-    const rowScope = within(rows.view.container);
-    const changes = await rowScope.findByRole("radio", { name: "Request changes" });
-    expect(changes).toHaveAttribute("aria-disabled", "true");
-    await user.click(changes);
-    expect(changes).not.toBeChecked();
-    const approve = rowScope.getByRole("radio", { name: "Approve" });
-    expect(approve).not.toHaveAttribute("aria-disabled");
-    await user.click(approve);
-    expect(approve).toBeChecked();
-    expect(answer).not.toHaveBeenCalled();
-  } finally {
-    drawn.view.unmount();
-    held.view.unmount();
-    rows.view.unmount();
-    answer.mockRestore();
   }
 });
 

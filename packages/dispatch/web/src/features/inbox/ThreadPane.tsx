@@ -104,7 +104,7 @@ function ThreadBodyPane({
   ...pane
 }: ThreadBodyProps & { frame?: AskThreadFrame }): ReactNode {
   return (
-    <PaneFrame after={frame?.after} card head={null} label={frame?.label ?? "Selected thread"}>
+    <PaneFrame after={frame?.after} head={null} label={frame?.label ?? "Selected thread"}>
       {pane.carded === true ? (
         <ThreadBodyContent {...pane} />
       ) : (
