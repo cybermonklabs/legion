@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -1011,5 +1013,68 @@ func TestExactNumberProjectionKeepsFieldBoundariesAndCallerCancellation(t *testi
 	projected, err = projectSearchExactNumberSources(ctx, parameters, start.Add(time.Minute), sources)
 	if !errors.Is(err, context.Canceled) || len(projected.texts) != 0 {
 		t.Fatalf("canceled projection = %+v, %v; want caller cancellation and no partial classification", projected, err)
+	}
+}
+
+func TestExactNumberStatementsKeepTheirMeaningAndRemainingBounds(t *testing.T) {
+	t.Parallel()
+	const whole, spent, meaning = time.Hour, 20 * time.Minute, 10 * time.Minute
+	for _, row := range []struct {
+		name         string
+		keywordsOnly bool
+		statement    time.Duration
+		wants        map[string]time.Duration
+	}{
+		{"the meaning statement has a shorter limit", false, meaning, map[string]time.Duration{
+			"candidates": meaning, "sources": meaning, "page": meaning,
+		}},
+		{"the stage has less time than the statement limit", false, 2 * whole, map[string]time.Duration{
+			"candidates": whole, "sources": whole - spent, "page": whole - 2*spent,
+		}},
+		{"keywords keep their own remaining time", true, meaning, map[string]time.Duration{
+			"candidates": whole, "sources": whole - spent, "page": whole - 2*spent,
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := clocktest.New(time.Now())
+			statements := searchKinds(0).statements().exactNumber
+			candidates := statements.meaningEvery
+			if row.keywordsOnly {
+				candidates = statements.keyword
+			}
+			trace := &observedSearchBounds{statementTrace: &statementTrace{}, targets: map[string]string{
+				candidates: "candidates", searchExactNumberSourcesSQL(): "sources", searchExactNumberPageSQL: "page",
+			}}
+			embedder := &fakeEmbedder{vectors: map[string][]float32{searchedRunID: queryVector()}}
+			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake, tracer: trace, embedder: embedder})
+			issue := createInteractionIssue(t, handler, "NBND", "Harbour logbook", "Daily entries.")
+			literal := searchComment(t, handler, issue.Key, "alice", "Run "+searchedRunID+" passed.")
+			endSearchStatementsAt(t, served, whole)
+			served.meaningStatementBound = row.statement
+			candidateHeld := trace.holdStart(t, candidates)
+			sourceHeld := trace.holdStart(t, searchExactNumberSourcesSQL())
+			query := url.Values{"q": {searchedRunID}, "keywords_only": {strconv.FormatBool(row.keywordsOnly)}}
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				answer := httptest.NewRecorder()
+				handler.ServeHTTP(answer, aliceSearch(t.Context(), "/api/v1/search/results", query.Encode()))
+				answered <- answer
+			}()
+			testwait.Receive(t, "the exact-number candidates to be ready", candidateHeld.reached())
+			fake.Advance(spent)
+			candidateHeld.release()
+			testwait.Receive(t, "the exact-number sources to be ready", sourceHeld.reached())
+			fake.Advance(spent)
+			sourceHeld.release()
+			response := testwait.Receive(t, "the exact-number page to answer", answered)
+			if response.Code != http.StatusOK {
+				t.Fatalf("the bounded search answered %d %s", response.Code, response.Body)
+			}
+			answer := decodeBody[displaymodel.SearchResponse](t, response)
+			if !answerHoldsHit(answer, "comment", literal) || answer.Degraded != "" {
+				t.Errorf("the bounded search answered %+v marked %q, want its literal comment %s", answer.Results, answer.Degraded, literal)
+			}
+			trace.require(t, row.wants)
+		})
 	}
 }

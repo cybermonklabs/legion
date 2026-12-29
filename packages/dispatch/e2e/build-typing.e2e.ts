@@ -131,8 +131,12 @@ async function owedTo(artifactId: string): Promise<string> {
   return (
     await sql(`
       select (select count(*) from doc_settlements_pending where artifact_id = ${id})
-        || '|' || coalesce((select max(number) from artifact_versions
-                            where artifact_id = ${id} and markdown is not null)::text, '-')
+        || '|' || coalesce((select max(v.number) from artifact_versions v
+                            where v.artifact_id = ${id}
+                              and (v.markdown is not null or exists (
+                                select from public.artifact_version_forms version_form
+                                 where version_form.version_id = v.id
+                                   and version_form.text_form is not null)))::text, '-')
         || '|' || coalesce((select version from document_block_versions
                             where artifact_id = ${id})::text, '-')
         || '|' || (select count(*) from refs_forms_owed where kind = 'artifact' and id = ${id}::uuid)

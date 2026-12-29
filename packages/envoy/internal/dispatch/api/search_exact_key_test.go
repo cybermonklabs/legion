@@ -12,9 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -413,4 +416,111 @@ func TestASearchOfIssuesAnswersAHiddenProjectsKeyAsAMissingProjects(t *testing.T
 	}
 	owner := searchForIssueKey(t, w, "alice", issueKeySearchPath, issuesAlone(hidden))
 	requireAnsweredByKeyAlone(t, hidden+" as the project's owner", owner, 1, hidden)
+}
+
+func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
+	t.Parallel()
+	const whole = time.Hour
+	for _, row := range []struct {
+		name          string
+		left, passed  time.Duration
+		project, page time.Duration
+	}{
+		{"the deadline is sooner", 5 * time.Minute, 3 * time.Minute, 5 * time.Minute, 2 * time.Minute},
+		{"the statement bound is sooner", 2 * time.Hour, 20 * time.Minute, time.Hour, 40 * time.Minute},
+	} {
+		for _, name := range []string{"current text", "past text"} {
+			t.Run(row.name+"/"+name, func(t *testing.T) {
+				fake := clocktest.New(time.Now())
+				trace := &observedSearchBounds{statementTrace: &statementTrace{}, targets: map[string]string{}}
+				w := newSearchAtCutWorldWith(t, testServerOptions{clock: fake, tracer: trace},
+					"KBND", "Harbour crane inspection", "")
+				endSearchStatementsAt(t, w.served, whole)
+				drainSearchItems(t, t.Context(), w.database)
+				ctx := withHeldViewer(t.Context(), everyProjectViewer)
+				parameters := searchParameters{text: w.issue, kinds: searchIssuesAlone, limit: searchDefaultLimit,
+					viewer: everyProjectViewer, who: model.BrowserActor("alice"), clock: fake, deadline: fake.Now().Add(row.left)}
+				projectStatement := searchKeyProjectReadableSQL
+				if name == "past text" {
+					cut := w.cut(t)
+					w.fill(t, cut)
+					ctx = asof.WithCut(ctx, cut)
+					versions, err := w.database.TextVersionsAt(asof.WithoutCut(ctx), cut.Time(), whole)
+					if err != nil {
+						t.Fatal(err)
+					}
+					parameters.versions = &versions
+					projectStatement, err = asof.Bind(projectStatement, cut)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				pageStatement, _ := parameters.issueKeyStatement(ctx)
+				if cut, set := asof.CutFrom(ctx); set {
+					var err error
+					pageStatement, err = asof.Bind(pageStatement, cut)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				trace.observe(projectStatement, "project access")
+				trace.observe(pageStatement, "key page")
+				projectHeld := trace.holdStart(t, projectStatement)
+				type searchAnswer struct {
+					response displaymodel.SearchResponse
+					err      error
+				}
+				answered := make(chan searchAnswer, 1)
+				go func() {
+					response, err := w.served.runSearch(ctx, directSearchOrigin(), parameters)
+					answered <- searchAnswer{response: response, err: err}
+				}()
+				testwait.Receive(t, "the exact key's project read to start", projectHeld.reached())
+				fake.Advance(row.passed)
+				projectHeld.release()
+				answer := testwait.Receive(t, "the exact-key search to answer", answered)
+				if answer.err != nil || !answerHoldsHit(answer.response, "issue", w.issue) || answer.response.Degraded != "" {
+					t.Errorf("the exact-key search answered %+v (%v), want the named issue %s", answer.response, answer.err, w.issue)
+				}
+				trace.require(t, map[string]time.Duration{"project access": row.project, "key page": row.page})
+				w.served.detached.Wait()
+			})
+		}
+	}
+}
+
+func TestAnExactKeySearchUsesItsTransactionsCurrentGrants(t *testing.T) {
+	t.Parallel()
+	hook := &afterTheViewerRead{}
+	rig, _, taken := newSnapshotSearchRig(t, hook, false)
+	cut := databaseCut(t, rig.database)
+	rig.database.TextVersionsReachMargin = asOfReachMargin
+	awaitDatabasePast(t, rig.database, cut.Time())
+	fillTextVersionsPast(t, rig.database, cut)
+	hook.armed.Store(true)
+	path := "/api/v1/search/results?" + issuesAlone(taken).Encode()
+	response := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), snapshotReader))
+	requireTaken(t, "search by key after losing the project", response, http.StatusOK)
+	if !hook.ran.Load() {
+		t.Fatal("the project was not taken before the key transaction")
+	}
+	if answer := decodeBody[displaymodel.SearchResponse](t, response); len(answer.Results) != 0 || strings.Contains(response.Body.String(), snapshotSearchSecret) {
+		t.Errorf("the key search disclosed the revoked issue: %s", response.Body)
+	}
+	owner := rig.asPerson(t, http.MethodGet, path, nil)
+	requireTaken(t, "search the key as its owner", owner, http.StatusOK)
+	if !answerHoldsHit(decodeBody[displaymodel.SearchResponse](t, owner), "issue", taken) {
+		t.Errorf("the owner's control lost the issue %s: %s", taken, owner.Body)
+	}
+	past := withAsOf(t, path, cut)
+	response = rig.serve(withPerson(brokerRequest(t, http.MethodGet, past, nil, "", ""), snapshotReader))
+	requireTaken(t, "search the past key with current grants", response, http.StatusOK)
+	if answer := decodeBody[displaymodel.SearchResponse](t, response); len(answer.Results) != 0 || strings.Contains(response.Body.String(), snapshotSearchSecret) {
+		t.Errorf("the historical key search disclosed the revoked issue: %s", response.Body)
+	}
+	owner = rig.asPerson(t, http.MethodGet, past, nil)
+	requireTaken(t, "search the past key as its owner", owner, http.StatusOK)
+	if !answerHoldsHit(decodeBody[displaymodel.SearchResponse](t, owner), "issue", taken) {
+		t.Errorf("the owner's past control lost the issue %s: %s", taken, owner.Body)
+	}
 }

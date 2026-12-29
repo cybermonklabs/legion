@@ -76,7 +76,7 @@ func (s *server) readIssueKey(ctx context.Context, parameters searchParameters, 
 		return displaymodel.SearchResponse{}, false, err
 	}
 	defer rows.Close()
-	response, err = s.scanVisibleSearchRows(ctx, tx, rows, parameters, bound, searchSnippetQuery{term: parameters.queryReading().firstTerm()})
+	response, err = s.scanVisibleSearchRows(ctx, tx, rows, parameters, searchSnippetQuery{term: parameters.queryReading().firstTerm()})
 	if err != nil {
 		return displaymodel.SearchResponse{}, false, err
 	}
