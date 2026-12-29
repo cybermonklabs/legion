@@ -752,7 +752,7 @@ func deleteWithReferrers(ctx context.Context, tx pgx.Tx, table, column string, v
 		join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
 		join pg_attribute r on r.attrelid = c.confrelid and r.attnum = c.confkey[1]
 		where c.contype = 'f' and c.confdeltype in ('a', 'r') and c.confrelid = $1::regclass
-		  and c.conname <> 'issues_parent_key_fkey'
+		  and c.conname <> 'issues_parent_key_fkey' and not (c.condeferred and cardinality(c.conkey) > 1)
 	`, table)
 	if err != nil {
 		return err

@@ -810,6 +810,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"removed": "true", "removed_at": "'2026-01-03 00:00:00+00'"},
 		},
 	},
+	"document_block_texts": {
+		meets: "document_block_texts_shortening_complete, a block's text with none of the five shortened columns and a removed block",
+		rows: []map[string]string{
+			{"shortened_offset": "null", "shortened_length": "null", "shortened_sha256": "null", "shortened_opening": "null", "shortened_version": "null"},
+			{"kept_text": "null"},
+		},
+	},
 	"events": {
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},
