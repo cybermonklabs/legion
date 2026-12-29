@@ -70,7 +70,7 @@ export { GrowingTextarea, type GrowingTextareaProps } from "./GrowingTextarea";
 export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";
 export { InlineTextarea, type InlineTextareaProps } from "./InlineTextarea";
-export { ICON_NAMES, ICONS, type IconName } from "./icons";
+export { ICON_NAMES, type IconName } from "./icons";
 export { Kbd } from "./Kbd";
 export { KindGlyph, type KindGlyphName } from "./KindGlyph";
 export {
