@@ -182,7 +182,7 @@ type issueWriteCall struct {
 	close          *issueCloseRequest
 	writeID        string
 	rankVisibility []byte
-	renumberBy     time.Time
+	window         *renumberWindow
 }
 
 type issueWriteCallStep struct {
@@ -383,6 +383,7 @@ func (s *server) readIssueWrite(ctx context.Context, call issueWriteCall) (issue
 }
 
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ issueWriteResult, attemptErr error) {
+	defer func() { attemptErr = call.window.attemptEnded(attemptErr) }()
 	requestCtx := ctx
 	if call.closeRetry != nil && call.closeRetry.ctx != nil {
 		ctx = call.closeRetry.ctx
@@ -515,13 +516,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	var window *renumberWindow
-	if rankPlan.Renumber {
-		if window, err = s.openRenumberWindow(ctx, call.renumberBy); err != nil {
-			return issueWriteResult{}, err
-		}
-		defer window.close(&attemptErr)
-		ctx = window.ctx
+	if err := call.window.planned(rankPlan.Renumber); err != nil {
+		return issueWriteResult{}, err
 	}
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
@@ -625,7 +621,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			return issueWriteResult{}, err
 		}
 		if replayed {
-			if err := window.hold(); err != nil {
+			if err := call.window.commit(ctx, tx); err != nil {
 				return issueWriteResult{}, err
 			}
 			if err := tx.Commit(ctx); err != nil {
@@ -1173,10 +1169,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 				return issueWriteResult{}, err
 			}
 		}
-		if err := window.hold(); err != nil {
-			return issueWriteResult{}, err
-		}
-		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+		if err := ledger.CommitReading(ctx, call.window.beforeCommit(s.goingIssueCommit(ctx, "field", before, key, http.StatusOK))); err != nil {
 			return issueWriteResult{}, err
 		}
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
@@ -1538,10 +1531,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			return bindRequestKeyRecovery(ctx, tx, point)
 		}
 	}
-	if err := window.hold(); err != nil {
-		return issueWriteResult{}, err
-	}
-	if err := ledger.CommitReading(ctx, goingCommit); err != nil {
+	if err := ledger.CommitReading(ctx, call.window.beforeCommit(goingCommit)); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)

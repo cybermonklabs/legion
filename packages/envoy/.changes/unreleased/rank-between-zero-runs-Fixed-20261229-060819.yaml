@@ -9,8 +9,8 @@ body: |-
   create or a move of any project no longer takes a rank among the ranks that a move giving other issues new ranks
   rewrites: it waits for that move. Such a move waits for the board's renumber key without a queued lock request, so
   it stops no other write. It answers 409 RANK_CONTENDED, with nothing changed, when other writes keep it from a lock
-  or row it needs until 5 seconds after its first try began, or while a process of the release before this one
-  serves. A keyed write refused with RANK_CONTENDED runs again when sent again
+  or row it needs until 5 seconds after it first read that it must give other issues new ranks, or while a process
+  of the release before this one serves. A keyed write refused with RANK_CONTENDED runs again when sent again
   under its Idempotency-Key, as one refused with PARENT_CONTENDED does.
 time: 2026-12-29T06:08:19Z
 custom:

@@ -65,6 +65,7 @@ func TestRankAcrossProjects(t *testing.T) {
 	run("a renumbering move waits for the renumber key without a queued request", testCrossRankRenumberWaits)
 	run("a move where no rank fits renumbers two ranks of two projects", testCrossRankNoRoom)
 	run("a renumbering move kept waiting past its window refuses having changed nothing", testCrossRankRenumberWindow)
+	run("a move that gives no other issue a new rank waits past 5 seconds", testCrossRankPlainMovePastWindow)
 }
 
 func testCrossRankConcurrentGap(t *testing.T) {
@@ -665,6 +666,7 @@ func testCrossRankRenumberWindow(t *testing.T) {
 		{name: "the owner lock of its project, after it took the renumber key", hold: crossRankHoldProjectOwner, renumber: true},
 		{name: "the row of its issue", hold: crossRankHoldIssueRow},
 		{name: "the board rank key of its project, waited for alone", hold: crossRankHoldRankKey},
+		{name: "the priority members' lock that its commit's deferred triggers take", hold: crossRankHoldPriorityMembers, renumber: true},
 		{name: "the owner lock of its project, given up inside the window", hold: crossRankHoldProjectOwner, renumber: true, release: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -751,6 +753,38 @@ func crossRankHoldProjectOwner(r *crossRankRig, moved string) pgx.Tx {
 
 func crossRankHoldRankKey(r *crossRankRig, moved string) pgx.Tx {
 	return r.holdRankKey(strings.SplitN(moved, "-", 2)[0])
+}
+
+func crossRankHoldPriorityMembers(r *crossRankRig, _ string) pgx.Tx {
+	r.t.Helper()
+	tx := r.begin()
+	if _, err := tx.Exec(context.Background(), `select pg_advisory_xact_lock(hashtext('dispatch-priority-members'), 0)`); err != nil {
+		r.t.Fatal(err)
+	}
+	return tx
+}
+
+func testCrossRankPlainMovePastWindow(t *testing.T) {
+	r := newCrossRankRig(t, nil)
+	a, b, moved := r.issue("AA", "A", 1), r.issue("BB", "M", 2), r.issue("PP", "z", 3)
+	holder := r.holdOwners(moved)
+	ctx, cancel := crossRankContext(t)
+	defer cancel()
+	sent := time.Now()
+	move := r.send(ctx, "move", http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, b))
+	r.awaitBehind(holder, "move", move)
+	past := time.NewTimer(time.Until(sent.Add(renumberRetryWindow + time.Second)))
+	defer past.Stop()
+	select {
+	case early := <-move:
+		t.Fatalf("a move that gives no other issue a new rank answered %d %s while the holder kept its issue's owner lock", early.Code, early.Body)
+	case <-past.C:
+	}
+	if err := holder.Rollback(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	requireCrossRank(t, "move", move, http.StatusOK)
+	r.between(moved, a, b, true)
 }
 
 func crossRankHoldIssueRow(r *crossRankRig, moved string) pgx.Tx {
