@@ -20,7 +20,8 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - In a Legion session the entry exits, which the daemon sees as a failed launch, when no pi-envoy is loaded, the loaded one speaks another interface version, or the pre-split package is still installed: every role claims through pi-envoy.
 
-- The `legion` tool is a role's only agent-facing route to the daemon, the controller's grant-bearing actions included; each operation mints its grant in-process.
+- The `legion` tool is a role's only agent-facing route to the daemon, the controller's grant-bearing actions included; operations that need a daemon grant mint it in-process.
+  A task-bound completion goes directly to Dispatch, as described in `packages/pi-shared/ARCHITECTURE.md`.
   It answers only for a claimed role session or the claimed controller, so a `task` subagent cannot use it.
 
 - A Legion session's skills are its row of `packages/pi-shared/src/role-skills.json`, with no profile selection, and pi-shared's model-invocation policy applied.
@@ -54,8 +55,8 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The phase reminder's Envoy publisher is built once, on its first use: with Envoy off the reminder goes on reminding its worker and tells no architect, and a build that fails is tried again at the next notice.
 
-- The stall teller sends a notice again for at most `RESEND_CAP_MS`, two of the ladder's step gaps at their default (`DEFAULT_STALL_LIMITS.stepMs`), by which time the ladder has decided the call.
-  The bound does not read the worker's `LEGION_STALL_STEP_MS`, which a test sets to 0, and the re-send's timer holds no process open (`ref: false`), so a process that ends takes its re-sends with it.
+- The stall teller sends a notice again under its one key until the listener stores or keeps it, and stops at a final refusal, at an ended or changed claim, when the tool call has ended, or four minutes after the first attempt (`RESEND_CAP_MS`).
+  The re-send's timer holds no process open (`ref: false`), so a process that ends takes its re-sends with it.
 
 - The stall teller asks the daemon which architect owns the stuck worker's claim, bounded by `OWED_READ_BOUND_MS`; a daemon that does not answer leaves the notice to the tree's architect, since an unreachable daemon is when a stuck worker most needs reporting.
 

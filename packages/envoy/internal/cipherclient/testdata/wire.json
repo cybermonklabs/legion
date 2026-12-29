@@ -165,6 +165,135 @@
       }
     },
     {
+      "name": "a session's program says which mail paths it can run",
+      "about": "A host that names the mail paths its program can run sends them as envoy_paths, joined by one space, and the answer's envoy_path is the path of the session, which the token carries. A trade of a client that was given no paths sends no envoy_paths parameter at all, which is every entry here but these three.",
+      "subject": {
+        "kind": "kubernetes-projected-file",
+        "token": "projected.service.account.token",
+        "token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account"
+      },
+      "session": "example-session-3",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account",
+        "session": "${session}",
+        "envoy_paths": "legacy native"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "not-a-secret-broker-access-token-with-a-mail-path",
+          "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+          "token_type": "DPoP",
+          "expires_in": 900,
+          "envoy_path": "native"
+        }
+      },
+      "expect": {
+        "outcome": "accept",
+        "token": {
+          "access_token": "not-a-secret-broker-access-token-with-a-mail-path",
+          "token_type": "DPoP",
+          "expires_in": 900,
+          "credential_id": "",
+          "envoy_path": "native"
+        }
+      }
+    },
+    {
+      "name": "a session names the sessions that it replaces",
+      "about": "Until the hub first admits a connection of the session, each trade names the sessions that it replaces as envoy_replaces, the newest first and joined by one space. The answer's envoy_path_problem says why the session's program gets no mail with this token yet.",
+      "subject": {
+        "kind": "kubernetes-projected-file",
+        "token": "projected.service.account.token",
+        "token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account"
+      },
+      "session": "example-session-3",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account",
+        "session": "${session}",
+        "envoy_paths": "legacy native",
+        "envoy_replaces": "example-session-2 example-session-1"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "not-a-secret-broker-access-token-with-a-mail-path",
+          "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+          "token_type": "DPoP",
+          "expires_in": 900,
+          "envoy_path": "native",
+          "envoy_path_problem": "not_moved"
+        }
+      },
+      "expect": {
+        "outcome": "accept",
+        "token": {
+          "access_token": "not-a-secret-broker-access-token-with-a-mail-path",
+          "token_type": "DPoP",
+          "expires_in": 900,
+          "credential_id": "",
+          "envoy_path": "native",
+          "envoy_path_problem": "not_moved"
+        }
+      }
+    },
+    {
+      "name": "the broker cannot tell the session's mail path now",
+      "about": "The answer names the problem try_again and no path, and the token is as good for everything but the hub as any other. A client never reads the missing path as one, and trades again 30 seconds later.",
+      "subject": {
+        "kind": "kubernetes-projected-file",
+        "token": "projected.service.account.token",
+        "token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account"
+      },
+      "session": "example-session-3",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:envoy:params:oauth:token-type:kubernetes-service-account",
+        "session": "${session}",
+        "envoy_paths": "legacy native"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "not-a-secret-broker-access-token-with-a-mail-path",
+          "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+          "token_type": "DPoP",
+          "expires_in": 900,
+          "envoy_path_problem": "try_again"
+        }
+      },
+      "expect": {
+        "outcome": "accept",
+        "token": {
+          "access_token": "not-a-secret-broker-access-token-with-a-mail-path",
+          "token_type": "DPoP",
+          "expires_in": 900,
+          "credential_id": "",
+          "envoy_path_problem": "try_again"
+        }
+      }
+    },
+    {
       "name": "a GitHub Actions run trades its OIDC token",
       "about": "The token GitHub mints for a job that holds id-token: write, asked of GitHub at the URL ACTIONS_ID_TOKEN_REQUEST_URL names with the token ACTIONS_ID_TOKEN_REQUEST_TOKEN names, anew at every trade since the broker takes each once. Its subject_token_type is the one the broker answers from a workflow's entry. The broker mints no launcher credential for a workflow run, so the clients that take this identity (the Legion controller, natsprobe and the TypeScript clients) decline one.",
       "subject": {

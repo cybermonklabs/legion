@@ -43,7 +43,7 @@ jobs:
       contents: read
       actions: read
     outputs:
-      planned: ${{ steps.admission.outputs.planned }}
+      planned: ${{ steps.admission.outputs.admitted }}
       plan: ${{ steps.plan.outputs.plan }}
       legion_notes: ${{ steps.plan.outputs.legion_notes }}
       legion_envoy_notes: ${{ steps.plan.outputs.legion_envoy_notes }}
@@ -53,95 +53,33 @@ jobs:
       claude_envoy_notes: ${{ steps.plan.outputs.claude_envoy_notes }}
       envoy_infra_notes: ${{ steps.plan.outputs.envoy_infra_notes }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: release-admission
+          persist-credentials: false
+          sparse-checkout: .github/scripts/release-admission.sh
+          sparse-checkout-cone-mode: false
       - name: Admit this source before planning
         id: admission
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          test "$GITHUB_EVENT_NAME" = push
-          test "$GITHUB_REF" = refs/heads/main
-          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
-          [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ && $GITHUB_RUN_ID =~ ^[1-9][0-9]*$ ]]
-          own_run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
-          created=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" --argjson id "$GITHUB_RUN_ID" '
-            select(.id == $id and .head_sha == $sha and
-              .event == "push" and .head_branch == "main" and
-              .path == ".github/workflows/release.yaml" and .head_repository.full_name == $repo) |
-            .created_at | fromdateiso8601 | todateiso8601
-          ' <<< "$own_run")
-          page=1
-          total=''
-          declare -A seen_runs=()
-          while :; do
-            runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yaml/runs?event=push&branch=main&created=%3E%3D$created&per_page=100&page=$page")
-            jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" --arg created "$created" \
-              --argjson id "$GITHUB_RUN_ID" --argjson page "$page" '
-              (.total_count | type == "number" and . >= 0 and floor == .) and
-              (if .total_count >= 1000 then error("Workflow run search reached the 1000-result limit") else true end) and
-              (.workflow_runs | type == "array") and
-              (.workflow_runs | length) == ([100, .total_count - ($page - 1) * 100] | min) and
-              all(.workflow_runs[];
-                (.id | type == "number" and . > 0 and floor == .) and
-                .event == "push" and .head_branch == "main" and
-                .path == ".github/workflows/release.yaml" and .head_repository.full_name == $repo and
-                (.head_sha | type == "string" and test("^[0-9a-f]{40}$")) and
-                (.id != $id or .head_sha == $sha) and
-                (.created_at | fromdateiso8601 | todateiso8601) >= $created and
-                (.status | IN("queued", "in_progress", "completed", "waiting", "requested", "pending")))
-            ' <<< "$runs" >/dev/null
-            page_total=$(jq -r '.total_count' <<< "$runs")
-            if [[ -n "$total" && "$page_total" != "$total" ]]; then
-              printf '::error::Workflow run count changed from %s to %s on page %s.\n' "$total" "$page_total" "$page" >&2
-              exit 1
-            fi
-            total=$page_total
-            records=$(jq -r '.workflow_runs[] | [.id, .head_sha, .status] | @tsv' <<< "$runs")
-            while IFS=$'\t' read -r run candidate state; do
-              [ -n "$run" ] || continue
-              if [[ -n "${seen_runs[$run]:-}" ]]; then
-                printf '::error::Workflow run %s was listed twice by page %s.\n' "$run" "$page" >&2
-                exit 1
-              fi
-              seen_runs[$run]=1
-              if [ "$run" = "$GITHUB_RUN_ID" ] || [ "$state" = completed ] || [ "$candidate" = "$GITHUB_SHA" ]; then
-                continue
-              fi
-              comparison=$(gh api --method GET "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$candidate?per_page=1")
-              status=$(jq -er --arg base "$GITHUB_SHA" '
-                select(.base_commit.sha == $base and
-                  (.merge_base_commit.sha | type == "string" and test("^[0-9a-f]{40}$")) and
-                  (.ahead_by | type == "number" and . >= 0 and floor == .) and
-                  (.behind_by | type == "number" and . >= 0 and floor == .) and
-                  (.status | IN("ahead", "behind", "diverged", "identical"))) |
-                if .status == "ahead" then
-                  select(.ahead_by > 0 and .behind_by == 0 and .merge_base_commit.sha == $base) | .status
-                else .status end
-              ' <<< "$comparison")
-              if [ "$status" = ahead ]; then
-                printf 'planned=false\n' >> "$GITHUB_OUTPUT"
-                printf 'Release source %s waits for active descendant %s; no plan or tag was created.\n' "$GITHUB_SHA" "$candidate" >> "$GITHUB_STEP_SUMMARY"
-                exit 0
-              fi
-            done <<< "$records"
-            [ "$((page * 100))" -lt "$total" ] || break
-            page=$((page + 1))
-          done
-          printf 'planned=true\n' >> "$GITHUB_OUTPUT"
+        run: '"$GITHUB_WORKSPACE/release-admission/.github/scripts/release-admission.sh"'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.admission.outputs.planned == 'true'
+        if: steps.admission.outputs.admitted == 'true'
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
           filter: blob:none
           persist-credentials: false
       - name: Read main history for release planning
-        if: steps.admission.outputs.planned == 'true'
+        if: steps.admission.outputs.admitted == 'true'
         run: git fetch --quiet --no-tags --unshallow --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main
       - uses: ./.github/actions/install-changie
-        if: steps.admission.outputs.planned == 'true'
+        if: steps.admission.outputs.admitted == 'true'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.admission.outputs.planned == 'true'
+        if: steps.admission.outputs.admitted == 'true'
         with:
           go-version-file: packages/envoy/infra/go.mod
           go-download-base-url: https://go.dev/dl
@@ -149,7 +87,7 @@ jobs:
           cache: false
       - name: Plan every release
         id: plan
-        if: steps.admission.outputs.planned == 'true'
+        if: steps.admission.outputs.admitted == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -227,7 +165,7 @@ jobs:
           path: ${{ runner.temp }}/release-notes/envoy_infra/release-notes.md
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
-        if: steps.admission.outputs.planned == 'true'
+        if: steps.admission.outputs.admitted == 'true'
         run: .github/scripts/release-push.sh no-credential
 
   reserve_releases:

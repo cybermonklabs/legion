@@ -119,11 +119,12 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 			return metricSample(t, scrapeMetrics(t, p), store.DBXidNextMetric) > 0
 		})
 		scrape := scrapeMetrics(t, p)
-		for name, want := range map[string]bool{
-			store.DBTableBytesMetric: setting.set&workerRole != 0,
+		for sample, want := range map[string]bool{
+			"# TYPE " + store.DBTableBytesMetric + " ": setting.set&workerRole != 0,
+			"\nenvoy_dispatch_horizon_lag_seconds ":    setting.set&(apiRole|workerRole) != 0,
 		} {
-			if got := strings.Contains(scrape, "# TYPE "+name+" "); got != want {
-				t.Errorf("DISPATCH_ROLES=%q serves %s: %t, want %t", setting.value, name, got, want)
+			if got := strings.Contains(scrape, sample); got != want {
+				t.Errorf("DISPATCH_ROLES=%q serves %q: %t, want %t", setting.value, strings.TrimSpace(sample), got, want)
 			}
 		}
 		fields := roleLogFields(t, p, roleBootLog)
@@ -183,6 +184,10 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		stopRepairBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
 			t.Errorf("registry still holds %s after %s exited", instances[i], tags[i])
+		}
+		lines := eventLinesOf(p.Output.String())
+		if len(lines) == 0 || lines[0].fields["event"] != "envoy.mark" || lines[0].fields["program"] != "dispatch" || lines[0].fields["line"] != float64(1) {
+			t.Errorf("DISPATCH_ROLES=%q: %s's first event line is not its Log's first mark: %v", settings[i].value, tags[i], lines)
 		}
 	}
 }
@@ -1460,13 +1465,15 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	}
 }
 
+// requireMergeWindowOff checks that a process started without a merge window list runs no merge
+// bot. The merge window reconcile job may start there: with no list it holds no repository to
+// evaluate and runs only its repository branch refresh (startup_github_loops.go starts it with
+// WithRepositoryBranchRefresh, and WindowReconcile.Run returns at once with neither).
 func requireMergeWindowOff(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	started := strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", ")
-	for _, id := range [...]jobID{jobMergeWindowReconcile, jobMergeWindow} {
-		if name := jobs[id].name; slices.Contains(started, name) {
-			t.Fatalf("%s started without a merge window list", name)
-		}
+	if name := jobs[jobMergeWindow].name; slices.Contains(started, name) {
+		t.Fatalf("%s started without a merge window list", name)
 	}
 }
 
@@ -2131,7 +2138,6 @@ var workerAloneWork = []workerAloneRow{
 			and r.content_sha256 = artifact_version_text_sha256(r.artifact_id, r.version))`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
 	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
-	{job: jobPrivateProjects, seed: (*workerAloneRig).seedPrivateProject, check: (*workerAloneRig).checkPrivateProject},
 }
 
 func TestEveryWorkerJobHasAWorkerAloneRow(t *testing.T) {
@@ -2442,24 +2448,6 @@ func (r *workerAloneRig) waitWebhookTime(event, projection string) {
 	r.t.Helper()
 	sample := fmt.Sprintf("%s_count{event=%q,projection=%q}", delivery.WebhookProjectionMetric, event, projection)
 	r.waitFor("/metrics to serve "+sample, func() bool { return metricSample(r.t, scrapeMetrics(r.t, r.p), sample) > 0 })
-}
-
-func (r *workerAloneRig) seedPrivateProject() {
-	r.exec(`insert into people (email, member_kind) values ('olga@example.com', 'full') on conflict do nothing`)
-	r.exec(`insert into projects (key, name, default_assignee, owner, visibility)
-		values ('PRIV', 'Private', 'olga@example.com', 'olga@example.com', 'private')`)
-}
-
-func (r *workerAloneRig) checkPrivateProject() {
-	r.t.Helper()
-	kv, err := r.js.KeyValue(bus.PrivateProjectsBucket)
-	if err != nil {
-		r.t.Fatalf("open the private-projects bucket: %v", err)
-	}
-	r.waitFor("the private-projects bucket to hold PRIV", func() bool {
-		_, err := kv.Get("PRIV")
-		return err == nil
-	})
 }
 
 func (r *workerAloneRig) seedPush() {

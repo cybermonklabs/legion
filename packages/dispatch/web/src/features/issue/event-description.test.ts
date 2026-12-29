@@ -151,6 +151,39 @@ test("both event views name the closed pull request and why Dispatch closed it",
   }
 });
 
+test("both event views name the stopped issue and its write, and claim no stop of this issue", () => {
+  for (const [cause, issueView, activityView] of [
+    [
+      "backlog",
+      "Stop notice: CORE-0 moved to backlog, icebox or triage",
+      "moved CORE-0 to backlog, icebox or triage; its stop notice reached this issue",
+    ],
+    [
+      "label_removed",
+      "Stop notice: legion label removed from CORE-0",
+      "removed the legion label from CORE-0; its stop notice reached this issue",
+    ],
+    [
+      "cancelled",
+      "Stop notice: CORE-0 closed as cancelled",
+      "closed CORE-0 as cancelled; its stop notice reached this issue",
+    ],
+  ] as const) {
+    const stopped: DispatchEvent = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-12-28T00:00:00Z",
+      id: 9,
+      issue_key: "CORE-1",
+      notify: false,
+      payload: { by: "CORE-0", by_seq: 14, cause },
+      seq: 9,
+      type: "issue.stopped",
+    };
+    expect(eventDescription(stopped)).toEqual([issueView]);
+    expect(activityDescription(stopped)).toEqual([activityView]);
+  }
+});
+
 test("both event views explain attribution moves and keep retained events readable", () => {
   for (const reason of [undefined, 'the body\'s trailer "Dispatch: CORE-2"']) {
     for (const endpoints of [
@@ -685,7 +718,7 @@ test.each([
   expect(eventDescription(event)).toEqual(expected);
 });
 
-test("the issue log keeps the session an unsubscribe or a follower names", () => {
+test("the issue log keeps the session a follower names", () => {
   const sessionEvent = (type: string) =>
     ({
       actor: { id: "alice", kind: "user" },
@@ -699,7 +732,6 @@ test("the issue log keeps the session an unsubscribe or a follower names", () =>
     }) as DispatchEvent;
   const agent = { sessionId: "session-two", storedTitle: undefined };
 
-  expect(eventDescription(sessionEvent("subscription.removed"))).toEqual(["Unsubscribed ", agent]);
   expect(eventDescription(sessionEvent("ask.follower_added"))).toEqual([agent, " follows an ask"]);
   expect(eventDescription(sessionEvent("thread.follower_added"))).toEqual([
     agent,

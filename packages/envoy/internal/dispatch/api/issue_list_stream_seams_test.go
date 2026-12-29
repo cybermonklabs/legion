@@ -9,33 +9,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-func setIssueStreamBlockSize(served *server, blockSize int) bool {
-	return setIssueStreamBlocks(served, blockSize, blockSize) && setIssueStreamRun(served, blockSize)
+func setIssueStreamBlockSize(served *server, blockSize int) {
+	setIssueStreamBlocks(served, blockSize, blockSize)
+	setIssueStreamRun(served, blockSize)
 }
 
-func setIssueStreamBlocks(served *server, first, largest int) bool {
+func setIssueStreamBlocks(served *server, first, largest int) {
 	served.issueStreamBlockSize, served.issueStreamBlockCap = first, largest
-	return true
 }
 
-func setIssueStreamRun(served *server, keys int) bool {
+func setIssueStreamRun(served *server, keys int) {
 	served.issueStreamRun = keys
-	return true
 }
 
-func setIssueStreamBound(served *server, bound time.Duration) bool {
+func setIssueStreamBound(served *server, bound time.Duration) {
 	served.deps.IssueStreamBound = bound
-	return true
 }
 
-func setIssueStreamStatementTimeout(served *server, timeout time.Duration) bool {
+func setIssueStreamStatementTimeout(served *server, timeout time.Duration) {
 	served.issueStreamStatementTimeout = timeout
-	return true
 }
 
-func setIssueStreamBeforeFetch(served *server, hook func(ctx context.Context, fetch int, tx pgx.Tx) error) bool {
+func setIssueStreamBeforeFetch(served *server, hook func(ctx context.Context, fetch int, tx pgx.Tx) error) {
 	served.issueStreamBeforeFetch = hook
-	return true
 }
 
 func readIssuesByKey(ctx context.Context, tx pgx.Tx, keys []string, moved bool) ([]displaymodel.IssueSummary, error) {

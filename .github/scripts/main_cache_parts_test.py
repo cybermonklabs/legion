@@ -350,9 +350,9 @@ class MainCacheWorkflowTest(unittest.TestCase):
     def test_a_pull_request_runs_its_small_tests_between_two_builds(self):
         selection, _ = self.select()
         for event, want in (
-            ("pull_request", ["build small 64", "test small 8", "build  64"]),
-            ("push", ["build  64", "test small 8"]),
-            (None, ["build  64", "test small 8"]),
+            ("pull_request", ["build small 100", "test small 8", "build  100"]),
+            ("push", ["build  100", "test small 8"]),
+            (None, ["build  100", "test small 8"]),
         ):
             with self.subTest(event=event):
                 _, machine = self.take(selection, "rest", event=event)
