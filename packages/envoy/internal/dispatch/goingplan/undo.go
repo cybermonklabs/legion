@@ -18,6 +18,9 @@ type UndoField struct {
 	OK      bool        `json:"ok"`
 	By      *UndoWriter `json:"by,omitempty"`
 	Message string      `json:"message"`
+	// Reached names the agents and roles that a deleted comment had already been sent to, as the
+	// delete read its delivery attempts.
+	Reached []string `json:"reached,omitempty"`
 }
 
 type UndoLine struct {

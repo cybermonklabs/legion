@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A command-bar plan row names an agent by the title the agent list shows the person, and only for an agent the person may see; two agents with the same title are told apart by role, by the issue, or by the session ID."
+time: 2026-12-29T05:25:06Z
+custom:
+  Issue: INFRA-1588

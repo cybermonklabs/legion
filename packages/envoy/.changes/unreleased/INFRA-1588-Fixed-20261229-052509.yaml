@@ -1,0 +1,5 @@
+kind: Fixed
+body: "When a review changes a value that a comment or message of the plan speaks of, the plan goes back to waiting with the edit kept, and the comment or message is marked so the person approves its words again."
+time: 2026-12-29T05:25:09Z
+custom:
+  Issue: INFRA-1588

@@ -1,0 +1,5 @@
+kind: Fixed
+body: "When the person answers the command bar's question about an agent's issue and still means several issues, the message goes on the first one with a line that says so, instead of the bar asking again; an agent with no title is named by its session ID."
+time: 2026-12-29T05:25:15Z
+custom:
+  Issue: INFRA-1588

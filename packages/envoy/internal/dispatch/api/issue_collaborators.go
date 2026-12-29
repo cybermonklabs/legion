@@ -134,26 +134,10 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 		return issueCollaborators{}, err
 	}
 	defer tx.Rollback(ctx)
-	var assignee *string
-	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
-		return issueCollaborators{}, err
-	}
-	people := map[string]*collaboratorTally{}
-	sessions := map[string]*collaboratorTally{}
-	held := collaboratorRoleHolders{}
-	if assignee != nil {
-		if login := model.CanonicalLogin(*assignee); login != "" {
-			tallyOf(people, login).add(reasonAssignee, nil)
-		}
-	}
-	if err := tallyCollaboratorEvents(ctx, tx, key, people, sessions, held); err != nil {
-		return issueCollaborators{}, err
-	}
-	stored, _, err := readIssueRoleHolderSet(ctx, tx, key)
+	people, sessions, held, err := tallyIssueCollaborators(ctx, tx, key)
 	if err != nil {
-		return issueCollaborators{}, fmt.Errorf("read issue role holders by session: %w", err)
+		return issueCollaborators{}, err
 	}
-	held.addStored(stored.Holders...)
 	if err := tx.Commit(ctx); err != nil {
 		return issueCollaborators{}, err
 	}
@@ -167,6 +151,31 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 		Agents:         agents,
 		LegionRegistry: legionRegistryOK,
 	}, nil
+}
+
+// tallyIssueCollaborators tallies, through q, the people and agent sessions of an issue, and its role holders.
+func tallyIssueCollaborators(ctx context.Context, q queryer, key string) (people, sessions map[string]*collaboratorTally, held collaboratorRoleHolders, err error) {
+	var assignee *string
+	if err := q.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
+		return nil, nil, nil, err
+	}
+	people = map[string]*collaboratorTally{}
+	sessions = map[string]*collaboratorTally{}
+	held = collaboratorRoleHolders{}
+	if assignee != nil {
+		if login := model.CanonicalLogin(*assignee); login != "" {
+			tallyOf(people, login).add(reasonAssignee, nil)
+		}
+	}
+	if err := tallyCollaboratorEvents(ctx, q, key, people, sessions, held); err != nil {
+		return nil, nil, nil, err
+	}
+	stored, _, err := readIssueRoleHolderSet(ctx, q, key)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("read issue role holders by session: %w", err)
+	}
+	held.addStored(stored.Holders...)
+	return people, sessions, held, nil
 }
 
 func tallyCollaboratorEvents(
@@ -305,9 +314,9 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 	return agents
 }
 
-func (s *server) collaboratorAgents(
-	ctx context.Context, sessions map[string]*collaboratorTally, roleHolderAgents []collaboratorLegionAgent,
-) ([]collaboratorAgent, error) {
+// chooseCollaboratorAgents orders an issue's agent sessions: the role holders first, each session
+// once with its current or newest holding, then the other sessions, the latest first.
+func chooseCollaboratorAgents(sessions map[string]*collaboratorTally, roleHolderAgents []collaboratorLegionAgent) []collaboratorAgent {
 	chosen := make(map[string]int, len(roleHolderAgents))
 	for index, entry := range roleHolderAgents {
 		prev, seen := chosen[entry.sessionID]
@@ -341,6 +350,13 @@ func (s *server) collaboratorAgents(
 	for _, id := range others {
 		agents = append(agents, newCollaboratorAgent(id, sessions[id]))
 	}
+	return agents
+}
+
+func (s *server) collaboratorAgents(
+	ctx context.Context, sessions map[string]*collaboratorTally, roleHolderAgents []collaboratorLegionAgent,
+) ([]collaboratorAgent, error) {
+	agents := chooseCollaboratorAgents(sessions, roleHolderAgents)
 	ids := make([]string, len(agents))
 	for index, agent := range agents {
 		ids[index] = agent.SessionID

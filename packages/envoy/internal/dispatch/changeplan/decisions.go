@@ -946,7 +946,7 @@ func (p *planner) createValues() error {
 		switch person := stated("assignee"); person {
 		case nobody, "":
 		case unassigned:
-			if err := p.source.Note(p.ctx, "Left out: “"+issue.Title+"” goes to you, since a new issue always goes to somebody"); err != nil {
+			if err := p.leftOut("“" + issue.Title + "” goes to you, since a new issue always goes to somebody"); err != nil {
 				return err
 			}
 		default:
