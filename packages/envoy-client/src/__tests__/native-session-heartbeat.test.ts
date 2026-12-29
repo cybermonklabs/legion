@@ -1,8 +1,30 @@
 import { expect, test } from "bun:test";
-import { heartbeatFence, status } from "../native/session";
-import { copy, list, page, Rig } from "./native-session.test";
-import { ack, currentReceipt, idle, messages, reconnect } from "./native-session-cases.test";
-import { known } from "./native-session-step.test";
+import { heartbeatFence, heartbeatMail, status } from "../native/session";
+import { ask } from "../native/wait";
+import {
+  ack,
+  copy,
+  currentReceipt,
+  idle,
+  known,
+  list,
+  messages,
+  page,
+  Rig,
+  reconnect,
+  session,
+} from "./native-session.test";
+
+test("HB1: a stationary handled place does not itself request mail", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3)]));
+  for (let now = 90_000; now <= 3_600_000; now += 90_000) {
+    rig
+      .advance(now)
+      .event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(3n) })
+      .run();
+  }
+  expect(rig.calls("mail")).toHaveLength(1);
+});
 
 for (const long of [false, true]) {
   test(`HB2: ${long ? "an hour" : "two answers"} of unknown mail observes named beat times without blocking presence`, () => {
@@ -38,6 +60,18 @@ for (const long of [false, true]) {
   });
 }
 
+test("HB2: an unknown mail answer tells the heartbeat its named next time", () => {
+  const rig = new Rig().start().answer("mail", page());
+  rig
+    .event({
+      kind: "heartbeat",
+      fence: heartbeatFence(rig.state),
+      mail: { state: "unknown", retry_after_ms: 3000 },
+    })
+    .run();
+  expect(rig.acts.filter((act) => act.kind === "beat-by")).toEqual([{ kind: "beat-by", at: 3000 }]);
+});
+
 test("HB3: service outage delays receipts and topic changes but admits live mail", () => {
   const rig = idle();
   rig.event({ kind: "changes", changes: [{ id: "x", topic: "T", kind: "follow" }] }).run();
@@ -65,6 +99,13 @@ test("HB3: service outage delays receipts and topic changes but admits live mail
     refused: [],
   });
   expect(rig.state.attempts.filter((act) => act.kind === "receipt")).toHaveLength(0);
+});
+
+test("HB4: reconnect retries an unreadable call immediately rather than keeping its local pause", () => {
+  const rig = new Rig().start();
+  rig.event({ kind: "malformed", call: rig.last("mail").call }).run();
+  reconnect(rig);
+  expect(rig.calls("mail")).toHaveLength(2);
 });
 
 for (const lane of ["mail", "receipt"] as const) {
@@ -101,6 +142,20 @@ for (const lane of ["mail", "receipt"] as const) {
     expect(rig.calls(lane)).toHaveLength(after + 2);
   });
 }
+
+test("HB4: session calls use the shared wait with a 30 second ceiling", () => {
+  let wait = ask(1, 0, () => 0, undefined, 30_000);
+  const pauses = [wait.until];
+  for (let call = 2; call <= 5; call++) {
+    const now = wait.until;
+    wait = ask(call, now, () => 0, wait, 30_000);
+    pauses.push(wait.until - now);
+  }
+  expect(pauses).toEqual([5000, 10000, 20000, 30000, 30000]);
+  let role = ask(1, 0, () => 0);
+  for (let call = 2; call <= 5; call++) role = ask(call, role.until, () => 0, role);
+  expect(role.until).toBe(83_000);
+});
 
 test("HB5: mail thirty-day and receipt ten-millisecond named waits clamp on the wire", () => {
   const rig = idle()
@@ -139,6 +194,54 @@ test("HB5: mail thirty-day and receipt ten-millisecond named waits clamp on the 
   expect(rig.calls("mail")).toHaveLength(reads + 1);
 });
 
+test("HB5: another mailbox does not shorten a named mail wait", () => {
+  const rig = new Rig().start();
+  const first = rig.last("mail");
+  rig
+    .event({
+      kind: "answer",
+      call: first.call,
+      answer: { request_id: "first", refusal: { code: "unavailable", retry_after_ms: 20_000 } },
+    })
+    .run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+  rig
+    .event({
+      kind: "heartbeat",
+      fence: heartbeatFence(rig.state),
+      mail: { ...known(1n), mailbox_id: "m2" },
+    })
+    .run();
+  expect(rig.calls("mail")).toHaveLength(1);
+  rig.advance(19_999);
+  expect(rig.calls("mail")).toHaveLength(1);
+  rig.advance(20_000);
+  expect(rig.calls("mail")).toHaveLength(2);
+  expect(rig.last("mail").request).toEqual({
+    verb: "mail",
+    request: { mailbox_id: "m2", reach: 1n, after: new Map() },
+  });
+});
+
+test("HB6: at_host reports only copies actually given, never a buffered page end", () => {
+  const rig = new Rig(2).start().answer("mail", page([copy(1), copy(2), copy(3), copy(4)]));
+  expect(heartbeatMail(rig.state)).toEqual({ mailbox_id: "m1", at_host: new Map([[session, 2n]]) });
+});
+
+test("HB7: the first put-off time survives repeated connection changes", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1)]));
+  rig.word("m1", "not-now");
+  for (const now of [50_000, 100_000]) {
+    rig.now = now;
+    reconnect(rig).answer("mail", page([copy(1)]));
+    rig.word("m1", "not-now");
+  }
+  rig.advance(120_000);
+  expect(
+    rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-silent")
+  ).toEqual([{ kind: "tell", notice: { kind: "mail-silent", since: 0 } }]);
+});
+
 test("HB7: unacknowledged reads keep the first standstill time through connection changes", () => {
   const rig = new Rig().start();
   for (const now of [50_000, 100_000, 150_000, 200_000]) {
@@ -148,6 +251,41 @@ test("HB7: unacknowledged reads keep the first standstill time through connectio
   expect(
     rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-silent")
   ).toEqual([{ kind: "tell", notice: { kind: "mail-silent", since: 0 } }]);
+});
+
+test("HB7: without rights an unanswered read does not count as standing mail", () => {
+  const rig = new Rig().start().event({ kind: "no-rights" }).run();
+  rig.advance(120_000);
+  expect(
+    rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-silent")
+  ).toEqual([]);
+});
+
+test("HB7: no-rights suppresses the mail watch until rights return", () => {
+  const rig = idle().event({ kind: "no-rights" }).run();
+  rig.advance(120_000);
+  expect(
+    rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-silent")
+  ).toHaveLength(0);
+});
+
+test("HB8: status distinguishes live delivery, pages, read reasons and movement", () => {
+  const rig = idle();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(2n) })
+    .run()
+    .answer("mail", page([copy(1), copy(2)]));
+  rig.word("m1", "handled").word("m2", "handled");
+  ack(rig);
+  ack(rig);
+  rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(3) } }).run();
+  expect(status(rig.state)).toMatchObject({
+    live: 1,
+    page: 2,
+    reads: { "from-place": 1, reach: 1 },
+    movedAt: 0,
+    answered: { seq: 2n },
+  });
 });
 
 test("HB8: five missed live deliveries and three restored live copies have separate counters", () => {
@@ -169,4 +307,21 @@ test("HB8: five missed live deliveries and three restored live copies have separ
   for (let n = 6; n <= 8; n++)
     rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(n) } }).run();
   expect(status(rig.state)).toMatchObject({ page: 5, live: 3 });
+});
+
+test("HB9: unreadable heartbeat mail stands still without asking before the regular beat", () => {
+  const rig = new Rig()
+    .start()
+    .answer("mail", page())
+    .answer("receipt", {
+      mailbox_id: "m1",
+      log_id: "l1",
+      places: new Map([[session, { seq: 0n, log_seq: 0n, log_id: "l1" }]]),
+    });
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state) }).run();
+  rig.advance(120_000);
+  expect(rig.acts.filter((act) => act.kind === "beat-by")).toEqual([]);
+  expect(rig.acts).toContainEqual({ kind: "tell", notice: { kind: "mail-silent", since: 0 } });
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known() }).run();
+  expect(rig.acts).toContainEqual({ kind: "tell", notice: { kind: "mail-answers" } });
 });

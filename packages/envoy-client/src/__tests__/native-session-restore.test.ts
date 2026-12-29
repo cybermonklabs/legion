@@ -1,19 +1,70 @@
 import { expect, test } from "bun:test";
 import { heartbeatFence } from "../native/session";
-import { copy, list, page, Rig, session } from "./native-session.test";
-import { ack, currentReceipt, idle, messages } from "./native-session-cases.test";
-import { known } from "./native-session-step.test";
-import { withOptions } from "./native-session-topics.test";
+import {
+  ack,
+  copy,
+  currentReceipt,
+  idle,
+  known,
+  list,
+  messages,
+  page,
+  Rig,
+  STORED,
+  session,
+  withOptions,
+} from "./native-session.test";
 
-test("RI2: rights reveal a lower hidden id without redelivering open or handled ids", () => {
-  const rig = new Rig().start().answer("mail", page([copy(5), copy(7), copy(8)]));
-  rig.word("m7", "handled").word("m8", "handled");
-  rig.event({ kind: "rights" }).event({ kind: "up" }).run();
+test("LO1: an unanswered refusal follows its id to the restored number, not the reused old number", () => {
+  const rig = new Rig().start().answer("mail", page([copy(5)]));
+  rig.word("m5", "never");
   rig
-    .answer("list", { status: "stored", list, added: [], refused: [] })
-    .answer("mail", page([copy(5), copy(6), copy(7), copy(8)]));
-  expect(messages(rig)).toEqual(["m5", "m7", "m8", "m6"]);
+    .event({
+      kind: "heartbeat",
+      fence: heartbeatFence(rig.state),
+      mail: { ...known(), mailbox_id: "m2", newest: new Map([[session, 8n]]) },
+    })
+    .run();
+  const before = rig.calls("refuse").length;
+  rig.answer(
+    "mail",
+    page([copy(5, { message_id: "other" }), copy(8, { message_id: "m5" })], 8n, {
+      mailbox_id: "m2",
+    })
+  );
+  expect(messages(rig)).toEqual(["m5", "other"]);
+  expect(rig.calls("refuse")).toHaveLength(before + 1);
+  expect(rig.last("refuse").request).toMatchObject({
+    verb: "refuse",
+    request: { mailbox_id: "m2", seq: 8n, reason: { kind: "host_refused" } },
+  });
 });
+
+for (const answeredBeforePage of [true, false]) {
+  test(`LO1: a host refusal after the mailbox moves ${answeredBeforePage ? "waits for the new page" : "uses a copy already on the new page"}`, () => {
+    const rig = new Rig().start().answer("mail", page([copy(2), copy(3)]));
+    rig
+      .event({
+        kind: "live",
+        own: true,
+        live: { mailbox_id: "m2", copy: copy(8, { message_id: "m2" }) },
+      })
+      .run();
+    if (answeredBeforePage) rig.word("m2", "never");
+    expect(rig.calls("refuse")).toHaveLength(0);
+    rig.answer("mail", page([copy(8, { message_id: "m2" })], 8n, { mailbox_id: "m2" }));
+    if (!answeredBeforePage) rig.word("m2", "never");
+    expect(messages(rig)).toEqual(["m2", "m3"]);
+    expect(rig.calls("refuse")).toHaveLength(1);
+    expect(rig.last("refuse").request).toEqual({
+      verb: "refuse",
+      request: { mailbox_id: "m2", session, seq: 8n, reason: { kind: "host_refused" } },
+    });
+    rig.answer("refuse", { status: "refused" });
+    if (rig.state.attempts.some(({ kind }) => kind === "receipt")) ack(rig);
+    expect(currentReceipt(rig).places.get(session)?.seq).toBe(8n);
+  });
+}
 
 test("LO1: five open and two handled copies take restored numbers without duplicate host calls", () => {
   const rig = new Rig()
@@ -128,6 +179,49 @@ test("LO7: a lower first list in a restored log admits otherwise-next live mail"
     })
     .run();
   expect(messages(rig)).toEqual(["m1"]);
+});
+
+test("LO8: a receipt keeps an old-log place beside a newer-log handled id", () => {
+  const rig = new Rig().start().answer("mail", page([copy(5), copy(6), copy(7, { log_id: "l2" })]));
+  rig.word("m7", "handled");
+  ack(rig);
+  rig.word("m5", "handled");
+  expect(currentReceipt(rig).places.get(session)).toEqual({ seq: 5n, log_seq: 50n, log_id: "l1" });
+  expect(rig.state.handledAnswered).toMatchObject({ message_id: "m7", log_id: "l2" });
+});
+
+test("LO8: a live copy of the new log is receipted beside the old log's own place", () => {
+  const rig = new Rig().start().answer("mail", page([copy(5), copy(6)]));
+  const l2 = { ...list, log_id: "l2", list_seq: 3n };
+  rig
+    .event({
+      kind: "live",
+      own: true,
+      live: { mailbox_id: "m1", copy: copy(7, { log_id: "l2", log_seq: 3n, list_seq: 3n }) },
+    })
+    .run();
+  rig.answer("list", { ...STORED, list: l2 });
+  const seven = copy(7, { log_id: "l2", log_seq: 3n, list_seq: 3n });
+  rig.answer(
+    "mail",
+    page([copy(5), copy(6), seven], 7n, {
+      log_id: "l2",
+      through: new Map([[session, { seq: 7n, log_seq: 3n, log_id: "l2" }]]),
+    })
+  );
+  expect(messages(rig)).toEqual(["m5", "m6", "m7"]);
+  rig.word("m5", "handled");
+  expect(currentReceipt(rig).places.get(session)).toEqual({ seq: 5n, log_seq: 50n, log_id: "l1" });
+  ack(rig);
+  rig.word("m7", "handled");
+  expect(currentReceipt(rig).handled).toMatchObject({
+    message_id: "m7",
+    log_seq: 3n,
+    log_id: "l2",
+  });
+  ack(rig);
+  rig.word("m6", "handled");
+  expect(currentReceipt(rig).places.get(session)).toEqual({ seq: 7n, log_seq: 3n, log_id: "l2" });
 });
 
 test("LO9: replaces_wanted signs in once without a host change or predecessor name", () => {

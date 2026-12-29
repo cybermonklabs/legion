@@ -1,7 +1,49 @@
 import { expect, test } from "bun:test";
+import { agentInputSubject } from "@legion/contracts/envoy-native";
 import { envelopeText } from "../../test/native/envelope-text";
-import { copy, page, Rig } from "./native-session.test";
-import { ack, currentReceipt, messages, reconnect } from "./native-session-cases.test";
+import {
+  ack,
+  copy,
+  currentReceipt,
+  messages,
+  page,
+  Rig,
+  reconnect,
+  session,
+} from "./native-session.test";
+
+const other = "01a2679b-d3f9-7552-956c-c99340dccb93";
+
+const subjects = [
+  ["own", agentInputSubject("acme", session, "instruction"), undefined],
+  ["other_session", agentInputSubject("acme", other, "instruction"), "other_session"],
+  ["project_mismatch", agentInputSubject("else", session, "instruction"), "project_mismatch"],
+  ["malformed", `notifications.legion.acme.input.v1.${session}`, "malformed"],
+  [
+    "unsupported_version",
+    `notifications.legion.acme.input.v2.${session}.instruction`,
+    "unsupported_version_or_kind",
+  ],
+  [
+    "unsupported_kind",
+    `notifications.legion.acme.input.v1.${session}.future`,
+    "unsupported_version_or_kind",
+  ],
+] as const;
+
+test("NF1: one unreadable copy among four is refused alone and the other three reach the host", () => {
+  const bad = copy(2, { kind: "unreadable", word: "message", fault: "publisher" });
+  const rig = new Rig().start().answer("mail", page([copy(1), bad, copy(3), copy(4)]));
+  expect(messages(rig)).toEqual(["m1", "m3", "m4"]);
+  const word = rig.given().find((act) => act.kind === "give" && act.item.kind === "unreadable");
+  if (word?.kind !== "give") throw new Error("no word about the unreadable copy");
+  expect(rig.calls("refuse")).toHaveLength(0);
+  rig.event({ kind: "word", call: word.call, word: "handled" }).run();
+  expect(rig.calls("refuse")).toHaveLength(1);
+  expect(rig.last("refuse").request).toMatchObject({
+    request: { seq: 2n, reason: { kind: "unreadable" } },
+  });
+});
 
 for (const source of ["page", "live"] as const) {
   test(`NF1: ${source} unreadable words precede refusals and a lost refusal answer never retells them`, () => {
@@ -104,19 +146,42 @@ for (const source of ["page", "live"] as const) {
   });
 }
 
-test("RC12: a refused unreadable copy never replaces the host's actual handled id", () => {
-  const rig = new Rig()
-    .start()
-    .answer("mail", page([copy(5), copy(6, { kind: "newer_format", word: "future" })]));
-  rig.word("m5", "handled");
-  const act = rig.given().find((act) => act.kind === "give" && act.item.kind === "unreadable");
-  if (act?.kind !== "give") throw new Error("word missing");
-  rig
-    .event({ kind: "word", call: act.call, word: "handled" })
-    .run()
-    .answer("refuse", { status: "refused" });
-  ack(rig);
-  expect(currentReceipt(rig).handled?.message_id ?? rig.state.handledAnswered?.message_id).toBe(
-    "m5"
-  );
-});
+for (const source of ["page", "live"] as const) {
+  for (const [name, origin_subject, reason] of subjects) {
+    test(`NF3: ${source} ${name} instruction is judged alone between ordinary messages`, () => {
+      const copies = [copy(1), copy(2, { origin_subject }), copy(3)];
+      const rig = new Rig().start();
+      if (source === "page") rig.answer("mail", page(copies));
+      else {
+        rig.answer("mail", page());
+        ack(rig);
+        for (const mail of copies)
+          rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: mail } }).run();
+      }
+      if (reason === undefined) {
+        expect(messages(rig)).toEqual(["m1", "m2", "m3"]);
+        expect(rig.calls("refuse")).toHaveLength(0);
+        return;
+      }
+      expect(messages(rig)).toEqual(["m1", "m3"]);
+      expect(rig.last("refuse").request).toEqual({
+        verb: "refuse",
+        request: {
+          mailbox_id: "m1",
+          session,
+          seq: 2n,
+          reason: { kind: "agent_input_refused", case: reason },
+        },
+      });
+      const lines = rig.acts.filter((act) => act.kind === "line" && act.messageId === "m2");
+      expect(lines).toHaveLength(1);
+      expect(JSON.stringify(lines)).not.toContain("body");
+      rig.word("m1", "handled").word("m3", "handled");
+      expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
+      ack(rig);
+      rig.answer("refuse", { status: "refused" });
+      ack(rig);
+      expect(currentReceipt(rig).places.get(session)?.seq).toBe(3n);
+    });
+  }
+}

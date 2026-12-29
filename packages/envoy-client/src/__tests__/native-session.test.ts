@@ -1,15 +1,24 @@
 import { expect, test } from "bun:test";
-import type { SessionList, SessionMailCopy, SessionMailPage } from "@legion/contracts/envoy-native";
+import type {
+  HeartbeatMail,
+  SessionList,
+  SessionMailCopy,
+  SessionMailGap,
+  SessionMailPage,
+} from "@legion/contracts/envoy-native";
 import { envelopeText } from "../../test/native/envelope-text";
+import type { SessionMailOptions } from "../native/follows";
 import {
   newSession,
   type Session,
   type SessionAct,
   type SessionEvent,
   step,
+  textOf,
 } from "../native/session";
 
 const session = "01a267a6-17fb-7979-a5bc-036fb89fb69a";
+
 const list: SessionList = {
   log_id: "l1",
   list_seq: 1n,
@@ -18,6 +27,7 @@ const list: SessionList = {
   leaves_out: [],
   taken_off: new Map(),
 };
+
 const copy = (seq: number, change: Partial<SessionMailCopy> = {}): SessionMailCopy =>
   ({
     session,
@@ -37,6 +47,7 @@ const copy = (seq: number, change: Partial<SessionMailCopy> = {}): SessionMailCo
     body: envelopeText(`m${seq}`),
     ...change,
   }) as SessionMailCopy;
+
 const page = (
   copies: readonly SessionMailCopy[] = [],
   through = copies.at(-1)?.seq ?? 0n,
@@ -119,67 +130,105 @@ class Rig {
   }
 }
 
-test("FO1: presence readiness is followed by sign-in alone and then the first read", () => {
-  const rig = new Rig().event({ kind: "time" });
-  expect(rig.calls("list")).toHaveLength(0);
-  rig.event({ kind: "up" }).run();
-  expect(rig.calls("mail")).toHaveLength(0);
-  expect(rig.last("list").request).toMatchObject({
-    verb: "list",
-    request: { start: true, add: [], whole: false },
+const STORED = { status: "stored", list, added: [], refused: [] };
+
+const zero = { seq: 0n, log_seq: 0n, log_id: "l1" };
+
+const idle = (limit = 16) =>
+  new Rig(limit)
+    .start()
+    .answer("mail", page())
+    .answer("receipt", { mailbox_id: "m1", log_id: "l1", places: new Map([[session, zero]]) });
+
+const messages = (rig: Rig) =>
+  rig
+    .given()
+    .flatMap((act) =>
+      act.kind === "give" && act.item.kind === "message" ? [act.item.mail.message_id] : []
+    );
+
+const currentReceipt = (rig: Rig) => {
+  const act = rig.last("receipt");
+  if (act.request.verb !== "receipt") throw new Error("not receipt");
+  return act.request.request;
+};
+
+const ack = (rig: Rig) => {
+  const receipt = currentReceipt(rig);
+  return rig.answer("receipt", {
+    mailbox_id: receipt.mailbox_id,
+    log_id: receipt.log_id,
+    places: receipt.places,
   });
-  rig.answer("list", { status: "stored", list, added: [], refused: [] });
-  expect(rig.acts.some((act) => act.kind === "ready")).toBe(true);
-  expect(rig.last("mail").request).toMatchObject({ verb: "mail", request: { after: new Map() } });
+};
+
+const gap = (since = 10): SessionMailGap => ({ kind: "lost", session, mailbox_id: "m1", since });
+
+const giveGap = (rig: Rig, word: "handled" | "not-now" | "never") => {
+  const act = rig
+    .given()
+    .filter((act) => act.kind === "give" && act.item.kind === "gap")
+    .at(-1);
+  if (act?.kind !== "give") throw new Error("no gap");
+  return rig.event({ kind: "word", call: act.call, word }).run();
+};
+
+const reconnect = (rig: Rig) => rig.event({ kind: "down" }).event({ kind: "up" }).run();
+
+const known = (newest = 0n): Extract<HeartbeatMail, { state: "known" }> => ({
+  state: "known",
+  mailbox_id: "m1",
+  log_id: "l1",
+  list_seq: 1n,
+  newest: new Map([[session, newest]]),
+  taken_off: new Map(),
+  gaps: false,
+  given_again: false,
+  replaces_wanted: false,
 });
 
-test("LV1: consecutive live copies are given without reading each one", () => {
-  const rig = new Rig().start().answer("mail", page());
-  for (const seq of [1, 2, 3])
-    rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(seq) } }).run();
-  expect(
-    rig
-      .given()
-      .map((act) =>
-        act.kind === "give" && act.item.kind === "message" ? act.item.mail.message_id : "other"
-      )
-  ).toEqual(["m1", "m2", "m3"]);
-  expect(rig.calls("mail")).toHaveLength(1);
+function withOptions(options: SessionMailOptions): Rig {
+  const rig = new Rig();
+  rig.state = newSession({ session, options, capabilities: ["steer"] });
+  return rig;
+}
+
+function saves(rig: Rig) {
+  return rig.acts.filter((act) => act.kind === "save");
+}
+
+function saveAll(rig: Rig): void {
+  while (rig.state.saving !== undefined) {
+    const id = rig.state.saving.id;
+    rig.event({ kind: "saved", id }).run();
+  }
+}
+
+test("state text is canonical for maps and sets and contains no functions", () => {
+  const state = newSession({ session, capabilities: [], options: { changes: [], isNew: false } });
+  const a = { ...state, unfit: new Set(["mail", "list"] as const) };
+  const b = { ...state, unfit: new Set(["list", "mail"] as const) };
+  expect(textOf(a)).toBe(textOf(b));
+  expect(textOf(state)).toContain('"bigint":"0"');
 });
 
-test("LV7: live mail before the first page is discarded and remembered as reach", () => {
-  const rig = new Rig().start();
-  rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(1) } }).run();
-  expect(rig.given()).toEqual([]);
-  rig.answer("mail", page([copy(1)]));
-  expect(rig.given()).toHaveLength(1);
-});
-
-test("RC14: an empty visible page is receipted immediately with its own through", () => {
-  const rig = new Rig().start().answer("mail", page([], 43n));
-  expect(rig.calls("receipt")).toHaveLength(1);
-  expect(rig.last("receipt").request).toMatchObject({
-    verb: "receipt",
-    request: {
-      handled: null,
-      places: new Map([[session, { seq: 43n, log_seq: 430n, log_id: "l1" }]]),
-    },
-  });
-});
-
-test("RC1: a receipt cannot pass an open copy and handled can lie beyond the place", () => {
-  const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3)]));
-  rig.word("m3", "handled");
-  expect(rig.last("receipt").request).toMatchObject({
-    verb: "receipt",
-    request: { places: new Map(), handled: { message_id: "m3", log_seq: 30n, log_id: "l1" } },
-  });
-  rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places: new Map() });
-  rig.word("m1", "handled");
-  expect(rig.last("receipt").request).toMatchObject({
-    verb: "receipt",
-    request: { places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]) },
-  });
-});
-
-export { copy, list, page, Rig, session };
+export {
+  ack,
+  copy,
+  currentReceipt,
+  gap,
+  giveGap,
+  idle,
+  known,
+  list,
+  messages,
+  page,
+  Rig,
+  reconnect,
+  STORED,
+  saveAll,
+  saves,
+  session,
+  withOptions,
+  zero,
+};
