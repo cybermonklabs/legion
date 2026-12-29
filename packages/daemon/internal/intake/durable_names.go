@@ -420,7 +420,6 @@ func (d *durableNames) again(ctx context.Context, physical string) (jetstream.Co
 		return nil, err
 	}
 	consumer, err := js.Consumer(ctx, notificationStream, physical)
-	eventline.APIError("durableNames.again", "CONSUMER.INFO", err)
 	return consumer, err
 }
 

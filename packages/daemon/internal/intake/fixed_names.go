@@ -45,7 +45,6 @@ func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig)
 
 func (f *fixedNaming) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
 	consumer, err := f.stream.Consumer(ctx, physical)
-	eventline.APIError("fixedNaming.again", "CONSUMER.INFO", err)
 	return consumer, err
 }
 

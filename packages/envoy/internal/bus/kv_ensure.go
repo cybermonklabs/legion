@@ -295,7 +295,6 @@ func RaiseMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext,
 	read := stream + " STREAM.INFO"
 	enough := func(config *nats.StreamConfig) bool { return config.MaxAge == 0 || config.MaxAge >= age }
 	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
-	eventline.APIError("RaiseMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("raise %s's max age: %w", stream, namedRequest(read, err))
 	}
