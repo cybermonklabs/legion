@@ -72,10 +72,16 @@ func jsRequest(t *testing.T, conn *natsgo.Conn, subject string, body []byte) (*n
 
 func jsExchange(t *testing.T, conn *natsgo.Conn, subject string, body []byte) (*natsgo.Msg, error) {
 	t.Helper()
-	sub, err := jsSend(t, conn, subject, body)
+	inbox := conn.NewInbox()
+	sub, err := conn.SubscribeSync(inbox)
+	require.NoError(t, err)
 	defer func() { _ = sub.Unsubscribe() }()
-	if err != nil {
-		return nil, err
+	before := conn.LastError()
+	require.NoError(t, conn.PublishRequest(subject, inbox, body))
+	require.NoError(t, conn.Flush())
+	after := conn.LastError()
+	if v, ok := violationOf(after); ok && after != before && v == (violation{operation: "Publish", subject: subject}) {
+		return nil, after
 	}
 	msg, err := sub.NextMsgWithContext(testwait.Context(t))
 	if errors.Is(err, natsgo.ErrNoResponders) {
@@ -86,46 +92,6 @@ func jsExchange(t *testing.T, conn *natsgo.Conn, subject string, body []byte) (*
 		return msg, apiErr
 	}
 	return msg, nil
-}
-
-func jsSend(t *testing.T, conn *natsgo.Conn, subject string, body []byte) (*natsgo.Subscription, error) {
-	t.Helper()
-	inbox := conn.NewInbox()
-	sub, err := conn.SubscribeSync(inbox)
-	require.NoError(t, err)
-	before := conn.LastError()
-	require.NoError(t, conn.PublishRequest(subject, inbox, body))
-	require.NoError(t, conn.Flush())
-	after := conn.LastError()
-	if v, ok := violationOf(after); ok && after != before && v == (violation{operation: "Publish", subject: subject}) {
-		return sub, after
-	}
-	return sub, nil
-}
-
-func requireWholeBatch(t *testing.T, conn *natsgo.Conn, subject string, keys []string) []*natsgo.Msg {
-	t.Helper()
-	body, err := json.Marshal(map[string][]string{"multi_last": keys})
-	require.NoError(t, err)
-	sub, err := jsSend(t, conn, subject, body)
-	defer func() { _ = sub.Unsubscribe() }()
-	require.NoError(t, err, "%s was refused", subject)
-	ctx := testwait.Context(t)
-	var messages []*natsgo.Msg
-	var subjects []string
-	for range keys {
-		msg, err := sub.NextMsgWithContext(ctx)
-		require.NoError(t, err, "a message of %s's batch was lost", subject)
-		messages = append(messages, msg)
-		subjects = append(subjects, msg.Header.Get("Nats-Subject"))
-	}
-	require.ElementsMatch(t, keys, subjects, "the messages of %s's batch", subject)
-	end, err := sub.NextMsgWithContext(ctx)
-	require.NoError(t, err, "the end of %s's batch was lost", subject)
-	require.Empty(t, end.Data)
-	require.Equal(t, "204", end.Header.Get("Status"), "the end of %s's batch", subject)
-	require.Equal(t, "0", end.Header.Get("Nats-Num-Pending"), "the messages that %s's batch left out", subject)
-	return messages
 }
 
 func apiErrorOf(msg *natsgo.Msg) *jetstream.APIError {

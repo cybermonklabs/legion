@@ -1095,10 +1095,14 @@ type Config struct {
 	// entries by its list, never with its text.
 	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
-	// listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread,
+	// listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
 	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
 	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
 	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
+	// broker-wake publishes only notifications.envoy.brokerwake.* and subscribes only
+	// _INBOX_envoy._broker_wake.> (natsgrant.BrokerWake). Its entry takes no machine id and requires *.
+	// Each broker account needs its own broker-wake/-/* entry. Without one, no broker wake user
+	// is admitted;
 	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
 	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
 	// deployment lists one for each account its Legion pods run under; proof-frontier reads only
@@ -1131,11 +1135,6 @@ type Config struct {
 	// takes no machine id and refuses -;
 	// consumer-drill, the one job that manages the drill durable and reads the notification
 	// stream (natsgrant.ConsumerDrill); its entry takes no machine id and requires *;
-	// catchup-store and catchup-answer, the two logins of the read service, whose one account has an
-	// entry of each: the first writes the presences (natsgrant.CatchupStore) and the second answers the
-	// sessions' heartbeats (natsgrant.CatchupAnswer), each asked for by the CONNECT user of its kind's
-	// name (natscred.CatchupStoreUser, natscred.CatchupAnswerUser). They take no machine id and require
-	// * and a Kubernetes ServiceAccount, and a release from before them refuses to start on either;
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;

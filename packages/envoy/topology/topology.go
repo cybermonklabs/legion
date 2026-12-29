@@ -52,8 +52,7 @@ const (
 	// webhook's failed deliveries (internal/dispatch/redeliver), for GitHub's three-day horizon.
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
 	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>, removed
-	// at the one-hour gone horizon by the bucket's age. The listener and the read service of session
-	// heartbeats (cmd/catchup) write it.
+	// at the one-hour gone horizon by the bucket's age. No program of this module opens it.
 	PresenceBucket = "envoy_presence"
 )
 

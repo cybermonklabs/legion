@@ -180,7 +180,6 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 			rig := setupKnownRig(t)
 			rig.stillClock()
 			rig.deps.known = row.known
-			records := keepPresence(t, rig.sessionConsumerRig)
 			for i := range 2 {
 				recorder := httptest.NewRecorder()
 				rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration("ses_completion_degraded", "epoch-1")))
@@ -191,7 +190,6 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 					t.Fatalf("registration answered %s; want the bucket-not-open warning", recorder.Body.String())
 				}
 				requireRegistrationCompletions(t, rig.harness.logs.String(), i+1)
-				records.requireOutcomes(t, "after an accepted registration", int64(i+1), 0, 0)
 			}
 		})
 	}
@@ -251,7 +249,6 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 			t.Parallel()
 			const sessionID = "ses_completion_store"
 			rig := newGateRig(t)
-			records := keepPresence(t, rig.sessionConsumerRig)
 			token := rig.serviceToken(sessionID, gateService)
 			if row.initial {
 				rig.registerOn(t, token, sessionID)
@@ -283,14 +280,12 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 				t.Fatalf("registration did not reach %q:\n%s", row.line, rig.harness.logs.String())
 			}
 			requireRegistrationCompletions(t, rig.harness.logs.String(), row.events)
-			records.requireOutcomes(t, "after "+row.name, int64(row.events), 0, 0)
 		})
 	}
 	t.Run("late principal refusal after admission", func(t *testing.T) {
 		t.Parallel()
 		rig := setupKnownRig(t)
 		rig.stillClock()
-		records := keepPresence(t, rig.sessionConsumerRig)
 		const sessionID = "ses_completion_principal_race"
 		ctx := testwait.Context(t)
 		raced := make(chan error, 1)
@@ -318,7 +313,6 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 			t.Fatalf("registration answered %d (Retry-After %q) %s; want the late principal-fence 503", recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
 		}
 		requireRegistrationCompletions(t, rig.harness.logs.String(), 0)
-		records.requireOutcomes(t, "after a refused registration", 0, 0, 0)
 	})
 	t.Run("late known-session write unanswered", func(t *testing.T) {
 		t.Parallel()
