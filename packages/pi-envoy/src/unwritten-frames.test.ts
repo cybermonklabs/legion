@@ -1050,7 +1050,7 @@ describe("a person's turn a Stop found neither queued nor written", () => {
     const { frames, failures, told } = harness();
     const became: string[] = [];
     let saves = 0;
-    const claim: FrameClaim = {
+    const claim: TurnClaim = {
       ...notingClaim().claim,
       settle: async (outcome) => {
         saves++;
