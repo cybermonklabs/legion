@@ -315,7 +315,12 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 }
 
 func writeSourceNotFound(w http.ResponseWriter, r *http.Request, key, repo string) {
-	writeError(w, r, apicode.SourceNotFound, "no architecture source from "+repo+" configured for "+key)
+	err := sourceNotFoundError(key, repo)
+	writeError(w, r, err.Code, err.Message)
+}
+
+func sourceNotFoundError(key, repo string) *apicode.Refused {
+	return errorf(apicode.SourceNotFound, "no architecture source from %s configured for %s", repo, key)
 }
 
 func sourcePathRepo(r *http.Request) (owner, name string, err error) {

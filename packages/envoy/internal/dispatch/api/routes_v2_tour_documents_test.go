@@ -18,53 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func sameDocumentRow(t *testing.T, v1, v2 map[string]json.RawMessage, members []string) {
-	t.Helper()
-	var versions []model.Version
-	if raw, held := v1["versions"]; held {
-		if err := json.Unmarshal(raw, &versions); err != nil {
-			t.Fatalf("read the /api/v1 versions: %v", err)
-		}
-		var newest *model.Version
-		for index := range versions {
-			if newest == nil || versions[index].Number > newest.Number {
-				newest = &versions[index]
-			}
-		}
-		if newest == nil {
-			t.Fatalf("the /api/v1 read answers no version: %s", v1["versions"])
-		}
-		if got := string(v2["latest_version"]); got != strconv.Itoa(newest.Number) {
-			t.Errorf("the /api/v2 row's latest_version is %s, want %d, the newest of the /api/v1 read's versions", got, newest.Number)
-		}
-		facts := newestVersionFactsOf(t, v2)
-		if facts.At == nil || !facts.At.Equal(newest.CreatedAt) || !reflect.DeepEqual(facts.Size, newest.Size) || *facts.Count != len(versions) {
-			t.Errorf("the /api/v2 row says latest_version_at %s, latest_version_size %s and version_count %s; the /api/v1 read "+
-				"answers %d versions, the newest written at %s storing %v bytes", v2["latest_version_at"], v2["latest_version_size"],
-				v2["version_count"], len(versions), newest.CreatedAt, newest.Size)
-		}
-		if _, still := v2["versions"]; still {
-			t.Errorf("the /api/v2 row carries versions[], which GET /api/v2/artifacts/{id}/versions lists")
-		}
-	}
-	if members == nil {
-		members = make([]string, 0, len(v1))
-		for member := range maps.Keys(v1) {
-			if member != "versions" {
-				members = append(members, member)
-			}
-		}
-	}
-	for _, member := range members {
-		var want, got any
-		_ = json.Unmarshal(v1[member], &want)
-		_ = json.Unmarshal(v2[member], &got)
-		if !reflect.DeepEqual(want, got) {
-			t.Errorf("member %s: the /api/v2 row answers %s, the /api/v1 read %s", member, v2[member], v1[member])
-		}
-	}
-}
-
 type newestVersionFacts struct {
 	Number *int
 	At     *time.Time

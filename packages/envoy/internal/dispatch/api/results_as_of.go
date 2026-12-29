@@ -73,7 +73,7 @@ func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, index in
 	asof.LeaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
 	asof.LeaveOut(ctx, place+"/repo")
 	if ci {
-		asof.LeaveOut(ctx, place+"/ci")
+		asof.LeaveOut(ctx, place+"/ci", place+"/ci_unread")
 	}
 	resultAt := asof.ElementsOf(place + "/results")
 	for number := range check.Results {

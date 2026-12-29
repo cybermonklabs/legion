@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -13,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-const conversationSession = "session-0123456789abcdef"
 
 // A Dispatch from before migration 0071 reads the rows it stores: an artifact an agent's conversation
 // owns has issue_key and project_key both null and ref_key agent/<session id>/<slug>, and every read
