@@ -136,7 +136,7 @@ The third case that the design accepts, a loss of the role service's leases toge
 
 - Each making of the store of marks draws its first number at random, one of 2^52.
   A write that was decided in the store before it names one number there, and the server compares it once, when it arrives.
-  So of L such writes, L / 2^52 fit a key of the next store on average.
+  So the chance that any of L such writes fits a key of the next store is at most L / 2^52.
   The model takes it that none does: the numbers of the marks go on over a loss.
   An owner's act, an operator's end and fan-out's end of a mark can then arrive in the next store, and each is refused there.
   The fault `store-starts-at-one` starts the numbers again.
