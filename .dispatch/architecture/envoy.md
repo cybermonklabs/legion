@@ -26,6 +26,7 @@ depends_on:
   envoy-infra: runtime
   envoy-intake: build
   envoy-listener: build
+  envoy-read-service: build
   pgmigrate: build
   pi-envoy: runtime
   pi-legion: runtime
