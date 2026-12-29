@@ -577,7 +577,7 @@ func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
 		issueEmbeddingText(laterTitle, ""):   angledVector(0.9, 3),
 		"barometer":                          queryVector(),
 	}}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, meaningVectors: NewMeaningVectorResidency()})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, meaningVectorArms: true})
 	ctx := t.Context()
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "VLKA", "name": "Vector A",
