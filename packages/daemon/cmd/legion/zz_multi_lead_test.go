@@ -20,20 +20,60 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// instrumentSessionStartForProof wraps the SessionStart hook command that
-// spawns the channel server (codex-hook.js session-start). It parses
-// hooks.json as JSON, finds the decoded command string, and replaces it
-// with a shell wrapper that writes a marker file to probePath before
-// exec-ing the original command with its original arguments and
-// environment. The marker file is positive evidence that the hook ran.
-func instrumentSessionStartForProof(t *testing.T, pluginDir, probePath string) {
+// channelServerProofFile is the well-known filename the instrumented
+// envoy-channel.js writes inside PLUGIN_DATA when it starts.
+const channelServerProofFile = "channel-server-proof"
+
+// instrumentChannelEntrypoint prepends a one-line marker to the real
+// dist/envoy-channel.js in the unpacked test plugin. When the channel
+// server process starts, the marker writes the PID to
+// PLUGIN_DATA/channel-server-proof (a path the standby process already
+// has in its environment). The original entrypoint code runs unchanged
+// after the marker. This proves dist/envoy-channel.js actually
+// executed, not just that the SessionStart hook ran.
+func instrumentChannelEntrypoint(t *testing.T, pluginDir string) {
+	t.Helper()
+	entrypoint := filepath.Join(pluginDir, "dist", "envoy-channel.js")
+	original, err := os.ReadFile(entrypoint)
+	if err != nil {
+		t.Fatalf("read envoy-channel.js: %v", err)
+	}
+	if len(original) == 0 {
+		t.Fatal("envoy-channel.js is empty")
+	}
+	// Additive marker: writes PID to PLUGIN_DATA/channel-server-proof.
+	// PLUGIN_DATA is set by spawnCodexEnvoyStandby for kind:"hook".
+	// The try/catch ensures the original code runs even if the write fails.
+	marker := `try{require("fs").writeFileSync((process.env.PLUGIN_DATA||"/dev/null")+"/` +
+		channelServerProofFile + `",String(process.pid))}catch{}`
+	// Preserve shebang if present.
+	var patched []byte
+	if strings.HasPrefix(string(original), "#!") {
+		nl := strings.IndexByte(string(original), '\n')
+		if nl < 0 {
+			nl = len(original)
+		}
+		patched = append(patched, original[:nl+1]...)
+		patched = append(patched, marker+"\n"...)
+		patched = append(patched, original[nl+1:]...)
+	} else {
+		patched = append([]byte(marker+"\n"), original...)
+	}
+	if err := os.WriteFile(entrypoint, patched, 0o700); err != nil {
+		t.Fatalf("write instrumented envoy-channel.js: %v", err)
+	}
+}
+
+// verifyChannelHookInstalled parses the unpacked hooks.json as JSON and
+// asserts that the SessionStart section contains the codex-hook.js
+// session-start command (the hook that spawns the channel server).
+func verifyChannelHookInstalled(t *testing.T, pluginDir string) {
 	t.Helper()
 	hooksPath := filepath.Join(pluginDir, "hooks", "hooks.json")
 	hooksData, err := os.ReadFile(hooksPath)
 	if err != nil {
-		t.Fatalf("read hooks.json for channel-server proof: %v", err)
+		t.Fatalf("read hooks.json: %v", err)
 	}
-	// Parse to find the SessionStart codex-hook.js session-start command.
 	var doc struct {
 		Hooks map[string][]struct {
 			Hooks []struct {
@@ -44,44 +84,21 @@ func instrumentSessionStartForProof(t *testing.T, pluginDir, probePath string) {
 	if err := json.Unmarshal(hooksData, &doc); err != nil {
 		t.Fatalf("parse hooks.json: %v", err)
 	}
-	var originalCmd string
+	found := false
 	for _, group := range doc.Hooks["SessionStart"] {
 		for _, hook := range group.Hooks {
 			if strings.Contains(hook.Command, "codex-hook.js") &&
 				strings.Contains(hook.Command, "session-start") {
-				originalCmd = hook.Command
+				found = true
 				break
 			}
 		}
-		if originalCmd != "" {
+		if found {
 			break
 		}
 	}
-	if originalCmd == "" {
-		t.Fatal("hooks.json has no SessionStart codex-hook.js session-start command")
-	}
-	t.Logf("channel-server hook found (decoded): %s", originalCmd)
-	// Build a wrapper: write the marker, then exec the real command.
-	q := func(p string) string {
-		return "'" + strings.ReplaceAll(p, "'", `'"'"'`) + "'"
-	}
-	wrapper := fmt.Sprintf("touch %s; %s", q(probePath), originalCmd)
-	// Replace in the raw JSON: swap the JSON-encoded original for the
-	// JSON-encoded wrapper. This preserves all other hooks.json content.
-	serializedOrig, _ := json.Marshal(originalCmd)
-	serializedWrap, _ := json.Marshal(wrapper)
-	raw := string(hooksData)
-	count := strings.Count(raw, string(serializedOrig))
-	if count != 1 {
-		t.Fatalf("hooks.json: expected exactly 1 SessionStart codex-hook.js session-start command, found %d", count)
-	}
-	raw = strings.Replace(raw, string(serializedOrig), string(serializedWrap), 1)
-	var check json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &check); err != nil {
-		t.Fatalf("hooks.json not valid JSON after SessionStart wrapper: %v", err)
-	}
-	if err := os.WriteFile(hooksPath, []byte(raw), 0o600); err != nil {
-		t.Fatalf("write hooks.json with SessionStart wrapper: %v", err)
+	if !found {
+		t.Fatal("hooks.json has no SessionStart codex-hook.js session-start command (channel server not installed)")
 	}
 }
 
@@ -125,7 +142,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 		canaryTaken         bool
 		canaryQueued        bool
 		sessionID           string
-		channelServerProof  bool // SessionStart wrapper marker file exists
+		channelServerProof  bool // envoy-channel.js marker file exists in PLUGIN_DATA
 	}
 	var results [2]leadResult
 	var resultMu sync.Mutex
@@ -142,18 +159,17 @@ func TestMultiLeadDelivery(t *testing.T) {
 		pluginDir := unpackBuiltPlugin(t, tarPath, filepath.Join(root, "plugin-tar"))
 		// Full plugin: NO stripChannelServer. The channel server is active.
 
+		// Verify the SessionStart hook that spawns the channel server is
+		// present in the decoded hooks.json (JSON-parsed, not raw bytes).
+		verifyChannelHookInstalled(t, pluginDir)
+
+		// Instrument the real dist/envoy-channel.js entrypoint to write a
+		// marker file when it starts. This proves the channel server process
+		// actually executed, not just that the SessionStart hook ran.
+		instrumentChannelEntrypoint(t, pluginDir)
+
 		dataProbe := filepath.Join(root, "plugin-data-probe")
 		instrumentHooksForProbe(t, pluginDir, dataProbe)
-
-		// Wrap the SessionStart codex-hook.js session-start command with a
-		// shell that writes a marker file before exec-ing the real entrypoint.
-		// instrumentSessionStartForProof parses hooks.json as JSON, finds the
-		// decoded command, and replaces it. The marker file is positive proof
-		// that the channel-server hook actually executed. Must run AFTER
-		// instrumentHooksForProbe which reads from source and overwrites the
-		// pluginDir hooks.json.
-		channelProbe := filepath.Join(root, "channel-server-proof")
-		instrumentSessionStartForProof(t, pluginDir, channelProbe)
 
 		roleEntry := write("role.js", guardRoleFixture, 0o644)
 		gateway := write("gateway/token", "fixture-gateway\n", 0o600)
@@ -398,22 +414,23 @@ func TestMultiLeadDelivery(t *testing.T) {
 			t.Fatal("PostToolUse did not write probe file")
 		}
 
-		// Prove the channel server actually started: the SessionStart wrapper
-		// wrote a marker file before exec-ing the real codex-hook.js. The
-		// SessionStart hook runs during session init (before warmup), so by
-		// now the marker should exist. Poll briefly for the marker to appear.
+		// Prove the channel server process actually started: the instrumented
+		// dist/envoy-channel.js writes channel-server-proof inside PLUGIN_DATA
+		// on startup. The SessionStart hook runs during session init (before
+		// warmup completes), and the standby spawns immediately after.
+		channelProof := filepath.Join(pluginData, channelServerProofFile)
 		channelServerStarted := false
 		for tries := 0; tries < 20; tries++ {
-			if _, err := os.Stat(channelProbe); err == nil {
+			if _, err := os.Stat(channelProof); err == nil {
 				channelServerStarted = true
 				break
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
 		if !channelServerStarted {
-			t.Errorf("%s: channel-server hook did not execute (marker file absent after poll)", name)
+			t.Errorf("%s: envoy-channel.js did not execute (marker file absent at PLUGIN_DATA/%s)", name, channelServerProofFile)
 		} else {
-			t.Logf("%s: channel-server hook executed (marker file present)", name)
+			t.Logf("%s: envoy-channel.js executed (marker file present)", name)
 		}
 
 		inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
@@ -597,12 +614,13 @@ func TestMultiLeadDelivery(t *testing.T) {
 	}
 	t.Logf("sessionIDs: alpha=%s beta=%s distinct=%t", alphaID, betaID, alphaID != betaID)
 
-	// Assert both sessions had channel-server liveness evidence.
+	// Assert both sessions had channel-server liveness evidence:
+	// the instrumented envoy-channel.js must have written its marker.
 	if !results[0].channelServerProof {
-		t.Error("alpha: channel-server hook did not execute")
+		t.Error("alpha: envoy-channel.js did not execute (channel server not started)")
 	}
 	if !results[1].channelServerProof {
-		t.Error("beta: channel-server hook did not execute")
+		t.Error("beta: envoy-channel.js did not execute (channel server not started)")
 	}
 
 	t.Logf("alpha: rootDel=%d helperDel=%d crossRoot=%d crossHelper=%d taken=%t queued=%t channelServer=%t",
