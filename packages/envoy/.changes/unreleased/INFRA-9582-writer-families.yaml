@@ -19,6 +19,10 @@ body: |-
   A hub whose static users take these denies rolls its clustered pods once, or replaces its VM once
   with NATS unavailable until the replacement starts. A user with `permissions` of its own takes none.
 
+  `envoy-infra barrier-read` and `step-read` now need a hub at `loginLevel: 2`: level 1 leaves the
+  mailbox barrier to each writer of a mailbox, and level 2 to the held operator alone. A hub at
+  level 1 is refused as `server-below-level`.
+
   A Go caller of `natsgrant.FamilyDeny` passes `FamilyGrantDispatch` for Dispatch's grant, which
   took `FamilyGrantListener` before, and `FamilyGrantEdge` for an edge listener's.
 time: 2026-12-29T09:30:00Z

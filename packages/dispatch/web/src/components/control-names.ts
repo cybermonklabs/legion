@@ -51,7 +51,7 @@ export const NARROW_BELOW = 640;
 
 export type ControlSize = "comfortable" | "compact" | "toolbar";
 
-export const toolbarHeight = "xl:h-8.5 xl:min-h-0";
+const toolbarHeight = "xl:h-8.5 xl:min-h-0";
 
 export const controlSidePadding: Record<ControlSize, string> = {
   comfortable: "px-3",
