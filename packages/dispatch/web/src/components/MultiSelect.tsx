@@ -24,7 +24,7 @@ import { AnchoredPanel, type PanelDismissal, scrollToShow, shownSpan } from "./A
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
 import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";
-import { armPickFrom, focusLost } from "./focus-place";
+import { armHeldControl, armPickFrom, focusLost } from "./focus-place";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
 
@@ -80,6 +80,7 @@ interface SharedProps {
   readonly label: string;
   readonly loadingMessage?: string;
   readonly marks?: ListMarks;
+  readonly normalizeValue?: (value: string) => string;
   readonly onOpenChange: (open: boolean, closedBy?: ListClosing) => void;
   readonly onQueryChange?: (query: string) => void;
   readonly onScrollEnd?: (() => void) | undefined;
@@ -136,6 +137,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     label,
     loadingMessage,
     marks,
+    normalizeValue = fold,
     onOpenChange,
     onQueryChange,
     onTriggerFocus,
@@ -188,13 +190,13 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const awaiting = useRef<Awaiting | null>(null);
 
   const searchText = query.trim();
-  const needle = fold(searchText);
+  const needle = normalizeValue(searchText);
   const labelOf = (option: string) => optionLabel(option) ?? option;
   const visibleOptions = open
-    ? options.filter((option) => fold(labelOf(option)).includes(needle))
+    ? options.filter((option) => normalizeValue(labelOf(option)).includes(needle))
     : [];
   const visibleDisabledOption =
-    open && disabledOption !== undefined && fold(disabledOption.label).includes(needle)
+    open && disabledOption !== undefined && normalizeValue(disabledOption.label).includes(needle)
       ? disabledOption
       : undefined;
   const createValue =
@@ -202,26 +204,43 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     props.onCreate !== undefined &&
     searchText !== "" &&
     canCreate(searchText) &&
-    !options.some((option) => fold(option) === needle || fold(labelOf(option)) === needle)
+    !options.some(
+      (option) => normalizeValue(option) === needle || normalizeValue(labelOf(option)) === needle
+    )
       ? searchText
       : undefined;
   const rows = createValue === undefined ? visibleOptions : [...visibleOptions, createValue];
   const activeRow =
     activeValue === null
       ? undefined
-      : activeValue !== undefined && rows.includes(activeValue)
-        ? activeValue
-        : rows[0];
+      : ((activeValue === undefined
+          ? undefined
+          : rows.find((row) => normalizeValue(row) === normalizeValue(activeValue))) ?? rows[0]);
+  useLayoutEffect(() => {
+    if (open && activeValue !== null && activeRow !== undefined && activeRow !== activeValue) {
+      setActiveValue(activeRow);
+    }
+  });
   const note =
     loadingMessage ??
     (rows.length === 0 && visibleDisabledOption === undefined ? emptyMessage : undefined);
 
   const giveBack = () => {
     const opener = anchorRef === undefined ? triggerRef.current : openerRef.current;
-    opener?.focus();
+    opener?.focus({ preventScroll: true });
     return opener;
   };
-  const isPicked = (value: string) => selected.some((current) => fold(current) === fold(value));
+  const isPicked = (value: string) =>
+    selected.some((current) => normalizeValue(current) === normalizeValue(value));
+  const armPick = (opener: HTMLElement | null) => {
+    if (opener === null) return;
+    if (anchorRef === undefined) armPickFrom(opener);
+    else {
+      const panel = inputRef.current?.closest<HTMLElement>('[role="dialog"]') ?? null;
+      if (panel !== null) armHeldControl(opener, panel);
+      armHeldControl(opener);
+    }
+  };
   opensOn.current =
     open && props.mode === "single" ? (options.find(isPicked) ?? props.value) : undefined;
   const choose = (value: string, pointer: boolean) => {
@@ -229,14 +248,16 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     if (props.mode === "single") {
       onOpenChange(false, "pick");
       const opener = giveBack();
-      if (opener !== null) armPickFrom(opener);
+      armPick(opener);
       props.onPick(value);
       return;
     }
     const picked = isPicked(value);
     awaiting.current = { picked, pointer, value };
     props.onChange(
-      picked ? selected.filter((current) => fold(current) !== fold(value)) : [...selected, value]
+      picked
+        ? selected.filter((current) => normalizeValue(current) !== normalizeValue(value))
+        : [...selected, value]
     );
   };
   const create = (value: string) => {
@@ -248,7 +269,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     } else if (props.onCreate?.(value) === true) {
       onOpenChange(false, "pick");
       const opener = giveBack();
-      if (opener !== null) armPickFrom(opener);
+      armPick(opener);
     }
   };
 
@@ -256,10 +277,13 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     if (!open) {
       letGo(opening);
       awaiting.current = null;
+      openerRef.current = null;
       return;
     }
-    openerRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (openerRef.current === null) {
+      openerRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
     const value = opensOn.current;
     setQuery(opensWith.current);
     setActiveValue(value);
@@ -268,7 +292,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     opensWith.current = "";
   }, [open]);
   useEffect(() => {
-    if (!open && wasOpen.current && focusLost()) triggerRef.current?.focus();
+    if (!open && wasOpen.current && focusLost()) {
+      triggerRef.current?.focus({ preventScroll: true });
+    }
     wasOpen.current = open;
   }, [open]);
 

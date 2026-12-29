@@ -16,6 +16,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -26,6 +27,7 @@ import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/write-store";
 import { ProjectPage } from "./ProjectPage";
 
 beforeAll(async () => {
@@ -505,7 +507,7 @@ function heldAccess(first = coreAccess) {
     http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
     http.put(
       "/api/v2/projects/CORE/access/persons/:email",
-      hold((people, email) => [...people, email])
+      hold((people, email) => [...new Set([...people, email])])
     ),
     http.delete(
       "/api/v2/projects/CORE/access/persons/:email",
@@ -597,6 +599,55 @@ test("people ticked while an access change is out wait their turn, and each stay
   }
 });
 
+test("after a reload the access ticks follow recovered writes in order and a queued tick can be reversed", async () => {
+  const user = userEvent.setup();
+  const access = heldAccess();
+  const listUsers = signedIn("alan@example.com", "barbara@example.com");
+  let page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const first = await openAddPeople(user);
+    await user.click(first.row("alan@example.com"));
+    await user.click(first.row("barbara@example.com"));
+    expect(first.ticked()).toEqual([
+      "alan@example.com",
+      "barbara@example.com",
+      "guest@example.com",
+    ]);
+    const oldWrites = writesOf(page.queryClient);
+    reloadKeepingWrites(() => {
+      page.restore();
+      oldWrites.clear();
+    });
+    page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    await act(async () => writesOf(page.queryClient).resume(coreAccess.owner));
+    await waitFor(() => expect(access.changes()).toHaveLength(2));
+    const again = await openAddPeople(user);
+    expect(again.ticked()).toEqual([
+      "alan@example.com",
+      "barbara@example.com",
+      "guest@example.com",
+    ]);
+    await user.click(again.row("barbara@example.com"));
+    expect(again.ticked()).toEqual(["alan@example.com", "guest@example.com"]);
+    await access.answer(0);
+    await access.answer(1);
+    await access.answer(2);
+    await access.answer(3);
+    await waitFor(() => expect(onTheList()).toEqual(["alan@example.com", "guest@example.com"]));
+    expect(again.ticked()).toEqual(["alan@example.com", "guest@example.com"]);
+    expect(access.changes()).toEqual([
+      "PUT alan@example.com",
+      "PUT alan@example.com",
+      "PUT barbara@example.com",
+      "DELETE barbara@example.com",
+    ]);
+  } finally {
+    access.release();
+    page.restore();
+    listUsers.mockRestore();
+  }
+});
+
 test("a tick that Dispatch refuses goes back and says why, while the tick after it lands", async () => {
   const user = userEvent.setup();
   const access = heldAccess();
@@ -611,6 +662,7 @@ test("a tick that Dispatch refuses goes back and says why, while the tick after 
     await access.answer(1);
     await waitFor(() => expect(onTheList()).toEqual(["barbara@example.com", "guest@example.com"]));
     expect(ticked()).toEqual(["barbara@example.com", "guest@example.com"]);
+    expect(screen.getByRole("alert")).toHaveTextContent("Add alan@example.com to CORE access");
     expect(screen.getByRole("alert")).toHaveTextContent("the list holds 500 people");
 
     await user.click(row("alan@example.com"));
@@ -635,19 +687,45 @@ test("ticks that wait their turn are made after the reader leaves the page, wher
     </QueryClientProvider>
   );
   try {
-    const { row } = await openAddPeople(user);
+    const { row, ticked } = await openAddPeople(user);
+    await user.click(row("alan@example.com"));
+    await user.click(row("barbara@example.com"));
+    await access.answer(0, { code: "ACCESS_LIST_FULL", error: "the list holds 500 people" });
+    await access.answer(1, { code: "ACCESS_LIST_FULL", error: "the list holds 500 people" });
+    await waitFor(() => expect(ticked()).toEqual(["guest@example.com"]));
+    const refusal = screen.getByRole("alert");
+    expect(refusal).toHaveTextContent("Add alan@example.com to CORE access");
+    expect(refusal).toHaveTextContent("Add barbara@example.com to CORE access");
     await user.click(row("alan@example.com"));
     await user.click(row("barbara@example.com"));
     await user.click(screen.getByRole("tab", { name: "Issues" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Add people" })).toBeNull());
-    await access.answer(0, { code: "ACCESS_LIST_FULL", error: "the list holds 500 people" });
-    await within(corner.container).findByText("Not saved: CORE access — the list holds 500 people");
+    await access.answer(2, { code: "ACCESS_LIST_FULL", error: "the list holds 500 people" });
+    await access.answer(3, { code: "ACCESS_LIST_FULL", error: "the list holds 500 people" });
+    await within(corner.container).findByText(
+      "Not saved: Add alan@example.com to CORE access — the list holds 500 people"
+    );
+    await within(corner.container).findByText(
+      "Not saved: Add barbara@example.com to CORE access — the list holds 500 people"
+    );
+    const barbara = within(corner.container)
+      .getAllByRole("listitem")
+      .find((row) => row.textContent?.includes("Add barbara@example.com to CORE access"));
+    if (barbara === undefined) throw new Error("The refused Barbara grant has no row.");
+    await user.click(within(barbara).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(access.changes()).toHaveLength(5));
     await user.click(screen.getByRole("tab", { name: "Access" }));
     const again = await openAddPeople(user);
     expect(again.ticked()).toEqual(["barbara@example.com", "guest@example.com"]);
-    await access.answer(1);
+    await access.answer(4);
     await waitFor(() => expect(onTheList()).toEqual(["barbara@example.com", "guest@example.com"]));
-    expect(access.changes()).toEqual(["PUT alan@example.com", "PUT barbara@example.com"]);
+    expect(access.changes()).toEqual([
+      "PUT alan@example.com",
+      "PUT barbara@example.com",
+      "PUT alan@example.com",
+      "PUT barbara@example.com",
+      "PUT barbara@example.com",
+    ]);
   } finally {
     access.release();
     corner.unmount();

@@ -1,11 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext } from "react";
+import { type ReactNode, useContext, useEffect } from "react";
 
 import { usersQuery } from "../api/queries";
 import { ReferenceReadsHeld } from "../features/refs/reference-reads-held";
 import { MultiSelect, type MultiSelectProps } from "./MultiSelect";
 
 const ADDRESS = /^[^\s@,]+@[^\s@,]+\.[^\s@,.]+$/;
+
+const foldPerson = (value: string) => value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 
 export interface TypedPerson {
   readonly accepts: "address" | "text";
@@ -19,6 +21,7 @@ type OwnedByPicker =
   | "error"
   | "loadingMessage"
   | "onCreate"
+  | "normalizeValue"
   | "options"
   | "searchLabel"
   | "wholeWords";
@@ -53,8 +56,11 @@ export function PeoplePicker({
     enabled: list.open || wanted,
     subscribed: !useContext(ReferenceReadsHeld),
   });
-  const leftOut = without?.toLowerCase();
-  const offered = (person: string) => person.toLowerCase() !== leftOut;
+  useEffect(() => {
+    if (list.open) void people.refetch({ cancelRefetch: false });
+  }, [list.open, people.refetch]);
+  const leftOut = without === undefined ? undefined : foldPerson(without);
+  const offered = (person: string) => foldPerson(person) !== leftOut;
   const shared = {
     canCreate: (text: string) =>
       offered(text) && (typed?.accepts !== "address" || ADDRESS.test(text)),
@@ -62,11 +68,12 @@ export function PeoplePicker({
     emptyMessage,
     error: people.isError ? "Could not load the people list." : null,
     loadingMessage: people.isPending ? "Loading people…" : undefined,
+    normalizeValue: foldPerson,
     options: list.open ? rows((people.data ?? []).map(({ login }) => login)).filter(offered) : [],
     searchLabel: "Search people",
     wholeWords: true,
   };
-  const person = (text: string) => (typed?.accepts === "address" ? text.toLowerCase() : text);
+  const person = (text: string) => (typed?.accepts === "address" ? foldPerson(text) : text);
   return list.mode === "single" ? (
     <MultiSelect
       {...list}

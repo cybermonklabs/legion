@@ -8,7 +8,7 @@ import {
   projectAccessRequest,
   type WriteRequest,
 } from "../../api/client";
-import { useKeyedMutationState } from "../../api/pending-writes";
+import { useAnyPendingMutation } from "../../api/pending-writes";
 import { meQuery, projectAccessQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { ProjectAccess } from "../../api/types";
@@ -27,7 +27,8 @@ import {
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { type KeyedPress, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { isLive, useWriteSelection, useWrites } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 type AccessChange =
@@ -48,6 +49,33 @@ function accessRequest(project: string, input: AccessChange): WriteRequest<Proje
     case "add-person":
     case "remove-person":
       return projectAccessPersonRequest(project, input.email, input.kind === "add-person");
+  }
+}
+
+function accessChange(request: WriteRequest): AccessChange {
+  const email = request.path.split("/persons/")[1];
+  if (email !== undefined) {
+    return {
+      email: decodeURIComponent(email),
+      kind: request.method === "PUT" ? "add-person" : "remove-person",
+    };
+  }
+  const body = request.body as { owner: string } | { visibility: ProjectAccess["visibility"] };
+  return "owner" in body
+    ? { email: body.owner, kind: "transfer" }
+    : { kind: "visibility", visibility: body.visibility };
+}
+
+function accessChangeLabel(project: string, input: AccessChange): string {
+  switch (input.kind) {
+    case "visibility":
+      return `Make ${project} ${input.visibility}`;
+    case "transfer":
+      return `Transfer ${project} ownership to ${input.email}`;
+    case "add-person":
+      return `Add ${input.email} to ${project} access`;
+    case "remove-person":
+      return `Remove ${input.email} from ${project} access`;
   }
 }
 
@@ -94,6 +122,7 @@ export function ProjectAccessPanel({
   standalone?: boolean;
 }): ReactNode {
   const queryClient = useQueryClient();
+  const writes = useWrites();
   const query = projectAccessQuery(project);
   const access = useQuery(query);
   useDocumentTitle(`${project} access · Dispatch`, standalone && access.isSuccess);
@@ -119,7 +148,7 @@ export function ProjectAccessPanel({
   const writeKey = ["project-access-write", project];
   const change = useKeyedWrite<ProjectAccess, AccessChange>({
     inline: () => drawn.current,
-    label: () => `${project} access`,
+    label: (input) => accessChangeLabel(project, input),
     mutationKey: writeKey,
     onError: (error, input) => setRefused((current) => [...current, { error, input }]),
     onSuccess: (record, input) => {
@@ -142,11 +171,19 @@ export function ProjectAccessPanel({
     request: (input) => accessRequest(project, input),
     target: () => `access:${project}`,
   });
-  const waiting = useKeyedMutationState({
-    filters: { exact: true, mutationKey: writeKey, status: "pending" },
-    select: ({ state }) => (state.variables as KeyedPress<AccessChange>).variables,
-  });
-  const busy = waiting.length > 0;
+  const waiting = useWriteSelection(
+    `access:${project}`,
+    [{ target: `access:${project}` }],
+    (rows) =>
+      rows
+        .filter(isLive)
+        .sort((first, second) => first.joined - second.joined)
+        .flatMap((row) => {
+          const request = writes.requestOf(row.id);
+          return request === undefined ? [] : [accessChange(request)];
+        })
+  );
+  const busy = useAnyPendingMutation({ exact: true, mutationKey: writeKey });
   const submit = (input: AccessChange) => {
     if (!busy) setRefused([]);
     change.mutate(input);
@@ -172,7 +209,9 @@ export function ProjectAccessPanel({
   const refusals = new Set(
     refused
       .filter(({ input }) => !asWanted(record, input))
-      .map((change) => refusalText(project, change))
+      .map(
+        (change) => `${accessChangeLabel(project, change.input)}: ${refusalText(project, change)}`
+      )
   );
   const restricted = me.data?.member_kind === "restricted";
   const person = me.data?.person;

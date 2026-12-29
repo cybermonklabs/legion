@@ -847,7 +847,11 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     let where = `Inbox at ${at}`;
     const thread = await createIssue({ project: "CORE", title: `Nightly mirror at ${at}` });
     await seedCommentThread(thread.key, "Is the nightly job still at 02:00?", "It moved to 03:00.");
-    await page.goto("/");
+    await page.goto("/?show=inbox");
+    await expect(
+      main.locator('[data-inbox-row^="reply:"]').filter({ hasText: thread.title }),
+      `${where}: the fresh view does not list its unread thread`
+    ).toHaveCount(1);
     const moreOfBar = row.getByRole("button", { exact: true, name: "More" });
     const options = row.getByRole("button", { exact: true, name: "Inbox options" });
     const phone = isPhone(page);

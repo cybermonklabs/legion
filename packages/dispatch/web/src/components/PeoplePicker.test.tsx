@@ -1,8 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, StrictMode, useRef, useState } from "react";
 
 import { rows } from "../__tests__/list-picks";
 import { api } from "../api/client";
@@ -102,6 +102,59 @@ test("while the people are read, the list says so beside the row that takes a ty
   }
 });
 
+test.each([
+  ["address", "ann@example.com", "joann@example.com", false],
+  ["address", "ann@example.com", "ann@example.com", false],
+  ["text", "Session-01A", "Other-Session-01A", true],
+] as const)(
+  "a typed %s row keeps the active choice when the people answer with %s among %s",
+  async (accepts, typed, returned, single) => {
+    const user = userEvent.setup();
+    const answer = Promise.withResolvers<{ login: string }[]>();
+    const listUsers = spyOn(api, "listUsers").mockReturnValue(answer.promise);
+    const choice = { accepts, label: named };
+    const view = renderPicker(single ? <One typed={choice} /> : <Several typed={choice} />);
+    try {
+      await user.click(screen.getByRole("button", { name: single ? "Owner" : "Members" }));
+      const search = screen.getByRole("combobox", { name: "Search people" });
+      await user.type(search, typed);
+      expect(search).toHaveAttribute(
+        "aria-activedescendant",
+        screen.getByRole("option", { name: named(typed) }).id
+      );
+      await act(async () => answer.resolve([{ login: returned }]));
+      await waitFor(() => expect(screen.queryByText("Loading people…")).toBeNull());
+      const active = document.getElementById(search.getAttribute("aria-activedescendant") ?? "");
+      expect(active).toHaveAccessibleName(returned === typed ? typed : named(typed));
+      await user.keyboard("{Enter}");
+      expect(screen.getByTestId(single ? "picked" : "selected").textContent).toBe(typed);
+    } finally {
+      answer.resolve([]);
+      view.unmount();
+      listUsers.mockRestore();
+    }
+  }
+);
+
+test("opening the people list again reads people who signed in after its first answer", async () => {
+  const user = userEvent.setup();
+  const listUsers = people("ann@example.com");
+  const view = renderPicker(<One />);
+  try {
+    const opener = screen.getByRole("button", { name: "Owner" });
+    await user.click(opener);
+    await screen.findByRole("option", { name: "ann@example.com" });
+    await user.keyboard("{Escape}");
+    listUsers.mockResolvedValue([{ login: "ann@example.com" }, { login: "bea@example.com" }]);
+    await user.click(opener);
+    await user.click(await screen.findByRole("option", { name: "bea@example.com" }));
+    expect(screen.getByTestId("picked").textContent).toBe("bea@example.com");
+  } finally {
+    view.unmount();
+    listUsers.mockRestore();
+  }
+});
+
 test("a list whose people cannot be read says so", async () => {
   const user = userEvent.setup();
   const listUsers = spyOn(api, "listUsers").mockRejectedValue(new Error("unreachable"));
@@ -169,6 +222,46 @@ test("only a whole address that is not in the list gives the row that takes it, 
   }
 });
 
+test("a Unicode spelling stays distinct from the ASCII login in exclusions, typed rows and ticks", async () => {
+  const user = userEvent.setup();
+  const listUsers = people("kate@example.com");
+  const view = renderPicker(
+    <Several typed={{ accepts: "address", label: named }} without="Kate@Example.com" />
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Members" }));
+    const search = screen.getByRole("combobox", { name: "Search people" });
+    await screen.findByRole("option", { name: "kate@example.com" });
+    await user.type(search, "kate@example.com");
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("selected").textContent).toBe("kate@example.com");
+  } finally {
+    view.unmount();
+    listUsers.mockRestore();
+  }
+  const another = people("kate@example.com");
+  const typed = renderPicker(<Several typed={{ accepts: "address", label: named }} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Members" }));
+    const search = screen.getByRole("combobox", { name: "Search people" });
+    await screen.findByRole("option", { name: "kate@example.com" });
+    await user.type(search, "Kate@Example.com");
+    expect(screen.queryByRole("option", { name: "kate@example.com" })).toBeNull();
+    expect(screen.getByRole("option", { name: "Add Kate@Example.com" })).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("selected").textContent).toBe("Kate@example.com");
+    const kate = screen.getByRole("option", { name: "kate@example.com" });
+    expect(kate).toHaveAttribute("aria-selected", "false");
+    await user.click(kate);
+    expect(screen.getByTestId("selected").textContent).toBe("Kate@example.com,kate@example.com");
+    await user.click(kate);
+    expect(screen.getByTestId("selected").textContent).toBe("Kate@example.com");
+  } finally {
+    typed.unmount();
+    another.mockRestore();
+  }
+});
+
 test("a list with no row for a typed person offers none", async () => {
   const user = userEvent.setup();
   const listUsers = people("ann@example.com");
@@ -203,7 +296,7 @@ test("a list that takes any text gives it as it was typed", async () => {
   }
 });
 
-test("a long address may break after its at sign and is never cut", async () => {
+test("a long address row has a break opportunity after its at sign and no truncation class", async () => {
   const user = userEvent.setup();
   const listUsers = people(LONG);
   const view = renderPicker(<One />);
@@ -249,7 +342,11 @@ function Placed(): ReactNode {
 test("a list with no button of its own opens at the place it is given and gives the focus back", async () => {
   const user = userEvent.setup();
   const listUsers = people("ann@example.com", "bob@example.com");
-  const view = renderPicker(<Placed />);
+  const view = renderPicker(
+    <StrictMode>
+      <Placed />
+    </StrictMode>
+  );
   try {
     const opener = screen.getByRole("button", { name: "Hand on" });
     for (const leave of ["{Escape}", "{Tab}"]) {

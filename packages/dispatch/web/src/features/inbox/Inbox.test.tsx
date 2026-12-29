@@ -2808,25 +2808,40 @@ test("the assignee control's trigger counts a selection of several rather than n
   }
 });
 
-test("the people are read on the assignee control's first open and then kept, never on a render", async () => {
+test("the assignee control reads people on opening and refreshes on reopening, never on ordinary renders", async () => {
   const user = userEvent.setup();
   const rows = filterRows();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const listUsers = mockPeople();
-  const { unmount } = renderInbox();
+  const { queryClient, unmount } = renderInbox();
   try {
     await screen.findByText("Which approach?");
+    expect(listUsers).not.toHaveBeenCalled();
+    await act(async () => {
+      queryClient.setQueryData(
+        ["inbox"],
+        rows.map((row) => (row.id === "ask-mine" ? { ...row, question: "Which approach now?" } : row))
+      );
+    });
+    await screen.findAllByText("Which approach now?");
     expect(listUsers).not.toHaveBeenCalled();
 
     const trigger = await openAssignee(user);
     await screen.findByRole("option", { name: /bob/ });
     expect(listUsers).toHaveBeenCalledTimes(1);
+    const search = screen.getByRole("combobox", { name: "Search people" });
+    await user.type(search, "bo");
+    await user.clear(search);
+    expect(listUsers).toHaveBeenCalledTimes(1);
 
     await user.click(trigger);
+    listUsers.mockResolvedValue([{ login: "alice" }, { login: "bob" }, { login: "bea" }]);
     await user.click(trigger);
-    await screen.findByRole("option", { name: /bob/ });
-    expect(listUsers).toHaveBeenCalledTimes(1);
+    await screen.findByRole("option", { name: /bea/ });
+    expect(listUsers).toHaveBeenCalledTimes(2);
+    await user.type(screen.getByRole("combobox", { name: "Search people" }), "be");
+    expect(listUsers).toHaveBeenCalledTimes(2);
   } finally {
     unmount();
     listUsers.mockRestore();

@@ -4115,9 +4115,6 @@ function InboxBody({
         UNASSIGNED_FILTER_VALUE,
         ...logins.filter((login) => !reservedLogins.includes(login)),
       ];
-      // A selected value the list does not hold - a person who has not signed in, or anyone at all
-      // while the request is out or refused - is still a row, so a filter read from the address
-      // always shows what it is filtering by and the reader can switch it off.
       return [...listed, ...selection.filter((value) => !listed.includes(value))];
     };
     const assigneeCounts = filterCounts(
