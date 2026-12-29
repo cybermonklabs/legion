@@ -343,12 +343,23 @@ impl Engine<'_> {
                 let sees = case.record.sees.as_ref().filter(|sees| sees.keys.is_some() && !(sees.list && changes.list));
                 if sees.is_some() {
                     ask.extend(changes.pairs.iter().map(|pair| self.lists.views.pair(*pair)));
+                    ask.extend(changes.moved.iter().map(|(note, _)| (None, Some(*note))));
                 }
             }
             self.ask_where(ask)?;
+            let mut faults: Vec<_> = open.iter().map(|case| self.fault_of(&case.record, case.changes)).collect();
+            self.ask_where(
+                faults.iter_mut().filter_map(|fault| fault.as_mut().err()).flat_map(std::mem::take).collect(),
+            )?;
             let mut next = Vec::new();
-            for mut case in open {
-                let fault = self.fault_of(&case.record, case.changes);
+            for (mut case, fault) in open.into_iter().zip(faults) {
+                let fault = match fault {
+                    Ok(fault) => fault,
+                    // Now all of it is known.
+                    Err(_) => {
+                        self.fault_of(&case.record, case.changes).map_err(|_| Error::new("an answer is missing"))?
+                    }
+                };
                 match fault {
                     Some(_) if !case.from.is_empty() => {
                         next.push(case);
@@ -421,30 +432,56 @@ impl Engine<'_> {
         Ok(None)
     }
 
-    /// Whether the run of this record used something of these changes.
-    fn fault_of(&self, record: &Record, changes: SetNo) -> Option<Fault> {
+    /// Whether the run of this record used something of these changes, or what has to be asked of the plug-in to say that.
+    fn fault_of(&self, record: &Record, changes: SetNo) -> std::result::Result<Option<Fault>, Vec<Pair>> {
         let changes = self.lists.views.set(changes);
-        let pairs = changes.pairs.iter().map(|pair| self.lists.views.pair(*pair));
-        let pairs: Vec<Pair> = pairs.collect();
-        let first = *pairs.first()?;
-        let all = Some(Fault::Differs(first, None));
+        let pairs: Vec<Pair> = changes.pairs.iter().map(|pair| self.lists.views.pair(*pair)).collect();
+        let moved = || changes.moved.iter().map(|(note, passed)| ((None, Some(*note)), *passed));
+        let Some(first) = pairs.first().copied().or_else(|| Some(moved().next()?.0)) else { return Ok(None) };
+        let all = Ok(Some(Fault::Differs(first, None)));
         let Some(Sees { keys: Some(keys), list, .. }) = &record.sees else { return all };
         if *list && changes.list {
-            let moved = pairs.iter().find(|(then, now)| then.is_none() || now.is_none());
-            return Some(Fault::Differs(*moved.unwrap_or(&first), None));
+            let is_of_list = |(then, now): &Pair| then.is_none() || now.is_none();
+            let of_list = pairs.iter().copied().chain(moved().map(|(pair, _)| pair)).find(is_of_list);
+            return Ok(Some(Fault::Differs(of_list.unwrap_or(first), None)));
         }
-        let mut said = Vec::with_capacity(pairs.len());
-        for pair in pairs {
+        let of_moved = moved().map(|(pair, _)| pair);
+        let mut said = HashMap::with_capacity(pairs.len() + changes.moved.len());
+        for pair in pairs.iter().copied().chain(of_moved) {
             match self.lists.said.get(&pair) {
-                Some(Some(groups)) => said.push((pair, groups)),
-                _ => return Some(Fault::Differs(pair, None)),
+                Some(Some(groups)) => drop(said.insert(pair, groups)),
+                _ => return Ok(Some(Fault::Differs(pair, None))),
             }
         }
-        if said.iter().all(|(_, groups)| groups.is_empty()) {
-            return None;
+        if said.values().all(|groups| groups.is_empty()) {
+            return Ok(None);
         }
         let Some(keys) = self.store.keys(keys).map(Keys::new) else { return all };
-        said.into_iter().find_map(|(pair, groups)| Some(Fault::Differs(pair, Some(keys.first_of(groups)?))))
+        let used = |pair: &Pair| Some(Fault::Differs(*pair, Some(keys.first_of(said[pair])?)));
+        if let Some(fault) = pairs.iter().find_map(used) {
+            return Ok(Some(fault));
+        }
+        // One question of a tool can read what stands under several keys with one name, so the kinds of the two may differ.
+        let mut unknown = Vec::new();
+        for (pair, passed) in moved() {
+            let names = keys.names_of(said[&pair]);
+            if names.is_empty() {
+                continue;
+            }
+            for passed in self.lists.views.passed(passed) {
+                let other = (None, Some(*passed));
+                match self.lists.said.get(&other) {
+                    None => unknown.push(other),
+                    Some(None) => return Ok(Some(Fault::Differs(other, None))),
+                    Some(Some(groups)) => {
+                        if let Some(key) = keys.first_with(groups, &names) {
+                            return Ok(Some(Fault::Differs(pair, Some(key))));
+                        }
+                    }
+                }
+            }
+        }
+        if unknown.is_empty() { Ok(None) } else { Err(unknown) }
     }
 
     /// Asks the plug-in of each of these two answers where they differ, where that is not known.

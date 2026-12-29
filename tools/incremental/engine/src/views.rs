@@ -50,6 +50,9 @@ pub type Pair = (Option<NoteNo>, Option<NoteNo>);
 pub struct Changes {
     /// The questions with their two answers, by number ([`Views::pair`]).
     pub pairs: Vec<u32>,
+    /// The questions that both lists have and that do not stay in their order, each with its answer today and the number of the
+    /// list of those that stand on another side of it now, with theirs ([`Views::passed`]).
+    pub moved: Vec<(NoteNo, u32)>,
     /// Whether a question joined, left or stands on another side of one that stayed.
     pub list: bool,
 }
@@ -81,6 +84,7 @@ pub struct Views {
     digests: Map<NoteNo, Digest>,
     pairs: Numbers<Pair>,
     sets: Numbers<Changes>,
+    passed: Numbers<Vec<NoteNo>>,
     compared: Map<(ViewNo, ViewNo), SetNo>,
     walk: Walk,
 }
@@ -266,6 +270,11 @@ impl Views {
         *self.pairs.get(pair)
     }
 
+    /// The questions with this number, with their answers today, that a moved one has on another side of it now.
+    pub fn passed(&self, passed: u32) -> &[NoteNo] {
+        self.passed.get(passed)
+    }
+
     fn of_one_shape(&mut self, facts: &Facts, then: ViewNo, now: ViewNo) -> Changes {
         let (then, now) = (self.all[then as usize].items.clone(), self.all[now as usize].items.clone());
         let (mut pairs, mut sets) = (Vec::new(), Vec::new());
@@ -288,12 +297,14 @@ impl Views {
         sets.iter().for_each(|set| pairs.extend(&self.sets.get(*set).pairs));
         pairs.sort_unstable();
         pairs.dedup();
-        Changes { pairs, list: false }
+        // The lists that these name have one shape each too, so nothing moved there.
+        Changes { pairs, ..Changes::default() }
     }
 
     /// The questions of two lists stand in one order where they are a longest run that both have in one order. Any other
-    /// question that both have is as one that left and joined: with all that it gives, since that now stands before or after
-    /// something that it stood on the other side of. Of two that change places at least one is among those.
+    /// question that both have moved. What stands under a key is put together in the order of the list, so it is another one by a
+    /// move only where one that moved and one that it passed both give something there. Of two that change places at least one
+    /// moved.
     fn of_other_shapes(&mut self, facts: &Facts, then: ViewNo, now: ViewNo) -> Changes {
         let (then, now) = (self.flat(facts, then), self.flat(facts, now));
         let question = |note: &NoteNo| facts.notes.get(*note).question;
@@ -304,16 +315,18 @@ impl Views {
         let stays = longest_run(&common);
         let mut pairs = Vec::new();
         let mut list = false;
+        let mut moved = Vec::new();
+        for (at, _) in stays.iter().enumerate().filter(|(_, stays)| !**stays) {
+            list = true;
+            let (before, today) = common[at];
+            let other_side = |(one, other): &&(usize, usize)| (*one < before) != (*other < today);
+            let passed = common.iter().filter(other_side).map(|(_, other)| now[*other]).collect();
+            moved.push((now[today], self.passed.number(passed)));
+        }
         let mut pair = |then, now| pairs.push(self.pairs.number((then, now)));
-        for ((then_at, now_at), stays) in common.iter().zip(&stays) {
+        for (then_at, now_at) in &common {
             let (then, now) = (then[*then_at], now[*now_at]);
-            if !stays {
-                list = true;
-                pair(None, Some(now));
-                if then != now {
-                    pair(Some(then), None);
-                }
-            } else if then != now {
+            if then != now {
                 pair(Some(then), Some(now));
             }
         }
@@ -327,7 +340,7 @@ impl Views {
         }
         pairs.sort_unstable();
         pairs.dedup();
-        Changes { pairs, list }
+        Changes { pairs, moved, list }
     }
 }
 
@@ -394,6 +407,27 @@ impl Keys {
     /// The keys again, each group in order.
     pub fn into_groups(self) -> Vec<Group> {
         self.groups
+    }
+
+    /// The names of these keys that are among those used.
+    pub fn names_of(&self, keys: &[Group]) -> Set<u64> {
+        let mut found = Set::default();
+        for (kinds, names) in keys {
+            for name in names {
+                if self.first_of(&[(kinds.clone(), vec![*name])]).is_some() {
+                    found.insert(*name);
+                }
+            }
+        }
+        found
+    }
+
+    /// The first of these keys that is among those used and has one of these names.
+    pub fn first_with(&self, keys: &[Group], with: &Set<u64>) -> Option<(u64, u64)> {
+        keys.iter().find_map(|(kinds, names)| {
+            let names = names.iter().filter(|name| with.contains(name)).copied().collect();
+            self.first_of(&[(kinds.clone(), names)])
+        })
     }
 
     /// The first of these keys that is among those used.
@@ -544,27 +578,35 @@ mod tests {
             let of =
                 |list: &[NoteNo], question| list.iter().position(|note| facts.notes.get(*note).question == question);
             let pairs: Vec<Pair> = found.pairs.iter().map(|pair| views.pair(*pair)).collect();
-            let whole = |question| {
-                let is = |note: Option<NoteNo>| note.is_some_and(|note| facts.notes.get(note).question == question);
-                pairs.iter().any(|(a, b)| is(*b) && a.is_none())
+            // The questions that one that moved passed.
+            let passed = |question| {
+                let is = |note: &NoteNo| facts.notes.get(*note).question == question;
+                let moved = found.moved.iter().find(|(note, _)| is(note));
+                moved.map(|(_, passed)| {
+                    views.passed(*passed).iter().map(|note| facts.notes.get(*note).question).collect::<Set<_>>()
+                })
             };
             for question in questions(&facts, &[&then[..], &now[..]].concat()) {
                 match (of(&then, question), of(&now, question)) {
                     (Some(a), None) => assert!(pairs.contains(&(Some(then[a]), None)) && found.list),
                     (None, Some(b)) => assert!(pairs.contains(&(None, Some(now[b]))) && found.list),
                     (Some(a), Some(b)) if then[a] != now[b] => {
-                        let changed = pairs.contains(&(Some(then[a]), Some(now[b])));
-                        assert!(changed || pairs.contains(&(Some(then[a]), None)) && whole(question));
+                        assert!(pairs.contains(&(Some(then[a]), Some(now[b]))));
                     }
                     _ => {}
                 }
-                // Of two questions that changed places, one counts whole.
+                // Of two questions that changed places, one moved and passed the other.
                 for other in questions(&facts, &then) {
                     if let (Some(a), Some(b), Some(c), Some(d)) =
                         (of(&then, question), of(&now, question), of(&then, other), of(&now, other))
                         && (a < c) != (b < d)
                     {
-                        assert!(found.list && (whole(question) || whole(other)));
+                        let has = |one, other: &QuestionNo| passed(one).is_some_and(|passed| passed.contains(other));
+                        assert!(found.list && (has(question, &other) || has(other, &question)));
+                    } else if let Some(passed) = passed(question)
+                        && of(&then, other).is_some()
+                    {
+                        assert!(!passed.contains(&other));
                     }
                 }
             }

@@ -320,6 +320,34 @@ fn two_modules_change_places() {
     assert_eq!(ends["u"], KEPT, "{ends:?}");
 }
 
+/// The only module that gives what the user used goes past others, and gives something new that it did not use. Then one that
+/// gives it too joins those, and only the next move counts.
+#[test]
+fn a_module_that_moves_past_others_that_do_not_give_what_was_used() {
+    let (scratch, language) = (Scratch::new(), Language::default());
+    scratch.write("a.in", "x 1\n");
+    scratch.write("b.in", "y 2\n");
+    scratch.write("c.in", "z 1\n");
+    scratch.write("m.in", "import a\nimport b\nimport c\n");
+    scratch.write("u.use", "import m\nx\n");
+    let mut plugin = language.plugin(&scratch);
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("m.in", "import b\nimport c\nimport a\n");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(ends["u"], KEPT, "{ends:?}");
+    scratch.write("a.in", "x 1\nw 1\n");
+    scratch.write("m.in", "import b\nimport a\nimport c\n");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(ends["u"], KEPT, "{ends:?}");
+    scratch.write("b.in", "y 2\nx 5\n");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for_key(&ends["u"], &output("b"), "x"), "{ends:?}");
+    scratch.write("m.in", "import a\nimport c\nimport b\n");
+    let ends = scratch.drive(&mut plugin);
+    let ran_for_x = |end: &End| ran_for_key(end, &output("a"), "x") || ran_for_key(end, &output("b"), "x");
+    assert!(ran_for_x(&ends["u"]), "{ends:?}");
+}
+
 #[test]
 fn a_run_that_used_the_list_itself() {
     let (scratch, language) = (three(), Language::default());
