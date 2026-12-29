@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type credentials struct {
@@ -160,8 +161,9 @@ func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, releas
 const listenerCredentialLine = "legion daemon's Envoy listener credential"
 
 type listenerCredential struct {
-	bearer    string
-	transport http.RoundTripper
+	bearer        string
+	transport     http.RoundTripper
+	sourceSession string
 }
 
 func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken string, brokerClient *cipherclient.Client, log *slog.Logger) (listenerCredential, error) {
@@ -172,10 +174,13 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 	if err != nil {
 		return listenerCredential{}, err
 	}
-	credential := listenerCredential{transport: cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)}
+	credential := listenerCredential{
+		transport:     cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport),
+		sourceSession: dispatch.DaemonSession(cfg.Project),
+	}
 	lookup := credential.publisher(cfg.EnvoyURL).RoleHolder
 	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
-		_, _, err := lookup(ctx, string(claim.ControllerToken(project)))
+		_, err := lookup(ctx, string(claim.ControllerToken(project)))
 		if refused := (*notify.RoleLookupRefused)(nil); errors.As(err, &refused) && fault.EnvoyBootLookup(refused.Status) == nil {
 			return nil
 		}
@@ -189,7 +194,7 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 		return listenerCredential{}, fmt.Errorf("envoy_token_file is unset, so the daemon presents its broker token to the Envoy listener at envoy_url %s, which does not answer it as the listener: %w; the listener must take broker tokens (ENVOY_AGENT_SECRETS_URL and the settings beside it), and envoy_url must be its ENVOY_PUBLIC_URL, the origin every proof names",
 			cfg.EnvoyURL, err)
 	}
-	log.Info(listenerCredentialLine, "credential", "broker", "session", dispatch.DaemonSession(cfg.Project))
+	log.Info(listenerCredentialLine, "credential", "broker", "session", credential.sourceSession)
 	return credential, nil
 }
 
@@ -204,9 +209,17 @@ func listenerUnanswered(err error) bool {
 	return !errors.As(err, &refused) && !errors.As(err, &unreadable) && tradeTransient(err)
 }
 
+func (p plan) roles(envoyURL string, pool *store.Pool, log *slog.Logger) notify.Roles {
+	side := p.roleSide
+	if side == nil {
+		side = p.listener.publisher(envoyURL)
+	}
+	return epochKeeper{Roles: side, pool: pool, log: log}
+}
+
 func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 	if c.transport != nil {
-		return notify.NewWithTransport(envoyURL, c.transport)
+		return notify.NewWithTransport(envoyURL, c.transport, c.sourceSession)
 	}
 	return notify.New(envoyURL, c.bearer)
 }

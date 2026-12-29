@@ -4,9 +4,11 @@ body: |-
   removal of a follow, the resolve of a send, a session's successors, and the roles of all sessions.
   `ENVOY_DISPATCH_ENDPOINTS=on` turns them on, and unset or `off` it subscribes to none of them. No
   Dispatch build sends these requests yet, so leave it off until a Dispatch release asks for it. Set
-  it only on the listener that connects as Dispatch's NATS user. `/healthz` then answers
-  `dispatch_endpoints`, and `/metrics` serves `envoy_dispatch_endpoint_requests_total` and
-  `envoy_dispatch_endpoint_duration_seconds` whatever the setting.
+  it only on the listener that connects as Dispatch's NATS user, through the NATS auth service: beside
+  `NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE` the listener refuses to start, since a static user cannot
+  read which projects are private. `/healthz` then answers `dispatch_endpoints`, and `/metrics` serves
+  `envoy_dispatch_endpoint_requests_total` and `envoy_dispatch_endpoint_duration_seconds` whatever the
+  setting.
 
   Dispatch's NATS grant (`natsgrant.Dispatch`) gains the five subjects for its own machine id, to
   publish and, in the queue group `envoy-dispatch-endpoints` alone, to subscribe, and the publish of
@@ -20,9 +22,11 @@ body: |-
   or holds anything else that a session without the private project would not be shown. While
   the listener cannot read which projects are private, it sends a stored message that names a
   project back and decides it again. The resolve keeps the same rule for a message that Dispatch is
-  about to store, and answers `unavailable` where the listener would send a stored one back. A
-  listener that connects as a static NATS user reads no project as private, so it hands off as
-  before.
+  about to store, and answers `unavailable` where the listener would send a stored one back, also
+  while the list is missing or not finished. A listener that reads no list hands off as before: one
+  that connects as a static NATS user, and one with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` whose
+  endpoints are off. With the endpoints on, that setting no longer stops the listener's read of the
+  list.
 
   The listener's log line `listener received` no longer holds `payload_summary`, which could hold
   words of a private message. Its `event_id` names the message.

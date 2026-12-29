@@ -171,14 +171,14 @@ func TestTheResolveDutyDecidesEachTarget(t *testing.T) {
 		{"a mode that the record refuses", stoppedBtw, steerPayload, sendDecision{outcome: listenerwire.DispatchOutcomeRefused, refusal: "session " + stoppedBtw + " (a checked session) does not advertise steer", wakeOwed: true}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			target, err := readSendTarget(ctx, rig.deps, row.sessionID, sendRequestBound(sendSessionReadTimeout), notGone)
+			target, err := readDispatchTarget(ctx, rig.deps, row.sessionID, sendRequestBound(sendSessionReadTimeout), nil)
 			if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 				t.Fatalf("read %s: %v", row.sessionID, err)
 			}
 			item := dispatchItem(row.sessionID)
 			var read legionEntryRead
-			got, err := decideSend(ctx, rig.deps, target, sendDuty{
-				address: row.sessionID, subject: item.Topic, payload: cmp.Or(row.payload, item.Payload),
+			got, err := decideSend(ctx, rig.deps, &target, sendDuty{
+				address: row.sessionID, subject: item.Topic, payload: cmp.Or(row.payload, item.Payload), read: &read,
 				handOff: legionHandOff(rig.deps, row.sessionID, item.Topic, item, &read),
 			})
 			if err != nil || got != row.want {
@@ -193,7 +193,7 @@ func TestTheResolveDutyDecidesEachTarget(t *testing.T) {
 		})
 	}
 	t.Run("an id that fits no key", func(t *testing.T) {
-		if _, err := readSendTarget(ctx, rig.deps, "ses fits no key", sendRequestBound(sendSessionReadTimeout), notGone); !errors.Is(err, bus.ErrRefused) {
+		if _, err := readDispatchTarget(ctx, rig.deps, "ses fits no key", sendRequestBound(sendSessionReadTimeout), nil); !errors.Is(err, bus.ErrRefused) {
 			t.Fatalf("the read of an id that fits no key answers %v, want a refusal", err)
 		}
 	})
@@ -731,11 +731,16 @@ func TestAPrivateItemToAStoppedSessionReportsOnlyTheWake(t *testing.T) {
 	t.Run("while the list of private projects cannot be read", func(t *testing.T) {
 		unread := newPrivateProjects(nil, rig.harness.config.logger)
 		unread.now = func() time.Time { return now }
-		rig.deps.privateProjects = unread
 		public := send(waiting, item("INFRA")(waiting))
-		for _, what := range []string{"a public item", "its repeat"} {
-			requireRefusal(t, what, rig.resolve(t, public), listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
-			rig.requireHandoffs(t, waiting, 0)
+		for _, list := range []struct {
+			name string
+			held *privateProjects
+		}{{"no list", nil}, {"a list that was never read", unread}} {
+			rig.deps.privateProjects = list.held
+			for _, what := range []string{"a public item", "its repeat"} {
+				requireRefusal(t, what+", "+list.name, rig.resolve(t, public), listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
+				rig.requireHandoffs(t, waiting, 0)
+			}
 		}
 		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, waiting)
 		rig.requireOutcome(t, "an item to a session with an entry", send(live, item("INFRA")(live)), listenerwire.DispatchOutcomeConnected)

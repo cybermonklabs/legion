@@ -18,19 +18,10 @@ import (
 )
 
 type sendTarget struct {
+	soughtSession
 	sessionID string
-	entry     session.SessionEntry
-	state     session.State
 	hasEntry  bool
-	known     session.KnownSession
-	recorded  bool
 	alias     bool
-}
-
-func readSendTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, accept func(session.State) bool) (sendTarget, error) {
-	entry, state, err := liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)
-	target, _ := sendTargetOf(d, sessionID, entry, state, err)
-	return target, err
 }
 
 func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, project *string) (sendTarget, error) {
@@ -55,7 +46,7 @@ func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, 
 }
 
 func sendTargetOf(d *listenerDeps, sessionID string, entry session.SessionEntry, state session.State, entryErr error) (target sendTarget, recordErr error) {
-	target = sendTarget{sessionID: sessionID, entry: entry, state: state, hasEntry: entryErr == nil}
+	target = sendTarget{soughtSession: soughtSession{entry: entry, state: state}, sessionID: sessionID, hasEntry: entryErr == nil}
 	if errors.Is(entryErr, nats.ErrKeyNotFound) {
 		target.known, target.recorded, recordErr = d.known.Lookup(sessionID)
 	}
@@ -89,6 +80,8 @@ type sendDuty struct {
 	address string
 	subject string
 	payload string
+	hold    *privateHold
+	read    *legionEntryRead
 	handOff func(context.Context) (bool, error)
 }
 
@@ -98,7 +91,7 @@ type sendDecision struct {
 	wakeOwed bool
 }
 
-func decideSend(ctx context.Context, d *listenerDeps, target sendTarget, duty sendDuty) (sendDecision, error) {
+func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty sendDuty) (sendDecision, error) {
 	var decision sendDecision
 	if !target.hasEntry {
 		if duty.handOff != nil {
@@ -109,6 +102,10 @@ func decideSend(ctx context.Context, d *listenerDeps, target sendTarget, duty se
 			if handed {
 				return sendDecision{outcome: listenerwire.DispatchOutcomeHandedOff}, nil
 			}
+		}
+		var needsList bool
+		if target.soughtSession, needsList = target.withAgent(*duty.read, duty.hold); needsList {
+			return sendDecision{}, errPrivateProjectsUnknown
 		}
 		if !target.recorded {
 			return sendDecision{outcome: listenerwire.DispatchOutcomeUnknown, wakeOwed: true}, nil
@@ -130,7 +127,7 @@ func directSendReceiver(ctx context.Context, d *listenerDeps, target sendTarget,
 		!bus.FirstHandlingEpoch(target.entry.Epoch) || !bus.FirstHandlingKey(send.MessageID) || send.Attempt <= 0 {
 		return "", ""
 	}
-	ctx, cancel := context.WithTimeout(ctx, directSendProofWriteBudget)
+	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, directSendProofWriteBudget)
 	defer cancel()
 	current, found, err := d.sessions.StoredByWriter(ctx, target.sessionID)
 	if err != nil || !found || current.Epoch != target.entry.Epoch || !receivesFirstHandling(current) {

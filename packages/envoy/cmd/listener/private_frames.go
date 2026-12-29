@@ -35,7 +35,7 @@ const withheldFrameUnread = "frame_unread"
 
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name; another_session_form, a copy on a per-session form that names another session or none")
+		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included")
 }
 
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
@@ -109,10 +109,11 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 }
 
 func (p *privateProjects) handOffVerdict(scope copyScope) frameVerdict {
-	if p == nil {
-		return framePasses()
+	current := func() ([]string, bool) { return nil, false }
+	if p != nil {
+		current = p.current
 	}
-	verdict := privateFrameVerdict(sessionScope{known: true}, p.current, scope)
+	verdict := privateFrameVerdict(sessionScope{known: true}, current, scope)
 	if verdict.projected != nil {
 		return frameDrops(withheldPrivateProject)
 	}

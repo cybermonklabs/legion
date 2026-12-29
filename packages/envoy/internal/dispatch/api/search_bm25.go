@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -330,7 +331,11 @@ var searchConditionWordsBudgetLiteral = fmt.Sprintf(`'%d milliseconds'::interval
 const searchConditionWordsFunction = "search_condition_words"
 
 func searchBM25ConditionWordsQuery(must string) string {
-	return `regexp_replace(` + must + `, '<[0-9]*->|<[0-9]+>', '&', 'g')::tsquery`
+	return searchBM25ConditionPositive(must) + `::tsquery`
+}
+
+func searchBM25ConditionPositive(must string) string {
+	return `querytree(regexp_replace(` + must + `, '<[0-9]*->|<[0-9]+>', '&', 'g')::tsquery)`
 }
 
 func searchBM25CandidatesOf(kind string) string {
@@ -344,7 +349,7 @@ func searchBM25ConditionGate(must string, limit int) string {
 }
 
 func searchBM25ConditionBounded(must string) string {
-	return fmt.Sprintf(`%[1]s <> '' and strpos(%[1]s, '!') = 0`, must)
+	return fmt.Sprintf(`%[1]s <> '' and %[2]s <> 'T'`, must, searchBM25ConditionPositive(must))
 }
 
 func searchBM25RescoredScan(scan string, depth int) string {
@@ -890,7 +895,7 @@ func searchBM25FilterArguments(parameters searchParameters, engine searchEngine)
 
 func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, names bool) []any {
 	credential := refs.VisibilityArg(parameters.who)
-	if encoded, ok := credential.([]byte); ok {
+	if encoded, ok := credential.(json.RawMessage); ok {
 		credential = string(encoded)
 	}
 	arguments := append(append([]any{pgx.QueryExecModeSimpleProtocol}, searchBM25FilterArguments(parameters, engine)...),
@@ -1129,13 +1134,6 @@ func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	if s.deps.SearchItemsWorkerRuns {
 		return nil
 	}
-	for {
-		taken, err := s.deps.Store.DrainSearchItemsQueue(ctx, versions.HeadForm)
-		if err != nil {
-			return err
-		}
-		if taken < store.SearchItemsQueueBatch {
-			return nil
-		}
-	}
+	_, err := s.deps.Store.DrainSearchItemsQueue(ctx, versions.HeadForm)
+	return err
 }

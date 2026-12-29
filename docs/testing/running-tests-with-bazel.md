@@ -4,7 +4,7 @@ Run a Go test, Bun suite, or shell or Python harness through its Bazel target:
 
 ```sh
 bazel test //packages/daemon/internal/api:api_test                 # one Go test target
-bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
+bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //bazel/go:go_name_lists_test                            # one shell harness, in its six parts
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
@@ -21,9 +21,17 @@ Separately, the deployment runs `bazel test //...` and publishes `legion/full-su
 Bazel reuses results where every declared input matches.
 
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
+A target's `gotags` reach a third-party package only if the tag selects files of the standard library, as `netgo` does, or if `_THIRD_PARTY_TAGS` in [`rules_go-control-patch-config.patch`](../../bazel/patches/rules_go-control-patch-config.patch) lists it, as it lists `pgquery_cgo`.
+For every other tag in `gotags`, all targets share one build of each third-party package, compiled as if the tag were not set.
+`race` always reaches third-party packages.
+A package is third-party if its import path starts with none of that patch's `_MAIN_IMPORTPATHS`.
+Gazelle also leaves out a module's files that need a tag such as `pgquery_cgo`, unless a `go_deps.gazelle_override` in `MODULE.bazel` gives that module the directive `gazelle:build_tags <tag>`; no module has one today.
 On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
-Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
+Final Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
 This keeps Go's small linker feature probes from compiling an unused C++ runtime in each fresh sandbox.
+The PostgreSQL query parser and the 1Password SDK bridge also omit that runtime from their Linux cgo import probes, which link only C code.
+The WebAssembly parser uses the PostgreSQL protocol buffer types without linking the native parser.
+The daemon's SQL checker imports the native parser directly.
 
 A test runs under its own `HOME`.
 A cacheable test under `--config=ci` starts with a fixed `PATH` and declares the managed programs it runs in `tools`.
@@ -33,25 +41,14 @@ The test wrapper then puts the declared runfiles first on `PATH`.
 An external test can inherit the caller's `PATH`, since Bazel does not reuse its result.
 In a developer run, the launcher removes directories of mise shims because the shims would read the caller's configuration from the sandbox and refuse it.
 
-Go package builds run the standard vet analyzers through rules_go's `nogo` validation; non-race builds also apply Envoy's code rules to the Envoy module.
-The daemon's PostgreSQL gate census and its tree-barrier census also run as per-package `nogo` analyzers (`pggatewalk`, `barriercensus`).
-`//packages/daemon/internal/platform/pg:pg_gate_walk_test` runs its PostgreSQL assertions and checks a receipt that depends on those package validations; `//packages/daemon/internal/daemon/barriercensus:barriercensus_test` checks the barrier census's receipt.
-Each receipt names its analyzer and the packages whose validations it requires (`bazel/go/nogo_receipt.bzl`).
-An uncached test run does not recompile Go packages to read their type information.
+Go package builds run the standard vet analyzers through rules_go's `nogo` validation.
+`//packages/daemon/internal/platform/pg/gatewalk:gatewalk_test` reads the daemon's non-test source by syntax and fails on each use that opens the database, or writes past the leader gate, and that its list does not hold.
 The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:code_rules_vet`, fail on findings from the package builds for their platform and build tags.
-`//packages/envoy:code_rules_vet_tag_sets` checks that the configured tag sets cover the Linux builds reported by `bazel/go/go_build_tags.py`.
-On shared development boxes, use the [Envoy development recipe](../../packages/envoy/README.md#development) for a direct code-rule vet that reuses Go's build cache without hiding changes in build-excluded files.
-Each Bazel package that holds Go files or a `go_sleeps.txt` has a small `:go_sleep_test` target (`packages/envoy/internal/lint/testsleep/defs.bzl`).
-It checks the package's test files, regardless of build tags or module, against the allowed sleeps in `go_sleeps.txt` beside `BUILD.bazel`.
-After removing a listed sleep, run `sleeplist prune -root <checkout>` (`packages/envoy/internal/lint/testsleep/sleeplist`) and commit the updated lists.
-`//packages/envoy/internal/lint/testsleep:testsleep_test` checks the lists (`//:go_sleeps_tree`) and `seed.txt` against the change base and reports the counts for each category at the base and the head.
-To compare locally, pass `--repo_env=LEGION_BASE_SHA=<commit>`; pull-request CI passes the merge base.
-To inspect the base's files, use `bash bazel/change-base.sh <checkout> <commit> <out> <path>...`.
-Without a base, the test checks against the seed alone unless the configuration requires a base.
+`//packages/envoy:code_rules_vet_tag_sets` checks, with `bazel/go/go_build_tags.py` and `go list`, that the tag sets read off the module's declarations and build constraints (`bazel/go/vet_tags_repository.bzl`) build every file some choice of its tags builds for Linux.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
-Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files.
+Every package calls `all_files()` in `bazel/go/all_files.bzl` to declare its own files.
 Gazelle's Go rules call it; hand-written BUILD files call it directly.
 A target that reads a directory tree uses a flat group declared with `workspace_sources()` at the tree's root.
 The group joins only the per-package filegroups for the files it reads.
@@ -65,12 +62,12 @@ When `with-tools.sh` or `bazel run //bazel/tools:publish_bun_checkout` publishes
 The publisher stages missing install members in an ignored `.bun-checkout.*` directory at the checkout root so it can rename them into place on the same filesystem.
 
 Targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
-A Go test's default `test_files` are the package's `.go` files and the files under its `testdata/` directory (`bazel/go/defs.bzl`).
-Set `package_test_files = False` when the target's `data` names all the files it opens.
+A Go test gets no package files by default.
+List the files it opens at runtime in `data`, including any Go source it reads as text.
 A tagged test still gets the local Go test sources that its tag selector scans.
 Declare any other file the test opens, such as an adjacent extract or the package's `BUILD.bazel`, in that target's `data`.
 An edit to an undeclared file does not invalidate the test; an edit to the test's own attributes, such as its arguments, dependencies or data, still does.
-One that lists the directory it runs in lists only the files it reads (`filepath.Glob("*.go")` for its Go files, which `test_files` holds), since a listing of everything would see fewer files there and could pass having read less.
+A test that lists its working directory should look for the files it actually reads, such as `filepath.Glob("*.go")` when it examines Go sources, and declare that same set in `data`.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that reads the source files of a package of another module names its import path in `external_importpaths` of a `go_srcs` whose deps build with it, and finds the files through `$(rlocationpaths)` in its `env`, so it reads no module cache.
@@ -91,6 +88,10 @@ The script passes the pod's cgroup CPU quota and 67% of its memory limit to Baze
 It stops if the limits are missing or unlimited.
 Give it an explicit Bazel label to test the invocation without running the whole suite.
 
+For a `legion-remote-test.sh --bazel` run of about 200 labels, pass `--work-disk 160Gi`.
+A build that fills the default 48 GiB loses the pod and every result in it.
+To cancel a run, send SIGTERM to the tool's own process and wait for its line `deleted job`: without that line the Job can go on in the cluster.
+
 ## How many tests an edit reruns
 
 [List the tests an edit reaches and find their measured durations](bazel-edit-impact.md).
@@ -106,6 +107,10 @@ Bun enforces any lower native timeout while the case runs; the checker applies t
 These are safety bounds, not speed targets.
 
 The check names the public target, case, measured seconds, cap and its source.
+A target that fails by a cap alone has no `--- FAIL` line: look for `; cap <cap> s` in the last lines of its log.
+Before you call the case the change's or `main`'s, run its whole shard at both commits on the same kind of machine.
+The case can be in another shard at the other commit: "A case can be in another shard at another commit" below says how to find it.
+A case of a `medium` or larger target can be over its cap on `main` while the `ci` and `main-cache` jobs pass, since both run `small` tests alone.
 A missing or incomplete runner report fails instead of appearing as a fast test.
 If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
 Existing exceptions can only tighten.
@@ -119,6 +124,8 @@ A parent outside `slotwait.ForSlot` counts as waiting only after a parallel subt
 The check can still charge some queue time when Go's reported duration does not show which part was process waiting and which part was work.
 Work the test starts in other goroutines or processes can continue during either kind of wait without being counted.
 The clock can overcount overlapping work in nested tests when it cannot determine when cleanup ran.
+An ordinary Go test writes `casecap/go-cases.jsonl` under its own undeclared outputs.
+Runs through the native Go adapter write `casecap/go-<pid>.jsonl` so several runs can report into one output directory without overwriting each other.
 A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit.
 The whole-target limit still bounds `TestMain`, independent suite hooks and service startup.
 Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
@@ -142,10 +149,17 @@ bazel test --test_output=all --test_arg=--case=TestEveryGitHubCallerCountsUnderI
 
 The checker lists the built binary without running the cases, verifies the partition, and fails if no shard lists that name.
 Use the reported one-based number: shard 1 is `dispatch_test`; shard N is `dispatch_test_shard_N` for N greater than 1.
+The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.
 A shard lists every case its partition holds, including the cases its wrapper then skips with `-test.skip`, so the checker can name a shard that does not run the case.
 Where a `go_test_part` takes those cases, run them under that part instead: `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
 
+A case can be in another shard at another commit.
+The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.
+To compare a slow or failing case at two commits, ask the checker at each commit and compare the two shards that it names.
+
 Remove stale rows when deleting statically enumerated cases.
+Without an explicit run filter, a tag-selected Go census accepts the tag alone or `tag && testhooks`.
+The actual build tags and skip filter still apply.
 The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.
 
 ## What a test's deadline does when it passes

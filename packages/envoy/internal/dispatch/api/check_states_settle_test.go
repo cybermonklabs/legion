@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
@@ -264,6 +265,42 @@ func TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart(t *testing.
 	}
 }
 
+func TestWindowReadinessWakeSurvivesAnOlderSettlerDrainingItsMark(t *testing.T) {
+	t.Parallel()
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	settleOwed(t, rig)
+	want := report.TaskGitHubReadinessWake{Repository: ciJobRepository, Number: 70, Head: eachHeadH1}
+	rig.exec(t, `
+		insert into workflow_task_github_readiness_owed (issue_key, repository, number, head, basis, pending)
+		values ($1, $2, $3, $4, '["main", "base", "APPROVED", "MERGEABLE", null]', true)`,
+		rig.issue, want.Repository, want.Number, want.Head)
+	rig.owe(t, rig.issue)
+	rig.exec(t, `delete from check_states_owed where issue_key = $1`, rig.issue)
+
+	after := lastEventID(t, rig.database)
+	rig.settler.hooks.afterCompute = func(issue string) {
+		var count int
+		if err := rig.database.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and id > $2 and type = $3`,
+			issue, after, report.TaskGitHubReadinessChangedEvent).Scan(&count); err != nil || count != 0 {
+			t.Errorf("before the new settler committed: typed wakes = %d, error = %v", count, err)
+		}
+	}
+	rig.settler.pass(ctx)
+
+	var got report.TaskGitHubReadinessWake
+	if err := rig.database.Pool.QueryRow(ctx, `select payload from events where issue_key = $1 and id > $2 and type = $3`,
+		rig.issue, after, report.TaskGitHubReadinessChangedEvent).Scan(&got); err != nil || got != want {
+		t.Fatalf("typed issue wake after settlement = %+v, error = %v, want %+v", got, err, want)
+	}
+	rig.settler.pass(ctx)
+	var count int
+	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and id > $2 and type = $3`,
+		rig.issue, after, report.TaskGitHubReadinessChangedEvent).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("typed issue wakes after a second pass = %d, error = %v, want one", count, err)
+	}
+}
+
 func TestApprovingAVerificationChangeWakesCheckSettlementAtTheSameHead(t *testing.T) {
 	t.Parallel()
 	const check = "receipt"
@@ -395,11 +432,35 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 	}
 }
 
+func TestJoinedSettlementRetriesAStaleReadWithBackoff(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	settleOwed(t, rig)
+	rig.owe(t, rig.issue)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+
+	for _, round := range []struct {
+		failures int64
+		later    bool
+	}{{failures: 0}, {failures: 1, later: true}} {
+		marks, failures, err := dueMarksOf(ctx, rig.database.Pool, rig.issue)
+		if err != nil || len(marks) != 1 || failures != round.failures {
+			t.Fatalf("stale retry round %d started with marks %v and %d failures: %v", round.failures, marks, failures, err)
+		}
+		if _, err := rig.settler.publish(ctx, rig.issue, marks, failures, checkStatesComputed{recheckJoined: true}); err != nil {
+			t.Fatal(err)
+		}
+		left := marksHeld(t, rig.database, rig.issue)
+		if len(left) != 1 || left[0].id == marks[0] || left[0].failures != failures+1 || (left[0].dueIn > 0) != round.later {
+			t.Fatalf("stale retry round %d left %+v, want one new mark with %d failures and due later=%t", failures, left, failures+1, round.later)
+		}
+	}
+}
+
 // TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater: the loop runs as the server
 // runs it, woken by a hub of its own, and rests with no timer. (a) Once the server's reads of
-// Dispatch's CI record fail, a write marks the issue, whose k3 at H1 was published yes: the loop's
-// settle publishes k3 unknown for read_failed and leaves one retry mark, counting one failure, due
-// the schedule's retry on, and the loop arms its timer for that mark's due time, not a period on.
+// Dispatch's CI record fail, a write marks the issue. The settle leaves a retry mark without
+// publishing k3, and the loop arms its timer for that mark.
 // (b) A mark due 5 minutes on is inserted as another process's settle
 // leaves one, the release before this one's included: its insert notifies
 // (check_states_owed_notify_later), so the resting loop wakes and arms its timer for that due time.
@@ -435,16 +496,29 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 		_, loop := startIdleHubbedLoop(t, rig)
 		after := lastEventID(t, rig.database)
 		processBefore, dbBefore := time.Now(), databaseNow(t, rig.database.Pool)
-		rig.owe(t, rig.issue)
-		testwait.Until(t, "the loop's settle to publish k3 at H1 unknown", func() ([]string, bool) {
-			events := eventsOfCheck(checkStateEventsAfter(t, rig.database, after), "k3", eachHeadH1)
-			return eventLines(events), len(events) == 1 && events[0].state() == "unknown"
+		rig.exec(t, `with unpublished as (
+			update check_states set event_seq = 0 where issue_key = $1 and check_block_id = 'k3'
+			returning issue_key
+		) select check_states_owe(issue_key) from unpublished`, rig.issue)
+		testwait.Until(t, "the loop's settle to leave a CI retry mark", func() ([]checkStateMark, bool) {
+			marks := marksHeld(t, rig.database, rig.issue)
+			return marks, len(marks) == 1 && marks[0].failures == 1
 		})
 		marks := marksHeld(t, rig.database, rig.issue)
 		if len(marks) != 1 || marks[0].failures != 1 || marks[0].dueIn <= 2*checkStatesProduction.minGap {
 			t.Fatalf("the marks of %s after the settle are %+v, want one retry mark, due %s on", rig.issue, marks, checkStatesProduction.retry)
 		}
 		deadline(t, rig, loop, "the loop's timer after the settle that left its retry mark", marks[0].dueAt, processBefore, dbBefore)
+		wantEvents(t, "the loop's failed CI read", checkStateEventsAfter(t, rig.database, after))
+		var state string
+		var seq int64
+		err := rig.database.Pool.QueryRow(t.Context(), `
+			select state, event_seq from check_states
+			where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = 'k3'
+		`, rig.issue, ciJobRepository, eachHeadH1).Scan(&state, &seq)
+		if err != nil || state != "yes" || seq != 0 {
+			t.Fatalf("k3 at H1 after the failed read = %q at sequence %d (%v); want the unchanged unpublished pass", state, seq, err)
+		}
 	})
 	t.Run("a mark another process left", func(t *testing.T) {
 		t.Parallel()

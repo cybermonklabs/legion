@@ -17,6 +17,12 @@ func ValidSubjectToken(token string) bool {
 	})
 }
 
+// ValidRole reports whether role is one subject token of at most RoleMaxBytes bytes, a role that
+// some project's mailbox subject can name.
+func ValidRole(role string) bool {
+	return len(role) <= RoleMaxBytes && ValidSubjectToken(role)
+}
+
 func ValidNativeSessionID(sid string) bool {
 	return len(sid) <= NativeSessionIDMaxBytes && sessionIDPattern.MatchString(sid)
 }
@@ -209,6 +215,17 @@ func DispatchEndpointSubject(endpoint, identity string) (string, error) {
 
 func SessionReplyPrefix(sid, ctx string) (string, error) {
 	return underContext(SessionInboxPrefix, sid, ctx)
+}
+
+// SessionServiceReplyPrefix is the prefix of the replies that a session's context takes from the read
+// service, whose requests SessionServiceSubject names. The read service may publish none of the
+// context's other replies.
+func SessionServiceReplyPrefix(sid, ctx string) (string, error) {
+	prefix, err := SessionReplyPrefix(sid, ctx)
+	if err != nil {
+		return "", err
+	}
+	return prefix + "." + CatchupReplyToken, nil
 }
 
 func CopyFenceSubject(partition uint64) string {
