@@ -480,7 +480,7 @@ func (r *Reader) scan(ctx context.Context, token, owner, repo string, jobID int6
 		return records, ResultRefused, nil
 	}
 	if receipt == nil {
-		return nil, ResultLogAlone, nil
+		return nil, ResultClean, nil
 	}
 	return nil, ResultClean, nil
 }
