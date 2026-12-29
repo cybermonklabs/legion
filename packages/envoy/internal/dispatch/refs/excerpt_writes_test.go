@@ -876,7 +876,7 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 						writeVersion2(t, tx, document)
 					}
 					var err error
-					if moved, err = ExcerptsMoved(ctx, tx, document, 2, []Target{core1}, candidate.excerpts); err != nil {
+					if moved, _, err = ExcerptsMoved(ctx, tx, document, 2, []Target{core1}, candidate.excerpts); err != nil {
 						t.Fatalf("work out what version 2 moves: %v", err)
 					}
 					writePhase(t, tx, "record version 2", func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 2, candidate.excerpts) })
@@ -912,7 +912,7 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 			}
 			defer func() { _ = tx.Rollback(ctx) }()
 			writeVersion2(t, tx, document)
-			moved, err := ExcerptsMoved(ctx, tx, document, 2, []Target{core1}, cut)
+			moved, _, err := ExcerptsMoved(ctx, tx, document, 2, []Target{core1}, cut)
 			if err != nil {
 				t.Fatalf("work out what version 2 moves: %v", err)
 			}
@@ -1030,13 +1030,16 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 }
 
 func planVersionExcerpts(ctx context.Context, q store.Queryer, replacement Replacement, document string, version int, excerpts map[Target]model.GraphExcerpt, queued bool) ([]Target, func(*store.WriteBatch), error) {
-	moved, err := ExcerptsMoved(ctx, q, document, version, replacement.Held(), excerpts)
+	moved, record, err := ExcerptsMoved(ctx, q, document, version, replacement.Held(), excerpts)
 	if err != nil {
 		return nil, nil, err
 	}
+	if queued {
+		record = record.Whole()
+	}
 	return moved, func(b *store.WriteBatch) {
 		replacement.QueueWithExcerpts(b, version, excerpts)
-		QueueRecordExcerpts(b, document, version, excerpts)
+		record.Queue(b)
 	}, nil
 }
 

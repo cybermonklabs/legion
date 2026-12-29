@@ -258,6 +258,7 @@ func endWholeVersionIndex(ctx context.Context, tx pgx.Tx, end func() error, clea
 }
 
 func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (changes model.ReferenceChanges, clearOwed writequeue.Step, err error) {
+	_, queued := queueFor(ctx, tx).queuedReferences(refs.Target{Kind: "artifact", ID: artifactID})
 	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
@@ -266,10 +267,15 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		replacement = replacement.SettlingForms()
 	}
 	counted := slices.Concat(replacement.Changed(), moved)
+	var record refs.ExcerptRecord
 	if excerpts != nil {
-		recorded, err := refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
+		var recorded []refs.Target
+		recorded, record, err = refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
 		if err != nil {
 			return model.ReferenceChanges{}, nil, err
+		}
+		if queued {
+			record = record.Whole()
 		}
 		counted = append(counted, recorded...)
 	} else {
@@ -291,7 +297,7 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 	return changes, clearOwed, write(ctx, tx, func(b *store.WriteBatch) error {
 		if excerpts != nil {
 			replacement.QueueWithExcerpts(b, version, excerpts)
-			refs.QueueRecordExcerpts(b, artifactID, version, excerpts)
+			record.Queue(b)
 		} else {
 			replacement.Queue(b)
 			refs.OweExcerpts(b, artifactID, version)

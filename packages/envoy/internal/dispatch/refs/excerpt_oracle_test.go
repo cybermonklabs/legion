@@ -354,7 +354,11 @@ func (build excerptBuild) plan(ctx context.Context, q store.Queryer, replacement
 var (
 	thisBuild = excerptBuild{
 		planned: planVersionExcerpts,
-		record:  RecordExcerpts, queueRecord: QueueRecordExcerpts, moved: ExcerptsMoved,
+		record:  RecordExcerpts, queueRecord: QueueRecordExcerpts,
+		moved: func(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+			moved, _, err := ExcerptsMoved(ctx, q, fromID, version, held, excerpts)
+			return moved, err
+		},
 		clear: ClearExcerpts, stored: StoredExcerpts, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
 	}
 	mainBuild = excerptBuild{

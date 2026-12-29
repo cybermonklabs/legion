@@ -1098,7 +1098,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 					replacement := refs.PlanReplaceFrom(held, "artifact", document, citations, &at)
 					counted := slices.Clone(replacement.Changed())
 					if cuts[i] != nil {
-						moved, err := refs.ExcerptsMoved(ctx, tx, document, version, replacement.Held(), cuts[i])
+						moved, _, err := refs.ExcerptsMoved(ctx, tx, document, version, replacement.Held(), cuts[i])
 						if err != nil {
 							return err
 						}
