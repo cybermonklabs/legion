@@ -50,7 +50,7 @@ func newRepositoryGitHub(t *testing.T, defaultBranch string) *repositoryGitHub {
 		if fullName == "" {
 			fullName = "acme/widgets"
 		}
-		_, _ = io.WriteString(w, `{"full_name":"`+fullName+`","default_branch":"`+branch+`"}`)
+		_, _ = io.WriteString(w, `{"id":541,"full_name":"`+fullName+`","default_branch":"`+branch+`"}`)
 	}})
 	return g
 }
@@ -59,6 +59,25 @@ func (g *repositoryGitHub) answer(status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.status = status
+}
+
+func TestNamedDefaultBranchDoesNotReadAgainAfterTenMinutes(t *testing.T) {
+	t.Parallel()
+	github := newRepositoryGitHub(t, "trunk")
+	clock := time.Now()
+	branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, func() time.Time { return clock })
+	repo := ghrepo.MustParse("acme/widgets")
+
+	for range 2 {
+		got, err := branches.Named(t.Context(), repo)
+		if err != nil || got.DefaultBranch != "trunk" {
+			t.Fatalf("Named = %+v, %v; want trunk", got, err)
+		}
+		clock = clock.Add(11 * time.Minute)
+	}
+	if reads := github.reads.Load(); reads != 1 {
+		t.Fatalf("two named reads eleven minutes apart asked GitHub %d times, want once", reads)
+	}
 }
 
 func TestDefaultBranchesReadsGitHubOncePerTTL(t *testing.T) {

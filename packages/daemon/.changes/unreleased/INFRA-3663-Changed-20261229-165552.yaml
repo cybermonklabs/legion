@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The daemon reuses repository role files at the same branch head and keeps the repository's default branch across task launches.
+    GitHub notifications mark those answers for refresh on the next read.
+    A role head is checked on demand after 30 minutes, and a default branch after 24 hours, if the notification did not arrive.
+time: 2026-12-29T16:55:52Z
+custom:
+    Issue: INFRA-3663

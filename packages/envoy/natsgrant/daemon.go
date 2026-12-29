@@ -213,7 +213,7 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		switch entry {
 		case inboxes:
 			out.Subscribe = append(out.Subscribe, InboxPrefix(account)+".>")
-		case roleExceptions:
+		case roleExceptions, listenerwire.GitHubRepositoryCacheSubject:
 			out.Subscribe = append(out.Subscribe, entry)
 		default:
 			return Permissions{}, fmt.Errorf("natsgrant: cannot narrow daemon subscription %q", entry)

@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 )
 
-const defaultBranchTTL = 10 * time.Minute
+const defaultBranchTTL = 24 * time.Hour
 
 type defaultBranches struct {
 	tokens    appauth.Tokens
@@ -28,11 +28,13 @@ type defaultBranches struct {
 	mu      sync.Mutex
 	read    map[string]defaultBranchRead
 	pending map[string]*pendingDefaultBranch
+	version uint64
 }
 
 type defaultBranchRead struct {
 	repository ghbranch.Repository
 	at         time.Time
+	holdUntil  time.Time
 }
 
 type pendingDefaultBranch struct {
@@ -51,7 +53,8 @@ func newDefaultBranches(tokens appauth.Tokens, repos *repositories, githubAPI st
 func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
 	key := strings.ToLower(repo.String())
 	d.mu.Lock()
-	if kept, ok := d.read[key]; ok && d.now().Before(kept.at.Add(d.ttl)) {
+	now := d.now()
+	if kept, ok := d.read[key]; ok && (now.Before(kept.at.Add(d.ttl)) || now.Before(kept.holdUntil)) {
 		d.mu.Unlock()
 		return kept.repository, nil
 	}
@@ -66,24 +69,28 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 	}
 	waiting := &pendingDefaultBranch{done: make(chan struct{})}
 	d.pending[key] = waiting
+	version := d.version
 	d.mu.Unlock()
 
 	repository, err := d.fetch(ctx, repo)
 
 	d.mu.Lock()
 	var held *limitedRead
-	if err == nil {
-		d.read[key] = defaultBranchRead{repository: repository, at: d.now()}
-	} else if kept, ok := d.read[key]; ok {
-		if answer, wait, limited := defaultBranchLimit(err); limited {
-			until := d.now().Add(wait)
-			d.read[key] = defaultBranchRead{repository: kept.repository, at: until.Add(-d.ttl)}
-			held = &limitedRead{repo: repo, answer: answer, err: err, wait: wait, until: until}
-			repository, err = kept.repository, nil
+	if d.pending[key] == waiting {
+		delete(d.pending, key)
+		switch kept, ok := d.read[key]; {
+		case err == nil && version == d.version:
+			d.read[key] = defaultBranchRead{repository: repository, at: d.now()}
+		case err != nil && ok:
+			if answer, wait, limited := defaultBranchLimit(err); limited {
+				until := d.now().Add(wait)
+				d.read[key] = defaultBranchRead{repository: kept.repository, holdUntil: until}
+				held = &limitedRead{repo: repo, answer: answer, err: err, wait: wait, until: until}
+				repository, err = kept.repository, nil
+			}
 		}
 	}
 	waiting.repository, waiting.err = repository, err
-	delete(d.pending, key)
 	close(waiting.done)
 	d.mu.Unlock()
 	if held != nil && d.onHold != nil {
@@ -100,20 +107,44 @@ func (d *defaultBranches) Kept(repo string) (ghbranch.Repository, bool) {
 }
 
 func (d *defaultBranches) Fresh(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
+	key := strings.ToLower(repo.String())
+	d.mu.Lock()
+	d.version++
+	version := d.version
+	delete(d.pending, key)
+	d.mu.Unlock()
+
 	repository, err := d.fetch(ctx, repo)
 	if err != nil {
 		return ghbranch.Repository{}, err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.read[strings.ToLower(repo.String())] = defaultBranchRead{repository: repository, at: d.now()}
+	if version == d.version {
+		d.read[key] = defaultBranchRead{repository: repository, at: d.now()}
+	}
 	return repository, nil
 }
 
 func (d *defaultBranches) hold(repo ghrepo.Repository, answer ghbranch.Repository, until time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.read[strings.ToLower(repo.String())] = defaultBranchRead{repository: answer, at: until.Add(-d.ttl)}
+	d.read[strings.ToLower(repo.String())] = defaultBranchRead{repository: answer, holdUntil: until}
+}
+
+func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64) {
+	key := strings.ToLower(repo.String())
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.version++
+	delete(d.pending, key)
+	for name, kept := range d.read {
+		if name == key || strings.EqualFold(kept.repository.Name.String(), key) || id != 0 && kept.repository.ID == id {
+			kept.at = time.Time{}
+			d.read[name] = kept
+			delete(d.pending, name)
+		}
+	}
 }
 
 func (d *defaultBranches) fetch(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
