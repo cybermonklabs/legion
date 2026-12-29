@@ -42,6 +42,7 @@
   --color-badge-danger-raised: var(--color-rose-100);
   --color-ink-muted-strong: var(--color-slate-600);
   --color-surface-muted-strong: var(--color-slate-200);
+  --color-surface-recessed: var(--color-white);
   --color-filter-active-ink: var(--color-sky-700);
   /* Issue rings match the issue page's palette. Keep them in @theme so a build that does not
      use the forms does not emit a separate dark-palette override for them. */
@@ -75,6 +76,7 @@
     --color-badge-danger-raised: var(--color-rose-900);
     --color-ink-muted-strong: var(--color-slate-400);
     --color-surface-muted-strong: var(--color-slate-700);
+    --color-surface-recessed: var(--color-slate-950);
     --color-filter-active-ink: var(--color-sky-300);
   }
 }

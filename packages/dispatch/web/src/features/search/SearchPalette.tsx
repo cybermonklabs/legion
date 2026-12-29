@@ -384,7 +384,6 @@ function AuthorFilter({
 
   return (
     <SearchBox
-      className="w-full"
       label="Author"
       onBlur={takeAuthor}
       onChange={(text) => {

@@ -24,5 +24,6 @@ export const EXPECTED_COLOURS: Readonly<Record<string, readonly [string, string]
   "badge-danger-raised": ["oklch(94.1% .03 12.58)", "oklch(41% .159 10.272)"],
   "ink-muted-strong": ["oklch(44.6% .043 257.281)", "oklch(70.4% .04 256.788)"],
   "surface-muted-strong": ["oklch(92.9% .013 255.508)", "oklch(37.2% .044 257.287)"],
+  "surface-recessed": ["#fff", "oklch(12.9% .042 264.695)"],
   "filter-active-ink": ["oklch(50% .134 242.749)", "oklch(82.8% .111 230.318)"],
 };

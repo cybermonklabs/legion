@@ -190,7 +190,7 @@ export function ShortcutHelp({
               Keyboard shortcuts
             </h2>
             <SearchBox
-              className="min-w-0 flex-1"
+              beside
               label="Filter shortcuts"
               onChange={setFilter}
               placeholder="Filter"
