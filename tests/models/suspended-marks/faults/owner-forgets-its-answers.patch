@@ -1,0 +1,12 @@
+The owner takes any "nothing waits" for the one on which it froze the agent.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -232,7 +232,7 @@
+     val s = sessionOf(p)
+     val v = x.views.get(p)
+     val r = x.records.get(s)
+-    val sleepsOn = itsMarkStands(x, p) and v.mail == r.mail and v.roles == r.roles
++    val sleepsOn = itsMarkStands(x, p) and says(x, p, v.mail, "none") and says(x, p, v.roles, "none")
+     if (not(owns(x, p)) or r.st != "suspended" or sleepsOn or v.mark.st == "missing") x
+     else setRecord(x, s, { ...r, st: "starting" })
+   }
