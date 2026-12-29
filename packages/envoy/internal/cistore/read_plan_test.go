@@ -689,17 +689,20 @@ func TestALostSuiteEndIsReadOnTheRunsPlan(t *testing.T) {
 // the pass that comes between the mark and Dispatch's delete of the verify request. A head the read
 // leaves short, as one whose second run GitHub lists only later, is not read at that attempt's due
 // again: it asks on the doubling wait (20, 40, 80 and 160 minutes after its asks), as a short re-run
-// does on main, until 6 hours after its last event, and then asks no more.
+// does on main, until 6 hours after its last event, and then asks no more, until a later event of
+// the head moves that end: another App's run that holds nothing and leaves the plan as it was moves
+// it to 6 hours after that run, and the asks go on on the doubling wait, 320 minutes after the last
+// one. A head left short alike that no later event reaches asks nothing then.
 func TestAShortSuiteIsReadOnceAtItsRunsEndAndItsReadLetsTheHeadSettle(t *testing.T) {
 	t.Parallel()
 	r := newPlanRig(t, WithVerify(true))
-	h, left := planHead("70"), planHead("69")
-	for _, x := range []head{h, left} {
+	h, left, still := planHead("70"), planHead("69"), planHead("68")
+	for _, x := range []head{h, left, still} {
 		r.put(actionsCheckRun(x, "a", 9701, "900", "in_progress", "", planTime(0)))
 		r.deliverRun(x, "900", 1, "in_progress", "", planTime(-time.Minute), planTime(0))
 	}
 	r.wantNoAsk(h, planAt(heldAfter), "while job A runs, at the held line")
-	for _, x := range []head{h, left} {
+	for _, x := range []head{h, left, still} {
 		r.put(actionsCheckRun(x, "a", 9701, "900", "completed", "success", planTime(20*time.Minute)))
 		r.deliverRun(x, "900", 1, "completed", "success", planTime(-time.Minute), planTime(20*time.Minute))
 		r.put(completedSuite(x, "900", 2, planTime(21*time.Minute)))
@@ -707,6 +710,7 @@ func TestAShortSuiteIsReadOnceAtItsRunsEndAndItsReadLetsTheHeadSettle(t *testing
 	r.wantNoAsk(h, planAt(22*time.Minute)-1, "a millisecond before 2 minutes after the run's end")
 	r.wantAsk(h, planAt(22*time.Minute), "2 minutes after the run's end, a minute before 2 minutes after the suite's completion")
 	r.wantAsk(left, planAt(22*time.Minute), "2 minutes after the run's end")
+	r.wantAsk(still, planAt(22*time.Minute), "2 minutes after the run's end")
 	writer := dispatchWriter(t, r.conn, WithWriterClock(stampsOn(t, r.fake)))
 	read := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
 	if _, err := writer.RecordHeadRuns(t.Context(), read, []contracts.CIObservation{
@@ -746,13 +750,23 @@ func TestAShortSuiteIsReadOnceAtItsRunsEndAndItsReadLetsTheHeadSettle(t *testing
 	}
 	r.wantNoAsk(left, planAt(42*time.Minute)-1, "a millisecond before 20 minutes after the read that left the suite short")
 	r.wantAsk(left, planAt(42*time.Minute), "20 minutes after the read that left the suite short")
+	r.wantAsk(still, planAt(42*time.Minute), "20 minutes after the read that left the suite short")
 	r.wantNoAsk(left, planAt(82*time.Minute)-1, "a millisecond before 40 minutes after that ask")
 	r.wantAsk(left, planAt(82*time.Minute), "40 minutes after that ask")
+	r.wantAsk(still, planAt(82*time.Minute), "40 minutes after that ask")
 	r.wantAsk(left, planAt(162*time.Minute), "80 minutes after that ask")
+	r.wantAsk(still, planAt(162*time.Minute), "80 minutes after that ask")
 	r.wantAsk(left, planAt(322*time.Minute), "160 minutes after that ask")
+	r.wantAsk(still, planAt(322*time.Minute), "160 minutes after that ask")
 	r.wantNoAsk(left, planAt(10*time.Hour), "past 6 hours after the record's last event")
+	r.fake.Advance(planStart.Add(10 * time.Hour).Sub(r.fake.Now()))
+	r.put(codeQLRun(left, 9703, "300"))
+	r.wantNoAsk(left, planAt(642*time.Minute)-1, "a millisecond before 320 minutes after the last ask, a later event having moved the end")
+	r.wantAsk(left, planAt(642*time.Minute), "320 minutes after the last ask, within 6 hours after the later event")
+	r.wantNoAsk(still, planAt(642*time.Minute), "320 minutes after the last ask, past 6 hours after the record's last event, which no later event moved")
 	r.wantReasons(h, "suite_short")
-	r.wantReasons(left, "suite_short", "suite_short", "suite_short", "suite_short", "suite_short")
+	r.wantReasons(left, "suite_short", "suite_short", "suite_short", "suite_short", "suite_short", "suite_short")
+	r.wantReasons(still, "suite_short", "suite_short", "suite_short", "suite_short", "suite_short")
 }
 
 // A listener that starts again past a covered record's due, while the request asked at that due
