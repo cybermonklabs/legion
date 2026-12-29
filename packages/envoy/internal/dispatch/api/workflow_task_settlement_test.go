@@ -58,12 +58,18 @@ func (rig taskWorkflowRig) holdSettlementRepository(t *testing.T) {
 
 func (f taskSettlementFixture) confirmAt(t *testing.T, attempt string, worker tourCaller, head string) string {
 	t.Helper()
+	response, binding := f.launchAt(t, attempt, worker, head)
+	wantStatus(t, "confirm the task's exact pull request and revision", response, http.StatusOK)
+	return binding
+}
+
+func (f taskSettlementFixture) launchAt(t *testing.T, attempt string, worker tourCaller, head string) (*httptest.ResponseRecorder, string) {
+	t.Helper()
 	binding := uuid.NewString()
-	wantStatus(t, "confirm the task's exact pull request and revision", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
+	return f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
 		"team_run": f.team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
 		"repository": settlementRepo, "pull_request": settlementPull, "revision": head, "readiness_revision": f.launchRevision(t, attempt),
-	}), http.StatusOK)
-	return binding
+	}), binding
 }
 
 func (f taskSettlementFixture) publishAt(t *testing.T, head string, basis *string, states ...checkStateAt) []model.Event {

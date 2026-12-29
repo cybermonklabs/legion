@@ -636,6 +636,14 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 			}
 			attempt := f.take(t, "source", f.team)
 			worker := f.worker(t, "session-0123456789abcdef")
+			if tc.conflictingReads {
+				refused, _ := f.launchAt(t, attempt, worker, taskWorkflowHead)
+				requireRefused(t, refused, http.StatusConflict, "RUN_REPORT_CONFLICT")
+				if launches := len(taskAttemptIn(t, f.workflow(t), attempt).Launches); launches != 0 {
+					t.Fatalf("contradictory answers left %d launches, want none", launches)
+				}
+				f.github.answer(http.MethodGet, pullPath, http.NotFound)
+			}
 			var binding string
 			if tc.noPullAtLaunch {
 				binding = f.confirm(t, attempt, f.team, worker)
@@ -652,7 +660,7 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 				t.Fatalf("read confirmed launch placement: %v", err)
 			}
 			wantRepoID, wantPullID := repositoryID, pullID
-			if !tc.anchor || tc.conflictingReads {
+			if !tc.anchor {
 				wantRepoID = 0
 			}
 			if !tc.anchored {
@@ -667,7 +675,9 @@ func TestAPlacementReportUsesOnlyTheIdentityRecordedAtLaunch(t *testing.T) {
 					placement.RepositoryID, placement.PullID, wantRepoID, wantPullID)
 			}
 			writeKnownMergeOnBase(t, f.database, settlementRepo, settlementPull, taskWorkflowHead, f.issue.Key, "main", strings.Repeat("c", 40))
-			if !tc.staleAtLaunch && !tc.conflictingReads {
+			if tc.conflictingReads {
+				servePullAs(repositoryID + 1)
+			} else if !tc.staleAtLaunch {
 				servePullAs(repositoryID)
 			}
 			if tc.replaceRepository {
