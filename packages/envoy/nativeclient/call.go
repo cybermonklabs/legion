@@ -182,11 +182,11 @@ func (h *holder) needless(c *call) bool {
 			return false
 		}
 		if c.why == beforeForce {
-			return h.releasing != 0 || !h.wish.force || c.wish != h.wish.number
+			return h.releasing || !h.wish.force || c.wish != h.wish.number
 		}
-		return h.releasing != 0 || h.outlived(c) || h.wish.force || c.why != afterLoss && h.claimIsDue()
+		return h.releasing || h.outlived(c) || h.wish.force || c.why != afterLoss && h.claimIsDue()
 	case native.RoleCallVerbRelease:
-		return h.releasing != c.epoch || h.wanted && !h.forbidden && (h.ending || h.releasesOut == 0)
+		return !h.releases(c) || h.wanted && !h.forbidden && (h.ending || h.releasesOut == 0)
 	}
 	return false
 }
@@ -219,7 +219,7 @@ func (h *holder) forget(c *call) {
 		h.arriving = nil
 	case h.asking:
 		h.asking = nil
-		if c.verb == native.RoleCallVerbRelease && h.releasing == c.epoch {
+		if c.verb == native.RoleCallVerbRelease && h.releases(c) {
 			h.keep()
 		}
 	default:
@@ -254,7 +254,7 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	delete(h.unheard, c.key)
 	if v.do == repeat {
 		h.lastCall.answer = "unavailable"
-		if c.verb == native.RoleCallVerbRelease && h.releasing == c.epoch {
+		if c.verb == native.RoleCallVerbRelease && h.releases(c) {
 			h.releasesOut--
 		}
 		if c.over {
@@ -312,14 +312,9 @@ func (h *holder) said(c *call) {
 }
 
 func (h *holder) decided(c *call, v verdict) {
-	if c.verb == native.RoleCallVerbClaim {
-		if (v.do == lose || v.do == pend) && c.went.Before(h.heard.asked) {
-			h.refusedLate(c)
-			return
-		}
-		if v.do == lose || v.do == hold {
-			h.sees(c.went, v.holder)
-		}
+	if c.verb == native.RoleCallVerbClaim && (v.do == lose || v.do == pend) && c.went.Before(h.heard.asked) {
+		h.refusedLate(c)
+		return
 	}
 	h.said(c)
 	if c.verb == native.RoleCallVerbClaim {
@@ -393,7 +388,7 @@ func (h *holder) newAsk(why purpose) *call {
 				case seen != nil:
 					h.superseded(h.saidAt)
 				default:
-					h.endEpoch(h.epoch, claimedAgain)
+					h.endEpoch(claimedAgain)
 				}
 				if h.answers(c) {
 					h.wish.seen, h.wish.seenRead = seen, true
@@ -410,31 +405,31 @@ func (h *holder) newAsk(why purpose) *call {
 }
 
 func (h *holder) newRelease() *call {
-	epoch := h.releasing
-	return &call{
-		verb: native.RoleCallVerbRelease, key: native.RoleCallVerbRelease, epoch: epoch,
+	c := &call{
+		verb: native.RoleCallVerbRelease, key: native.RoleCallVerbRelease, epoch: h.epoch,
 		body: func() ([]byte, error) {
-			held := h.named()
-			held.HolderEpoch = epoch
-			return native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{HeldRole: held, Mode: h.releaseMode})
+			return native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{HeldRole: h.named(), Mode: h.releaseMode})
 		},
 		read: afterRelease,
-		react: func(v verdict) {
-			h.asking = nil
-			if h.releasing != epoch {
-				return
-			}
-			if h.wanted {
-				h.releaseMode = native.RoleReleaseModeRelease
-			}
-			how := goneToAnother
-			if v.do == claimAgain {
-				how = givenUp
-			}
-			h.endEpoch(epoch, how)
-		},
 	}
+	c.react = func(v verdict) {
+		h.asking = nil
+		if !h.releases(c) {
+			return
+		}
+		if h.wanted {
+			h.releaseMode = native.RoleReleaseModeRelease
+		}
+		how := goneToAnother
+		if v.do == claimAgain {
+			how = givenUp
+		}
+		h.endEpoch(how)
+	}
+	return c
 }
+
+func (h *holder) releases(c *call) bool { return h.releasing && c.epoch == h.epoch }
 
 func (h *holder) newRead(now time.Time) *call {
 	after, anew := h.next, false

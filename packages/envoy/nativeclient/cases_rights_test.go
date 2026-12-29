@@ -1283,3 +1283,53 @@ func TestNotAllowedReleasesNoEpochThatIsOver(t *testing.T) {
 		})
 	}
 }
+
+func TestWhatIsOwedOutlivesAProjectThatIsPrivateForATime(t *testing.T) {
+	t.Parallel()
+	for _, done := range []string{"before", "while"} {
+		t.Run("the host is done "+done+" the project is private", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(*given) *nativeclient.Answer { return nil }
+				r.svc.store(reviewer, "one")
+				r.start(t)
+				after(3 * time.Second)
+				private, epoch := false, r.svc.leaseOf(reviewer).epoch
+				r.svc.with(func() {
+					delete(r.svc.leases, reviewer)
+					r.svc.treat = func(q request, _ int) *treatment {
+						switch {
+						case q.Verb == native.RoleCallVerbReceipt && private:
+							return &treatment{loseRequest: true}
+						case !private:
+							return nil
+						case q.Verb == native.RoleCallVerbClaim:
+							return &treatment{answer: claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed})}
+						case q.Verb == native.RoleCallVerbRead:
+							return &treatment{answer: leaseAnswer(native.RoleLeaseRead{Result: native.LeaseResultNotAllowed})}
+						}
+						return nil
+					}
+					private = true
+				})
+				one := r.host.open(reviewer)[0]
+				if done == "before" {
+					r.host.answer(one, nativeclient.Handled)
+				}
+				pushRaw(r, reviewer.Name, epoch)
+				after(5 * time.Second)
+				wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordNotAllowed)
+				if done == "while" {
+					r.host.answer(one, nativeclient.Handled)
+				}
+				after(time.Second)
+				r.svc.with(func() { private = false })
+				tenureClaim(t, r, reviewer, false)
+				after(time.Minute)
+				wantTexts(t, r, reviewer, "one")
+				readingUnread(t, r, reviewer, 0)
+			})
+		})
+	}
+}

@@ -160,7 +160,7 @@ func (h *holder) watch(now time.Time) {
 }
 
 func (h *holder) lacksAConnection() bool {
-	return h.link == nil && (h.wanted && !h.forbidden || h.releasing != 0)
+	return h.link == nil && (h.wanted && !h.forbidden || h.releasing)
 }
 
 func (h *holder) waitsForAConnection() time.Time {
@@ -180,7 +180,7 @@ func (h *holder) report(now time.Time, c *call, paused bool, asked time.Time) {
 		s.Epoch, s.HeldSince = 0, time.Time{}
 	}
 	switch {
-	case h.link == nil && h.offline.IsZero() && (h.wanted || h.releasing != 0):
+	case h.link == nil && h.offline.IsZero() && (h.wanted || h.releasing):
 		s.Reason = ReasonNoRights
 	case h.forbidden && !h.held:
 		s.Reason = ReasonNotAllowed
