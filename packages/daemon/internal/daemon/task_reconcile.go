@@ -427,7 +427,28 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	if err != nil || recipient == nil || result.Duplicate {
 		return err
 	}
-	return q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
+	if err := q.wakeUnheldBeneath(ctx, fact.Issue, fact.By); err != nil {
+		return err
+	}
+	return q.wakeStopMarked(ctx, fact.Issue, fact.By)
+}
+
+func (q *taskIssueQueue) wakeStopMarked(ctx context.Context, recipient, source string) error {
+	marked, err := store.ReadOnly(ctx, q.work.pool, "read the issues the stop marked", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, `select key from issues where project = $1 and stopped_by = $2 and key <> $3 order by key`,
+			q.work.dispatchProject, source, recipient)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	})
+	if err != nil {
+		return err
+	}
+	for _, member := range marked {
+		q.wakeLifecycleIssue(ctx, member)
+	}
+	return nil
 }
 
 func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]string, error) {
