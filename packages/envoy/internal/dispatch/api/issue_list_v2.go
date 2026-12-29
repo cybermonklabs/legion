@@ -919,8 +919,6 @@ var listingValuesSeenV2 = listingValues{
 	repoColumns:     refs.IssueRepoColumns,
 }
 
-// page_blockers is materialized because the planner can expect one row of a page that holds many,
-// and would then group the page's links again for each issue.
 var issueKeyedSummaryJoins = `left join (
 		with ` + pageBlockerTerms(`l.issue_key = any(array(select key from subjects))`, `, `+issueSeenV2("$19")("t")+` as seen`) + `, unmet_links as materialized (
 			select u.link
