@@ -919,9 +919,20 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 		for end > 0 && out[end-1].Type == "hardbreak" {
 			end--
 		}
-		out, kept = out[:end:end], false
+		if !breakHoldsHTML(node, out[:end]) {
+			out, kept = out[:end:end], false
+		}
 	}
 	return out, kept
+}
+
+func breakHoldsHTML(textblock *Node, nodes []*Node) bool {
+	if textblock.Type == "paragraph" {
+		return len(nodes) == 1 && nodes[0].Type == "html"
+	}
+	return slices.ContainsFunc(nodes, func(node *Node) bool {
+		return node.Type == "html" && strings.Contains(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), "\n")
+	})
 }
 
 func holdsLineBreakToWrite(nodes []*Node) bool {

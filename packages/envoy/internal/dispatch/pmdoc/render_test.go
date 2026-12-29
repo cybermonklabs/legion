@@ -115,6 +115,19 @@ func TestALineBreakThatEndsItsTextblockIsLeftOut(t *testing.T) {
 		{"nothing else in a list item", "- x\n- next\n", []*Node{typedLineBreak, typedLineBreak}, "- \n- next\n", nil},
 		{"nothing else in a heading", "# x\n", []*Node{typedLineBreak}, "# \n", nil},
 	})
+	html := func(value string) *Node {
+		return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+	}
+	tag := html("<br>")
+	for _, row := range []typedRow{
+		{"a tag, which alone on its line is block HTML", "x\n", []*Node{tag, typedLineBreak}, "<br>\\\n\n", nil},
+		{"a tag alone in a list item, and two breaks", "- x\n- next\n", []*Node{tag, typedLineBreak, typedLineBreak}, "- <br>\\\n  \\\n  \n- next\n", nil},
+		{"a tag alone in a heading", "# x\n", []*Node{tag, typedLineBreak}, "# <br>\n", nil},
+		{"a tag of two lines in a heading, which no heading of one line holds", "# x\n", []*Node{hello, html("<b\nc>"), typedLineBreak}, "hello<b\nc>\\\n\n===\n", nil},
+		{"a tag and a word", "x\n", []*Node{tag, hello, typedLineBreak}, "<br>hello\n", nil},
+	} {
+		row.stores(t)
+	}
 }
 
 var (
