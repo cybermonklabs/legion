@@ -1,0 +1,132 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestSearchAuthorUsesTheReadersAttribution(t *testing.T) {
+	t.Parallel()
+	const word = "marigoldscope"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector(), "wibbleflorp": queryVector()}}
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	database.TextVersionsReachMargin = asOfReachMargin
+	createInteractionIssue(t, handler, "VAULT", "Private work", "Private notes.")
+	seedMember(t, database, deps, "bob", "full", "")
+	accessWrite(t, database, "VAULT's owner and visibility", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "VAULT", "alice", by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "VAULT", model.ProjectPrivate, by)
+		return err
+	})
+	authors := []struct {
+		name, id, stored string
+		hidden           bool
+	}{
+		{"project", "session-project", `{"kind":"session","id":"session-project","project":"VAULT"}`, true},
+		{"daemon", "legion-daemon:VAULT", `{"kind":"session","id":"legion-daemon:VAULT"}`, true},
+		{"acting session", "session-acting", `{"kind":"session","id":"session-acting","act":{"session":"legion-daemon:VAULT"}}`, true},
+		{"own project", "session-home", `{"kind":"session","id":"session-home","project":"HOME"}`, false},
+		{"seen project", "session-seen", `{"kind":"session","id":"session-seen","project":"VAULT"}`, true},
+		{"empty project", "session-empty", `{"kind":"session","id":"session-empty","project":"","act":{"session":"legion-daemon:"}}`, false},
+		{"no project", "session-unscoped", `{"kind":"session","id":"session-unscoped"}`, false},
+		{"person", "reader-author", `{"kind":"user","id":"reader-author","project":"VAULT","act":{"session":"legion-daemon:VAULT"}}`, false},
+	}
+	type authoredItems struct {
+		issue, primary, document, comment, ask, message string
+	}
+	items := make([]authoredItems, len(authors))
+	for index, author := range authors {
+		issue := createInteractionIssue(t, handler, "HOME", word+" "+author.name, "The "+word+" field notes.")
+		document := createProjectDocument(t, handler, "HOME", word+" handbook "+author.name, "The "+word+" handbook.")
+		comment := searchComment(t, handler, issue.Key, "alice", "The "+word+" remark.")
+		ask := createSearchAsk(t, handler, issue.Key, "Where is the "+word+"?", "Here", "There")
+		message := searchIssueMessage(t, handler, issue.Key, "alice", "The "+word+" message.")
+		items[index] = authoredItems{issue.Key, issue.PrimaryArtifactID, document.ID, comment, ask, message}
+		seedExec(t, database, "the stored authors", `
+			with changed_issue as (update issues set created_by = $1::jsonb where key = $2 returning key),
+			changed_documents as (update artifacts set created_by = $1::jsonb where id::text = any($3::text[]) returning id),
+			changed_comment as (update comments set author = $1::jsonb where id = $4::uuid returning id),
+			changed_ask as (update asks set author = $1::jsonb where id = $5::uuid returning id)
+			update messages set author = $1::jsonb where id = $6::uuid`,
+			author.stored, issue.Key, []string{issue.PrimaryArtifactID, document.ID}, comment, ask, message)
+		embedder.vectors[issueEmbeddingText(word+" "+author.name, "The "+word+" field notes.")] = angledVector(0.9, index+2)
+	}
+	windowOwedOwners(t, deps)
+	for index, item := range items {
+		for _, window := range []struct{ kind, owner string }{
+			{"document_block", item.primary}, {"document_block", item.document},
+			{"comment_block", "comment/" + item.comment}, {"ask_part", "ask/" + item.ask},
+			{"message_block", "message/" + item.message},
+		} {
+			embedWindowsAs(t, database, embedder, window.kind, window.owner, angledVector(0.9, index+2))
+		}
+	}
+	processAllPending(t, database, embedder)
+	drainThenAnalyze(t, context.Background(), database, "analyze search_items")
+	awaitBackgroundWrites(t, served)
+	safeHorizon(t, served)
+	cut := databaseCut(t, database)
+	fillTextVersionsPast(t, database, cut)
+	read := func(t *testing.T, target, login string) displaymodel.SearchResponse {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
+		}
+		return decodeBody[displaymodel.SearchResponse](t, response)
+	}
+	for _, scope := range []string{"", "HOME"} {
+		for _, past := range []bool{false, true} {
+			for _, keywords := range []bool{true, false} {
+				for _, login := range []string{"bob", "alice"} {
+					name := fmt.Sprintf("project=%s/past=%t/keywords=%t/%s", scope, past, keywords, login)
+					t.Run(name, func(t *testing.T) {
+						query := url.Values{"q": {word}, "project": {scope}, "limit": {"50"}, "keywords_only": {fmt.Sprint(keywords)}}
+						target := func() string {
+							path := "/api/v1/search/results?" + query.Encode()
+							if past {
+								path = withAsOf(t, path, cut)
+							}
+							return path
+						}
+						all := read(t, target(), login)
+						if all.Total != 6*len(authors) || len(all.Results) != 6*len(authors) {
+							t.Fatalf("without author: total=%d results=%d, want %d each", all.Total, len(all.Results), 6*len(authors))
+						}
+						for index, author := range authors {
+							query.Set("author", author.id)
+							got := read(t, target(), login)
+							want := 6
+							if login == "bob" && author.hidden {
+								want = 0
+							}
+							if got.Total != want || got.Reachable != want || len(got.Results) != want || got.TotalCapped {
+								t.Errorf("%s: total=%d reachable=%d results=%d capped=%t, want %d each and uncapped", author.name, got.Total, got.Reachable, len(got.Results), got.TotalCapped, want)
+							}
+							if want > 0 {
+								item := items[index]
+								for _, hit := range []struct{ kind, id string }{{"issue", item.issue}, {"document", item.primary}, {"document", item.document}, {"comment", item.comment}, {"ask", item.ask}, {"message", item.message}} {
+									if searchResultOf(got, hit.kind, hit.id) == nil {
+										t.Errorf("%s: missing %s %s", author.name, hit.kind, hit.id)
+									}
+								}
+							}
+						}
+					})
+				}
+			}
+		}
+	}
+}
