@@ -1,6 +1,10 @@
 import { open } from "node:fs/promises"
-import type { TranscriptSources } from "@legion/contracts"
-import type { AgentStreamHistorySource } from "@legion/pi-shared/agent-stream"
+import { type TranscriptSources, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
+import {
+  type AgentStreamHistoryRead,
+  type AgentStreamHistorySource,
+  AgentStreamPublisher,
+} from "@legion/pi-shared/agent-stream"
 import { type CodexHistoryEntry, CodexRollout } from "./codex-history"
 import { NO_DELIVERIES } from "./codex-inbox"
 import { codexRowDrawing } from "./codex-rows"
@@ -8,12 +12,17 @@ import { followTranscript, type TranscriptFollower, transcriptReader } from "./c
 
 const KEPT_RECORDS = 4
 const IDLE_MS = 60_000
+const REFUSED: AgentStreamHistoryRead<unknown> = {
+  messages: [],
+  withMessageBodies: async () => undefined,
+}
 
 interface SubagentRecord {
   readonly rollout: CodexRollout
   readonly follower: TranscriptFollower
   readonly opened: Promise<void>
   reads: number
+  idle: Timer | undefined
 }
 
 interface RolloutRecord {
@@ -61,7 +70,17 @@ function followSubagent(path: string, warn: (text: string) => void): SubagentRec
       await file.close()
     }
   })
-  const drawing = codexRowDrawing((row, source) => rollout.drawn(row, source))
+  const publisher = new AgentStreamPublisher({
+    now: Date.now,
+    publish: () => undefined,
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
+  })
+  const drawing = codexRowDrawing((row, source, place) => {
+    const position = place === undefined ? undefined : { at: place }
+    if (publisher.record(path, row.message, false, row.dispatchMessageId, position)) {
+      rollout.drawn(row, source)
+    }
+  })
   const opened = Promise.withResolvers<void>()
   const follower = followTranscript(
     path,
@@ -72,11 +91,11 @@ function followSubagent(path: string, warn: (text: string) => void): SubagentRec
     },
     { caughtUp: opened.resolve, name: "Codex subagent", warn },
   )
-  return { follower, opened: opened.promise, reads: 0, rollout }
+  return { follower, idle: undefined, opened: opened.promise, reads: 0, rollout }
 }
 
 export class CodexSubagentRollouts {
-  readonly #records = new Map<string, { record: SubagentRecord; idle: Timer | undefined }>()
+  readonly #records = new Map<string, SubagentRecord>()
   readonly #warn: (text: string) => void
   readonly #sources: (path: string) => TranscriptSources
 
@@ -88,27 +107,41 @@ export class CodexSubagentRollouts {
   source(path: string): AgentStreamHistorySource<unknown> {
     return {
       read: async () => {
-        const record = this.#record(path)
+        const read = await this.#read(path)
+        return read === REFUSED ? this.#read(path) : read
+      },
+    }
+  }
+
+  async #read(path: string): Promise<AgentStreamHistoryRead<unknown> | undefined> {
+    const record = this.#record(path)
+    try {
+      await record.opened
+      if ((await record.follower.withFile(async () => true)) === undefined) {
+        this.#drop(path, record)
+        return undefined
+      }
+      await record.follower.read()
+    } finally {
+      this.#release(path, record)
+    }
+    const read = record.rollout.read()
+    if (read === undefined) {
+      this.#drop(path, record)
+      return REFUSED
+    }
+    return {
+      messages: read.messages,
+      transcriptSources: () => this.#sources(path),
+      withMessageBodies: async (use) => {
+        record.reads += 1
         try {
-          await record.opened
-          if ((await record.follower.withFile(async () => true)) === undefined) {
-            this.#drop(path, record)
-            return undefined
-          }
-          await record.follower.read()
+          return await read.withMessageBodies((materialize) =>
+            use((message) => materialize(message as CodexHistoryEntry)),
+          )
         } finally {
-          record.reads -= 1
+          this.#release(path, record)
           this.#trim()
-        }
-        const read = record.rollout.read()
-        if (read === undefined) return undefined
-        return {
-          messages: read.messages,
-          transcriptSources: () => this.#sources(path),
-          withMessageBodies: (use) =>
-            read.withMessageBodies((materialize) =>
-              use((message) => materialize(message as CodexHistoryEntry)),
-            ),
         }
       },
     }
@@ -119,37 +152,42 @@ export class CodexSubagentRollouts {
   }
 
   clear(): void {
-    for (const { idle, record } of this.#records.values()) {
-      clearTimeout(idle)
+    for (const record of this.#records.values()) {
+      clearTimeout(record.idle)
       record.follower.stop()
     }
     this.#records.clear()
   }
 
   #record(path: string): SubagentRecord {
-    const held = this.#records.get(path)
-    clearTimeout(held?.idle)
-    const record = held?.record ?? followSubagent(path, this.#warn)
+    const record = this.#records.get(path) ?? followSubagent(path, this.#warn)
     this.#records.delete(path)
-    const idle = setTimeout(() => this.#drop(path, record), IDLE_MS)
-    idle.unref?.()
-    this.#records.set(path, { idle, record })
+    this.#records.set(path, record)
     record.reads += 1
     this.#trim()
     return record
   }
 
+  #release(path: string, record: SubagentRecord): void {
+    record.reads -= 1
+    if (record.reads > 0 || this.#records.get(path) !== record) return
+    clearTimeout(record.idle)
+    record.idle = setTimeout(() => {
+      if (record.reads === 0) this.#drop(path, record)
+    }, IDLE_MS)
+    record.idle.unref?.()
+  }
+
   #trim(): void {
-    for (const [kept, { record }] of this.#records) {
+    for (const [kept, record] of this.#records) {
       if (this.#records.size <= KEPT_RECORDS) break
       if (record.reads === 0) this.#drop(kept, record)
     }
   }
 
   #drop(path: string, record: SubagentRecord): void {
-    const held = this.#records.get(path)
-    if (held?.record !== record) return
-    clearTimeout(held.idle)
+    if (this.#records.get(path) !== record) return
+    clearTimeout(record.idle)
     this.#records.delete(path)
     record.follower.stop()
   }

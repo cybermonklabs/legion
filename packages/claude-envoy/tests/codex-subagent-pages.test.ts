@@ -17,7 +17,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { followCodexChild } from "../src/codex/codex-child-rollouts"
-import { followRollout } from "../src/codex/codex-history"
+import { CodexRollout, followRollout } from "../src/codex/codex-history"
 import { CodexSubagentRollouts } from "../src/codex/codex-subagent-rollouts"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
 import { historyRequest, replayRequest, settle, watchRequest } from "./agent-stream-harness"
@@ -406,13 +406,17 @@ describe("a Codex subagent's own pages", () => {
     }
   })
 
-  test("pages of five subagents read at once each hold their whole rollout", async () => {
+  test("pages of five subagents read at once each hold their whole rollout, also when the rollouts go before their rows are read", async () => {
     const directory = directories()
     const paths = ["a", "b", "c", "d", "e"].map((name) => join(directory, `${name}.jsonl`))
     for (const path of paths) await writeFile(path, body(lines(`${NESTED}/${CHILD}.jsonl`)))
-    const bodies = async (source: AgentStreamHistorySource<unknown>) => {
+    const bodies = async (
+      source: AgentStreamHistorySource<unknown>,
+      before: () => Promise<void> = async () => undefined,
+    ) => {
       const read = await source.read()
       if (read === undefined) return undefined
+      await before()
       return (
         await read.withMessageBodies((materialize) => Promise.all(read.messages.map(materialize)))
       )?.length
@@ -425,12 +429,22 @@ describe("a Codex subagent's own pages", () => {
       () => undefined,
       () => SOURCES,
     )
+    let waiting = 0
+    const all = Promise.withResolvers<void>()
+    const gone = Promise.withResolvers<void>()
+    const before = async (): Promise<void> => {
+      waiting += 1
+      if (waiting === paths.length) all.resolve()
+      await gone.promise
+    }
     try {
       const whole = await bodies(alone.source(paths[0] ?? ""))
       expect(whole).toBeGreaterThan(0)
-      expect(await Promise.all(paths.map((path) => bodies(rollouts.source(path))))).toEqual(
-        paths.map(() => whole),
-      )
+      const read = Promise.all(paths.map((path) => bodies(rollouts.source(path), before)))
+      await all.promise
+      for (const path of paths) await rm(path)
+      gone.resolve()
+      expect(await read).toEqual(paths.map(() => whole))
       expect(rollouts.kept()).toBe(4)
     } finally {
       alone.clear()
@@ -438,7 +452,7 @@ describe("a Codex subagent's own pages", () => {
     }
   })
 
-  test("at most four child records stay held, none past a minute of no reads, a dropped one reads again whole, and a missing one is not held", async () => {
+  test("at most four child records stay held, none past a minute after a read whose rows nobody reads, a dropped one reads again whole, and a missing one is not held", async () => {
     const directory = directories()
     const paths = ["a", "b", "c", "d", "e"].map((name) => join(directory, `${name}.jsonl`))
     for (const path of paths) await writeFile(path, body(lines(`${NESTED}/${CHILD}.jsonl`)))
@@ -463,6 +477,112 @@ describe("a Codex subagent's own pages", () => {
     } finally {
       rollouts.clear()
       jest.useRealTimers()
+    }
+  })
+
+  test("a child record stays open while its page is read, through the read of its rows, and closes a minute after that read ends", async () => {
+    const directory = directories()
+    const paths = ["a", "b", "c", "d", "e"].map((name) => join(directory, `${name}.jsonl`))
+    for (const path of paths) await writeFile(path, body(lines(`${NESTED}/${CHILD}.jsonl`)))
+    const rollouts = new CodexSubagentRollouts(
+      () => undefined,
+      () => SOURCES,
+    )
+    const [first, ...others] = paths.map((path) => rollouts.source(path))
+    const paused = Promise.withResolvers<void>()
+    const resumed = Promise.withResolvers<void>()
+    const read = CodexRollout.prototype.read
+    const pausing = spyOn(CodexRollout.prototype, "read").mockImplementationOnce(function (
+      this: CodexRollout,
+    ) {
+      const rows = read.call(this)
+      if (rows === undefined) return rows
+      return {
+        ...rows,
+        withMessageBodies: async (use) => {
+          paused.resolve()
+          await resumed.promise
+          return rows.withMessageBodies(use)
+        },
+      }
+    })
+    jest.useFakeTimers()
+    try {
+      const reading = first?.read()
+      jest.advanceTimersByTime(60_000)
+      const rows = await reading
+      expect(rows?.messages.length).toBeGreaterThan(0)
+      const bodies = rows?.withMessageBodies((materialize) =>
+        Promise.all(rows.messages.map(materialize)),
+      )
+      await paused.promise
+      for (const other of others) await other.read()
+      await rm(paths[0] ?? "")
+      jest.advanceTimersByTime(60_000)
+      resumed.resolve()
+      expect((await bodies)?.length).toBe(rows?.messages.length)
+      expect(rollouts.kept()).toBe(1)
+      jest.advanceTimersByTime(59_000)
+      expect(rollouts.kept()).toBe(1)
+      jest.advanceTimersByTime(1_000)
+      expect(rollouts.kept()).toBe(0)
+    } finally {
+      resumed.resolve()
+      pausing.mockRestore()
+      rollouts.clear()
+      jest.useRealTimers()
+    }
+  })
+
+  test("a rollout replaced at its path pages the new rollout, and a rollout whose read refuses twice answers nothing", async () => {
+    const directory = directories()
+    const path = join(directory, "child.jsonl")
+    const answering = (text: string): string =>
+      body([
+        JSON.stringify({
+          ordinal: 0,
+          payload: { cwd: "/example" },
+          timestamp: "2026-12-29T20:00:00.000Z",
+          type: "session_meta",
+        }),
+        JSON.stringify({
+          ordinal: 1,
+          payload: {
+            content: [{ text, type: "output_text" }],
+            id: "the-answer",
+            role: "assistant",
+            type: "message",
+          },
+          timestamp: "2026-12-29T20:00:01.000Z",
+          type: "response_item",
+        }),
+      ])
+    await writeFile(path, answering("FIRST ROLLOUT"))
+    const rollouts = new CodexSubagentRollouts(
+      () => undefined,
+      () => SOURCES,
+    )
+    const children = new AgentStreamChildren()
+    const cursor = children.cursor(path, rollouts.source(path))
+    const texts = async (): Promise<string[] | undefined> => {
+      const page = await children.history(SESSION, cursor)
+      return page === undefined ? undefined : rows(page.frames).flatMap(said)
+    }
+    try {
+      expect(await texts()).toEqual(["FIRST ROLLOUT"])
+      await rm(path)
+      await writeFile(path, answering("SECOND ROLLOUT"))
+      expect(await texts()).toEqual(["SECOND ROLLOUT"])
+      const refusing = spyOn(CodexRollout.prototype, "read").mockReturnValue(undefined)
+      try {
+        expect(await texts()).toBeUndefined()
+        expect(refusing).toHaveBeenCalledTimes(2)
+      } finally {
+        refusing.mockRestore()
+      }
+    } finally {
+      children.clear()
+      rollouts.clear()
     }
   })
 })
@@ -508,6 +628,27 @@ describe("what a Codex subagent's page draws from its rollout", () => {
     const own = await ownPage(body(kinds))
     expect(own.length).toBeGreaterThan(10)
     const page = await childPage(kinds)
+    expect(page.map(keyOf)).toEqual(own.map(keyOf))
+    expect(page.map(shown)).toEqual(own.map(shown))
+  })
+
+  test("a page keeps the first of two events that share one id, as the session's own page does", async () => {
+    const compaction = (ordinal: number, message: string): string =>
+      JSON.stringify({
+        ordinal,
+        payload: { id: "compacted-twice", message },
+        timestamp: `2026-11-13T23:59:2${ordinal - 200}.000Z`,
+        type: "compacted",
+      })
+    const twice = [
+      ...lines("rollout-kinds.jsonl"),
+      compaction(200, "FIRST COMPACTION"),
+      compaction(201, "SECOND COMPACTION"),
+    ]
+    const own = await ownPage(body(twice))
+    expect(own.flatMap(said)).toContain("FIRST COMPACTION")
+    expect(own.flatMap(said)).not.toContain("SECOND COMPACTION")
+    const page = await childPage(twice)
     expect(page.map(keyOf)).toEqual(own.map(keyOf))
     expect(page.map(shown)).toEqual(own.map(shown))
   })
