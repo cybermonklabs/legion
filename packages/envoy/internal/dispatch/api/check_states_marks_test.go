@@ -1047,6 +1047,218 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 			t.Fatalf("the verify of the former head asked GitHub %d times about it, want none", asked)
 		}
 	})
+	t.Run("a verify pass at a former head, cut trial 2", func(t *testing.T) {
+		t.Parallel()
+		rig, linked := ciRecordWrites(t, checkStatesRigOptions{ciVerify: true})
+		standIn, client := newReconcileStandIn(t)
+		sentinel := rig.fileIssue(t, "An issue whose pull request no write of the verify touches")
+		writeHead(t, rig.database, ciJobRepository, 72, eachHeadH3, "open", sentinel)
+		rig.ageHead(t, 70)
+		settleOwed(t, rig.checkStatesRig)
+		start := lastMark(t, rig.database)
+		rig.record(70, eachHeadH1, checkStatesJob, 701, "in_progress", "")
+		rig.awaitDueMark(t, rig.issue)
+		recordKey := cistore.Key(ciSettlementOwner, ciSettlementName, "70", eachHeadH1)
+		latest, err := rig.listener.bucket().Get(testnats.Context(t), recordKey)
+		if err != nil {
+			t.Fatalf("read the record of the head H1: %v", err)
+		}
+		rig.awaitWatchPast(t, 81)
+		var deadline time.Time
+		var attachedEarly int
+		if err := rig.database.Pool.QueryRow(testwait.Context(t), `select
+			(select coalesce(ci_record_expires_at, 'epoch') from pull_request_heads where repo = $1 and number = 70),
+			(select count(*) from check_states_owed where issue_key = $2 and id > $3)`, ciJobRepository, sentinel, start).Scan(&deadline, &attachedEarly); err != nil {
+			t.Fatalf("read the CI record deadline of #70 and the marks of %s: %v", sentinel, err)
+		}
+		if attachedEarly != 0 {
+			t.Fatalf("after the run's first write of H1 began, %d marks of %s, whose pull request no write touches, were made: the CI record watch attached again, and an attach can skip a write of H1", attachedEarly, sentinel)
+		}
+		if want := latest.Created().Add(rig.listener.ttl).Truncate(time.Microsecond); deadline.Before(want) {
+			t.Fatalf("the CI record watch applied a later write but left the CI record deadline of #70 at %s, before the %s of the write of H1 at revision %d: it lost that write's update",
+				deadline.UTC().Format(time.RFC3339Nano), want.UTC().Format(time.RFC3339Nano), latest.Revision())
+		}
+		rig.awaitAcked(t, rig.pushed(t, 70, eachHeadH1, eachHeadH4, rig.issue, time.Now()), "the intake acknowledging the move to H4")
+		if head := rig.headOf(t, 70); head != eachHeadH4 {
+			t.Fatalf("#70 is at %.7s after the push, want H4", head)
+		}
+		settleOwed(t, rig.checkStatesRig)
+		before := lastMark(t, rig.database)
+		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
+		verifyKey := "verify." + recordKey
+		testwait.Until(t, "the listener's verify request of the former head H1", func() (bool, bool) {
+			held := rig.listener.holds(verifyKey)
+			return held, held
+		})
+		rig.stopSummary()
+		rig.awaitWatchPast(t, 82)
+		var recovered, completedAttributed, completedLinks, dueAttributed, dueLinks int
+		if err := rig.database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) filter (where issue_key = $2 and id > $1), count(*) filter (where issue_key = $3 and id > $1),
+				count(*) filter (where issue_key = $4 and id > $1), count(*) filter (where issue_key = $3), count(*) filter (where issue_key = $4)
+			from check_states_owed where due_at <= now()`, before, sentinel, rig.issue, linked).Scan(&recovered, &completedAttributed, &completedLinks, &dueAttributed, &dueLinks); err != nil {
+			t.Fatalf("count the marks of the run's completed write of H1: %v", err)
+		}
+		if recovered != 0 {
+			t.Fatalf("after the run's completed write of the former head H1 began, %d marks of %s, whose pull request no write touches, are due: the marks of every issue with an open head (an attach of the CI record watch) could stand in for the write's", recovered, sentinel)
+		}
+		if completedAttributed != 1 || completedLinks != 1 {
+			t.Fatalf("the run's completed write of the former head H1 left %d marks of %s and %d of %s before the verify, want 1 each", completedAttributed, rig.issue, completedLinks, linked)
+		}
+		if dueAttributed != completedAttributed || dueLinks != completedLinks {
+			t.Fatalf("before the verify %d marks of %s and %d of %s are due in all, want only the %d and %d of the run's completed write of H1", dueAttributed, rig.issue, dueLinks, linked, completedAttributed, completedLinks)
+		}
+		var watermark int64
+		drain := eventuallyContext(t)
+		testwait.Eventually(t, "a settle of the writes of the former head H1 before the verify that leaves no mark due", func() bool {
+			settleOwed(t, rig.checkStatesRig)
+			var left int
+			if err := rig.database.Pool.QueryRow(drain,
+				`select count(*) filter (where due_at <= now()), coalesce(max(id), 0) from check_states_owed`).Scan(&left, &watermark); err != nil {
+				t.Fatalf("read the marks left before the verify: %v", err)
+			}
+			return left == 0
+		})
+		writes := watchCommittedWrites(t, rig.listener.conn, recordKey)
+		reconciler := rig.reconciler(t, client, nil)
+		testwait.Until(t, "the verify pass's retirement of the former head H1", func() (bool, bool) {
+			reconciler.Verify(testwait.Context(t))
+			retired := !rig.listener.holds(verifyKey)
+			return retired, retired
+		})
+		if stopped := rig.listener.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1); stopped.Claim != nil || stopped.VerifyStopped != stopped.Hash() || stopped.VerifyStops != 1 {
+			t.Fatalf("the verify of the former head left its record %+v, want the episode stopped once without a claim", stopped)
+		}
+		if stops := writes.since(t); len(stops) != 1 {
+			t.Fatalf("the verify of the former head committed %d writes of the record of H1 after the baseline (revisions %v), want its one stop", len(stops), stops)
+		}
+		rig.awaitWatchPast(t, 83)
+		var attached, attributed, links, allAttributed, allLinks int
+		if err := rig.database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) filter (where issue_key = $2 and id > $1), count(*) filter (where issue_key = $3 and id > $1),
+				count(*) filter (where issue_key = $4 and id > $1), count(*) filter (where issue_key = $3), count(*) filter (where issue_key = $4)
+			from check_states_owed where due_at <= now()`, watermark, sentinel, rig.issue, linked).Scan(&attached, &attributed, &links, &allAttributed, &allLinks); err != nil {
+			t.Fatalf("count the marks since the verify began: %v", err)
+		}
+		if attached != 0 {
+			t.Fatalf("the CI record watch attached again during the verify of the former head: it left %d marks of %s, whose pull request no write touches, want none", attached, sentinel)
+		}
+		if attributed != 1 || links != 1 {
+			t.Fatalf("the verify of the former head left %d marks of %s and %d of %s, want 1 each", attributed, rig.issue, links, linked)
+		}
+		if allAttributed != attributed || allLinks != links {
+			t.Fatalf("the verify of the former head left %d due marks of %s and %d of %s in all, want the %d and %d it made", allAttributed, rig.issue, allLinks, linked, attributed, links)
+		}
+		if asked := standIn.askedAbout(eachHeadH1); asked != 0 {
+			t.Fatalf("the verify of the former head asked GitHub %d times about it, want none", asked)
+		}
+	})
+	t.Run("a verify pass at a former head, cut trial 3", func(t *testing.T) {
+		t.Parallel()
+		rig, linked := ciRecordWrites(t, checkStatesRigOptions{ciVerify: true})
+		standIn, client := newReconcileStandIn(t)
+		sentinel := rig.fileIssue(t, "An issue whose pull request no write of the verify touches")
+		writeHead(t, rig.database, ciJobRepository, 72, eachHeadH3, "open", sentinel)
+		rig.ageHead(t, 70)
+		settleOwed(t, rig.checkStatesRig)
+		start := lastMark(t, rig.database)
+		rig.record(70, eachHeadH1, checkStatesJob, 701, "in_progress", "")
+		rig.awaitDueMark(t, rig.issue)
+		recordKey := cistore.Key(ciSettlementOwner, ciSettlementName, "70", eachHeadH1)
+		latest, err := rig.listener.bucket().Get(testnats.Context(t), recordKey)
+		if err != nil {
+			t.Fatalf("read the record of the head H1: %v", err)
+		}
+		rig.awaitWatchPast(t, 81)
+		var deadline time.Time
+		var attachedEarly int
+		if err := rig.database.Pool.QueryRow(testwait.Context(t), `select
+			(select coalesce(ci_record_expires_at, 'epoch') from pull_request_heads where repo = $1 and number = 70),
+			(select count(*) from check_states_owed where issue_key = $2 and id > $3)`, ciJobRepository, sentinel, start).Scan(&deadline, &attachedEarly); err != nil {
+			t.Fatalf("read the CI record deadline of #70 and the marks of %s: %v", sentinel, err)
+		}
+		if attachedEarly != 0 {
+			t.Fatalf("after the run's first write of H1 began, %d marks of %s, whose pull request no write touches, were made: the CI record watch attached again, and an attach can skip a write of H1", attachedEarly, sentinel)
+		}
+		if want := latest.Created().Add(rig.listener.ttl).Truncate(time.Microsecond); deadline.Before(want) {
+			t.Fatalf("the CI record watch applied a later write but left the CI record deadline of #70 at %s, before the %s of the write of H1 at revision %d: it lost that write's update",
+				deadline.UTC().Format(time.RFC3339Nano), want.UTC().Format(time.RFC3339Nano), latest.Revision())
+		}
+		rig.awaitAcked(t, rig.pushed(t, 70, eachHeadH1, eachHeadH4, rig.issue, time.Now()), "the intake acknowledging the move to H4")
+		if head := rig.headOf(t, 70); head != eachHeadH4 {
+			t.Fatalf("#70 is at %.7s after the push, want H4", head)
+		}
+		settleOwed(t, rig.checkStatesRig)
+		before := lastMark(t, rig.database)
+		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
+		verifyKey := "verify." + recordKey
+		testwait.Until(t, "the listener's verify request of the former head H1", func() (bool, bool) {
+			held := rig.listener.holds(verifyKey)
+			return held, held
+		})
+		rig.stopSummary()
+		rig.awaitWatchPast(t, 82)
+		var recovered, completedAttributed, completedLinks, dueAttributed, dueLinks int
+		if err := rig.database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) filter (where issue_key = $2 and id > $1), count(*) filter (where issue_key = $3 and id > $1),
+				count(*) filter (where issue_key = $4 and id > $1), count(*) filter (where issue_key = $3), count(*) filter (where issue_key = $4)
+			from check_states_owed where due_at <= now()`, before, sentinel, rig.issue, linked).Scan(&recovered, &completedAttributed, &completedLinks, &dueAttributed, &dueLinks); err != nil {
+			t.Fatalf("count the marks of the run's completed write of H1: %v", err)
+		}
+		if recovered != 0 {
+			t.Fatalf("after the run's completed write of the former head H1 began, %d marks of %s, whose pull request no write touches, are due: the marks of every issue with an open head (an attach of the CI record watch) could stand in for the write's", recovered, sentinel)
+		}
+		if completedAttributed != 1 || completedLinks != 1 {
+			t.Fatalf("the run's completed write of the former head H1 left %d marks of %s and %d of %s before the verify, want 1 each", completedAttributed, rig.issue, completedLinks, linked)
+		}
+		if dueAttributed != completedAttributed || dueLinks != completedLinks {
+			t.Fatalf("before the verify %d marks of %s and %d of %s are due in all, want only the %d and %d of the run's completed write of H1", dueAttributed, rig.issue, dueLinks, linked, completedAttributed, completedLinks)
+		}
+		var watermark int64
+		drain := eventuallyContext(t)
+		testwait.Eventually(t, "a settle of the writes of the former head H1 before the verify that leaves no mark due", func() bool {
+			settleOwed(t, rig.checkStatesRig)
+			var left int
+			if err := rig.database.Pool.QueryRow(drain,
+				`select count(*) filter (where due_at <= now()), coalesce(max(id), 0) from check_states_owed`).Scan(&left, &watermark); err != nil {
+				t.Fatalf("read the marks left before the verify: %v", err)
+			}
+			return left == 0
+		})
+		writes := watchCommittedWrites(t, rig.listener.conn, recordKey)
+		reconciler := rig.reconciler(t, client, nil)
+		testwait.Until(t, "the verify pass's retirement of the former head H1", func() (bool, bool) {
+			reconciler.Verify(testwait.Context(t))
+			retired := !rig.listener.holds(verifyKey)
+			return retired, retired
+		})
+		if stopped := rig.listener.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1); stopped.Claim != nil || stopped.VerifyStopped != stopped.Hash() || stopped.VerifyStops != 1 {
+			t.Fatalf("the verify of the former head left its record %+v, want the episode stopped once without a claim", stopped)
+		}
+		if stops := writes.since(t); len(stops) != 1 {
+			t.Fatalf("the verify of the former head committed %d writes of the record of H1 after the baseline (revisions %v), want its one stop", len(stops), stops)
+		}
+		rig.awaitWatchPast(t, 83)
+		var attached, attributed, links, allAttributed, allLinks int
+		if err := rig.database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) filter (where issue_key = $2 and id > $1), count(*) filter (where issue_key = $3 and id > $1),
+				count(*) filter (where issue_key = $4 and id > $1), count(*) filter (where issue_key = $3), count(*) filter (where issue_key = $4)
+			from check_states_owed where due_at <= now()`, watermark, sentinel, rig.issue, linked).Scan(&attached, &attributed, &links, &allAttributed, &allLinks); err != nil {
+			t.Fatalf("count the marks since the verify began: %v", err)
+		}
+		if attached != 0 {
+			t.Fatalf("the CI record watch attached again during the verify of the former head: it left %d marks of %s, whose pull request no write touches, want none", attached, sentinel)
+		}
+		if attributed != 1 || links != 1 {
+			t.Fatalf("the verify of the former head left %d marks of %s and %d of %s, want 1 each", attributed, rig.issue, links, linked)
+		}
+		if allAttributed != attributed || allLinks != links {
+			t.Fatalf("the verify of the former head left %d due marks of %s and %d of %s in all, want the %d and %d it made", allAttributed, rig.issue, allLinks, linked, attributed, links)
+		}
+		if asked := standIn.askedAbout(eachHeadH1); asked != 0 {
+			t.Fatalf("the verify of the former head asked GitHub %d times about it, want none", asked)
+		}
+	})
 	t.Run("a verify pass that marks the record verified", func(t *testing.T) {
 		t.Parallel()
 		rig, linked := ciRecordWrites(t, checkStatesRigOptions{ciVerify: true})
