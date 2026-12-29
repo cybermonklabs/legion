@@ -1,10 +1,13 @@
 package cistore
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -117,16 +120,22 @@ func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, rep
 
 func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
 	var decision Decision
+	var unread error
 	for _, head := range heads {
 		pending := s.noteMutation(note, true, repository, mutate)
-		if _, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, head.SHA, pending); err != nil {
+		_, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, head.SHA, pending)
+		if errors.Is(err, bus.ErrUnreadableSubject) {
+			unread = cmp.Or(unread, err)
+			continue
+		}
+		if err != nil {
 			return decision, err
 		}
 		if pending.decision != "" && (decision == "" || pending.decision != DecisionRepeat) {
 			decision = pending.decision
 		}
 	}
-	return decision, nil
+	return decision, unread
 }
 
 func (s *Store) noteMutation(note string, heldOnly bool, repository contracts.RepositoryIDs, mutate func(*State) bool) *pendingMutation {

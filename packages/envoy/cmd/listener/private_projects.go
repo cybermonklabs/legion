@@ -802,7 +802,7 @@ func (h *privateHold) hidesHolder(sessions *session.SessionRegistry, known *sess
 	if hidden || err != nil {
 		return hidden, err
 	}
-	if kept, revision, _ := sessions.GetRevision(sessionID); revision != 0 {
+	if kept, revision, readErr := sessions.GetRevision(sessionID); readErr == nil || revision != 0 {
 		return h.hidesEntry(sessions, known, sessionID, kept)
 	}
 	return false, nil

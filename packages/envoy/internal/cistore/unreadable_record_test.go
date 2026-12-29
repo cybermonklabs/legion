@@ -484,3 +484,275 @@ func TestANoteGoesPastARecordThatDoesNotDecode(t *testing.T) {
 		t.Fatalf("%d lines name %s, want one for each of the two readings: %q", len(got), broken.key(), logged.String())
 	}
 }
+
+func leaderStoredRecord(t *testing.T, store *Store, key string) storedRecord {
+	t.Helper()
+	entry, err := store.kv().GetFromLeader(testwait.Context(t), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, _, err := DecodeState(kvwatch.Entry{Key: key, Value: entry.Value()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return storedRecord{state: state, revision: entry.Revision()}
+}
+
+func TestAHeldWebhookWritesTheHealthyRecordPastAnUnreadableOne(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"check run", "check suite", "suite facts", "status", "job attempt", "dropped run"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			direct, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			kept := openStore(t, direct)
+			first := head{"example-org", "example-repo", "101", heldCommit}
+			second := head{first.owner, first.repo, "102", first.sha}
+			for _, h := range []head{first, second} {
+				putRecord(t, kept, h, func(*State) {})
+			}
+			readOnlyThroughTheLeader(t, direct)
+			unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+			store := openStore(t, testnats.Connect(t, unread.URL()))
+			ctx := testwait.Context(t)
+			if err := store.watcher.WaitReady(ctx); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Eventually(t, "both records in the commit index", func() bool {
+				return len(store.heldHeads(first.owner, first.repo, first.sha)) == 2
+			})
+			write := func() error {
+				var records []HeldRecord
+				var err error
+				var decision Decision
+				switch kind {
+				case "check run":
+					records, err = store.RecordHeld(ctx, heldRun(first.owner, first.repo, first.sha))
+				case "check suite":
+					observation := first.suite("9021", "completed", "success", "2026-12-17T03:10:00Z")
+					observation.Number = ""
+					records, err = store.RecordHeld(ctx, observation)
+				case "suite facts":
+					records, err = store.RecordSuiteEventHeld(ctx, contracts.SuiteEventObservation{
+						Owner: first.owner, Repo: first.repo, SHA: first.sha, SuiteID: "9021", Event: "pull_request", Attempt: 2,
+					})
+				case "status":
+					records, err = store.RecordStatusHeld(ctx, heldStatus(first.owner, first.repo, first.sha, "success", "2026-12-17T03:10:00Z"))
+				case "job attempt":
+					decision, err = store.NoteJobAttempt(ctx, contracts.JobAttempt{Owner: first.owner, Repo: first.repo, SHA: first.sha, JobID: 913, Attempt: 2})
+				case "dropped run":
+					decision, err = store.NoteDroppedRun(ctx, droppedRun(first, "", 917))
+				}
+				if kind == "job attempt" || kind == "dropped run" {
+					if decision != DecisionTransition && decision != DecisionRepeat {
+						t.Errorf("the healthy record contributed decision %q, want its transition or repeat", decision)
+					}
+				} else if len(records) == 0 || records[len(records)-1].Number != second.number {
+					t.Errorf("the completed records %+v omit the healthy second pull request", records)
+				}
+				return err
+			}
+			before := leaderStoredRecord(t, kept, first.key())
+			healthy := leaderStoredRecord(t, kept, second.key())
+			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, first.key()), -1)
+			if err := write(); !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrTooLarge) {
+				t.Fatalf("the webhook beside the unread first record = %v, want ErrUnreadableSubject for retry", err)
+			}
+			if got := leaderStoredRecord(t, kept, first.key()); got.revision != before.revision {
+				t.Fatalf("the unread record changed from revision %d to %d", before.revision, got.revision)
+			}
+			got := leaderStoredRecord(t, kept, second.key())
+			if got.revision <= healthy.revision {
+				t.Fatalf("the healthy second record stayed at revision %d", healthy.revision)
+			}
+			switch kind {
+			case "check run":
+				if got.state.Checks["lint"].CheckRunID != 500 {
+					t.Fatal("the healthy record has no delivered check run")
+				}
+			case "check suite":
+				if got.state.Suites["9021"].Conclusion != "success" {
+					t.Fatal("the healthy record has no delivered suite")
+				}
+			case "suite facts":
+				if facts := got.state.SuiteFacts["9021"]; facts.Event != "pull_request" || !slices.Equal(facts.Attempts, []Attempt{{Number: 2}}) {
+					t.Fatal("the healthy record has no delivered suite facts")
+				}
+			case "status":
+				if got.state.Statuses["ci/preview"].State != "success" {
+					t.Fatal("the healthy record has no delivered status")
+				}
+			case "job attempt":
+				if got.state.JobAttempts[913] != 2 {
+					t.Fatal("the healthy record has no delivered job attempt")
+				}
+			case "dropped run":
+				if !slices.Equal(got.state.DroppedRuns["9000"], []checkRunID{917}) {
+					t.Fatal("the healthy record has no delivered dropped run")
+				}
+			}
+			unread.Heal()
+			if err := write(); err != nil {
+				t.Fatalf("the redelivery once the leader reads both records: %v", err)
+			}
+			if got := leaderStoredRecord(t, kept, first.key()); got.revision <= before.revision {
+				t.Fatal("the healed first record did not take the redelivery")
+			}
+			if again := leaderStoredRecord(t, kept, second.key()); again.revision != got.revision {
+				t.Fatalf("the healthy record's repeated delivery changed revision %d to %d", got.revision, again.revision)
+			}
+		})
+	}
+}
+
+func TestAnUnreadableHeldRecordTakesPrecedenceOverASizeRefusal(t *testing.T) {
+	t.Parallel()
+	for _, unreadNumber := range []string{"101", "102"} {
+		t.Run(unreadNumber, func(t *testing.T) {
+			t.Parallel()
+			direct, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			kept := openStore(t, direct)
+			for _, number := range []string{"101", "102", "103"} {
+				h := head{"example-org", "example-repo", number, heldCommit}
+				putRecord(t, kept, h, func(st *State) {
+					if number != unreadNumber && number != "103" {
+						st.RepositoryNodeID = strings.Repeat("<", maxRecordBytes/6)
+					}
+				})
+			}
+			readOnlyThroughTheLeader(t, direct)
+			unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+			store := openStore(t, testnats.Connect(t, unread.URL()))
+			ctx := testwait.Context(t)
+			if err := store.watcher.WaitReady(ctx); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Eventually(t, "three held records", func() bool {
+				return len(store.heldHeads("example-org", "example-repo", heldCommit)) == 3
+			})
+			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, Key("example-org", "example-repo", unreadNumber, heldCommit)), -1)
+			records, err := store.RecordHeld(ctx, heldRun("example-org", "example-repo", heldCommit))
+			if !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrTooLarge) ||
+				len(records) != 1 || records[0].Number != "103" || !records[0].Changed {
+				t.Fatalf("the delivery = %+v (%v), want the healthy third record and only the retry-worthy error", records, err)
+			}
+			unread.Heal()
+			if _, err := store.RecordHeld(ctx, heldRun("example-org", "example-repo", heldCommit)); !errors.Is(err, bus.ErrTooLarge) {
+				t.Fatalf("the delivery after healing = %v, want the size refusal as the control", err)
+			}
+		})
+	}
+}
+
+func TestCASAndClearVerifyStopRefuseAnUnreadableRecord(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"casRecord", "ClearVerifyStop"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			direct, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			kept := openStore(t, direct)
+			h := head{"example-org", "example-repo", "104", heldCommit}
+			putRecord(t, kept, h, func(st *State) { st.VerifyStopped, st.VerifyStops = "stopped", 1 })
+			before := getRecord(t, kept, h.key())
+			readOnlyThroughTheLeader(t, direct)
+			unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+			conn := testnats.Connect(t, unread.URL())
+			writer, ctx := dispatchWriter(t, conn), testwait.Context(t)
+			stream := streamOf(t, writer)
+			apply := func() (bool, error) {
+				if kind == "ClearVerifyStop" {
+					return writer.ClearVerifyStop(ctx, before.state.head(), stopOf(before.state, before.revision), stream)
+				}
+				kv := writer.store.kv()
+				_, _, changed, err := writer.store.casRecord(ctx, kv, h.key(), kv.Update, func(st *State) (bool, error) {
+					st.VerifyStopped, st.VerifyStops = "", 0
+					return true, nil
+				})
+				return changed, err
+			}
+			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, h.key()), -1)
+			if changed, err := apply(); changed || !errors.Is(err, bus.ErrUnreadableSubject) {
+				t.Fatalf("the unread record = changed %t (%v), want ErrUnreadableSubject", changed, err)
+			}
+			if got := leaderStoredRecord(t, kept, h.key()); got.revision != before.revision || got.state.VerifyStopped != "stopped" {
+				t.Fatal("the refused operation changed the unread record")
+			}
+			unread.Heal()
+			if changed, err := apply(); err != nil || !changed {
+				t.Fatalf("the readable record = changed %t (%v), want the stop cleared", changed, err)
+			}
+			if err := kept.kv().Delete(h.key()); err != nil {
+				t.Fatal(err)
+			}
+			changed, err := apply()
+			if kind == "casRecord" && !errors.Is(err, natsgo.ErrKeyNotFound) || kind == "ClearVerifyStop" && err != nil || changed {
+				t.Fatalf("the deleted record = changed %t (%v)", changed, err)
+			}
+		})
+	}
+}
+
+func TestStoredAtDistinguishesAnUnreadableKeyFromAnOldRevision(t *testing.T) {
+	t.Parallel()
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	kept := openStore(t, direct)
+	h := head{"example-org", "example-repo", "105", heldCommit}
+	putRecord(t, kept, h, func(*State) {})
+	first := getRecord(t, kept, h.key())
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	store := openStore(t, testnats.Connect(t, unread.URL()))
+	unread.FailWhere(func(read bustest.StoredRead) bool {
+		return read.Kind == bustest.SequenceRead && read.Seq == first.revision
+	})
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, h.key()), -1)
+	if _, err := store.storedAt(h.key(), first.revision); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("storedAt over an unreadable listed key = %v, want ErrUnreadableSubject", err)
+	}
+	unread.Heal()
+	if got, err := store.storedAt(h.key(), first.revision); err != nil || got.Number != h.number {
+		t.Fatalf("storedAt once readable = %+v (%v)", got, err)
+	}
+	putRecord(t, kept, h, func(st *State) { st.Generation++ })
+	if _, err := store.storedAt(h.key(), first.revision); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("storedAt of an old revision beside a readable key = %v, want ErrKeyNotFound", err)
+	}
+	if err := kept.kv().Delete(h.key()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.storedAt(h.key(), first.revision); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("storedAt of a deleted key = %v, want ErrKeyNotFound", err)
+	}
+}
+
+func TestStoredAtReturnsARefusedListingAfterARevisionMiss(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	granted := testnats.StartNkeyGranted(t, public, ">")
+	unread := bustest.StartUnreadableKeys(t, granted.URL, bus.CIStateBucket)
+	client, err := bus.Connect([]string{unread.URL()}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	store := openStore(t, bustest.Fixture(client.Connection()))
+	h := head{"example-org", "example-repo", "106", heldCommit}
+	putRecord(t, store, h, func(*State) {})
+	before := getRecord(t, store, h.key())
+	store.watcher.Stop()
+	unread.FailWhere(func(read bustest.StoredRead) bool {
+		return read.Kind == bustest.SequenceRead && read.Seq == before.revision
+	})
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, h.key()), -1)
+	granted.Grant(t, "_INBOX.>", "$JS.API.INFO", "$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket)
+	if _, err := store.storedAt(h.key(), before.revision); !errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("storedAt after its listing was refused = %v, want the refusal, not a missing revision", err)
+	}
+	granted.Grant(t, ">")
+	unread.Heal()
+	if state, err := store.storedAt(h.key(), before.revision); err != nil || state.Number != h.number {
+		t.Fatalf("storedAt after the read grant returns = %+v (%v)", state, err)
+	}
+}

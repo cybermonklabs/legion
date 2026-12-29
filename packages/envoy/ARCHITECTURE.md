@@ -515,9 +515,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A watch made while a write replaces a message can deliver its end marker before that key, with no error.
   A list that is refused, cut or late is an error and no empty list.
   A leader that cannot open the block that holds a message still lists its key and finds no message there, so a head's record that it lists and does not read is an error (`bus.KeyValue.GetListedFromLeader`) and no absent record.
+  A webhook for several pull requests at one commit continues past an unread record and writes the healthy records, then returns the unread error for retry rather than a size refusal.
   The scan of the webhook marks goes on past such a message and reports its revisions (`kvwatch.ScanWritesSince`).
   A record that is written again during the scan moves behind the scan's place, so the scan goes on until the leader holds nothing newer; three watches past the newest write at its start it ends all the same, so writes that never pause do not keep it going, and the next read starts after its last one.
-  Every other scan of a bucket leaves an unread key out with no error (`kvwatch.ScanExistingKeys`, `kvwatch.ScanFilteredKeys`), because it reads many rows for one answer: one unread row would otherwise stop a listener from starting, which scans every role claim, and fail each list of agents, merge states and redelivery records.
+  Every other scan of a bucket leaves an unread key that its watch went past out with no error (`kvwatch.ScanExistingKeys`, `kvwatch.ScanFilteredKeys`), because it reads many rows for one answer: the role claims that a starting listener scans, and each list of agents, merge states and redelivery records.
+  A watch does not go past a block that the server cannot open, so beside one such a scan fails once its watch has delivered nothing for its time limit (`kvwatch.ErrScanTimedOut`), a starting listener's among them.
   The other servers can still hold such a message whole, and a purge deletes their copies too, so the pass that purges old interest markers purges nothing beside an unread row (`kvwatch.ScanFailOnUnread`).
   A listener's copy of a bucket that starts beside one is not complete, and is not served until the leader reads the message again or holds it no more.
 
@@ -529,6 +531,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
   Other failed reads keep the last list for 30 seconds, after which the listener refuses acts for projects the token does not name.
+  A private-project listing that cannot read a listed project or completion marker is a failed read, never a complete list with that key omitted (`bus.KeyValue.HeldEntries`, `bus.UnreadKeysError`).
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
   An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.
@@ -538,6 +541,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Every Dispatch process, whatever its roles, writes `envoy_private_projects` with no lease, since a process that serves requests must compare the two stores before it serves them.
   A pass reads the keys before the database and writes or deletes each key only over the revision it read, or a first write over no delete that is newer than its list, so a slow pass undoes no newer key, and the next pass writes what another process's write kept it from writing.
+  An unread project key can hold a private value or a public project's deletion marker, so an incomplete list stops the pass before the database read, every project write and the completion marker.
+  The writer returns the error naming the unread keys and retries without inventing or replacing a privacy decision.
 
 - A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.
   Every update is a compare-and-set on the object's Cloud Storage generation, so a write lands only on the copy it was decided from.

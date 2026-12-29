@@ -1518,7 +1518,13 @@ func (s *Store) sweepExpired() {
 func (s *Store) storedAt(key string, revision uint64) (State, error) {
 	ctx, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
-	entry, err := s.kv().GetRevisionFromLeader(ctx, key, revision)
+	kv := s.kv()
+	entry, err := kv.GetRevisionFromLeader(ctx, key, revision)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		if _, listed := kv.GetListedFromLeader(ctx, key); listed != nil && !errors.Is(listed, nats.ErrKeyNotFound) {
+			err = listed
+		}
+	}
 	if err != nil {
 		return State{}, err
 	}
@@ -1666,9 +1672,10 @@ const mergeBotRunMarked = "merge bot run marked"
 // commit's other records. The refusals are answered once the write is done, beside the records
 // it read, as one error that is a bus.ErrTooLarge naming each refusing record, which is not
 // answered as a record: the webhook route logs it on the line the webhook-refused alarm counts and
-// goes on with the delivery. Any other failed write is the error at once, with the records read
-// before it: the webhook route logs those it changed and answers the delivery as it answers a
-// failed attributed write, and nothing is published.
+// goes on with the delivery. The write also goes on past a record that the stream's leader lists and
+// cannot read, and then answers bus.ErrUnreadableSubject, before any refusal. Any other failed write
+// is the error at once, with the records read before it: the webhook route logs those it changed,
+// answers the delivery as it answers a failed attributed write, and publishes nothing.
 func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]HeldRecord, error) {
 	apply := s.applyCheckRun
 	if observation.CheckName == "" {
@@ -1727,7 +1734,7 @@ func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status 
 	}
 	heads := s.heldHeads(owner, repo, sha)
 	records := make([]HeldRecord, 0, len(heads))
-	var refused error
+	var refused, unread error
 	for _, head := range heads {
 		mutate := write(head)
 		pending := &pendingMutation{status: status, heldOnly: true, done: make(chan combineOutcome, 1)}
@@ -1745,6 +1752,10 @@ func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status 
 			}
 			continue
 		}
+		if errors.Is(err, bus.ErrUnreadableSubject) {
+			unread = cmp.Or(unread, err)
+			continue
+		}
 		if err != nil {
 			return records, err
 		}
@@ -1752,7 +1763,7 @@ func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status 
 			records = append(records, HeldRecord{CIHead: head, Decision: pending.decision, Changed: changed})
 		}
 	}
-	return records, refused
+	return records, cmp.Or(unread, refused)
 }
 
 // HeldRecord is what RecordHeld, RecordSuiteEventHeld or RecordStatusHeld made of one record:
@@ -2673,7 +2684,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 		var entry nats.KeyValueEntry
 		var err error
 		if fromLeader {
-			entry, err = kv.GetFromLeader(ctx, key)
+			entry, err = kv.GetListedFromLeader(ctx, key)
 		} else {
 			entry, err = kv.Get(key)
 			eventline.APIError("Store.casRecord", "DIRECT.GET", err)

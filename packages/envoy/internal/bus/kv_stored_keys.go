@@ -11,8 +11,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/clock"
 )
 
 var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to one list")
@@ -27,14 +25,25 @@ type subjectsPage struct {
 	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
 }
 
-// HeldEntries reads live values in stored-key order. It reads a key from the
-// stream leader if the watch missed it or saw its deletion after the listing.
+// UnreadKeysError names the keys that a listing of a bucket's stream gave and its leader did not read.
+type UnreadKeysError struct {
+	Bucket string
+	Keys   []string
+}
+
+func (e *UnreadKeysError) Error() string {
+	return fmt.Sprintf("KV bucket %s: %v: %s", e.Bucket, ErrUnreadableSubject, strings.Join(e.Keys, ", "))
+}
+
+func (e *UnreadKeysError) Is(target error) bool { return target == ErrUnreadableSubject }
+
+// HeldEntries reads the value of each key that the stream's leader lists under keys, from the leader
+// and in the list's order. It leaves out a key whose newest message is a deletion. An error after the
+// listing comes with the entries read so far. It is an *UnreadKeysError where the leader read every
+// other key.
 func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (StreamState, []nats.KeyValueEntry, error) {
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
-		defer cancel()
-	}
+	ctx, cancel := kv.boundedRead(ctx)
+	defer cancel()
 	state, err := kv.ReadStreamState(ctx)
 	if err != nil {
 		return StreamState{}, nil, err
@@ -43,67 +52,24 @@ func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (StreamState, [
 	if err != nil {
 		return StreamState{}, nil, err
 	}
-	if len(listed) == 0 {
-		return state, nil, nil
+	var entries []nats.KeyValueEntry
+	var unread []string
+	for _, key := range listed {
+		entry, err := kv.GetListedFromLeader(ctx, key)
+		switch {
+		case err == nil:
+			entries = append(entries, entry)
+		case errors.Is(err, nats.ErrKeyNotFound):
+		case errors.Is(err, ErrUnreadableSubject):
+			unread = append(unread, key)
+		default:
+			return state, entries, fmt.Errorf("read %s of KV bucket %s from its stream's leader: %w", key, kv.Bucket(), err)
+		}
 	}
-	watched, err := kv.newestWatched(ctx, keys)
-	if err != nil {
-		return StreamState{}, nil, err
-	}
-	entries, err := heldInListOrder(listed, state.LastSeq, watched, func(key string) (nats.KeyValueEntry, error) {
-		return kv.GetFromLeader(ctx, key)
-	})
-	if err != nil {
-		return StreamState{}, nil, err
+	if len(unread) > 0 {
+		return state, entries, &UnreadKeysError{Bucket: kv.Bucket(), Keys: unread}
 	}
 	return state, entries, nil
-}
-
-func (kv KeyValue) newestWatched(ctx context.Context, keys string) (map[string]jetstream.KeyValueEntry, error) {
-	watched := make(map[string]jetstream.KeyValueEntry)
-	complete, err := kv.firstDelivery(ctx, keys, func(entry jetstream.KeyValueEntry) {
-		watched[entry.Key()] = entry
-	})
-	if err != nil {
-		return nil, err
-	}
-	if !complete {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("watch the keys %s of KV bucket %s: %w", keys, kv.Bucket(), err)
-		}
-		return nil, fmt.Errorf("watch the keys %s of KV bucket %s: the watch ended after %d keys, before it had delivered them all", keys, kv.Bucket(), len(watched))
-	}
-	return watched, nil
-}
-
-type watchedPut struct {
-	jetstream.KeyValueEntry
-}
-
-func (e watchedPut) Operation() nats.KeyValueOp { return nats.KeyValuePut }
-
-func heldInListOrder(listed []string, through uint64, watched map[string]jetstream.KeyValueEntry, read func(key string) (nats.KeyValueEntry, error)) ([]nats.KeyValueEntry, error) {
-	var entries []nats.KeyValueEntry
-	for _, key := range listed {
-		if entry, ok := watched[key]; ok {
-			if entry.Operation() == jetstream.KeyValuePut {
-				entries = append(entries, watchedPut{entry})
-				continue
-			}
-			if entry.Revision() <= through {
-				continue
-			}
-		}
-		entry, err := read(key)
-		if errors.Is(err, nats.ErrKeyNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		entries = append(entries, entry)
-	}
-	return entries, nil
 }
 
 type StoredKeyReads interface {

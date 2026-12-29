@@ -632,6 +632,7 @@ After the first synced listing, a missing, unsynced or refused bucket leaves no 
 A refused read is unknown even before the first synced listing, since the refusal does not say whether the bucket exists.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private; a refused reader asks again a minute later or on a new connection.
 Other failed reads keep the last list for 30 seconds, but not a reading that found the bucket missing or unsynced before the first synced listing: a failed read after such a reading leaves no list at once.
+A listing that names a project key or the completion marker but cannot read it is such a failed read, not an absent or unsynced bucket and not a list with that project public.
 Without a list it may act on, a request for a project the broker token does not name gets `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list is given back to its consumer; an act for the token's own project or no project and every service credential's request are served.
 A session or a Legion agent that the listener does not find gets the same `503` on `GET /v1/registry/{session_id}`, `GET /v1/legion/agents/sessions/{session_id}`, `GET /v1/sessions/{session_id}/successors`, `GET /v1/interests/{session_id}` and `POST /v1/messages/send`, a task subagent's address included, since a `404` or an empty list would say that no other project has it.
 While it holds no usable list, the listener reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` at WARN every 30 seconds.
@@ -658,6 +659,9 @@ A key's value is the revision and the state of the switch it stands for, a row o
 
 - A key whose value names no switch, such as `private`, stands for a switch to private at the microsecond at which NATS stored it.
   So an operator can add a project to the bucket by hand: a pass takes the key up once, and what a person decides after that counts.
+
+- A pass whose listing names an unread project value, deletion marker or completion marker returns the named read error before it reads the database or writes any metadata.
+  It leaves privacy and the completion marker unchanged, and resumes normal comparison once the leader can read the metadata again.
 
 A pass reads the bucket's keys before it reads the database, and writes or deletes each key only over what it read, so two processes that write at once converge and a slow one undoes no newer key and puts back no deleted one (`envoybus.PrivateProjects.Sync`).
 It repairs a project only as the database stands under the project's lock, so two processes make one repair, and one that works from an old reading does not reverse a person who has made the project public since.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -202,4 +204,57 @@ func TestAFailedSyncedReadInvalidatesBeforeLogging(t *testing.T) {
 	close(log.release)
 	released = true
 	testwait.Receive(t, "the failed read to finish", done)
+}
+
+func TestAPrivateProjectTheLeaderDoesNotReadIsNoPublicOne(t *testing.T) {
+	t.Parallel()
+	for _, unreadKey := range []string{"PRIV", bus.PrivateProjectsSyncedKey} {
+		t.Run(unreadKey, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			bucket := createSyncedBucket(t, js)
+			for _, key := range []string{"OTHER", "PRIV"} {
+				if _, err := bucket.Put(key, []byte("private")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			unread := bustest.StartUnreadableKeys(t, url, bus.PrivateProjectsBucket)
+			conn := testnats.Connect(t, unread.URL())
+			now := time.Now()
+			newCopy := func() *privateProjects {
+				copied := newPrivateProjects(func() *natsgo.Conn { return conn }, logging.New("test"))
+				copied.now = func() time.Time { return now }
+				copied.refresh(t.Context())
+				return copied
+			}
+			requireList := func(what string, copied *privateProjects, want ...string) {
+				t.Helper()
+				if projects, ok := copied.current(); ok != (want != nil) || !slices.Equal(projects, want) {
+					t.Errorf("%s: the copy holds %v (usable %t), want %v", what, projects, ok, want)
+				}
+			}
+			listed := newCopy()
+			requireList("the complete list", listed, "OTHER", "PRIV")
+			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, unreadKey), -1)
+			if _, err := bucket.Put("THIRD", []byte("private")); err != nil {
+				t.Fatal(err)
+			}
+			if projects, err := listed.read(testwait.Context(t), conn); !errors.Is(err, bus.ErrUnreadableSubject) || projects != nil {
+				t.Fatalf("the partial list = %v (%v), want ErrUnreadableSubject and no usable list", projects, err)
+			}
+			listed.refresh(t.Context())
+			requireList("the last complete list before its stale bound", listed, "OTHER", "PRIV")
+			requireList("a copy that never completed a list", newCopy())
+			now = now.Add(privateProjectsStale + time.Second)
+			listed.refresh(t.Context())
+			requireList("a copy past its stale bound", listed)
+			unread.Heal()
+			listed.refresh(t.Context())
+			requireList("the repaired list", listed, "OTHER", "PRIV", "THIRD")
+		})
+	}
 }

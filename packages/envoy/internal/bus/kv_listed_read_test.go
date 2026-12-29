@@ -3,6 +3,9 @@ package bus_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
+	"sync"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -179,5 +182,105 @@ func TestTheFirstMessageFromARevisionIsTheLeaders(t *testing.T) {
 	}
 	if entry, err := kv.NextFromLeader(ctx, "asked.*", first+3); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the first message past the newest = %v (%v), want nats.ErrKeyNotFound", entry, err)
+	}
+}
+
+func entriesOf(entries []natsgo.KeyValueEntry) []string {
+	var read []string
+	for _, entry := range entries {
+		read = append(read, fmt.Sprintf("%s=%s (%v)", entry.Key(), entry.Value(), entry.Operation()))
+	}
+	return read
+}
+
+func TestAListingAnswersWhatItReadAndNamesTheKeysItDidNot(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	_, held := listedKeys(t, url)
+	unread := bustest.StartUnreadableKeys(t, url, listedBucket)
+	_, kv := listedKeys(t, unread.URL())
+	ctx := testwait.Context(t)
+	for _, key := range []string{"asked.a", "asked.b", "asked.c", "asked.d", "asked.e", "asked.f", "other"} {
+		if _, err := held.Put(key, []byte("written")); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+	if err := held.Delete("asked.f"); err != nil {
+		t.Fatalf("delete asked.f: %v", err)
+	}
+	stored, err := held.ReadStreamState(ctx)
+	if err != nil {
+		t.Fatalf("read the stream's state: %v", err)
+	}
+	changes := map[string]func(){}
+	for key, change := range map[string]func() error{
+		"asked.c": func() error { return held.Delete("asked.c") },
+		"asked.d": func() error {
+			if err := held.Delete("asked.d"); err != nil {
+				return err
+			}
+			_, err := held.Put("asked.d", []byte("again"))
+			return err
+		},
+	} {
+		changes[testnats.KVSubject(listedBucket, key)] = sync.OnceFunc(func() {
+			if err := change(); err != nil {
+				t.Errorf("change %s between the list and its read: %v", key, err)
+			}
+		})
+	}
+	unread.Before(func(read bustest.StoredRead) {
+		if change := changes[read.Subject]; change != nil {
+			change()
+		}
+	})
+	for _, key := range []string{"asked.b", "asked.e"} {
+		unread.Fail(bustest.LastRead, testnats.KVSubject(listedBucket, key), -1)
+	}
+	creates := testnats.FollowConsumerCreates(t, testnats.Connect(t, url), "KV_"+listedBucket)
+	state, entries, err := kv.HeldEntries(ctx, "asked.*")
+	if state.LastSeq != stored.LastSeq {
+		t.Errorf("HeldEntries lists the stream through %d, want %d", state.LastSeq, stored.LastSeq)
+	}
+	if got, want := entriesOf(entries), []string{"asked.a=written (KeyValuePutOp)", "asked.d=again (KeyValuePutOp)"}; !slices.Equal(got, want) {
+		t.Errorf("HeldEntries = %v, want %v", got, want)
+	}
+	var named *bus.UnreadKeysError
+	if !errors.As(err, &named) || !slices.Equal(named.Keys, []string{"asked.b", "asked.e"}) || named.Bucket != listedBucket ||
+		!errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Errorf("the error of HeldEntries is %v, want one that names asked.b and asked.e", err)
+	}
+	if made := creates.Take(t); len(made) != 0 {
+		t.Errorf("HeldEntries made %d consumers, want none", len(made))
+	}
+	unread.Heal()
+	if _, entries, err := kv.HeldEntries(ctx, "asked.*"); err != nil || len(entries) != 4 {
+		t.Errorf("HeldEntries once the leader reads them = %v (%v), want four live keys", entriesOf(entries), err)
+	}
+}
+
+func TestAListingCutShortAnswersWhatItReadWithTheErrorThatCutIt(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	_, held := listedKeys(t, url)
+	unread := bustest.StartUnreadableKeys(t, url, listedBucket)
+	_, kv := listedKeys(t, unread.URL())
+	for _, key := range []string{"asked.a", "asked.b", "asked.c", "asked.d"} {
+		if _, err := held.Put(key, []byte("written")); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+	unread.Fail(bustest.LastRead, testnats.KVSubject(listedBucket, "asked.a"), -1)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	unread.Before(func(read bustest.StoredRead) {
+		if read.Subject == testnats.KVSubject(listedBucket, "asked.c") {
+			cancel()
+		}
+	})
+	_, entries, err := kv.HeldEntries(ctx, "asked.*")
+	var named *bus.UnreadKeysError
+	if got := entriesOf(entries); !slices.Equal(got, []string{"asked.b=written (KeyValuePutOp)"}) || !errors.Is(err, context.Canceled) || errors.As(err, &named) {
+		t.Errorf("HeldEntries cut at asked.c = %v (%v), want asked.b and context.Canceled", got, err)
 	}
 }
