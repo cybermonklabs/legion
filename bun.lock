@@ -383,6 +383,10 @@
         "typescript": "^5.3.0",
       },
     },
+    "plugins/pi-cipher": {
+      "name": "@sjawhar/pi-cipher",
+      "version": "0.0.0",
+    },
     "plugins/pi-dispatch": {
       "name": "@sjawhar/pi-dispatch",
       "version": "0.0.0",
