@@ -1,8 +1,14 @@
 package daemon
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
@@ -91,4 +97,90 @@ func TestTheIdleRigsDispatchFakeHoldsDispatchsTaskLaunchRules(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestTheIdleRigsDispatchFakeRefusesWhatDispatchRefuses(t *testing.T) {
+	t.Parallel()
+	const issue, task, attempt = "T-9", "implementer", "a-1"
+	w := &idleRigTaskWork{rig: &idleWakeRig{t: t}, held: map[string][]idleRigTaskGiven{issue: {{key: task, attempt: attempt}}},
+		runs: map[string]string{"/api/v2/issues/" + issue + "/runs/" + attempt + "/launches/": issue}, folds: map[string]int{},
+		launches: map[string][]dispatch.WorkflowLaunch{}, attempts: map[string]string{issue + "/" + attempt: task},
+		slots: map[string]idleRigTaskSlot{}}
+	call := func(method, path string, body any, binding ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		var sent bytes.Buffer
+		if body != nil {
+			if err := json.NewEncoder(&sent).Encode(body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		asked := httptest.NewRequest(method, path, &sent)
+		for _, id := range binding {
+			asked.Header.Set("X-Dispatch-Task-Binding", id)
+		}
+		answered := httptest.NewRecorder()
+		w.serve(answered, asked)
+		return answered
+	}
+	launchPath := func(number string) string {
+		return "/api/v2/issues/" + issue + "/runs/" + attempt + "/launches/" + number
+	}
+	releasePath := func(operation string) string {
+		return "/api/v2/issues/" + issue + "/tasks/" + task + "/release/" + operation
+	}
+
+	if got := call(http.MethodPut, launchPath("1"), report.Binding{BindingID: "b1"}); got.Code != http.StatusOK {
+		t.Fatalf("the bind of the first launch answered %d %s, want 200", got.Code, got.Body)
+	}
+	if got := call(http.MethodPut, launchPath("2"), report.Binding{BindingID: "b2"}); got.Code != http.StatusConflict {
+		t.Fatalf("the bind of launch 2 while launch 1 is unretired answered %d %s, want 409", got.Code, got.Body)
+	}
+
+	closing := call(http.MethodPost, releasePath("close"), dispatch.TaskReleaseClose{ReleaseID: "r-1"})
+	var closed dispatch.TaskRelease
+	if err := json.Unmarshal(closing.Body.Bytes(), &closed); err != nil || closing.Code != http.StatusOK {
+		t.Fatalf("the close answered %d %s (%v), want 200", closing.Code, closing.Body, err)
+	}
+	census := []dispatch.TaskLaunchEnd{{Attempt: attempt, Number: 1}}
+	if closed.ReleaseID != "r-1" || closed.ClosedAt == nil || !closed.ScopeEndCensus || len(closed.Launches) != 1 || closed.Launches[0] != census[0] {
+		t.Fatalf("the close answered %+v, want release r-1 closed with the census %+v of the unretired launch", closed, census)
+	}
+
+	for _, refused := range []struct {
+		name string
+		open dispatch.TaskReleaseOpen
+	}{
+		{"no end proof", dispatch.TaskReleaseOpen{ReleaseID: "r-1", Ended: []dispatch.TaskLaunchEnd{}}},
+		{"another release", dispatch.TaskReleaseOpen{ReleaseID: "r-2", Ended: []dispatch.TaskLaunchEnd{{Attempt: attempt, Number: 1, BindingID: "b1"}}}},
+		{"another binding", dispatch.TaskReleaseOpen{ReleaseID: "r-1", Ended: []dispatch.TaskLaunchEnd{{Attempt: attempt, Number: 1, BindingID: "b9"}}}},
+	} {
+		if got := call(http.MethodPost, releasePath("open"), refused.open); got.Code != http.StatusConflict {
+			t.Errorf("the open with %s answered %d %s, want 409", refused.name, got.Code, got.Body)
+		}
+	}
+	opening := call(http.MethodPost, releasePath("open"), dispatch.TaskReleaseOpen{ReleaseID: "r-1",
+		Ended: []dispatch.TaskLaunchEnd{{Attempt: attempt, Number: 1, BindingID: "b1"}}})
+	var opened dispatch.TaskRelease
+	if err := json.Unmarshal(opening.Body.Bytes(), &opened); err != nil || opening.Code != http.StatusOK || opened.ClosedAt != nil || opened.ReleaseID != "r-1" {
+		t.Fatalf("the open with the exact end proof answered %d %s (%v), want release r-1 open", opening.Code, opening.Body, err)
+	}
+	if rows := w.launchesOf(issue, attempt); len(rows) != 1 || !rows[0].Retired {
+		t.Fatalf("the open left the launches %+v, want launch 1 retired", rows)
+	}
+
+	if got := call(http.MethodDelete, launchPath("7"), nil); got.Code != http.StatusNotFound {
+		t.Errorf("the retirement of a launch the attempt never had answered %d %s, want 404", got.Code, got.Body)
+	}
+	if got := call(http.MethodPut, launchPath("2"), report.Binding{BindingID: "b2", Session: "ses_2"}); got.Code != http.StatusOK {
+		t.Fatalf("the bind of launch 2 after launch 1 retired answered %d %s, want 200", got.Code, got.Body)
+	}
+	if got := call(http.MethodDelete, launchPath("2")+"?result=checkout_mismatch", nil, "b2"); got.Code != http.StatusConflict {
+		t.Errorf("a checkout mismatch of launch 2, which has a session, answered %d %s, want 409", got.Code, got.Body)
+	}
+	if got := call(http.MethodDelete, launchPath("2"), nil); got.Code != http.StatusOK {
+		t.Fatalf("the retirement of launch 2 answered %d %s, want 200", got.Code, got.Body)
+	}
+	if rows := w.launchesOf(issue, attempt); len(rows) != 2 || !rows[1].Retired || rows[1].EndedAt != nil {
+		t.Errorf("the retirement left the launches %+v, want launch 2 retired with no end time: Dispatch's retirement records none", rows)
+	}
 }
