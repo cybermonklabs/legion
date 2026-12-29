@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -22,18 +24,5 @@ func legionOutagesTourSteps() []tourStep {
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.ProjectScope}},
 		},
-	}
-}
-
-func outageByItsDaemon(t *testing.T, tour *routeTour, key string, body map[string]any) tourRequest {
-	t.Helper()
-	caller := newBrokerCaller(t)
-	token := "a-tour-outage-daemon-token-" + key
-	answer := liveDaemonTokenOf(caller.jkt, key)
-	tour.brokerSays(token, answer)
-	return tourRequest{
-		Path: map[string]string{"key": key},
-		Body: body,
-		As:   tourCaller{Token: token, Broker: caller},
 	}
 }

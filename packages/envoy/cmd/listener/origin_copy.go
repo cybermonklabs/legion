@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -35,7 +36,7 @@ const (
 
 func newOriginCopiesTooLargeCounter(met *metrics.Registry) *metrics.FixedCounter {
 	return met.NewFixedCounter("envoy_origin_copies_too_large_total",
-		"Messages the listener ended because their copy fits the server's max payload only without the Envoy-Origin-Subject header, which alone names their project or repository, by path: lane, takeover, handover, relay or drain. Each is logged at ERROR, or at WARN where the path sends the sender a dead letter; the drain always logs ERROR, and its dead letter has a count and a line of its own",
+		"Messages the listener ended because their copy fits the server's max payload only without the Envoy-Origin-Subject header, which a reader needs to tell who may see the message, by path: lane, takeover, handover, relay or drain. One message can count more than once, at one listener too, since each takeover of the role and each listener that tries the copy counts it. Each count has a log line: at WARN where the listener sent the sender a dead letter, else at ERROR; the drain's is always at ERROR, and its dead letter has a count and a line of its own",
 		metrics.Label{Name: "path", Values: []string{originCopyLane, originCopyTakeover, originCopyHandover, originCopyRelay, originCopyDrain}})
 }
 
@@ -86,6 +87,7 @@ func reportOriginCopyTooLarge(cfg listenerDeliveryHandlerConfig, level slog.Leve
 
 type endedOriginCopy struct {
 	path, sentTo, origin string
+	mayHaveIt            string
 	sequence             uint64
 	item                 contracts.Envelope
 	refusal              error
@@ -116,20 +118,24 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 
 func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 	eventID := cmp.Or(e.item.EventID, "at "+strconv.FormatUint(e.sequence, 10)+" on "+e.origin)
-	key := deadLetterKeyPrefix + "origin." + keyedEventID(e.sentTo+"\x00"+eventID)
+	key := rolenotice.KeyPrefix + "origin." + id.Keyed(e.sentTo+"\x00"+eventID)
+	ended, remedy := "dropped", "Send a shorter message."
+	if e.mayHaveIt != "" {
+		ended, remedy = "did not hand on", "Session "+e.mayHaveIt+" may have received the message. Look there before you send it again. If it is not there, send a shorter message."
+	}
 	return contracts.Envelope{
-		EventID:        keyedEventID(key),
+		EventID:        id.Keyed(key),
 		Source:         "envoy",
 		SourceEventID:  e.item.EventID,
 		Topic:          contracts.LegacyAgentSubject(e.item.SourceSession),
 		DedupeKey:      key,
 		IssuedAt:       at.UnixMilli(),
-		PayloadSummary: "Envoy dropped your message to " + e.sentTo + ": it is too large for the message bus.",
+		PayloadSummary: "Envoy " + ended + " your message to " + e.sentTo + ": it is too large for the message bus.",
 		Payload: strings.Join([]string{
-			"Envoy dropped a message to " + e.sentTo + " that names your session as its sender.",
+			"Envoy " + ended + " a message to " + e.sentTo + " that names your session as its sender.",
 			"The event ID of the message is " + eventID + ".",
 			"The message fits the message bus only without the header that says where it was first published. A reader needs that header to tell who may see the message, so Envoy does not deliver it without the header.",
-			"Send a shorter message.",
+			remedy,
 		}, "\n"),
 		TraceID: id.New(),
 	}, key

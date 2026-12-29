@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -133,11 +132,6 @@ func (s *statusWrites) SetStatusAtKeyed(_ context.Context, reading dispatch.Issu
 	s.Writes = append(s.Writes, reading.Key+"="+status)
 	s.Sequences = append(s.Sequences, reading.LastSeq)
 	return dispatch.Issue{}, nil
-}
-
-// SetStatusMarked is this stand-in's own SetStatusAt too: the marked write is a status write.
-func (s *statusWrites) SetStatusMarked(ctx context.Context, reading dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return s.SetStatusAt(ctx, reading, status)
 }
 
 // ControllerDaemon is the daemon's HTTP surface as `legion controller start` and `legion issue status`
@@ -254,14 +248,15 @@ func (f fixedStateSource) State(context.Context, pgx.Tx) (api.State, []supervise
 }
 
 // Record is the state's record of one issue, answered as State answers the whole state.
-func (f fixedStateSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
-	return f.State(ctx, tx)
+func (f fixedStateSource) Record(ctx context.Context, tx pgx.Tx, _ string) (api.State, error) {
+	state, _, err := f.State(ctx, tx)
+	return state, err
 }
 
 // ObservedState answers the empty state for the observed view: `legion controller start` reads the
 // whole state.
-func (fixedStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
-	return api.State{}, nil, nil
+func (fixedStateSource) ObservedState(context.Context, pgx.Tx) (api.State, error) {
+	return api.State{}, nil
 }
 
 // Claim answers no claim: the state this source answers holds none.

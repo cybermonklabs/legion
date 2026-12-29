@@ -8,11 +8,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -22,8 +25,12 @@ func TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened(t *testi
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	before := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = before.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, before)
+		_ = before.Shutdown(context.Background())
+	})
 	foldPoint := writeRoomRows(t, before, artifactID)
+	drainToGiveUp(t, before)
 	if err := before.Shutdown(ctx); err != nil {
 		t.Fatalf("shut down the first service: %v", err)
 	}
@@ -32,7 +39,10 @@ func TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened(t *testi
 	reading := storedReading(t, NewPgVersioned(database), artifactID)
 
 	restarted := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = restarted.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, restarted)
+		_ = restarted.Shutdown(context.Background())
+	})
 	restarted.compactionSweepTick(ctx, excerptLeases(t, database))
 
 	requireCompactedFrom(t, database, artifactID, rows, foldPoint, cursor)
@@ -49,9 +59,15 @@ func TestTheCompactionSweepRunsOnceAnHourAcrossProcesses(t *testing.T) {
 	dueAt := time.Now()
 	logs, logger := testLogger(slog.LevelInfo)
 	first := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
-	testcleanup.Add(t, func() { _ = first.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, first)
+		_ = first.Shutdown(context.Background())
+	})
 	other := New(Deps{Store: second, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
-	testcleanup.Add(t, func() { _ = other.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, other)
+		_ = other.Shutdown(context.Background())
+	})
 
 	swept := storeAgedRows(t, database, 3, 20*time.Minute)
 	first.compactionSweepTickAt(ctx, excerptLeases(t, database), dueAt)
@@ -87,7 +103,10 @@ func TestTheCompactionSweepLeavesADocumentWhoseRowsAreYoungerThanTheAgeRule(t *t
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	old := storeAgedRows(t, database, 3, 20*time.Minute)
 	young := storeAgedRows(t, database, 3, 5*time.Minute)
 	oldRows, youngRows := storedRows(t, database, old), storedRows(t, database, young)
@@ -175,12 +194,12 @@ func TestDeleteAndRebuildTakeTheDocumentOffTheSweepsList(t *testing.T) {
 	if err := lockDocumentRoom(ctx, tx, rebuilt); err != nil {
 		t.Fatalf("lock the document: %v", err)
 	}
-	head, err := versioned.head(ctx, tx, rebuilt)
+	stored, err := readHistoryHead(ctx, tx, rebuilt)
 	if err != nil {
-		t.Fatalf("read the head the rebuild replaces: %v", err)
+		t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
 	}
 	writer := newProofHistory(t, 303)
-	if _, err := versioned.RebuildTx(ctx, tx, rebuilt, head, writer.write("Rebuilt.\n")); err != nil {
+	if _, err := versioned.RebuildTx(ctx, tx, rebuilt, persistence.Version(stored.head), stored.generation, writer.write("Rebuilt.\n")); err != nil {
 		t.Fatalf("rebuild the document: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -200,7 +219,10 @@ func TestTheCompactionSweepForgetsADocumentWithNoRowAfterItsFirst(t *testing.T) 
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	pruned := storeAgedRows(t, database, 3, time.Hour)
 	if err := NewPgVersioned(database).PruneAfter(ctx, pruned, 1, nil); err != nil {
 		t.Fatalf("prune to version 1: %v", err)
@@ -242,12 +264,122 @@ func requireOwed(t *testing.T, database *store.Store, what string, want ...strin
 	}
 }
 
+// Each run of the hourly sweep logs the documents whose rows it leaves as stored because they do not
+// fold, with those rows and their bytes: both those it finds so and those it skips because the
+// negative cache holds their fold point. The cache knows the rows by the fold point's version and
+// xmin, so the last case writes every row again to have them read.
+func TestTheCompactionSweepLogsTheDocumentsWhoseRowsDoNotFold(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	logs := &logtest.Recorder{}
+	service := newTestServiceOnTo(t, database, slog.New(logs))
+	versioned := service.persistence.(*PgVersioned)
+	shrinkPendingItems(t, service, versioned)
+	writer := NewPgVersioned(database)
+	shrinkPendingItems(t, nil, writer)
+	unfoldable := createDocument(t, database, "unfoldable")
+	rows, _ := unfoldableHistory()
+	appendUpdates(t, writer, unfoldable, rows...)
+	ageUpdatesThrough(t, database, unfoldable, everyVersion, time.Hour)
+	folding := storeAgedRows(t, database, 3, time.Hour)
+	unfoldableRows, unfoldableBytes := documentRowsAndBytes(t, database, unfoldable)
+	folds := 0
+	versioned.duringCompactionFold = func(room string) {
+		if room == unfoldable {
+			folds++
+		}
+	}
+
+	for _, row := range []struct {
+		name            string
+		change          func(t *testing.T)
+		documents, rows int64
+		bytes           int64
+		folds           int
+	}{
+		{name: "the first sweep", documents: 1, rows: unfoldableRows, bytes: unfoldableBytes, folds: 1},
+		{name: "a second sweep, which skips the document through knownUnfoldable", documents: 1, rows: unfoldableRows, bytes: unfoldableBytes, folds: 1},
+		{name: "after the document's rows change and fold", change: func(t *testing.T) {
+			base := crdt.New(crdt.WithClientID(7))
+			text := base.GetText("t")
+			base.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "base", nil) })
+			base.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "x", nil) })
+			if _, err := database.Pool.Exec(ctx, `
+				update doc_updates
+				set update = case when version = (select min(version) from doc_updates where artifact_id = $1) then $2 else update end
+				where artifact_id = $1
+			`, unfoldable, crdt.EncodeStateAsUpdateV1(base, nil)); err != nil {
+				t.Fatalf("write the document's rows again: %v", err)
+			}
+		}, folds: 2},
+	} {
+		if !t.Run(row.name, func(t *testing.T) {
+			if row.change != nil {
+				row.change(t)
+			}
+			from := len(unfoldableLines(logs))
+			service.compactionSweepPass(ctx)
+			lines := unfoldableLines(logs)[from:]
+			if len(lines) != 1 {
+				t.Fatalf("the pass logged %d lines %q, want one", len(lines), logUnfoldable)
+			}
+			want := map[string]int64{"documents": row.documents, "rows": row.rows, "bytes": row.bytes}
+			for key, value := range want {
+				if lines[0][key] != value {
+					t.Errorf("the pass's line %q has %s=%d, want %d: %v", logUnfoldable, key, lines[0][key], value, lines[0])
+				}
+			}
+			if folds != row.folds {
+				t.Errorf("the unfoldable document's rows were folded %d times, want %d", folds, row.folds)
+			}
+			if got := storedUpdateCount(t, database, folding); got != 1 {
+				t.Errorf("the document whose rows fold holds %d rows after the pass, want one", got)
+			}
+		}) {
+			return
+		}
+	}
+	if got := storedUpdateCount(t, database, unfoldable); got != 1 {
+		t.Fatalf("the document whose rows changed holds %d rows after the pass, want them folded into one", got)
+	}
+}
+
+func documentRowsAndBytes(t *testing.T, database *store.Store, artifactID string) (rows, bytes int64) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*), coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1
+	`, artifactID).Scan(&rows, &bytes); err != nil {
+		t.Fatalf("read the rows of document %s: %v", artifactID, err)
+	}
+	return rows, bytes
+}
+
+func unfoldableLines(logs *logtest.Recorder) []map[string]int64 {
+	var lines []map[string]int64
+	for _, record := range logs.Records() {
+		if record.Message != logUnfoldable {
+			continue
+		}
+		line := map[string]int64{}
+		record.Attrs(func(attr slog.Attr) bool {
+			line[attr.Key] = attr.Value.Int64()
+			return true
+		})
+		lines = append(lines, line)
+	}
+	return lines
+}
+
 func TestTheCompactionSweepReadsNoRowOfADocumentThatIsNotDue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	const notDue = 2000
 	createDocuments(t, database, notDue)
 	due := storeAgedRows(t, database, 3, 20*time.Minute)
@@ -316,7 +448,10 @@ func TestTheCompactionSweepHandsABusyDocumentToTheQueue(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	steps := quickCompactionQueue(service, 20*time.Millisecond)
 	busy := storeAgedRows(t, database, 3, 20*time.Minute)
 	free := storeAgedRows(t, database, 3, 20*time.Minute)

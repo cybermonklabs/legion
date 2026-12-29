@@ -1,4 +1,5 @@
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
@@ -15,12 +16,13 @@ go_test(
     srcs = [
         "agent_secrets_env_analyzer_test.go",
         "agent_secrets_env_reads_test.go",
-        "container_runtime_test.go",
+        "block_text_reads_test.go",
         "environment_reads_test.go",
+        "private_project_repair_test.go",
     ],
     args = [
         "-test.skip",
-        "^TestTheAgentSecretsClientEnvironmentReadsAreListed$$",
+        "^(TestTheAgentSecretsClientEnvironmentReadsAreListed|TestABlocksTextIsReadThroughItsView)$$",
     ],  # keep
     data = [":environment_read_sources"],  # keep
     embed = [":textcheck"],
@@ -44,6 +46,45 @@ go_test_part(
     ],
     tags = [],
     tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "textcheck_block_texts_test",
+    size = "small",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        "^TestABlocksTextIsReadThroughItsView$$",
+    ],
+    data = [":block_text_sources"],
+    tags = [],
+)
+
+# keep
+tree_files(
+    name = "block_text_sources",
+    srcs = [
+        "//packages/dispatch:all_files",
+        "//packages/envoy:tree",
+        "//scripts:tree",
+    ],
+    exclude_name_suffixes = [
+        "_test.go",
+        ".test.ts",
+        ".test.tsx",
+    ],
+    name_suffixes = [
+        ".go",
+        ".js",
+        ".mjs",
+        ".py",
+        ".sh",
+        ".sql",
+        ".ts",
+        ".tsx",
+        ".txt",
+    ],
 )
 
 # keep

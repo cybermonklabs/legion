@@ -294,6 +294,16 @@ requires_openai_auth = false
 command = "/bin/cat"
 args = [%s]
 refresh_interval_ms = 300000
+[plugins."codex-envoy@legion".mcp_servers.envoy.tools]
+envoy_inbox = { approval_mode = "approve" }
+envoy_list = { approval_mode = "approve" }
+envoy_publish = { approval_mode = "approve" }
+envoy_role_get = { approval_mode = "approve" }
+envoy_send = { approval_mode = "approve" }
+envoy_sessions = { approval_mode = "approve" }
+envoy_subscribe = { approval_mode = "approve" }
+envoy_unsubscribe = { approval_mode = "approve" }
+envoy_whoami = { approval_mode = "approve" }
 [mcp_servers.legion]
 command = %s
 args = [%s]
@@ -302,6 +312,10 @@ env_vars = [
   "CODEX_HOME", "LEGION_CODEX_THREAD_FILE", "LEGION_CODEX_CLAIM_FILE", "LEGION_CODEX_LEGION_BINARY",
   "LEGION_CODEX_BINARY", "LEGION_CODEX_REPOSITORY",
   "LEGION_BOOT_TOKEN_FILE", "LEGION_DAEMON_URL", "LEGION_ROLE", "LEGION_GENERATION", "LEGION_ISSUE", "LEGION_WORKSPACE",
+  "LEGION_CODEX_PANE_RECEIPT", "AGENT_SECRETS_URL", "AGENT_SECRETS_KEY_DIR",
+  "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE",
+  "DISPATCH_URL", "ENVOY_CONFIG_FILE", "DISPATCH_TOKEN_BROKER", "DISPATCH_TOKEN_BROKER_READ", "DISPATCH_TOKEN_BROKER_AS_OF",
+  "DISPATCH_STATE_DIR", "XDG_STATE_HOME",
   "GH_CONFIG_DIR", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH", "LEGION_STATE_DIR",
   "GIT_TERMINAL_PROMPT", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "LEGION_POD_GIT_INCLUDES",
   "JJ_USER", "JJ_EMAIL", "LEGION_GIT_BASE_URL", "LEGION_GIT_ORIGIN_CA_FILE",

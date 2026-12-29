@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -89,6 +90,44 @@ func TestLoggerWithInstanceStampsEveryLine(t *testing.T) {
 		if logEntry["msg"] != want || logEntry["machine_id"] != "box-a" || logEntry["instance"] != "pod-1" {
 			t.Errorf("line %d: want msg=%q machine_id=box-a instance=pod-1, got %s", i, want, lines[i])
 		}
+	}
+}
+
+// A logger built WithLevel writes lines from that level up, by both ways a line leaves it; one
+// built with no level writes from INFO up.
+func TestLoggerWithLevelWritesLinesFromThatLevel(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		opts []Option
+		want []string
+	}{
+		{"no level", nil, []string{"info from the wrapper", "info from slog"}},
+		{"WithLevel(DEBUG)", []Option{WithLevel(slog.LevelDebug)}, []string{"debug from the wrapper", "info from the wrapper", "debug from slog", "info from slog"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var buf byteLog
+			logger := NewWithWriter("box-a", &buf, row.opts...)
+			logger.LogEvent(slog.LevelDebug, "debug from the wrapper")
+			logger.Info("info from the wrapper")
+			logger.Slog().Debug("debug from slog")
+			logger.Slog().Info("info from slog")
+
+			var got []string
+			for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+				var logEntry struct {
+					Msg string `json:"msg"`
+				}
+				if err := json.Unmarshal(line, &logEntry); err != nil {
+					t.Fatalf("line is not valid JSON: %v\n%s", err, line)
+				}
+				got = append(got, logEntry.Msg)
+			}
+			if !slices.Equal(got, row.want) {
+				t.Errorf("the logger wrote %q, want %q:\n%s", got, row.want, buf.String())
+			}
+		})
 	}
 }
 

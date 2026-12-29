@@ -38,6 +38,30 @@ func TestTheConversationFileIsReadByWhoSeesItsSession(t *testing.T) {
 	}
 }
 
+// TestAHiddenDocumentsTextAnswersAsAMissingOne holds the by-id text read to one refusal: a caller
+// who cannot see a document, or who names an id nobody holds while some project is private, meets
+// the answer the route itself gives a missing document, which tells a page that its saved edits
+// are kept.
+func TestAHiddenDocumentsTextAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	read := func(id, login string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/artifacts/"+id+"/text", nil, login)
+	}
+	hidden, missing := read(f.hidden.document, sightOutsider), read(uuid.NewString(), sightOutsider)
+	if entitled := read(f.hidden.document, sightControl); entitled.Code != http.StatusOK {
+		t.Fatalf("the text of a document in %s's private project: %d %s, want 200", sightControl, entitled.Code, entitled.Body.String())
+	}
+	f.hiddenNoLonger(t)
+	want := read(uuid.NewString(), sightOutsider)
+	for what, got := range map[string]*httptest.ResponseRecorder{"a hidden document": hidden, "an id nobody holds": missing} {
+		if got.Code != http.StatusNotFound || got.Code != want.Code || got.Body.String() != want.Body.String() {
+			t.Errorf("the text of %s, while a project is private: %d %s, want the route's own %d %s",
+				what, got.Code, got.Body.String(), want.Code, want.Body.String())
+		}
+	}
+}
+
 func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
@@ -710,7 +734,6 @@ func TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck(t *testing.T) {
 	}
 }
 
-// withinProjectScope), while sightOutsider's token naming
 func TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads(t *testing.T) {
 	t.Parallel()
 	root := sightHidden + "-1"

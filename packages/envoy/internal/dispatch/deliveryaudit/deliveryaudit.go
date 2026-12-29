@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/pgdsn"
 )
 
 //go:embed comments.sql
@@ -32,12 +31,9 @@ func Run(ctx context.Context, databaseURL, script string, variables map[string]s
 	if err != nil {
 		return err
 	}
-	if err := pgdsn.Refusal(store.DSNSetting, databaseURL); err != nil {
-		return err
-	}
 	conn, err := store.Connect(ctx, databaseURL, applicationName)
 	if err != nil {
-		return pgdsn.ConnectError(store.DSNSetting, databaseURL, err)
+		return err
 	}
 	defer conn.Close(ctx)
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})

@@ -22,6 +22,7 @@ import { type ConsumerDeliveryOptions, createConsumerDelivery } from "../consume
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
 import { createDeliveryLedger, type FailureNotice } from "../delivery-ledger";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";
+import { LoggableError } from "../errors";
 import {
   type InboundOutageKind,
   inboundUnavailable,
@@ -45,6 +46,7 @@ import {
   EnvoyUnreachedError,
   isBusUnanswered,
   type KeyTakenResult,
+  lastAnswerOf,
   mayActOnRoleRecord,
   mayHaveReachedListener,
   newClientInstanceID,
@@ -406,6 +408,43 @@ describe("EnvoyClient", () => {
         delivery: { mode: "consumer", stream_id: "s", gap: false },
       })
     ).toThrow(/answered delivery mode consumer/);
+  });
+
+  test("a keyed loss in a registration answer cannot be dropped or malformed", () => {
+    const interest = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+    };
+    const key = { stream_id: "lost-stream", sequence: 12 };
+    expect(
+      parseSubscribeAnswer({
+        ...interest,
+        delivery: { ...CONSUMER, gap: true, gap_key: key },
+      }).delivery
+    ).toMatchObject({ gap: true, gap_key: key });
+    for (const gap_key of [
+      { sequence: 12 },
+      { stream_id: "", sequence: 12 },
+      { stream_id: "s", sequence: 0 },
+      { stream_id: "s", sequence: -1 },
+      { stream_id: "s", sequence: 1.5 },
+      { stream_id: "s", sequence: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      expect(() =>
+        parseSubscribeAnswer({
+          ...interest,
+          delivery: { ...CONSUMER, gap: true, gap_key },
+        })
+      ).toThrow();
+    }
+    expect(() =>
+      parseSubscribeAnswer({
+        ...interest,
+        delivery: { ...CONSUMER, gap: false, gap_key: key },
+      })
+    ).toThrow();
   });
 
   test("registration proof ordering requires a bucket and revision even when the proof is absent", () => {
@@ -2915,9 +2954,252 @@ describe("EnvoyClient", () => {
     expect(error).toBeInstanceOf(EnvoyApiError);
     expect(error).toMatchObject({ notSent: false, details: { status: 503 } });
     expect((error as Error).message).toBe(
-      `${NOT_SENT_ERROR} An earlier attempt got no answer, a 5xx or a 408, so that attempt may have ` +
+      "envoy: the message bus did not answer: context deadline exceeded; the retry failed: " +
+        `${NOT_SENT_ERROR} An earlier attempt got no answer, a 5xx or a 408, so that attempt may have ` +
         "stored the message."
     );
+  });
+
+  test("a publish whose retry is refused keeps the answer that it may be stored, and names the refusal", async () => {
+    const maybe = "envoy: the message bus did not answer: the stream may hold the message";
+    const refused = () =>
+      Response.json({ error: "no holder for role reviewer", reason: "unclaimed" }, { status: 404 });
+    const publish = async (first: () => Promise<Response>) => {
+      const recorded = recordFetch([refused(), refused()]);
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async (input, init) => {
+          calls += 1;
+          return calls === 1 ? first() : recorded.fetch(input, init);
+        },
+      });
+      const error = await client
+        .publish({
+          sourceSessionID: "ses_sender",
+          topic: "notifications.role.reviewer",
+          message: "hi",
+        })
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown as Error
+        );
+      return { calls, error };
+    };
+    const refusal = "the retry was refused: no holder for role reviewer (reason: unclaimed)";
+
+    const answered = await publish(async () =>
+      Response.json({ error: maybe, code: "maybe_stored" }, { status: 503 })
+    );
+    expect(answered.calls).toBe(2);
+    expect(answered.error).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
+    expect(answered.error?.message).toBe(`${maybe}; ${refusal}`);
+    expect(lastAnswerOf(answered.error)).toMatchObject({
+      reason: "unclaimed",
+      details: { status: 404 },
+    });
+
+    const unanswered = await publish(async () => {
+      throw new DOMException("the listener did not answer", "TimeoutError");
+    });
+    expect(unanswered.calls).toBe(2);
+    expect(unanswered.error).toBeInstanceOf(EnvoyUnansweredError);
+    expect(unanswered.error?.message).toEndWith(`; ${refusal}`);
+
+    const control = await publish(async () => refused());
+    expect(control.calls).toBe(1);
+    expect(control.error).toMatchObject({ reason: "unclaimed", details: { status: 404 } });
+    expect(control.error?.message).toBe("no holder for role reviewer (reason: unclaimed)");
+  });
+
+  describe("a publish that may be stored keeps that answer when its retry ends in", () => {
+    const maybe = "envoy: the message bus did not answer: the stream may hold the message";
+    const answer = (status: number, body: Record<string, unknown>) => () =>
+      Response.json(body, { status });
+    const retries: {
+      name: string;
+      retry: () => Response;
+      ends: string;
+      answered?: Record<string, unknown>;
+    }[] = [
+      {
+        name: "404",
+        retry: answer(404, { error: "no holder for role reviewer", reason: "unclaimed" }),
+        ends: "the retry was refused: no holder for role reviewer",
+        answered: { reason: "unclaimed", details: { status: 404 } },
+      },
+      {
+        name: "408",
+        retry: answer(408, { error: "upstream request timeout" }),
+        ends: "the retry failed: upstream request timeout",
+        answered: { details: { status: 408 } },
+      },
+      {
+        name: "429",
+        retry: answer(429, { error: "too many messages", reason: "sender_rate_limited" }),
+        ends: "the retry was refused: too many messages",
+        answered: { reason: "sender_rate_limited", details: { status: 429 } },
+      },
+      {
+        name: "500",
+        retry: answer(500, { error: "internal error" }),
+        ends: "the retry failed: internal error",
+        answered: { details: { status: 500 } },
+      },
+      {
+        name: "503 not sent",
+        retry: notSent,
+        ends: `the retry failed: ${NOT_SENT_ERROR}`,
+        answered: { notSent: false, details: { status: 503 } },
+      },
+      {
+        name: "504 delivery_failed",
+        retry: answer(504, {
+          error: "role reviewer: event e1 was not stored for its holder ses_a within 4s",
+          reason: "delivery_failed",
+        }),
+        ends: "the retry failed: role reviewer: event e1 was not stored for its holder ses_a within 4s",
+        answered: { reason: "delivery_failed", details: { status: 504 } },
+      },
+      {
+        name: "no answer in time",
+        retry: () => {
+          throw new DOMException("The operation timed out.", "TimeoutError");
+        },
+        ends: "the retry failed: ",
+      },
+      {
+        name: "never reached",
+        retry: () => {
+          throw Object.assign(new TypeError("Unable to connect."), { code: "ECONNREFUSED" });
+        },
+        ends: "the retry failed: ",
+      },
+    ];
+    test.each(retries)("$name", async ({ retry, ends, answered }) => {
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: (async () => {
+          calls += 1;
+          return calls === 1 ? answer(503, { error: maybe, code: "maybe_stored" })() : retry();
+        }) as unknown as typeof fetch,
+      });
+      const error = await client
+        .publish({
+          sourceSessionID: "ses_sender",
+          topic: "notifications.role.reviewer",
+          message: "hi",
+        })
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown as Error
+        );
+      expect(calls).toBe(2);
+      expect(error).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
+      expect(error?.message).toStartWith(`${maybe}; ${ends}`);
+      expect(mayHaveReachedListener(error)).toBe(true);
+      expect(lastAnswerOf(error)).toMatchObject(answered ?? { code: "maybe_stored" });
+    });
+  });
+
+  describe("a publish refused by a full stream whose retry may be stored reports the retry when it ends in", () => {
+    const full = "envoy: the message bus refused the message because its stream is full";
+    const maybe = "envoy: the message bus did not answer: the stream may hold the message";
+    const publish = async (retry: () => Response) => {
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: (async () => {
+          calls += 1;
+          return calls === 1 ? Response.json({ error: full }, { status: 503 }) : retry();
+        }) as unknown as typeof fetch,
+      });
+      const error = await client
+        .publish({ sourceSessionID: "ses_sender", topic: "notifications.team.x", message: "hi" })
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown as Error
+        );
+      expect(calls).toBe(2);
+      return error;
+    };
+
+    test("503 maybe_stored", async () => {
+      const error = await publish(() =>
+        Response.json({ error: maybe, code: "maybe_stored" }, { status: 503 })
+      );
+      expect(error).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
+      expect(error?.message).toStartWith(maybe);
+    });
+
+    test("no answer in time", async () => {
+      const error = await publish(() => {
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      });
+      expect(error).toBeInstanceOf(EnvoyUnansweredError);
+      expect(mayHaveReachedListener(error)).toBe(true);
+    });
+
+    test("control: a full stream again, where the first answer stands", async () => {
+      const error = await publish(() =>
+        Response.json({ error: `${full}: again` }, { status: 503 })
+      );
+      expect((error as EnvoyApiError).code).toBeUndefined();
+      expect(error?.message).toBe(`${full}; the retry failed: ${full}: again`);
+    });
+  });
+
+  test("a publish whose retry never reaches the listener keeps the answer that it may be stored", async () => {
+    const maybe = "envoy: the message bus did not answer: the stream may hold the message";
+    const mintFailure = "the broker did not answer";
+    const failures: Record<string, { retry: () => Response; mintFails: boolean; ends: string }> = {
+      "a credential that cannot be renewed, answered 401 without it": {
+        retry: () => Response.json({ error: "unauthorized" }, { status: 401 }),
+        mintFails: true,
+        ends: "answered 401, and this machine's Envoy credential could not be minted",
+      },
+      "a connection that is refused": {
+        retry: () => {
+          throw Object.assign(new TypeError("Unable to connect."), { code: "ECONNREFUSED" });
+        },
+        mintFails: false,
+        ends: "got no answer: ECONNREFUSED",
+      },
+    };
+    for (const [name, failure] of Object.entries(failures)) {
+      let calls = 0;
+      let minted = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        credential: {
+          ...bearerCredential("listener-token"),
+          headers: () => {
+            minted += 1;
+            if (minted > 1 && failure.mintFails) throw new Error(mintFailure);
+            return { Authorization: "Bearer listener-token" };
+          },
+        },
+        fetch: (async () => {
+          calls += 1;
+          return calls === 1
+            ? Response.json({ error: maybe, code: "maybe_stored" }, { status: 503 })
+            : failure.retry();
+        }) as unknown as typeof fetch,
+      });
+      const error = await client
+        .publish({ sourceSessionID: "ses_sender", topic: "notifications.team.x", message: "hi" })
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown as Error
+        );
+      expect(calls, name).toBe(2);
+      expect(error, name).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
+      expect(error?.message, name).toStartWith(`${maybe}; the retry failed: `);
+      expect(error?.message, name).toContain(failure.ends);
+      for (let at: unknown = error; at instanceof Error; at = at.cause)
+        expect(at.message, name).not.toContain(mintFailure);
+    }
   });
 
   test("a send not sent after a 408 is sent again and stays unconfirmed: the 408 may have stored it", async () => {
@@ -3299,7 +3581,7 @@ describe("EnvoyClient", () => {
   test("a credential this machine could not mint leaves a listener that asks for none working", async () => {
     const unmintable: RequestCredential = {
       scheme: "DPoP",
-      headers: () => Promise.reject(new Error("the secrets broker did not answer")),
+      headers: () => Promise.reject(new LoggableError("the secrets broker did not answer")),
       secret: () => "",
     };
     const open = recordFetch([new Response(null, { status: 200 })]);
@@ -3336,7 +3618,7 @@ describe("EnvoyClient", () => {
     async (_, baseUrl, secret) => {
       const unmintable: RequestCredential = {
         scheme: "DPoP",
-        headers: () => Promise.reject(new Error("the secrets broker did not answer")),
+        headers: () => Promise.reject(new LoggableError("the secrets broker did not answer")),
         secret: () => "",
       };
       const refused = recordFetch([new Response("no such route", { status: 404 })]);
@@ -3660,6 +3942,31 @@ describe("EnvoyClient", () => {
       await call;
     }
     expect(retryDraw).toHaveBeenCalledTimes(draws.length);
+  });
+
+  test("waits the retry delay its configuration names", async () => {
+    jest.useFakeTimers();
+    const attempts: number[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      retryDelayMs: 40,
+      retryDraw: () => 1,
+      fetch: async () => {
+        attempts.push(Date.now());
+        return new Response(attempts.length === 1 ? "down" : "ok", {
+          status: attempts.length === 1 ? 503 : 200,
+        });
+      },
+    });
+    const call = client.unsubscribe({ sessionID: "ses_sender", topics: [] });
+    await turn();
+    jest.advanceTimersByTime(39);
+    await turn();
+    expect(attempts).toHaveLength(1);
+    jest.advanceTimersByTime(1);
+    await turn();
+    expect(attempts).toHaveLength(2);
+    await call;
   });
 
   test("gives up a call at the deadline its configuration names", async () => {
