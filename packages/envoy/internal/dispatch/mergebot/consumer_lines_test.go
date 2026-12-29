@@ -31,7 +31,7 @@ import (
 func TestTheRunnerConsumerWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	r := newRunnerConsumerRig(t)
-	c, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
+	c, err := mergebot.NewRunnerConsumer(r.conn, r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
 		ProjectToken: "infra", Repositories: []string{"acme/widgets"}, AckWait: 2 * time.Minute,
 	})
 	if err != nil {
@@ -51,7 +51,6 @@ func TestTheRunnerConsumerWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	if err := c.Bind(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = c.Close() })
 	read := func() error {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
@@ -102,42 +101,37 @@ func TestTheRunnerConsumerWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	}
 }
 
-// Bind reads the durable, then binds it with nats.go's PullSubscribe, which reads the consumer
-// again and returns that read's error. Bind writes the line of that answer, of family CONSUMER.INFO
-// and caller RunnerConsumer.Bind: here the first read finds the durable and writes none, and the
-// bind's own read is answered 10008.
-//
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestTheRunnerConsumerWritesTheLineOfItsBindsOwnConsumerRead(t *testing.T) {
+func TestTheRunnerConsumerWritesTheLineOfItsBindsConsumerRead(t *testing.T) {
 	r := newRunnerConsumerRig(t)
 	first := r.consumer(t)
 	if err := first.Bind(t.Context()); err != nil {
 		t.Fatalf("create the runner durable: %v", err)
 	}
-	t.Cleanup(func() { _ = first.Close() })
 	const misdirected = "envoy.test.runner_bind.read"
 	testnats.RespondOn(t, r.conn, misdirected, testnats.ConsumerReadUnavailable)
 	relay := testnats.StartUnansweredRelayOn(t, r.url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchMergeBotRunnerDurable)
-	js, err := testnats.Connect(t, relay.URL()).JetStream(testnats.MaxWait(t))
+	conn := testnats.Connect(t, relay.URL())
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := mergebot.NewRunnerConsumer(js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{ProjectToken: "infra", AckWait: 500 * time.Millisecond})
+	c, err := mergebot.NewRunnerConsumer(conn, js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{ProjectToken: "infra", AckWait: 500 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
-	relay.Misdirect(1, 1, misdirected)
+	relay.Misdirect(0, 1, misdirected)
 	var refusal *natsgo.APIError
 	if err := c.Bind(t.Context()); !errors.As(err, &refusal) || refusal.ErrorCode != 10008 {
-		t.Fatalf("the bind whose own read was answered 10008 = %v, want that answer", err)
+		t.Fatalf("the bind whose read of the durable was answered 10008 = %v, want that answer", err)
 	}
 	want := []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "RunnerConsumer.Bind", Code: 10008}}
 	if got := lines.APIErrors(t); !slices.Equal(got, want) {
 		t.Errorf("the bind wrote the API error lines %+v, want %+v", got, want)
 	}
-	if sends := relay.Sent(); sends != 2 {
-		t.Errorf("reads of the runner durable sent = %d, want 2", sends)
+	if sends := relay.Sent(); sends != 1 {
+		t.Errorf("reads of the runner durable sent = %d, want 1", sends)
 	}
 }
