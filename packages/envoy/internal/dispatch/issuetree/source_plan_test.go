@@ -47,7 +47,6 @@ func TestTheTreeFindsWhatIsPlacedUnderEachParentByTheIndexIntoANode(t *testing.T
 		for _, mode := range explaintest.PlanCacheModes {
 			plan := explaintest.ExplainAfter(t, ctx, database.Pool, nil, read.Statement, mode, "json")
 			forbidden, allowed := explaintest.UnprobedReads(t, keys, plan, byKey)
-			// Each of these walks holds the ancestors of one node alone, so a scan of it for each parent reads no batch again.
 			forbidden = slices.DeleteFunc(forbidden, func(line string) bool {
 				return strings.HasPrefix(line, "CTE Scan on placed ran ") || strings.HasPrefix(line, "CTE Scan on stale_walk ran ")
 			})

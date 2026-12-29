@@ -67,7 +67,7 @@ test.each([
   ],
   ["names written alone on one block's opener", `:::note{${grow(LONG, (index) => `a${index} `)}}\n`],
   ["one long id on a block's opener", `:::note{#${fill("a")}}\n`],
-  ["backtick runs of growing width", grow(4 * LONG, (width) => `${"`".repeat(width)} `)],
+  ["backtick runs of growing width", grow(16 * LONG, (width) => `${"`".repeat(width)} `)],
 ] as const)("%s are read in one pass", (_name, text) => {
   const start = performance.now();
   codeRanges(text);
