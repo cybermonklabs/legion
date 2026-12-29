@@ -38,19 +38,25 @@ class SelectionTest(unittest.TestCase):
         for name, test in (("board_test", "TestBoard"), ("frames_test", "TestFrames")):
             Path(f"packages/p/{name}.go").write_text(f"package p\n\nfunc {test}(t *testing.T) {{}}\n", encoding="utf-8")
 
-    def ci_only(self, *gotags):
+    def selection(self, *gotags, board_service="//bazel/postgres:server"):
         graph = RuleGraph([
-            *service_test("board_test", "//bazel/postgres:server", gotags=list(gotags)),
+            *service_test("board_test", board_service, gotags=list(gotags)),
             *service_test("frames_test", "//bazel/postgres:server", "//bazel/clickhouse:server", gotags=list(gotags))])
         routes = selectors(graph, nats=False)
-        return list(select({PACKAGE: routes.get(PACKAGE)}, ["TestBoard", "TestFrames"])["ci_only"])
+        return select({PACKAGE: routes.get(PACKAGE)}, ["TestBoard", "TestFrames"])
 
     def test_a_test_on_a_service_the_job_lacks_is_ci_only_in_a_package_built_with_testhooks(self):
-        self.assertEqual(self.ci_only(), ["TestFrames"])
-        self.assertEqual(self.ci_only("testhooks"), ["TestFrames"])
+        self.assertEqual(list(self.selection()["ci_only"]), ["TestFrames"])
+        self.assertEqual(list(self.selection("testhooks")["ci_only"]), ["TestFrames"])
 
     def test_a_rule_of_another_build_tag_gives_the_job_no_answer(self):
-        self.assertEqual(self.ci_only("e2e", "testhooks"), [])
+        self.assertEqual(list(self.selection("e2e", "testhooks")["ci_only"]), [])
+
+    def test_the_job_supplies_the_combined_daemon_and_dispatch_postgres_service(self):
+        selection = self.selection("testhooks", board_service="//bazel/postgres:server_daemon_dispatch")
+
+        self.assertEqual(selection["groups"], [{"packages": [PACKAGE], "tests": ("TestBoard",)}])
+        self.assertEqual(list(selection["ci_only"]), ["TestFrames"])
 
 
 if __name__ == "__main__":
