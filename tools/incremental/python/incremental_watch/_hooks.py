@@ -53,6 +53,7 @@ class Listener(Protocol):
     def list(self, path: str) -> None: ...
     def ask(self, path: str) -> None: ...
     def make(self, path: str) -> None: ...
+    def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
     def search(self, program: str) -> None: ...
     def all_variables(self) -> None: ...
@@ -61,7 +62,7 @@ class Listener(Protocol):
 
 
 listener: Listener | None = None
-_own: tuple[str, ...] = ()
+own: tuple[str, ...] = ()
 _libraries: tuple[str, ...] = ()
 # The names that `os.environ` gave to somebody who went through all of them.
 _passed: dict[int, str | bytes] = {}
@@ -70,12 +71,13 @@ _looks: dict[str, Callable[..., Any]] = {}
 _kind_of_environment = type(os.environ)
 
 
-def install(own: tuple[str, ...]) -> None:
-    """Puts everything in its place, once in a process. `own` is where the host's own code lies:
+def install(host: tuple[str, ...]) -> None:
+    """Puts everything in its place, once in a process. `host` is where the host's own code lies:
     what that asks is not told."""
-    global _own, _libraries, _is_installed
-    _own = own
-    _libraries = (*own, *(os.path.join(p, "") for p in (sys.prefix, sys.base_prefix, "/usr")))
+    global own, _libraries, _is_installed
+    own = host
+    installed = os.path.dirname(__file__), sys.prefix, sys.base_prefix, "/usr"
+    _libraries = (*host, *(os.path.join(path, "") for path in installed))
     if _is_installed:
         return
     _is_installed = True
@@ -103,8 +105,12 @@ def _is_asked_by_project() -> bool:
     frame = sys._getframe(2)
     while frame is not None and frame.f_code.co_filename in _OF_VARIABLES:
         frame = frame.f_back
-    name = "" if frame is None else frame.f_code.co_filename
-    return not name.startswith((*STANDARD_LIBRARY, *_libraries))
+    return is_of_project("" if frame is None else frame.f_code.co_filename)
+
+
+def is_of_project(file: str) -> bool:
+    """Whether the code there is neither Python's, nor a library's, nor the host's."""
+    return not file.startswith((*STANDARD_LIBRARY, *_libraries))
 
 
 def _asks_all(look: str) -> bool:
@@ -142,7 +148,7 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
         if not told.hears_all:
             if path.endswith(_SOURCES) and (_is_import() or _is_for_a_message()):
                 return
-            if _asker().startswith(_own):
+            if _asker().startswith(own):
                 return
         if not flags & _WRITES:
             told.read(path)
@@ -153,7 +159,7 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
         path = given[0]
         if type(path) is int:
             return
-        if told.hears_all or not (_is_import() or _asker().startswith(_own)):
+        if told.hears_all or not (_is_import() or _asker().startswith(own)):
             told.list(whole(path or "."))
     elif event == "os.mkdir":
         if given[2] == -1:
@@ -161,6 +167,11 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
     elif event in {"os.rename", "os.link"}:
         if given[2] == given[3] == -1:
             told.write(whole(given[1]), anew=True)
+            if event == "os.rename":
+                told.remove(whole(given[0]))
+    elif event in {"os.remove", "os.rmdir"}:
+        if given[1] == -1:
+            told.remove(whole(given[0]))
     elif event == "os.symlink":
         if given[2] == -1:
             told.write(whole(given[1]), anew=True)
@@ -213,7 +224,7 @@ def _put_before(name: str) -> None:
             path = os.fspath(path)
         if told is None or not is_path or args[1:] or named.get("dir_fd") is not None:
             return real(path, *args, **named)
-        if told.hears_all or not _asker().startswith(_own):
+        if told.hears_all or not _asker().startswith(own):
             place = whole(path)
             if told.hears_all or not (place.endswith(".py") and _is_for_a_message()):
                 (told.read if _asks_all(name) else told.ask)(place)
@@ -235,24 +246,28 @@ def _put_before_variables() -> None:
 
     def __getitem__(self: Any, key: Any) -> Any:
         told = listener
-        if told is not None and isinstance(key, str | bytes) and id(key) not in _passed:
+        if (
+            told is not None
+            and isinstance(key, str | bytes)
+            and object.__hash__(key) not in _passed
+        ):
             if key in {"PATH", b"PATH"} and (program := _looked_for()) is not None:
                 if program:
                     told.search(program)
-            elif not _asker().startswith(_own):
+            elif not _asker().startswith(own):
                 told.variable(os.fsdecode(key), by_project=_is_asked_by_project())
         return get(self, key)
 
     def __iter__(self: Any) -> Iterator[Any]:
         """Whoever takes all of them, such as a copy for a program, asks for no one of them."""
         told = listener
-        if told is None or _asker().startswith(_own):
+        if told is None or _asker().startswith(own):
             yield from each(self)
             return
         told.all_variables()
         for key in each(self):
             if len(key) > 1:  # Python has each string of one letter once
-                _passed[id(key)] = key
+                _passed[object.__hash__(key)] = key
             yield key
 
     kind.__getitem__, kind.__iter__ = __getitem__, __iter__

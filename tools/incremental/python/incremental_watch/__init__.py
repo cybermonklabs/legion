@@ -15,6 +15,8 @@ engine. It knows nothing of the host.
   a shell and Python do;
 - a look by `posix.stat` and the like, where the project does not go through `os`;
 - a call of the kernel whose number a library computes, or that is another one than `openat`;
+- what an earlier stage of the same process read and left where no module of the project shows it: in
+  C code, or in a library that the project gave it to after it had read it;
 - what a thread or a forked process does after its stage is over;
 - the time of a file: its content counts, whoever asked for either.
 """

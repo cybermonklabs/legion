@@ -186,8 +186,9 @@ def test_a_library_with_its_own_calls_is_named(root: pathlib.Path) -> None:
 
 
 def test_a_new_file_beside_a_program_that_nobody_heard_counts_as_it_was_left(
-    root: pathlib.Path,
+    root: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(_stage, "_TICK_NS", 60_000_000_000)
     (root / "made").write_text("x")
     assert record(root, "r~/made")["files"] == ["made"]
     assert record(root, "U/opt/tool: why", "r~/made")["left"] == ["made"]
