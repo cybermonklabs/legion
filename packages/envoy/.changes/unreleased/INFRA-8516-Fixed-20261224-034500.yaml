@@ -85,11 +85,11 @@ body: |-
   400 or above that the registration route writes with no cause counted counts once under `other`,
   with a WARN naming the route and the status. An oversized chunked registration receives its 413
   before the client finishes uploading, with one `body_too_large` refusal and no fallback `other`.
-  Under interest retention
-  of `ENVOY_NOTIFICATIONS`, which the listener reads from the stream's own configuration, the
-  presence observer reads no single stored message: an owed message that a `DeleteMsg` or a subject
-  purge removes from inside the stream counts `expired{reason="stream_removed"}` once the stream's
-  first sequence passes it.
+  Each cycle of the
+  presence observer starts its reads after the last message that the one before it read. So an owed
+  message that a `DeleteMsg` or a subject purge removes from inside the stream counts
+  `expired{reason="stream_removed"}` also where more messages are owed than a cycle reads and the
+  stream gets new holes before every cycle, as it can under interest retention.
   A read of the stream that began before a relay started on the stream made again in its place
   no longer drops that relay's messages, so their retries and done sequences stay. Once a stream is
   made again, a copy of an old message that a relay had already pulled counts as one more copy of
