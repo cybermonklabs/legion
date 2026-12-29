@@ -215,7 +215,7 @@ func (rig *ancestryRig) behind(t *testing.T, holder pgx.Tx, pid uint32, what, me
 	return answered
 }
 
-func settled(rig *ancestryRig, write ancestryWrite, tx pgx.Tx) func(ctx context.Context) error {
+func settledWrite(rig *ancestryRig, write ancestryWrite, tx pgx.Tx) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
 		if err := write(ctx, rig, tx); err != nil {
 			return err
@@ -299,10 +299,10 @@ func ancestrySchedules() []ancestrySchedule {
 			}
 			holderTx, _ := rig.begin(t, holder)
 			waiterTx, waiterPid := rig.begin(t, waiter)
-			if err := settled(rig, holding, holderTx)(context.Background()); err != nil {
+			if err := settledWrite(rig, holding, holderTx)(context.Background()); err != nil {
 				t.Fatalf("%s's write and settlement: %v", holder, err)
 			}
-			answered := rig.behind(t, holderTx, waiterPid, waiter+"'s settlement", race.meet, settled(rig, waiting, waiterTx))
+			answered := rig.behind(t, holderTx, waiterPid, waiter+"'s settlement", race.meet, settledWrite(rig, waiting, waiterTx))
 			commitTx(t, holderTx, holder)
 			if err := testwait.Receive(t, waiter+"'s settlement", answered); err != nil {
 				t.Fatalf("%s's write and settlement: %v", waiter, err)
@@ -686,12 +686,12 @@ func TestASavedOldParentFindsTheCycleAnotherTransactionClosed(t *testing.T) {
 					t.Fatalf("settle the mover: %v", err)
 				}
 			} else {
-				if err := settled(rig, reply, replier)(ctx); err != nil {
+				if err := settledWrite(rig, reply, replier)(ctx); err != nil {
 					t.Fatalf("write and settle the reply: %v", err)
 				}
 				holder, holderTx, waiter, waiterTx, waiterPid, waiting = "the reply", replier, "the mover", mover, moverPid, move
 			}
-			answered := rig.behind(t, holderTx, waiterPid, waiter+"'s settlement", "N", settled(rig, waiting, waiterTx))
+			answered := rig.behind(t, holderTx, waiterPid, waiter+"'s settlement", "N", settledWrite(rig, waiting, waiterTx))
 			commitTx(t, holderTx, holder)
 			if err := testwait.Receive(t, waiter+"'s settlement", answered); err != nil {
 				t.Fatalf("%s's settlement: %v", waiter, err)
@@ -1408,7 +1408,7 @@ func TestARepeatedImmediateConflictMeetsPostgresDeadlockAndItsRetryCommits(t *te
 	pids := make([]uint32, len(transactions))
 	for index, transaction := range transactions {
 		txs[index], pids[index] = rig.begin(t, transaction.what)
-		if err := settled(rig, transaction.write, txs[index])(ctx); err != nil {
+		if err := settledWrite(rig, transaction.write, txs[index])(ctx); err != nil {
 			t.Fatalf("%s's first write and settlement: %v", transaction.what, err)
 		}
 	}
