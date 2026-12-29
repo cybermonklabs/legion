@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promptFor, verdictFor } from "../kinds/github/judgement.ts";
+import { verdictAuthority } from "../kinds/github/register.ts";
 import { effectiveMode, loadConfig } from "./config.ts";
 import { newEntry } from "./entry.ts";
 import { stringField } from "./json.ts";
@@ -22,7 +23,7 @@ import {
   stopIsCurrent,
 } from "./judge-work.ts";
 import { LedgerConflictError, openLedger } from "./ledger.ts";
-import { appendVerdict } from "./record.ts";
+import { appendVerdict, firstVerdict } from "./record.ts";
 
 async function runJudge(job: JudgeJob) {
   const { session, work } = job;
@@ -77,8 +78,9 @@ async function runJudge(job: JudgeJob) {
       records
     );
     const prompt = promptFor(work.kind);
-    const first = records.find(
-      (entry) => entry.type === "verdict_before" && matchesWork(entry, work)
+    const first = firstVerdict(
+      records.filter((entry) => matchesWork(entry, work)),
+      work.project
     );
     const judgedRevision = first
       ? stringField(first, "instructions_revision")
@@ -149,17 +151,10 @@ async function runJudge(job: JudgeJob) {
     });
     finished = await activeModel.close();
     model = undefined;
-    const latestRecords = await current();
-    const mode = stopIsCurrent(latestRecords)
-      ? "off"
-      : await finalJudgeMode(
-          job,
-          latestRecords,
-          item.evidence_at,
-          judgedRevision,
-          instructionsRevision
-        );
-    if (mode === "off") {
+    const { records: latestRecords, mode, inScope } = await verdictAuthority(job, current, (rows) =>
+      finalJudgeMode(job, rows, item.evidence_at, judgedRevision, instructionsRevision)
+    );
+    if (!inScope) {
       await cancel();
       return;
     }

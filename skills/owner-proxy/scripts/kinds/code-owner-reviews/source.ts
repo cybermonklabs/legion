@@ -176,8 +176,8 @@ export function createReviewSource({
     return item && ambiguity ? { ...item, projectAmbiguity: ambiguity } : item;
   }
 
-  function scopeWork(scope: SourceScope) {
-    return scopeProjectWork(projects, (item, index) => {
+  function scopeWork(scope: SourceScope, readProjects = projects) {
+    return scopeProjectWork(readProjects, (item, index) => {
       const target = pullTarget(item);
       return target ? projectFor(scope, index, target.repository) : undefined;
     });

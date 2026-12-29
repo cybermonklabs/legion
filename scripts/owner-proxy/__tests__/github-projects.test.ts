@@ -175,6 +175,17 @@ test("LINUX off excludes the shared repository despite the live VLX mapping", as
   }
 });
 
+test("a periodic wake records both aliases without reading a repository excluded by one alias", async () => {
+  const trial = fixture("off", "shadow", "off");
+  expect(trial.mode("VLX")).toBe("shadow");
+  expect((await trial.execute()).work).toEqual([]);
+  expect(trial.calls).toEqual([]);
+  const wake = trial.records.findLast(({ type }) => type === "wake");
+  expect(wake?.sources).toMatchObject({
+    code_owner_reviews: { project_ambiguities: { [repository]: ["LINUX", "VLX"] } },
+  });
+});
+
 test.each([false, true])(
   "two shadow projects limit a deciding owner and report both mappings (event %s)",
   async (event) => {

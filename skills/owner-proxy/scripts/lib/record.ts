@@ -4,6 +4,12 @@ import { type ProxyEntry, parseEntry } from "./entry.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
 import { requireCurrentLedger } from "./lifecycle-location.ts";
 
+export function firstVerdict(records: ProxyEntry[], project: ProxyEntry["project"]) {
+  const scoped = records.filter((record) => record.project === project);
+  const start = scoped.findLastIndex((record) => record.type === "cancelled");
+  return scoped.slice(start + 1).find((record) => record.type === "verdict_before");
+}
+
 export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyEntry[]) {
   if (entry.mode === "decide" && !entry.instructions_revision) {
     throw new Error("A deciding verdict requires its instruction revision");
@@ -14,7 +20,7 @@ export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyE
       record.kind === entry.kind &&
       isDeepStrictEqual(record.revision, entry.revision)
   );
-  const first = matching.find((record) => record.type === "verdict_before");
+  const first = firstVerdict(matching, entry.project);
   if (
     !first ||
     !entry.verdict_before ||

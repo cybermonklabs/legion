@@ -80,9 +80,9 @@ export function createDeploymentSource(
     }
   }
 
-  function scopeWork(scope: SourceScope) {
+  function scopeWork(scope: SourceScope, readProjects = projects) {
     let repositories: ReadonlyMap<string, string> | undefined;
-    return scopeProjectWork(projects, (item, index) => {
+    return scopeProjectWork(readProjects, (item, index) => {
       repositories ??= configuredDeployments(scope.config);
       const repository = deploymentRepository(item);
       return repository && repositories.has(repository)
