@@ -254,8 +254,8 @@ fn a_file_that_was_used_only_in_part_is_kept_when_its_other_parts_change() {
     let run = |name: &str| {
         let mut ran = done(name, Vec::new());
         if name != "whole" {
-            ran.parts =
-                vec![Part { files: vec!["module".to_owned()], asked: vec![got(own("part", name), &part(name))] }];
+            let asked = vec![got(own("part", name), &part(name))];
+            ran.parts = vec![Part { files: vec!["module".to_owned()], asked, start: false }];
         }
         ran
     };
@@ -268,6 +268,33 @@ fn a_file_that_was_used_only_in_part_is_kept_when_its_other_parts_change() {
     assert_eq!(ends["a"], KEPT);
     assert!(ran_for(&ends["b"], &own("part", "b")), "{ends:?}");
     assert!(ran_for(&ends["whole"], &file("module")), "{ends:?}");
+}
+
+/// Test 13 of the contract where nobody watched: a part of the start hides nothing, and the same part without the word hides
+/// the file.
+#[test]
+fn a_part_of_the_start_hides_nothing_where_nobody_watched() {
+    for start in [false, true] {
+        let scratch = Scratch::new();
+        scratch.write("module", "a=1\n");
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Own(..) => found("1"),
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            let mut ran = done(name, Vec::new());
+            ran.parts =
+                vec![Part { files: vec!["module".to_owned()], asked: vec![got(own("part", name), "1")], start }];
+            ran
+        };
+        let mut plugin = Closures::new(vec![asker("a", "P")], answer, run);
+        plugin.shared = vec![Asked::Alone(file("module"))];
+        runs_then_keeps(&scratch, &mut plugin);
+        scratch.write("module", "a=2\n");
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(ran_for(&ends["a"], &file("module")), start, "{ends:?}");
+        assert_eq!(ends["a"] == KEPT, !start, "{ends:?}");
+    }
 }
 
 #[test]

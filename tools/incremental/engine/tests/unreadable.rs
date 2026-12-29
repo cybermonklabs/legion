@@ -108,7 +108,7 @@ fn a_unit_whose_output_can_not_be_read_runs_as_before_where_it_runs_for_another_
     let scratch = Scratch::new();
     let run = |name: &str| {
         let text = scratch.read("in");
-        // As a run of Pivot does: the old output goes, whatever its mode, and the new one is written.
+        // As a host's run does: the old output goes, whatever its mode, and the new one is written.
         let _ = fs::remove_file(scratch.path("made.txt"));
         scratch.write("made.txt", &text);
         with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "made.txt")
