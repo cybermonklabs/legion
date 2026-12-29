@@ -435,8 +435,8 @@ func runLoad(args []string) error {
 	}
 	var tokens personTokens
 	if routesUse(identityToken, routes, baselineRoutes) {
-		if *tokensPath == "" {
-			*tokensPath = filepath.Join(loadtestRoot(), tokensFileName)
+		if *tokensPath, err = personalTokenPath(ep, ef.allowForeign, *tokensPath, "-tokens"); err != nil {
+			return err
 		}
 		if tokens, err = readTokens(*tokensPath); err != nil {
 			return err
@@ -495,6 +495,35 @@ func runLoad(args []string) error {
 		copyMeta:     copyMeta,
 		replay:       rs,
 	}, sf)
+}
+
+func personalTokenPath(ep endpoints, foreign bool, path, flagName string) (string, error) {
+	if path != "" {
+		return path, nil
+	}
+	if !foreign {
+		root, err := filepath.EvalSymlinks(loadtestRoot())
+		if err != nil {
+			return "", fmt.Errorf("%s: resolve the default stack root: %w", flagName, err)
+		}
+		stack, err := filepath.EvalSymlinks(ep.stack)
+		if err != nil {
+			return "", fmt.Errorf("%s: resolve the selected stack: %w", flagName, err)
+		}
+		root, err = filepath.Abs(root)
+		if err != nil {
+			return "", err
+		}
+		stack, err = filepath.Abs(stack)
+		if err != nil {
+			return "", err
+		}
+		foreign = stack != filepath.Join(root, "stack.json")
+	}
+	if foreign {
+		return "", fmt.Errorf("%s is required for another stack: personal tokens must be selected explicitly", flagName)
+	}
+	return filepath.Join(loadtestRoot(), tokensFileName), nil
 }
 
 func scheduleWindow(s schedule, duration time.Duration, durationSet bool) (time.Duration, error) {
