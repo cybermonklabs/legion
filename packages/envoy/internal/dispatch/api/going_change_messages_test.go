@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
-
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -307,12 +306,13 @@ func TestThePlannerFindsTheAgentOnALaterPageOfAnIssue(t *testing.T) {
 		map[string]any{"body": "Started.", "actor": claimActorBody("ses-impl-02", "impl-02")}), http.StatusCreated)
 	created := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: "tell the agent", Line: "do"}, "")
 	requireCommandStatus(t, "start a run", created, http.StatusCreated)
-	planner := w.server.changePlanner(ctx)
-	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "page-witness"})
+	agent, listener := w.server.agentOf(ctx)
+	agent.Instance, agent.AgentPage = "page-witness", 1
+	claim, refusal := listener.claim(ctx, agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	work := &changeWork{a: planner, run: *claim.Run, agentPage: 1}
+	work := goingagent.NewWork(agent, *claim.Run)
 	agents, err := work.Agents(ctx, issue)
 	if err != nil || len(agents) != 1 || agents[0].ID != "ses-impl-02" {
 		t.Fatalf("read one row a page, the planner finds %+v (%v); want the implementer after the two people", agents, err)
@@ -320,17 +320,18 @@ func TestThePlannerFindsTheAgentOnALaterPageOfAnIssue(t *testing.T) {
 }
 
 // claimedChange starts a run and claims it, so a test can make the planner's reads itself.
-func claimedChange(t *testing.T, w commandWitness) *changeWork {
+func claimedChange(t *testing.T, w commandWitness, agentPage int) *goingagent.Work {
 	t.Helper()
 	ctx := t.Context()
 	created := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: "tell the agent", Line: "do"}, "")
 	requireCommandStatus(t, "start a run", created, http.StatusCreated)
-	planner := w.server.changePlanner(ctx)
-	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "read-witness"})
+	agent, listener := w.server.agentOf(ctx)
+	agent.Instance, agent.AgentPage = "read-witness", agentPage
+	claim, refusal := listener.claim(ctx, agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	return &changeWork{a: planner, run: *claim.Run}
+	return goingagent.NewWork(agent, *claim.Run)
 }
 
 // The planner reads every page of the agent list, and marks an agent the issue's role holders
@@ -339,8 +340,7 @@ func TestThePlannerReadsEveryAgentAndNoReplacedOne(t *testing.T) {
 	t.Parallel()
 	url_, _ := sessionsListener(t, `[{"session_id":"ses-a","title":"a","last_seen":300},{"session_id":"ses-b","title":"b","last_seen":200},{"session_id":"ses-triage-01","title":"triage","last_seen":100}]`)
 	w := newCookieCommandWitnessWith(t, storetest.Open(t), testServerOptions{envoyURL: url_})
-	work := claimedChange(t, w)
-	work.agentPage = 1
+	work := claimedChange(t, w, 1)
 	listed, err := work.Agents(t.Context(), "")
 	if err != nil || len(listed) != 3 || listed[2].ID != "ses-triage-01" {
 		t.Fatalf("read one agent a page, the planner lists %+v (%v); want all three, the triage agent last", listed, err)
@@ -408,12 +408,13 @@ func readsEverything(t *testing.T, restricted bool) {
 	}
 	created := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: "read everything", Line: "do"}, "")
 	requireCommandStatus(t, "start a run", created, http.StatusCreated)
-	planner := w.server.changePlanner(ctx)
-	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "read-witness"})
+	agent, listener := w.server.agentOf(ctx)
+	agent.Instance = "read-witness"
+	claim, refusal := listener.claim(ctx, agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	work := &changeWork{a: planner, run: *claim.Run}
+	work := goingagent.NewWork(agent, *claim.Run)
 	reads := map[string]func() error{
 		"Issue":  func() error { _, _, err := work.Issue(ctx, issue); return err },
 		"Issues": func() error { _, _, err := work.Issues(ctx, changeplan.Filter{}); return err },
@@ -434,8 +435,9 @@ func readsEverything(t *testing.T, restricted bool) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	var into any
-	if found, err := work.read(ctx, "/api/v2/asks", url.Values{}, &into); err == nil || found {
-		t.Errorf("a read of a route the list does not mount answers found=%v, err=%v; want an error", found, err)
+	unmounted := agentwire.CallRequest{Run: claim.Run.ID, LeaseToken: claim.Run.LeaseToken, Step: 1, Call: 1,
+		Kind: agentwire.KindRoute, Read: "/api/v2/asks"}
+	if answer, refusal := listener.call(ctx, unmounted); refusal == nil || refusal.Code != agentwire.CodeUnknownTool {
+		t.Errorf("a read of a route the list does not mount answers %+v, %v; want %s", answer, refusal, agentwire.CodeUnknownTool)
 	}
 }

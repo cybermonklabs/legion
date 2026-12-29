@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
@@ -55,4 +56,15 @@ func (s *server) agentOf(ctx context.Context) (*goingagent.Agent, *AgentListener
 		decisionTime: goingAgentDecisionTime}
 	listener.leaseSlots.Store(goingagent.RunSlots)
 	return &goingagent.Agent{Wire: listenerWire{a: listener}, Log: s.log(), Instance: "planner"}, listener
+}
+
+// readyToWork says hello for the agent and makes the hold of its leases, as the start of
+// Agent.Run does, so that a test can hand the agent one claimed run without running the loop.
+func readyToWork(t *testing.T, agent *goingagent.Agent) {
+	t.Helper()
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	if err := agent.Run(stopped); err != nil {
+		t.Fatalf("the agent says hello: %v", err)
+	}
 }

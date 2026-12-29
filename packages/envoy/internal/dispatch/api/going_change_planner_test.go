@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -20,10 +19,12 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -41,7 +42,7 @@ func (s scriptedTitles) Write(context.Context, string, string) (string, int, err
 	return string(s), 7, nil
 }
 
-func startChangePlanner(t *testing.T, served *server, first *scriptedDecisions, titles string, limit ...func(*AgentListener)) *atomic.Pointer[scriptedDecisions] {
+func startChangePlanner(t *testing.T, served *server, first *scriptedDecisions, titles string, limit ...func(*goingagent.Agent, *AgentListener)) *atomic.Pointer[scriptedDecisions] {
 	t.Helper()
 	var current atomic.Pointer[scriptedDecisions]
 	current.Store(first)
@@ -100,20 +101,29 @@ func startChangePlanner(t *testing.T, served *server, first *scriptedDecisions, 
 	}}}
 	served.deps.ChangeWriter = scriptedTitles(titles)
 	ctx, stop := context.WithCancel(t.Context())
-	stopped := make(chan struct{})
-	planner := served.changePlanner(ctx)
+	agent, listener := served.agentOf(ctx)
+	agent.Writer = scriptedTitles(titles)
 	for _, set := range limit {
-		set(planner)
+		set(agent, listener)
 	}
-	go func() {
-		defer close(stopped)
-		planner.planChanges(ctx)
-	}()
+	ran := make(chan error, 1)
+	go func() { ran <- agent.Run(ctx) }()
 	testcleanup.Add(t, func() {
 		stop()
-		testwait.ReceiveInCleanup(t, "the change planner to stop", stopped)
+		if t.Failed() {
+			return
+		}
+		if err := testwait.Receive(t, "the change planner to stop", ran); err != nil {
+			t.Errorf("the agent's loop ended with %v", err)
+		}
 	})
 	return &current
+}
+
+type panickingRenewals struct{ goingagent.Wire }
+
+func (panickingRenewals) Renew(context.Context, agentwire.RenewRequest) (agentwire.RenewAnswer, error) {
+	panic("the renewal of the command-bar leases panicked")
 }
 
 func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {
@@ -121,14 +131,28 @@ func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {
 	broken := &server{deps: Deps{Logger: slog.New(slog.DiscardHandler)}, goingRunEvents: NewGoingRunEventSignal()}
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	planner := broken.changePlanner(ctx)
-	if _, refusal := planner.claimChange(ctx, "planner"); refusal == nil || refusal.Code != agentwire.CodeCallPanicked {
-		t.Fatalf("a claim that panics answers %+v, want %s", refusal, agentwire.CodeCallPanicked)
+	logs := &logtest.Buffer{}
+	agent, _ := broken.agentOf(ctx)
+	agent.Log = slog.New(slog.NewTextHandler(logs, nil))
+	claiming := make(chan error, 1)
+	go func() { claiming <- agent.Run(ctx) }()
+	logtest.AwaitLogged(t, logs, "the agent to answer a claim that panics",
+		"dispatch: claim a command-bar run", agentwire.CodeCallPanicked)
+	stop()
+	if err := testwait.Receive(t, "the agent's loop to stop after a claim panicked", claiming); err != nil {
+		t.Fatalf("after a claim panicked the loop ended with %v", err)
 	}
-	held, release := context.WithCancel(ctx)
-	planner.holdChange(held, release, "planner", agentwire.ClaimedRun{ID: "run"})
-	if held.Err() == nil {
-		t.Fatal("a hold that panics leaves its run at work")
+	renewing, release := context.WithCancel(t.Context())
+	defer release()
+	holder, _ := broken.agentOf(renewing)
+	holder.Wire = panickingRenewals{Wire: holder.Wire}
+	held := make(chan error, 1)
+	go func() { held <- holder.Run(renewing) }()
+	if err := testwait.Receive(t, "the agent to stop after its renewal panicked", held); err != nil {
+		t.Fatalf("after a renewal panicked the loop ended with %v", err)
+	}
+	if renewing.Err() != nil {
+		t.Fatal("the agent stopped because its own context ended, not because the renewal panicked")
 	}
 }
 
@@ -239,7 +263,7 @@ func TestCommandBarStopsPlanningWhenThePersonStopsTheRun(t *testing.T) {
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
 	held, left := make(chan struct{}), make(chan struct{})
 	script := startChangePlanner(t, w.server, &scriptedDecisions{held: held, left: left}, "",
-		func(a *AgentListener) { a.decisionTime = time.Hour })
+		func(_ *goingagent.Agent, a *AgentListener) { a.decisionTime = time.Hour })
 	path := w.ask(t, goingRunInput{Words: "close " + issue, Line: "do"})
 	testwait.Receive(t, "the planner to ask for a decision", held)
 	requireCommandStatus(t, "stop the run", dispatchRequest(t, w.alice, http.MethodPut, path+"/state", map[string]string{"state": "stopped"}, ""), http.StatusOK)
@@ -264,8 +288,8 @@ func TestCommandBarAnswersNoQuestion(t *testing.T) {
 	startChangePlanner(t, w.server, &scriptedDecisions{}, "")
 	path := w.ask(t, goingRunInput{Words: "what changed this week?", Line: "ask"})
 	w.reaches(t, path, "done")
-	if got := w.replies(t, path); got != changeOnlyReply {
-		t.Fatalf("reply = %q, want %q", got, changeOnlyReply)
+	if got, want := w.replies(t, path), "I can only make changes for now. Say what to change."; got != want {
+		t.Fatalf("reply = %q, want %q", got, want)
 	}
 }
 
@@ -352,27 +376,28 @@ func TestCommandBarMakesTwoChangesToOneIssueOnOneApproval(t *testing.T) {
 func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		rowTime time.Duration
-		kills   int
+		name          string
+		refused       int
+		rowTime       time.Duration
+		writes, kills int
 	}{
-		{"within the time of one change", time.Hour, 0},
-		{"after the run went back to the queue", 0, 1},
+		{"within the time of one change", 1, time.Hour, 2, 0},
+		{"after the run went back to the queue", 2, lastTryAtOnce, 3, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newCommandWitness(t)
 			issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
 			seedExec(t, w.db, "count refused writes", `create sequence refused_writes`)
-			seedExec(t, w.db, "make the refusal", `create function refuse_write() returns trigger language plpgsql as $$
+			seedExec(t, w.db, "make the refusal", fmt.Sprintf(`create function refuse_write() returns trigger language plpgsql as $$
 				begin
-					if nextval('refused_writes') <= 1 then raise exception 'planted fault'; end if;
+					if nextval('refused_writes') <= %d then raise exception 'planted fault'; end if;
 					return new;
-				end $$`)
-			seedExec(t, w.db, "refuse the first write", `create trigger refuse_write before insert on going_plan_landings
+				end $$`, tc.refused))
+			seedExec(t, w.db, "refuse the first writes", `create trigger refuse_write before insert on going_plan_landings
 				for each row execute function refuse_write()`)
 			startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}}, "",
-				func(a *AgentListener) { a.rowTime = tc.rowTime })
+				func(agent *goingagent.Agent, _ *AgentListener) { agent.RowTime = tc.rowTime })
 			path := w.ask(t, goingRunInput{Words: "close " + issue, Line: "do"})
 			w.approve(t, path)
 			w.requireRowsDone(t, w.reaches(t, path, "done"), 1)
@@ -381,8 +406,8 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 				strings.TrimPrefix(path, commandBarRuns+"/")).Scan(&tries, &kills); err != nil {
 				t.Fatal(err)
 			}
-			if tries != 2 || kills != tc.kills {
-				t.Fatalf("the change took %d writes and %d returns to the queue, want 2 and %d", tries, kills, tc.kills)
+			if tries != tc.writes || kills != tc.kills {
+				t.Fatalf("the change took %d writes and %d returns to the queue, want %d and %d", tries, kills, tc.writes, tc.kills)
 			}
 		})
 	}
@@ -398,12 +423,13 @@ func TestThePlannersSearchSaysWhenItCouldNotLookEverywhere(t *testing.T) {
 	createTestIssue(t, w.alice, commandWitnessProject, "Repaint the hull")
 	res := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: "repaint", Line: "do"}, "")
 	requireCommandStatus(t, "start a command-bar run", res, http.StatusCreated)
-	planner := w.server.changePlanner(ctx)
-	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "incomplete-witness"})
+	agent, listener := w.server.agentOf(ctx)
+	agent.Instance = "incomplete-witness"
+	claim, refusal := listener.claim(ctx, agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	work := &changeWork{a: planner, run: *claim.Run}
+	work := goingagent.NewWork(agent, *claim.Run)
 	if _, incomplete, err := work.Closest(ctx, commandWitnessProject, "hull paint"); err != nil || !incomplete {
 		t.Fatalf("with %s dropped the closest issues read incomplete %t, %v; want an incomplete search", searchBM25CountIndex, incomplete, err)
 	}
@@ -426,12 +452,13 @@ func TestThePlannerReadsAsItsPerson(t *testing.T) {
 		from generate_series(1, 52) n`, issue)
 	res := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: "repaint", Line: "do"}, "")
 	requireCommandStatus(t, "start a command-bar run", res, http.StatusCreated)
-	planner := w.server.changePlanner(ctx)
-	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "source-witness"})
+	agent, listener := w.server.agentOf(ctx)
+	agent.Instance = "source-witness"
+	claim, refusal := listener.claim(ctx, agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	work := &changeWork{a: planner, run: *claim.Run}
+	work := goingagent.NewWork(agent, *claim.Run)
 
 	issues, total, err := work.Issues(ctx, changeplan.Filter{Project: commandWitnessProject})
 	if err != nil || len(issues) != 251 || total != 251 {
@@ -454,7 +481,7 @@ func TestThePlannerReadsAsItsPerson(t *testing.T) {
 	if len(records) == 0 {
 		t.Error("the planner's search left no record")
 	}
-	if _, err := work.read(ctx, "/api/v2/search-results", url.Values{"q": {"unsaid"}, "limit": {"-1"}}, new(struct{})); err == nil || strings.Contains(err.Error(), "unsaid") {
+	if _, _, err := work.Closest(ctx, "lower", "unsaid"); err == nil || strings.Contains(err.Error(), "unsaid") {
 		t.Fatalf("a refused read says %v, want an error without the person's words", err)
 	}
 
@@ -479,12 +506,13 @@ func TestThePlannerFindsSubIssuesInEachProjectThePersonMaySee(t *testing.T) {
 			values ($1 || '-50', $1, 50, 'Paint the hull', '{"kind":"user","id":"alice@d.example"}', 'U50', $2)`, project, parent)
 	}
 	w.ask(t, goingRunInput{Words: "close its sub-issues", Line: "do"})
-	planner := w.server.changePlanner(ctx)
-	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "source-witness"})
+	agent, listener := w.server.agentOf(ctx)
+	agent.Instance = "source-witness"
+	claim, refusal := listener.claim(ctx, agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	work := &changeWork{a: planner, run: *claim.Run}
+	work := goingagent.NewWork(agent, *claim.Run)
 	children, _, err := work.Issues(ctx, changeplan.Filter{Parent: parent})
 	var keys []string
 	for _, child := range children {
@@ -504,22 +532,25 @@ func TestARunThatRepliedBeforeARestartRepliesOnce(t *testing.T) {
 	ctx, w := t.Context(), newCommandWitness(t)
 	createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
 	path := w.ask(t, goingRunInput{Words: "what changed this week?", Line: "ask"})
-	planner := w.server.changePlanner(ctx)
-	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "before-restart"})
+	agent, listener := w.server.agentOf(ctx)
+	agent.Instance = "before-restart"
+	claim, refusal := listener.claim(ctx, agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	if err := (&changeWork{a: planner, run: *claim.Run}).reply(ctx, "Said before the restart."); err != nil {
+	if err := goingagent.NewWork(agent, *claim.Run).Reply(ctx, "Said before the restart."); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.db.Pool.Exec(ctx, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, claim.Run.ID); err != nil {
 		t.Fatal(err)
 	}
-	claim, refusal = planner.claim(ctx, agentwire.ClaimRequest{Instance: "after-restart"})
+	agent.Instance = "after-restart"
+	claim, refusal = listener.claim(ctx, agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run after the restart: %+v, %v", claim, refusal)
 	}
-	planner.workChange(ctx, "after-restart", *claim.Run)
+	readyToWork(t, agent)
+	agent.Work(ctx, *claim.Run)
 	w.reaches(t, path, "done")
 	if got := w.replies(t, path); got != "Said before the restart." {
 		t.Fatalf("replies = %q, want the one from before the restart", got)
@@ -582,12 +613,13 @@ func TestARunOfAPersonalTokenReadsOnlyTheTokensProjects(t *testing.T) {
 	token := decodeBody[agentTokenResponse](t, minted)
 	created := agentRequest(t, w.handler, http.MethodPost, commandBarRuns, goingRunInput{Words: "close " + listed, Line: "do"}, token.Token)
 	requireCommandStatus(t, "start a run with the token", created, http.StatusCreated)
-	planner := w.server.changePlanner(ctx)
-	claim, refusal := planner.claim(ctx, agentwire.ClaimRequest{Instance: "token-witness"})
+	agent, listener := w.server.agentOf(ctx)
+	agent.Instance = "token-witness"
+	claim, refusal := listener.claim(ctx, agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	work := &changeWork{a: planner, run: *claim.Run}
+	work := goingagent.NewWork(agent, *claim.Run)
 	for key, readable := range map[string]bool{listed: true, other: false} {
 		if _, found, err := work.Issue(ctx, key); err != nil || found != readable {
 			t.Errorf("the token's run finds %s: %t, %v; want %t", key, found, err, readable)

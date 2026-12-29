@@ -18,13 +18,17 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const plannerWitness = "planner-witness"
+const (
+	plannerWitness = "planner-witness"
+	lastTryAtOnce  = time.Nanosecond
+)
 
 func goingClose(t *testing.T, issue string) agentwire.PlanChange {
 	t.Helper()
@@ -54,30 +58,31 @@ func (w commandWitness) approveTokenClose(t *testing.T, issue string) string {
 	return path
 }
 
-func (w commandWitness) plannerClaims(t *testing.T, rowTime time.Duration) (*AgentListener, agentwire.ClaimedRun) {
+func (w commandWitness) plannerClaims(t *testing.T, rowTime time.Duration) (*goingagent.Agent, agentwire.ClaimedRun) {
 	t.Helper()
-	planner := w.server.changePlanner(t.Context())
-	planner.rowTime = rowTime
-	claim, refusal := planner.claim(t.Context(), agentwire.ClaimRequest{Instance: plannerWitness})
+	agent, listener := w.server.agentOf(t.Context())
+	agent.Instance, agent.RowTime = plannerWitness, rowTime
+	readyToWork(t, agent)
+	claim, refusal := listener.claim(t.Context(), agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("the planner claims the approved run: %+v, %v", claim.Run, refusal)
 	}
-	return planner, *claim.Run
+	return agent, *claim.Run
 }
 
 func (w commandWitness) plannerCarriesOut(t *testing.T, rowTime time.Duration) {
 	t.Helper()
-	planner, run := w.plannerClaims(t, rowTime)
-	planner.workChange(t.Context(), plannerWitness, run)
+	agent, run := w.plannerClaims(t, rowTime)
+	agent.Work(t.Context(), run)
 }
 
 func (w commandWitness) plannerCarriesOutAside(t *testing.T, rowTime time.Duration) <-chan struct{} {
 	t.Helper()
-	planner, run := w.plannerClaims(t, rowTime)
+	agent, run := w.plannerClaims(t, rowTime)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		planner.workChange(t.Context(), plannerWitness, run)
+		agent.Work(t.Context(), run)
 	}()
 	return done
 }
@@ -114,11 +119,11 @@ func (w commandWitness) fileIssue(t *testing.T, title string) string {
 	return decodeBody[struct{ Key string }](t, res).Key
 }
 
-func (w commandWitness) answerFirstWrite(status int, body any) *atomic.Int32 {
+func (w commandWitness) answerFirstWrites(count int32, status int, body any) *atomic.Int32 {
 	routes, writes := w.server.goingWrites, new(atomic.Int32)
 	first := http.NewServeMux()
 	first.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
-		if writes.Add(1) == 1 {
+		if writes.Add(1) <= count {
 			WriteJSON(out, status, body)
 			return
 		}
@@ -180,7 +185,7 @@ func TestCommandBarClosesAnIssueOnceTheNewerElementOfItsDocumentIsGone(t *testin
 	}
 	path := w.approveClose(t, issue)
 	before := w.issues(t)
-	w.plannerCarriesOut(t, 0)
+	w.plannerCarriesOut(t, lastTryAtOnce)
 	w.requireStillApproved(t, path, before, "DOC_NEWER_CONTENT")
 
 	if err := service.Evict(t.Context(), document); err != nil {
@@ -192,7 +197,7 @@ func TestCommandBarClosesAnIssueOnceTheNewerElementOfItsDocumentIsGone(t *testin
 	}); err != nil {
 		t.Fatalf("remove the newer element: %v", err)
 	}
-	w.plannerCarriesOut(t, 0)
+	w.plannerCarriesOut(t, lastTryAtOnce)
 	w.requireClosedOnce(t, path, issue)
 }
 
@@ -301,7 +306,7 @@ func TestCommandBarLeavesAChangeApprovedWhenTheApproversMembershipCannotBeConfir
 			seedExec(t, w.db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, commandBarRuns+"/"))
 			w.lapseMembershipInWrites(t, 2)
 			answers := w.recordWrites()
-			w.plannerCarriesOut(t, 0)
+			w.plannerCarriesOut(t, lastTryAtOnce)
 			refused := "503 " + apicode.SigninUnavailable.Name()
 			w.requireStillApproved(t, path, before, refused)
 			if told := answers(); len(told) != 2 || told[0] != refused || told[1] != refused {
@@ -358,9 +363,9 @@ func TestCommandBarWritesNothingForAnApproverWhoseSignInEnded(t *testing.T) {
 				}
 				testwait.Receive(t, "the planner to stop", done)
 			} else {
-				planner, run := w.plannerClaims(t, time.Hour)
+				agent, run := w.plannerClaims(t, time.Hour)
 				end()
-				planner.workChange(ctx, plannerWitness, run)
+				agent.Work(ctx, run)
 			}
 			w.unchanged(t, before)
 			var state, reason, row string
@@ -419,18 +424,19 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 		name, words string
 		code        apicode.Code
 		state, told string
+		writes      int32
 	}{
-		{"DOC_NEWER_CONTENT", "a newer build wrote an element of the document", apicode.DocNewerContent, "approved", ""},
-		{"DOC_NEWER_CONTENT with a cut body", long, apicode.DocNewerContent, "approved", ""},
-		{"PARENT_CONTENDED", "the parent moved at each attempt", apicode.ParentContended, "approved", ""},
-		{"PARENT_CONTENDED with a cut body", long, apicode.ParentContended, "approved", ""},
-		{"RANK_CONTENDED", "the neighbours moved", apicode.RankContended, "approved", ""},
-		{"CLAIM_CONTENDED", "the claim moved twice", apicode.ClaimContended, "approved", ""},
-		{"ROUTE_CHANGED", "the delivery route moved", apicode.RouteChanged, "approved", ""},
-		{"EDIT_QUEUE_FULL", "the document's queue of edits is full", apicode.EditQueueFull, "approved", ""},
-		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", ""},
-		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed"},
-		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", goingRowRefusedWords},
+		{"DOC_NEWER_CONTENT", "a newer build wrote an element of the document", apicode.DocNewerContent, "approved", "", 2},
+		{"DOC_NEWER_CONTENT with a cut body", long, apicode.DocNewerContent, "approved", "", 2},
+		{"PARENT_CONTENDED", "the parent moved at each attempt", apicode.ParentContended, "approved", "", 2},
+		{"PARENT_CONTENDED with a cut body", long, apicode.ParentContended, "approved", "", 2},
+		{"RANK_CONTENDED", "the neighbours moved", apicode.RankContended, "approved", "", 2},
+		{"CLAIM_CONTENDED", "the claim moved twice", apicode.ClaimContended, "approved", "", 2},
+		{"ROUTE_CHANGED", "the delivery route moved", apicode.RouteChanged, "approved", "", 2},
+		{"EDIT_QUEUE_FULL", "the document's queue of edits is full", apicode.EditQueueFull, "approved", "", 2},
+		{"ISSUE_CHANGED with a cut body", long, apicode.IssueChanged, "waiting", "", 1},
+		{"ISSUE_CLOSED", "the issue is closed", apicode.IssueClosed, "failed", "the issue is closed", 1},
+		{"PARENT_STATUS_CONFLICT with a cut body", long, apicode.ParentStatusConflict, "failed", goingRowRefusedWords, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -438,14 +444,14 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 			issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
 			path := w.approveClose(t, issue)
 			before := w.issues(t)
-			writes := w.answerFirstWrite(tc.code.Status(), errorBody{Code: tc.code.Name(), Error: tc.words})
-			w.plannerCarriesOut(t, 0)
-			if row := w.readPlan(t, path).Rows[0]; row.State != tc.state || row.Reason != tc.told || writes.Load() != 1 {
-				t.Fatalf("after %s the change is %s %q after %d writes, want %s %q after one", tc.code.Name(), row.State, row.Reason, writes.Load(), tc.state, tc.told)
+			writes := w.answerFirstWrites(tc.writes, tc.code.Status(), errorBody{Code: tc.code.Name(), Error: tc.words})
+			w.plannerCarriesOut(t, lastTryAtOnce)
+			if row := w.readPlan(t, path).Rows[0]; row.State != tc.state || row.Reason != tc.told || writes.Load() != tc.writes {
+				t.Fatalf("after %s the change is %s %q after %d writes, want %s %q after %d", tc.code.Name(), row.State, row.Reason, writes.Load(), tc.state, tc.told, tc.writes)
 			}
 			w.unchanged(t, before)
 			if tc.state == "approved" {
-				w.plannerCarriesOut(t, 0)
+				w.plannerCarriesOut(t, lastTryAtOnce)
 				w.requireClosedOnce(t, path, issue)
 			}
 		})
@@ -482,13 +488,13 @@ func TestCommandBarFailsAChangeWhoseRefusalNeverPassesAndGoesOn(t *testing.T) {
 				before := w.issues(t)
 				w.answerWritesTo(first, refusal.code.Status(), errorBody{Code: refusal.code.Name(), Error: refusal.reason})
 				for range 2 {
-					w.plannerCarriesOut(t, 0)
+					w.plannerCarriesOut(t, lastTryAtOnce)
 					if rows := w.readPlan(t, path).Rows; rows[0].State != "approved" || rows[1].State != "approved" {
 						t.Fatalf("before the last try the changes are %s and %s, want both approved", rows[0].State, rows[1].State)
 					}
 					w.unchanged(t, before)
 				}
-				w.plannerCarriesOut(t, 0)
+				w.plannerCarriesOut(t, lastTryAtOnce)
 				rows := w.reaches(t, path, "done").Plan.Rows
 				if rows[0].State != "failed" || rows[0].Reason != refusal.reason || rows[1].State != behind.state || rows[1].Reason != behind.reason {
 					t.Fatalf("after the last try the changes are %s %q and %s %q, want failed %q and %s %q",
@@ -517,7 +523,7 @@ func TestCommandBarLeavesAChangeApprovedWhileTheApproversSignInCannotBeConfirmed
 	before := w.issues(t)
 	seedExec(t, w.db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, commandBarRuns+"/"))
 	w.answerWritesTo(issue, apicode.SigninUnavailable.Status(), errorBody{Code: apicode.SigninUnavailable.Name(), Error: "the sign-in could not be confirmed"})
-	w.plannerCarriesOut(t, 0)
+	w.plannerCarriesOut(t, lastTryAtOnce)
 	w.requireStillApproved(t, path, before, apicode.SigninUnavailable.Name())
 }
 
@@ -535,7 +541,7 @@ func TestCommandBarKeepsAChangeItWroteThoughTheAnswerOfItsLastTryWasLost(t *test
 		WriteJSON(out, http.StatusInternalServerError, errorBody{Code: apicode.InternalError.Name(), Error: "internal server error"})
 	})
 	w.server.goingWrites = losing
-	w.plannerCarriesOut(t, 0)
+	w.plannerCarriesOut(t, lastTryAtOnce)
 	w.requireClosedOnce(t, path, issue)
 	if writes.Load() != 2 {
 		t.Fatalf("the planner sent %d writes, want a refused one and the last", writes.Load())
