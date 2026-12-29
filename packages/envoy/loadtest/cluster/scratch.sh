@@ -834,6 +834,84 @@ prepare_migrate() {
   scratch_step migrate "$started"
 }
 
+prepare_fill_resume() {
+  local log=$1 backup rc=0
+  backup=$(jq -er '.restore | if .kind == "seed" then "seed:" + .seed_dump_sha256
+    elif .bucket != null and .dump_prefix != null then "gs://" + .bucket + "/" + .dump_prefix
+    else empty end' "$STATE") || {
+    restore_delete
+    die "prepare: resuming public.meaning_vectors_fill requires the restored dump or seed's recorded backup reference"
+  }
+  backup=${backup//\'/\'\'}
+  PREPARE_FILL_STATE=$(sql_pod_psql 600 dispatch -c "update public.meaning_vectors_fill set backup_ref = '$backup', paused = false where singleton returning case when done then 'done' else 'filling' end" 2>>"$log") || rc=$?
+  [[ $rc == 0 && $PREPARE_FILL_STATE =~ ^(done|filling)$ ]] || {
+    restore_delete
+    die "prepare: resuming public.meaning_vectors_fill ended with $rc ('$PREPARE_FILL_STATE'); $log says why; no fill server was started"
+  }
+  note "prepare: resumed public.meaning_vectors_fill with the restored backup reference"
+}
+
+copy_ready_wait() {
+  local stage=$1 sql=$2 seconds=$3 context=$4 deadline reading rc nap log=$RUN_DIR/logs/copy-readiness.log
+  deadline=$(($(now) + seconds))
+  while :; do
+    rc=0
+    reading=$(sql_pod_psql "$((seconds < 60 ? seconds + 1 : 60))" dispatch -c "$sql" 2>&1) || rc=$?
+    printf '%s: %s\n' "$stage" "$reading" >>"$log"
+    ((rc == 0)) && [ -n "$reading" ] || {
+      restore_delete
+      die "$context: reading $stage readiness failed (exit $rc): $reading; $log holds the reading"
+    }
+    case $reading in
+      ready) return 0 ;;
+      absent:*) note "$context: $stage ${reading#absent:}; no wait is available"; return 0 ;;
+      pending:*) ;;
+      *)
+        restore_delete
+        die "$context: $stage readiness returned an unknown answer: $reading"
+        ;;
+    esac
+    (($(now) < deadline)) || {
+      restore_delete
+      die "$context: $stage was not ready within $seconds s: ${reading#pending:}; $log holds each reading"
+    }
+    nap=$((deadline - $(now)))
+    ((nap <= PREPARE_FILL_POLL_SECONDS)) || nap=$PREPARE_FILL_POLL_SECONDS
+    sleep "$nap"
+  done
+}
+
+copy_ready_optional() {
+  local stage=$1 tables=$2 sql=$3 seconds=$4 context=$5 table present
+  for table in $tables; do
+    present=$(sql_pod_psql 60 dispatch -c "select to_regclass('public.$table') is not null" 2>&1) || {
+      restore_delete
+      die "$context: reading whether $stage has public.$table failed: $present"
+    }
+    case $present in
+      t) ;;
+      f) note "$context: $stage is absent: no public.$table; no wait is available"; return 0 ;;
+      *) restore_delete; die "$context: reading whether $stage has public.$table returned '$present'" ;;
+    esac
+  done
+  copy_ready_wait "$stage" "$sql" "$seconds" "$context"
+}
+
+COPY_READY_GRAPHS_SQL=$(<"$here/readiness-graphs.sql")
+COPY_READY_RESIDENCY_SQL=$(<"$here/readiness-residency.sql")
+COPY_READY_SEARCH_SQL=$(<"$here/readiness-search.sql")
+
+copy_ready_all() {
+  local seconds=$1 context=$2
+  copy_ready_optional fill meaning_vectors_fill "select case when coalesce(bool_and(done and not paused), false) then 'ready' else 'pending:public.meaning_vectors_fill is unfinished or paused' end from public.meaning_vectors_fill where singleton" "$seconds" "$context"
+  copy_ready_optional graphs meaning_vectors "$COPY_READY_GRAPHS_SQL" "$seconds" "$context"
+  copy_ready_optional residency "meaning_vectors_residency meaning_vectors_residency_epochs" "$COPY_READY_RESIDENCY_SQL" "$seconds" "$context"
+  copy_ready_optional search search_items "$COPY_READY_SEARCH_SQL" "$seconds" "$context"
+  copy_ready_optional search-items search_items_fill "select case when coalesce(bool_and(done), false) then 'ready' else 'pending:public.search_items_fill is unfinished; this server may have no search items fill loop' end from public.search_items_fill" "$seconds" "$context"
+  copy_ready_optional word-counts search_word_projects "select case when exists (select from public.search_word_projects where listed) then 'pending:search word counts are listed; waiting for dispatch: the search word counts walk finished' else 'ready' end" "$seconds" "$context"
+  copy_ready_optional bm25-counts search_items_bm25_terms_fill "select case when coalesce(bool_and(done), false) then 'ready' else 'pending:BM25 counts are unfinished; waiting for dispatch: BM25 count fill finished' end from public.search_items_bm25_terms_fill" "$seconds" "$context"
+}
+
 prepare_natsfree_apply() {
   local name=$1 values=() text manifest
   text=$(manifest_values) || die "prepare: reading state.json's values for $name failed"
@@ -859,10 +937,14 @@ prepare_fill() {
   started=$(utc_ms)
   sql_pod_up "prepare: the meaning_vectors fill"
   prepare_fill_read "$log"
-  [ "$PREPARE_FILL_STATE" != paused ] || {
-    restore_delete
-    die "prepare: dispatch's meaning_vectors fill is paused (public.meaning_vectors_fill), as a migration leaves it until a backup, and only an operator resumes it; a paused fill fills nothing and its graphs build nothing, so no server was started"
-  }
+  if [ "$PREPARE_FILL_STATE" = paused ]; then
+    if copy_image_migrated dispatch; then
+      prepare_fill_resume "$log"
+    else
+      restore_delete
+      die "prepare: dispatch's meaning_vectors fill is paused (public.meaning_vectors_fill), as a migration leaves it until a backup, and only an operator resumes it; a paused fill fills nothing and its graphs build nothing, so no server was started"
+    fi
+  fi
   [ -z "$SEED_MANIFEST" ] || prepare_seed_embedder
   note "prepare: filling meaning_vectors on dispatch through dispatch-fill, a Dispatch with no NATS, until public.meaning_vectors_fill is done"
   prepare_natsfree_apply "${P}dispatch-fill" "$(state .cloudsql.host)" "$(state .cloudsql.login_secret)" "$(state .cloudsql.instance)"
@@ -886,6 +968,9 @@ prepare_fill() {
   done
   [ -z "$SEED_MANIFEST" ] || prepare_seed_vectors
   prepare_search_build_wait "$log"
+  if copy_image_migrated dispatch; then
+    copy_ready_all "$PREPARE_FILL_SECONDS" prepare
+  fi
   restore_delete
   prepare_natsfree_delete "${P}dispatch-fill"
   scratch_step fill "$started"
@@ -958,6 +1043,10 @@ prepare_search_build_wait() {
   done
   if ((failures >= PREPARE_SEARCH_BUILD_FAILURES && failed > end)); then
     outcome=failed line=$(sed -n "${failed}p" "$log")
+    if copy_image_migrated dispatch; then
+      restore_delete
+      die "prepare: dispatch-fill's search index build failed for the third time: $line; the image-migrated dump is not ready and nothing was frozen"
+    fi
     note "prepare: dispatch-fill's search index build failed for the third time (line $failed of $log: $line) and none runs on dispatch, so dispatch-fill stops; prepare.json records the build failed, and derive and shape refuse to clone the copy without INFRA-7302's fix"
   elif ((end > 0)); then
     outcome=built line=$(sed -n "${end}p" "$log")
