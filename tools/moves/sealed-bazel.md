@@ -19,7 +19,7 @@ Its nested Bazel reads no network: `native_clock.bzl` makes its inputs from pins
 Bazel 8.9.0, the commit's `.bazelversion`, comes from its release for each machine, held to its SHA-256.
 The action gives its nested Bazel these through a `~/.bazelrc` of its own (`tools/moves/internal/sealedbazel`, which the registry test's `bazel_format` maps also use), which also turns its downloads off.
 The carry's `go` commands run the commit's own Go SDK with the same module tree.
-The action needs a C compiler on the machine, `gcc` or the one that `CC` names: the commit declares no C toolchain, so its Bazel looks for one when it analyses `//:gazelle`.
+The action needs `gcc` on the machine: the commit declares no C toolchain, so its Bazel looks for one when it analyses `//:gazelle`.
 At its end, the repository cache must hold the files it was given and no other.
 Bazel's cache answers the action while none of its inputs changes; a change to `legion-carry`, buildozer, buildifier, the compatibility patch or `native_clock.bzl` runs it again.
 A remote worker gives the action only the files it lists, so the analysis test `:native_clock_carry_inputs_test` refuses the action when it leaves out a file of `legion-carry`, Bazel, Git, buildozer or buildifier, such as the libraries that the pinned Git loads; it does not check the Go test binary.
