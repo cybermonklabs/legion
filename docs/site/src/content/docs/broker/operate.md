@@ -241,9 +241,11 @@ A caller's **name** decides which of those routes its account reaches, so listin
 not one authority but a choice between them. The broker knows five names: `dispatch`, which
 reaches every route Dispatch's server calls — the approval, denial, revocation and listing
 routes, `POST /v1/oauth/revoke`, `POST /v1/oauth/introspect`, `POST /v1/oauth/introspect/batch`,
-and every operation of `POST /v1/github/app-operations`; `listener`, which reaches the two
-introspection routes alone, for a resource server such as the Envoy listener that reads the
-broker's access tokens and relays nobody's decision; `access-review`, which
+and every operation of `POST /v1/github/app-operations`; `listener`, the Envoy listener, which
+reaches the two introspection routes alone and may say there which session it is about to serve
+([A session's mail path](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#a-sessions-mail-path));
+`token-reader`, which reaches the same two routes, for any other resource server that reads the
+broker's access tokens; `access-review`, which
 reaches `GET /v1/grant-log` alone, for the quarterly review that reads the broker's record of
 who asked for what and who said yes, and changes nothing in it; and `legion-daemond`, the Legion
 daemons' service, which reaches the App operations that read the App and its installations alone
@@ -2939,8 +2941,11 @@ gets one until the broker is rolled forward again.
   a machine login and revoke grants and machine logins in any person's name, the broker recording
   whichever approver that caller names, so whoever holds that account's token can decide those as
   anyone. It cannot decide a secret request. List Dispatch's own account under that name and
-  nothing else, never one an agent's pod runs as. An account listed as `listener` reads tokens
-  back and decides nothing, which is the whole of what that name carries.
+  nothing else, never one an agent's pod runs as. An account listed as `token-reader` reads tokens
+  back and decides nothing, which is the whole of what that name carries. One listed as `listener`
+  can also store the old mail path for a session that has none, so list the Envoy listeners alone
+  under it. Give another service `token-reader` once every auth pod runs a release that knows the
+  name: an older one refuses to start with it.
 - On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
   No process grants itself `approve`: only the person, as Dispatch's human caller, decides.
 

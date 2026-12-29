@@ -121,21 +121,14 @@ func (s Store) Looked(ctx context.Context, part string) error {
 	return nil
 }
 
-const sweepBatch = 1000
 
 // Sweep deletes the rows of tokens and of paths that finished a day ago, the oldest first and at most
 // 10,000. A row of another kind stays for ever: a restore of the broker's own database can bring back a
 // credential that has ended, and the row still names it.
 func (s Store) Sweep(ctx context.Context) error {
-	for range 10 {
-		tag, err := s.Pool.Exec(ctx, `delete from `+s.table("nats_cuts")+` where number in (select number from `+s.table("nats_cuts")+`
-			where finished_at <= clock_timestamp() - interval '1 day' and kind in ('token', 'path') order by finished_at limit $1)`, sweepBatch)
-		if err != nil {
-			return fmt.Errorf("ends: delete the finished rows of tokens and paths: %w", err)
-		}
-		if tag.RowsAffected() < sweepBatch {
-			return nil
-		}
+	if err := logindb.DeleteInBatches(ctx, s.Pool, `delete from `+s.table("nats_cuts")+` where number in (select number from `+s.table("nats_cuts")+`
+		where finished_at <= clock_timestamp() - interval '1 day' and kind in ('token', 'path') order by finished_at limit $1)`); err != nil {
+		return fmt.Errorf("ends: delete the finished rows of tokens and paths: %w", err)
 	}
 	return nil
 }

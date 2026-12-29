@@ -616,8 +616,9 @@ reconnects the connection with each new token, so no CONNECT presents a lapsed t
 once the server has taken what the connection published, or after 5 s (`reconnectAfterFlush`,
 `src/nats-reconnect.ts`), since nats.js destroys the socket of a forced reconnect with all that
 still waits in it; a session switch does the same. A renewal or a switch whose token a later one has
-replaced leaves the reconnect to that one. Where that is a renewal's token to try again, a switch
-still reconnects and a renewal does not. The reconnect
+replaced leaves the reconnect to that one, and so does a switch to a later switch that came to its
+own reconnect with the same token. Where that later token is a renewal's to try again, or one of
+another list, a switch still reconnects and a renewal does not. The reconnect
 flushes at most three times, so what a stream publishes during the last flush can still be lost. A renewal
 that fails is retried at 2 s doubling to a minute, while the token in hand is live no more than
 half of what is left of it apart, and warned about once, then every 30 minutes, never naming the
@@ -2162,7 +2163,7 @@ such error quotes the value.
 When `AGENT_SECRETS_MACHINE_IDENTITY=token-file`, the session runtime, not the client, obtains the tokens.
 Set `AGENT_SECRETS_SESSION` to the session name, `AGENT_SECRETS_KEY_DIR` to the directory holding its `key.pem`, and `CIPHER_TOKEN_FILE` to the default token file.
 Each file contains one JSON object with `access_token`, `token_type` set to `DPoP`, `expires_at` as an RFC 3339 timestamp, and `session` matching `AGENT_SECRETS_SESSION`.
-It also holds `envoy_path`, `envoy_path_problem` and `envoy_list_differs` where the broker's answer named them, so the session's mail path, and why the hub refuses the token now, go with the token.
+It also holds `envoy_path`, `envoy_path_place`, `envoy_path_problem` and `envoy_list_differs` where the broker's answer named them, so the session's mail path, how often it was changed, and why the hub refuses the token now, go with the token.
 The runtime replaces each file by rename.
 The default file must not be named `read.json` or `read-as-of-<cut>.json`; those basenames are reserved for restricted credentials.
 

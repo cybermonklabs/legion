@@ -115,11 +115,15 @@ func moveListsEnd(t *testing.T, db *pgx.Conn, session string, by time.Duration) 
 
 func (p pathSession) holdListForAnHour(t *testing.T, db *pgx.Conn) *storedList {
 	t.Helper()
-	return testwait.Until(t, "the list of "+p.name+" to be held for an hour before the clean-up deletes it", func() (*storedList, bool) {
+	const signIns = 3
+	for range signIns {
 		p.admittedOn(t, p.brokers[0], "native").Close()
-		held := movedListsEnd(t, db, p.name, time.Hour)
-		return storedListOf(t, db, p.name), held
-	})
+		if movedListsEnd(t, db, p.name, time.Hour) {
+			return storedListOf(t, db, p.name)
+		}
+	}
+	t.Errorf("the database holds no list of %s after %d sign-ins on native, want the one that each of them stores", p.name, signIns)
+	return nil
 }
 
 func endList(t *testing.T, db *pgx.Conn, session string) {
