@@ -44,8 +44,14 @@ func TestAWorkerDownAtItsWaitsTimeIsWokenInItsSessionWithItsNextCheck(t *testing
 		if err != nil {
 			t.Fatal(err)
 		}
+		ended, launchFound, err := w.mounted.store.LatestTaskLaunch(ctx, w.issue, worker.launch.Task, worker.launch.Attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
 		return found && c.State == supervise.StateQueued && c.Generation == old.Generation && c.Session == old.Session &&
-			c.ProcessEnded.Incarnation == old.Locator.Incarnation && !c.ProcessEnded.ObservedAt.IsZero() && !w.mounted.connected(old.Token)
+			!c.ProcessEndedAt().IsZero() && !w.mounted.connected(old.Token) &&
+			launchFound && ended.BindingID == worker.launch.BindingID && ended.Launch == worker.launch.Launch &&
+			ended.ExecutionEndedAt != nil && ended.ExecutionEndedAt.Equal(dead.At.UTC().Truncate(time.Microsecond))
 	})
 	t.Logf("process %s ended at %s before wait %s's deadline %s, with session %s retained",
 		old.Locator.Incarnation, dead.At, due.ID, deadline, old.Session)
