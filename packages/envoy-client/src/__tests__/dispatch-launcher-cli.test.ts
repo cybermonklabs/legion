@@ -202,7 +202,16 @@ describe("command classification", () => {
 });
 
 describe("start-task reads task text after may-start", () => {
-  function mayStartSocket(dir: string, fields?: Partial<{ issue: string; task: string; attempt: string; launch: number; binding_id: string }>) {
+  function mayStartSocket(
+    dir: string,
+    fields?: Partial<{
+      issue: string;
+      task: string;
+      attempt: string;
+      launch: number;
+      binding_id: string;
+    }>
+  ) {
     return mockLauncherSocket(dir, (kind) => {
       if (kind === "start-task") {
         return {
@@ -229,11 +238,18 @@ describe("start-task reads task text after may-start", () => {
     io.fetchImpl = async (input, init) => {
       receivedUrl = String(input);
       receivedMethod = init?.method ?? "GET";
-      return new Response(JSON.stringify({ text: "do the task", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+      return new Response(
+        JSON.stringify({ text: "do the task", read_at: "2026-12-29T10:00:00Z" }),
+        { status: 200 }
+      );
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -250,10 +266,16 @@ describe("start-task reads task text after may-start", () => {
 
     const { io, stdout } = collectIo();
     io.fetchImpl = async () =>
-      new Response(JSON.stringify({ text: taskText, read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+      new Response(JSON.stringify({ text: taskText, read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -267,10 +289,16 @@ describe("start-task reads task text after may-start", () => {
 
     const { io, stderr } = collectIo();
     io.fetchImpl = async () =>
-      new Response(JSON.stringify({ text: "   \n  ", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+      new Response(JSON.stringify({ text: "   \n  ", read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -287,7 +315,11 @@ describe("start-task reads task text after may-start", () => {
       new Response(JSON.stringify({ text: "valid text", read_at: "not-a-date" }), { status: 200 });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -301,10 +333,16 @@ describe("start-task reads task text after may-start", () => {
 
     const { io, stdout } = collectIo();
     io.fetchImpl = async () =>
-      new Response(JSON.stringify({ code: "TASK_TEXT_NOT_FOUND", error: "no saved text" }), { status: 404 });
+      new Response(JSON.stringify({ code: "TASK_TEXT_NOT_FOUND", error: "no saved text" }), {
+        status: 404,
+      });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -318,10 +356,20 @@ describe("start-task reads task text after may-start", () => {
 
     const { io, stderr, stdout } = collectIo();
     io.fetchImpl = async () =>
-      new Response(JSON.stringify({ code: "RUN_REPORT_NOT_FOUND", error: "run, launch binding, or report receipt missing" }), { status: 404 });
+      new Response(
+        JSON.stringify({
+          code: "RUN_REPORT_NOT_FOUND",
+          error: "run, launch binding, or report receipt missing",
+        }),
+        { status: 404 }
+      );
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -335,11 +383,14 @@ describe("start-task reads task text after may-start", () => {
     const { socketPath } = mayStartSocket(dir);
 
     const { io, stderr, stdout } = collectIo();
-    io.fetchImpl = async () =>
-      new Response("Not Found", { status: 404 });
+    io.fetchImpl = async () => new Response("Not Found", { status: 404 });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -355,10 +406,20 @@ describe("start-task reads task text after may-start", () => {
 
     const { io, stderr, stdout } = collectIo();
     io.fetchImpl = async () =>
-      new Response(JSON.stringify({ code: "RUN_REPORT_FORBIDDEN", error: "credential does not own this launch" }), { status: 403 });
+      new Response(
+        JSON.stringify({
+          code: "RUN_REPORT_FORBIDDEN",
+          error: "credential does not own this launch",
+        }),
+        { status: 403 }
+      );
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -373,10 +434,16 @@ describe("start-task reads task text after may-start", () => {
 
     const { io, stderr, stdout } = collectIo();
     io.fetchImpl = async () =>
-      new Response(JSON.stringify({ code: "RUN_REPORT_CONFLICT", error: "launch is stale" }), { status: 409 });
+      new Response(JSON.stringify({ code: "RUN_REPORT_CONFLICT", error: "launch is stale" }), {
+        status: 409,
+      });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -390,11 +457,14 @@ describe("start-task reads task text after may-start", () => {
     const { socketPath } = mayStartSocket(dir);
 
     const { io, stderr } = collectIo();
-    io.fetchImpl = async () =>
-      new Response(JSON.stringify({ wrong: "shape" }), { status: 200 });
+    io.fetchImpl = async () => new Response(JSON.stringify({ wrong: "shape" }), { status: 200 });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -407,11 +477,14 @@ describe("start-task reads task text after may-start", () => {
     const { socketPath } = mayStartSocket(dir);
 
     const { io, stderr } = collectIo();
-    io.fetchImpl = async () =>
-      new Response("not json", { status: 200 });
+    io.fetchImpl = async () => new Response("not json", { status: 200 });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -504,11 +577,17 @@ describe("start-task reads task text after may-start", () => {
     const { io, stdout } = collectIo();
     io.fetchImpl = async (input) => {
       receivedUrl = String(input);
-      return new Response(JSON.stringify({ text: "task text", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+      return new Response(JSON.stringify({ text: "task text", read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -556,11 +635,17 @@ describe("start-task reads task text after may-start", () => {
     const { io } = collectIo();
     io.fetchImpl = async (_input, init) => {
       receivedAuth = (init?.headers as Record<string, string>)?.Authorization ?? "";
-      return new Response(JSON.stringify({ text: "t", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+      return new Response(JSON.stringify({ text: "t", read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
     };
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "my-secret-token" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "my-secret-token",
+      },
       io
     );
 
@@ -574,10 +659,20 @@ describe("start-task reads task text after may-start", () => {
 
     const { io, stderr } = collectIo();
     io.fetchImpl = async () =>
-      new Response(JSON.stringify({ code: "RUN_REPORT_FORBIDDEN", error: `Bearer ${secretToken} is not valid for this launch` }), { status: 403 });
+      new Response(
+        JSON.stringify({
+          code: "RUN_REPORT_FORBIDDEN",
+          error: `Bearer ${secretToken} is not valid for this launch`,
+        }),
+        { status: 403 }
+      );
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
       io
     );
 
@@ -593,10 +688,20 @@ describe("start-task reads task text after may-start", () => {
 
     const { io, stderr } = collectIo();
     io.fetchImpl = async () =>
-      new Response(JSON.stringify({ code: "RUN_REPORT_CONFLICT", error: `token ${secretToken} has a conflict` }), { status: 409 });
+      new Response(
+        JSON.stringify({
+          code: "RUN_REPORT_CONFLICT",
+          error: `token ${secretToken} has a conflict`,
+        }),
+        { status: 409 }
+      );
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
       io
     );
 
@@ -612,10 +717,20 @@ describe("start-task reads task text after may-start", () => {
 
     const { io, stderr } = collectIo();
     io.fetchImpl = async () =>
-      new Response(JSON.stringify({ code: "BAD_REQUEST", error: `malformed Authorization: Bearer ${secretToken}` }), { status: 400 });
+      new Response(
+        JSON.stringify({
+          code: "BAD_REQUEST",
+          error: `malformed Authorization: Bearer ${secretToken}`,
+        }),
+        { status: 400 }
+      );
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
       io
     );
 
@@ -634,7 +749,11 @@ describe("start-task reads task text after may-start", () => {
       new Response(`route not found, your credential was ${secretToken}`, { status: 404 });
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
       io
     );
 
@@ -654,7 +773,11 @@ describe("start-task reads task text after may-start", () => {
     };
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
       io
     );
 
@@ -681,7 +804,11 @@ describe("start-task reads task text after may-start", () => {
       );
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
       io
     );
 
@@ -695,14 +822,17 @@ describe("start-task reads task text after may-start", () => {
     const { socketPath } = mayStartSocket(dir);
     const secretToken = "xdp_live_boundary_token";
     const padding = "x".repeat(200 - secretToken.length / 2);
-    const body = padding + secretToken + " trailing data";
+    const body = `${padding}${secretToken} trailing data`;
 
     const { io, stderr } = collectIo();
-    io.fetchImpl = async () =>
-      new Response(body, { status: 404 });
+    io.fetchImpl = async () => new Response(body, { status: 404 });
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
       io
     );
 
@@ -718,10 +848,16 @@ describe("start-task reads task text after may-start", () => {
 
     const { io, stderr } = collectIo();
     io.fetchImpl = async () =>
-      new Response(JSON.stringify({ code: `refusal-${secretToken}`, error: "not found" }), { status: 404 });
+      new Response(JSON.stringify({ code: `refusal-${secretToken}`, error: "not found" }), {
+        status: 404,
+      });
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
       io
     );
 
@@ -737,10 +873,16 @@ describe("start-task reads task text after may-start", () => {
 
     const { io, stderr } = collectIo();
     io.fetchImpl = async () =>
-      new Response(JSON.stringify({ code: `refusal-${secretToken}`, error: "bad request" }), { status: 400 });
+      new Response(JSON.stringify({ code: `refusal-${secretToken}`, error: "bad request" }), {
+        status: 400,
+      });
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: secretToken },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
       io
     );
 
@@ -761,7 +903,11 @@ describe("start-task reads task text after may-start", () => {
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "",
+      },
       io
     );
 
@@ -778,11 +924,17 @@ describe("start-task reads task text after may-start", () => {
     const { io } = collectIo();
     io.fetchImpl = async (input) => {
       receivedUrl = String(input);
-      return new Response(JSON.stringify({ text: "ok", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+      return new Response(JSON.stringify({ text: "ok", read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
     };
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -810,7 +962,11 @@ describe("start-task reads task text after may-start", () => {
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -829,11 +985,18 @@ describe("start-task reads task text after may-start", () => {
       if (callCount <= 2) {
         return new Response(JSON.stringify({ error: "rate limited" }), { status: 429 });
       }
-      return new Response(JSON.stringify({ text: "after retry", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+      return new Response(
+        JSON.stringify({ text: "after retry", read_at: "2026-12-29T10:00:00Z" }),
+        { status: 200 }
+      );
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -853,11 +1016,17 @@ describe("start-task reads task text after may-start", () => {
       if (callCount === 1) {
         return new Response("Internal Server Error", { status: 500 });
       }
-      return new Response(JSON.stringify({ text: "recovered", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+      return new Response(JSON.stringify({ text: "recovered", read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -878,7 +1047,11 @@ describe("start-task reads task text after may-start", () => {
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -898,11 +1071,17 @@ describe("start-task reads task text after may-start", () => {
     io.fetchImpl = async () => {
       callCount++;
       if (callCount === 1) throw new Error("ECONNRESET");
-      return new Response(JSON.stringify({ text: "connected", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+      return new Response(JSON.stringify({ text: "connected", read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -930,11 +1109,18 @@ describe("start-task reads task text after may-start", () => {
           { status: 429 }
         );
       }
-      return new Response(JSON.stringify({ text: "after 429 stream error", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+      return new Response(
+        JSON.stringify({ text: "after 429 stream error", read_at: "2026-12-29T10:00:00Z" }),
+        { status: 200 }
+      );
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -962,11 +1148,18 @@ describe("start-task reads task text after may-start", () => {
           { status: 503 }
         );
       }
-      return new Response(JSON.stringify({ text: "after 503 stream error", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+      return new Response(
+        JSON.stringify({ text: "after 503 stream error", read_at: "2026-12-29T10:00:00Z" }),
+        { status: 200 }
+      );
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -980,11 +1173,14 @@ describe("start-task reads task text after may-start", () => {
     const { socketPath } = mayStartSocket(dir);
 
     const { io, stderr, stdout } = collectIo();
-    io.fetchImpl = async () =>
-      new Response("route unavailable", { status: 404 });
+    io.fetchImpl = async () => new Response("route unavailable", { status: 404 });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
@@ -1000,9 +1196,15 @@ describe("start-task reads task text after may-start", () => {
 
     const { io, stdout } = collectIo();
     io.fetchImpl = async () =>
-      new Response(JSON.stringify({ text: taskText, read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+      new Response(JSON.stringify({ text: taskText, read_at: "2026-12-29T10:00:00Z" }), {
+        status: 200,
+      });
 
-    const env = { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" };
+    const env = {
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_URL: "http://localhost:9999",
+      DISPATCH_TOKEN: "tok",
+    };
     const code1 = await runStartTaskCommand(env, io);
     expect(code1).toBe(0);
 
@@ -2558,7 +2760,12 @@ describe("spawned dispatch command integration", () => {
 
     const httpServer = createServer((_req, res) => {
       res.writeHead(404, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ code: "RUN_REPORT_NOT_FOUND", error: "run, launch binding, or report receipt missing" }));
+      res.end(
+        JSON.stringify({
+          code: "RUN_REPORT_NOT_FOUND",
+          error: "run, launch binding, or report receipt missing",
+        })
+      );
     });
     const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
     httpServer.listen(0, "127.0.0.1", onListening);

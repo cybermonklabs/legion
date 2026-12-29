@@ -120,7 +120,9 @@ async function authenticatedTaskRead(
       });
     } catch (error) {
       if (attempt_i < TASK_TEXT_MAX_RETRIES) continue;
-      return refused(`task-text request failed: ${error instanceof Error ? error.message : String(error)}`);
+      return refused(
+        `task-text request failed: ${error instanceof Error ? error.message : String(error)}`
+      );
     }
 
     if (isRetryableStatus(response.status)) {
@@ -136,7 +138,9 @@ async function authenticatedTaskRead(
       responseBody = await response.text();
     } catch (error) {
       if (attempt_i < TASK_TEXT_MAX_RETRIES) continue;
-      return refused(`task-text: response body interrupted: ${error instanceof Error ? error.message : String(error)}`);
+      return refused(
+        `task-text: response body interrupted: ${error instanceof Error ? error.message : String(error)}`
+      );
     }
 
     if (response.status === 200) {
@@ -180,7 +184,9 @@ async function authenticatedTaskRead(
       return refused(`task-text: no work to do now: ${serverDetail}`);
     }
 
-    return refused(`task-text: HTTP ${response.status}${v2.code !== undefined ? ` (${v2.code})` : ""}: ${serverDetail}`);
+    return refused(
+      `task-text: HTTP ${response.status}${v2.code !== undefined ? ` (${v2.code})` : ""}: ${serverDetail}`
+    );
   }
 
   return refused("task-text: retries exhausted");
