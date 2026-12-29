@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Closures, Scratch, done, file, layer, own, unit, yes};
+use common::{Closures, Scratch, done, engine_program, file, layer, own, program, unit, yes};
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
 use incremental::hidden::Key;
@@ -25,6 +25,11 @@ fn holds_value(bytes: &[u8]) -> bool {
 
 /// The files below this directory that hold the value.
 fn files_with_value(dir: &Path) -> Vec<PathBuf> {
+    files_that(dir, holds_value)
+}
+
+/// The files below this directory whose bytes are so.
+fn files_that(dir: &Path, holds: impl Fn(&[u8]) -> bool) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut count = 0;
     let mut dirs = vec![dir.to_owned()];
@@ -35,7 +40,7 @@ fn files_with_value(dir: &Path) -> Vec<PathBuf> {
                 dirs.push(path);
             } else {
                 count += 1;
-                found.extend(holds_value(&fs::read(&path).unwrap()).then_some(path));
+                found.extend(holds(&fs::read(&path).unwrap()).then_some(path));
             }
         }
     }
@@ -160,7 +165,7 @@ fn no_value_that_a_unit_sees_in_part_goes_into_the_store_or_to_a_reader() {
 fn no_value_that_the_engine_finds_goes_into_the_store_or_to_a_reader() {
     let scratch = Scratch::new();
     let run = |value: &str, units: &[&str]| {
-        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let mut engine = engine_program();
         engine.arg("run").arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
         engine.args(["--watch", "--give", "DEMO_LEVEL", "--", env!("CARGO_BIN_EXE_marked-plugin")]).args(units);
         let ran = engine.env("DEMO_LEVEL", value).output().unwrap();
@@ -253,4 +258,39 @@ fn after_a_run_that_failed_the_reason_is_what_changed_since_the_last_good_one() 
     changed(&scratch.drive(&mut plugin)["u"]);
     scratch.write("in", "good");
     assert!(matches!(scratch.drive(&mut plugin)["u"], End::Kept(_)), "the good run holds again");
+}
+
+/// A session that starts the tests can have a password among its variables. No test hands it on to a program ([`program`]), so
+/// that no store of a test has its name or its value, also where a unit writes all variables that it has into its output.
+#[test]
+fn a_variable_of_the_session_that_starts_the_tests_is_in_no_store() {
+    let (name, this) = ("PLANTED_PASSWORD", "a_variable_of_the_session_that_starts_the_tests_is_in_no_store");
+    if std::env::var_os(name).is_none() {
+        // This test once more, started by a session that has the variable.
+        let mut again = program(std::env::current_exe().unwrap());
+        let again = again.args(["--exact", this]).env(name, VALUE).output().unwrap();
+        let said = String::from_utf8_lossy(&again.stdout).into_owned();
+        assert!(
+            again.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&again.stderr)
+        );
+        return;
+    }
+    let with = |mut engine: Command| {
+        let scratch = Scratch::new();
+        engine.arg("run").arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
+        let ran = engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin"), "all=shell:env > all"]).output().unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        assert!(scratch.read("all").contains("PATH="), "the unit wrote its variables");
+        let store = scratch.store_dir();
+        let has_name = |bytes: &[u8]| bytes.windows(name.len()).any(|part| part == name.as_bytes());
+        (files_that(&store, has_name).len(), files_with_value(&store).len())
+    };
+    assert_eq!(with(engine_program()), (0, 0));
+    // The control: a program that gets the variable leaves both.
+    let mut hands_on = engine_program();
+    hands_on.env(name, VALUE);
+    let (names, values) = with(hands_on);
+    assert!(names > 0 && values > 0, "{names} files with the name and {values} with the value");
 }

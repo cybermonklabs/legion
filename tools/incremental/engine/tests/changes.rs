@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc::channel;
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant, SystemTime};
@@ -1065,10 +1065,8 @@ fn a_record_that_does_not_exist_cannot_be_withdrawn() {
     let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
     scratch.drive(&mut plugin);
     let store = scratch.store_dir();
-    let engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
-        .args(["withdraw", "--store", store.to_str().unwrap(), "--record", "u"])
-        .output()
-        .unwrap();
+    let engine =
+        engine_program().args(["withdraw", "--store", store.to_str().unwrap(), "--record", "u"]).output().unwrap();
     assert!(!engine.status.success(), "it says nothing, and the next run keeps the result: {engine:?}");
 }
 
@@ -1538,10 +1536,10 @@ fn a_run_in_which_an_output_can_not_be_put_back_says_so_and_ends_with_1() {
     scratch.write("pipeline.txt", "a=one\n");
     scratch.write("in/a.txt", " two");
     let run = || {
-        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let mut engine = engine_program();
         engine.arg("run").arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
         engine.args(["--", env!("CARGO_BIN_EXE_loader-plugin"), "--load"]);
-        engine.env_remove("INCREMENTAL_PROFILE").output().unwrap()
+        engine.output().unwrap()
     };
     let first = run();
     assert_eq!(first.status.code(), Some(0), "{}", String::from_utf8_lossy(&first.stderr));
@@ -1863,7 +1861,7 @@ fn what_an_engine_left_that_was_killed_while_it_restored() {
     let scratch = Scratch::new();
     scratch.write("lines.txt", &"a line\n".repeat(6_000_000));
     let engine = || {
-        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let mut engine = engine_program();
         engine.arg("run").arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
         engine.args(["--", env!("CARGO_BIN_EXE_toy-plugin")]).stdout(Stdio::null());
         engine

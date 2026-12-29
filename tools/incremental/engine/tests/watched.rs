@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::Scratch;
+use common::{Scratch, engine_program, program};
 use incremental::hidden::{Hidden, Key};
 use incremental::message::{Answer, Question};
 use incremental::world::{World, digest};
@@ -39,18 +39,17 @@ impl Project {
     }
 
     fn engine(&self, command: &str) -> Command {
-        let engine = env!("CARGO_BIN_EXE_incremental-engine");
         let mut engine = match self.starter.split_first() {
             Some((starter, words)) => {
-                let mut starter = Command::new(starter);
-                starter.args(words).arg(engine);
+                let mut starter = program(starter);
+                starter.args(words).arg(env!("CARGO_BIN_EXE_incremental-engine"));
                 starter
             }
-            None => Command::new(engine),
+            None => engine_program(),
         };
         engine.arg(command).arg("--store").arg(self.scratch.store_dir());
-        engine.env_remove("DEMO_LEVEL").envs(self.level.map(|level| ("DEMO_LEVEL", level)));
-        engine.env_remove("HAND_OUT").envs(self.hands_out.then_some(("HAND_OUT", "1")));
+        engine.envs(self.level.map(|level| ("DEMO_LEVEL", level)));
+        engine.envs(self.hands_out.then_some(("HAND_OUT", "1")));
         engine
     }
 
@@ -135,7 +134,7 @@ fn a_unit_kept_on_a_record_made_with_another_by_says_so() {
     let plugin = ["--watch", "--", env!("CARGO_BIN_EXE_marked-plugin"), "one=read:in.txt"];
     let run = |checkout: &str, options: &[&str]| {
         let root = scratch.path(checkout);
-        let done = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
+        let done = engine_program()
             .arg("run")
             .args(options)
             .arg("--store")

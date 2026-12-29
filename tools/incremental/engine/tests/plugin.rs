@@ -88,9 +88,9 @@ fn the_toy_runs_a_unit_again_when_the_name_that_it_used_changed() {
 fn run_force_runs_each_unit_and_the_next_run_keeps_what_it_made() {
     let scratch = Scratch::new();
     let engine = |args: &[&str]| {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let mut command = engine_program();
         command.args(args).arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
-        command.args(["--", env!("CARGO_BIN_EXE_toy-plugin")]).env_remove("INCREMENTAL_PROFILE");
+        command.args(["--", env!("CARGO_BIN_EXE_toy-plugin")]);
         command.output().unwrap()
     };
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
@@ -474,7 +474,7 @@ fn a_check_finds_a_plug_in_that_does_not_wait_for_the_clock() {
             scratch.write(&format!("in{n}"), "text");
         }
         let engine = |command: &str| {
-            let mut engine = std::process::Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+            let mut engine = engine_program();
             engine.args([command, "--store"]).arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
             engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&units).output().unwrap()
         };
