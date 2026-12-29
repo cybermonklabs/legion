@@ -75,7 +75,7 @@ func (s *server) getOpenAPIV2(w http.ResponseWriter, r *http.Request) {
 	header := w.Header()
 	header.Set("Cache-Control", "max-age=300")
 	header.Set("ETag", representation.tag)
-	if ifNoneMatchMatches(r.Header.Values("If-None-Match"), representation.tag) {
+	if callerAllowsNotModified(r) && ifNoneMatchMatches(r.Header.Values("If-None-Match"), representation.tag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
