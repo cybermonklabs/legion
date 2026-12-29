@@ -966,14 +966,21 @@ func (c *publishedCatchUp) startHolds() record.DeliveryHold {
 	return holds
 }
 
-func (c *publishedCatchUp) awaitBlocked(ctx context.Context, what string, want int) {
+func (c *publishedCatchUp) awaitBlocked(ctx context.Context, what string, want int, ended ...<-chan error) {
 	c.t.Helper()
 	testwait.Eventually(c.t, what, func() bool {
+		for _, one := range ended {
+			select {
+			case err := <-one:
+				c.t.Fatalf("UNKNOWN: before %s, one of them ended with %v", what, err)
+			default:
+			}
+		}
 		var waiting int
 		if err := c.pool.QueryRow(ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&waiting); err != nil {
 			c.t.Fatalf("count the transactions that wait for a lock: %v", err)
 		}
-		return waiting == want
+		return waiting+c.pool.FactGateWaiting() == want
 	})
 }
 

@@ -95,7 +95,7 @@ const (
 
 var (
 	keptUntoldReads   = map[keptFateState]string{keptStored: keptReadBesideStored, keptLost: keptReadBesideLost}
-	keptFurtherCauses = []string{keptReadBesideStored, keptReadBesideLost, keptReadTakenBack, keptReadAfterFailure}
+	keptFurtherCauses = []string{keptReadBesideStored, keptReadBesideLost, keptReadTakenBack, keptReadAfterFailure, keptReadInTheTreeLeft}
 )
 
 func keptUnreadBy(reason, what string) string { return reason + " " + what }
