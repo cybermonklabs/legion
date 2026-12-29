@@ -29,9 +29,6 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	if !ok {
 		return errors.New("the daemon cannot take or confirm a task in Dispatch")
 	}
-	if allowed, err := w.taskLaunchAllowed(ctx, snapshot.Issue); !allowed || err != nil {
-		return err
-	}
 	saved, pending, err := w.bootStore.PendingTaskTake(ctx, snapshot.Issue, slot.Key)
 	if err != nil {
 		return err
