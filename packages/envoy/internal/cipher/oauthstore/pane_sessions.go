@@ -169,7 +169,7 @@ func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant,
 			if err := s.db(ctx).QueryRow(ctx, `select coalesce(person, '') from pane_session_registrars where session_name = $1`, session).Scan(&person); err != nil {
 				return PaneSessionRegistration{}, fmt.Errorf("read the person the session name belongs to: %w", err)
 			}
-			if fold.Login(person) != fold.Login(registrant.Person) {
+			if person != registrant.Person {
 				return PaneSessionRegistration{}, &PaneSessionHeldError{Session: session, Holder: holder, Person: person}
 			}
 		}
