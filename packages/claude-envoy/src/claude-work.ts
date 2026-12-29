@@ -146,6 +146,10 @@ export class ClaudeWork {
     this.#deps.publish(this.#plan(), this.#subagents.list())
   }
 
+  historyRead(): void {
+    this.#subagents.historyRead()
+  }
+
   stop(at: number): void {
     if (this.#subagents.stop(at)) this.publish()
   }

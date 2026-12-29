@@ -182,6 +182,11 @@ export class Subagents {
     if (this.ended(id)) this.#endedIn.set(id, Number.POSITIVE_INFINITY)
   }
 
+  historyRead(): void {
+    for (const [id, turn] of this.#endedIn)
+      if (turn === Number.POSITIVE_INFINITY) this.#endedNow(id)
+  }
+
   delivered(id: string): void {
     if (this.ended(id)) this.#endedNow(id)
   }

@@ -22,6 +22,7 @@ const resumed = rows("work-2.1.311-resumed.jsonl")
 const localCommand = rows("work-2.1.311-local-command.jsonl")
 const resumeRace = rows("work-2.1.311-resume-race.jsonl")
 const twoIdle = rows("work-2.1.311-two-idle.jsonl")
+const restartQueued = rows("work-2.1.311-restart-queued.jsonl")
 
 const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
 const BEFORE_ROWS = at("21:00:00.000")
@@ -657,6 +658,22 @@ test("two subagents whose notices Claude Code queues together both show complete
   view.feed(twoIdle.slice((delivered[1] ?? 0) - 1, (delivered[1] ?? 0) + 1))
   expect(view.last().subagents).toEqual([bob])
   view.feed(twoIdle.slice((delivered[1] ?? 0) + 1))
+  expect(view.last().subagents).toEqual([])
+})
+
+test("an end held for a notice the old process never delivered leaves at the next turn after the history read", () => {
+  const restarted = Date.parse("2026-12-29T05:06:06.000Z")
+  const resumedAt = restartQueued.findIndex(
+    (row) => row["timestamp"] === "2026-12-29T05:06:06.120Z",
+  )
+  const view = watching(restarted)
+  view.feed(restartQueued.slice(0, resumedAt))
+  view.work.historyRead()
+  view.work.publish()
+  expect(view.last().subagents.map(({ id, state }) => [id, state])).toEqual([
+    ["toolu_msg_killed_1_0", "completed"],
+  ])
+  view.feed(restartQueued.slice(resumedAt))
   expect(view.last().subagents).toEqual([])
 })
 

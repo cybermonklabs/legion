@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
-import { mkdir, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   type AgentStreamFrame,
@@ -40,8 +40,11 @@ function fixture(name: string): string[] {
   return readFileSync(join(FIXTURES, name), "utf8").trimEnd().split("\n")
 }
 
-function claudeRows(keep: (line: string, index: number) => boolean = () => true): string {
-  const rows = fixture("claude/work-2.1.311-tasks.jsonl")
+function claudeRows(
+  keep: (line: string, index: number) => boolean = () => true,
+  name = "claude/work-2.1.311-tasks.jsonl",
+): string {
+  const rows = fixture(name)
     .filter(keep)
     .map((line) => {
       const row = JSON.parse(line) as Record<string, unknown>
@@ -254,6 +257,48 @@ test("a Claude Code host that moves back to an earlier session shows a subagent 
       state: "incomplete",
       title: "Check the summary",
     })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a restarted Claude Code host lets go an end whose notice the old process never delivered", async () => {
+  const name = "claude/work-2.1.311-restart-queued.jsonl"
+  const resumed = fixture(name).findIndex((line) => line.includes('"2026-12-29T05:06:06.120Z"'))
+  const configDir = await claudeConfig(claudeRows((_line, index) => index < resumed, name))
+  const live = running(undefined, SESSION, {
+    now: () => Date.parse("2026-12-29T05:06:06.000Z"),
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await until(
+      "the restored subagent",
+      () => shown(workFrames(live.nats, SESSION)).subagents?.[0]?.state === "completed",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.restored")
+    await until("the replay after the restart", () => live.answered("_INBOX.restored"))
+    const read = {
+      attachment: { type: "date" },
+      isSidechain: false,
+      sessionId: SESSION,
+      timestamp: "2026-12-29T05:06:08.000Z",
+      type: "attachment",
+      uuid: "read-through",
+    }
+    await appendFile(
+      join(configDir, "projects", "-workspace", `${SESSION}.jsonl`),
+      `${claudeRows((_line, index) => index >= resumed, name)}${JSON.stringify(read)}\n`,
+    )
+    await until("the row after the last prompt", () =>
+      live.nats.published.some(
+        (message) =>
+          message.subject === agentStreamFramesSubject(SESSION) &&
+          decoder.decode(message.data).includes('"e:read-through"'),
+      ),
+    )
+    expect(shown(workFrames(live.nats, SESSION)).subagents).toEqual([])
   } finally {
     live.runner.stop()
     live.mod.close()

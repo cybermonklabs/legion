@@ -305,7 +305,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         if (current()) placement.backfill(rows, through)
       },
       caughtUp: () => {
-        if (current()) hold.release()
+        if (!current()) return
+        work.historyRead()
+        hold.release()
       },
       configDir: options.transcript.configDir,
       ...(options.transcript.discover === undefined
