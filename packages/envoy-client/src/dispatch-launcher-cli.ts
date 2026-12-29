@@ -1,8 +1,7 @@
-import { join } from "node:path";
 import {
+  answerNotKept,
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_REPLAYED_HEADER,
-  answerNotKept,
   retriesUnderKey,
 } from "@legion/contracts/dispatch-api-constants";
 import { LauncherWaitBodySchema } from "@legion/contracts/launcher";
@@ -13,6 +12,7 @@ import {
   type DispatchEnvironment,
   dispatchSettings,
 } from "./dispatch-config";
+import { DECLARE_WAIT_COMMAND, REPORT_COMMAND } from "./dispatch-launcher-commands";
 import {
   declareWait,
   isLauncherManaged,
@@ -21,20 +21,18 @@ import {
   queryStartTask,
 } from "./dispatch-launcher-identity";
 import {
-  SAVED_REQUEST_SIZE_LIMIT,
   isAllowedReportPath,
   isHistoricalStatus,
-  isFinalAnswer,
   newIdempotencyKey,
-  saveAnswer,
+  SAVED_REQUEST_SIZE_LIMIT,
   type SavedReportFields,
   type SavedWaitFields,
+  saveAnswer,
   saveRequest,
 } from "./dispatch-saved-request";
 import type { EnvoyConfig } from "./envoy-config";
 import type { LauncherAgentIdentity } from "./launcher-client";
 import { LAUNCHER_SOCKET_VARIABLE, LauncherSocket } from "./launcher-client";
-import { REPORT_COMMAND, DECLARE_WAIT_COMMAND } from "./dispatch-launcher-commands";
 
 const NO_FILE: EnvoyConfig = {
   kind: "read",
@@ -369,7 +367,7 @@ export async function startTask(
   }
 }
 
-export { REPORT_COMMAND, DECLARE_WAIT_COMMAND } from "./dispatch-launcher-commands";
+export { DECLARE_WAIT_COMMAND, REPORT_COMMAND } from "./dispatch-launcher-commands";
 
 export interface LauncherCliIo {
   stdout(text: string): void;

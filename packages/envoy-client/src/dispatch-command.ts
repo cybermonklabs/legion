@@ -20,9 +20,9 @@ import {
   envoyCredentialHelp,
 } from "./dispatch-envoy-credential-command";
 import { NotUtf8Error } from "./dispatch-file-text";
+import { REPORT_COMMAND } from "./dispatch-launcher-commands";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
-import { REPORT_COMMAND } from "./dispatch-launcher-commands";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 import { shellQuote } from "./shell-quote";

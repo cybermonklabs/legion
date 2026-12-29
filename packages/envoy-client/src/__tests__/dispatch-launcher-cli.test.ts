@@ -1,19 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createServer as createUnixServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  LauncherSavedAnswerSchema,
   LauncherSavedReportSchema,
   LauncherSavedWaitSchema,
   LauncherWaitBodySchema,
@@ -3721,7 +3712,7 @@ describe("broker credential loopback in startTask", () => {
     const { socketPath } = mayStartSocket(dir);
 
     let receivedAuth = "";
-    const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
+    const fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
       receivedAuth = (init?.headers as Record<string, string>)?.Authorization ?? "";
       return new Response(
         JSON.stringify({ text: "broker task", read_at: "2026-12-29T10:00:00Z" }),
@@ -3750,7 +3741,7 @@ describe("broker credential loopback in startTask", () => {
 
     const receivedProofs: string[] = [];
     let callCount = 0;
-    const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
+    const fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
       callCount++;
       const dpop = (init?.headers as Record<string, string>)?.DPoP ?? "";
       receivedProofs.push(dpop);
@@ -3783,7 +3774,7 @@ describe("broker credential loopback in startTask", () => {
     const dispatch = stubDispatch();
     const { socketPath } = mayStartSocket(dir);
 
-    const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
+    const fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
       const auth = (init?.headers as Record<string, string>)?.Authorization ?? "";
       const secret = auth.replace("DPoP ", "");
       return new Response(JSON.stringify({ error: `forbidden: token ${secret} invalid` }), {
@@ -3816,7 +3807,7 @@ describe("broker credential loopback in startTask", () => {
 
     const receivedAuths: string[] = [];
     let callCount = 0;
-    const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
+    const fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
       callCount++;
       receivedAuths.push((init?.headers as Record<string, string>)?.Authorization ?? "");
       if (callCount <= 2) {
@@ -3848,7 +3839,7 @@ describe("broker credential loopback in startTask", () => {
     const { socketPath } = mayStartSocket(dir);
 
     let callCount = 0;
-    const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
+    const fetchImpl = async (_url: string | URL | Request, _init?: RequestInit) => {
       callCount++;
       if (callCount === 1) {
         return new Response(JSON.stringify({ error: "token expired" }), { status: 401 });
@@ -3941,7 +3932,7 @@ describe("broker credential loopback in startTask", () => {
     const out = stdout.join("");
     expect(out).toContain('"saved":true');
     expect(out).toContain('"sent":false');
-    expect(stderr.join("")).toContain("saved but not sent");
+    expect(stderr.join("")).toContain("will be sent by the daemon");
 
     const savedFiles = readdirSync(dir).filter(
       (f) => f.endsWith(".json") && !f.endsWith(".lock") && f !== "launcher.sock"
@@ -4378,7 +4369,7 @@ describe("report command replaces first-send", () => {
   });
 });
 
-describe("report sends once, daemon files after (contract v17)", () => {
+describe("report sends once, daemon files after", () => {
   const HISTORICAL_NOTICE =
     "Dispatch kept the report but it does not count toward the task because the launch is over";
 
@@ -4721,14 +4712,9 @@ describe("report sends once, daemon files after (contract v17)", () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
-    let fetchCalled = false;
-    const { io, stdout, stderr } = collectIo();
-    io.fetchImpl = async () => {
-      fetchCalled = true;
-      return new Response("{}", { status: 200 });
-    };
+    const { io } = collectIo();
+    io.fetchImpl = async () => new Response("{}", { status: 200 });
 
-    // Use a credential whose headers() will throw by providing an invalid token file
     const code = await runReportCommand(
       ["--body", JSON.stringify({ outcome: "completed" })],
       {
@@ -4739,9 +4725,6 @@ describe("report sends once, daemon files after (contract v17)", () => {
       io
     );
 
-    // With DISPATCH_TOKEN set, credential.headers() should succeed for bearer.
-    // The real signing failure test requires a broker credential that fails.
-    // Here we verify the basic path works and produces a saved file.
     expect(code).toBe(0);
     const savedFiles = readdirSync(dir).filter(
       (f) => f.endsWith(".json") && !f.endsWith(".answer.json") && !f.endsWith(".lock")
@@ -4821,7 +4804,7 @@ describe("report sends once, daemon files after (contract v17)", () => {
     const { socketPath } = mockLauncherSocket(dir);
 
     const secretToken = "super-secret-credential-xyz";
-    const { io, stdout, stderr } = collectIo();
+    const { io, stderr } = collectIo();
     io.fetchImpl = async (_input, init) =>
       echoKeyResponse(
         init,
@@ -4877,7 +4860,7 @@ describe("report sends once, daemon files after (contract v17)", () => {
   });
 });
 
-describe("saved request size limit (contract v17: 983040 bytes)", () => {
+describe("saved request size limit (983040 bytes)", () => {
   /**
    * Build a fixture whose serialized saved file is exactly `targetSize` bytes.
    * Returns the report body JSON string to pass as --body.
@@ -5064,8 +5047,9 @@ describe("saved request size limit (contract v17: 983040 bytes)", () => {
     const { io, stderr } = collectIo();
     io.fetchImpl = async () => new Response("{}", { status: 200 });
 
-    // "\u2603" is 3 bytes in UTF-8
-    const multibyte = "\u2603".repeat(300000); // 900000 bytes for 300000 chars
+    // "\u2603" is 3 bytes in UTF-8 but 1 JS char.
+    // 350000 chars × 3 bytes = 1050000 bytes, well over 983040 limit.
+    const multibyte = "\u2603".repeat(350000);
     const code = await runReportCommand(
       ["--body", JSON.stringify({ outcome: "completed", padding: multibyte })],
       {
@@ -5079,10 +5063,12 @@ describe("saved request size limit (contract v17: 983040 bytes)", () => {
     expect(code).not.toBe(0);
     const errText = stderr.join("");
     expect(errText).toContain("983040");
+    const savedFiles = readdirSync(dir).filter((f) => f.endsWith(".json") && !f.endsWith(".lock"));
+    expect(savedFiles).toHaveLength(0);
   });
 });
 
-describe("dispatch resend command removed (contract v17)", () => {
+describe("dispatch resend command removed", () => {
   test("dispatch --help does not list resend", async () => {
     const stdout: string[] = [];
     const io: DispatchCliIo = {
@@ -5121,7 +5107,7 @@ describe("dispatch resend command removed (contract v17)", () => {
       stderr: (text) => stderr.push(text),
       readText: () => "",
       cwd: dir,
-      fetchImpl: async () => {
+      fetchImpl: async (_input: RequestInfo | URL, _init?: RequestInit) => {
         fetchCalled = true;
         return new Response("{}", { status: 200 });
       },
@@ -5138,7 +5124,7 @@ describe("dispatch resend command removed (contract v17)", () => {
   });
 });
 
-describe("--body-file for report and declare-wait (contract v17)", () => {
+describe("--body-file for report and declare-wait", () => {
   test("report --body-file reads from readText", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
