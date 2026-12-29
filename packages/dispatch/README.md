@@ -359,8 +359,9 @@ The Inbox and its send-order tests have separate targets (`bun_test_web_inbox` a
 `bun_test_web_inbox_send`). Run the sign-out case separately with
 `//packages/dispatch:bun_test_web_sign_out`.
 One build action, `:web_unit_closure_index`, reads the shared web sources
-(`:web_unit_closure_srcs`) and writes them and each module's imports to two files. Each group's
-own action takes those two files and its tests, walks its tests and preloads, and checks each
+(`:web_unit_closure_srcs`) and writes them to one file and the shared modules' imports to
+another. Each group's own action takes those two files and its tests, walks its tests and
+preloads, walks itself any module the index leaves out, and checks each
 module's reads by path against `web/test-reads.bzl`. An edit to a test runs only its group's
 action. An edit to a shared file runs the index and every group's action again, and a group whose
 files come out the same keeps its test's key.
