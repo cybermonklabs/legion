@@ -29,8 +29,8 @@ import {
   openedOffline,
   openKeptEditsFromInbox,
   openWritable,
-  SHOWS,
   type SavedEditDocument,
+  SHOWS,
   type StoredEditRow,
   savedEditDocument,
   seedRows,
@@ -216,7 +216,7 @@ for (const broken of HISTORIES) {
       for (const { transport } of old) await transport.release();
       for (const { page } of [reloaded, copied]) {
         await page.evaluate(() =>
-          document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
+          window.document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
         );
       }
       await textStandsOnce(
@@ -284,7 +284,7 @@ test("a page opened after a rebuild edits, goes offline, edits and connects agai
 }) => {
   test.setTimeout(120_000);
   const document = await savedEditDocument("Fresh notes");
-  const empty = { ...(await savedEditDocument("Emptied notes")), shows: "" };
+  const empty = { ...(await savedEditDocument("Emptied notes", "EMPTIED")), shows: "" };
   const alice = await asUser(browser, "alice");
   try {
     const emptied = await alice.newPage();
@@ -438,7 +438,8 @@ test("a copy of the old document that only the tab's memory holds is set aside a
     await breakHistory(document.id, "its one update");
     await rebuild(page, document.id);
     await transport.release();
-    await textStandsOnce(document.id, [page], [transport]);
+    await expect(connectedDot(page)).toHaveText("connected", { timeout: 30_000 });
+    await textStandsOnce(document.id, [page], []);
     expect(await page.evaluate(() => performance.timeOrigin), "the page did not load again").toBe(
       loaded
     );

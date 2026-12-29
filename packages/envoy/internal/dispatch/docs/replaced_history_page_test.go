@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func dialPage(t *testing.T, serverURL, artifactID string, page *crdt.Doc) *docstest.Peer {
+func joinPage(t *testing.T, serverURL, artifactID string, page *crdt.Doc) *docstest.Peer {
 	t.Helper()
 	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID +
 		"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
@@ -99,7 +99,7 @@ func TestAPageOfAReplacedHistoryIsClosedBeforeItsTextArrives(t *testing.T) {
 				t.Fatalf("rebuild the document: %v", err)
 			}
 
-			peer := dialPage(t, server.URL, artifactID, page)
+			peer := joinPage(t, server.URL, artifactID, page)
 			answered := testwait.Until(t, "the room to answer the page or to close it", func() (bool, bool) {
 				select {
 				case <-peer.Ended:
@@ -184,7 +184,7 @@ func TestAPageOpenedAfterARebuildIsNeverClosedAsRebuilt(t *testing.T) {
 			}
 
 			page := crdt.New()
-			peer := dialPage(t, server.URL, artifactID, page)
+			peer := joinPage(t, server.URL, artifactID, page)
 			testwait.Receive(t, "the room's answer to the new page", peer.Answers)
 			admitPage(t, peer)
 			if _, err := peer.Send(typeParagraph(page, online)); err != nil {
@@ -194,7 +194,7 @@ func TestAPageOpenedAfterARebuildIsNeverClosedAsRebuilt(t *testing.T) {
 			peer.Close()
 
 			docspeer.Transact(page, typeParagraph(page, offline))
-			peer = dialPage(t, server.URL, artifactID, page)
+			peer = joinPage(t, server.URL, artifactID, page)
 			admitPage(t, peer)
 			if err := peer.Write(ygsync.EncodeUpdate(crdt.EncodeStateAsUpdateV1(page, nil))); err != nil {
 				t.Fatalf("send the page's whole document: %v", err)

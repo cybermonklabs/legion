@@ -1764,7 +1764,7 @@ test("a page of a rebuilt document sends nothing of a recovery row of the replac
 
 test("an open page closed as rebuilt keeps its unsent edit stored, and its next connection parks that edit and sends nothing of it", async () => {
   const artifact = artifactId();
-  let key: PendingKey | undefined;
+  let key = newFormKey(artifact, 0, 1);
   const kept = async () =>
     (await listKeptRows(artifact, "alice")).rows.map((row) => [row.key, row.parked]);
   await withProvider(artifact, async ({ connection, outsideSchema, socket, whenOutsideSchema }) => {

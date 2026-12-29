@@ -316,9 +316,12 @@ export interface SavedEditDocument {
   readonly shows: string;
 }
 
-export async function savedEditDocument(name: string): Promise<SavedEditDocument & IssueDocument> {
-  await createProject({ key: "KEPT", name: "Kept edits" });
-  const issue = await createIssue({ project: "KEPT", title: "Kept edits" });
+export async function savedEditDocument(
+  name: string,
+  project = "KEPT"
+): Promise<SavedEditDocument & IssueDocument> {
+  await createProject({ key: project, name: "Kept edits" });
+  const issue = await createIssue({ project, title: "Kept edits" });
   const { artifact } = await createIssueArtifact(issue.key, {
     content: `# ${name}\n\n${SHOWS}\n`,
     name,

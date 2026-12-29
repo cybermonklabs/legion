@@ -447,7 +447,7 @@ func TestAPageThatHoldsBothHistoriesIsClosed(t *testing.T) {
 	}
 	rebuilt := loadDocument(t, NewPgVersioned(database), artifactID)
 	page := newProofHistory(t, 8, old, crdt.EncodeStateAsUpdateV1(rebuilt.Doc, nil)).doc
-	requireClosedAsRebuilt(t, dialPage(t, server.URL, artifactID, page))
+	requireClosedAsRebuilt(t, joinPage(t, server.URL, artifactID, page))
 }
 
 func TestRebuildSourceLeavesOutGuardedRanges(t *testing.T) {
