@@ -1649,3 +1649,18 @@ test("the new token's one-time value stands in view once the New token dialog cl
     "the token's one-time value, once the dialog closed"
   ).toBeInViewport();
 });
+
+test("while New token is open a screen reader reaches only the dialog, and Settings again once Escape closes it", async ({
+  page,
+}) => {
+  await page.goto("/settings");
+  const opener = page.getByRole("button", { name: "New token" });
+  const dialog = await openNewToken(page);
+  await expect(dialog.getByLabel("Label", { exact: true })).toBeFocused();
+  await expect(opener).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Agent tokens" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Agent tokens" })).toHaveCount(1);
+});
