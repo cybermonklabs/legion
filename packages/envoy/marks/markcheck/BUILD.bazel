@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "markcheck",
+    testonly = True,  # keep
     srcs = [
         "case.go",
         "doc.go",
@@ -12,7 +13,6 @@ go_library(
         "roles.go",
         "world.go",
     ],
-    testonly = True,  # keep
     importpath = "github.com/sjawhar/envoy/marks/markcheck",
     visibility = ["//visibility:public"],
     deps = [

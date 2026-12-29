@@ -9,9 +9,12 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
@@ -533,7 +536,7 @@ func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look seen, 
 	}
 	host, title := row.Label()
 	revision, err := l.keys.Set(ctx, store, look.Look, native.Mark{State: native.MarkStateStands, ID: agent.MarkID, At: agent.SuspendedAt,
-		Host: native.FitText(host, native.MarkHostMaxBytes), Title: native.FitText(title, native.MarkTitleMaxBytes)})
+		Host: shown(host, native.MarkHostMaxBytes), Title: shown(title, native.MarkTitleMaxBytes)})
 	switch {
 	case isStoreRefusal(err) && look.Data == nil:
 		l.notesRefusal(session, recorded, store)
@@ -649,4 +652,20 @@ func newID() string {
 	id := make([]byte, 16)
 	_, _ = rand.Read(id)
 	return hex.EncodeToString(id)
+}
+
+func shown(text string, limit int) string {
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(text, "\uFFFD"))
+	if len(text) <= limit {
+		return text
+	}
+	for limit > 0 && !utf8.RuneStart(text[limit]) {
+		limit--
+	}
+	return text[:limit]
 }

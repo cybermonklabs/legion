@@ -31,7 +31,8 @@
 // answer follow the list, and all others stay, since they can belong to a newer mark.
 //
 // The first marks that meet the silence find it out by their own deadline. From the Watch's next question on, nothing
-// asks the store but the Watch.
+// asks the store but the Watch. While the bucket's keys cannot be listed either, a slice that has just started may not
+// know of a mark that its former owner has answered. No message wakes that agent until one of the two answers again.
 //
 // # The order of the reads
 //
@@ -52,9 +53,12 @@
 // and it looks again. So no late answer stands over waiting mail, and the slice needs no batch.
 //
 // The projects are a message of their own before the answer, also at a removal: no agent is frozen before its projects
-// are shown. Only "mail waits" goes first, so that no failure of the projects holds back a wake. They follow the
-// session's list for as long as the mark stands, so a session that leaves a project is no longer shown to those who see
-// that project alone. A refused mark has none, and neither has one whose list was stated in a log that is lost.
+// are shown. Only "mail waits" goes first, so a failure of the projects holds back no wake. Their read comes before the
+// mark's, though: where it gets no answer, the wake waits for its deadline.
+//
+// The projects follow the session's list for as long as the mark stands, so a session that leaves a project is no
+// longer shown to those who see that project alone. A refused mark has none, and neither has one whose list was stated
+// in a log that is lost.
 //
 // # What counts as waiting
 //

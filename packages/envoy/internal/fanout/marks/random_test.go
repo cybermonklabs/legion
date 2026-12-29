@@ -59,6 +59,8 @@ type sleeper struct {
 	// isLost says that something happened that only the comparison of each minute finds, and isStray that projects may
 	// be wrong until the mark is judged anew. What is left of a mark that has gone, only the list of answers finds.
 	isLost, isStray bool
+	// by is the owner of the slice that wrote the stored answer.
+	by *turn
 }
 
 // world is everything outside the package: the servers, the agents and their owner. acts decides what happens, and
@@ -369,6 +371,7 @@ func (t *turn) Write(ctx context.Context, text string, data []byte, revision uin
 		t.before[at], t.bucket[at] = t.bucket[at], markstore.Value{Data: data, Revision: t.revision}
 		t.says("%s of %s: %s", at.Kind, at.Session, data)
 		if at.Kind == native.MarkKindMail {
+			s.by = t
 			t.mayFreeze(at.Session, data)
 		}
 		return nil
@@ -598,12 +601,18 @@ func (w *world) losesAnswer(session string) {
 	}
 }
 
+// isUnheard reports whether the slice may never have heard of the mark that another owner of it has answered: the store
+// of marks is silent, and the list of answers hangs.
+func (w *world) isUnheard(session string) bool {
+	return w.isSilent && w.isHanging && w.sleepers[session].by != w.turn
+}
+
 func (w *world) checks(within time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, session := range w.names {
 		s := w.sleepers[session]
-		if within == untilHeard && s.isLost {
+		if within == untilHeard && s.isLost || w.isUnheard(session) {
 			continue
 		}
 		w.check(within, session, s)
@@ -738,7 +747,7 @@ func (w *world) wakes() {
 	asleep := map[string]string{}
 	w.mu.Lock()
 	for _, session := range w.names {
-		if w.sleeps(session) && w.acts.IntN(2) == 0 {
+		if w.sleeps(session) && !w.isUnheard(session) && w.acts.IntN(2) == 0 {
 			asleep[session] = w.sleepers[session].mark.ID
 			w.adds(entry{kind: mailEntry, session: session})
 		}
