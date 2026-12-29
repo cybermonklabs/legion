@@ -311,6 +311,7 @@
 -- new work, its root todo with the legion label, once its branch holds what you kept.
 --
 -- It carries no way back.
+-- CONTROL: one line appended after the last paragraph of this header.
 create table tree_lifecycles (
     project text not null,
     tree text not null,
