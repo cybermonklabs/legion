@@ -3005,7 +3005,7 @@ export class DispatchClient {
       parsed.data.run !== runId ||
       parsed.data.launch !== input.launch ||
       (receiptId === undefined
-        ? parsed.data.status !== "accepted" && parsed.data.status !== "historical"
+        ? parsed.data.status !== "accepted" && parsed.data.status !== "applied" && parsed.data.status !== "historical"
         : parsed.data.id !== receiptId)
     ) {
       throw new Error(`Dispatch did not return a receipt for this task report. ${retryWords}`);
