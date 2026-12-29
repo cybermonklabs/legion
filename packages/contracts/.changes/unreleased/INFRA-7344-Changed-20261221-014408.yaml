@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+  The `/api/v1` Dispatch OpenAPI document (`schemas/dispatch-openapi.json`) describes
+  `GET /api/v1/agents/{session_id}/answers` as listing a session's items from their write's commit
+  (its static recipients' rows, and the pending delivery intents of its mentions and messages), its
+  `after` read as resting on the same sources, and no longer says that the route leaves out `items`
+  and `total` at a past time. Both documents say Dispatch addressed an item to the session, where
+  they said delivered. The v1 document describes versioned cursors: this build refuses a valid older cursor
+  with `409 ANSWERS_CURSOR_STALE`, while an older server refuses this build's cursor with
+  `400 INVALID_QUERY`. After either incompatible-cursor refusal, a consumer reads the full list
+  and replaces its cached items and cursor. Alternating builds can require repeated full reads.
+  The v2 route remains a full-page read without `after`.
+  The v1 route description no longer promises that every source's membership is fixed at the
+  cursor's event horizon; membership follows each source's own position rules.
+
+  Both documents say that a message's reply route (`POST /api/v1/messages/{id}/reply` and
+  `POST /api/v2/messages/{id}/replies`) answers `400 INVALID_MESSAGE` to an `error` in the exact
+  words that Dispatch writes for an attempt that a Retry in another mode replaced.
+
+  The `WriteRecipients` component says that a role's holder can change before delivery, and no
+  longer that claims and routes can: a write records the sessions and roles that its event goes
+  to.
+time: 2026-12-21T01:44:08Z
+custom:
+    Issue: INFRA-7344
