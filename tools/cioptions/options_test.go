@@ -26,7 +26,7 @@ const setupBazel = ".github/actions/setup-bazel/"
 
 // ciOptionFiles hold the options of the bazel test command of CI's jobs: files that Bazel reads, scripts
 // that write such lines, and the two workflows that run the command.
-var ciOptionFiles = []string{".bazelrc", setupBazel + "home-rc.sh", setupBazel + "remote-cache.sh", setupBazel + "sandbox.bazelrc", setupBazel + "sandbox-rc.sh",
+var ciOptionFiles = []string{".bazelrc", setupBazel + "home-rc.sh", setupBazel + "sandbox.bazelrc", setupBazel + "sandbox-rc.sh",
 	setupBazel + "action.yml", ".github/workflows/ci.yaml", ".github/workflows/main-cache.yaml"}
 
 var ciWorkflows = []string{".github/workflows/ci.yaml", ".github/workflows/main-cache.yaml"}
@@ -92,7 +92,8 @@ var (
 	ciCommands    = map[string]*regexp.Regexp{
 		"build":      regexp.MustCompile(`(?s)\n +bazel build (.*?)\|\| status=\$\?`),
 		"test-build": regexp.MustCompile(`(?s)\n +ci_bazel_phase=test-build bazel build (.*?)\|\| status=\$\?`),
-		"test":       regexp.MustCompile(`(?s)\n +bazel test (.*?)\|\| status=\$\?`),
+		"guard":      regexp.MustCompile(`(?s)\n +bazel test ([^\n]*//bazel/go:check_go_work_sum.*?)\|\| status=\$\?`),
+		"test":       regexp.MustCompile(`(?s)\n +bazel test ([^\n]*"\$patterns".*?)\|\| status=\$\?`),
 	}
 	sandboxLine    = regexp.MustCompile(`\n +sandbox_line=\$\(grep -F LEGION_TEST_SANDBOX "\$HOME/\.bazelrc" \|\| true\)\n +if \[\[ ! "\$sandbox_line" =~ .+ \]\]; then\n +echo "::error::.+"\n +exit 1\n +fi\n`)
 	leavesAnalysis = regexp.MustCompile(`^(config|jobs|keep_going|sandbox_base|test_output|test_timeout|test_size_filters|(build|test)_tag_filters|build_tests_only|` +
@@ -124,7 +125,7 @@ func ciOptions(files map[string]string, command string) (options [][2]string, un
 				if name == "--config" {
 					configs[config] = append(configs[config], option{at, file, "config " + value})
 				}
-			case source == "the job" && (text == "$patterns" || text == "${bazel_flags[@]}"):
+			case source == "the job" && (text == "$patterns" || text == "${bazel_flags[@]}" || text == "//bazel/go:check_go_work_sum"):
 			case i > 0 && strings.HasPrefix(before, "-") && !strings.Contains(before, "=") && !strings.HasPrefix(text, "-"):
 			default:
 				unread = append(unread, fmt.Sprintf("%s: %s", file, text))
@@ -137,7 +138,7 @@ func ciOptions(files map[string]string, command string) (options [][2]string, un
 				sandboxLines = append(sandboxLines, joined)
 			}
 			if m := rcCommand.FindStringSubmatch(line[0]); m != nil {
-				if m[1] != "test" || command == "test" {
+				if m[1] != "test" || command == "test" || command == "guard" {
 					take(file, m[1], m[2], line[1:])
 				}
 			} else if !otherCommand.MatchString(line[0]) {
@@ -309,6 +310,9 @@ func TestCIsBuildStepTakesOnlyTheLineThatSetupBazelWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	written := string(out)
+	if strings.Contains(written, "--sandbox_base") {
+		t.Fatal("keep build and test sandboxes on disk under the output base: bazel test also builds cold dependencies")
+	}
 	line := regexp.MustCompile(`(?m)^.*LEGION_TEST_SANDBOX.*\n`).FindString(written)
 	files := readCIFiles(t)
 	for _, workflow := range ciWorkflows {
@@ -362,7 +366,7 @@ func TestAnOptionThatCITakesIsFoundHoweverItIsWritten(t *testing.T) {
 		}
 	}
 	after := func(planted string) func(string) string { return func(text string) string { return text + planted } }
-	const flags, command = "            --jobs=64)\n", "--build_tests_only \\\n"
+	const flags, command = "            --jobs=100)\n", "--build_tests_only \\\n"
 	alone := map[string]string{"after another on one line": "build --keep_going\n", "on the next line": "build --keep_going\n"}
 	for name, c := range map[string]struct {
 		file, want string
@@ -386,7 +390,7 @@ func TestAnOptionThatCITakesIsFoundHoweverItIsWritten(t *testing.T) {
 		"in a file that may exist":      {rc, "try-import %workspace%/other.bazelrc", after("try-import %workspace%/other.bazelrc\n")},
 		"for the sandbox":               {setupBazel + "sandbox.bazelrc", "--define=a=b", after("build --define=a=b\n")},
 		"by a script":                   {setupBazel + "home-rc.sh", "--define=a=b", before("  echo \"common --jobs=64\"\n", "  echo 'common --define=a=b'\n")},
-		"by a script, for CI":           {setupBazel + "remote-cache.sh", "--define=a=b", before("    echo \"common --remote_retries=3\"\n", "    printf \"build:ci --define=a=b\\n\"\n")},
+		"by a script, for CI":           {setupBazel + "home-rc.sh", "--define=a=b", before("  echo \"common --jobs=64\"\n", "  printf \"build:ci --define=a=b\\n\"\n")},
 		"by the script of the sandbox":  {setupBazel + "sandbox-rc.sh", "--define=a=b", after("printf 'test --define=a=b\\n'\n")},
 		"by a script, as one text":      {setupBazel + "home-rc.sh", "common --define=a=b", before("  echo \"common --jobs=64\"\n", "  cat <<EOF\ncommon --define=a=b\nEOF\n")},
 		"by a step of the action":       {setupBazel + "action.yml", "--define=$", after("        echo \"build --define=${X:-a b}\" >> \"$HOME/.bazelrc\"\n")},
