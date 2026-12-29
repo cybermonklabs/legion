@@ -399,6 +399,22 @@ describe("keyed gaps", () => {
     expect(registration()).not.toHaveProperty("confirmed_gap");
   });
 
+  test("a plain host sees a genuinely different key as a second notice", async () => {
+    const { delivery, registration, told } = setup();
+    registration();
+    delivery.answered(answer(true, FIRST));
+    await turn();
+    expect(told).toHaveLength(1);
+    expect(told[0]?.key).toEqual(FIRST);
+
+    registration();
+    delivery.answered(answer(true, SECOND));
+    await turn();
+    expect(told).toHaveLength(2);
+    expect(told[1]?.key).toEqual(SECOND);
+    expect(registration()).not.toHaveProperty("confirmed_gap");
+  });
+
   test("a session restarted on a host without durable gaps drops the capability and the confirmation", async () => {
     const { durableGap } = recordingHost();
     const before = setup(durableGap);

@@ -801,7 +801,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         if (sameStream && floor >= 0 && asked.seq > floor) {
           written = floor;
         }
-        if (answer.gap_key !== undefined && host.durableGap !== undefined) {
+        if (answer.gap_key !== undefined) {
           void tellKeyedGap(answer.gap_key);
         } else if (!replacedTold && !repeated) {
           const canSetFloor = sameStream && floor >= 0;
