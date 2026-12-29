@@ -7,7 +7,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -56,7 +59,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 
 func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAuthorityChange) (bool, store.GitHubAuthorityEnded, error) {
 	var ended store.GitHubAuthorityEnded
-	tx, err := in.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
 	if err != nil {
 		return false, ended, err
 	}
@@ -68,6 +71,7 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAut
 	if ended, err = store.EndGitHubAuthority(ctx, tx, change); err != nil {
 		return false, ended, err
 	}
+	var invalidated []model.Event
 	if len(change.RepositoryIDs) > 0 || change.EveryRepository {
 		payload := model.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{}, EveryRepository: change.EveryRepository}
 		if !change.EveryRepository {
@@ -76,12 +80,15 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAut
 				payload.RepositoryIDs = append(payload.RepositoryIDs, strconv.FormatInt(id, 10))
 			}
 		}
-		if _, err := in.events.Append(ctx, tx, model.Event{Type: model.GitHubRepositoryInvalidatedEvent, Actor: gitHubAuthorityActor, Payload: payload}); err != nil {
+		event, err := in.events.Append(ctx, tx, model.Event{Type: model.GitHubRepositoryInvalidatedEvent, Actor: gitHubAuthorityActor, Payload: payload})
+		if err != nil {
 			return false, ended, fmt.Errorf("append %s: %w", model.GitHubRepositoryInvalidatedEvent, err)
 		}
+		invalidated = append(invalidated, event)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, ended, err
 	}
+	in.events.Committed(invalidated...)
 	return true, ended, nil
 }

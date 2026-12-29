@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -45,6 +46,7 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 	reading, cancel := hangGuard(ctx, RequestTimeout)
 	defer cancel()
 	info, err := readDurable(reading, logger, js, ClickHouseDurable)
+	eventline.APIError("Client.EnsureClickHouseDurable", "CONSUMER.INFO", err)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		end := waitClockOf(ctx).Now().Add(RequestTimeout)
 		creating, cancel := hangGuard(ctx, RequestTimeout)
@@ -57,6 +59,7 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 		}
 		if errors.Is(err, jetstream.ErrConsumerExists) {
 			info, err = readDurable(withTwoSendsBefore(creating, end), logger, js, ClickHouseDurable)
+			eventline.APIError("Client.EnsureClickHouseDurable", "CONSUMER.INFO", err)
 		}
 	}
 	if err != nil {
@@ -85,6 +88,7 @@ func (c *Client) createClickHouseDurable(ctx context.Context, want nats.Consumer
 	_, err = readAgain(ctx, c.log(), ClickHouseDurable+" CONSUMER.CREATE", readLimitOf(ctx), func() (jetstream.Consumer, error) {
 		return js.CreateConsumer(ctx, Stream, config)
 	})
+	eventline.APIError("Client.createClickHouseDurable", "CONSUMER.CREATE", err)
 	return err
 }
 
