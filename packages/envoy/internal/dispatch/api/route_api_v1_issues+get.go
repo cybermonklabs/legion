@@ -35,8 +35,9 @@ var _ = declareRoute(routeDecl{
 		"issue events. Repeat priority to match any listed value. Each value must be 0, 1, 2, 3, or none. Any "+
 		"other value returns 400 INVALID_PRIORITY. route_status accepts live, holder_unresponsive, no_holder, "+
 		"or unknown. Other nonempty values return 400 INVALID_ROUTE_STATUS. This filter keeps open issues in "+
-		"the given route state, regardless of priority. If matching issues have routes, a live, holder_unresponsive, or "+
-		"no_holder filter requires a listener list. A refilling list returns 503 ENVOY_REFILLING with "+
+		"the given route state, regardless of priority. If a matching issue has a route or a session's "+
+		"claim, a live, holder_unresponsive, or no_holder filter requires a listener list. A refilling "+
+		"list returns 503 ENVOY_REFILLING with "+
 		"Retry-After. No listener answer returns 503 ENVOY_UNAVAILABLE. Repeat advances for a union of "+
 		"matches. A live priority ID matches issues that advance it on their own or through any ancestor, "+
 		"including parents in another project. An unknown or non-live priority ID matches nothing. none "+
