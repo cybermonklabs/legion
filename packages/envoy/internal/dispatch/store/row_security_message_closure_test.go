@@ -355,7 +355,6 @@ func TestLateMessageProtectionTakesRepliesInCreationOrder(t *testing.T) {
 			database, classes := openTestStore(t), contentSQLRegistry()
 			installPropagation(t, database, classes, "messages", "broadcasts")
 			seedMessageClosure(t, database, reverse)
-			// A message's new keys reach only its replies without a project, which name the person that it is from.
 			changeRow(t, database, `update messages set author = '{"kind":"user","id":"dave"}' where in_reply_to = $1`, closureMessage)
 			changeRow(t, database, `update messages set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`, closureSource)
 			places := messageClosurePlace(t, database)

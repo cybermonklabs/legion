@@ -13,8 +13,6 @@ const AgentRootLockNamespace int32 = 0x44534D53
 // ConversationFileLockNamespace is the first key of the advisory lock that the new versions of all conversation files share.
 const ConversationFileLockNamespace int32 = 0x434F4E56
 
-// conversationFileLockSQL lets one new version of a conversation's file at a time pass its keys on. Two such files whose
-// comments link to each other would otherwise each hold a comment that the other's link needs.
 func conversationFileLockSQL() string {
 	return fmt.Sprintf(`  if exists (select from public.artifacts held where held.id = new.artifact_id and held.project_key is null) then
     perform pg_advisory_xact_lock(%d, 0);
@@ -26,10 +24,6 @@ func itemLockKey(repository, number string) string {
 	return ValueLockKey("pull_request_items", repository+" || '#' || "+number)
 }
 
-// stampValueSteps takes a shared lock on each value by which row t finds a parent that another transaction can be
-// storing: every commit (RowSecurityParent.Value), since a further pull request can bring it, and each number whose
-// item is missing. It is a statement of its own, so under read committed the reads after it see what the parent's
-// insert left. The numbers come first, as an item is stored before its commits.
 func (l RowSecurityList) stampValueSteps(name string) (string, error) {
 	table := l[name]
 	var looked, commits []string
@@ -40,7 +34,6 @@ func (l RowSecurityList) stampValueSteps(name string) (string, error) {
 		return err
 	}
 	finds := func(edge RowSecurityParent) bool { return edge.Table == "pull_request_items" && edge.Late }
-	// Before the stage of the source rule no table says which numbers it holds, and that stage replaces every stamp of these.
 	if table.SourceRule && slices.ContainsFunc(table.edges(), finds) {
 		if table.PullRequests == "" {
 			return "", fmt.Errorf("row security: %s finds an item by its number and does not say in PullRequests which numbers it holds, so its stamp cannot take their locks", name)

@@ -13,20 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// statementOrders is the order in which the server's statements lock several rows of a table that can take its keys from
-// another one. Nothing compares it with the statements, so whoever writes one that locks several rows in another order has
-// to enter that here. A further order of a table leaves out leading columns that the statement gives one value.
 var statementOrders = map[string][]string{
-	"ask_followers":      {"ask_id, session_id"},
-	"asks":               {"id", "created_at, id"},
-	"block_refs":         {"artifact_id, block_id, to_kind, to_id, kind"},
-	"ci_check_runs":      {"check_run_id"},
-	"ci_check_suites":    {"check_suite_id"},
-	"ci_commit_statuses": {"lower(repo), head_sha, context"},
-	"ci_workflow_jobs":   {"job_id"},
-	"ci_workflow_runs":   {"run_id, run_attempt"},
-	// No statement takes comments by id, as a propagation does. The refresh of a document's anchors takes them by created_at,
-	// id, and a key fill that meets it gives up its wait before PostgreSQL looks for a deadlock.
+	"ask_followers":               {"ask_id, session_id"},
+	"asks":                        {"id", "created_at, id"},
+	"block_refs":                  {"artifact_id, block_id, to_kind, to_id, kind"},
+	"ci_check_runs":               {"check_run_id"},
+	"ci_check_suites":             {"check_suite_id"},
+	"ci_commit_statuses":          {"lower(repo), head_sha, context"},
+	"ci_workflow_jobs":            {"job_id"},
+	"ci_workflow_runs":            {"run_id, run_attempt"},
 	"comments":                    {"id", "created_at, id"},
 	"delivery_pull_requests":      {`repo collate "c", number`},
 	"document_block_versions":     {"artifact_id"},
@@ -143,7 +138,6 @@ func proveRestampOrder(t *testing.T, rows restampedRows, ordered bool) {
 		t.Fatal(err)
 	}
 	mover, moverPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	// These plans read the rows as they are stored, so nothing but the lock's own order puts the first one first.
 	for _, setting := range append([]string{"set local enable_indexscan = off", "set local enable_indexonlyscan = off",
 		"set local enable_bitmapscan = off"}, explaintest.NestedLoopsOnly...) {
 		if _, err := mover.Exec(ctx, setting); err != nil {

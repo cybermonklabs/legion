@@ -67,7 +67,6 @@ func readLateLink(t *testing.T, database *Store, classes RowSecurityList, table,
 	return state
 }
 
-// admitsLink is whether a full member who sees projects reads the row t of table.
 func admitsLink(t *testing.T, classes RowSecurityList, table, projects string) string {
 	t.Helper()
 	predicate, err := RowSecurityPredicate(classes, table, "t", RowSecurityViewer{Projects: "'" + projects + "'::text[]", Open: "true", Parties: "'{}'::text[]"})

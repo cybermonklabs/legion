@@ -83,7 +83,6 @@ create trigger artifacts_question_document_removal_finish after delete on public
   for each statement execute function public.question_document_removal_proof();
 `
 
-// The backfill reads the events behind the locks of the triggers, so no removal falls between the two.
 var retainedDocumentRevisionsBackfillSQL = `-- A document that was removed before this table existed has left its event alone.
 insert into public.question_document_removals (artifact_id)
   select distinct removed.id

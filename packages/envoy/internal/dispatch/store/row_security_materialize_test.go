@@ -77,8 +77,6 @@ func matchContentMigration(t *testing.T, path, rendered string) {
 	}
 }
 
-// requireNoOtherContentFile finds a file of a content stage that the registry no longer renders, such as the one of a table
-// that left busy_tables.txt.
 func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 	t.Helper()
 	var files fs.FS = migrationFiles

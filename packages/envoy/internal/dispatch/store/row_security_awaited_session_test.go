@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// sessionEntry is a row that takes keys from the session {session} which it names, with {id} as its id.
 type sessionEntry struct {
 	name, table string
 	inserts     []string
@@ -26,8 +25,6 @@ const (
 
 var carolSeesAll = &Viewer{Person: "carol", Open: true, Sees: []string{"SEEDA", "SEEDB"}}
 
-// sessionEntries holds each way in which a row names a session, with the statement of the server that stores it. The
-// insert of the session's row reaches those that are marked so, and each other one waits for the key fill of its table.
 var sessionEntries = []sessionEntry{
 	{name: "a message to the agent", table: "messages",
 		inserts: []string{`insert into messages (id, author, body, target) values ('{id}', '` + carolWrites + `', 'A question.', 'session:{session}')`}},
@@ -84,7 +81,6 @@ var sessionEntries = []sessionEntry{
 		inserts: []string{`insert into events (seq, notify, type, actor, payload) values (1, false, 'user_agent_state.updated', '` + carolWrites + `', '{"login":"carol","session_id":"{session}"}')`}},
 }
 
-// sessionReadsWithoutAnEntry says of each other function that reads a session's row why the lack of one decides nothing.
 var sessionReadsWithoutAnEntry = map[string]string{
 	"agent_sessions_first_use":               "it takes a lock",
 	"agent_sessions_row_security_propagate":  "the row is there",
@@ -140,8 +136,6 @@ func placeSession(t *testing.T, database *Store, session string, project any) {
 		on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`, session, project)
 }
 
-// beginKeyFills writes down that the key fill has begun each table whose entries wait for a session. It has long done so
-// where row security is on.
 func beginKeyFills(t *testing.T, database *Store) {
 	t.Helper()
 	tables := []string{"message_deliveries", "comment_deliveries"}
@@ -153,8 +147,6 @@ func beginKeyFills(t *testing.T, database *Store) {
 	changeRow(t, database, `insert into key_fills (table_name, started_at) select unnest($1::text[]), now()`, tables)
 }
 
-// fillEntries runs the key fill's own statement over the tables of the entries, as the fill does: it writes down that a
-// table has begun, and names the table while it writes. It goes over them twice, because a row can wait for another one.
 func fillEntries(t *testing.T, database *Store) {
 	t.Helper()
 	for range 2 {

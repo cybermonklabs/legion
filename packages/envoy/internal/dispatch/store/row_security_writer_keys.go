@@ -28,8 +28,6 @@ func (t RowSecurityTable) recipientDecisionSQL() (string, error) {
 		"end if;\n", nil
 }
 
-// writerKeysSQL judges what the writer sees by the list of projects alone: a session can name a project that Dispatch
-// does not hold, and a new row must not take that name.
 func writerKeysSQL(classes RowSecurityList) (string, error) {
 	writer := requestRowViewer
 	writer.AllPublic = ""

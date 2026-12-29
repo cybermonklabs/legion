@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// seedOwnerlessEventItems makes one item of each kind that an event without an owner can be about, in SEEDA and in SEEDB.
 func seedOwnerlessEventItems(t *testing.T, database *Store) {
 	t.Helper()
 	seedContentProjects(t, database)
@@ -105,7 +104,6 @@ func TestAnEventWithoutAnOwnerIsReadWithItsItem(t *testing.T) {
 		if slices.Contains(aboutNoProject, eventType) {
 			outside = append(outside, hidden)
 		} else if eventType != "user_agent_state.updated" {
-			// That mark is the deployment's own row, which names a session: a limited member reads no row of the deployment.
 			limited = append(limited, seen)
 		}
 	}

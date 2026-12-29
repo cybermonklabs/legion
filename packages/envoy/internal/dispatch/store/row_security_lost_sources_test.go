@@ -24,8 +24,6 @@ type lostSource struct {
 
 const lostItem = "6e000000-0000-4000-8000-00000000000f"
 
-// lostSources holds, for each table whose row can lose the item that it starts at, an insert of a row from the item $1 $2
-// to $3 $4, and rows with the marker that each takes: none where the item stands.
 var lostSources = map[string]struct {
 	insert  string
 	sources []lostSource

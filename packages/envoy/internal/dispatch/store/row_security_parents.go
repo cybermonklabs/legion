@@ -9,10 +9,6 @@ import (
 
 var itemTables = []string{"artifact_versions", "artifacts", "asks", "comments", "definitions", "events", "graph_nodes", "issues", "messages"}
 
-// refuseUnstatedSource names each fault of an entry that leaves open where a row's protection comes from: it names no
-// parent, no owner and nobody who places the row, it would give a copy of an item that is not found to an owner, or a
-// parent can hold second projects that the row does not take. A full member reads every row that has no project,
-// whoever owns it, so a copy or a link that lost its item takes a marker instead.
 func (l RowSecurityList) refuseUnstatedSource(name string) error {
 	table := l[name]
 	if !table.Keyed() || table.View || table.PartitionOf != "" || len(table.CustomKeyColumns) != 0 {

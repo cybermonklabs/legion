@@ -94,9 +94,6 @@ func (l RowSecurityList) liveTargetsReady(name string, read *stampSourceCache) s
 	return l.sourcesReady(l[name].Targets, false, read)
 }
 
-// holdsNobody is the condition that row p of edge gives the NobodyTarget. A copy never takes that one from p: it stays
-// unfinished, so that it takes the keys of p once the source that p lacks is stored. One that the server wrote into the
-// copy stays there. The condition is empty where no row of the edge's table can hold the target.
 func (l RowSecurityList) holdsNobody(edge RowSecurityParent) string {
 	above := l[edge.Table]
 	switch {
@@ -112,8 +109,6 @@ func edgesThatCopy(edges []RowSecurityParent, copy bool) []RowSecurityParent {
 	return slices.DeleteFunc(slices.Clone(edges), func(edge RowSecurityParent) bool { return edge.Copy != copy })
 }
 
-// missingSource is the condition that row t names a row by one of edges and that nobody stores that row. A row that is
-// stored and has no keys yet is not missing. It is empty where no edge is Required.
 func (l RowSecurityList) missingSource(edges []RowSecurityParent, read *stampSourceCache) string {
 	var missing []string
 	for _, edge := range edges {
@@ -131,8 +126,6 @@ func (l RowSecurityList) missingSource(edges []RowSecurityParent, read *stampSou
 	return strings.Join(missing, " or ")
 }
 
-// missingTarget is the condition that gives row t the NobodyTarget among its targets, for a source that is missing. A
-// source of copied keys counts only until the copy is complete, since a stamp reads it no longer than that.
 func (l RowSecurityList) missingTarget(name string, read *stampSourceCache) string {
 	missing := l.missingSource(edgesThatCopy(l[name].edges(), false), read)
 	copied := l.missingSource(edgesThatCopy(l[name].edges(), true), read)

@@ -152,16 +152,12 @@ func (l RowSecurityList) fillRows(name string) string {
 		compared += " or t." + l[name].KeyColumn() + " = '" + NobodyTarget + "'"
 	}
 	for _, marker := range l[name].ownMarkers() {
-		// A release from before the marker can have filled the targets of such a row.
 		compared += " or (" + l[name].markerWhen(marker) + ")"
 	}
 	_, follows := l.ownSources(name)
 	for _, on := range follows {
 		compared += " or exists (select from public." + name + " p where " + on + ")"
 	}
-	// The plan of a batch is made without its range, for which PostgreSQL then expects half a percent of the table. Each of
-	// the last two conditions is always true and divides that by two hundred. One alone leaves about a batch of the largest
-	// table, and for so many rows PostgreSQL reads their sources whole and hashes them, at each batch again.
 	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared +
 		`) and coalesce(t.ctid, t.ctid) = t.ctid and coalesce(t.ctid, t.ctid, t.ctid) = t.ctid`
 }
@@ -368,7 +364,6 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 		order by homes.place, homes.project limit 1) home on true`, nil
 }
 
-// reservedTargets has the target that hides a row most first: a table with one target keeps the first that it reaches.
 var reservedTargets = []string{NobodyTarget, EveryProjectTarget}
 
 func (t RowSecurityTable) markerWhen(marker string) string {
@@ -382,7 +377,6 @@ func (t RowSecurityTable) ownMarkers() []string {
 	return slices.DeleteFunc(slices.Clone(reservedTargets), func(marker string) bool { return t.markerWhen(marker) == "" })
 }
 
-// keepsOwnMarker is the condition that row t holds a marker of its table's own whose reason still holds.
 func (t RowSecurityTable) keepsOwnMarker() string {
 	var kept []string
 	for _, marker := range t.ownMarkers() {
@@ -391,8 +385,6 @@ func (t RowSecurityTable) keepsOwnMarker() string {
 	return "(" + strings.Join(kept, ") or (") + ")"
 }
 
-// reachableMarkers names the markers that a row of each table can hold: its own, and those of the rows whose second
-// projects it takes.
 func (l RowSecurityList) reachableMarkers() map[string][]string {
 	reachable := map[string][]string{}
 	for _, marker := range reservedTargets {
@@ -419,8 +411,6 @@ func (l RowSecurityList) reachableMarkers() map[string][]string {
 	return reachable
 }
 
-// targetKeysOfRow renders the keys that row t takes from its targets. retain keeps those of a row that outlives the row
-// that it copies.
 func (l RowSecurityList) targetKeysOfRow(name string, copying, retain bool, markers []string, read *stampSourceCache) ([]string, error) {
 	table := l[name]
 	var selected []string

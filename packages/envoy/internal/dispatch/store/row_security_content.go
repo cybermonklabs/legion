@@ -15,13 +15,8 @@ var searchRecordKeyColumns = []RowSecurityColumn{
 
 var contentMigrationRegistry RowSecurityList
 
-// contentInstalledRegistry is what every content stage together installs. Another surface changes RowSecurityClasses after
-// it, so a content stage that renders from RowSecurityClasses would differ between two branches.
 var contentInstalledRegistry RowSecurityList
 
-// ownerlessEventTypes are the types of the events that may stand without an issue, a document or a project of their own.
-// Each is about no project, or an edge of the events entry finds what it is about. An event of any other type that stands
-// alone can name a hidden item, so it takes the marker for every project.
 var ownerlessEventTypes = []string{
 	"access_group.changed", "github_repository.invalidated", "message.accepted", "message.answered", "message.created",
 	"message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded", "priority.updated",
@@ -236,8 +231,6 @@ func init() {
 	contentInstalledRegistry = beforeJoinedStage(RowSecurityClasses)
 }
 
-// beforeJoinedStage gives the classes without what the joined stage changes in a table of the content stages. The files of
-// those stages belong to a release of their own, so what they render has to stay as it is.
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {
 	classes := cloneRowSecurityClasses(source)
 	components, versions, suggestions := classes["components"], classes["artifact_versions"], classes["write_suggestions"]

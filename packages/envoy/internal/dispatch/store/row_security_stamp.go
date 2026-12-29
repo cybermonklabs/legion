@@ -54,8 +54,6 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", changedColumns(replaced), changedColumns(table.CopyChanges), wasUnfilled)
 	left := l.leftToFill(name)
 	if left != "" && !table.TargetOnly {
-		// Each update of a row that lacks its source rule alone runs this trigger. Where it names a column that the stamp
-		// reads, the other trigger has run before it.
 		body.WriteString("if tg_name = 'zz_row_security_stamp_unfilled' and not (" + l.unfilledKeys(name, "old") + ") and " + left + " then\n  return new;\nend if;\n")
 	}
 	if left != "" && table.TargetOnly {
@@ -163,7 +161,6 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		body.WriteString("new.writer_decides := k.key_writer_decides;\nnew.writer_origin := k.key_writer_origin;\n" + l.awaitedSessionStep(name, owner))
 	}
 	if left != "" && !table.TargetOnly {
-		// A row with a home of its own still follows what moves that home.
 		body.WriteString("if " + left + " then\n  new.source_rule_required := null;\n  new.words_unread := null;\nend if;\n")
 	}
 	if name == "message_deliveries" || name == "comment_deliveries" {
@@ -178,7 +175,6 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// The full way sets up some hundred variables, so it is a block of its own, which a row of the short way never enters.
 	opened, closed := "", ""
 	if plain != "" {
 		opened, closed = "begin\n"+plain+"declare\n", ";\nend"
@@ -241,11 +237,6 @@ func (l RowSecurityList) unfilledRow(name, row string) string {
 	return unfilled
 }
 
-// storedKeysSQL gives a new row the complete keys of the row that is stored under its primary key. The insert then updates
-// that row, or leaves it, and the update stamps it where it changes what its keys come from. The lock is a statement of
-// its own, so that the read after it sees what a transaction that held the row left. Where that transaction deleted the
-// row, the new one is stored and needs keys of its own. Under repeatable read the lock could fail an insert that has
-// nothing to do, so there the stamp works the keys out.
 func (l RowSecurityList) storedKeysSQL(name string) (string, error) {
 	table := l[name]
 	if len(table.Upserted) == 0 {
@@ -269,7 +260,6 @@ func (l RowSecurityList) storedKeysSQL(name string) (string, error) {
 		", null) is null and array_position(held.copied_project_keys, null) is null;\n    if found then return new; end if;\n  end if;\nend if;\n", nil
 }
 
-// unfilledKeys is whether a row lacks what the rows that name it take their own targets from.
 func (l RowSecurityList) unfilledKeys(name, row string) string {
 	table := l[name]
 	if table.TargetOnly {
@@ -341,10 +331,6 @@ func namedSession(edge RowSecurityParent) (named, session string, err error) {
 
 var markerVariables = map[string]string{NobodyTarget: "marked_nobody", EveryProjectTarget: "marked_every_project"}
 
-// markerSteps decide which markers a row takes. They stand before the stamp reads the row's sources and after it has
-// locked the first use of a session. An item that is committed between the two reads then leaves the marker beside its
-// keys, which hides the row until the key fill or the next stamp. In the other order the row would have neither. A marker
-// whose item is there now counts as no keys, so that the stamp takes the item's copied keys as at an insert.
 func (l RowSecurityList) markerSteps(name string) string {
 	table := l[name]
 	markers := table.ownMarkers()

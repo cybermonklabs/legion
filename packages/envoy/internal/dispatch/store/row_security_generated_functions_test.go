@@ -16,7 +16,6 @@ var (
 	keptFunction   = regexp.MustCompile(`^(\w+)_row_security_(stamp|propagate)$`)
 )
 
-// statedFunctions is each function that sql makes, as a statement that can replace it.
 func statedFunctions(t *testing.T, sql string) []string {
 	t.Helper()
 	var found []string
@@ -41,8 +40,6 @@ func statedFunctions(t *testing.T, sql string) []string {
 	return found
 }
 
-// generatedStatements is each function and each trigger that the generator renders for the migrated database, in the order
-// of the migrations, so that the last one of a name is the one that stands.
 func generatedStatements(t *testing.T) []string {
 	t.Helper()
 	migrations, err := RowSecurityContentMigrations()
@@ -104,8 +101,6 @@ func definitions(t *testing.T, tx pgx.Tx) map[string]string {
 	return held
 }
 
-// unlikeGenerated is each function and trigger that changes when the generator's statements run once more, after change.
-// It leaves the database as it was.
 func unlikeGenerated(t *testing.T, database *Store, statements []string, change func(pgx.Tx)) []string {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())

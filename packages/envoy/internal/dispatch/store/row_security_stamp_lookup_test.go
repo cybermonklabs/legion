@@ -15,9 +15,6 @@ import (
 
 var writtenRowValue = regexp.MustCompile(`(?:\(\$1\)|\b[a-z_][a-z0-9_]*)\."?([a-z_]+)"?|\(InitPlan \d+\)`)
 
-// searchesEachRepository is whether plan searches the key of delivery_runs by the run alone. The key starts with the
-// repository, which a stamp compares in lower case, so PostgreSQL skips from one repository to the next. The search is as
-// long as the list of repositories that have runs, and a deployment has few.
 func searchesEachRepository(t *testing.T, plan json.RawMessage) bool {
 	t.Helper()
 	return slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {

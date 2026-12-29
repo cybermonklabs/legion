@@ -9,11 +9,13 @@ import (
 )
 
 // RowSecurityInsertSource describes one insert source's lock and native row order.
+//
+// When reads only the inserted row, aliased t. On joins that row to the source, aliased p.
+//
+// KeyColumns are native source ordering columns, including any immutable prefix before the primary key.
 type RowSecurityInsertSource struct {
-	Table string
-	// When reads only the inserted row, aliased t. On joins that row to the source, aliased p.
-	When, On string
-	// KeyColumns are native source ordering columns, including any immutable prefix before the primary key.
+	Table      string
+	When, On   string
 	KeyColumns []string
 	LockOrder  int
 }
@@ -413,11 +415,8 @@ func (c *stampSourceCache) sourceQuery(source cachedStampSource, order []string)
 	return columns, ordering, expressions, strings.Join(names, ", ") + variables, nil
 }
 
-// artifactByEither is the join of a row that names an artifact by its address or by its id.
 var artifactByEither = regexp.MustCompile(`^\(\(p\.ref_key = t\.(\w+) or p\.id::text = t\.(\w+)\)\)$`)
 
-// artifactNamedBy is the column of the written row that holds an artifact's address or its id, and empty for a join that
-// does not take both.
 func artifactNamedBy(join string) string {
 	columns := artifactByEither.FindStringSubmatch(join)
 	if columns == nil || columns[1] != columns[2] {
@@ -426,10 +425,6 @@ func artifactNamedBy(join string) string {
 	return columns[1]
 }
 
-// eachSearch is the statement that write gives for join in the stamp of name. Where join takes an artifact by its address
-// or by its id, one condition for both reads the table through a bitmap, and an index alone answers either. So the row's
-// value says which of two statements runs: the address always has a slash (the trigger artifacts_ref_key), and the text of
-// an id never has one.
 func (l RowSecurityList) eachSearch(name, join string, write func(join string) string) string {
 	column := artifactNamedBy(join)
 	if column == "" || l[name].OneArtifactSearch {

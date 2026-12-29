@@ -39,191 +39,249 @@ const (
 )
 
 // RowSecurityParent is a table a row takes its project from, and how the row names its row there.
+//
+// On is the SQL condition that joins the row, t, to its parent's row, p. An id that the row gives as text is compared
+// in both types: a stamp finds the parent by an index on the column's own type, and a change of the parent finds the
+// rows by an index on their text. A text of another form names no row and fails nothing.
+//
+// Second says the row takes the parent's second project in place of its project.
+//
+// Copy says this edge records the protection of copied words. Insert and replacement triggers
+// stamp the source's key, and the backfill reads it for an unfilled row. CopyKeys never refreshes
+// it when the source's key changes.
+//
+// Required is the SQL condition under which the row names a parent. A row whose parent nobody stores takes the
+// NobodyTarget, among its targets where it has some and as its home where it has none, until the parent is stored.
+//
+// Late says that a row can be written before the parent's row, whose insert then passes its keys on.
+// A session needs no such mark, because each row can name a session before it is recorded. A text can name an issue,
+// a document, a component or a kind of lens that does not exist yet; the server draws the id of every other item.
+//
+// LateWhen is the SQL condition on the parent's row alone, p, that limits Late. An empty one limits nothing.
+//
+// Lookup follows from On, and lets an index find the rows that a changed parent names. The propagation and CopyKeys add
+// it, and no stamp does.
+//
+// Value is the SQL text over row t by which the row finds its parent, where nothing else joins the two and another
+// transaction can be storing the parent. The stamp takes a shared lock on it before it looks, and the insert of the
+// parent takes the lock alone (ValueLockTriggerSQL), so the later of the two sees the row of the other.
+//
+// Awaited is the SQL condition over row t under which it copies one row of Table. While that row is missing, the words
+// of its pull requests count as not read, so the edge is Late too.
 type RowSecurityParent struct {
-	Table string
-	// On is the SQL condition that joins the row, t, to its parent's row, p. An id that the row gives as text is compared
-	// in both types: a stamp finds the parent by an index on the column's own type, and a change of the parent finds the
-	// rows by an index on their text. A text of another form names no row and fails nothing.
-	On string
-	// Second says the row takes the parent's second project in place of its project.
-	Second bool
-	// Copy says this edge records the protection of copied words. Insert and replacement triggers
-	// stamp the source's key, and the backfill reads it for an unfilled row. CopyKeys never refreshes
-	// it when the source's key changes.
-	Copy bool
-	// Required is the SQL condition under which the row names a parent. A row whose parent nobody stores takes the
-	// NobodyTarget, among its targets where it has some and as its home where it has none, until the parent is stored.
+	Table    string
+	On       string
+	Second   bool
+	Copy     bool
 	Required string
-	// Late says that a row can be written before the parent's row, whose insert then passes its keys on.
-	// A session needs no such mark, because each row can name a session before it is recorded. A text can name an issue,
-	// a document, a component or a kind of lens that does not exist yet; the server draws the id of every other item.
-	Late bool
-	// LateWhen is the SQL condition on the parent's row alone, p, that limits Late. An empty one limits nothing.
+	Late     bool
 	LateWhen string
-	// Lookup follows from On, and lets an index find the rows that a changed parent names. The propagation and CopyKeys add
-	// it, and no stamp does.
-	Lookup string
-	// Value is the SQL text over row t by which the row finds its parent, where nothing else joins the two and another
-	// transaction can be storing the parent. The stamp takes a shared lock on it before it looks, and the insert of the
-	// parent takes the lock alone (ValueLockTriggerSQL), so the later of the two sees the row of the other.
-	Value string
-	// Awaited is the SQL condition over row t under which it copies one row of Table. While that row is missing, the words
-	// of its pull requests count as not read, so the edge is Late too.
-	Awaited string
+	Lookup   string
+	Value    string
+	Awaited  string
 }
 
 // RowSecurityTable is one relation's entry in RowSecurityClasses.
+//
+// Key names the column that holds a row's project where it is not project_key. The row's project
+// is in subject_project where project_key has another meaning in the table, or where the earlier
+// build reads another table's project_key by its bare name in a join with this one.
+//
+// Parties names the column that holds the persons who may read a row of no project, where it is
+// not parties.
+//
+// Parents are the rows that can give a row its project or its owner, in the order they are asked:
+// the first that has one gives it. A table with a key and no parent states its project itself.
+//
+// Owner is the SQL that names the owner of a row, t, that no parent gives a project or an owner.
+//
+// Writer says that a row no parent places takes the project of the credential that wrote it last. A change of a
+// column that this placement is read from counts as such a write.
+// Going requests and runs trust retained writer_decides. If the writer and parent have the same
+// project, a wrong true flag passes key equality and completeness; writer_origin still differs
+// after a viewerless restamp. These checks do not prove which source supplied the original placement.
+//
+// Targets are the rows that can give a link its second project, asked as Parents are. A link that
+// names no project's row holds the empty string there.
+//
+// Placed says who gives a row its project where the entry names no parent and no owner.
+//
+// HomeOnly says why a row leaves out the second projects of a parent that has them.
+//
+// Unfound says why a row that names an item cannot miss it, or why it may then fall to its owner, where the entry
+// has an owner as its last resort.
+//
+// EachTarget says that a link holds the project of every row that Targets reaches, in
+// target_project_keys, and not of the first, in target_project_key. A project that a row holds
+// there stays, so a writer can add one that no other row gives.
+//
+// EveryProjectWhen is an optional SQL Boolean expression over row t that adds EveryProjectTarget when true. It is for a
+// row whose source is not found and that is only a link. A marker does not replace known project targets.
+//
+// NobodyWhen adds NobodyTarget in the same way. It is for a row that holds words of an item that is not found: they can
+// be from a message between other people. Once the item is there, the marker is a wrong key.
+//
+// EveryProjectStops says why a table that takes targets from this one need not hold a '*' of it above a source that is
+// not filled. Such a table then keeps the stamp that it has without the marker.
+//
+// SourceRule says that a row stores source_rule_required and words_unread: whether the source rule of its repository
+// protects it, which it does unless the own words of every pull request of the row name an issue, and whether some of
+// those words are not read. A table takes both from the pull requests that its Targets reach.
+//
+// SourceRuleWhen and WordsUnreadWhen are both as SQL Booleans over row t of a table that holds the pull requests
+// themselves. A null is a row whose claims are not settled yet.
+//
+// PullRequests is the SQL of a jsonb array of the pull request numbers that row t names. No edge shows a number of no
+// stored pull request: its words are not read, and it keeps the source rule required. The stamp takes the lock of such
+// a number before it looks, so the first item of the pull request reaches the row.
+//
+// SourceRuleFor is the SQL condition over row t under which a row of a table with a home of its own copies a row about a
+// repository. Its home and the source rule then both decide who reads it, and it keeps its last targets and source rule
+// once no row that it copies stands. Every other row of the table holds no source rule.
+//
+// Repository is the SQL over row t of the repository whose source rule it takes, where that is not t.repo.
+//
+// EveryProjectReader lets a full member who sees every project read a row with EveryProjectTarget where the member's viewer
+// does not hold that mark. The servers of the release that made the content stages send none.
+//
+// Beside is the row that a row of a RowSecurityBeside relation is about, and KeylessReason says why the relation stores
+// no keys, as others about that row do.
+//
+// Holds says what a row of the server's own work names or quotes.
+//
+// Requests says that a request reads or writes a relation of the server's own work, by name,
+// through a view or through a trigger.
+//
+// Owes says that any row is an unfinished repair of stored keys.
+//
+// PartitionOf names the partitioned table this one is a partition of, whose class it has.
+//
+// Retirable marks a partition that normal retention (DropTextTreePartitionsBelow) can detach and
+// drop after migration while its partitioned parent remains; it must still be inspected whenever present.
+//
+// View says that the relation is a view, which has the class of the rows it shows.
+//
+// Unkeyed says that no migration has added the columns of the table's class yet.
+//
+// TargetOnly keeps an Unkeyed relation's target columns current without deriving a source home for it or from it.
+// A table with a SourceRule takes a request policy from them, a server index keeps its deny-all policy, and any
+// other table takes none.
+//
+// Source keeps stored source protection on a server index without exposing its rows directly.
+//
+// WriterActor is the recorded actor expression used when a writer has no request settings.
+//
+// Recipient is a person or session address whose eligible project and person are stamped when the row is written or
+// the address changes. A session's count only where that write's viewer may read it.
+//
+// Changes names reverse dependencies refreshed after an insert or replacement of this row.
+//
+// CustomKeyColumns are the stored keys of a specialized policy and stamper.
+//
+// CopyChanges names source-pointer columns whose replacement restamps copied protection.
+//
+// Surface identifies the work surface that owns the relation; it does not decide access.
+//
+// Activated says the surface's migration installs this relation's row-security contract.
+//
+// FixedKeys says why no write, request or background, changes a row's keys after its first ones. Such a row passes
+// its keys on at its insert alone, along the edges that are Late, and a stamp takes no lock that only orders it with
+// a change of those keys.
+//
+// StoredAgain says that a writer deletes rows of the table and stores them again before it asks for its owner locks. The
+// insert then passes keys on only to a row that holds others: a writer who holds the owner lock can hold the rest.
+//
+// ConversationFileLock lets one insert at a time pass keys on below a file of a conversation (conversationFileLockSQL).
+//
+// LeavesUnfilled keeps an insert from stamping a row without keys whose table's fill has not started. That fill reaches
+// the row, since it waits for every transaction that wrote before it started. It cannot see one that has only read, so a
+// repeatable read writer could miss the start, and none may insert into a table with this field. An update leaves such a
+// row to the fill as well (leftToFill).
+//
+// Upserted is the primary key, and the only unique key, of a table whose stored rows the server writes with an insert
+// that turns into an update. PostgreSQL stamps the new row before it finds the stored one, so the stamp takes the keys
+// of the stored row (storedKeysSQL).
+//
+// GenericPlanStamp sets plan_cache_mode = force_generic_plan on the stamp only where a measurement requires it. It also
+// gives the stamp of a link its short way (hasPlainStamp).
+//
+// OneArtifactSearch keeps one condition in the stamp for an artifact's address and its id, which eachSearch splits.
+//
+// PlainWhen is a condition on a row p of the table without which a stamp judges the row that names it the full way.
+//
+// GenericPlanPropagation sets plan_cache_mode = force_generic_plan on the propagation only where a measurement requires it.
+//
+// KeyOrder is the order in which one write takes several rows of the table. It ends with the primary key, in the
+// key's own order. A column before the key is never null and never changes, and KeyOrderReason says why it is there.
+// A propagation locks rows that pass their keys on in this order before it writes them: the locks that the rows' own
+// triggers take come after the whole statement, too late to keep two writes in one order.
+//
+// OrdersRestamp says that a statement of the server locks several of the rows that take their keys from one row. A
+// propagation then locks them in KeyOrder too, although they pass no keys on. statementOrders, beside the store's tests,
+// lists the orders of those statements, and nothing compares it with them.
+//
+// MeetsInOneRow says why a propagation may write rows of the table in no order although a statement of the server locks
+// several of them in one: the two have at most one row in common, one of them keeps the other from running beside it, or
+// a deadlock between them is accepted, and the reason says what its loser gets.
+//
+// LockOrder is the table's place in the order in which one write takes the rows of several tables. The tables without
+// one come after the rest, by name.
 type RowSecurityTable struct {
-	Class RowSecurityClass
-	// Key names the column that holds a row's project where it is not project_key. The row's project
-	// is in subject_project where project_key has another meaning in the table, or where the earlier
-	// build reads another table's project_key by its bare name in a join with this one.
-	Key string
-	// Parties names the column that holds the persons who may read a row of no project, where it is
-	// not parties.
-	Parties string
-	// Parents are the rows that can give a row its project or its owner, in the order they are asked:
-	// the first that has one gives it. A table with a key and no parent states its project itself.
-	Parents []RowSecurityParent
-	// Owner is the SQL that names the owner of a row, t, that no parent gives a project or an owner.
-	Owner string
-	// Writer says that a row no parent places takes the project of the credential that wrote it last. A change of a
-	// column that this placement is read from counts as such a write.
-	// Going requests and runs trust retained writer_decides. If the writer and parent have the same
-	// project, a wrong true flag passes key equality and completeness; writer_origin still differs
-	// after a viewerless restamp. These checks do not prove which source supplied the original placement.
-	Writer bool
-	// Targets are the rows that can give a link its second project, asked as Parents are. A link that
-	// names no project's row holds the empty string there.
-	Targets []RowSecurityParent
-	// Placed says who gives a row its project where the entry names no parent and no owner.
-	Placed string
-	// HomeOnly says why a row leaves out the second projects of a parent that has them.
-	HomeOnly string
-	// Unfound says why a row that names an item cannot miss it, or why it may then fall to its owner, where the entry
-	// has an owner as its last resort.
-	Unfound string
-	// EachTarget says that a link holds the project of every row that Targets reaches, in
-	// target_project_keys, and not of the first, in target_project_key. A project that a row holds
-	// there stays, so a writer can add one that no other row gives.
-	EachTarget bool
-	// EveryProjectWhen is an optional SQL Boolean expression over row t that adds EveryProjectTarget when true. It is for a
-	// row whose source is not found and that is only a link. A marker does not replace known project targets.
-	EveryProjectWhen string
-	// NobodyWhen adds NobodyTarget in the same way. It is for a row that holds words of an item that is not found: they can
-	// be from a message between other people. Once the item is there, the marker is a wrong key.
-	NobodyWhen string
-	// EveryProjectStops says why a table that takes targets from this one need not hold a '*' of it above a source that is
-	// not filled. Such a table then keeps the stamp that it has without the marker.
-	EveryProjectStops string
-	// SourceRule says that a row stores source_rule_required and words_unread: whether the source rule of its repository
-	// protects it, which it does unless the own words of every pull request of the row name an issue, and whether some of
-	// those words are not read. A table takes both from the pull requests that its Targets reach.
-	SourceRule bool
-	// SourceRuleWhen and WordsUnreadWhen are both as SQL Booleans over row t of a table that holds the pull requests
-	// themselves. A null is a row whose claims are not settled yet.
+	Class                           RowSecurityClass
+	Key                             string
+	Parties                         string
+	Parents                         []RowSecurityParent
+	Owner                           string
+	Writer                          bool
+	Targets                         []RowSecurityParent
+	Placed                          string
+	HomeOnly                        string
+	Unfound                         string
+	EachTarget                      bool
+	EveryProjectWhen                string
+	NobodyWhen                      string
+	EveryProjectStops               string
+	SourceRule                      bool
 	SourceRuleWhen, WordsUnreadWhen string
-	// PullRequests is the SQL of a jsonb array of the pull request numbers that row t names. No edge shows a number of no
-	// stored pull request: its words are not read, and it keeps the source rule required. The stamp takes the lock of such
-	// a number before it looks, so the first item of the pull request reaches the row.
-	PullRequests string
-	// SourceRuleFor is the SQL condition over row t under which a row of a table with a home of its own copies a row about a
-	// repository. Its home and the source rule then both decide who reads it, and it keeps its last targets and source rule
-	// once no row that it copies stands. Every other row of the table holds no source rule.
-	SourceRuleFor string
-	// Repository is the SQL over row t of the repository whose source rule it takes, where that is not t.repo.
-	Repository string
-	// EveryProjectReader lets a full member who sees every project read a row with EveryProjectTarget where the member's viewer
-	// does not hold that mark. The servers of the release that made the content stages send none.
-	EveryProjectReader bool
-	// Beside is the row that a row of a RowSecurityBeside relation is about, and KeylessReason says why the relation stores
-	// no keys, as others about that row do.
-	Beside        RowSecurityParent
-	KeylessReason string
-	// Holds says what a row of the server's own work names or quotes.
-	Holds string
-	// Requests says that a request reads or writes a relation of the server's own work, by name,
-	// through a view or through a trigger.
-	Requests bool
-	// Owes says that any row is an unfinished repair of stored keys.
-	Owes bool
-	// PartitionOf names the partitioned table this one is a partition of, whose class it has.
-	PartitionOf string
-	// Retirable marks a partition that normal retention (DropTextTreePartitionsBelow) can detach and
-	// drop after migration while its partitioned parent remains; it must still be inspected whenever present.
-	Retirable bool
-	// View says that the relation is a view, which has the class of the rows it shows.
-	View bool
-	// Unkeyed says that no migration has added the columns of the table's class yet.
-	Unkeyed bool
-	// TargetOnly keeps an Unkeyed relation's target columns current without deriving a source home for it or from it.
-	// A table with a SourceRule takes a request policy from them, a server index keeps its deny-all policy, and any
-	// other table takes none.
-	TargetOnly bool
-	// Source keeps stored source protection on a server index without exposing its rows directly.
-	Source bool
-	// WriterActor is the recorded actor expression used when a writer has no request settings.
-	WriterActor string
-	// Recipient is a person or session address whose eligible project and person are stamped when the row is written or
-	// the address changes. A session's count only where that write's viewer may read it.
-	Recipient string
-	// Changes names reverse dependencies refreshed after an insert or replacement of this row.
-	Changes []RowSecurityParent
-	// CustomKeyColumns are the stored keys of a specialized policy and stamper.
-	CustomKeyColumns []RowSecurityColumn
-	// CopyChanges names source-pointer columns whose replacement restamps copied protection.
-	CopyChanges []string
-	// Surface identifies the work surface that owns the relation; it does not decide access.
-	Surface string
-	// Activated says the surface's migration installs this relation's row-security contract.
-	Activated           bool
-	ParentGuard         bool
-	sessionTuplesBefore bool
-	stampedLater        bool
-	// FixedKeys says why no write, request or background, changes a row's keys after its first ones. Such a row passes
-	// its keys on at its insert alone, along the edges that are Late, and a stamp takes no lock that only orders it with
-	// a change of those keys.
-	FixedKeys string
-	// StoredAgain says that a writer deletes rows of the table and stores them again before it asks for its owner locks. The
-	// insert then passes keys on only to a row that holds others: a writer who holds the owner lock can hold the rest.
-	StoredAgain bool
-	// ConversationFileLock lets one insert at a time pass keys on below a file of a conversation (conversationFileLockSQL).
-	ConversationFileLock bool
-	// LeavesUnfilled keeps an insert from stamping a row without keys whose table's fill has not started. That fill reaches
-	// the row, since it waits for every transaction that wrote before it started. It cannot see one that has only read, so a
-	// repeatable read writer could miss the start, and none may insert into a table with this field. An update leaves such a
-	// row to the fill as well (leftToFill).
-	LeavesUnfilled bool
-	// Upserted is the primary key, and the only unique key, of a table whose stored rows the server writes with an insert
-	// that turns into an update. PostgreSQL stamps the new row before it finds the stored one, so the stamp takes the keys
-	// of the stored row (storedKeysSQL).
-	Upserted []string
-	// GenericPlanStamp sets plan_cache_mode = force_generic_plan on the stamp only where a measurement requires it. It also
-	// gives the stamp of a link its short way (hasPlainStamp).
-	GenericPlanStamp bool
-	// OneArtifactSearch keeps one condition in the stamp for an artifact's address and its id, which eachSearch splits.
-	OneArtifactSearch bool
-	// PlainWhen is a condition on a row p of the table without which a stamp judges the row that names it the full way.
-	PlainWhen string
-	// GenericPlanPropagation sets plan_cache_mode = force_generic_plan on the propagation only where a measurement requires it.
-	GenericPlanPropagation bool
-	// KeyOrder is the order in which one write takes several rows of the table. It ends with the primary key, in the
-	// key's own order. A column before the key is never null and never changes, and KeyOrderReason says why it is there.
-	// A propagation locks rows that pass their keys on in this order before it writes them: the locks that the rows' own
-	// triggers take come after the whole statement, too late to keep two writes in one order.
-	KeyOrder       []string
-	KeyOrderReason string
-	// OrdersRestamp says that a statement of the server locks several of the rows that take their keys from one row. A
-	// propagation then locks them in KeyOrder too, although they pass no keys on. statementOrders, beside the store's tests,
-	// lists the orders of those statements, and nothing compares it with them.
-	OrdersRestamp bool
-	// MeetsInOneRow says why a propagation may write rows of the table in no order although a statement of the server locks
-	// several of them in one: the two have at most one row in common, one of them keeps the other from running beside it, or
-	// a deadlock between them is accepted, and the reason says what its loser gets.
-	MeetsInOneRow string
-	// LockOrder is the table's place in the order in which one write takes the rows of several tables. The tables without
-	// one come after the rest, by name.
-	LockOrder int
+	PullRequests                    string
+	SourceRuleFor                   string
+	Repository                      string
+	EveryProjectReader              bool
+	Beside                          RowSecurityParent
+	KeylessReason                   string
+	Holds                           string
+	Requests                        bool
+	Owes                            bool
+	PartitionOf                     string
+	Retirable                       bool
+	View                            bool
+	Unkeyed                         bool
+	TargetOnly                      bool
+	Source                          bool
+	WriterActor                     string
+	Recipient                       string
+	Changes                         []RowSecurityParent
+	CustomKeyColumns                []RowSecurityColumn
+	CopyChanges                     []string
+	Surface                         string
+	Activated                       bool
+	ParentGuard                     bool
+	sessionTuplesBefore             bool
+	stampedLater                    bool
+	FixedKeys                       string
+	StoredAgain                     bool
+	ConversationFileLock            bool
+	LeavesUnfilled                  bool
+	Upserted                        []string
+	GenericPlanStamp                bool
+	OneArtifactSearch               bool
+	PlainWhen                       string
+	GenericPlanPropagation          bool
+	KeyOrder                        []string
+	KeyOrderReason                  string
+	OrdersRestamp                   bool
+	MeetsInOneRow                   string
+	LockOrder                       int
 }
 
 // Keyed says whether the table's class requires a project or owner key on each row.
@@ -244,8 +302,6 @@ func (t RowSecurityTable) HasTargets() bool {
 	return t.Class == RowSecurityLink || t.Source || t.EachTarget || len(t.Targets) != 0 || t.EveryProjectWhen != "" || t.NobodyWhen != ""
 }
 
-// giveTargets gives t, the class of name, its targets. Where the class has some already, a step has to add to them: a dropped
-// target would show the row to a reader who may not see that target.
 func (t *RowSecurityTable) giveTargets(name string, targets []RowSecurityParent) {
 	if len(t.Targets) != 0 {
 		panic("row security: the class of " + name + " has targets already, and this step would drop them")
@@ -289,8 +345,6 @@ func (t RowSecurityTable) edges() []RowSecurityParent {
 	return slices.Concat(t.Parents, t.Targets)
 }
 
-// sourceRuled says whether a row's targets and stored source rule alone decide who reads it. An index of the server's own
-// work only passes the rule on, and a row with a home of its own is read by that too.
 func (t RowSecurityTable) sourceRuled() bool {
 	return t.SourceRule && t.SourceRuleFor == "" && t.Class != RowSecurityServer
 }
@@ -369,15 +423,12 @@ func lateRowOf(table, on string) RowSecurityParent {
 	return RowSecurityParent{Table: table, On: on, Late: true}
 }
 
-// claimedIssue is the issue that a claim of the merge bot names. An issue's key is never empty, and the index of the claims
-// by their issue holds only those that name one.
 var claimedIssue = RowSecurityParent{Table: "issues", On: "p.key = t.body_issue_key", Late: true, Lookup: "t.body_issue_key <> ''"}
 
 func requiredRowOf(table, on, required string) RowSecurityParent {
 	return RowSecurityParent{Table: table, On: on, Required: required}
 }
 
-// lateOf is edge for a row that no foreign key keeps from being written before its parent.
 func lateOf(edge RowSecurityParent) RowSecurityParent {
 	edge.Late = true
 	return edge
@@ -395,8 +446,6 @@ func projectDocumentOf(column string) RowSecurityParent {
 	return rowOf("artifacts", "p.id = t."+column+" and p.session_id is null and p.project_key is not null")
 }
 
-// postDocumentOf gives a post the project of its document. An older post can stand on a file of an agent's conversation, whose
-// project is its agent's.
 func postDocumentOf(column string) RowSecurityParent {
 	return rowOf("artifacts", "p.id = t."+column)
 }
@@ -405,14 +454,10 @@ func askOf(column string) RowSecurityParent {
 	return requiredRowOf("asks", "p.id = t."+column, "t."+column+" is not null")
 }
 
-// undeliveredNotice is the message by which the outbox lists the events of an issue that nobody received. It gives their ids
-// and types alone, so no edge finds the second projects that they have.
 const undeliveredNotice = `t.author ->> 'kind' = 'system' and t.author ->> 'id' = 'dispatch-outbox'`
 
 const askedForRewrite = `t.author ->> 'kind' = 'system' and t.author ->> 'id' = 'dispatch-reviewer'`
 
-// rewrittenAsk is the ask whose words Dispatch's question to its writer repeats. The message names it in its text alone, so
-// new words in reviewer/prompts/rewrite-question.md that this does not read are refused at the insert.
 var rewrittenAsk = requiredRowOf("asks", askedForRewrite+
 	` and p.id = substring(t.body from '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) again, so that')::uuid`, askedForRewrite)
 
@@ -432,9 +477,6 @@ func pullRequestOf(number string) RowSecurityParent {
 	return secondProjectOf(rowOf("pull_request_heads", "p.number = t."+number+" and lower(p.repo) = lower(t.repo)"))
 }
 
-// A CI row names no pull request, only a commit, which is the head, now or before, of each pull
-// request that the row is about. The numbers of the former heads come as one list, which an index
-// on the number serves: a condition on each pull request would read all of the repository.
 var headPullRequestsOf = secondProjectOf(rowOf("pull_request_heads", `lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
 	or p.number = any(array(select former.number from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.head_sha = t.head_sha)))`))
 
@@ -542,12 +584,10 @@ func PersonLinkSQL(kind, toKind string) string {
 	return fmt.Sprintf("%s = 'person' and %s in (%s)", toKind, kind, QuoteLiterals(PersonLinkKinds))
 }
 
-// personLinked is itemLinked for a table that holds relations of PersonLinkKinds.
 func personLinked() from {
 	return nodesWhen("not ("+PersonLinkSQL("t.kind", "t.to_kind")+")", itemLinked("to_kind", "to_id"))
 }
 
-// relationLinked is personLinked for the relations of the graph, whose end can be a plain value, which is no node's kind.
 func relationLinked() from { return nodesWhen("t.to_kind <> 'value'", personLinked()) }
 
 func nodesWhen(condition string, edges from) from {
@@ -565,8 +605,6 @@ func itemNamedAfter(kind, id string, late lateItems) from {
 	return append(itemRowsOf(kind, id, late), node)
 }
 
-// roleProjects has the projects that a role's name gives, the one that the role belongs to first. A node of a role takes
-// that one as its own and all of them as its targets, so that a reader of the node sees each.
 var roleProjects, namedRoleProjects = func() (from, RowSecurityParent) {
 	var own from
 	keys := RoleProjectKeysSQL("t.id")
@@ -591,7 +629,6 @@ const heldByForeignKey = "a foreign key holds the item that it names"
 
 const ownSessionMark = "it is the person's own mark on a session, and it stays theirs when they no longer see the session"
 
-// noneOf is true for a row that finds no row along any of the edges.
 func noneOf(edges from) string {
 	found := make([]string, len(edges))
 	for i, edge := range edges {
@@ -600,10 +637,6 @@ func noneOf(edges from) string {
 	return "not (" + strings.Join(found, " or ") + ")"
 }
 
-// These conditions name the rows of three tables that are only links. Each other row can hold words of the item that it
-// starts at: a value is a text of it, and a reference from a document has an excerpt. So a kind that is not named here
-// closes the row to everybody once its item is not found. The kind of a reference's source stands for its excerpt, because
-// a condition on the excerpt would stamp the reference at each new one.
 const (
 	tupleIsLink = `t.to_kind in ('artifact', 'ask', 'ask_block', 'block', 'check', 'comment', 'comment_block', 'component', 'constraint', 'interaction', 'issue', 'lens',
 		'lens_block', 'lens_kind', 'message', 'message_block', 'page', 'person', 'requirement', 'result', 'risk', 'role', 'session')`
@@ -618,21 +651,16 @@ var (
 	referenceLostSource     = noneOf(itemNamed("from_kind", "from_id"))
 )
 
-// projectsOwn is what places a row that is about its project itself and copies no item.
 const projectsOwn = "its writer: the row is the project's own and copies no item"
 
 const issuesProject = "its writer: the project of the issue, which no change moves"
 
-// actorOwner is who holds a row without a project. A person's own token writes as a session that has no id and names the
-// person as its owner, spelled as the id of a user is, so its row is that person's.
 func actorOwner(column string) string {
 	return fmt.Sprintf(`case t.%[1]s ->> 'kind' when 'session' then coalesce('session:' || nullif(t.%[1]s ->> 'id', ''), 'person:' || nullif(t.%[1]s ->> 'owner', ''), 'session:' || (t.%[1]s ->> 'id')) when 'user' then 'person:' || (t.%[1]s ->> 'id') else 'deployment' end`, column)
 }
 
 var nodeOwner = `case when t.kind = 'session' then 'session:' || t.id when t.kind = 'person' then 'person:' || t.id when t.kind in ('attribute', 'supertag', 'lens_kind', 'role', 'page') then 'deployment' else ` + actorOwner("made_by") + ` end`
 
-// knownWithoutNode names each kind of source that a graph tuple may name without a node of it, with the reason why such a
-// source is not a hidden one.
 var knownWithoutNode = map[string]string{
 	"attribute": deploymentsNode,
 	"lens_kind": deploymentsNode,
@@ -645,8 +673,6 @@ var knownWithoutNode = map[string]string{
 
 const deploymentsNode = "its node is the deployment's, whoever writes it"
 
-// unknownSource is whether the source of a graph tuple counts as hidden while it has no node. A session's id of more than
-// MaxSessionIDBytes gets no row even when that session uses Dispatch.
 var unknownSource = fmt.Sprintf("(t.from_kind not in (%s) or t.from_kind = 'session' and octet_length(t.from_id) > %d) and ",
 	quotedList(slices.Sorted(maps.Keys(knownWithoutNode))), MaxSessionIDBytes)
 
@@ -718,8 +744,7 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_run_launches":        {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "relationships", Activated: true},
 	"workflow_run_reports":         {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "relationships", Activated: true},
 
-	"answer_agreements": {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
-	// The earlier build joins this one to artifacts (docs.ArtifactColumns).
+	"answer_agreements":              {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
 	"artifact_deletions":             {Class: RowSecurityOwned, Key: "subject_project", Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"artifact_retirements":           {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"artifact_reviews":               {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: actorOwner("actor"), Writer: true, WriterActor: "t.actor"},
@@ -1040,8 +1065,6 @@ var RowSecurityClasses = RowSecurityList{
 	"text_tree_builds":                         {Class: RowSecurityNone, Surface: "content"},
 	"user_sessions":                            {Class: RowSecurityNone},
 
-	// The marks of fills that have ended. No code reads them, and a migration can drop them before any file of the row
-	// security runs, so no file may name them.
 	"document_search_backfill":        {Class: RowSecurityNone},
 	"embeddings_project_key_backfill": {Class: RowSecurityNone},
 	"issue_resolved_fill":             {Class: RowSecurityNone},

@@ -16,25 +16,26 @@ type RowSecurityColumn struct {
 }
 
 // RowSecurityViewer names SQL expressions yielding projects, full membership, and person parties.
+//
+// AllPublic yields whether the reader is a full member while no project is private, who then reads each row that
+// names a project. It asks the settings of a request, which every login may set for itself, so a rule for another
+// login than the requests' leaves it empty.
+//
+// FewRows is set for a statement that finds its rows by their ids. It compares each with the list itself, since what
+// PostgreSQL would make of the list to compare many rows would serve that one call.
+//
+// Anonymous excludes caller-owned search history without requiring owner-run helper privileges.
 type RowSecurityViewer struct {
-	Projects string
-	Open     string
-	Parties  string
-	Person   string
-	Session  string
-	// AllPublic yields whether the reader is a full member while no project is private, who then reads each row that
-	// names a project. It asks the settings of a request, which every login may set for itself, so a rule for another
-	// login than the requests' leaves it empty.
+	Projects  string
+	Open      string
+	Parties   string
+	Person    string
+	Session   string
 	AllPublic string
-	// FewRows is set for a statement that finds its rows by their ids. It compares each with the list itself, since what
-	// PostgreSQL would make of the list to compare many rows would serve that one call.
-	FewRows bool
-	// Anonymous excludes caller-owned search history without requiring owner-run helper privileges.
+	FewRows   bool
 	Anonymous bool
 }
 
-// PostgreSQL calls a function that is the argument of unnest while it plans, once for each place that reads the table,
-// so the projects come from a subquery of their own.
 var requestRowViewer = RowSecurityViewer{
 	Projects:  "(select public.dispatch_viewer_projects())",
 	Open:      "(select public.dispatch_viewer_open())",
@@ -49,8 +50,6 @@ func (v RowSecurityViewer) whileAllPublic(column string) string {
 	return "(" + column + " is not null and " + v.AllPublic + ") or "
 }
 
-// seesProject is whether the reader sees the project of a row. PostgreSQL makes a hash table of the subquery, and would
-// compare a row with each entry of an array. The cast lets a caller give a bare parameter, whose type unnest cannot tell.
 func (v RowSecurityViewer) seesProject(key string) string {
 	if v.FewRows {
 		return v.whileAllPublic(key) + key + " = any((" + v.Projects + ")::text[])"
@@ -58,9 +57,6 @@ func (v RowSecurityViewer) seesProject(key string) string {
 	return v.whileAllPublic(key) + key + " in (select unnest((" + v.Projects + ")::text[]))"
 }
 
-// seesProjects is whether the reader sees every project that a row lists. A null in the list stands for a project that
-// is not known, and ?& passes over it. The subquery names no column of the row, or the policy of a partitioned table
-// could not be copied onto a partition.
 func (v RowSecurityViewer) seesProjects(keys string) string {
 	if v.FewRows {
 		return v.whileAllPublic(keys) + keys + " <@ (" + v.Projects + ")::text[]"
@@ -305,9 +301,6 @@ type RowSecurityMigration struct {
 	Down string
 }
 
-// contentStampedLater are the tables whose stamp needs what a later migration makes, and which that migration stamps.
-// Until then their rows get no keys, and the key fill finds them. It would pass over a row with the keys of an earlier
-// stamp.
 var contentStampedLater = append(slices.Clone(retainedDocumentRevisionTables), "issue_sessions", "search_coverage_issues")
 
 func dropStampSQL(name string) string {
@@ -331,7 +324,6 @@ func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
 	if err != nil {
 		return nil, err
 	}
-	// This stage has the same text on every branch. The joined stage installs the guarded form.
 	goingLocks, err := rowSecurityGoingLocks(classes, false)
 	if err != nil {
 		return nil, err
@@ -357,18 +349,12 @@ const (
 	contentStampsHeader    = "-- Stored content keys are stamped and propagated only after all protection columns exist.\nset local lock_timeout = '500ms';\n"
 )
 
-// contentReplacedFunctions had triggers before the content stamps.
 var contentReplacedFunctions = []string{"comment_list_marks_guard", "comment_side_table_watermark", "comment_watermarks_guard", "comments_watermark"}
 
-// contentStampedAlone are the tables whose writers seldom leave them free at one moment, so that a lock on every table at
-// once is refused again and again. Their triggers may come after those of a table that takes its keys from them: beside a
-// parent without keys a stamp stores none, and the key fill, which starts after the last migration, fills both.
 var contentStampedAlone = []string{
 	"doc_updates", "document_block_versions", "embedding_window_states", "embeddings", "events", "search_items", "write_suggestions",
 }
 
-// contentStamps takes the triggers out before the split: a trigger stands behind its function, whose part would take it
-// along. alone holds the triggers of each table of contentStampedAlone.
 func contentStamps(sql string) (functions, triggers string, alone map[string]string) {
 	var installed strings.Builder
 	alone = map[string]string{}

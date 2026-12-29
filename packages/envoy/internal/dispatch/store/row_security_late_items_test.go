@@ -15,7 +15,6 @@ type storedStatement struct {
 	args []any
 }
 
-// storeInOrder commits after every perTransaction statements.
 func storeInOrder(t *testing.T, database *Store, perTransaction int, statements ...storedStatement) {
 	t.Helper()
 	for batch := range slices.Chunk(statements, perTransaction) {
@@ -32,7 +31,6 @@ func storeInOrder(t *testing.T, database *Store, perTransaction int, statements 
 	}
 }
 
-// copiedItems holds an insert of each item whose insert gives its keys to the copies of its words.
 var copiedItems = map[string]struct{ table, insert string }{
 	"ask":     {"asks", `insert into asks (id, issue_key, author, question) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`},
 	"comment": {"comments", `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`},
@@ -41,8 +39,6 @@ var copiedItems = map[string]struct{ table, insert string }{
 	"message": {"messages", `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`},
 }
 
-// wholeTextKinds are the kinds of a row of embeddings that holds the whole text of an item. The check of the table still
-// admits them. No server writes one and no search reads one since the windows came, so none has an edge to its item.
 var wholeTextKinds = []string{"ask", "comment", "document", "message"}
 
 // TestACopyTakesTheKeysOfAnItemThatComesAfterIt stores a copy and then its item, in one transaction and in two. The copy
@@ -62,7 +58,6 @@ func TestACopyTakesTheKeysOfAnItemThatComesAfterIt(t *testing.T) {
 			for _, kind := range kinds[table] {
 				post, _, _ := strings.Cut(kind, "_")
 				item, passes := copiedItems[post]
-				// A version names its project itself, and one of a message without a project stays closed to everybody.
 				if !passes || table == "search_text_versions" && kind == "message" || table == "embeddings" && slices.Contains(wholeTextKinds, kind) {
 					continue
 				}

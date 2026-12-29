@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// keyFillTable is the setting by which a fill names the table that it fills.
 const keyFillTable = "dispatch.key_fill"
 
 var lookupHints = []struct {
@@ -34,8 +33,6 @@ var lookupHints = []struct {
 	{regexp.MustCompile(`^p\.kind = t\.to_kind and p\.id = t\.to_id$`), `t.to_kind <> 'value'`},
 }
 
-// lookupCondition puts the hints of an edge before its condition, because PostgreSQL can check conditions in the order in
-// which they are written.
 func lookupCondition(edges []RowSecurityParent) string {
 	conditions := make([]string, len(edges))
 	for index, edge := range edges {
@@ -259,7 +256,6 @@ func (l RowSecurityList) withoutUnfilled(step propagationStep, on string) string
 	return "(" + on + ") and not (" + l.unfilledRow(step.table, row) + ")"
 }
 
-// holdsOtherKeys is true for a row t of the table whose stored keys differ from the expected ones.
 func (l RowSecurityList) holdsOtherKeys(name, expected string) string {
 	columns := l.KeyColumns(name)
 	stored, given := make([]string, len(columns)), make([]string, len(columns))
@@ -269,8 +265,6 @@ func (l RowSecurityList) holdsOtherKeys(name, expected string) string {
 	return "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(given, ", ") + ") from (" + expected + ") expected)"
 }
 
-// readsNoKeys is whether the rows above a row of parent find their sources through its other columns, and take no keys
-// from it.
 func (l RowSecurityList) readsNoKeys(parent string, step propagationStep) bool {
 	return step.above && !slices.ContainsFunc(l[step.table].edges(), func(edge RowSecurityParent) bool { return edge.Table == parent })
 }
@@ -375,7 +369,6 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	}
 	readStarted := "started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null" + l.betweenWalks(parent, steps) + ");\n"
 	changed := changedColumns(passed)
-	// The rows below a parent whose keys never change need them at its insert alone.
 	passesUpdates := func(step propagationStep) bool { return step.above || l[parent].FixedKeys == "" }
 	var inserted, updated strings.Builder
 	if l[parent].ConversationFileLock {

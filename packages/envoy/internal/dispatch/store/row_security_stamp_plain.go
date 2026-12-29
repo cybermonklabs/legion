@@ -6,22 +6,15 @@ import (
 	"strings"
 )
 
-// plainStampSource is one source row of a stamp under every condition on the written row by which an edge names it.
 type plainStampSource struct {
 	table, join string
 	whens       []string
 	locked      bool
-	// absent, where it is set, is the condition on the written row under which this source need not be there.
-	absent string
-	// into is the variable that takes the source's project: own_project where the source is the row's own item, and
-	// target_project where the row names it. It is empty for a source that is read for its second projects alone.
-	into string
-	// gives, where it is set, is the condition on the written row under which into takes the project. A row can be read for
-	// its second projects under a wider one.
-	gives string
+	absent      string
+	into        string
+	gives       string
 }
 
-// anyOf is whether one of conditions holds, and is true where one of them always does.
 func anyOf(conditions []string) string {
 	if slices.Contains(conditions, "true") {
 		return "true"
@@ -33,10 +26,6 @@ func anyOf(conditions []string) string {
 	return strings.Join(terms, " or ")
 }
 
-// hasPlainStamp says whether the stamp of name has a short way (plainStampSQL). It needs a link that takes its keys from
-// its sources alone: no writer, no source rule, no lock on a value, no copy of a target's project, and no marker of its
-// own but one for a source that is not found. A link of rows that are always the deployment's has none either, since
-// those hold no project.
 func (l RowSecurityList) hasPlainStamp(name string) bool {
 	table := l[name]
 	return table.GenericPlanStamp && table.Class == RowSecurityLink && table.EachTarget && !table.Writer && !table.TargetOnly &&
@@ -50,8 +39,6 @@ func (l RowSecurityList) hasPlainStamp(name string) bool {
 		})
 }
 
-// marksMissingSource is whether marker is only for a row t whose source is not found: none of its parents, or one that
-// every row names. A row that found its sources never takes such a marker.
 func (t RowSecurityTable) marksMissingSource(marker string) bool {
 	when := " and " + t.markerWhen(marker)
 	return strings.HasSuffix(when, " and "+noneOf(t.Parents)) || slices.ContainsFunc(t.edges(), func(edge RowSecurityParent) bool {
@@ -60,21 +47,6 @@ func (t RowSecurityTable) marksMissingSource(marker string) bool {
 	})
 }
 
-// plainStampSQL is the short way of the stamp of name, and empty for a stamp that has none. It gives a new row its keys
-// where every source that the row names is there once, is filled, and holds one project with no owner, no second project
-// and no marker. It leaves a row whose source has no keys to the key fill (withoutKeysSQL). At any other doubt the full way
-// judges the row from the start.
-//
-// The keys that the full way puts together in one statement of many subqueries are then plain: the project of the row's
-// own item, and as its target the project of the item that it names, which can be another one. An item and its node are
-// two sources, and where their projects differ the full way knows which of them counts.
-//
-// The short way takes the locks of the full way in the full way's order, so what it leaves to the full way finds those
-// locks held. It reads each source in the statement after its lock: a project is no key column, so a statement with for key
-// share waits for its change and still answers with the row from before it.
-//
-// The node of an artifact has the artifact's address, so a row that names a document by its id finds no node. The full way
-// takes the keys from the artifact alone there, and so does the short way, which has to find that artifact.
 func (c *stampSourceCache) plainStampSQL() (string, error) {
 	l, name := c.classes, c.name
 	if !l.hasPlainStamp(name) {
@@ -163,7 +135,6 @@ func (c *stampSourceCache) plainStampSQL() (string, error) {
 	return sql.String(), nil
 }
 
-// placePlainSource says whose project a source gives a row of name.
 func (l RowSecurityList) placePlainSource(name string, source *plainStampSource) error {
 	whens := func(edges []RowSecurityParent) ([]string, error) {
 		var found []string
@@ -204,8 +175,6 @@ func (l RowSecurityList) placePlainSource(name string, source *plainStampSource)
 	return nil
 }
 
-// plainSourceSQL locks and reads one source row of a written row of name, and leaves the short way unless the source is
-// plain.
 func (l RowSecurityList) plainSourceSQL(name string, source plainStampSource) (string, error) {
 	above := l[source.table]
 	order, err := l.rowOrder(source.table)
@@ -257,7 +226,6 @@ func (l RowSecurityList) plainSourceSQL(name string, source plainStampSource) (s
 		judged = fmt.Sprintf("  exit plain when source_plain is not true or source_project <> coalesce(%[1]s, source_project);\n  %[1]s := source_project;\n", source.into)
 	}
 	if source.absent != "" {
-		// A node that is there without keys reads like one that is not, but it is a doubt. Only found tells them apart.
 		judged = "  if found or (" + source.absent + ") is not true then\n" + judged + "  end if;\n"
 	}
 	sql.WriteString(judged)
@@ -267,28 +235,16 @@ func (l RowSecurityList) plainSourceSQL(name string, source plainStampSource) (s
 	return sql.String(), nil
 }
 
-// withoutKeysSQL ends the insert of a row of name at a source that has no keys, while the fill of name has not begun. The
-// row then stands like one from before its table had keys, and that fill gives it what the full way would give now. Mostly
-// that is no targets either, at a much higher price for each row. Where another source is not found, it is a marker.
-//
-// The source is locked, so its first keys wait until the row is committed. The propagation reads which fills have begun
-// after that wait, so either it reaches the row or the fill still has to come.
-//
-// Once the fill has begun, the full way decides. It keeps the project that one of the sources gives, and that has to stay:
-// a row without a project is open to every full member, even where something is private.
 func (l RowSecurityList) withoutKeysSQL(name string) string {
 	var none strings.Builder
 	for _, column := range l.KeyColumns(name) {
 		fmt.Fprintf(&none, "      new.%s := null;\n", column)
 	}
-	// The query stands in an if of its own, so that a row whose sources hold keys never runs it.
 	return "  if found and source_project is null and source_plain is null then\n" +
 		"    if not exists (select from public.key_fills fill where fill.table_name = '" + name + "' and fill.started_at is not null) then\n" +
 		none.String() + "      return new;\n    end if;\n  end if;\n"
 }
 
-// namesOneRow is whether join holds every column of a table's key order to a value of the written row, so that at most
-// one row meets it.
 func namesOneRow(join string, order []string) bool {
 	terms := conjuncts(join)
 	return !slices.ContainsFunc(order, func(column string) bool {

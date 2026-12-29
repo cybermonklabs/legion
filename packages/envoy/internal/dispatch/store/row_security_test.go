@@ -104,7 +104,6 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 			continue
 		}
 		missing := slices.DeleteFunc(RowSecurityClasses.KeyColumns(name), func(column string) bool { return slices.Contains(relation.Columns, column) })
-		// The columns of a surface can come with an earlier release than its triggers.
 		early := len(missing) == 0 && table.Surface != "" && !table.Activated
 		if table.TargetOnly {
 			if !table.Unkeyed {

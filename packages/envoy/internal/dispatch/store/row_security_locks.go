@@ -12,9 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// lockAtOnce takes each of tables or none, and never waits. A migration that waits for one table while it holds another
-// can end a person's save as a deadlock. The first two are the ones that most saves write, so an attempt beside a save
-// ends before it holds many. A partitioned table brings each partition that exists by then, so none is named.
 func lockAtOnce(mode string, tables []string) string {
 	leading := []string{"events", "artifacts"}
 	ordered := slices.Clone(tables)
@@ -41,9 +38,6 @@ var (
 	functionStart    = regexp.MustCompile(`(?m)^(create|alter) (?:or replace )?function (?:public\.)?(\w+)`)
 )
 
-// functionsAhead splits sql into the functions that it adds, each with the rights that follow it, and the rest, for the
-// next file. A try of the locks that is refused then makes none of them again. A function that sql alters, or that replaced
-// names, stays in the rest: a trigger that stands already would run its new form before the change that the form goes with.
 func functionsAhead(sql string, replaced []string) (added, rest string) {
 	starts := functionStart.FindAllStringSubmatchIndex(sql, -1)
 	if len(starts) == 0 {
@@ -64,10 +58,6 @@ func functionsAhead(sql string, replaced []string) (added, rest string) {
 	return added, rest
 }
 
-// triggersAtOnce opens sql with one lock on the tables of its triggers and puts the triggers last, so that a try which is
-// refused has done nothing. The tables stay locked while sql makes its functions, so split many of them off first
-// (functionsAhead). The rest of sql must lock no table that exists before it. Render every other change of sql first: the
-// lock names the tables of the triggers that sql then holds.
 func triggersAtOnce(sql string) string {
 	var tables []string
 	var triggers strings.Builder
@@ -92,8 +82,6 @@ func (l RowSecurityList) partitioned(name string) bool {
 	return false
 }
 
-// readsStopped renders sql, which stops the reads of tables, in one of the two forms that a migration has. One table can
-// wait: nothing else is held meanwhile. Several tables, or one with partitions, are taken at once.
 func (l RowSecurityList) readsStopped(wait string, tables []string, sql string) string {
 	if len(tables) == 1 && !l.partitioned(tables[0]) {
 		return "set local lock_timeout = '" + wait + "';\n" + sql
@@ -103,19 +91,12 @@ func (l RowSecurityList) readsStopped(wait string, tables []string, sql string) 
 
 const migrationVersion = "20060102150405"
 
-// tableStage is a step of a schema change that stops the reads, or the writes, of each table that it changes. A busy table, a
-// partitioned one and a view each have a file of their own: the first has the version First, and each next one, in the
-// order of busy_tables.txt, a version one second later. The other tables share the file with the version Other, if the
-// stage has one.
 type tableStage struct {
 	Step, First, Other string
-	// Wait is the lock_timeout of a file that locks one table. Each later request for the table queues behind the wait.
-	Wait string
-	// About says of one table, %s, what its file does, and AboutOther what the shared file does.
-	About, AboutOther string
+	Wait               string
+	About, AboutOther  string
 }
 
-// tableMigrations renders the files of stage from the SQL of each table. A partition stands in the file of its table.
 func (l RowSecurityList) tableMigrations(stage tableStage, parts map[string]string) ([]RowSecurityMigration, error) {
 	first, err := time.Parse(migrationVersion, stage.First)
 	if err != nil {

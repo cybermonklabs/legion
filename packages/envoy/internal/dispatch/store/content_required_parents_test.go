@@ -12,7 +12,6 @@ import (
 
 const missingSourceProject = "SEEDB"
 
-// storeMissingSource holds, for each table of sources, an insert of the row that the id $1 names, in missingSourceProject.
 var storeMissingSource = map[string]string{
 	"artifacts": `insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1, 'SEEDB', 'stored-later', 'Stored later', 'doc', '{"kind":"user","id":"carol"}')`,
@@ -240,8 +239,6 @@ func TestRetainedSpecMarksRequireExactIssueHistory(t *testing.T) {
 	contentRequiredParentVisible(t, database, "search_text_versions_spec", "SEEDA", 1)
 }
 
-// missingSourceClosesRow runs statement, which leaves a row of table that names a missing source, then source, which stores
-// it under id, and takes both back. fresh empties the table before.
 func missingSourceClosesRow(t *testing.T, database *Store, table, source, id string, fresh bool, statement string, values ...any) {
 	t.Helper()
 	relation := pgx.Identifier{"public", table}.Sanitize()

@@ -9,7 +9,6 @@ import (
 
 const missingPost = "b9000000-0000-4000-8000-000000000009"
 
-// storedKeys is every key of a row of table as text: its home, its owner, its parties and its target projects.
 func storedKeys(t *testing.T, database *Store, table, where string) string {
 	t.Helper()
 	class := RowSecurityClasses[table]

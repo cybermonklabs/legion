@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// secondsOfItsOwn names the tables that store second projects of which the registry knows nothing, each with its reason.
 var secondsOfItsOwn = map[string]string{
 	"agent_sessions": "they are the projects that the session has written to, which its own writer keeps and its policy does not read",
 }

@@ -194,19 +194,14 @@ func rowSecurityLockBody(classes RowSecurityList, inputs []RowSecurityLockInput,
 	return body.String(), nil
 }
 
-// sessionLockInput stands for the sessions among the tables that an input can name.
 const sessionLockInput = "sessions"
 
-// rowSecurityLockJoin is one condition by which the rows of an input name rows of a table, under every condition on the
-// input row alone that comes with it.
 type rowSecurityLockJoin struct {
 	table int
 	on    string
 	whens []string
 }
 
-// candidateSQL is the keys of the rows of table that rows names by the join. The guarded form joins each different value
-// of the columns that name a row once: a save of a long document names one node by many rows.
 func (j rowSecurityLockJoin) candidateSQL(table rowSecurityLockTable, rows string, guarded bool) (string, error) {
 	keys := make([]string, len(table.order))
 	for index, column := range table.order {
@@ -232,7 +227,6 @@ func (j rowSecurityLockJoin) candidateSQL(table rowSecurityLockTable, rows strin
 	return "select " + strings.Join(keys, ", ") + " from (select distinct " + strings.Join(naming, ", ") + " from " + from + ") t join " + relation, nil
 }
 
-// rowSecurityLockGuardsSQL reads every input once, and says for each table whether a row can name a row of it.
 func rowSecurityLockGuardsSQL(guards []string, inputs []RowSecurityLockInput, named []map[string][]string) string {
 	variables, any := make([]string, len(guards)), make([]string, len(guards))
 	for index, guard := range guards {
@@ -256,8 +250,6 @@ func rowSecurityLockGuardsSQL(guards []string, inputs []RowSecurityLockInput, na
 	return "  select " + strings.Join(any, ", ") + "\n  into " + strings.Join(variables, ", ") + "\n  from (\n" + strings.Join(arms, "\n    union all\n") + "\n  ) input;\n"
 }
 
-// rowSecurityLockReach is the condition on an input row t without which when and on join it to no row p. It leaves out
-// what of on it cannot decide from t, so it never excludes a row that they join.
 func rowSecurityLockReach(when, on string) (string, error) {
 	tree, err := pgquery.Parse("select where " + on)
 	if err != nil {
