@@ -97,7 +97,7 @@ func (p *planner) intent() (intent, error) {
 	}
 	for _, key := range p.unknown {
 		if found.yes("key:" + key) {
-			return intent{}, ask("I cannot find %s. Which issue do you mean?", key)
+			return intent{}, askError{Unfound(key)}
 		}
 	}
 	asked := intent{

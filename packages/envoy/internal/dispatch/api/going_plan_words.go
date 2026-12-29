@@ -7,7 +7,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -15,6 +18,8 @@ import (
 const (
 	goingRowRefusedWords   = "Dispatch refused this change."
 	goingRowUnwrittenWords = "Dispatch failed while it wrote this change, and did not make it."
+	goingKeptRefusedWords  = "kept; Dispatch refused to reverse it"
+	goingKeptLoopWords     = "kept; putting the blocker back would make issues wait on each other in a loop"
 )
 
 var (
@@ -22,30 +27,37 @@ var (
 	goingWordsProject = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}\b`)
 )
 
-func (b *planBackend) readableReply(ctx context.Context, reply, words string) (string, error) {
-	typed := strings.ToUpper(words)
-	typedIssues, typedProjects := goingWordsKey.FindAllString(typed, -1), goingWordsProject.FindAllString(typed, -1)
-	issues := slices.DeleteFunc(goingWordsKey.FindAllString(reply, -1), func(key string) bool { return slices.Contains(typedIssues, key) })
-	projects := slices.DeleteFunc(goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(reply, " "), -1),
-		func(key string) bool { return slices.Contains(typedProjects, key) })
-	titles, err := b.visibleTitles(ctx, issues)
+func (b *planBackend) namesHidden(ctx context.Context, typed string, texts []string) ([]bool, error) {
+	named := make([][]string, len(texts))
+	var issues, projects []string
+	for at, words := range texts {
+		keys := goingWordsKey.FindAllString(strings.ToUpper(words), -1)
+		others := goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(words, " "), -1)
+		issues, projects = append(issues, keys...), append(projects, others...)
+		named[at] = append(keys, others...)
+	}
+	hides := make([]bool, len(texts))
+	if len(issues) == 0 && len(projects) == 0 {
+		return hides, nil
+	}
+	slices.Sort(issues)
+	slices.Sort(projects)
+	rows, err := b.q.Query(ctx, `select k.key from unnest($1::text[]) as k(key) where `+access.IssueKeyHiddenClause("k.key", "$3")+`
+		union all select p.key from projects p where p.key = any($2::text[]) and not `+access.ProjectClause("p.key", "$3"),
+		slices.Compact(issues), slices.Compact(projects), b.visibility)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	for _, key := range issues {
-		if _, visible := titles[key]; !visible {
-			return "", nil
-		}
+	hidden, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
 	}
-	if len(projects) == 0 {
-		return reply, nil
+	for at, words := range texts {
+		hides[at] = slices.ContainsFunc(named[at], func(key string) bool { return slices.Contains(hidden, key) }) &&
+			!slices.ContainsFunc(goingWordsKey.FindAllString(strings.ToUpper(typed), -1),
+				func(key string) bool { return words == changeplan.Unfound(key) })
 	}
-	var hidden bool
-	if err := b.q.QueryRow(ctx, `select exists (select from projects p where p.key = any($1::text[]) and not `+
-		access.ProjectClause("p.key", "$2")+`)`, projects, b.visibility).Scan(&hidden); err != nil || hidden {
-		return "", err
-	}
-	return reply, nil
+	return hides, nil
 }
 
 func (b *planBackend) tell(ctx context.Context, plan *goingplan.Plan) error {

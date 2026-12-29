@@ -22,6 +22,12 @@ type Frame struct {
 	Data     []byte
 }
 
+// HoldsWords reports whether the frame can hold words about an issue or a project, which are not for
+// every later reader of the run. Plan, row and end frames hold numbers, states and fixed reasons.
+func (f Frame) HoldsWords() bool {
+	return f.Name != framePlan && f.Name != frameRow && f.Name != frameEnd
+}
+
 // Frames reads the run's state and up to FrameBatch frames after the cursor in one snapshot.
 // A terminal state cannot be observed before the frames of the transaction that ended it.
 func Frames(ctx context.Context, pool *store.Pool, id, login string, after int64) (string, []Frame, error) {
