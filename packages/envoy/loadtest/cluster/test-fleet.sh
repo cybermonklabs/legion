@@ -135,3 +135,48 @@ jq -e 'all(.[]; [.pods[].pod] == ["dispatch-a1", "dispatch-a2", "dispatch-a3"]) 
   fail "item 4's periods do not hold the three servers: $(cat "$fake/kept-periods.json" 2>/dev/null)"
 pass "a shape run on three servers starts the three, stops them all after the measured step and starts and stops the three again for item 2; it follows each one's log in both and names the three in pods.json, layout.json and item 4's periods"
 }
+
+readonly serving_mark='/work/loadgen copy-fills -mark-serving'
+
+image_migrated_setup() {
+  replay_mix_setup "$1"
+  jq '.copy_image_migrated = true' "$run_dir/state.json" >"$run_dir/state.new" && mv -- "$run_dir/state.new" "$run_dir/state.json"
+}
+
+part_fleet_marked() {
+
+local sha_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa sha_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+local dep_a=dispatch-aaaaaaaaaaaa dep_b=dispatch-bbbbbbbbbbbb started named problems=""
+export FAKE_MIGRATE_IMAGE
+FAKE_MIGRATE_IMAGE=$(image_digest_of "$sha_a")
+image_migrated_setup "$tmp/root-fleet-marked"
+run_cluster replay-mix --namespace "$ns" fm --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --fleet "$sha_a:1,$sha_b:2"
+((RC == 0)) || fail "replay-mix --fleet on an image-migrated copy exited $RC: $(cat "$tmp/out")"
+started=$(awk -v b="$(rline 'scale deployment dispatch --replicas 0')" -v m="$serving_mark" 'NR <= b { next } /run -source mix/ { exit } index($0, m) { print "mark" }
+  match($0, /scale deployment dispatch-[0-9a-f]+ --replicas [0-9]+/) { print substr($0, RSTART + 17, RLENGTH - 17) }' "$fake/kubectl.log")
+[ "$started" = "$(printf '%s\n' mark "$dep_a --replicas 1" mark "$dep_b --replicas 2")" ] ||
+  problems+="--fleet did not mark the copy and start a build, for each of its two builds in order, but: ${started//$'\n'/, }"$'\n'
+named=$(sed -n 's/^.*--fleet: build \(dispatch-[0-9a-f]*\) is the image .* at \([0-9]*\) replica(s)$/\1 \2/p' "$tmp/out")
+[ "$named" = "$dep_a 1"$'\n'"$dep_b 2" ] || problems+="--fleet did not name its two builds in order, but: ${named//$'\n'/, }"$'\n'
+[ -z "$problems" ] || fail "${problems%$'\n'}"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after replay-mix --fleet on an image-migrated copy exited $RC: $(cat "$tmp/out")"
+pass "on an image-migrated copy, whose mark before a server starts is a kubectl exec -i that reads its input to the end, replay-mix --fleet marks, starts and names each of its two builds in order"
+}
+
+part_rollout_marked() {
+
+local arms
+image_migrated_setup "$tmp/root-rollout-marked"
+run_cluster replay-mix --namespace "$ns" rm --mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m \
+  --rollout-at 20s --to-commit dddddddddddddddddddddddddddddddddddddddd --kill-at 40s --kill dispatch-pod
+((RC == 0)) || fail "replay-mix --rollout-at and --kill-at on an image-migrated copy exited $RC: $(cat "$tmp/out")"
+[ -n "$(kline_after "$(rline 'run -source mix')" "$serving_mark")" ] || fail "--rollout-at rolled an image-migrated copy's servers with no mark"
+arms=$(grep -oE -- '--rollout-at rolled|--kill-at deleted the dispatch-pod pod [^ ]+' "$tmp/out") || true
+[ "$arms" = $'--rollout-at rolled\n--kill-at deleted the dispatch-pod pod dispatch-5d9c' ] ||
+  fail "--kill-at did not fire after --rollout-at's roll marked the copy; the arms that fired: ${arms//$'\n'/, }"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after replay-mix --rollout-at on an image-migrated copy exited $RC: $(cat "$tmp/out")"
+pass "on an image-migrated copy, whose mark before a server starts is a kubectl exec -i that reads its input to the end, replay-mix --rollout-at leaves the --kill-at after it to fire"
+}
