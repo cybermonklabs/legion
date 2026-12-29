@@ -585,14 +585,6 @@ go_control_run_test(
     filter = "TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents/aggregate",
     library = ":cipherd_lib",
     message = "the startup aggregate",
-    # The mutant never closes the aggregate's done channel, so the run ends when testwait gives up, at
-    # three quarters of -test.timeout: 20 s ends it about 15 s in, where the default ended it after 40 s.
-    test_args = [
-        "-test.run=^TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents$/^aggregate$",
-        "-test.v",
-        "-test.count=1",
-        "-test.timeout=20s",
-    ],
     patch = "controls/entry16-judge/lose-startup-aggregate-clock.patch",
     services = [],
     tags = [
@@ -601,6 +593,14 @@ go_control_run_test(
         "no-test-services",
     ],
     test = ":cipherd_judge_timeout_controls_test",
+    # The mutant never closes the aggregate's done channel, so the run ends when testwait gives up, at
+    # three quarters of -test.timeout: 20 s ends it about 15 s in, where the default ended it after 40 s.
+    test_args = [
+        "-test.run=^TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents$/^aggregate$",
+        "-test.v",
+        "-test.count=1",
+        "-test.timeout=20s",
+    ],
 )
 
 # keep
@@ -612,13 +612,6 @@ go_control_run_test(
     filter = "TestTheStartupAggregateStillOwnsTheAccessAccountPhase",
     library = ":cipherd_lib",
     message = "the aggregate to cancel its access-account phase",
-    # As in control_entry16_a1_startup_aggregate_judge_phase_run, the run ends when testwait gives up.
-    test_args = [
-        "-test.run=^TestTheStartupAggregateStillOwnsTheAccessAccountPhase$",
-        "-test.v",
-        "-test.count=1",
-        "-test.timeout=20s",
-    ],
     patch = "controls/entry16-judge/lose-startup-aggregate-clock.patch",
     services = [],
     tags = [
@@ -627,6 +620,13 @@ go_control_run_test(
         "no-test-services",
     ],
     test = ":cipherd_judge_timeout_controls_test",
+    # As in control_entry16_a1_startup_aggregate_judge_phase_run, the run ends when testwait gives up.
+    test_args = [
+        "-test.run=^TestTheStartupAggregateStillOwnsTheAccessAccountPhase$",
+        "-test.v",
+        "-test.count=1",
+        "-test.timeout=20s",
+    ],
 )
 
 # keep
