@@ -254,21 +254,39 @@ func TestAKeptLaneCursorTheLeaderCannotServeIsAnErrorNotTheZeroCursor(t *testing
 
 func TestADirectSendRecordWaitReadsTheEndOnceNearItsDeadline(t *testing.T) {
 	t.Parallel()
-	s := newUnreadableStream(t)
+	fake := clocktest.New(time.Now())
+	s := newUnreadableStream(t, bus.WithClock(fake))
 	const session, wait = "ses_direct_unreadable", time.Second
 	message, requestKey, replyToken := uuid.NewString(), uuid.NewString(), rand.Text()
 	subject := bus.DirectSendReceiptPrefix + "origin." + session + "." + message + ".1"
 	s.store(t, subject, 1)
 	s.reads.Fail(bustest.LastRead, subject, -1)
-	ctx, cancel := context.WithTimeout(testwait.Context(t), wait)
+	ctx, cancel := fake.WithTimeout(testwait.Context(t), wait)
 	defer cancel()
+	end := fake.Now().Add(wait)
+	s.reads.Before(func(r bustest.StoredRead) {
+		if r.Kind != bustest.LastRead || r.Subject != subject {
+			return
+		}
+		if r.NoHeader {
+			if left := end.Sub(fake.Now()); left <= 0 || left > 250*time.Millisecond {
+				t.Errorf("an end read of the record had %s of the logical deadline left; want more than 0 and at most 250 ms", left)
+			}
+			return
+		}
+		fake.Advance(25 * time.Millisecond)
+	})
 	started := time.Now()
-	_, _, err := s.client.DirectSendReceivedAt(ctx, session, message, 1, requestKey, replyToken)
+	at, eventID, err := s.client.DirectSendReceivedAt(storedWaitDeadline{Context: ctx, clock: fake, end: end}, session, message, 1, requestKey, replyToken)
 	took := time.Since(started).Round(time.Millisecond)
 	if !errors.Is(err, bus.ErrUnreadableSubject) {
-		t.Fatalf("the wait for an origin record the leader lists but cannot read answered %v after %s; want bus.ErrUnreadableSubject from its end read near the %s deadline", err, took, wait)
+		t.Fatalf("the wait for an origin record the leader lists but cannot read answered %v after %s wall time; want bus.ErrUnreadableSubject from its end read near the %s logical deadline", err, took, wait)
 	}
-	var polls, ends, last int
+	if !at.IsZero() || eventID != "" {
+		t.Fatalf("the unreadable origin record answered %v, %q; want no handling time or event ID", at, eventID)
+	}
+	var polls, ends int
+	lastEnd := false
 	for i, r := range s.reads.Reads() {
 		if r.Kind != bustest.LastRead || r.Subject != subject {
 			continue
@@ -276,15 +294,18 @@ func TestADirectSendRecordWaitReadsTheEndOnceNearItsDeadline(t *testing.T) {
 		if r.NoHeader {
 			ends++
 		} else {
+			if ends != 0 {
+				t.Fatalf("read %d polled the record after %d end reads; want the unreadable end to answer at once", i, ends)
+			}
 			polls++
 		}
-		last = i
+		lastEnd = r.NoHeader
 		if r.NoHeader && polls < 4 {
 			t.Fatalf("read %d of the record, at poll %d, read the subject's end; want only single reads until 250 ms or less of the deadline is left", i, polls)
 		}
 	}
-	if ends != 2 || polls < 4 || !s.reads.Reads()[last].NoHeader {
-		t.Fatalf("the wait sent %d single reads and %d end reads of the record in %s, the last an end read %t; want single reads every poll and the end read twice, near the deadline, after which the unreadable record answers at once", polls, ends, took, s.reads.Reads()[last].NoHeader)
+	if ends != 2 || polls < 4 || !lastEnd {
+		t.Fatalf("the wait sent %d single reads and %d end reads of the record in %s wall time, the last an end read %t; want single reads every poll and the end read twice, near the deadline, after which the unreadable record answers at once", polls, ends, took, lastEnd)
 	}
 }
 

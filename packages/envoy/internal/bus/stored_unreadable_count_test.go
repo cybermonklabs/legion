@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -168,6 +169,107 @@ func TestEachStoredReadTheLeaderCannotServeLogsOneErrorLine(t *testing.T) {
 	}
 }
 
+func TestAConsumerFirstOwnMessageReadNamesItsKnownSessionAcrossProjects(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run(string(mode), func(t *testing.T) {
+			s := newUnreadableStream(t)
+			registry := metrics.New()
+			logs := &loggedLines{}
+			logger := slog.New(slog.NewJSONHandler(logs, nil))
+			consumers, err := bus.ConnectSessionConsumers([]string{s.reads.URL()}, 0, logger,
+				bus.WithConsumerNames(mode), bus.WithLogger(logger),
+				bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), "listener"))
+			if err != nil {
+				t.Fatalf("connect session consumers: %v", err)
+			}
+			t.Cleanup(consumers.Close)
+			ctx := testwait.Context(t)
+			if mode == consumernames.ModeFresh {
+				conn := s.client.Connection()
+				if _, err := consumernames.CreateSessionBucket(ctx, conn, bus.ConnRequester{Conn: conn}, 1,
+					consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+					t.Fatalf("create the selection bucket: %v", err)
+				}
+			}
+			const session = "ses_first_own_project"
+			const legacy = "notifications.agent.ses_first_own_project"
+			const subject = "notifications.agent.PRIV.ses_first_own_project"
+			const query = "notifications.agent.*.ses_first_own_project"
+			first := s.store(t, subject, 1)[0]
+			s.reads.Fail(bustest.NextRead, query, -1)
+			start, err := consumers.Ensure(ctx, session, []string{legacy}, 0)
+			requireUnreadable(t, "the consumer's first own message", start.StartSeq, err, query)
+			if start.Created {
+				t.Errorf("the unreadable first own message created a consumer: %+v", start)
+			}
+			reads := s.reads.Reads()
+			if readsOf(reads, bustest.NextRead, legacy) != 1 ||
+				readsOf(reads, bustest.NextRead, query) != 2 ||
+				readsOf(reads, bustest.LastRead, query) != 2 {
+				t.Errorf("the consumer's empty legacy lane and unreadable project lane produced reads %+v; want one legacy next, two project nexts and two project end reads", reads)
+			}
+			for _, read := range reads {
+				if read.Subject == legacy && read.Unread {
+					t.Errorf("the legacy lane was faulted rather than empty: %+v", read)
+				}
+				if read.Kind == bustest.LastRead && read.Subject == query && !read.NoHeader {
+					t.Errorf("the project end read asked for a full message: %+v", read)
+				}
+			}
+			lines := logs.unreadable(t)
+			want := unreadableLine{
+				Level: "ERROR", Stream: bus.Stream, Subject: query, Kind: "agent", SessionID: session,
+				Read: "next", FromSequence: 1, NewestSequence: first, Writer: "listener_session",
+			}
+			if len(lines) != 1 || lines[0] != want {
+				t.Errorf("the consumer's project read logged %+v; want one ERROR naming its known session:\n%+v", lines, want)
+			}
+			requireListenerUnreadableMetrics(t, registry, 1, 0)
+
+			s.reads.Fail(bustest.NextRead, query, 1)
+			start, err = consumers.Ensure(ctx, session, []string{legacy}, 0)
+			if err != nil || !start.Created || start.StartSeq != first {
+				t.Errorf("a first own message whose second read recovers = %+v, %v; want a consumer created at %d", start, err, first)
+			}
+			s.reads.Heal()
+			if lines := logs.unreadable(t); len(lines) != 1 {
+				t.Errorf("the recovered consumer start left %d persistent ERROR lines; want only the first one", len(lines))
+			}
+			requireListenerUnreadableMetrics(t, registry, 1, 0)
+		})
+	}
+}
+
+func requireListenerUnreadableMetrics(t *testing.T, registry *metrics.Registry, sessionCount, roleCount int64) {
+	t.Helper()
+	reply := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(reply, httptest.NewRequest("GET", "/metrics", nil))
+	scrape := reply.Body.String()
+	for name, kind := range map[string]string{
+		"envoy_unreadable_subject_total": "counter",
+		"envoy_unreadable_subjects":      "gauge",
+	} {
+		if !strings.Contains(scrape, "# TYPE "+name+" "+kind+"\n") {
+			t.Errorf("the production metric handler serves no %s family %s:\n%s", kind, name, scrape)
+		}
+		var samples []string
+		for line := range strings.Lines(scrape) {
+			if strings.HasPrefix(line, name+"{") {
+				samples = append(samples, strings.TrimSuffix(line, "\n"))
+			}
+		}
+		want := []string{
+			fmt.Sprintf("%s{stream=%q,writer=%q} %d", name, bus.Stream, "listener_role", roleCount),
+			fmt.Sprintf("%s{stream=%q,writer=%q} %d", name, bus.Stream, "listener_session", sessionCount),
+		}
+		slices.Sort(samples)
+		if !slices.Equal(samples, want) {
+			t.Errorf("the production metric handler serves %q; want only the bounded stream/writer series %q", samples, want)
+		}
+	}
+}
+
 func TestUnreadableSubjectsGaugeMirrorsItsCounterWithoutCountingRecoveredReads(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
@@ -175,23 +277,7 @@ func TestUnreadableSubjectsGaugeMirrorsItsCounterWithoutCountingRecoveredReads(t
 	sessions := newUnreadableStream(t, bus.WithUnreadableSubjects(counter, "listener"))
 	requireMetrics := func(sessionCount, roleCount int64) {
 		t.Helper()
-		reply := httptest.NewRecorder()
-		registry.Handler().ServeHTTP(reply, httptest.NewRequest("GET", "/metrics", nil))
-		scrape := reply.Body.String()
-		for name, kind := range map[string]string{
-			"envoy_unreadable_subject_total": "counter",
-			"envoy_unreadable_subjects":      "gauge",
-		} {
-			if !strings.Contains(scrape, "# TYPE "+name+" "+kind+"\n") {
-				t.Errorf("the production metric handler serves no %s family %s:\n%s", kind, name, scrape)
-			}
-			for writer, want := range map[string]int64{"listener_session": sessionCount, "listener_role": roleCount} {
-				line := fmt.Sprintf("%s{stream=%q,writer=%q} %d", name, bus.Stream, writer, want)
-				if !slices.Contains(strings.Split(scrape, "\n"), line) {
-					t.Errorf("the production metric handler lacks %s:\n%s", line, scrape)
-				}
-			}
-		}
+		requireListenerUnreadableMetrics(t, registry, sessionCount, roleCount)
 	}
 	requireMetrics(0, 0)
 	ctx := testwait.Context(t)
@@ -401,6 +487,7 @@ func TestStoredHandoffOwnerRequiresAnExactSubjectAndNeverInfersWildcardIdentity(
 		{"tail session", "notifications.legion.infra.agents.ses_exact", "notifications.legion.infra.agents.>", "subject", "", "listener_session"},
 		{"shared wake", bus.LegionWakeTopic, bus.LegionWakeTopic, "subject", "", "listener_session"},
 		{"wildcard agent", "notifications.agent.ses_exact", "notifications.agent.*", "subject", "", "listener_session"},
+		{"unannotated project wildcard with literal session", "notifications.agent.PRIV.ses_exact", "notifications.agent.*.ses_exact", "subject", "", "listener_session"},
 		{"wildcard kept cursor", "notifications.envoy.kept.cursor.known-role", "notifications.envoy.kept.cursor.*", "subject", "", "listener_role"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
