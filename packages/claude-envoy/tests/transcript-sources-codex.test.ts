@@ -140,13 +140,14 @@ const NAMED: TranscriptSources = { kind: "sessions", sessions: [PARENT] }
 
 interface StartOptions {
   readonly hook?: boolean | undefined
+  readonly readUntil?: number
   readonly prepare?: (home: string, header: CodexRow) => Promise<unknown>
 }
 
 async function statedAtStart(
   source: string | null | undefined,
   write: (rollout: string, header: CodexRow) => Promise<unknown>,
-  { hook = true, prepare }: StartOptions = {},
+  { hook = true, prepare, readUntil = Number.POSITIVE_INFINITY }: StartOptions = {},
 ): Promise<TranscriptSources> {
   const { home, rolloutOf, rollouts, starts } = await codexHome("0.180.0")
   const [first] = starts
@@ -158,7 +159,9 @@ async function statedAtStart(
   await write(rollout, header)
   const thread = first.session_id
   return hook
-    ? stated(rollout, thread, source, () => codexSources({ home, rollout, source, thread }))
+    ? stated(rollout, thread, (kept) =>
+        codexSources({ home, kept, readUntil, rollout, source, thread }),
+      )
     : statedSources(readKeptSourcesSync(rollout), thread)
 }
 
@@ -170,7 +173,7 @@ const changed = (header: CodexRow, change: object): CodexRow => ({
 async function beginParent(home: string, header: CodexRow, change: object = {}): Promise<void> {
   const rollout = join(home, "sessions", `rollout-2026-12-28T00-00-00-${PARENT}.jsonl`)
   await writeRows(rollout, [changed(header, { id: PARENT, ...change }), TURN])
-  await stated(rollout, PARENT, "startup", async () => ({ complete: true, sessions: [] }))
+  await stated(rollout, PARENT, async () => ({ complete: true, sessions: [] }))
 }
 
 const FORKED = { forked_from_id: PARENT, history_base: { thread_id: PARENT } }
@@ -333,19 +336,31 @@ test.each(CODEX_PLACES)(
   },
 )
 
-test("a thread that is compacted or resumed goes on with a whole list", async () => {
-  const { home, rolloutOf, rollouts, starts } = await codexHome("0.180.0")
-  const [first] = starts
-  if (!first) throw new Error("the recording lacks a start")
-  const rollout = rolloutOf(first)
-  await writeRows(rollout, rollouts[first.rollout] ?? [])
-  const thread = first.session_id
-  for (const source of ["startup", "startup", "compact", "resume"]) {
-    expect(
-      await stated(rollout, thread, source, () => codexSources({ home, rollout, source, thread })),
-    ).toEqual(NONE)
-  }
-})
+test.each(["startup", "compact", "resume"])(
+  "a Codex thread goes on with a whole list at a later start with the source `%s`",
+  async (later) => {
+    const { home, rolloutOf, rollouts, starts } = await codexHome("0.180.0")
+    const [first] = starts
+    if (!first) throw new Error("the recording lacks a start")
+    const rollout = rolloutOf(first)
+    await writeRows(rollout, rollouts[first.rollout] ?? [])
+    const thread = first.session_id
+    for (const source of ["startup", later]) {
+      expect(
+        await stated(rollout, thread, (kept) =>
+          codexSources({
+            home,
+            kept,
+            readUntil: Number.POSITIVE_INFINITY,
+            rollout,
+            source,
+            thread,
+          }),
+        ),
+      ).toEqual(NONE)
+    }
+  },
+)
 
 test.each<[string, object]>([
   ["no release", { cli_version: undefined }],
@@ -365,6 +380,21 @@ test.each<[string, object]>([
       )
     expect(await begun("startup", {})).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
     expect(await begun("fork", FORKED)).toEqual(PARENT_ALONE)
+  },
+)
+
+test.each<[string, number, TranscriptSources]>([
+  ["is left", Number.POSITIVE_INFINITY, NAMED],
+  ["is over", 0, PARENT_ALONE],
+])(
+  "a Codex fork is proven only while the hook's time to read %s",
+  async (_time, readUntil, says) => {
+    const stated = await statedAtStart(
+      "fork",
+      (rollout, header) => writeRows(rollout, [changed(header, FORKED), TURN]),
+      { prepare: beginParent, readUntil },
+    )
+    expect(stated).toEqual(says)
   },
 )
 
@@ -435,8 +465,15 @@ test("a Codex fork whose parent cannot tell, or to which its client gave words b
     const rollout = rolloutOf(start)
     await writeRows(rollout, rows)
     const { session_id, source } = start
-    return stated(rollout, session_id, source, () =>
-      codexSources({ home, rollout, source, thread: session_id }),
+    return stated(rollout, session_id, (kept) =>
+      codexSources({
+        home,
+        kept,
+        readUntil: Number.POSITIVE_INFINITY,
+        rollout,
+        source,
+        thread: session_id,
+      }),
     )
   }
   expect(await begun(first, rollouts[first.rollout] ?? [])).toEqual(NONE)

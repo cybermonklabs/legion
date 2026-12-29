@@ -47,7 +47,6 @@ import {
 } from "@legion/pi-shared/jj-attribution"
 import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
-import { addsOnlyItsOwnWords } from "../src/claude-launch"
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
 import { claudeSources } from "../src/claude-transcript-sources"
 import { commandLine } from "../src/codex/codex-session-record"
@@ -64,6 +63,7 @@ import {
   keepTranscriptSources,
   pruneKeptSources,
   reportUnkeptSources,
+  SOURCES_READ_MS,
 } from "../src/transcript-sources"
 import { updateAnsweredMarked } from "../src/update-answered-marker"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
@@ -190,24 +190,21 @@ function replaceOnce(envFile: string, prefix: string, line: string): void {
   writeAtomically(envFile, lines.join("\n"))
 }
 
-const SOURCES_READ_MS = 4_000
-
 async function keepSources(
   input: z.infer<typeof OpenAsksInput>,
   previous: ServedBefore,
 ): Promise<void> {
   const { source, transcript_path: transcript } = input
   if (transcript === undefined) return
-  const launch = () => commandLine(process.ppid)
   await reportUnkeptSources(async () => {
     await keepTranscriptSources({
-      bringsNothing: () => addsOnlyItsOwnWords(launch()),
       session: configuredValue(process.env["ENVOY_SESSION_ID"]) ?? input.session_id,
-      source,
-      sources: () =>
+      sources: (kept) =>
         claudeSources({
+          claudeSession: input.session_id,
           configDir: dirname(dirname(dirname(transcript))),
-          launch,
+          kept,
+          launch: () => commandLine(process.ppid),
           previous,
           readUntil: performance.now() + SOURCES_READ_MS,
           source,

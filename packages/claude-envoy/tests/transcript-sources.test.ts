@@ -4,7 +4,6 @@ import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/pr
 import { dirname, join, resolve } from "node:path"
 import { type TranscriptSources, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { addsOnlyItsOwnWords } from "../src/claude-launch"
 import { claudeSources, claudeTranscriptSources } from "../src/claude-transcript-sources"
 import {
   readSessionHandoff,
@@ -12,11 +11,7 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
-import {
-  keepTranscriptSources,
-  readKeptSourcesSync,
-  statedSources,
-} from "../src/transcript-sources"
+import { readKeptSourcesSync, statedSources } from "../src/transcript-sources"
 import { waitFor } from "./channel-session-harness"
 import { type ReopenServer, startReopenServer, startSessionMod } from "./reopen-server"
 import { rowReleases } from "./row-release"
@@ -453,21 +448,18 @@ async function claudePlace(place: ClaudePlace): Promise<TranscriptSources> {
   const transcript = transcriptOf(NEW)
   const start = async (session: string, source: string | undefined, launch = claude()) => {
     const at = transcriptOf(session)
-    await keepTranscriptSources({
-      bringsNothing: () => addsOnlyItsOwnWords(launch),
-      session,
-      source,
-      sources: () =>
-        claudeSources({
-          configDir,
-          launch: () => launch,
-          previous: servedAs(session === NEW ? place.served : undefined),
-          readUntil: Number.POSITIVE_INFINITY,
-          source,
-          transcript: at,
-        }),
-      transcript: at,
-    })
+    await stated(at, session, (kept) =>
+      claudeSources({
+        claudeSession: session,
+        configDir,
+        kept,
+        launch: () => launch,
+        previous: servedAs(session === NEW ? place.served : undefined),
+        readUntil: Number.POSITIVE_INFINITY,
+        source,
+        transcript: at,
+      }),
+    )
   }
   const server = claudeTranscriptSources(configDir)
   await start(OTHER, "startup")
@@ -498,20 +490,19 @@ test("where only `ps` shows the arguments, a new Claude Code session is known an
   const [first, fork] = starts
   const shown = (source: string, line: string) =>
     claudeSources({
+      claudeSession: fork.session_id,
       configDir: config,
+      kept: undefined,
       launch: () => ({ line }),
       previous: { kind: "nothing" },
       readUntil: Number.POSITIVE_INFINITY,
       source,
       transcript: transcriptOf(fork.session_id),
     })
-  await keepTranscriptSources({
-    bringsNothing: () => true,
-    session: first.session_id,
-    source: "startup",
-    sources: async () => ({ complete: true, sessions: [] }),
-    transcript: transcriptOf(first.session_id),
-  })
+  await stated(transcriptOf(first.session_id), first.session_id, async () => ({
+    complete: true,
+    sessions: [],
+  }))
   await writeRows(transcriptOf(first.session_id), [{ uuid: "1", sessionId: first.session_id }])
 
   expect(await shown("startup", "claude --model opus Go on")).toEqual({
@@ -659,7 +650,7 @@ test("the server searches for a list until the transcript stands beside it, and 
   )
   if (one === undefined || two === undefined || three === undefined) throw new Error("no place")
   const keep = (transcript: string, complete: boolean, sessions: readonly string[]) =>
-    stated(transcript, NEW, "startup", async () => ({ complete, sessions }))
+    stated(transcript, NEW, async () => ({ complete, sessions }))
   await keep(one, true, [])
   const server = claudeTranscriptSources(configDir)
   expect(server(NEW, NEW)).toEqual(NONE)
@@ -673,10 +664,27 @@ test("the server searches for a list until the transcript stands beside it, and 
   expect(claudeTranscriptSources(configDir)(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
 })
 
+test("a row of a cloud session counts in a file that took the transcript's place, and after the transcript is lost", async () => {
+  const configDir = temporary()
+  const transcript = join(configDir, "projects", "-work", `${NEW}.jsonl`)
+  await stated(transcript, NEW, async () => ({ complete: true, sessions: [] }))
+  await writeRows(transcript, Array(10).fill(OWN_ROW))
+  const server = claudeTranscriptSources(configDir)
+  expect(server(NEW, NEW)).toEqual(NONE)
+
+  await writeRows(`${transcript}.new`, [CLOUD_ROW, ...Array(10).fill(OWN_ROW)])
+  await rename(`${transcript}.new`, transcript)
+  expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
+  await rm(transcript)
+  expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
+  await writeRows(transcript, [OWN_ROW])
+  expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
+})
+
 test("the server finds a row of a cloud session wherever its reads of the transcript end", async () => {
   const configDir = temporary()
   const transcript = join(configDir, "projects", "-work", `${NEW}.jsonl`)
-  await stated(transcript, NEW, "startup", async () => ({ complete: true, sessions: [] }))
+  await stated(transcript, NEW, async () => ({ complete: true, sessions: [] }))
   const mark = '"remoteSourced":true'
   const chunk = 1024 * 1024
   const row = (before: number) =>
@@ -712,7 +720,7 @@ test.each<[string, string, ServedBefore, readonly string[], readonly object[], r
   async (_transcript, source, previous, options, rows, named) => {
     const configDir = temporary()
     const transcriptOf = (id: string) => join(configDir, "projects", "-work", `${id}.jsonl`)
-    await stated(transcriptOf(OTHER), OTHER, "startup", async () => ({
+    await stated(transcriptOf(OTHER), OTHER, async () => ({
       complete: true,
       sessions: [],
     }))
@@ -720,7 +728,9 @@ test.each<[string, string, ServedBefore, readonly string[], readonly object[], r
     if (rows.length > 0) await writeRows(transcriptOf(NEW), rows)
     const judged = (readUntil: number) =>
       claudeSources({
+        claudeSession: NEW,
         configDir,
+        kept: undefined,
         launch: () => claude(...options),
         previous,
         readUntil,
@@ -798,32 +808,23 @@ test.each<[string, readonly string[], boolean]>([
   },
 )
 
-test.each(["resume", "fork"])(
-  "two hooks with the source `%s` on one transcript at one moment both keep their session",
-  async (source) => {
-    const transcript = join(temporary(), "one.jsonl")
-    const keep = (session: string) =>
-      keepTranscriptSources({
-        bringsNothing: () => true,
-        session,
-        source,
-        sources: async () => ({ complete: true, sessions: [] }),
-        transcript,
-      })
-    await keep("pod-0")
-    for (let round = 1; round <= 50; round += 1) {
-      await Promise.all([keep(`pod-a${round}`), keep(`pod-b${round}`)])
-      const kept = readKeptSourcesSync(transcript)
-      expect(kept?.complete).toBe(true)
-      expect(kept?.sessions).toHaveLength(2 * round + 1)
-    }
-  },
-)
+test("two hooks on one transcript at one moment both keep their session", async () => {
+  const transcript = join(temporary(), "one.jsonl")
+  const keep = (session: string) =>
+    stated(transcript, session, async () => ({ complete: true, sessions: [] }))
+  await keep("pod-0")
+  for (let round = 1; round <= 50; round += 1) {
+    await Promise.all([keep(`pod-a${round}`), keep(`pod-b${round}`)])
+    const kept = readKeptSourcesSync(transcript)
+    expect(kept?.complete).toBe(true)
+    expect(kept?.sessions).toHaveLength(2 * round + 1)
+  }
+})
 
 test("a start whose sources cannot be read leaves no whole list behind", async () => {
   const transcript = join(temporary(), "one.jsonl")
-  await stated(transcript, "one", "startup", async () => ({ complete: true, sessions: [] }))
-  const unread = stated(transcript, "one", "fork", async () => {
+  await stated(transcript, "one", async () => ({ complete: true, sessions: [] }))
+  const unread = stated(transcript, "one", async () => {
     throw new Error("the parent cannot be read")
   })
   await expect(unread).rejects.toThrow("the parent cannot be read")
@@ -833,7 +834,7 @@ test("a start whose sources cannot be read leaves no whole list behind", async (
 test("a list that was not whole once stays so, whatever a later start proves", async () => {
   const transcript = join(temporary(), "one.jsonl")
   const start = (session: string, complete: boolean) =>
-    stated(transcript, session, "startup", async () => ({ complete, sessions: [] }))
+    stated(transcript, session, async () => ({ complete, sessions: [] }))
   expect(await start("before", false)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   expect(await start("after", true)).toEqual({ kind: "incomplete", sessions: ["before"] })
 })
@@ -841,13 +842,7 @@ test("a list that was not whole once stays so, whatever a later start proves", a
 test("a list whose last line was cut off names what it holds, and is not whole", async () => {
   const transcript = join(temporary(), "one.jsonl")
   for (const session of ["before", "after"]) {
-    await keepTranscriptSources({
-      bringsNothing: () => true,
-      session,
-      source: "resume",
-      sources: async () => ({ complete: true, sessions: [] }),
-      transcript,
-    })
+    await stated(transcript, session, async () => ({ complete: true, sessions: [] }))
   }
   const text = await readFile(keptOf(transcript), "utf8")
   await writeFile(keptOf(transcript), text.slice(0, -5))

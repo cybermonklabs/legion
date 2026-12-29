@@ -32,7 +32,11 @@ import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-
 import { threadIdShape } from "../src/codex/codex-thread-id"
 import { codexSources } from "../src/codex/codex-transcript-sources"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import { keepTranscriptSources, reportUnkeptSources } from "../src/transcript-sources"
+import {
+  keepTranscriptSources,
+  reportUnkeptSources,
+  SOURCES_READ_MS,
+} from "../src/transcript-sources"
 import {
   AFTER_READS_MS,
   HOOK_WRITES_MS,
@@ -111,10 +115,16 @@ async function keepSources(
 ): Promise<void> {
   await reportUnkeptSources(() =>
     keepTranscriptSources({
-      bringsNothing: () => true,
       session: registeredCodexSession(process.env) ?? session_id,
-      source,
-      sources: () => codexSources({ home, rollout: transcript, source, thread: session_id }),
+      sources: (kept) =>
+        codexSources({
+          home,
+          kept,
+          readUntil: performance.now() + SOURCES_READ_MS,
+          rollout: transcript,
+          source,
+          thread: session_id,
+        }),
       transcript,
     }),
   )

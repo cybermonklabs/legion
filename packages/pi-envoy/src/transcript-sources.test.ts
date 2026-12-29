@@ -629,6 +629,42 @@ test.each<[string, (id: string) => Kept]>([
   }
 );
 
+test.each<[string, readonly object[], TranscriptSources]>([
+  ["an import record", [imported], { kind: "incomplete", sessions: ["claude-session"] }],
+  ["an imported entry", withoutRecord.slice(0, 1), UNKNOWN_TRANSCRIPT_SOURCES],
+  [
+    "the entry of a subagent",
+    [{ type: "session_init", task: "Look at it." }],
+    UNKNOWN_TRANSCRIPT_SOURCES,
+  ],
+  [
+    "an approved plan and an imported entry",
+    [APPROVED, ...withoutRecord.slice(0, 1)],
+    UNKNOWN_TRANSCRIPT_SOURCES,
+  ],
+])(
+  "a new session that comes to hold %s cannot tell, and does not name the session that was left",
+  async (_sign, written, sources) => {
+    let session = manager({ id: "before" }, { file: saved({ id: "before" }), skipped: 0 });
+    const reader = createTranscriptSources({
+      changed: () => undefined,
+      files: () => files,
+      session: () => session,
+    });
+    reader.began(session);
+    await reader.reading();
+    expect(reader.current("before")).toEqual({ kind: "none" });
+
+    const entries: object[] = [...CONTROLS];
+    session = manager({ id: "after" }, { entries, file: fileOf("after"), skipped: 0 });
+    reader.began(session);
+    expect(reader.current("after")).toEqual({ kind: "none" });
+    entries.push(...written);
+    reader.grew();
+    expect(reader.current("after")).toEqual(sources);
+  }
+);
+
 test("a read that began before the host wrote the plan does not undo what the plan says", async () => {
   let session = manager({ id: "planner" });
   const reader = createTranscriptSources({
@@ -841,9 +877,62 @@ test("a fork of a session whose sources are known names them at once, without a 
   });
   await sources.reading();
 
-  session = manager({ id: "fork", parentSession: parent }, { file: fileOf("fork") });
+  const kept = { entries: WORDS, file: fileOf("fork"), skipped: 0 };
+  session = manager({ id: "fork", parentSession: parent }, kept);
   expect(sources.reading()).toBeUndefined();
   expect(sources.current("fork")).toEqual({ kind: "sessions", sessions: ["parent", "root"] });
+});
+
+test.each<[string, Kept, boolean]>([
+  ["whose older entries the host has not read yet", { skipped: 0 }, true],
+  ["of which the host lost a record", { skipped: 1 }, false],
+  ["in a host that does not count the records it lost", {}, false],
+])(
+  "a switch to a fork of the session that was left, %s, is judged by the fork's file",
+  async (_state, kept, unread) => {
+    const parentSession = saved({ id: "parent" });
+    for (const [first, sources] of [
+      [said("of parent"), { kind: "sessions", sessions: ["parent"] }],
+      [{ type: "session_init" }, { kind: "incomplete", sessions: ["parent"] }],
+    ] as const) {
+      const header = { id: "fork", parentSession };
+      const entries = [first, said("more")];
+      const file = saved(header, "project", ...entries);
+      let session = manager({ id: "parent" }, { entries: WORDS, file: parentSession, skipped: 0 });
+      const reader = createTranscriptSources({
+        changed: () => undefined,
+        files: () => files,
+        session: () => session,
+      });
+      expect(reader.current("parent")).toEqual({ kind: "none" });
+
+      const fork = manager(header, { entries, file, ...kept });
+      const getEntries = () => {
+        throw new Error("the entries before the newest compaction are not loaded");
+      };
+      session = unread ? { ...fork, getEntries } : fork;
+      expect(reader.current("fork")).toEqual({ kind: "incomplete", sessions: ["parent"] });
+      await reader.reading();
+      expect(reader.current("fork")).toEqual(sources);
+    }
+  }
+);
+
+test("a session in memory alone takes over what is known of the session it names only where it shows no sign", () => {
+  for (const [first, kind] of [
+    [said("of parent"), "sessions"],
+    [{ type: "session_init" }, "incomplete"],
+  ] as const) {
+    let session = manager({ id: "parent" });
+    const reader = createTranscriptSources({
+      changed: () => undefined,
+      files: () => files,
+      session: () => session,
+    });
+    reader.began(session);
+    session = manager({ id: "next", parentSession: "parent" }, { entries: [first] });
+    expect(reader.current("next")).toEqual({ kind, sessions: ["parent"] });
+  }
 });
 
 test("a session that an import made is read once, since no later look can prove it whole", async () => {
@@ -882,7 +971,7 @@ interface Place {
   readonly header: Header;
   readonly entries: readonly object[];
   readonly file?: string;
-  readonly seen?: TranscriptSources;
+  readonly seen: TranscriptSources;
   readonly resumed: TranscriptSources;
 }
 
@@ -1191,6 +1280,7 @@ const PLACES: readonly Place[] = [
     sign: "parentSession with the id, and a file that is not named for its session",
     told: "subagent",
     file: `${LEFT_PATH}/Tan-1.jsonl`,
+    seen: LEFT_AND_MORE,
     resumed: LEFT_AND_MORE,
   },
   {
@@ -1205,6 +1295,7 @@ const PLACES: readonly Place[] = [
     sign: "parentSession with the path, and a file that is not named for its session",
     told: "subagent",
     file: `${LEFT_PATH}/Worker.jsonl`,
+    seen: LEFT_AND_MORE,
     resumed: LEFT_AND_MORE,
   },
   {
@@ -1216,6 +1307,7 @@ const PLACES: readonly Place[] = [
     sign: "the entry session_init, since parentSession names the parent and not the former id",
     told: "subagent",
     entries: [{ type: "session_init", task: "Look at it." }, said("of the subagent")],
+    seen: LEFT_AND_MORE,
     resumed: LEFT_AND_MORE,
   },
   {
@@ -1230,6 +1322,7 @@ const PLACES: readonly Place[] = [
     header: NEXT,
     entries: [said("of left")],
     file: `${LEFT_PATH}/__advisor.jsonl`,
+    seen: UNKNOWN_TRANSCRIPT_SOURCES,
     resumed: UNKNOWN_TRANSCRIPT_SOURCES,
   },
 ];
@@ -1251,24 +1344,22 @@ test.each(PLACES)(
         files: () => everywhere,
         session: () => session,
       });
-    if (seen !== undefined) {
-      const there = reader();
-      if (told === "start") {
-        session = next;
-        there.began(session);
-      } else {
-        there.began(session);
-        there.current("left");
-        session = next;
-        if (told === "new") there.began(session);
-        if (told === "branch") there.branched(session);
-      }
-      there.current("next");
-      if (told === "new") written.push(...entries);
-      there.grew();
-      await there.reading();
-      expect(there.current("next")).toEqual(seen);
+    const there = reader();
+    if (told === "start") {
+      session = next;
+      there.began(session);
+    } else {
+      there.began(session);
+      there.current("left");
+      session = next;
+      if (told === "new") there.began(session);
+      if (told === "branch") there.branched(session);
     }
+    there.current("next");
+    if (told === "new") written.push(...entries);
+    there.grew();
+    await there.reading();
+    expect(there.current("next")).toEqual(seen);
     session = next;
     const later = reader();
     later.began(session);

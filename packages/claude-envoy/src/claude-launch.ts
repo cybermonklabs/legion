@@ -150,10 +150,7 @@ export function opensNoConversation(args: ProcessArguments | undefined): boolean
 }
 
 function resumesFile(args: ProcessArguments): boolean {
-  if ("line" in args) {
-    const words = args.line.trim().split(/\s+/)
-    return !words.includes(FORK) && words.some((word) => word.endsWith(TRANSCRIPT))
-  }
+  if ("line" in args) return args.line.split(/\s+/).some((word) => word.endsWith(TRANSCRIPT))
   const options = readOptions(args.argv, LATER_START_OPTIONS) ?? []
   if (options.some(({ names }) => names.includes(FORK))) return false
   return resumedBy(options).some(({ value }) => value?.endsWith(TRANSCRIPT))

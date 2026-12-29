@@ -149,10 +149,23 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     publish: (subject, payload) => control.publish(subject, payload),
     transcriptSources: () => options.transcriptSources(session),
   })
+  const stateBeforeRows = (): void => {
+    if (publisher.watched && transcript !== undefined) stateChangedSources(framesSubject())
+  }
   const placement = new ClaudePlacement({
     framesSubject,
     noteRow: (identity) => nativeTranscript?.noteRow(identity),
-    publisher,
+    publisher: {
+      backfill: (subject, rows) => {
+        stateBeforeRows()
+        publisher.backfill(subject, rows)
+      },
+      record: (subject, message, streaming, dispatchId, position) => {
+        if (!streaming) stateBeforeRows()
+        return publisher.record(subject, message, streaming, dispatchId, position)
+      },
+      reposition: (subject, key, position) => publisher.reposition(subject, key, position),
+    },
     recordedPlace: (uuid) => nativeTranscript?.placeOf(uuid),
   })
   const stream = createClaudeAgentStream({
@@ -310,9 +323,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         current() ? placement.place(uuid, time, takesPlace, ownEvent) : undefined,
       ready: reader.readIdentities(),
       record: (row) => {
-        if (!current()) return
-        if (publisher.watched) stateChangedSources(framesSubject())
-        placement.record(row)
+        if (current()) placement.record(row)
       },
       sessionId: runtimeSession,
       warn,

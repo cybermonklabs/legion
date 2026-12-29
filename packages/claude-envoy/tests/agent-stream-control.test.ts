@@ -2343,39 +2343,132 @@ test("a watch sends the state again only once the sources of the transcript chan
   live.runner.stop()
 })
 
-test("a viewer who keeps watching learns that the sources changed before the next row of the transcript", async () => {
+interface RowPath {
+  readonly shown: string
+  readonly write: (live: Running, path: string, found: () => void) => Promise<void>
+  readonly ready?: (live: Running, path: string, found: () => void) => Promise<void>
+}
+
+const readyFirst = async (live: Running, path: string, found: () => void): Promise<void> => {
+  found()
+  await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+}
+
+const ROW_PATHS: Readonly<Record<string, RowPath>> = {
+  "the first rows of the transcript": {
+    shown: "e:first",
+    write: async (_live, path, found) => {
+      await appendFile(path, contextLine("first", null, 1_000))
+      found()
+    },
+  },
+  "the next row of the transcript": {
+    ready: readyFirst,
+    shown: "e:next",
+    write: async (_live, path) => appendFile(path, contextLine("next", null, 1_001)),
+  },
+  "a message that waited for its row": {
+    ready: async (live, path, found) => {
+      await readyFirst(live, path, found)
+      live.mod.push(reportedPrompt("waited", 1_001))
+      await settle()
+    },
+    shown: "u:waited",
+    write: async (_live, path) =>
+      appendFile(
+        path,
+        journalLine(SESSION, "waited", 1_001, {
+          message: { content: "The prompt waited.", role: "user" },
+          type: "user",
+        }),
+      ),
+  },
+  "a message that more messages than the bound push out": {
+    ready: readyFirst,
+    shown: "u:waiting-0",
+    write: async (live) =>
+      live.mod.push(
+        ...Array.from({ length: AGENT_STREAM_SEEN_ROWS_MAX + 1 }, (_, index) =>
+          reportedPrompt(`waiting-${index}`, 60_000 + index),
+        ),
+      ),
+  },
+}
+
+test.each(Object.entries(ROW_PATHS))(
+  "a viewer who keeps watching learns that the sources changed before %s",
+  async (_path, { ready, shown, write }) => {
+    const configDir = await transcriptState()
+    const path = transcriptPath(configDir, SESSION)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, "")
+    const discovered = Promise.withResolvers<string>()
+    const found = () => discovered.resolve(path)
+    let sources: TranscriptSources = { kind: "none" }
+    const live = running(undefined, SESSION, {
+      now: () => 90_000,
+      transcript: { configDir, discover: () => discovered.promise, sessionId: SESSION },
+      transcriptSources: () => sources,
+    })
+    const at = () =>
+      live
+        .frames(SESSION)
+        .findIndex((frame) => frame.kind === "message" && frame.message.id === shown)
+    try {
+      await live.control(SESSION, watchRequest)
+      await replayOf(live, "_INBOX.watching")
+      await ready?.(live, path, found)
+      expect(at()).toBe(-1)
+      sources = UNKNOWN_TRANSCRIPT_SOURCES
+      await write(live, path, found)
+      await waitFor(async () => at() >= 0, `the frame of ${shown}`)
+      expect(
+        live
+          .frames(SESSION)
+          .slice(0, at())
+          .flatMap((frame) => ("transcriptSources" in frame ? [frame.transcriptSources] : []))
+          .at(-1),
+      ).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+  },
+)
+
+test("a message that is let go as its session moves goes out under the statement of its own transcript", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
   await mkdir(dirname(path), { recursive: true })
-  const row = (id: string, time: number) =>
-    journalLine(SESSION, id, time, {
-      attachment: { text: `the text of ${id}`, type: "model" },
-      parentUuid: null,
-      type: "attachment",
-    })
-  await writeFile(path, row("row-1", 1_000))
+  await writeFile(path, "")
   let sources: TranscriptSources = UNKNOWN_TRANSCRIPT_SOURCES
   const live = running(undefined, SESSION, {
+    followsSessionId: false,
+    now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
     transcriptSources: () => sources,
   })
-  const drawn = (id: string) =>
-    live.frames(SESSION).findIndex((frame) => JSON.stringify(frame).includes(`the text of ${id}`))
+  const at = () =>
+    live
+      .frames(SESSION)
+      .findIndex((frame) => frame.kind === "message" && frame.message.id === "u:waited")
   try {
-    await live.control(SESSION, watchRequest)
-    await waitFor(async () => drawn("row-1") >= 0, "the first row in the live view")
-    const before = live.frames(SESSION).length
+    await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+    live.mod.push(reportedPrompt("waited", 1_001))
+    await settle()
+    expect(at()).toBe(-1)
     sources = { kind: "none" }
-    await appendFile(path, row("row-2", 2_000))
-    await waitFor(async () => drawn("row-2") >= 0, "the second row in the live view")
+    live.mod.moveSession(CLEARED)
+    await waitFor(async () => at() >= 0, "the message that the move lets go")
     expect(
       live
         .frames(SESSION)
-        .slice(before, drawn("row-2"))
+        .slice(0, at())
         .flatMap((frame) => ("transcriptSources" in frame ? [frame.transcriptSources] : [])),
-    ).toContainEqual({ kind: "none" })
+    ).not.toContainEqual({ kind: "none" })
   } finally {
     live.runner.stop()
+    live.mod.close()
   }
 })
 

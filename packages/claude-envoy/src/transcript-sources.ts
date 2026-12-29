@@ -64,28 +64,23 @@ export function statedSources(kept: KeptSources | undefined, session: string): T
   )
 }
 
-const GOES_ON = new Set<string | null | undefined>(["resume", "compact"])
+export const SOURCES_READ_MS = 4_000
 
 export interface TranscriptStart {
   readonly transcript: string
   readonly session: string
-  readonly source: string | null | undefined
-  readonly bringsNothing: () => boolean
-  readonly sources: () => Promise<KeptSources>
+  readonly sources: (kept: KeptSources | undefined) => Promise<KeptSources>
 }
 
 export async function keepTranscriptSources(start: TranscriptStart): Promise<void> {
-  const { session, source, transcript } = start
+  const { session, transcript } = start
   if (!transcript.endsWith(TRANSCRIPT)) return
   const kept = await readKeptSources(transcript)
   let failure: unknown
-  const { complete, sessions } =
-    kept?.complete && GOES_ON.has(source)
-      ? { complete: start.bringsNothing(), sessions: [] }
-      : await start.sources().catch((error: unknown) => {
-          failure = error
-          return { complete: false, sessions: [] }
-        })
+  const { complete, sessions } = await start.sources(kept).catch((error: unknown) => {
+    failure = error
+    return { complete: false, sessions: [] }
+  })
   const sources = sessions.filter((id) => id !== session && !kept?.sessions.includes(id))
   const told = kept?.sessions[0] === session && sources.length === 0
   if (!told || (kept.complete && !complete)) {

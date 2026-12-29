@@ -59,13 +59,18 @@ async function readStart(rollout: string): Promise<RolloutStart | undefined> {
 
 export interface CodexTranscriptStart {
   readonly home: string
+  readonly kept: KeptSources | undefined
+  readonly readUntil: number
   readonly rollout: string
   readonly source: string | null | undefined
   readonly thread: string
 }
 
 export async function codexSources(start: CodexTranscriptStart): Promise<KeptSources> {
-  const { home, rollout, source, thread } = start
+  const { home, kept, readUntil, rollout, source, thread } = start
+  if (kept?.complete && (source === "resume" || source === "compact")) {
+    return { complete: true, sessions: [] }
+  }
   const own = await readStart(rollout)
   if (own === undefined) return { complete: false, sessions: [] }
   const proven =
@@ -84,13 +89,16 @@ export async function codexSources(start: CodexTranscriptStart): Promise<KeptSou
     !sessions.includes(parent) &&
     sessions.length <= TRANSCRIPT_SOURCES_LIMITS.sessions
   ) {
+    if (performance.now() >= readUntil) {
+      return { complete: false, sessions: [...sessions, parent] }
+    }
     const at = await findTranscript(home, parent)
     const found = at === null ? undefined : await readStart(at)
     const link: RolloutStart | undefined = found?.thread === parent ? found : undefined
-    const kept = at === null || link === undefined ? undefined : await readKeptSources(at)
-    if (kept !== undefined) {
-      const complete = proven && source === "fork" && sessions.length === 0 && kept.complete
-      return { complete, sessions: [...sessions, ...kept.sessions] }
+    const ofParent = at === null || link === undefined ? undefined : await readKeptSources(at)
+    if (ofParent !== undefined) {
+      const complete = proven && source === "fork" && sessions.length === 0 && ofParent.complete
+      return { complete, sessions: [...sessions, ...ofParent.sessions] }
     }
     sessions.push(parent)
     parent = link?.parent

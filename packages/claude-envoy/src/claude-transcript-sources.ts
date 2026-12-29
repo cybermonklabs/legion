@@ -1,10 +1,10 @@
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync } from "node:fs"
 import { open } from "node:fs/promises"
-import { basename, isAbsolute, join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import type { TranscriptSources } from "@legion/contracts"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import { forkedConversation, opensNoConversation } from "./claude-launch"
+import { addsOnlyItsOwnWords, forkedConversation, opensNoConversation } from "./claude-launch"
 import { isNativeClaudeSessionId } from "./claude-session"
 import type { ProcessArguments } from "./codex/codex-session-record"
 import type { ServedBefore } from "./session-identity"
@@ -129,16 +129,21 @@ const CLOUD_ROW = Buffer.from('"remoteSourced":true')
 const SEARCH_CHUNK_BYTES = 1024 * 1024
 
 interface CloudSearch {
+  inode: number | undefined
   read: number
   found: boolean
 }
 
+const newSearch = (found = false): CloudSearch => ({ found, inode: undefined, read: 0 })
+
 function holdsNoCloudRow(transcript: string, search: CloudSearch, readUntil: number): boolean {
+  if (search.found) return false
   try {
     const file = openSync(transcript, "r")
     try {
-      const { size } = fstatSync(file)
-      if (size < search.read) search.read = 0
+      const { ino, size } = fstatSync(file)
+      if (ino !== search.inode || size < search.read) search.read = 0
+      search.inode = ino
       while (!search.found && search.read < size) {
         if (performance.now() >= readUntil) return false
         const from = Math.max(0, search.read - CLOUD_ROW.length + 1)
@@ -159,6 +164,8 @@ function holdsNoCloudRow(transcript: string, search: CloudSearch, readUntil: num
 
 export interface ClaudeTranscriptStart {
   readonly configDir: string
+  readonly kept: KeptSources | undefined
+  readonly claudeSession: string
   readonly transcript: string
   readonly source: string | undefined
   readonly launch: () => ProcessArguments | undefined
@@ -186,17 +193,15 @@ async function sessionLeft(
 }
 
 export async function claudeSources(start: ClaudeTranscriptStart): Promise<KeptSources> {
-  const { previous, readUntil, transcript } = start
+  const { kept, previous, readUntil, source, transcript } = start
+  if (kept?.complete && (source === "resume" || source === "compact")) {
+    return { complete: addsOnlyItsOwnWords(start.launch()), sessions: [] }
+  }
   const copy = await readCopy(transcript, readUntil)
   const firstOfProcess =
     previous.kind === "nothing" ||
-    (previous.kind === "session" && previous.id === basename(transcript, ".jsonl"))
-  if (
-    start.source === "startup" &&
-    firstOfProcess &&
-    !copy.rows &&
-    opensNoConversation(start.launch())
-  ) {
+    (previous.kind === "session" && previous.id === start.claudeSession)
+  if (source === "startup" && firstOfProcess && !copy.rows && opensNoConversation(start.launch())) {
     return { complete: true, sessions: [] }
   }
   const left = await sessionLeft(start, copy, firstOfProcess)
@@ -205,13 +210,12 @@ export async function claudeSources(start: ClaudeTranscriptStart): Promise<KeptS
   }
   const from = placeOf(start.configDir, left.id)
   if (from === undefined) return { complete: false, sessions: [left.id] }
-  const kept = await readKeptSources(from)
-  if (kept === undefined) {
+  const ofLeft = await readKeptSources(from)
+  if (ofLeft === undefined) {
     return { complete: false, sessions: [left.id, ...(await namedSessions(from, readUntil))] }
   }
-  const complete =
-    left.proven && kept.complete && holdsNoCloudRow(from, { found: false, read: 0 }, readUntil)
-  return { complete, sessions: kept.sessions }
+  const complete = left.proven && ofLeft.complete && holdsNoCloudRow(from, newSearch(), readUntil)
+  return { complete, sessions: ofLeft.sessions }
 }
 
 const SERVER_SEARCH_MS = 50
@@ -232,7 +236,8 @@ export function claudeTranscriptSources(
   return (transcriptId, session) => {
     if (served?.id !== transcriptId || (!searchedInThisTurn && !standsAt(served.transcript))) {
       const transcript = placeOf(configDir, transcriptId)
-      served = { id: transcriptId, search: { found: false, read: 0 }, transcript }
+      const found = served?.id === transcriptId && served.search.found
+      served = { id: transcriptId, search: newSearch(found), transcript }
       searchedInThisTurn = true
       setImmediate(() => {
         searchedInThisTurn = false

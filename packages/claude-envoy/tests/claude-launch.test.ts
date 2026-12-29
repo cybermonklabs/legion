@@ -64,17 +64,26 @@ test.each<[string, readonly string[], string | undefined]>([
   },
 )
 
-test.each<[string, readonly string[], boolean]>([
-  ["a session's id", ["--resume", ID], true],
-  ["the last session", ["-c"], true],
-  ["a transcript file", ["--resume", "/work/copy.jsonl"], false],
-  ["a transcript file, joined", ["--resume=/work/copy.jsonl"], false],
-  ["a transcript file that it forks", ["--fork-session", "-r", "/work/copy.jsonl"], true],
-  ["an option that nobody knows", ["--resume", ID, "--carry-over"], false],
+test.each<[string, readonly string[], { argv: boolean; line: boolean }]>([
+  ["a session's id", ["--resume", ID], { argv: true, line: true }],
+  ["the last session", ["-c"], { argv: true, line: true }],
+  ["a transcript file", ["--resume", "/work/copy.jsonl"], { argv: false, line: false }],
+  ["a transcript file, joined", ["--resume=/work/copy.jsonl"], { argv: false, line: false }],
+  [
+    "a transcript file that it forks",
+    ["--fork-session", "-r", "/work/copy.jsonl"],
+    { argv: true, line: false },
+  ],
+  [
+    "a transcript file and a prompt that names --fork-session",
+    ["--resume", "/work/copy.jsonl", "-p", "explain --fork-session"],
+    { argv: false, line: false },
+  ],
+  ["an option that nobody knows", ["--resume", ID, "--carry-over"], { argv: false, line: false }],
 ])(
   "a process that goes on with %s adds only its own words where that shows it",
   (_what, words, own) => {
-    expect(addsOnlyItsOwnWords({ argv: ["claude", ...words] })).toBe(own)
-    expect(addsOnlyItsOwnWords({ line: ["claude", ...words].join(" ") })).toBe(own)
+    expect(addsOnlyItsOwnWords({ argv: ["claude", ...words] })).toBe(own.argv)
+    expect(addsOnlyItsOwnWords({ line: ["claude", ...words].join(" ") })).toBe(own.line)
   },
 )

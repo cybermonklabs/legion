@@ -84,6 +84,7 @@ claude-envoy is the same design for Claude Code.
 - A statement about a session that names no parent is looked at again at each message and before each answer.
   The host announces the new session for an approved plan first and writes the approval and the plan into it after that, so the session says `none` while it is empty and then names the session that was left.
   After a restart nothing names that session, so the statement is `incomplete`.
+  Each of the other three signs makes the statement `incomplete` without the session that was left, since those words do not come from it.
 
 - The session's own part of that chain comes from the host's manager (`getHeader`, `getEntries`), since a host that keeps its sessions in a database, as in a Legion pod, has no file of them.
   The host's list proves nothing where the host left out a record that it could not parse, has not yet read the entries before the newest compaction, or has closed the session and emptied the list.
@@ -93,6 +94,7 @@ claude-envoy is the same design for Claude Code.
   The host's own reader of a header stops after 4 KB, where a long list of directories can still hide the parent, and a branch of an imported session holds the other agent's words without the entry that says so, which stands behind the message where it left: only its parent's file, read whole, shows it.
   The host finds a parent that is named by its id alone or that moved (`pi.pi`), and an id that two files have proves nothing.
   A parent that is in a database alone cannot be read, so a fork of it is whole only in the process that made the fork, and `incomplete` with the parent's id once it is resumed.
+  A session whose header names the session that was just left takes over that one's proof only where its own entries, read whole, and the name of its file show nothing else; otherwise it is read as any other.
 
 - A session without an entry, or that the host keeps in memory alone (`--no-session`), proves something only where the plugin saw it begin.
   It began in itself where the host says that a session starts, its header names no parent, and each of its entries is of a kind that is known to hold no words.

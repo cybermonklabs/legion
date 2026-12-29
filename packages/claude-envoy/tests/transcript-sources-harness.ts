@@ -11,10 +11,10 @@ import {
 } from "@legion/contracts"
 import { settled } from "@legion/test-fixtures/wait"
 import {
-  type KeptSources,
   keepTranscriptSources,
   readKeptSourcesSync,
   statedSources,
+  type TranscriptStart,
 } from "../src/transcript-sources"
 import { waitFor } from "./channel-session-harness"
 import type { ReopenServer } from "./reopen-server"
@@ -112,10 +112,9 @@ export async function expectStated(
 export async function stated(
   transcript: string,
   session: string,
-  source: string | null | undefined,
-  sources: () => Promise<KeptSources>,
+  sources: TranscriptStart["sources"],
 ): Promise<TranscriptSources> {
-  await keepTranscriptSources({ bringsNothing: () => true, session, source, sources, transcript })
+  await keepTranscriptSources({ session, sources, transcript })
   return statedSources(readKeptSourcesSync(transcript), session)
 }
 
