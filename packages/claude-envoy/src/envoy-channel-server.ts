@@ -182,6 +182,7 @@ import {
   claudeSessionId,
   configuredValue,
   findClaudeTranscript,
+  isLauncherConfigured,
   pluginDataDirectory,
   transcriptSessionId,
 } from "./claude-session"
@@ -217,6 +218,7 @@ import {
   answerLegionTool,
   LEGION_TOOL_NAME,
   type LegionToolRuntime,
+  MANAGED_EXCLUDED_OPS,
   legionToolDefinition,
 } from "./legion-tool"
 import { type ModLink, startModLink } from "./mod-link"
@@ -4136,15 +4138,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
       DISPATCH_IN_PROCESS_DEADLINE_MS,
     )
   }
-  // Detect whether the launcher socket is configured before setting up phase
-  // hooks and tool definitions.  When the launcher owns report delivery, the
-  // legacy phase reminder and the handoff_complete / declare_wait operations
-  // must not be advertised, executed or prompted through stop hooks.
   const rawLauncherSocket = process.env[LAUNCHER_SOCKET_VARIABLE]
-  const launcherConfigured =
-    rawLauncherSocket !== undefined &&
-    !rawLauncherSocket.startsWith("${") &&
-    configuredValue(rawLauncherSocket) !== undefined
+  const launcherConfigured = isLauncherConfigured(rawLauncherSocket)
 
   const phaseHook =
     pane === undefined || daemon === undefined || launcherConfigured
@@ -4176,7 +4171,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
     ...channelToolDefinitions(),
     ...(daemon === undefined
       ? []
-      : [legionToolDefinition(), ...(launcherConfigured ? [] : [phaseHookToolDefinition()])]),
+      : [
+          legionToolDefinition({ managed: launcherConfigured }),
+          ...(launcherConfigured ? [] : [phaseHookToolDefinition()]),
+        ]),
   ]
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolDefinitions }))
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
@@ -4187,7 +4185,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       if (launcherConfigured) {
         const args = request.params.arguments as Record<string, unknown> | undefined
         const op = args?.op as string | undefined
-        if (op === "handoff_complete" || op === "declare_wait") {
+        if (op !== undefined && (MANAGED_EXCLUDED_OPS as readonly string[]).includes(op)) {
           throw new Error(
             `${op} is not available when the launcher socket is configured: the launcher owns report delivery`,
           )
@@ -4542,10 +4540,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
         capabilities: ["turn", "stop", "conversation"],
       })
 
-      const rawSocket = process.env[LAUNCHER_SOCKET_VARIABLE]
-      const launcherSocketPath = rawSocket?.startsWith("${")
+      const launcherSocketPath = rawLauncherSocket?.startsWith("${")
         ? undefined
-        : configuredValue(rawSocket)
+        : configuredValue(rawLauncherSocket)
       if (launcherSocketPath !== undefined) {
         launcherClient = createLauncherClient({
           socketPath: launcherSocketPath,
@@ -4904,6 +4901,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           reportFirstTurn = started
         },
         replayTaskReports: (sessionID, signal) => {
+          if (launcherConfigured) return
           if (sessionID === identity.id) {
             void replayPendingTaskReports({
               session: sessionID,

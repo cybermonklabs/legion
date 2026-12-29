@@ -7,6 +7,7 @@ import {
   legionToolDescription,
   PHASE_OP_SENTENCES,
   PHASE_OPS,
+  type PhaseOp,
   type PhaseOpRuntime,
   phaseOpParameters,
   pluginBuildOf,
@@ -19,7 +20,38 @@ const BUILD = pluginBuildOf(pkg, import.meta.dir)
 
 export const LEGION_TOOL_NAME = "legion"
 
-export function legionToolDefinition() {
+export const MANAGED_EXCLUDED_OPS: readonly PhaseOp[] = ["handoff_complete", "declare_wait"]
+
+const MANAGED_OPS = PHASE_OPS.filter(
+  (op): op is Exclude<PhaseOp, "handoff_complete" | "declare_wait"> =>
+    !MANAGED_EXCLUDED_OPS.includes(op),
+)
+
+function managedDescription(): string {
+  const requestBackward = PHASE_OP_SENTENCES.requestBackwardMove.replace(
+    /Return a required check[^.]*handoff_complete[^.]*\.[^\n]*\n*/,
+    "",
+  )
+  return (
+    "Read your issue's record and report defects with `legion`. " +
+    "The launcher owns report delivery; use the launcher for completions and waits.\n\n" +
+    PHASE_OP_SENTENCES.readRecord +
+    requestBackward +
+    PHASE_OP_SENTENCES.reportDefect +
+    PHASE_OP_SENTENCES.readBuild
+  )
+}
+
+export function legionToolDefinition(options?: { readonly managed?: boolean }) {
+  if (options?.managed) {
+    return {
+      name: LEGION_TOOL_NAME,
+      description: managedDescription(),
+      inputSchema: z.toJSONSchema(
+        z.object({ op: z.enum(MANAGED_OPS as unknown as [string, ...string[]]), ...phaseOpParameters(z) }),
+      ),
+    }
+  }
   return {
     name: LEGION_TOOL_NAME,
     description: legionToolDescription({
