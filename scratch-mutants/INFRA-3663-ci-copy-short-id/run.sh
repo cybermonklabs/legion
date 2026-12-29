@@ -7,7 +7,10 @@ here=scratch-mutants/INFRA-3663-ci-copy-short-id
 target=packages/envoy/internal/webhook/ci_copy.go
 tests='^(TestTheCICopyIDIs22CharactersOfAnHMACOverItsKeyAndSubject|TestCICopyAndReceiptUseSeparateAgeRetainedStreams|TestEachCIDeliveryIsStoredOnceOnItsGitHubLaneCISubject|TestCICopyReferenceAlsoUsesTheFormerRepositorySubject)$'
 echo "=== HEAD $(git rev-parse HEAD)"
+if ! command -v go >/dev/null && [ -x /toolchain/go/bin/go ]; then export PATH="/toolchain/go/bin:$PATH"; fi
+command -v go || { echo "=== no go on PATH"; exit 3; }
 go version
+env | grep -i -E '^[A-Z_]*NATS[A-Z_]*=' | sed 's/=.*/=<set>/'
 run() {
   name=$1
   echo "=== MUTANT $name"
