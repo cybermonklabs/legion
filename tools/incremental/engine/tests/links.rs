@@ -94,7 +94,7 @@ impl What {
     /// Writes the output of `m`: a file with this text, or a directory with a file of this name.
     fn make(self, scratch: &Scratch, path: &str, text: &str) {
         if self == Self::File {
-            return fs::write(scratch.path(path), text).unwrap();
+            return scratch.write(path, text);
         }
         if self == Self::Cached {
             return cached(scratch, path, text);
@@ -364,6 +364,36 @@ fn a_unit_that_asks_what_a_link_says_runs_where_a_new_link_says_something_else()
     assert!(ends["says"] == KEPT && ends["leads"] == KEPT, "{ends:?}");
     let ends = ends_with("./out/m");
     assert!(ran_for(&ends["says"], &Question::Link("link".to_owned())) && ends["leads"] == KEPT, "{ends:?}");
+}
+
+/// A link whose target is in a directory that is not there yet: `link`, and `one` by `two`, lead to `out/p/m`, which `m` makes
+/// in a run from nothing. Wherever a run ends well, `u` has what the path leads to. Where the load of the host read it before
+/// `m` made it, that run ends as one that read too early, and the next one is right.
+#[test]
+fn a_unit_has_what_a_link_leads_to_whose_directory_a_unit_of_the_run_made() {
+    let check = |who: Who, reads: &str| -> Option<String> {
+        let scratch = Scratch::new();
+        fs::create_dir_all(scratch.path("")).unwrap();
+        for (name, to) in [("link", "out/p/m"), ("one", "two"), ("two", "out/p/m")] {
+            symlink(to, scratch.path(name)).unwrap();
+        }
+        scratch.write("in", "1");
+        for _ in 0..3 {
+            match run_once(&scratch, who, What::File, reads, "out/p/m") {
+                Ok(ends) => {
+                    let (has, leads_to) = (scratch.read("u.out"), What::File.see(&scratch, reads));
+                    return (has != leads_to)
+                        .then(|| format!("u has {has:?}, and {reads} leads to {leads_to:?}: {ends:?}"));
+                }
+                Err(why) if why.ends_with(" anew") => {}
+                Err(why) => return Some(why),
+            }
+        }
+        Some("no run ends well".to_owned())
+    };
+    let cases: Vec<(Who, &str)> = WHO.into_iter().flat_map(|who| ["link", "one"].map(|reads| (who, reads))).collect();
+    let wrong: Vec<_> = cases.iter().filter_map(|&(who, reads)| Some((who, reads, check(who, reads)?))).collect();
+    assert!(wrong.is_empty(), "{} of {}: {wrong:#?}", wrong.len(), cases.len());
 }
 
 /// `m` makes `out/d0/m`, and `r` reads it by this path. `links/d1` leads to `out/d1`, and `..` after it leads up out of that

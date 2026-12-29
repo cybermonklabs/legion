@@ -175,11 +175,12 @@ impl Project {
                 0 | 1 => (file(&own), vec![of], false),
                 2 | 3 => (file(&format!("links/u{of}")), vec![of], false),
                 4 | 5 => (file(&format!("links/d{dir}/u{of}")), vec![of], false),
-                // Up out of its own directory. Where it is the other one, which is gone and which a later unit makes, a unit is
-                // left with nothing in a run that ends well. That fault is known, and `PUT_SEARCH_UP=1` finds it.
+                // Up out of its own directory, or with `PUT_SEARCH_UP=1` out of the other one, which can be gone and which a
+                // unit of the run, even this one, makes again. Its answer then rests on all that is made in that directory.
                 6 => {
                     let by = if std::env::var_os("PUT_SEARCH_UP").is_some() { 1 - dir } else { dir };
-                    (file(&format!("links/d{by}/../d{dir}/u{of}")), vec![of], false)
+                    let in_by = (0..count).filter(|one| by != dir && usize::from(*one >= half) == by);
+                    (file(&format!("links/d{by}/../d{dir}/u{of}")), in_by.chain([of]).collect(), false)
                 }
                 7 if dir == 0 => (file(&format!("links/two/u{of}")), vec![of], false),
                 // Nobody finds an output by another name of its file.
@@ -189,11 +190,13 @@ impl Project {
                 11 if is_late => (Question::Tree(first_dir), (0..half).collect(), false),
                 _ => (file(&own), vec![of], false),
             };
-            // The contract: a unit names those on whose outputs an answer of the plug-in rests.
+            // The contract: a unit names those on whose outputs an answer of the plug-in rests. It can't name itself or a
+            // later unit, so the engine answers such a question.
             if all_named || has_to || matches!(who, Who::Layer | Who::Plain) || random.once_in(3) {
-                needs.extend(from);
+                needs.extend(from.iter().filter(|one| **one < no));
             }
-            let who = if has_to && who == Who::Load { Who::Engine } else { who };
+            let is_unnamed = from.iter().any(|one| *one >= no) && matches!(who, Who::Layer | Who::Plain);
+            let who = if is_unnamed || (has_to && who == Who::Load) { Who::Engine } else { who };
             reads.push(Read { question, who });
         }
         Spec {
