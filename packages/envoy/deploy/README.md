@@ -715,7 +715,7 @@ When NATS is enabled, provision `ENVOY_NOTIFICATIONS` on the bus before starting
 A shared Envoy listener creates it.
 If NATS confirms the stream is missing, Dispatch exits before serving.
 If NATS is unreachable or the stream read fails, Dispatch starts and checks again in the background.
-The service's health check reads `/healthz`, which answers `503` while Postgres does not answer or the NATS server has refused the outbox's inbox and not confirmed it since Dispatch started, so `docker compose ps` shows Dispatch unhealthy then.
+The service's health check reads `/healthz`, which answers `503` while Postgres does not answer, until the NATS server has first answered the subscription to the outbox's inbox, and while it has refused that inbox and not confirmed it since Dispatch started, so `docker compose ps` shows Dispatch unhealthy then.
 Docker restarts a container only when it exits, never for a failed health check, and no service here waits on Dispatch's health; the auto-deployer reads `/healthz` itself and stops a release that fails it ([Auto-deployer](#auto-deployer)).
 
 See the [Dispatch configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) for server settings.
