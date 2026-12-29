@@ -331,6 +331,16 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v1/settings/direct-post-form"],
+      ["PUT", "/api/v2/settings/direct-post-form"],
+    ]),
+    fields: exclusions([
+      "form",
+      "the form of a direct post's delivery, a deployment configuration selector",
+    ]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/settings/new-issue/_test"],
       ["POST", "/api/v2/_test/settings/new-issue"],
     ]),

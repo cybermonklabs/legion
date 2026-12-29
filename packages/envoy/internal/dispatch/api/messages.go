@@ -423,10 +423,20 @@ func (s *server) messageThreadsOf(ctx context.Context, who model.Actor, roots []
 	return s.shapeMessageThreads(ctx, roots, replies, trees), nil
 }
 
-const listIssueMessageRootsQuery = `
+// messageListedSQL is whether an issue's message list holds the comments row named row: one that was
+// a message, or a post to a recipient that came through a message route, whose attempts are marked
+// queues_unknown_session. A page of the release before draws the comment list beside this one, so any
+// other comment here would show twice there.
+func messageListedSQL(row string) string {
+	return `(` + row + `.moved or exists (
+		    select 1 from comment_deliveries sent where sent.comment_id = ` + row + `.id and sent.queues_unknown_session))`
+}
+
+var listIssueMessageRootsQuery = `
 		select ` + inboxsql.CommentColumns + `
 		from comments
 		where issue_key = $1 and reply_to is null and ask_id is null and anchor is null
+		  and ` + messageListedSQL("comments") + `
 		order by created_at, id
 	`
 

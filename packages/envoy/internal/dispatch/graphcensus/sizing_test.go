@@ -1503,22 +1503,14 @@ func TestTheSizingCountsAMovedPostOnceAndAReleaseOnePostsMarks(t *testing.T) {
 // owedDocumentsLine is the sizing's count of the documents owed a block index.
 var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_documents=(\d+) `)
 
-// The sizing reads a database the version form's migrations have not reached: one that holds the
-// block index's mark and document_block_history (errNoBlockHistory), and none of the columns and
-// functions that give a document version its form, where a statement written for that form fails on
-// a column that is not there. So the sizing reads the form from the catalogue (versions.ReadForm)
-// and writes its two reads of a version for it: the replay of the moved parents, which reads each
-// version's text, and the dates of the backlog, which reads which versions hold document text.
+// The sizing reads a database that holds this release's tables and none of the columns and functions
+// that give a document version its form, where a statement written for that form fails on a column
+// that is not there. So the sizing reads the form from the catalogue (versions.ReadForm) and writes
+// its two reads of a version for it: the replay of the moved parents, which reads each version's
+// text, and the dates of the backlog, which reads which versions hold document text.
 func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	ctx := context.Background()
-	before, head := storetest.OpenBeforeVersionForm(t), storetest.Open(t)
-	view, err := store.MigrationText(20261228084004)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := before.Pool.Exec(ctx, view); err != nil {
-		t.Fatalf("make document_block_history in the database before the version form: %v", err)
-	}
+	before, head := storetest.OpenWithoutVersionForm(t), storetest.Open(t)
 	for _, c := range []struct {
 		name     string
 		database *store.Store

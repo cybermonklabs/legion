@@ -362,7 +362,7 @@ describe("dispatch config through the CLI", () => {
         error?: string;
         value?: unknown;
       }[];
-      expect(rows).toHaveLength(9);
+      expect(rows).toHaveLength(10);
       for (const row of rows) {
         expect(["project", "deployment"]).toContain(row.scope);
         if (row.scope === "deployment" || args.length > 0) {

@@ -2337,10 +2337,12 @@ func issueMessageRows(t *testing.T, handler http.Handler, issueKey string) []mes
 	return decodeBody[[]messageRead](t, response)
 }
 
-// An issue's message list is one row per thread root, oldest first: a reply belongs inside its
-// root's thread rather than beside it, a targeted root is an ordinary row carrying its delivery
-// attempts, and each row is what the per-message read it replaces hands back. Another issue's
-// message is not listed.
+// An issue's message list holds each post that was a message, and each post to a recipient that came
+// through a message route, one row per thread root, oldest first: a reply belongs inside its root's
+// thread rather than beside it, a targeted root carries its delivery attempts, and each row is what
+// the per-message read hands back. A comment of the issue is not listed, with a mention or without,
+// nor is another issue's message: a page of the release before draws the comment list beside this
+// one, and showed such a comment twice.
 func TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries(t *testing.T) {
 	t.Parallel()
 	const sessions = `[{"session_id":"s1","title":"planner","dir":"/w/legion","machine_id":"m1",` +
@@ -2359,18 +2361,31 @@ func TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries(t *testing.T)
 		}
 	}))
 	defer listener.Close()
-	handler, _ := newTargetedMessageHandler(t, listener.URL)
+	handler, database := newTargetedMessageHandler(t, listener.URL)
 	issue := createInteractionIssue(t, handler, "TEST", "Issue message list", "before")
 	other := createInteractionIssue(t, handler, "OTHER", "Another issue", "before")
+	oldMessage := func(key, body string) (message struct{ ID string }) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `
+			insert into messages (issue_key, author, body) values ($1, '{"kind": "user", "id": "alice"}', $2) returning id::text
+		`, key, body).Scan(&message.ID); err != nil {
+			t.Fatalf("write a message on %s as the release before does: %v", key, err)
+		}
+		return message
+	}
 
-	root := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Ship the build tonight"}, "alice")
+	root := oldMessage(issue.Key, "Ship the build tonight")
 	reply := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Once the build is green.", "in_reply_to": root.ID,
 	}, "bob")
 	targeted := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Can this ship?", "target": "session:s1", "delivery": "btw",
 	}, "alice")
-	elsewhere := createIssueMessage(t, handler, other.Key, map[string]any{"body": "On another issue"}, "alice")
+	elsewhere := oldMessage(other.Key, "On another issue")
+	createThreadComment(t, handler, issue.Key, map[string]any{"body": "The rollout waits on the canary."}, "alice")
+	createThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "Can you look?", "mentions": []map[string]any{{"target": "session:s1", "delivery": "steer"}},
+	}, "alice")
 
 	rows := issueMessageRows(t, handler, issue.Key)
 	if len(rows) != 2 {

@@ -284,7 +284,7 @@ func linksIn(viewer func() string) string {
 		keys (kind, ids) as (
 			select t.kind, array_agg(t.id order by t.id) from targets t group by t.kind
 			union all
-			select '` + string(ItemMessage) + `', array_agg(o.id::text) from own_comments o
+			select '` + string(ItemMessage) + `', array_agg(o.id::text order by o.id::text) from own_comments o
 		),
 		` + declaredTargets + `,
 		ranges (kind, low, high, via_kind, via_id) as (
