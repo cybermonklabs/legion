@@ -25,6 +25,7 @@ func (s *server) resultsNow() time.Time {
 type comparisonReader struct {
 	server            *server
 	facts             checkFacts
+	asked             *closeKeySet
 	words             checkWordsMemo
 	at                string
 	repos             map[string]repositoryAnswer
@@ -38,7 +39,7 @@ type comparisonReader struct {
 	linkedMerges      map[string]linkedMergesAnswer
 	mergeSets         map[[2]string]mergeSet
 	afterMerges       map[[2]string]afterMergeSelection
-	landingSets       map[[3]string]mergeSet
+	landingSets       map[[2]string]mergeSet
 	merges            map[[3]string]mergeAnswer
 	holdAnswers       map[[3]string]delivery.HoldAnswer
 	readThroughs      map[[3]string]struct{}
@@ -48,6 +49,7 @@ type comparisonReader struct {
 	deploys           map[string]currentDeploysAnswer
 	spellings         map[string]string
 	failedDiscoveries map[string]map[string]bool
+	unplaced          map[string]bool
 }
 
 type applyKey struct {
@@ -76,6 +78,7 @@ type comparison struct {
 	deploy       *displaymodel.CheckDeploy
 	deployHolds  model.ResultCommitStands
 	deployReason string
+	unplaced     map[string]bool
 }
 
 func (c comparison) served() []model.CheckBasis {
@@ -132,7 +135,7 @@ func newReader(s *server, at string, facts checkFacts, repos map[string]reposito
 		linkedMerges: map[string]linkedMergesAnswer{},
 		mergeSets:    map[[2]string]mergeSet{},
 		afterMerges:  map[[2]string]afterMergeSelection{},
-		landingSets:  map[[3]string]mergeSet{},
+		landingSets:  map[[2]string]mergeSet{},
 		merges:       map[[3]string]mergeAnswer{},
 		holdAnswers:  map[[3]string]delivery.HoldAnswer{},
 		readThroughs: map[[3]string]struct{}{},
@@ -180,6 +183,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 		stands := c.commitStands(ctx, *check, compared, *result)
 		result.CommitStands = &stands
 	}
+	compared.unplaced = c.unplaced
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
 	return nil
@@ -623,6 +627,9 @@ func (c *comparisonReader) onNamedBranch(
 				answer = delivery.BranchDoesNotCarry
 			case delivery.HoldUnknown:
 				answer = delivery.BranchUnknown
+				if c.facts.LacksHold(walked, result.CommitSHA, merge.commit) {
+					addKey(&c.unplaced, result.ID)
+				}
 			}
 		}
 		if answer == delivery.BranchCarries {
@@ -655,6 +662,7 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 	case delivery.RepositoryUnseen:
 		return false
 	}
+	c.asked.head(repo, sha)
 	answer := c.facts.Predicate(ctx, repo, sha, issue)
 	if answer.failed {
 		c.discoveryFailed(issue, repo)
@@ -714,6 +722,7 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 }
 
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
+	c.asked.branch(repo, branch, sha)
 	memo := [3]string{strings.ToLower(repo), branch, sha}
 	if answer, memoized := c.commits[memo]; memoized {
 		return answer

@@ -234,7 +234,10 @@ func closeMatrixRows() []closeRow {
 		{"D2b", []closeCase{{name: "a_linked_basis_no_result_rests_on", want: byPath(closeTaken, closeEditRefused, closeTaken), build: closeUnusedLinkedBasisRig}}},
 		{"R3-1", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeSoleMergeTimeRig}}},
 		{"R3-2a-p", []closeCase{{want: byPath(closeChanged, closeChanged, closeTaken), build: closeParentPlacedFailRig}}},
-		{"R3-2a-b", []closeCase{{want: byPath(closeNotPassing("k1 (unknown, pass_and_fail)"), closeNotPassing("k1 (unknown, pass_and_fail)"), closeTaken), build: closeLinkedBranchTurnsRig}}},
+		{"R3-2a-b", []closeCase{
+			{want: byPath(closeNotPassing("k1 (unknown, pass_and_fail)"), closeNotPassing("k1 (unknown, pass_and_fail)"), closeTaken), build: closeLinkedBranchTurnsRig(true)},
+			{name: "hold_unstored", want: byPath(closeNotPassing("k1 (unknown, pass_and_fail)"), closeNotPassing("k1 (unknown, pass_and_fail)"), closeTaken), build: closeLinkedBranchTurnsRig(false)},
+		}},
 		{"R3-2b", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeScopedRoutingRig}}},
 		{"R3-2c-200", []closeCase{
 			{name: "held_claim", want: byPath(closeChanged, closeChanged, closeTaken), build: closeLiveParentPlacementRig(false)},

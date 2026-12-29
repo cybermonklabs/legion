@@ -65,6 +65,7 @@ func mergeRowOf(repo string, number int) mergeRow {
 }
 
 func (c *comparisonReader) mergedPull(ctx context.Context, repo string, number int) refreshedMerge {
+	c.asked.merge(repo, number)
 	key := mergeRowOf(repo, number)
 	if learned, refreshed := c.fills.refreshed[key]; refreshed {
 		return learned
@@ -348,11 +349,12 @@ func (c *comparisonReader) landingOf(ctx context.Context, repo, branch, merge st
 }
 
 func (c *comparisonReader) landingsFrom(ctx context.Context, repo, branch, merge string) mergeSet {
-	key := [3]string{strings.ToLower(repo), branch, merge}
+	c.asked.landing(repo, branch, merge)
+	key := [2]string{strings.ToLower(repo), branch}
 	if set, ok := c.landingSets[key]; ok {
 		return set
 	}
-	pulls, err := c.facts.Landings(ctx, repo, branch, merge)
+	pulls, err := c.facts.Landings(ctx, repo, branch)
 	if err != nil && !errors.Is(err, errCloseFactMissing) {
 		slog.Warn("dispatch: read the landing of a branch", "repo", repo, "branch", branch, "error", err)
 	}
@@ -371,6 +373,7 @@ func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.Merg
 
 func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {
 	return delivery.LandingHolds(commit, merge, func() delivery.HoldAnswer {
+		c.asked.hold(repo, commit, merge)
 		key := [3]string{strings.ToLower(repo), commit, merge}
 		if answer, memoized := c.holdAnswers[key]; memoized {
 			return answer

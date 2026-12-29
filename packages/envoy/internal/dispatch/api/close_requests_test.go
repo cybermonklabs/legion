@@ -220,6 +220,115 @@ func TestARereadOfACloseAsksForNoCommitsPullRequestsTheRequestAsked(t *testing.T
 	}
 }
 
+// A read a close request takes again asks GitHub for no comparison of a commit with a branch the
+// request already made, even where storing that answer failed: every window reads again with the
+// request's comparison, and the close answers 503 once its windows run out, since storage never
+// holds what GitHub said.
+func TestARereadOfACloseComparesNoCommitWithABranchTheRequestCompared(t *testing.T) {
+	t.Parallel()
+	const (
+		merge      = "4a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+		descendant = "4a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"
+	)
+	for _, path := range closeRequestPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			options, counter := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+				func(base, compared string) (int, string) {
+					if base == "main" && compared == descendant || base == descendant && compared == merge {
+						return http.StatusOK, "behind"
+					}
+					return http.StatusOK, "diverged"
+				})
+			handler, database, _, served := newRegisteredTestServer(t, options)
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "An after-merge pass whose branch answer storage refuses").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
+			writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
+			recordAfterMerge(t, handler, issue, "k9", "tester", "pass", descendant)
+			seedExec(t, database, "forget the branch answer the record learned", `
+				delete from branch_commits where repo = $1 and branch = 'main' and sha = $2
+			`, closeCheckRepo, descendant)
+			closeCheckRefuseWrites(t, database, "branch_commits", "new.sha = '"+descendant+"'")
+			if stands := checkOf(t, readResults(t, handler, issue), "k9").PassStands; stands.Answer != model.PassStandsYes {
+				t.Fatalf("before the close k9 stands %+v, want yes", stands)
+			}
+			compare := "/repos/" + closeCheckRepo + "/compare/main..." + descendant
+			before := closeRequestGets(counter, compare)
+			var confirmations atomic.Int64
+			served.closeConfirming = func(context.Context, string) func() {
+				confirmations.Add(1)
+				return nil
+			}
+			windows := int64(closeCheckAttempts)
+			if path.statusChange {
+				windows = statusChangeCloseConfirmations
+			}
+
+			closeCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange), closeChanged.status, closeChanged.code, closeChanged.names...)
+			if got := confirmations.Load(); got != windows {
+				t.Errorf("the close confirmed %d reads, want %d, one in each window", got, windows)
+			}
+			if got := closeRequestGets(counter, compare) - before; got != 1 {
+				t.Errorf("the close compared %s with main %d times in one request, want once", descendant, got)
+			}
+		})
+	}
+}
+
+// A close request asks GitHub for the pull requests of a commit once, whichever spelling of its
+// repository a closing issue's result names: the two issues of a status change whose results
+// name one commit of acme/tools as Acme/Tools and as acme/tools read it once, though storing
+// the answer fails and so releases each read's claim.
+func TestACloseRequestAsksForACommitsPullRequestsOnceAcrossSpellingsOfItsRepository(t *testing.T) {
+	t.Parallel()
+	const shared = "4c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c"
+	spellings := []string{"Acme/Tools", "acme/tools"}
+	handler, database, served, fake := readThroughGitHub(t, closeCheckRepo, spellings[0], spellings[1])
+	parent := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A group close whose results spell one repository two ways").Key
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "CLOSE", "title": "The child the group close closes first", "parent": parent}, "alice")
+	requireTaken(t, "create the child", created, http.StatusCreated)
+	child := decodeBody[model.Issue](t, created).Key
+	other := createOutcomeIssue(t, handler, "CLOSE", "Another issue the pull request credits")
+	members, checks := []string{parent, child}, []string{"k1", "k2"}
+	for index, issue := range members {
+		number := 12 + index
+		writePullRequestHeads(t, database, pullRequestHead{repo: closeCheckRepo, number: number, state: "merged", issue: issue, mergedAt: &mergedHeadsAt})
+		closeCheckDocument(t, handler, issue, ciCheckBlock(checks[index], ciCheckOrdinary+` ci_repo="`+closeCheckRepo+`"`))
+		closeCheckResult(t, handler, issue, checks[index], "pass", fmt.Sprintf("%040d", number))
+		closeCheckResult(t, handler, issue, checks[index], "pass", shared)
+		seedExec(t, database, "the result at the shared commit names the repository in its own spelling", `
+			update check_results set commit_repo = $1 where issue_key = $2 and commit_sha = $3
+		`, spellings[index], issue, shared)
+	}
+	fake.answers(func(repo, sha string) string {
+		if sha != shared {
+			return "[]"
+		}
+		return openPullAt(91, other)(repo, sha)
+	})
+	refuseHeadWrites(t, database, 91)
+	forgetCommitPullReads(t, served)
+	for index, issue := range members {
+		if stands := checkOf(t, readResults(t, handler, issue), checks[index]).PassStands; stands.Answer != model.PassStandsYes {
+			t.Fatalf("before the close %s's %s stands %+v, want yes", issue, checks[index], stands)
+		}
+	}
+	forgetCommitPullReads(t, served)
+	asks := func() int { return fake.asks(spellings[0]) + fake.asks(spellings[1]) }
+	before := asks()
+
+	answer := dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(parent),
+		map[string]any{"status": "done", "include_children": true}, "alice")
+	requireTaken(t, "the group close", answer, http.StatusOK)
+	if got := asks() - before; got != 1 {
+		t.Errorf("the close asked GitHub for the pull requests of %s %d times across %v, want once", shared, got, spellings)
+	}
+	if got := countRows(t, database, `select count(*) from pull_request_heads where number = 91`); got != 0 {
+		t.Errorf("storage holds %d rows of #91, want none: the test refuses each store", got)
+	}
+}
+
 // A read a close request takes again refreshes from GitHub no merged pull request the request
 // already refreshed: it reads the pull request from storage as it stands.
 func TestARereadOfACloseRefreshesNoMergedPullRequestTheRequestRefreshed(t *testing.T) {
