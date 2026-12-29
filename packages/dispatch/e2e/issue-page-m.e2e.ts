@@ -86,7 +86,7 @@ import {
   scrollOffsets,
   viewPlaces,
 } from "./frames";
-import { handTo as handCardTo } from "./hand-on";
+import { handTo as handCardTo, handOnPerson } from "./hand-on";
 import {
   historyScrollRange,
   historyScrollTop,
@@ -2787,10 +2787,10 @@ function cardHandOn(card: Locator): Locator {
 
 async function handTo(control: Locator, login: string): Promise<void> {
   await control.click();
-  const person = control
-    .page()
-    .getByRole("listbox", { name: "Hand this question to options" })
-    .getByRole("option", { name: new RegExp(`^${login}(?: \\(the issue's assignee\\))?$`) });
+  const person = handOnPerson(
+    control.page().getByRole("listbox", { name: "Hand this question to options" }),
+    login
+  );
   await expect(person).toHaveCount(1);
   await expect(person).toHaveAttribute("aria-selected", "false");
   await person.click();
