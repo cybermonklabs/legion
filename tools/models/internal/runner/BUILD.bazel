@@ -124,7 +124,7 @@ go_test(
     tools = ["go"],  # keep
     deps = [
         "//packages/envoy/testwait",
-        "//tools/internal/testcheckout",
+        "//tools/internal/moved/testcheckout",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
         "//tools/models/internal/modeltools",
