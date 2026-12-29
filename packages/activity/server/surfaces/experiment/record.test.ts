@@ -204,10 +204,30 @@ test("an experiment not read yet says so, and nothing that claims it has no reco
   const { record, source } = readExperimentRecord(opened.db, [oak, wren], span.from, span.to);
 
   expect(record.runs.map(({ experiment }) => experiment)).toEqual([oak, "wren-one"]);
-  for (const reason of [...record.runs.map((run) => run.reason), source.reason]) {
+  for (const reason of [...record.runs.map((run) => run.reason), source.reason, record.reason]) {
     expect(reason).toEqual(expect.stringMatching(/not read yet/));
     expect(reason).not.toMatch(/no (active )?(run|record)|holds no|not an experiment/i);
   }
+});
+
+test("a selection whose every run is unknown gives each run's own reason for the whole record", async () => {
+  using opened = model([oak, wren]);
+  await refresh(opened, fakeReader({ "wren-one": wrenRecord, [oak]: noRun(oak) }).reader);
+  opened.db.run("DELETE FROM experiment_record_status WHERE experiment = ?", [oak]);
+  opened.db.run("DELETE FROM experiment_record_runs WHERE experiment = ?", [oak]);
+  const afterReadings = Date.parse("2033-05-02T07:31:00Z");
+
+  const { record } = readExperimentRecord(
+    opened.db,
+    [oak, wren],
+    afterReadings,
+    afterReadings + 3_600_000
+  );
+  const reasons = record.runs.map((run) => run.reason);
+
+  expect(reasons).toEqual([expect.stringMatching(/not read yet/), expect.any(String)]);
+  expect(new Set(reasons).size).toBe(2);
+  for (const reason of reasons) expect(record.reason).toContain(reason ?? "no run reason");
 });
 
 test("reads an ID once when two experiments of the read model take it, and stores the record for both", async () => {

@@ -390,11 +390,14 @@ export function readExperimentRecord(
     record: {
       metrics: [...recordMetrics],
       runs,
+      // With every run unknown, each run's own reason is the whole record's: one run may be
+      // not read yet while another holds no reading in the window.
       reason:
         unknown.length < runs.length || runs.length === 0
           ? null
-          : ((runs.length === 1 ? runs[0]?.reason : null) ??
-            "no run of the selected experiments has a reading of its record in the window"),
+          : runs.length === 1
+            ? (runs[0]?.reason ?? null)
+            : [...new Set(runs.map((run) => `${run.experiment}: ${run.reason}`))].join("; "),
     },
     source: {
       observedAt: observedAt === null ? null : iso(observedAt),
