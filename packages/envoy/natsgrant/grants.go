@@ -30,6 +30,7 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 		"ConsumerAge()":       ConsumerAge(),
 		"ConsumerDrill()":     ConsumerDrill(),
 		"CaptureRead()":       CaptureRead(),
+		"SessionMove()":       SessionMove(),
 		"AuditRead()":         AuditRead(),
 		"AuditDrill()":        AuditDrill(),
 		"AuditDrillControl()": AuditDrillControl(),
