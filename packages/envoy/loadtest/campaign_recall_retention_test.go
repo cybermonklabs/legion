@@ -71,6 +71,7 @@ func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 	c.st.Config.Image = "example.invalid/loadtest@sha256:" + strings.Repeat("0", 64)
 	c.st.Config.ServerCommit, c.st.Config.BaseCommit = testFullServerCommit, testBaseCommit
 	c.st.Config.InstancePrefix, c.st.Config.ProdAddress = "example-scratch-", "192.0.2.9"
+	c.st.Config.Project, c.st.Config.ProdInstance = "example-project", "example-production"
 	f := &recallRetentionFixture{campaign: c, clock: clock, log: log, root: root, claim: "c-retain-rc1-evidence", files: testPreparedRecallFiles("")}
 	version := &campaignRecallVersion{Files: map[string]string{}, Commit: testRecallCommit, Time: campaignDuration(time.Minute)}
 	var content bytes.Buffer
@@ -130,7 +131,7 @@ func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 		}
 	}}
 	f.cluster = &recallRetentionCluster{hookedCampaignCluster: hooked, collector: kubeCampaignCluster{cfg: c.st.Config, dir: c.dir}}
-	c.kube = f.cluster
+	c.kube, c.tools = f.cluster, &fakeCampaignTools{cluster: base}
 	return f
 }
 

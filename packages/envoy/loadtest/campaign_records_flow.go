@@ -186,7 +186,7 @@ func (c *campaign) readCatalogSnapshot(ctx context.Context, source, name string)
 var campaignFileFlags = []string{"--mix", "--mix-top-up", "--schedule", "--reuse-copy", "--chat-sample", "--gateway-sample", "--merge-window-sample", "--identity-sample", "--broker-sample",
 	"--embed-sample", "--legion-sample", "--file-store-sample", "--github-fake-graphql-costs", "--webhook-rates", "--background-base", "--hot-set-relations", "--graph-kinds",
 	"--embed-query-delays", "--before-multiply-sql", "--neighbour-profile", "--neighbour-schema", "--instance-file", "--command-file", "--check-input", "--mark-sql", "--guard-sql",
-	"--seed-manifest", "--prepare-record", "--ci-backfill-check"}
+	"--seed-manifest", "--prepare-record", "--production-flags", "--ci-backfill-check"}
 
 func checkCampaignGraphQLCosts(upArgs []string) error {
 	if argAfterFlag(upArgs, "--github-fake") == "" {

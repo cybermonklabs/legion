@@ -59,7 +59,12 @@ run_cluster "${failover_args[@]}"
 { ((RC != 0)) && grep -qF "the tool answers that $run_inst is ZONAL, so it has no standby to fail over to; give --make-regional" "$tmp/out"; } ||
   fail "failover took a zonal instance: $(cat "$tmp/out")"
 [ "$(scratch_verbs)" = "start $run_inst" ] || fail "failover of a zonal instance did more than start it: $(scratch_verbs)"
-pass "failover refuses, before the tool runs, an instance off the scratch prefix, no Auth Proxy, a window too short for its lead, wait and tail, another disturbance and commits that are none, and, before it makes a clone, an instance that is not regional"
+
+failover_setup failover-flags
+FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_WAL_COMPRESSION=off run_cluster "${failover_args[@]}" --production-flags "$prod_flags"
+((RC == 1)) && grep -qE "$run_inst.*wal_compression[^;]*lz4[^;]*off" "$tmp/out" && ! grep -q '^replay-mix-failover ' "$fake/runner-starts" ||
+  fail "failover drove an instance that lacks one of production's flags, or did not name both: exit $RC: $(tail -n 40 "$tmp/out")"
+pass "failover refuses, before the tool runs, an instance off the scratch prefix, no Auth Proxy, a window too short for its lead, wait and tail, another disturbance and commits that are none, before it makes a clone, an instance that is not regional, and, before any load, one that does not run with production's flags"
 }
 
 part_failover_run() {
