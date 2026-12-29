@@ -71,7 +71,7 @@ func (m *Machine) SettleCutStart(ctx context.Context, generation uint64, clear f
 	m.startMu.Lock()
 	cut := m.cutStartNoProcess
 	m.startMu.Unlock()
-	if generation == 0 || cut != generation || m.claim.Generation != generation || !m.claim.UnfinishedLaunch() {
+	if generation == 0 || cut != generation {
 		return false, nil
 	}
 	if err := clear(ctx, m.claim.Token, generation); err != nil {
