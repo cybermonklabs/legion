@@ -469,7 +469,7 @@ func sightRowRefusal(ctx context.Context, q queryer, route apiRoute, path pathVa
 	}
 	code, message := sightNotFound(route.ProjectOf, route.IDs)
 	refusal = errorf(code, "%s", message)
-	if credentialProvesSession(caller) && slices.Contains(laterPostRoutes, route.Method+" "+route.Pattern) {
+	if route.SendsOnLaterPost && credentialProvesSession(caller) {
 		return missingMessageRefusal(ctx, q, path.PathValue("id"), refusal)
 	}
 	return refusal, nil

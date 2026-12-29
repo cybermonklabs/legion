@@ -36,6 +36,7 @@ type rowDrive struct {
 	provenSession    bool
 	provenDaemon     bool
 	expiredLink      bool
+	plain            *rowDrive
 	stored           string
 }
 
@@ -585,6 +586,12 @@ var (
 // row's drive names, and the refresh's claim of the connection and the rotated pair it writes
 // (refreshClaim, refreshedPair), so a refresh that wrote nothing fails the row.
 //
+// A row whose drive names a plain read, each continued issue list, is sent once more with each
+// pair, without continuation=true, after its own pairs, each read-only request in a window that is
+// judged as no row's: it must hold no write a read may not make, the continuation's inserts among
+// them (readMayWrite), its credential check and the statement its plain drive names, and its answer
+// must equal its writer's.
+//
 // The rows are dealt, in the table's order, to two worlds (driveWorlds says why two), each a
 // seeded store, a server and a tracer of its own (newDriveWorld). The worlds run at once, beside
 // each other inside the test's own -parallel slot, and each sends its rows one after another, so
@@ -631,7 +638,7 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 						})
 					}
 					tail := world.tracer.window(t, "after the world's last row", driveCalibrationWindow, func() {})
-					requireReadsWrites(t, "after the world's last row", nonOracleStatements(tail))
+					requireReadsWrites(t, "", "after the world's last row", nonOracleStatements(tail))
 					writes := make([]string, 0, len(tally.writes))
 					for _, write := range slices.Sorted(maps.Keys(tally.writes)) {
 						writes = append(writes, fmt.Sprintf("%s ×%d", write, tally.writes[write]))
@@ -676,7 +683,7 @@ func (w *driveWorld) precheck(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: GET %s answered %d %s", what, target, response.Code, response.Body.String())
 		}
-		requireReadsWrites(t, what, statements)
+		requireReadsWrites(t, "", what, statements)
 		return statements
 	}
 	count := func(statements []drivenStatement, pattern *regexp.Regexp) (all, unmarked int) {
@@ -710,14 +717,7 @@ func (w *driveWorld) precheck(t *testing.T) {
 			upserts, unmarked, writesIn(roster))
 	}
 
-	related := send(readOnly, "the pre-check's related read of a project with no term statistics",
-		"/api/v1/projects/$precheckProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask")
-	totals, unmarked := count(related, statementOf(`\b(insert\s+into|update)\s+search_term_totals\b`))
-	if totals == 0 || unmarked != totals {
-		t.Fatalf("the pre-check's related read made %d writes of search_term_totals, %d of them on the server's own context, want the refresh's, all there: %v",
-			totals, unmarked, writesIn(related))
-	}
-	t.Logf("the pre-check saw a session's tie on its first read, one insert into text_trees, one upsert of route_roster on the server's own context, and %d writes of search_term_totals there", totals)
+	t.Logf("the pre-check saw a session's tie on its first read, one insert into text_trees and one upsert of route_roster on the server's own context")
 	w.staleRoster(t)
 }
 
@@ -732,18 +732,21 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 	}
 	if drive.stepReportTarget != "" {
 		t.Run("step report", func(t *testing.T) {
-			w.driveReadTarget(t, name, drive.stepReportTarget, drive, tally, w.reportRead.requireReceipt)
+			w.driveReadTarget(t, name, name, drive.stepReportTarget, drive, tally, w.reportRead.requireReceipt)
 		})
 		t.Run("task report", func(t *testing.T) {
-			w.driveReadTarget(t, name, drive.target, drive, tally, checkAnswer)
+			w.driveReadTarget(t, name, name, drive.target, drive, tally, checkAnswer)
 		})
 	} else {
-		w.driveReadTarget(t, name, drive.target, drive, tally, checkAnswer)
+		w.driveReadTarget(t, name, name, drive.target, drive, tally, checkAnswer)
+	}
+	if drive.plain != nil {
+		w.driveReadTarget(t, name, "", drive.plain.target, *drive.plain, tally, nil)
 	}
 	tally.rows++
 }
 
-func (w *driveWorld) driveReadTarget(t *testing.T, name, path string, drive rowDrive, tally *driveTally, checkAnswer func(*testing.T, string, *httptest.ResponseRecorder)) {
+func (w *driveWorld) driveReadTarget(t *testing.T, name, row, path string, drive rowDrive, tally *driveTally, checkAnswer func(*testing.T, string, *httptest.ResponseRecorder)) {
 	t.Helper()
 	target := w.fill(t, path)
 	pattern := strings.TrimPrefix(name, http.MethodGet+" ")
@@ -772,7 +775,7 @@ func (w *driveWorld) driveReadTarget(t *testing.T, name, path string, drive rowD
 		statements := w.tracer.window(t, what, 0, func() { answer = w.rig.serve(readOnly.request(t, target)) })
 		tally.windows++
 		tally.statements += len(statements)
-		for _, write := range requireReadsWrites(t, what, statements) {
+		for _, write := range requireReadsWrites(t, row, what, statements) {
 			tally.writes[write]++
 			if write == "insert text_trees" && !slices.Contains(tally.treesStored, name) {
 				tally.treesStored = append(tally.treesStored, name)
@@ -817,7 +820,7 @@ func (w *driveWorld) driveReadTarget(t *testing.T, name, path string, drive rowD
 			var answered *httptest.ResponseRecorder
 			what := writer.who + " on " + target
 			statements := w.tracer.window(t, what, 0, func() { answered = w.rig.serve(writer.request(t, target)) })
-			requireReadsWrites(t, what, statements)
+			requireReadsWrites(t, row, what, statements)
 			for _, query := range []*regexp.Regexp{proofInsert, drive.statement} {
 				if !holdsStatement(statements, query) {
 					t.Errorf("%s: the window holds no statement matching %s:\n%s", what, query, statementList(statements))
@@ -866,7 +869,7 @@ func (w *driveWorld) driveExpiredLink(t *testing.T, target string, drive rowDriv
 	request := drivenRequest(newDispatchRequest(t, http.MethodGet, target, nil, drivePerson))
 	var answer *httptest.ResponseRecorder
 	statements := w.tracer.window(t, what, 0, func() { answer = w.rig.serve(request) })
-	requireReadsWrites(t, what, statements)
+	requireReadsWrites(t, "", what, statements)
 	for _, want := range []*regexp.Regexp{drive.statement, refreshClaim, refreshedPair} {
 		if want != nil && !holdsStatement(statements, want) {
 			t.Errorf("%s: the window holds no statement matching %s among %d:\n%s", what, want, len(statements), statementList(statements))

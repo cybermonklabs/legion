@@ -88,13 +88,6 @@ func ownerlessCommentRefusal(id string) error {
 
 const laterPostDescription = "A session that takes or answers a direct post which a later server wrote gets 503 RECOVERY_UNREADABLE and the connection closes: send the request again."
 
-var laterPostRoutes = []string{
-	http.MethodPost + " /api/v1/messages/{id}/reply",
-	http.MethodPost + " /api/v1/messages/{id}/deliveries/{attempt}/accept",
-	http.MethodPost + " /api/v2/messages/{id}/replies",
-	http.MethodPut + " /api/v2/messages/{id}/deliveries/{attempt}/state",
-}
-
 var errLaterPost = errorf(apicode.RecoveryUnreadable,
 	"this server does not read this post: send the request again, and a server that reads it can answer")
 
