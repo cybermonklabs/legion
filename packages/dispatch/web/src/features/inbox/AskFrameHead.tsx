@@ -526,8 +526,7 @@ export function AskFrameHead({
   const tooltips = useTooltips();
   const frame = useRef<HTMLDivElement>(null);
   const controls = useRef<HTMLSpanElement>(null);
-  const assignSize = useRef<HTMLSpanElement>(null);
-  const [assignInMenu, setAssignInMenu] = useState(inReadingView);
+  const assignInMenu = inReadingView;
   const [compactKind, setCompactKind] = useState(false);
   const row = ask as OwnedAsk & Partial<InboxRow>;
   const issueKey = head.issue?.key ?? ask.issue_key ?? row.issue?.key ?? null;
@@ -586,6 +585,12 @@ export function AskFrameHead({
   const snoozedUntil = isSnoozed({ snoozed_until: snoozeUntil }) ? snoozeUntil : null;
   const placement = head.issue?.placement ?? (inReadingView ? "phone-strip" : "head");
   const showIssue = placement === "head" && (issueKey !== null || documentOwner !== undefined);
+  const headAssign =
+    assign === undefined || assignInMenu ? null : (
+      <span className="ml-auto flex shrink-0 items-center gap-2 empty:hidden" data-head-assign="">
+        <HeadAssign {...assign} />
+      </span>
+    );
 
   useLayoutEffect(() => {
     const headElement = frame.current;
@@ -599,29 +604,16 @@ export function AskFrameHead({
         (Number.parseFloat(style.paddingLeft) || 0) -
         (Number.parseFloat(style.paddingRight) || 0);
       const kindElement = headElement.querySelector("[data-ask-kind]");
-      const kindBox = kindElement?.getBoundingClientRect();
       const issueElement = headElement.querySelector("[data-ask-head-issue]");
       const issueBox = issueElement?.getBoundingClientRect();
       const lineBox = line.getBoundingClientRect();
       const sameLine =
         issueBox !== undefined && issueBox.top < lineBox.bottom && lineBox.top < issueBox.bottom;
-      const available = sameLine
-        ? width / 2 - (kindBox?.width ?? 0) - 16
-        : showIssue
-          ? width
-          : width - (kindBox?.width ?? 0) - 8;
-      const parts = [...line.children].filter(
-        (child) =>
-          !child.hasAttribute("data-head-assign") && child.getBoundingClientRect().width > 0
-      );
+      const parts = [...line.children].filter((child) => child.getBoundingClientRect().width > 0);
       const gap = Number.parseFloat(getComputedStyle(line).columnGap) || 0;
       const base =
         parts.reduce((width, child) => width + child.getBoundingClientRect().width, 0) +
         Math.max(0, parts.length - 1) * gap;
-      const requiredAssign = assignSize.current?.getBoundingClientRect().width ?? 0;
-      setAssignInMenu(
-        inReadingView || (assign !== undefined && base + gap + requiredAssign > available + 0.5)
-      );
       const key = issueElement?.querySelector("[data-ask-issue-key]") ?? undefined;
       if (kind === "approval" || key !== undefined) {
         const wordElement = kindElement?.querySelector("[data-ask-kind-word]");
@@ -724,6 +716,7 @@ export function AskFrameHead({
                 </span>
               </Link>
             )}
+            {headAssign}
           </span>
         ) : null}
         <span
@@ -770,12 +763,7 @@ export function AskFrameHead({
               {head.replied.agentName} replied
             </span>
           )}
-          <span
-            className="ml-auto flex shrink-0 items-center gap-2 empty:hidden"
-            data-head-assign=""
-          >
-            {assign === undefined || assignInMenu ? null : <HeadAssign {...assign} />}
-          </span>
+          {showIssue ? null : headAssign}
           <span
             className={`ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1`}
           >
@@ -833,15 +821,6 @@ export function AskFrameHead({
         >
           <KindLabel compact={compactKind} compactInTightHead={!showIssue} kind={kind} />
         </span>
-        {assign === undefined ? null : (
-          <span
-            aria-hidden="true"
-            className={`pointer-events-none invisible absolute ${dsGhostControl}`}
-            ref={assignSize}
-          >
-            Assigning…
-          </span>
-        )}
         {reads}
       </div>
     </div>
