@@ -44,12 +44,14 @@ type logins struct {
 	answer, store *login
 	renewBefore   time.Duration
 
-	changed  chan nats.Status
-	turnsAt  time.Time
-	watching sync.WaitGroup
-	ending   sync.WaitGroup
-	underWay sync.WaitGroup
-	leaving  chan struct{}
+	changed    chan nats.Status
+	lostBeside chan struct{}
+	turnsAt    time.Time
+	joined     bool
+	watching   sync.WaitGroup
+	ending     sync.WaitGroup
+	underWay   sync.WaitGroup
+	leaving    chan struct{}
 
 	mu          sync.Mutex
 	own, shared *nats.Subscription
@@ -114,7 +116,7 @@ func unlessEnded(ctx context.Context, signIn func() (*logins, error)) (*logins, 
 func renewBefore() time.Duration { return renewLatest + rand.N(renewEarliest-renewLatest+1) }
 
 func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
-	p := &logins{renewBefore: renewBefore(), leaving: make(chan struct{}), dropped: map[*nats.Subscription]int{}}
+	p := &logins{renewBefore: renewBefore(), lostBeside: make(chan struct{}, 1), leaving: make(chan struct{}), dropped: map[*nats.Subscription]int{}}
 	defer func() {
 		if err != nil {
 			p.close()
@@ -230,9 +232,15 @@ func (s *Service) goOnWith(ctx context.Context, p *logins) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.logins = p
+		if s.apartUntil.After(p.turnsAt) {
+			p.lostBeside <- struct{}{}
+		}
 		return nil
 	})
 	if err != nil {
+		if p.joined && !refusesSubscription(p.answer.LastError()) {
+			s.loseBeside(p)
+		}
 		p.close()
 		return err
 	}
@@ -253,11 +261,10 @@ func (s *Service) watch(ctx context.Context, p *logins) {
 			if !open {
 				return
 			}
-			if s.standing() == p {
-				s.attendance.leave()
-				s.takeAll(p)
-				_ = s.attend(ctx)
-			}
+			s.lose(ctx, p, p.joined)
+		case <-p.lostBeside:
+			stop()
+			s.lose(ctx, p, true)
 		case err := <-p.answer.refusedOwn:
 			stop()
 			if p.own != nil {
@@ -324,12 +331,17 @@ func (s *Service) renew(ctx context.Context, old *logins) error {
 func (s *Service) leave(ctx context.Context, p *logins) error {
 	defer p.close()
 	close(p.leaving)
+	connection := p.answer.Stats().Reconnects
 	p.answer.RemoveStatusListener(p.changed)
 	p.watching.Wait()
+	select {
+	case <-p.lostBeside:
+		s.loseBeside(p)
+	default:
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), StopLimit)
 	defer cancel()
-	s.end(p, &p.own)
-	s.end(p, &p.shared)
+	s.leaveQueue(ctx, p, connection)
 	ended := make(chan struct{})
 	go func() {
 		p.ending.Wait()

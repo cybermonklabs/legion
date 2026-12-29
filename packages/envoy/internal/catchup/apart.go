@@ -15,6 +15,7 @@ import (
 // ApartFor is how long a replica takes every heartbeat by a subscription of its own, from its start and from
 // each loss of its answering connection. A NATS server that has not noticed the death of a connection goes on
 // giving it a share of the queue, so ApartFor has to be longer than the hub keeps a connection that is dead.
+// A login that leaves the queue is such a loss too, unless the server confirms that it has left.
 const ApartFor = 91 * time.Second
 
 func (s *Service) begin(p *logins) error {
@@ -54,6 +55,42 @@ func (s *Service) turn(ctx context.Context, p *logins) {
 	p.turnsAt = s.clock.Now().Add(overlap)
 }
 
+func (s *Service) lose(ctx context.Context, p *logins, queued bool) {
+	if s.standing() == p {
+		s.attendance.leave()
+		s.takeAll(p)
+		p.joined = p.shared != nil
+		_ = s.attend(ctx)
+	}
+	if queued {
+		s.loseBeside(p)
+	}
+}
+
+func (s *Service) loseBeside(p *logins) {
+	standing := s.standing()
+	if standing == nil || standing == p {
+		return
+	}
+	select {
+	case standing.lostBeside <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) leaveQueue(ctx context.Context, p *logins, connection uint64) {
+	s.end(p, &p.own)
+	s.end(p, &p.shared)
+	if !p.joined || s.standing() == p {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, confirmTimeout)
+	defer cancel()
+	if p.answer.FlushWithContext(ctx) != nil || p.answer.Stats().Reconnects != connection {
+		s.loseBeside(p)
+	}
+}
+
 func (s *Service) takeAll(p *logins) {
 	s.mu.Lock()
 	s.apartUntil = s.clock.Now().Add(ApartFor)
@@ -72,6 +109,7 @@ func (s *Service) goWithoutOwn(p *logins, refused error) {
 }
 
 func (s *Service) subscribe(p *logins, as **nats.Subscription, queue string) error {
+	p.joined = p.joined || queue != ""
 	sub, err := p.answer.QueueSubscribe(natsgrant.CatchupHeartbeats, queue, func(msg *nats.Msg) { s.take(p, msg) })
 	if err != nil {
 		return fmt.Errorf("subscribe to the heartbeats: %w", err)
