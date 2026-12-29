@@ -1600,8 +1600,8 @@ func itemsWindowsStatement(kind string, tables itemTables, owned []ownerWindows)
 			where kind = $1 and kind in ` + WindowKinds + `
 			  and split_part(id, '#', 1) = any($2::text[]) and id <> all($5::text[])
 		)
-		select embedding_windows_enqueue($1, w.owner, w.windows)
-		from jsonb_to_recordset($4::jsonb) as w (owner text, windows jsonb)
+		select embeddings_enqueue_window($1, w.owner || '#' || v.suffix, v.text, v.covers)
+		from jsonb_to_recordset($4::jsonb) as w (owner text, windows jsonb), jsonb_to_recordset(w.windows) as v (suffix text, text text, covers text[])
 	`, []any{kind, ownerKeys, items, payload, ids}, ids, nil
 }
 
