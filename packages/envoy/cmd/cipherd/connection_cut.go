@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -69,13 +70,16 @@ func newCutMetrics(registry *metrics.Registry) *cutMetrics {
 }
 
 type cutLooks struct {
-	ends    ends.Store
-	label   func(kind, id string) string
-	ask     func(ctx context.Context, rows []closer.Row) (closer.Report, error)
-	clock   clock.Clock
-	metrics *cutMetrics
-	overdue map[int64]bool
-	unheld  string
+	ends         ends.Store
+	lists        sessionlist.Store
+	servers      []string
+	label        func(kind, id string) string
+	ask          func(ctx context.Context, rows []closer.Row, inquiries ...closer.Inquiry) (closer.Report, error)
+	clock        clock.Clock
+	metrics      *cutMetrics
+	overdue      map[int64]bool
+	unheld       string
+	listsFailing bool
 }
 
 func (l *cutLooks) look(ctx context.Context) error {
@@ -93,23 +97,81 @@ func (l *cutLooks) look(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(open) > 0 {
-		if err := l.askAbout(ctx, open); err != nil {
+	looks, listsErr := l.lists.OpenLooks(ctx)
+	if len(open)+len(looks) > 0 {
+		report, err := l.askAbout(ctx, open, l.inquiries(looks))
+		if err != nil {
 			return err
 		}
+		if listsErr == nil {
+			listsErr = l.answerLooks(ctx, report)
+		}
 	}
+	l.logLists(listsErr)
 	return l.ends.Looked(ctx, hubPart)
 }
 
-func (l *cutLooks) askAbout(ctx context.Context, open []ends.Row) error {
+func (l *cutLooks) inquiries(looks []sessionlist.Look) []closer.Inquiry {
+	var inquiries []closer.Inquiry
+	for _, look := range looks {
+		first, second := look.Owed(l.servers)
+		inquiries = append(inquiries, closer.Inquiry{Look: look.Generation, Question: int(sessionlist.First), Session: look.Session, Servers: first})
+		if len(second) > 0 {
+			inquiries = append(inquiries, closer.Inquiry{Look: look.Generation, Question: int(sessionlist.Second), Session: look.Session, Servers: second})
+		}
+	}
+	return inquiries
+}
+
+func (l *cutLooks) answerLooks(ctx context.Context, report closer.Report) error {
+	type question struct {
+		look  string
+		asked sessionlist.Question
+	}
+	present, absent := map[string]bool{}, map[question][]string{}
+	for _, reply := range report.Replies {
+		if reply.Present {
+			present[reply.Look] = true
+			continue
+		}
+		q := question{reply.Look, sessionlist.Question(reply.Question)}
+		absent[q] = append(absent[q], reply.Server)
+	}
+	for look := range present {
+		if err := l.lists.EndLook(ctx, look); err != nil {
+			return err
+		}
+	}
+	for q, servers := range absent {
+		if err := l.lists.Absent(ctx, q.look, q.asked, servers); err != nil {
+			return err
+		}
+	}
+	if len(report.Unnamed) > 0 || len(report.Unheld) == len(l.servers) {
+		return nil
+	}
+	return l.lists.FinishLooks(ctx, l.servers)
+}
+
+func (l *cutLooks) logLists(err error) {
+	switch {
+	case err != nil && !l.listsFailing:
+		slog.Warn("broker: the looks for sessions that ask for another list of projects failed, so until one succeeds each waits for the end of the list that it holds", "error", err)
+	case err == nil && l.listsFailing:
+		slog.Info("broker: sessions that ask for another list of projects are looked for again")
+	}
+	l.listsFailing = err != nil
+}
+
+func (l *cutLooks) askAbout(ctx context.Context, open []ends.Row, inquiries []closer.Inquiry) (closer.Report, error) {
 	rows := make([]closer.Row, len(open))
 	for i, row := range open {
 		rows[i] = closer.Row{Number: row.Number, Label: l.label(row.Kind, row.Record), Cause: row.Cause, Age: row.Age}
 	}
 	asked := l.clock.Now()
-	report, err := l.ask(ctx, rows)
+	report, err := l.ask(ctx, rows, inquiries...)
 	if err != nil {
-		return err
+		return closer.Report{}, err
 	}
 	took := l.clock.Now().Sub(asked)
 	var finished []int64
@@ -130,9 +192,9 @@ func (l *cutLooks) askAbout(ctx context.Context, open []ends.Row) error {
 	l.overdue = counted
 	l.log(report, first)
 	if len(finished) == 0 {
-		return nil
+		return report, nil
 	}
-	return l.ends.Finish(ctx, finished)
+	return report, l.ends.Finish(ctx, finished)
 }
 
 func (l *cutLooks) log(report closer.Report, overdue map[closer.State][]int64) {
@@ -179,7 +241,10 @@ type connectionCut struct {
 }
 
 func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpool.Pool, registry *metrics.Registry) (*connectionCut, error) {
-	looks := &cutLooks{ends: ends.Store{Pool: pool, Schema: login.Schema}, clock: clock.Real(), metrics: newCutMetrics(registry)}
+	looks := &cutLooks{
+		ends: ends.Store{Pool: pool, Schema: login.Schema}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
+		servers: cfg.ServerNames, clock: clock.Real(), metrics: newCutMetrics(registry),
+	}
 	signIn, _ := natscred.ConnectionCut(natscred.ServiceFile(cfg.ServiceTokenFile, natscred.ServiceTokenFileEnvVar))
 	services := make([]string, len(cfg.Services))
 	for i, entry := range cfg.Services {

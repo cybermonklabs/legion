@@ -1,0 +1,16 @@
+# nats-session-list-stamp-of-a-new-id-alone: the stamp of a list moves with its id, so a login that takes the same list again leaves no trace.
+# package: ./internal/cipher/sessionlist/
+# must fail: TestEachAdmissionToAListAloneMovesItsStamp/this-release
+# must fail: TestEachAdmissionToAListAloneMovesItsStamp/an-older-release
+# must fail: TestAnotherListConsumesOnlyAnUnchangedFinishedLook/such-a-login-at-an-older-release
+--- a/packages/envoy/internal/cipher/logindb/migrations/0005_session_list_looks.up.sql
++++ b/packages/envoy/internal/cipher/logindb/migrations/0005_session_list_looks.up.sql
+@@ -11,7 +11,7 @@
+ $$;
+ 
+ create trigger session_lists_stamp before update on session_lists
+-	for each row execute function session_lists_stamp();
++	for each row when (new.id is distinct from old.id) execute function session_lists_stamp();
+ 
+ -- One look for the connections of a session whose program asks for another list (sessionlist.Look). stamp is
+ -- the held list's as the look was found, so the look counts only until the next sign-in by that list.

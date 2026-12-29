@@ -513,7 +513,10 @@ then after waits drawn anew between half and all of 4 s, 8 s, 16 s, then 20 s fo
 times a second by 1,100 of them rather than 550, and each one's next redial comes within 20 s of
 the hub admitting again. A connection lost less than a minute after its last dial (for one that
 was admitted at once, the dial that opened it) keeps its place in the backoff: its first redial
-waits out the rest of the wait drawn at that dial. A token the connection has yet to present (a
+waits out the rest of the wait drawn at that dial. While the token's problem is `another_list`, each
+wait is the first one, 2-4 s: the hub's auth service looks for the connections of the session's other
+list as long as the token comes back at least every 4 s, and admits it once it has found none. A
+token the connection has yet to present (a
 renewal, a session switch) goes out within about a second (`BROKER_REDIAL_POLL_MS`), in the middle
 of a wait too, once for each token, between the planned redials, whose schedule it does not move.
 A token of another session than the last one dialed (a switch) goes out so whatever the wait; a
@@ -541,8 +544,8 @@ A plugin opens its connection with
 lookup, every address and every server, which nats.js times one at a time), and a failed dial
 dialed again 250 ms later, doubling to 4 s, inside a budget (`NATS_DIAL_PLAN`, `natsDialBudget`),
 unless no redial can cure any failure of that `connect()`. Under a broker token (`hooks.credential`)
-a hub's refusal waits on the broker-token backoff instead, 2-4 s, 4-8 s, 8-16 s, then 10-20 s, and a
-token it refuses twice is dropped and another trade started at once, once for the session until a
+a hub's refusal waits on the broker-token backoff instead, 2-4 s, 4-8 s, 8-16 s, then 10-20 s, or
+2-4 s each time while the token's problem is `another_list`, and a token it refuses twice is dropped and another trade started at once, once for the session until a
 dial is admitted, on the count the credential keeps and its keeper shares
 (`BrokerNatsCredential.refused`). Each refusal in one `connect()` counts on its own, one for each
 server and each address of a name that refuses, also when another server's failure ended that
