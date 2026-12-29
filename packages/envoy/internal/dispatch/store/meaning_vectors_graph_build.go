@@ -285,7 +285,7 @@ const (
 	graphStopSearchBuild = "the search index build holds its advisory lock (store.SearchIndexLockKey)"
 )
 
-const graphPassReserve = 2
+const graphPassReserve = 3
 
 func noGraphBuildWatch(context.Context) (*pgx.Conn, func(), error) {
 	return nil, nil, errors.New("the shared pool is too small for a lock watch beside each meaning graph build")

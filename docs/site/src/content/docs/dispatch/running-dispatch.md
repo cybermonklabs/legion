@@ -1322,7 +1322,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 
 | Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
 | --- | --- | ---: | ---: | --- | --- |
-| Shared | Every role | 51 | 3 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Shared | Every role | 51 | 4 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
 | Health | Every role | 1 | — | — | `dispatch-health` |
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |
@@ -1342,6 +1342,8 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
 | Delivery hub listener | `api` | 1 | — | — | `dispatch-delivery-hub` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
+
+A process whose roles include `worker` and that runs with `DISPATCH_MIGRATE_STEP=off` needs a shared pool of at least 9, and 4 more for each `DISPATCH_MEANING_GRAPH_BUILD_CPUS` above 1, or its migrations as a [step of their own](#migrations): an index migration that it builds in the background keeps two connections until the meaning graph builds that it waits for end.
 
 The shared pool keeps the `application_name` that `DATABASE_URL` gives.
 Each other pool, and the event relay, delivery hub, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
