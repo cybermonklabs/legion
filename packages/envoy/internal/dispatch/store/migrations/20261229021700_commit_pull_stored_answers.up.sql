@@ -16,7 +16,7 @@
 --   fewer than 2,000.
 -- commit_pull_answer_rereads: when the backstop last took a turn, so it runs once an hour.
 -- The index on check_results(commit_sha, created_at) that both reads use is built CONCURRENTLY by
---   20261228231426, outside a transaction, so this migration's short lock on commit_pull_reads
+--   20261229021701, outside a transaction, so this migration's short lock on commit_pull_reads
 --   does not wait on a scan of check_results.
 --
 -- The release before this one neither reads nor writes the new columns or tables. It holds a
