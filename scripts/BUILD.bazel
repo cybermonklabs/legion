@@ -707,6 +707,8 @@ bun_test(
         "//:.legion/roles/reviewer.md",
         "//:.legion/roles/tester.md",
         "//packages/daemon:docker/worker.Dockerfile",
+        "//packages/pi-legion:extensions/legion.ts",
+        "//packages/pi-legion:package.json",
         "//packages/pi-shared:srcs",
         "//skills:tree",
     ],
