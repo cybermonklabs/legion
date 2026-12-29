@@ -98,7 +98,7 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 		acting := caller
 		var err error
 		if !credentialProvesSession(caller) {
-			acting, err = bearerSessionActor(r, caller, supplied)
+			acting, err = judgedSessionActor(r, caller, supplied)
 		}
 		if err == nil && acting.ID != strings.TrimSpace(r.PathValue(sessionPath)) {
 			s.refuseCaller(w, r, rule)
@@ -140,7 +140,7 @@ func (s *server) gateSubscriptionRemover(route apiRoute, next http.HandlerFunc) 
 			return
 		}
 		proven := credentialProvesSession(caller)
-		session, err := bearerSessionActor(r, caller, supplied)
+		session, err := judgedSessionActor(r, caller, supplied)
 		if proven && err == nil && session.ID == r.PathValue(sessionPath) {
 			next(w, r)
 			return
