@@ -1194,8 +1194,8 @@ PostgreSQL and contracts in a copy of the test inputs. A shard's copy holds the 
 closure (`:e2e_layout_closure`, as for the spec groups above) and, beside it, the files the stack
 and the harness open by path (`run-server.sh` and its files, `e2e/shard-weights.json`, the pmdoc
 `fixtures.json` and `schema/blocks.json`), the whole migrations directory, which the reset scans,
-the configs Bun and Playwright read, and the contracts, proof-editor and test-fixtures packages
-whole, since the closure does not walk into workspace packages. Opening any other source file
+the configs Bun and Playwright read, and the contracts, design, proof-editor and test-fixtures
+packages whole, since the closure does not walk into workspace packages. Opening any other source file
 fails in the copy, and a directory scan sees only the declared files of that directory. Declare a
 new by-path read in `_LAYOUT_DATA` in `BUILD.bazel`, or in `e2e/browser-reads.bzl` if a module of
 the closure opens it. The shards keep their own row records,

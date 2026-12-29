@@ -1822,6 +1822,7 @@ _LAYOUT_DATA = _BUILT_DATA + _REAL_SERVER_DATA + [
     "//:package.json",
     "//packages/contracts:dist",
     "//packages/contracts:srcs",
+    "//packages/design:srcs",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",
     "//packages/proof-editor:srcs",
