@@ -338,10 +338,11 @@ function rowsAround(element: Element): Element[] {
   return rows;
 }
 
-const MARK = 'input[type="checkbox"]';
+const MARK = 'input[type="checkbox"]:not([aria-hidden="true"]), [role="checkbox"]';
 
-function isRowMark(element: Element): boolean {
-  return element.matches(MARK) && element.closest(ROW_SELECTOR) !== null;
+function rowMarkAt(element: Element): Element | null {
+  const mark = element.closest(MARK);
+  return mark !== null && mark.closest(ROW_SELECTOR) !== null ? mark : null;
 }
 
 const barSelections = new WeakMap<Element, () => readonly Element[]>();
@@ -959,8 +960,8 @@ export function armPickFrom(trigger: Element): void {
 
 export function armAtRowMarks(accepts: (mark: Element) => boolean): () => void {
   const armOnMark = (event: Event) => {
-    const { target } = event;
-    if (target instanceof Element && isRowMark(target) && accepts(target)) armHandOff(target);
+    const mark = event.target instanceof Element ? rowMarkAt(event.target) : null;
+    if (mark !== null && accepts(mark)) armHandOff(mark);
   };
   document.addEventListener("click", armOnMark, true);
   document.addEventListener("change", armOnMark, true);
@@ -1581,7 +1582,7 @@ export function pressIsArmedOwn(target: EventTarget | null): boolean {
 }
 
 export function pressOnRowMark(): boolean {
-  return armed?.control.isConnected === true && isRowMark(armed.control);
+  return armed?.control.isConnected === true && rowMarkAt(armed.control) !== null;
 }
 
 export function yieldMarkPressTo(landingOwed: () => boolean): void {

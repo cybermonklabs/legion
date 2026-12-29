@@ -765,6 +765,39 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
   }
 });
 
+test("by touch the checkboxes of the table's header and rows keep a 16 px box, and a tap ticks one row", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ship the parser" });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 844, width: 390 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/projects/CORE/issues");
+    const every = page.getByRole("checkbox", {
+      exact: true,
+      name: "Select every row on this page",
+    });
+    const row = page.getByRole("checkbox", { exact: true, name: `Select ${issue.key}` });
+    await expect(row).toBeVisible();
+    expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+    for (const box of [every, row]) {
+      expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+    }
+    await row.tap();
+    await expect(row).toBeChecked();
+    await expect(every).toBeChecked();
+    await expect(page.getByRole("toolbar", { name: "Selected issues" })).toContainText(
+      "1 selected"
+    );
+  } finally {
+    await context.close();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("with the update banner shown, every control of the selection bar takes a press @phone @foot", async ({
   browser,

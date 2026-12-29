@@ -445,7 +445,7 @@ function rowAround(node: Element | null): HTMLElement | null {
 const NO_ROWS_LEFT: ReadonlySet<string> = new Set();
 
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
-const MARK_SELECTOR = 'input[type="checkbox"]';
+const MARK_SELECTOR = '[role="checkbox"]';
 
 /** An open question on the Inbox page: its first line, how long it has waited, and the issue or
  *  document it belongs to. On a phone, line one is who asked, and the question's first two lines
