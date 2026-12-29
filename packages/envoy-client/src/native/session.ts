@@ -7,8 +7,8 @@ import {
   type SessionMailOptions,
   saveNews,
   signIn,
-  wholeList,
 } from "./follows";
+import { wholeList } from "./list-answer";
 import { cut, isNext, newMailbox } from "./mailbox";
 import { EMPTY_ROW, forget, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
 import { answer, malformed } from "./session-answers";

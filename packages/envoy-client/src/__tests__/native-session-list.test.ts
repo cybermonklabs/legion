@@ -423,13 +423,9 @@ test("FO4: a changed list below its own base asks the host for the whole list wi
       ],
     })
     .run();
+  saveAll(rig);
   expect(rig.last("list").request).toMatchObject({
-    request: {
-      start: true,
-      whole: true,
-      base: null,
-      add: ["T"],
-    },
+    request: { start: true, whole: false, base: { log_id: "l1", list_seq: 12n }, add: [] },
   });
 });
 
@@ -455,7 +451,7 @@ test("FO4: while the save of the recovered list fails, nothing signs in and no p
       { id: "u", topic: "U", kind: "follow" },
     ],
   });
-  rig.run().answer("list", lower);
+  rig.run();
   const calls = () => rig.calls("list").length + rig.calls("mail").length;
   const before = calls();
   for (let tries = 0; tries < 3; tries++) {

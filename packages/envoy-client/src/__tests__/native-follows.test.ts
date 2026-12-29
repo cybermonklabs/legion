@@ -15,9 +15,8 @@ import {
   saveNews,
   signIn,
   startList,
-  wholeList,
 } from "../native/follows";
-import { takeAnswer } from "../native/list-answer";
+import { takeAnswer, wholeList } from "../native/list-answer";
 import type { TopicChange } from "../native/session-news";
 
 const follow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "follow" });
@@ -1002,10 +1001,16 @@ test.each([
   expect(state.whole).toBe("wanted");
   expect(nextList(state, 0)).toBeUndefined();
   state = wholeList(state, [follow("t", "T"), follow("u", "U")]);
-  expect(nextList(state, 0)).toMatchObject({ base: null, whole: true, add: ["T", "U", "V"] });
-  state = saved(answer(state, stored(list(13, ["T", "U", "V"], "l1"))));
-  expect(state.base).toMatchObject({ log_id: "l1", list_seq: 13n });
   expect(nextList(state, 0)).toBeUndefined();
+  state = saved(state);
+  expect(nextList(state, 0)).toMatchObject({
+    start: true,
+    whole: false,
+    base: { log_id: "l1", list_seq: 12n },
+    add: [],
+  });
+  state = saved(answer(state, stored(list(13, ["U"], "l1"))));
+  expect(nextList(state, 0)).toMatchObject({ start: false, add: ["T", "U", "V"] });
 });
 
 test.each([
@@ -1024,8 +1029,6 @@ test.each([
   );
   expect(state.news).toEqual([]);
   state = wholeList(state, [follow("t", "T"), follow("u", "U")]);
-  expect(state.news.flatMap(({ news }) => news.list ?? [])).toEqual([]);
-  state = answer(state, { status: "changed", list: list(12, ["U", "remote"], log) });
   expect(state.news).toHaveLength(1);
   expect(state.news[0]?.news).toMatchObject({
     list: { at: { logId: log, listSeq: 12n }, topics: ["U", "remote"] },
@@ -1061,7 +1064,6 @@ test.each([
   expect(state.whole).toBe("wanted");
   expect(state.news).toEqual([]);
   state = wholeList(state, [follow("t", "T"), follow("u", "U")]);
-  state = answer(state, { status: "changed", list: list(3, ["U"], "l2") });
   expect(state.news.map(({ news }) => [news.takenOn, news.takenOff])).toEqual([
     [[{ topic: "T", reason: "changed_elsewhere" }], []],
   ]);
@@ -1084,6 +1086,46 @@ test("rule 13: a start on another log without the mark takes the list in and add
   ]);
   state = saved(state);
   expect(nextList(state, 0)?.add ?? []).toEqual([]);
+});
+
+test.each([
+  { what: "a start", isWhole: false },
+  { what: "a known-base whole", isWhole: true },
+])(
+  "rule 13: a second answer to $what leaves the sign-in owed and waiting for its save",
+  ({ isWhole }) => {
+    const savedList = { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] };
+    const known = newFollows({ changes: [], isNew: false, savedList });
+    const first = send(isWhole ? forgotten(known) : known);
+    const again = send(retryList(first.state));
+    const lower: ListAnswer = { status: "changed", list: list(12, ["U"]) };
+    let state = takeAnswer(again.state, first.call, lower, 0, () => 0);
+    state = wholeList(state, [follow("t", "T"), follow("u", "U")]);
+    state = takeAnswer(state, again.call, lower, 0, () => 0);
+    expect(state.whole).toBe("none");
+    expect(nextList(state, 0)).toBeUndefined();
+    state = saved(state);
+    expect(nextList(state, 0)).toMatchObject({
+      start: true,
+      whole: false,
+      base: { list_seq: 12n },
+    });
+    expect(state.firstList).toBeUndefined();
+    state = answer(state, stored(list(13, ["U"])));
+    expect(state.firstList).toMatchObject({ list_seq: 13n });
+  }
+);
+
+test("rule 13: a lower number than the list taken in is a loss, also under a new log", () => {
+  const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+  const first = send(newFollows({ changes: [], isNew: false, savedList }));
+  const again = send(retryList(first.state));
+  const higher: ListAnswer = { status: "changed", list: list(12, ["T"], "l2") };
+  const lower: ListAnswer = { status: "changed", list: list(5, [], "l2") };
+  let state = takeAnswer(again.state, first.call, higher, 0, () => 0);
+  expect(state.whole).toBe("none");
+  state = takeAnswer(state, again.call, lower, 0, () => 0);
+  expect(state.whole).toBe("wanted");
 });
 
 test("rule 13: outside that recovery no save of a list holds up a sign-in", () => {
@@ -1117,9 +1159,6 @@ test.each([
     { status: "changed", list: list(12, ["U"], log) }
   );
   state = wholeList(state, "not-known");
-  expect(state.news).toEqual([]);
-  expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, base: null, add: [] });
-  state = answer(state, { status: "changed", list: list(12, ["U"], log) });
   expect(state.news.map(({ news }) => [news.takenOn, news.takenOff, news.followsGone])).toEqual([
     [[], [{ topic: "T", reason: "changed_elsewhere" }], undefined],
   ]);
@@ -1281,8 +1320,9 @@ test("rule 13: a known-base whole changed in another log asks the host anew with
   expect(state.news).toEqual([]);
   expect(nextList(state, 0)).toBeUndefined();
   state = wholeList(state, [follow("t", "T"), follow("u", "U")]);
-  expect(nextList(state, 0)).toMatchObject({ base: null, whole: true, add: ["T", "U", "V"] });
+  state = saved(state);
   state = saved(answer(state, { status: "changed", list: list(4, ["remote"], "l2") }));
+  expect(nextList(state, 0)).toMatchObject({ start: true, base: { log_id: "l2", list_seq: 4n } });
   state = saved(answer(state, stored(list(5, ["remote"], "l2"))));
   expect(nextList(state, 0)?.add).toEqual(["T", "U", "V"]);
 });
