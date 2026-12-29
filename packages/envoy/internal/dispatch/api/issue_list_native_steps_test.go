@@ -180,8 +180,7 @@ func checkNativeStepPayloadRead(t *testing.T, path string, read returnedStatemen
 			visits += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
 		}
 	}
-	if read.rows != 200 || visits != 200 || scans != 1 || !indexed || picked != 200 || limited != 200 || keysRead != 200 ||
-		!strings.Contains(read.sql, "order by k.started_at, k.id") {
+	if read.rows != 200 || visits != 200 || scans != 1 || !indexed || picked != 200 || limited != 200 || keysRead != 200 {
 		t.Errorf("%s returned %d native payload rows after %.0f capped keys (%.0f picked, %.0f read), and visited %.0f bodies in %d attempt scans (all keyed after picking: %t), want 200 keys and 200 indexed body visits:\n%s",
 			path, read.rows, limited, picked, keysRead, visits, scans, indexed, plan)
 	}

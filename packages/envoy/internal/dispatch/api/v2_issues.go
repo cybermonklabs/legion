@@ -556,6 +556,11 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			return
 		}
 		refKeys, ref = named, nil
+	} else if ref != nil {
+		if err := validateIssueRef(*ref); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	billingOwner := slices.Contains(filters.Include, "billing_owner_email")
 	q, fits := filters.Text()
@@ -908,7 +913,7 @@ func (s *server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, v2Body[actorInput](r).Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, v2Body[actorInput](r).Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

@@ -76,6 +76,12 @@ export const stubSpecs = /\.stub\.e2e\.ts$/;
 
 export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
+export const crossBuildSpec = "cross-build.multiprocess.e2e.ts";
+
+export const sameBuildStoreSuffix = " with both servers from this tree";
+
+export const sameBuildStoreTitle = new RegExp(`${sameBuildStoreSuffix}$`);
+
 export const verifiedGithubSpecNames: readonly string[] = [
   "github-line-snippets",
   "github-account-link.multiprocess",

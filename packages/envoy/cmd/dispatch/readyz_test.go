@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -162,12 +161,13 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1, readiness.PassDashboardAssets} {
+	for _, pass := range []string{"version-counts-fill", "person-answers-fill", "workflow-step-order-fill",
+		"workflow-task-attempt-keys-fill", "decisions-phase-1", "dashboard-assets"} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
 			releaseResult(t, env, 0, "", "migrate")
-			row := undoneReleasePass[pass]
+			row := releasePassFixtureFor(t, pass)
 			migrateSQL(t, db, row.change)
 			p := stepProcess(t, db, env)
 			waitReadyz(t, p, row.missing)
@@ -201,6 +201,38 @@ func TestAStepOnServerAnswersChangedAfterAnIssueTheReleasePassFilled(t *testing.
 	page := builtPage(t, "changed_after=0", p.send(t, http.MethodGet, "/api/v2/issues?changed_after=0", "", asUser("operator@example.com")))
 	if !slices.Contains(page.keys(), "REL-1") {
 		t.Fatalf("changed_after=0 after migrate answered %v, want REL-1, whose event predates the triggers", page.keys())
+	}
+}
+
+func TestAStepOnServerListsThePersonsAnswersThatTheReleasePassFilled(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, migrateProject+`
+		insert into asks (id, issue_key, author, question)
+		values ('00000000-0000-4000-8000-000000000001', 'REL-1', '{"kind":"session","id":"old"}', 'Ship it?');
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		values ('REL-1', 1, 'ask.answered', '{"kind":"user","id":"operator@example.com"}',
+			'{"id":"00000000-0000-4000-8000-000000000001","answer":{"user":"operator@example.com","at":"2026-12-01T00:00:00Z","body":"Yes"}}', false);
+		delete from person_answers;
+		delete from release_pass_receipts where pass = 'person-answers-fill';`)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, "pass person-answers-fill")
+	releaseResult(t, env, 0, "", "migrate")
+	waitReadyz(t, p)
+	answer := p.send(t, http.MethodGet, "/api/v1/me/answers", "", asUser("operator@example.com"))
+	var listed struct {
+		Total int
+		Rows  []struct {
+			AskID string `json:"ask_id"`
+		}
+	}
+	if err := json.Unmarshal(answer.body, &listed); err != nil {
+		t.Fatalf("decode the person's answers %d %s: %v", answer.status, answer.body, err)
+	}
+	if listed.Total != 1 || len(listed.Rows) != 1 || listed.Rows[0].AskID != "00000000-0000-4000-8000-000000000001" {
+		t.Fatalf("the person's answers after migrate are %d %s, want the one answer stored before the triggers", answer.status, answer.body)
 	}
 }
 
@@ -238,7 +270,7 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 	}
 
 	on := stepProcess(t, db, env)
-	missing := undoneReleasePass[readiness.PassWorkflowTaskAttemptKeysFill].missing
+	const missing = "pass workflow-task-attempt-keys-fill"
 	on.WaitForOutput(t, on.listeningLine())
 	testwait.Eventually(t, "/readyz to name the owed attempt key fill", func() bool {
 		got := readReadyz(t, on.url(""), 2*time.Second)
@@ -413,8 +445,7 @@ func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
 	missing := []string{removeMiddleMigration(t, db)}
-	for _, pass := range releasePasses {
-		row := undoneReleasePass[pass.Name]
+	for _, row := range releasePassFixtures {
 		migrateSQL(t, db, row.change)
 		missing = append(missing, row.missing)
 	}

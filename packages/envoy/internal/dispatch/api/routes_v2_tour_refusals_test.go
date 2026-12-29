@@ -20,6 +20,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,6 +37,9 @@ type tourRefusal struct {
 }
 
 var tourRefusals = map[string][]tourRefusal{
+	"POST /api/v2/going-runs": {
+		{Name: "a personal token naming a session a broker token proved for another person", Change: refusalSessionOfAnotherPerson, Code: apicode.ActorSessionMismatch},
+	},
 	"PUT /api/v2/going-runs/{id}/plan-review": {
 		{Name: "a personal token cannot approve a plan", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
 	},
@@ -62,18 +66,12 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests": {
 		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
-		{Name: "a person's cookie", Change: func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
-			request.As = tourPerson("alice")
-			return request
-		}, Code: apicode.SessionScope},
+		{Name: "a person's cookie", Change: refusalAsBob, Code: apicode.SessionScope},
 		{Name: "a credential proving a session, naming another in session=", Change: refusalQuery("session", "ses_other"), Code: apicode.ActorSessionMismatch},
 	},
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report": {
 		{Name: "a malformed event_id", Change: refusalPath("event_id", "dispatch-007"), Code: apicode.UnsubscribeRequestNotFound},
-		{Name: "a person's cookie", Change: func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
-			request.As = tourPerson("alice")
-			return request
-		}, Code: apicode.SessionScope},
+		{Name: "a person's cookie", Change: refusalAsBob, Code: apicode.SessionScope},
 	},
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": {
 		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, earlierPageBuild), Code: apicode.EarlierPageRefused},
@@ -476,6 +474,19 @@ func refusalAnotherSession(t *testing.T, tour *routeTour, request tourRequest) t
 	tour.brokerSays(token, personScopedTokenAnswer(caller.jkt))
 	request.As = tourCaller{Token: token, Broker: caller}
 	request.Query = withQueryValue(request.Query, "session", "session-tour-another")
+	return request
+}
+
+// refusalSessionOfAnotherPerson keeps the step's credential, a personal token, and names in
+// `session=` a session that a broker token proved for another person: the tie such a proof writes
+// (access.TieSession) is written here directly.
+func refusalSessionOfAnotherPerson(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	session := "session-tour-of-another-person-" + uuid.NewString()
+	if err := access.TieSession(t.Context(), tour.database.Pool, session, "another-person-of-the-tour@d.example"); err != nil {
+		t.Fatalf("tie %s to another person: %v", session, err)
+	}
+	request.Query = withQueryValue(request.Query, "session", session)
 	return request
 }
 
