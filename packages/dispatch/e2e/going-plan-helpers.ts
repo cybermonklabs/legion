@@ -60,8 +60,16 @@ export async function closeBar(page: Page): Promise<void> {
 }
 
 export async function openBar(page: Page): Promise<void> {
-  await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
-  await expect(bar(page), "the bar after Ctrl+K").toBeVisible();
+  await expect
+    .poll(
+      async () => {
+        if (await bar(page).isVisible()) return true;
+        await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
+        return bar(page).isVisible();
+      },
+      { message: "the bar after Ctrl+K" }
+    )
+    .toBe(true);
 }
 
 export function runStart(page: Page): Promise<string | undefined> {
