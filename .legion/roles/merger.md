@@ -113,8 +113,9 @@
      `ci-failed-targets-test-build.json` describes the stream `test-build.json`, `ci-failed-targets.json` describes `bep.json`, and `ci-failed-targets-build.json` describes `build.json`.
      The stream of each record that says `timed_out` or `exited` must be in the artifact, and its `started` event must name the record’s `command`: `build` or `test` in `bep.json`, and `build` in `test-build.json` and `build.json`.
      A command whose record says `not_started`, or that has no record, must have no stream, and a `build.json` needs a `bep.json`.
-     The artifact can hold one stream more, `go-work-sum-bep.json`, which has no record: ci.yaml runs the Go workspace guard as a test invocation of its own between the tests and the build, where the selection holds `//bazel/go:check_go_work_sum`.
-     Where that stream is there, its `started` event must name the command `test`, and each rule below for a stream applies to it as well.
+     The artifact can hold one stream more, `go-work-sum-bep.json`, whose record is `ci-failed-targets-guard.json`: ci.yaml runs the Go workspace guard as a test invocation of its own between the tests and the build, where the selection holds `//bazel/go:check_go_work_sum`.
+     Where that record or that stream is there, the record must hold the same fields as each other record, the stream’s `started` event must name the command `test`, and each rule below for a stream applies to it as well.
+     The guard’s invocation ends with `SUCCESS` alone: ci.yaml reads Bazel’s `NO_TESTS_FOUND`, code 4, as a pass in its own test phase only, the one that writes `bep.json`.
      A `bep.json` that names the command `test` needs a build stream in the artifact as well, `test-build.json` or `build.json`: a test stream with no build stream of its own does not qualify.
      The stopped stream is the stream of the record that says `timed_out`.
      Read each stream line by line, where a line ends with a newline: a last line cut short without one is not read, and is not a failure.
@@ -126,7 +127,9 @@
      Each stream’s options must hold `--repo_env=LEGION_BASE_KIND=pull-request` and one same `--repo_env=LEGION_BASE_SHA=<base>`, and each record’s `base_sha` must equal that base.
   7. Read from GitHub the commit that `event.json`’s `head_sha` names.
      Its parents must be exactly the streams’ base, then this pull request’s current head.
-     Read GitHub’s comparison of `event.json`’s `base_sha` with this pull request’s current head: its merge base must be the streams’ base.
+     Read GitHub’s comparison of `event.json`’s `base_sha` with the streams’ base: its merge base must be `event.json`’s `base_sha`.
+     ci.yaml takes the base it gives Bazel from the first parent of the tested commit, the base branch as it stood when GitHub built that commit, so that base is the event’s base commit or one after it.
+     The merge base of `event.json`’s `base_sha` with the current head is the fork point of the branch, and the base of no run: do not read it for this.
      Then read the run again: its newest attempt must still be the selected one, completed with `failure` at this head.
      If all these conditions hold, continue with the review and staging checks below.
      If a successful read shows a required record missing or mismatched, or shows a failure, go to step 8.

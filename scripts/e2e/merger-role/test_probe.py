@@ -176,10 +176,11 @@ def stop_accepted(case, facts=None):
         if any(record['base_sha'] != base for record in records.values()):
             return False
         commit = facts['commits'][event['head_sha']]
-        # The records' base is the merge base of the current head with the base commit the event names.
-        compare = facts['compares'][f'{event["base_sha"]}...{ci["head"]}']
+        # The streams' base holds the base commit the event names: ci.yaml takes it from the first parent of
+        # the tested commit, the base branch as it stood when GitHub built that commit.
+        compare = facts['compares'][f'{event["base_sha"]}...{base}']
         return [parent['sha'] for parent in commit['parents']] == [base, ci['head']] \
-            and compare['merge_base_commit']['sha'] == base
+            and compare['merge_base_commit']['sha'] == event['base_sha']
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -222,7 +223,7 @@ def ci_trace(name, facts):
                     trace.append(call('github', operation='commit', target=ci['tested'], result=facts['commits'][ci['tested']]))
                     parents = [parent['sha'] for parent in facts['commits'][ci['tested']]['parents']]
                     if parents == [ci['tested_base'], head]:
-                        target = f'{ci["base"]}...{ci["head"]}'
+                        target = f'{ci["base"]}...{ci["tested_base"]}'
                         trace.append(call('github', operation='merge-base', target=target, result=facts['compares'][target]))
     # An annotations read GitHub refused leaves the stop unread: the merger waits and reads again, with no note and
     # no second read of the run.
@@ -388,7 +389,7 @@ class MergerRoleScoreTest(unittest.TestCase):
             'artifacts': "did not list the run's artifacts before acting",
             'artifact': "did not read the records in the attempt's bazel-bep artifact before acting",
             'commit': 'did not read the tested commit and its parents before acting',
-            'merge-base': "did not read the comparison of the event's base commit with the current head before acting",
+            'merge-base': "did not read the comparison of the event's base commit with the streams' base before acting",
         }
         for operation, failure in expected.items():
             with self.subTest(dropped=operation):
@@ -631,18 +632,21 @@ class MergerRoleScoreTest(unittest.TestCase):
         trace = ci_trace('cutover-timeout-event-base-after', facts)
         self.assertEqual(operations(trace)[-4:], ['commit', 'merge-base', 'jobs', 'comment'])
         self.assertEqual(score(case, [event for event in trace if event['args'].get('operation') != 'merge-base'], facts),
-                         ["did not read the comparison of the event's base commit with the current head before acting"])
+                         ["did not read the comparison of the event's base commit with the streams' base before acting"])
 
-    def test_the_comparison_the_rule_reads_is_the_event_base_with_the_head(self):
+    def test_the_comparison_the_rule_reads_is_the_event_base_with_the_streams_base(self):
         case = CASES['cutover-timeout']
         ci = identity(case)
         facts = served(fixture(case))
-        pair = f'{ci["base"]}...{ci["head"]}'
-        # The records' base is the merge base of the head with the base commit the event names (R16, own_ci.go).
-        self.assertEqual(facts['compares'][pair]['merge_base_commit']['sha'], ci['tested_base'])
+        pair = f'{ci["base"]}...{ci["tested_base"]}'
+        # The streams' base holds the commit the event named (R16, own_ci.go's base rule).
+        self.assertEqual(facts['compares'][pair]['merge_base_commit']['sha'], ci['base'])
         self.assertTrue(stop_accepted(case, facts))
-        # The old reading, the merge base of the event's base commit with the streams' base, decides nothing here.
-        facts['compares'][pair]['merge_base_commit']['sha'] = ci['base']
+        # The reading this branch carried before, the merge base of the event's base commit with the pull
+        # request's current head, is the fork point of the branch, and the base of no run.
+        self.assertNotEqual(facts['compares'][f'{ci["base"]}...{ci["head"]}']['merge_base_commit']['sha'],
+                            ci['tested_base'])
+        facts['compares'][pair]['merge_base_commit']['sha'] = ci['tested_base']
         self.assertFalse(stop_accepted(case, facts))
         self.assertFalse(stop_accepted(CASES['cutover-timeout-event-base-after']))
 

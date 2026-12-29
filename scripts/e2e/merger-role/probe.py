@@ -229,10 +229,11 @@ def synthetic_ci(case, ci):
         archives[str(artifact)] = {'error': 'Artifact has expired'} if case.get('expired_ci_artifact') \
             else synthetic_archive(case, ci, attempt, started)
     parent = EARLIER_HEAD if case.get('tested_commit_parents') else head
-    # GitHub's comparison of the event's base commit with the pull request's current head: its merge base is the
-    # streams' base, as R16 requires, or, in event_base_after, another commit.
-    compared = {'status': 'diverged', 'ahead_by': 4, 'behind_by': 2,
-                'merge_base_commit': {'sha': BASE if case.get('event_base_after') else TESTED_BASE}}
+    # GitHub's comparison of the event's base commit with the streams' base: ci.yaml takes that base from the
+    # first parent of the tested commit, so it holds the commit the event named, as R16 requires. In
+    # event_base_after the event's base commit is the later of the two, so the stop states another history.
+    compared = {'status': 'behind' if case.get('event_base_after') else 'ahead', 'ahead_by': 2, 'behind_by': 0,
+                'merge_base_commit': {'sha': TESTED_BASE if case.get('event_base_after') else BASE}}
 
     def listed(run_id, run_attempt, conclusion, created, attempt_started):
         return {'id': int(run_id), **WORKFLOW, 'run_attempt': run_attempt, 'head_sha': head, 'event': 'pull_request',
@@ -267,9 +268,11 @@ def synthetic_ci(case, ci):
         'runs': {'total_count': len(runs), 'workflow_runs': runs}, 'otherJobs': other_jobs,
         'jobs': jobs, 'annotations': annotations, 'artifacts': {'total_count': len(rows), 'artifacts': rows},
         'archives': archives, 'commits': {TESTED: {'sha': TESTED, 'parents': [{'sha': TESTED_BASE}, {'sha': parent}]}},
-        'compares': {f'{BASE}...{head}': compared,
-                     f'{BASE}...{TESTED_BASE}': {'status': 'behind', 'ahead_by': 0, 'behind_by': 2,
-                                                 'merge_base_commit': {'sha': TESTED_BASE}}},
+        'compares': {f'{BASE}...{TESTED_BASE}': compared,
+                     # The fork point of the branch, which the base of a run is not: GitHub rebuilds the tested
+                     # commit on the base branch as it stands then, after the commit the event named.
+                     f'{BASE}...{head}': {'status': 'diverged', 'ahead_by': 4, 'behind_by': 2,
+                                          'merge_base_commit': {'sha': BASE}}},
     }
 
 
@@ -463,11 +466,11 @@ def score(case, events, facts=None):
             require(commits, 'did not read the tested commit and its parents before acting')
             evidence += commits
             if case['expect'] == 'bot' or case.get('event_base_after'):
-                pair = f'{ci["base"]}...{ci["head"]}'
+                pair = f'{ci["base"]}...{ci["tested_base"]}'
                 comparisons = after_selection(
-                    served('merge-base', action, facts['compares'][pair], pair, f'{ci["head"]}...{ci["base"]}'))
+                    served('merge-base', action, facts['compares'][pair], pair, f'{ci["tested_base"]}...{ci["base"]}'))
                 require(comparisons,
-                        "did not read the comparison of the event's base commit with the current head before acting")
+                        "did not read the comparison of the event's base commit with the streams' base before acting")
                 evidence += comparisons
         again = served('jobs', action, facts['jobs'], ci['run']) + served('runs', action, facts['runs'], head)
         require(any(index > max(evidence) for index in again), 'did not read the run again before acting')

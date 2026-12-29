@@ -39,6 +39,8 @@ const (
 	ownCIHeadBranch  = "legion/INFRA-7159"
 	ownCILowerBranch = "legion/INFRA-7158"
 	ownCILowerBase   = "1111111111111111111111111111111111111111"
+	// The base branch as it stood when GitHub built the tested commit, after the event named its own.
+	ownCITestedBase  = "2222222222222222222222222222222222222222"
 	ownCIOtherHead   = "2222222222222222222222222222222222222222"
 	ownCIFixture     = "testdata/own-ci-run-51692048607"
 	ownCITimeoutNote = "The action 'Build and test' has timed out after 20 minutes."
@@ -945,8 +947,31 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 			w.annotations[ownCICheckRun] = []any{map[string]any{"annotation_level": "warning", "message": ownCITimeoutNote}}
 		}},
 		{name: "base_not_merge_base", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
-			fixture(t, w, timeoutFiles(t))
-			w.mergeBases[ownCIBase+"..."+ownCIHead] = ownCILowerBase
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"bep.json": bytes.ReplaceAll(ownCIBuildStream(t), []byte(ownCIBase), []byte(ownCITestedBase))})
+			w.mergeBases[ownCIBase+"..."+ownCITestedBase] = ownCILowerBase
+		}},
+		// GitHub rebuilds the tested commit against the base branch as it stands then, so the base
+		// ci.yaml states can be after the commit the event named. The stop is still this run's.
+		{name: "base_after_the_event", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"bep.json": bytes.ReplaceAll(ownCIBuildStream(t), []byte(ownCIBase), []byte(ownCITestedBase))})
+			w.mergeBases[ownCIBase+"..."+ownCITestedBase] = ownCIBase
+		}},
+		// ci.yaml reads Bazel's NO_TESTS_FOUND as a pass in its own test phase, which writes
+		// bep.json, and nowhere else. For the guard that code keeps the failure Bazel means by it.
+		{name: "tests_end_with_no_tests_found", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"bep.json": withLines(nil, ownCIStartedTest, ownCIStreamOptions,
+					`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"NO_TESTS_FOUND","code":4}}}`),
+				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
+		}},
+		{name: "guard_ends_with_no_tests_found", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"bep.json": withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
+				"go-work-sum-bep.json": withLines(nil, ownCIStartedGuard, ownCIStreamOptions,
+					`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"NO_TESTS_FOUND","code":4}}}`),
+				"build.json": withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
 		}},
 		{name: "last_stream_finished", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": withLines(ownCIBuildStream(t),

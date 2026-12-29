@@ -356,12 +356,19 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	if state != mergebot.OwnCIStoppedAtLimit {
 		return fact(state, why), nil
 	}
-	base, err := r.client.MergeBase(ctx, token, owner, name, records.event.BaseSHA, head)
-	if err != nil {
-		return fact(mergebot.OwnCIUnread, "merge_base"), err
-	}
-	if records.base != base {
-		return fact(mergebot.OwnCIUnread, "base"), nil
+	// ci.yaml takes the base it gives Bazel from the first parent of the commit GitHub tested
+	// (its "Expected the pull request head as the second parent"), which is the base branch as it
+	// stood when GitHub built that commit: the commit the event named, or one after it where the
+	// branch moved between the two. So the event's base commit is the ancestor to require here.
+	// A base outside that history is some other branch's, and ties the stop to another comparison.
+	if records.base != records.event.BaseSHA {
+		ancestor, err := r.client.MergeBase(ctx, token, owner, name, records.event.BaseSHA, records.base)
+		if err != nil {
+			return fact(mergebot.OwnCIUnread, "merge_base"), err
+		}
+		if ancestor != records.event.BaseSHA {
+			return fact(mergebot.OwnCIUnread, "base"), nil
+		}
 	}
 	return fact(mergebot.OwnCIStoppedAtLimit, ""), nil
 }
@@ -517,11 +524,13 @@ type ownCIStream struct {
 }
 
 // succeeded reports Bazel's own report that the invocation ended well. Bazel's JSON leaves out a
-// code of 0, and a test invocation that found no test to run ends with NO_TESTS_FOUND, which
+// code of 0, and the test invocation that found no test to run ends with NO_TESTS_FOUND, which
 // ci.yaml reads as a pass (its "Bazel exits 4 if none of the affected targets is an eligible test").
+// ci.yaml maps that code in its own test phase alone, the one that writes bep.json, so the Go
+// workspace guard's invocation keeps it as the failure Bazel means by it.
 func (s *ownCIStream) succeeded() bool {
 	return s.exitName == "SUCCESS" && s.exitCode == 0 ||
-		s.command == "test" && s.exitName == "NO_TESTS_FOUND" && s.exitCode == 4
+		s.command == "test" && s.file == runner.BazelBEPFile && s.exitName == "NO_TESTS_FOUND" && s.exitCode == 4
 }
 
 // interrupted reports the finish Bazel writes when something stops it, which the limit does.
