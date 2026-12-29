@@ -1501,7 +1501,10 @@ func parityInProcess(stack *parityStack) string {
 // parityStored is the state the results read keeps. It leaves out commit_pull_read_minutes, the
 // commit-pulls budget: the GitHub client's rate-limit bookkeeping, which a read-only read writes for
 // each request it sends, as the route's read-only contract allows
-// (TestAReadOnlyReadTakesPermitsOnlyForTheRequestsItSends).
+// (TestAReadOnlyReadTakesPermitsOnlyForTheRequestsItSends). Of each commit_pull_reads row it takes
+// whether answered_at and reread_at are set, not their instants: both are the database's own clock
+// at the write (delivery.RecordCommitPullAnswered, delivery.MarkCommitPullReread), which no two
+// runs of the same read share, where not_before comes from the test's clock.
 func parityStored(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var stored string
@@ -1514,7 +1517,12 @@ func parityStored(t *testing.T, database *store.Store) string {
 			union all
 			select 'commit history answer ' || to_jsonb(answer)::text from commit_holds answer
 			union all
-			select 'commit pull read ' || to_jsonb(answer)::text from commit_pull_reads answer
+			select 'commit pull read ' || (
+				to_jsonb(answer) - 'answered_at' - 'reread_at' || jsonb_build_object(
+					'answered_at_set', answer.answered_at is not null,
+					'reread_at_set', answer.reread_at is not null
+				)
+			)::text from commit_pull_reads answer
 			union all
 			select count(*)::text || ' events' from events
 		) held

@@ -176,6 +176,12 @@ func readMayWrite(verb, table, statement string) bool {
 		return verb == "update" && refreshUpdate.MatchString(statement)
 	case "search_term_stats", "search_term_totals", "search_term_queue", "github_rate_limits":
 		return true
+	case "commit_pull_read_minutes":
+		// The commit-pulls budget: the GitHub client takes one permit for each request a read of a
+		// commit's pull requests sends, a read-only read's included, and the take deletes that
+		// installation's rows older than a day (delivery.TakeCommitPullRead). The route's write
+		// note says so (TestAReadOnlyReadTakesPermitsOnlyForTheRequestsItSends).
+		return verb == "insert" || verb == "delete"
 	case "github_repository_generations", "github_repository_visibility", "github_reader_proofs",
 		"github_read_claims", "github_snippet_files", "github_snippet_refs":
 		return true
