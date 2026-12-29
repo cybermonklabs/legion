@@ -45,6 +45,7 @@ name=${repository#*/}
 
 keys=(
   worker_image
+  dist_image
   envoy_image
   frontdoor_tailscale_image
   plugin_download_url
@@ -56,6 +57,7 @@ keys=(
 # shellcheck disable=SC2016 # the literal ${VERSION} is Pulumi's placeholder, substituted by Pulumi
 values=(
   "ghcr.io/${repository}-worker"
+  "ghcr.io/${repository}-dist"
   "ghcr.io/${repository}/envoy"
   "ghcr.io/${repository}/frontdoor-tailscale"
   "https://github.com/${repository}/releases/download/envoy-infra-v"'${VERSION}'
