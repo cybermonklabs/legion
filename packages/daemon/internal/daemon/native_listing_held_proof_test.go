@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -76,12 +77,15 @@ func (b *listedProofBoard) EventsPage(_ context.Context, issue string, after int
 	if err := b.logErrs[issue]; err != nil {
 		return dispatch.EventPage{}, err
 	}
+	if issue == writeChild && after < 6 {
+		return dispatch.EventPage{}, errors.New("dispatch: the page read that carries the notice at 6 timed out")
+	}
 	return storedEventsPage(issue, after, b.logs[issue])
 }
 
 func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, roots ...record.Issue) listedProofRig {
 	t.Helper()
-	w, client, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
+	w, client, logged := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
 	w.dispatch = &listedProofBoard{eventLogDispatch: client}
 	for _, root := range roots {
 		putOutboxIssue(t, w.pool, w.records, root)
@@ -99,6 +103,19 @@ func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, 
 	close(ready)
 	queue.life, queue.ready, queue.lifecycleHandlers = life, ready, admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
 	w.taskIssues, w.life = queue, life
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		var taken bool
+		if err := w.pool.QueryRow(context.Background(),
+			`select exists (select 1 from processed_events where source = 'dispatch' and event_id = $1)`,
+			intake.DispatchEventID(1006)).Scan(&taken); err != nil {
+			t.Logf("read the fence of the notice at 6: %v", err)
+		}
+		t.Logf("the fence of the notice at 6 taken %t, a retry owed %t", taken, queue.owesRetry())
+		t.Logf("the daemon's log:\n%s", logged.String())
+	})
 	return listedProofRig{t: t, w: w, queue: queue, snaps: snaps}
 }
 
