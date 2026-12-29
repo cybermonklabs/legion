@@ -671,9 +671,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
         const waited = standIn.triedAt
           .slice(1)
           .map((at, index) => at - (standIn.triedAt[index] ?? at));
-        expect(
-          waited.filter((ms, index) => ms < Math.min(1_000 * 2 ** index, MINUTE))
-        ).toEqual([]);
+        expect(waited.filter((ms, index) => ms < Math.min(1_000 * 2 ** index, MINUTE))).toEqual([]);
       });
     })
   );

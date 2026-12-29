@@ -1097,6 +1097,30 @@ describe("a handled message stays handled while its conversation lasts", () => {
     })
   );
 
+  test(
+    "a late side question stays open while Dispatch does not answer, however often it comes, and then shows one card",
+    inRow(async () => {
+      const dispatch = new RecordedDispatch();
+      dispatch.silent = true;
+      const host = await bootRecordedHost("btw-read-silent", new ConfirmedJournal(), { dispatch });
+      const raw = personMail({ mode: "btw", body: "Which branch is this?" });
+      for (const delivered of [2, 3, 4, 5, 6]) {
+        const inbox = host.relay(1, raw, { delivered });
+        await settlement(host, inbox);
+        expect(host.settled(inbox)).toEqual(["nak"]);
+      }
+      expect(host.shown("")).toEqual([]);
+
+      dispatch.silent = false;
+      for (const delivered of [7, 8]) {
+        const inbox = host.relay(1, raw, { delivered });
+        await settlement(host, inbox);
+        expect(host.settled(inbox)).toEqual(["done"]);
+      }
+      expect(host.shown("Which branch is this?")).toHaveLength(1);
+    })
+  );
+
   test.each([
     [
       "a session's message",
