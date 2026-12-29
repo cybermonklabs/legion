@@ -594,8 +594,8 @@ func postgresSamples(cores func(i int) float64) []sample {
 }
 
 // TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets holds the report's lines of the
-// streams' cost: the most streams held at one time beside the request pool's 38 connections, which
-// are the server's own (store's production Request pool), and the stack's Postgres cores from a
+// streams' cost: the most streams held at one time beside the request pool's 38 connections,
+// which are the server's own (store's production Request pool), and the stack's Postgres cores from a
 // step's samples.json, their mean and their highest 1-minute mean. One 5-second sample's spike
 // moves the highest minute less than a sustained minute does, though its 5-second peak, the one
 // summary.json keeps, is far above the sustained minute's.

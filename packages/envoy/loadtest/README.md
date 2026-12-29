@@ -2167,6 +2167,7 @@ and `v2-project-restricted-priority` and the rest on `GET /api/v2/projects/{il_r
 since the project's route answers `404 PROJECT_NOT_FOUND` to a reader who may not see the project).
 The `priority` and `advances` forms also run as the walk reader, `person:person-11`,
 whom the seed lists on the largest project alone.
+Both are limited members, who read no priority, so `advances=` a priority answers them no issue, and `advances=none` every issue that they may read.
 `issuelist.go`'s `v2Reader` names each reader in one place.
 The Board's filters, `q=Cursor`, which about a fifth of the seed's titles hold, `q` of a key that no other key or title holds (`q=P01-75580`, the largest project's last), a `q` no issue matches (`q=Zqxv`), `roots=true`, `open_asks=true`, `unread=true`, `claim=takeable` and `claim=unclaimed`,
 run on both routes as each of the three readers: the token reader and `person:person-7` on the largest project's route,
@@ -4582,8 +4583,8 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
      its offered count is each form's offered count spread over the classes of that form's
      lines in proportion, since a request's class is known only from its answer;
   4. each form of the mix, by its User-Agent;
-  5. the streams' cost: the most streamed answers that held a connection of Dispatch's shared
-     pool at one time, beside its 51 connections, each line's hold running from its request's
+  5. the streams' cost: the most streamed answers that held a connection of Dispatch's request
+     pool at one time, beside its 38 connections, each line's hold running from its request's
      start (its `time` less `elapsed_ms`) plus `stream_hold_start_ms`, for `stream_hold_ms`; the
      longest `stream_hold_ms`; and, with `-samples`, the stack's Postgres cores over the window,
      their mean and their highest mean over a whole minute, from the step's `samples.json`.

@@ -208,6 +208,10 @@ func TestTheOrphanSweepTakesTheStoreLockOrder(t *testing.T) {
 	}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, graphstore.KindArtifact, ref)
 	state := lockstep.Hold{Name: ref + "'s gone tuple", Step: lockstep.StepTuple, Taken: true, Statement: "with written as ("}
 	lockstep.Begin(t, database, &state)
+	// The stamp of a tuple locks its node's row, which the hold above has: this one holds the tuple alone.
+	if _, err := state.Tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+		t.Fatalf("turn the triggers of %s off: %v", state.Name, err)
+	}
 	if err := graphstore.Write(ctx, state.Tx, nil, []graphstore.Tuple{{
 		FromKind: graphstore.KindArtifact, FromID: ref, Kind: graphstore.AttributeState,
 		ToKind: graphstore.KindValue, ToID: graphstore.StateGone,

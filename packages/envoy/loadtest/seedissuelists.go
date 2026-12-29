@@ -198,9 +198,9 @@ func writeRestrictedReader(ctx context.Context, db issueListDB, corpus issuelist
 		return project, fmt.Errorf("list the restricted reader %s on %s: %w", issueListRestrictedReader, project.Key, err)
 	}
 	var sees []string
-	var restricted, private, listed bool
-	if err := tx.QueryRow(ctx, access.VisibleProjectsSQL, issueListRestrictedReader, false, false, []string(nil)).
-		Scan(&sees, &restricted, &private, &listed); err != nil {
+	var restricted, private, listed, marked bool
+	if err := tx.QueryRow(ctx, access.VisibleProjectsSQL, issueListRestrictedReader, false, false, []string(nil), nil).
+		Scan(&sees, &restricted, &private, &listed, &marked); err != nil {
 		return project, fmt.Errorf("read what the restricted reader %s sees: %w", issueListRestrictedReader, err)
 	}
 	if !slices.Equal(sees, []string{project.Key}) {
@@ -292,9 +292,9 @@ func writePrivateProject(ctx context.Context, db issueListDB, corpus issuelistse
 		reader{listed + " in the identity header", listed, false, every})
 	for _, r := range readers {
 		var sees []string
-		var restricted, private, held bool
-		if err := tx.QueryRow(ctx, access.VisibleProjectsSQL, r.person, false, r.agent, []string(nil)).
-			Scan(&sees, &restricted, &private, &held); err != nil {
+		var restricted, private, held, marked bool
+		if err := tx.QueryRow(ctx, access.VisibleProjectsSQL, r.person, false, r.agent, []string(nil), nil).
+			Scan(&sees, &restricted, &private, &held, &marked); err != nil {
 			return project, fmt.Errorf("read what %s sees: %w", r.what, err)
 		}
 		if !slices.Equal(sees, r.want) {

@@ -520,8 +520,9 @@ var seedStatementSpace = regexp.MustCompile(`\s+`)
 // One run writes all three, in this order and each in transactions of its own: its documents
 // (writeDocument), then its asks, with what each states and the session nodes of their followers
 // (writeAsks, writeFollowerNodes), then its comments (writeComments). Before the run starts the
-// test holds the asks and the comments tables in share mode, which no read and no row lock
-// conflicts with and every insert does, so the seed writes its documents and queues at its first
+// test holds a gate before the inserts of asks and of comments, a statement trigger of each, and not
+// a lock of either table: the insert of an ask also updates the comments that name it, to stamp them
+// with its project. So the seed writes its documents and queues at its first
 // insert into asks: what it appended by then is writeDocument's. Let go, it writes its asks and
 // their followers' nodes and queues at its first insert into comments, whose batch's store write
 // comes before that insert and has not committed: what it appended by then is writeAsks' and
@@ -544,8 +545,18 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			t.Fatalf("begin the hold on %s: %v", table, err)
 		}
 		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-		if _, err := tx.Exec(ctx, `lock table `+pgx.Identifier{table}.Sanitize()+` in share mode`); err != nil {
-			t.Fatalf("hold %s in share mode: %v", table, err)
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, table); err != nil {
+			t.Fatalf("hold the inserts of %s: %v", table, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			create or replace function seed_insert_gate() returns trigger language plpgsql as $$
+			begin
+				perform pg_advisory_xact_lock_shared(hashtext(tg_table_name::text));
+				return null;
+			end $$;
+			create trigger seed_insert_gate before insert on `+pgx.Identifier{table}.Sanitize()+`
+				for each statement execute function seed_insert_gate()`); err != nil {
+			t.Fatalf("make the gate of the inserts of %s: %v", table, err)
 		}
 		return tx
 	}

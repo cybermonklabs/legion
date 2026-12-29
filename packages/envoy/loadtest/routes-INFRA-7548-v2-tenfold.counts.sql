@@ -19,7 +19,9 @@
 --   advances               the issues whose own row, or that of an issue above them, states the
 --                          priority: the newest advances tuple of the pair asserts it and the
 --                          priority is live; with own=true, the issues that state it with no issue
---                          above them stating it;
+--                          above them stating it. A priority belongs to no project, so full
+--                          members alone read one: for the restricted reader and the walk reader,
+--                          both limited members, each priority keeps no issue and none every issue;
 --   open                   no closed_at;
 --   moved                  no filter: moved=true adds moved_at and moved_by to the items;
 --   pinned                 the issues the reader, person-0, pinned;
@@ -685,6 +687,7 @@ with recursive readable as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
 	from priority_tuples t
 	where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = :'largest_priority'
+		and exists (select 1 from people m where m.email = 'person-10' and m.member_kind = 'full')
 	order by t.from_id, t.seq desc
 ), seeds as (
 	select s.key from stated s join issues i on i.key = s.key
@@ -706,6 +709,7 @@ with recursive readable as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
 	from priority_tuples t
 	where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = :'largest_priority'
+		and exists (select 1 from people m where m.email = 'person-10' and m.member_kind = 'full')
 	order by t.from_id, t.seq desc
 ), seeds as (
 	select s.key from stated s join issues i on i.key = s.key
@@ -795,6 +799,7 @@ with recursive readable as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
 	from priority_tuples t
 	where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = :'largest_priority'
+		and exists (select 1 from people m where m.email = 'person-10' and m.member_kind = 'full')
 	order by t.from_id, t.seq desc
 ), seeds as (
 	select s.key from stated s join issues i on i.key = s.key
@@ -817,6 +822,7 @@ with recursive readable as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
 	from priority_tuples t
 	where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = :'largest_priority'
+		and exists (select 1 from people m where m.email = 'person-10' and m.member_kind = 'full')
 	order by t.from_id, t.seq desc
 ), seeds as (
 	select s.key from stated s join issues i on i.key = s.key
@@ -1101,6 +1107,7 @@ with recursive readable as (
 ), stated as (
 	select distinct on (t.from_id, t.to_id) t.from_id as key, t.to_id, t.asserted
 	from priority_tuples t where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
+		and exists (select 1 from people m where m.email = 'person-10' and m.member_kind = 'full')
 	order by t.from_id, t.to_id, t.seq desc
 ), below as (
 	select s.key, 0 as depth from stated s join issues i on i.key = s.key
@@ -1119,6 +1126,7 @@ with recursive readable as (
 ), stated as (
 	select distinct on (t.from_id, t.to_id) t.from_id as key, t.to_id, t.asserted
 	from priority_tuples t where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
+		and exists (select 1 from people m where m.email = 'person-10' and m.member_kind = 'full')
 	order by t.from_id, t.to_id, t.seq desc
 ), below as (
 	select s.key, 0 as depth from stated s join issues i on i.key = s.key
@@ -1137,6 +1145,7 @@ with recursive readable as (
 ), stated as (
 	select distinct on (t.from_id, t.to_id) t.from_id as key, t.to_id, t.asserted
 	from priority_tuples t where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
+		and exists (select 1 from people m where m.email = 'person-11' and m.member_kind = 'full')
 	order by t.from_id, t.to_id, t.seq desc
 ), below as (
 	select s.key, 0 as depth from stated s join issues i on i.key = s.key
@@ -1155,6 +1164,7 @@ with recursive readable as (
 ), stated as (
 	select distinct on (t.from_id, t.to_id) t.from_id as key, t.to_id, t.asserted
 	from priority_tuples t where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
+		and exists (select 1 from people m where m.email = 'person-11' and m.member_kind = 'full')
 	order by t.from_id, t.to_id, t.seq desc
 ), below as (
 	select s.key, 0 as depth from stated s join issues i on i.key = s.key
@@ -1174,6 +1184,7 @@ with recursive readable as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
 	from priority_tuples t
 	where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = :'largest_priority'
+		and exists (select 1 from people m where m.email = 'person-11' and m.member_kind = 'full')
 	order by t.from_id, t.seq desc
 ), below as (
 	select s.key, 0 as depth from stated s join issues i on i.key = s.key
@@ -1192,6 +1203,7 @@ with recursive readable as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
 	from priority_tuples t
 	where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = :'largest_priority'
+		and exists (select 1 from people m where m.email = 'person-11' and m.member_kind = 'full')
 	order by t.from_id, t.seq desc
 ), below as (
 	select s.key, 0 as depth from stated s join issues i on i.key = s.key

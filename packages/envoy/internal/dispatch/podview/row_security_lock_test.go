@@ -54,7 +54,9 @@ func TestSessionUseAndMetricPublishFinishWithCurrentProtection(t *testing.T) {
 				if settled, err := store.RecordSessionUse(ctx, database.Pool, store.SessionUse{Session: session, Person: person}); err != nil || !settled {
 					t.Fatalf("record the initially unplaced session: settled=%t error=%v", settled, err)
 				}
-				exec(database.Pool, `insert into session_owners (session_id, login) values ($1, $2)`, session, person)
+				exec(database.Pool, `insert into graph_nodes
+					(kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+					values ('session', $1, 'session', 'project', 'live', '{}', now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0)`, session, person)
 				var askedAt, started time.Time
 				if err := database.Pool.QueryRow(ctx, `insert into podview_metric_cache
 					(metric, session_id, asked_at, source, read_at, spend_usd, last_turn_at)
@@ -104,11 +106,11 @@ func TestSessionUseAndMetricPublishFinishWithCurrentProtection(t *testing.T) {
 					begin perform pg_advisory_xact_lock(10021, 3); return new; end $$`)
 				exec(database.Pool, `create trigger a_hold_metric_publish_crossing before update of spend_usd on podview_metric_cache
 					for each row when (new.metric = 'spend') execute function hold_metric_publish_crossing()`)
-				childHold, publishHold, publisher := begin(), begin(), begin()
-				var childPID, gatePID, publishPID uint32
-				const childSQL = `select pg_backend_pid() from session_owners where session_id = $1 and login = $2 for update`
-				if err := childHold.QueryRow(ctx, childSQL, session, person).Scan(&childPID); err != nil {
-					t.Fatalf("hold the earlier propagated session_owners row: %v", err)
+				graphHold, publishHold, publisher := begin(), begin(), begin()
+				var graphPID, gatePID, publishPID uint32
+				const graphSQL = `select pg_backend_pid() from graph_nodes where kind = 'session' and id = $1 for update`
+				if err := graphHold.QueryRow(ctx, graphSQL, session).Scan(&graphPID); err != nil {
+					t.Fatalf("hold the earlier propagated graph node: %v", err)
 				}
 				exec(publishHold, `select pg_advisory_xact_lock(10021, 3)`)
 				if err := publishHold.QueryRow(ctx, `select pg_backend_pid()`).Scan(&gatePID); err != nil {
@@ -131,8 +133,8 @@ func TestSessionUseAndMetricPublishFinishWithCurrentProtection(t *testing.T) {
 					t.Fatalf("RecordSessionUse isolation=%q, want read committed", isolation)
 				}
 				use := store.SessionUse{Session: session, Person: person, Project: "METRIC", Projects: []string{"METRIC"}, Broker: true}
-				t.Logf("RecordSessionUse args=%+v; publisher SQL: %s; args=[spend %s %s [%s] [1.25] []]; child SQL: %s; args=[%s %s]; child holder=%d publish gate=%d recorder=%d publisher=%d",
-					use, publishMetricSnapshot, started.Format(time.RFC3339Nano), source, session, childSQL, session, person, childPID, gatePID, recordPID, publishPID)
+				t.Logf("RecordSessionUse args=%+v; publisher SQL: %s; args=[spend %s %s [%s] [1.25] []]; graph SQL: %s; args=[%s]; graph holder=%d publish gate=%d recorder=%d publisher=%d",
+					use, publishMetricSnapshot, started.Format(time.RFC3339Nano), source, session, graphSQL, session, graphPID, gatePID, recordPID, publishPID)
 				logLocks := func(stage string) {
 					t.Helper()
 					diagnosticCtx, stop := context.WithTimeout(context.Background(), testwait.CleanupShare())
@@ -145,7 +147,7 @@ func TestSessionUseAndMetricPublishFinishWithCurrentProtection(t *testing.T) {
 							'tuple', l.tuple, 'transaction', l.transactionid::text, 'class', l.classid, 'object', l.objid))
 							from pg_locks l where l.pid = a.pid)) order by a.pid), '[]'::jsonb)::text
 						from pg_stat_activity a where a.pid = any($1::int[])`,
-						[]int32{int32(childPID), int32(gatePID), int32(recordPID), int32(publishPID)}).Scan(&snapshot)
+						[]int32{int32(graphPID), int32(gatePID), int32(recordPID), int32(publishPID)}).Scan(&snapshot)
 					t.Logf("%s: %s (diagnostic error: %v)", stage, snapshot, err)
 				}
 				requireHeld := func(sql string) {
@@ -169,7 +171,7 @@ func TestSessionUseAndMetricPublishFinishWithCurrentProtection(t *testing.T) {
 					cancel()
 					cleanupCtx, stop := context.WithTimeout(context.Background(), testwait.CleanupShare())
 					defer stop()
-					_ = childHold.Rollback(cleanupCtx)
+					_ = graphHold.Rollback(cleanupCtx)
 					_ = publishHold.Rollback(cleanupCtx)
 					if recorded != nil {
 						testwait.ReceiveInCleanup(t, "RecordSessionUse to finish during cleanup", recorded)
@@ -184,8 +186,8 @@ func TestSessionUseAndMetricPublishFinishWithCurrentProtection(t *testing.T) {
 						defer close(recorded)
 						settled, recordErr = store.RecordSessionUse(ctx, recorder.Pool, use)
 					}()
-					if _, early := storetest.WaitForQueuedBehind(t, childHold, recordPID, recorded); early {
-						t.Fatalf("RecordSessionUse ended before the earlier propagated session_owners row: %v", recordErr)
+					if _, early := storetest.WaitForQueuedBehind(t, graphHold, recordPID, recorded); early {
+						t.Fatalf("RecordSessionUse ended before the earlier propagated graph row: %v", recordErr)
 					}
 					requireHeld(`select exists (select from agent_sessions where id = $1 for no key update skip locked)`)
 				}
@@ -221,11 +223,11 @@ func TestSessionUseAndMetricPublishFinishWithCurrentProtection(t *testing.T) {
 				}
 				logLocks("both operations hold their source rows at independent gates")
 				if publisherFirst {
-					if err := childHold.Rollback(ctx); err != nil {
-						t.Fatalf("release the recorder's earlier session_owners gate: %v", err)
+					if err := graphHold.Rollback(ctx); err != nil {
+						t.Fatalf("release the recorder's earlier graph-row gate: %v", err)
 					}
 					_, finished := storetest.WaitForQueuedBehindBackend(t, database, publishPID, recordPID, recorded)
-					t.Logf("after releasing session_owners row: RecordSessionUse finished=%t; otherwise waits behind publisher %d", finished, publishPID)
+					t.Logf("after releasing graph row: RecordSessionUse finished=%t; otherwise waits behind publisher %d", finished, publishPID)
 					logLocks("recorder completed or reached its production wait")
 					if err := publishHold.Rollback(ctx); err != nil {
 						t.Fatalf("release the publisher's cache-row gate: %v", err)
@@ -237,8 +239,8 @@ func TestSessionUseAndMetricPublishFinishWithCurrentProtection(t *testing.T) {
 					_, finished := storetest.WaitForQueuedBehindBackend(t, database, recordPID, publishPID, published)
 					t.Logf("after releasing publisher gate: publishMetricSnapshot finished=%t; otherwise waits behind recorder %d", finished, recordPID)
 					logLocks("publisher completed or reached its production wait")
-					if err := childHold.Rollback(ctx); err != nil {
-						t.Fatalf("release the recorder's earlier session_owners gate: %v", err)
+					if err := graphHold.Rollback(ctx); err != nil {
+						t.Fatalf("release the recorder's earlier graph-row gate: %v", err)
 					}
 				}
 				testwait.Receive(t, "RecordSessionUse to finish after both gates are released", recorded)
@@ -260,13 +262,13 @@ func TestSessionUseAndMetricPublishFinishWithCurrentProtection(t *testing.T) {
 					s.project_key = 'METRIC' and s.person = $2 and s.placed_by_broker and s.target_project_keys = array['METRIC']::text[]
 					and c.source = $3 and c.read_at = $4 and c.spend_usd = 1.25 and c.last_turn_at is null and c.asked_at = $5
 					and r.attempted_at = $4 and r.held_until = '-infinity'::timestamptz
-					and o.project_key = 'METRIC',
-					jsonb_build_object('session', to_jsonb(s), 'cache', to_jsonb(c), 'lease', to_jsonb(r), 'owner', to_jsonb(o))::text
+					and g.subject_project = 'METRIC',
+					jsonb_build_object('session', to_jsonb(s), 'cache', to_jsonb(c), 'lease', to_jsonb(r), 'graph', to_jsonb(g))::text
 					from agent_sessions s join podview_metric_cache c on c.session_id = s.id and c.metric = 'spend'
 					join podview_metric_refreshes r on r.metric = c.metric
-					join session_owners o on o.session_id = s.id and o.login = $2 where s.id = $1`,
+					join graph_nodes g on g.kind = 'session' and g.id = s.id where s.id = $1`,
 					session, person, source, started, askedAt).Scan(&current, &state); err != nil {
-					t.Fatalf("read the committed session, metric, lease and session owner: %v", err)
+					t.Fatalf("read the committed session, metric, lease and graph node: %v", err)
 				}
 				t.Logf("committed data: %s", state)
 				if !current {

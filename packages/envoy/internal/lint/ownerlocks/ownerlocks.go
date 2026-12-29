@@ -26,6 +26,10 @@ var OwnerRowLockSites = map[string][]string{
 	"internal/dispatch/store/issue_last_event_fill.go": {"writeIssueLastEventIDs"},
 }
 
+// generatedTriggers begins the path of each file of the generator that writes the SQL of triggers
+// and of functions into migrations. Two of the files, row_security_copy_refresh.go and
+// row_security_live_fill.go, also send SQL from Go, and take their locks through the lock-wait
+// helpers.
 const generatedTriggers = "internal/dispatch/store/row_security_"
 
 var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
