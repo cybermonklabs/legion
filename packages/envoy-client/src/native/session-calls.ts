@@ -37,7 +37,7 @@ export function callList(turn: Turn): void {
   if (!can(turn, turn.state.lanes.list)) return;
   const follows =
     turn.state.follows.open === undefined ? turn.state.follows : retryList(turn.state.follows);
-  if (nextList(follows, turn.now) !== undefined && needsSignIn(follows.under)) {
+  if (nextList(follows, turn.now) !== undefined && needsSignIn(follows, turn.now)) {
     if (follows.under.signingIn === undefined) {
       update(turn, { follows: { ...follows, under: askSignIn(follows.under, turn.now) } });
       turn.acts.push({ kind: "sign-in-again" });
@@ -50,7 +50,7 @@ export function callList(turn: Turn): void {
     later(turn, listBrakeAt(follows, turn.now));
     return;
   }
-  const { call, version, signIn, topics, changes, ...request } = next.call;
+  const { call, version, sentAt, over, signIn, topics, changes, ...request } = next.call;
   update(turn, { follows: next.state });
   const number = send(turn, { verb: "list", request }, { kind: "list", list: next.call });
   waiting(turn, "list", number);

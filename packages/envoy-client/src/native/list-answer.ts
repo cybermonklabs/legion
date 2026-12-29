@@ -31,7 +31,7 @@ export function takeAnswer(
   const { otherList, ...rest } = counted(state, call);
   const known =
     otherList !== undefined && call.call <= otherList.after ? { ...rest, otherList } : rest;
-  const next = takeListWord(known, answer, now);
+  const next = takeListWord(known, call, answer, now, random);
   const isKnown = next.due === "whole" && !call.whole;
   if (answer.status === "no_list") return isKnown ? next : askWhole(next, call);
   if (answer.status === "stored") return takeStored(state, next, call, answer, now, random);
@@ -157,7 +157,7 @@ function takeStored(
     projectsBack(
       {
         ...adopted,
-        under: takeOwnList(state.under, answer.list),
+        under: takeOwnList(state.under, answer.list, call.sentAt, call.over),
         ...(!call.signIn && due !== undefined ? { due } : {}),
         changes,
         saved: new Set([...state.saved].filter((topic) => !call.saved.includes(topic))),

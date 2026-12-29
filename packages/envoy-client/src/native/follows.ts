@@ -16,7 +16,7 @@ import {
   unsavedRemovals,
 } from "./session-news";
 import { newProjects, type SessionProjects } from "./session-projects";
-import { isForeign, type ListRights, listBrakeAt, stateList } from "./session-rights";
+import { isForeign, type ListRights, listBrakeAt } from "./session-rights";
 
 /**
  * What the host has saved and gives back at a start.
@@ -37,6 +37,8 @@ export interface SessionMailOptions {
 export interface ListCall extends Omit<SessionListChange, "request_id"> {
   readonly call: number;
   readonly version: number;
+  readonly sentAt: number;
+  readonly over?: string;
   readonly signIn: boolean;
   readonly topics: readonly string[];
   readonly changes: readonly PendingChange[];
@@ -77,7 +79,7 @@ export function newFollows(options: SessionMailOptions): Follows {
   return change(
     {
       due: "start",
-      under: { sent: new Map() },
+      under: { stored: new Map() },
       projects: newProjects(options),
       ...(options.savedList === undefined
         ? {}
@@ -130,7 +132,7 @@ export function signIn(state: Follows, why: "rights" | "log" | "start"): Follows
 
 export function nextList(state: Follows, now: number): ListCall | undefined {
   if (state.endIsOut || state.open !== undefined) return undefined;
-  if (now < (listBrakeAt(state, now) ?? -Infinity)) return undefined;
+  if (now < listBrakeAt(state, now)) return undefined;
   if (state.recovery === "saving" && state.news.some(({ news }) => news.list !== undefined))
     return undefined;
   const restoring = typeof state.whole === "object" ? state.whole : undefined;
@@ -161,6 +163,8 @@ export function nextList(state: Follows, now: number): ListCall | undefined {
   return {
     call: state.calls + 1,
     version: state.version,
+    sentAt: now,
+    ...(state.under.list === undefined ? {} : { over: state.under.list.context_id }),
     signIn: state.due !== undefined,
     start: state.due === "start" || state.due === "whole",
     whole: state.due === "whole",
@@ -189,9 +193,9 @@ export function startList(
   now: number
 ): { readonly state: Follows; readonly call: ListCall } | undefined {
   const call = nextList(state, now);
-  if (call === undefined) return undefined;
-  const under = stateList(state.under, now);
-  return { state: { ...state, calls: call.call, open: call, under }, call };
+  return call === undefined
+    ? undefined
+    : { state: { ...state, calls: call.call, open: call }, call };
 }
 
 export function saveNews(state: Follows, id: number): Follows {

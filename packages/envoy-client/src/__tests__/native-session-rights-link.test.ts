@@ -114,3 +114,41 @@ test("S3 rights link U4: up and rights carry the context and the rights of the o
   ]);
   links.close();
 });
+
+test("S3 rights link U5: for an hour beside a program that writes its list every five minutes, each due list is stored within a minute", async () => {
+  const MINUTE = 60_000;
+  const bench = new Bench();
+  let tokens = 0;
+  bench.refresh = async () => {
+    tokens += 1;
+    return true;
+  };
+  bench.start();
+  await bench.run(100);
+  const other = new Program(bench.service, bench.clock, "p2", rightsTo("ACME", "OPS"));
+  const waits: number[] = [];
+  for (let round = 0; round < 12; round++) {
+    const { log_id, list_seq } = await other.known();
+    if (list_seq === null) throw new Error("no list");
+    await other.stored({ start: round === 0, base: { log_id, list_seq } });
+    const storedAt = bench.clock.now();
+    bench.store(round + 1);
+    while (bench.seen.length <= round) await bench.run(1_000);
+    waits.push(bench.clock.now() - storedAt);
+    await bench.run(storedAt + 5 * MINUTE - bench.clock.now());
+  }
+  const answers = bench.sent.flatMap(({ at, data }) => {
+    const text = new TextDecoder().decode(data);
+    const status = /"status":"(stored|changed)"/.exec(text)?.[1];
+    return status === undefined ? [] : [{ at: at - bench.startedAt, status }];
+  });
+  const stored = answers.filter(({ status }) => status === "stored").map(({ at }) => at);
+  const late = stored.slice(2).map((at, index) => at - (stored[index + 1] ?? 0) - 10 * MINUTE);
+  expect(late).toHaveLength(5);
+  expect(Math.max(...late)).toBeLessThan(MINUTE);
+  expect(Math.min(...late)).toBeGreaterThanOrEqual(0);
+  expect(tokens).toBeLessThanOrEqual(6);
+  expect(Math.max(...waits)).toBeLessThanOrEqual(91_000);
+  expect(bench.broken()).toEqual([]);
+  bench.mail.crash();
+});

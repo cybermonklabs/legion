@@ -323,9 +323,11 @@ A finished receipt and refusal go out before the end of the session's presence, 
   So live mail, reads and receipts go on while a token fails.
   Where the program's own start waits for that token, its mail does stand still, and the host hears it as `mail-silent`.
 
-- A list that carries nothing waits ten minutes after the last one for the same two rights, and is never dropped.
+- A list that carries nothing waits ten minutes after the last one for the same two rights that was stored, and is never dropped.
   Else two programs with different rights for good would sign in and write the list in turn at every heartbeat.
-  A change of the agent, a word of the service that the host has saved, or a start that is owed ends that wait at once.
+  Only a stored list begins that wait: one that is due and hears `changed` goes again on the new base after 5, 10, 20 and then 30 seconds, with the token that it has while the other rights stay the same.
+  Else a program that writes its list more often than every ten minutes would keep ours out for good.
+  A change of the agent, a word of the service that the host has saved, or a start that is owed ends either wait at once, with a sign-in of its own.
 
 - What such a list left out is a loss in `projectRecord`, which the host saves whole and only the library reads (`project-record.ts`).
   A loss begins at the last time at which the session's list surely stood, and ends with the first list under the program's own rights that has the project again.

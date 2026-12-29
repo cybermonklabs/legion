@@ -1,5 +1,5 @@
 import type { SessionListLacks, SessionListResult } from "@legion/contracts/envoy-native";
-import type { Follows, SessionMailOptions } from "./follows";
+import type { Follows, ListCall, SessionMailOptions } from "./follows";
 import {
   decodeProjectRecord,
   encodeProjectRecord,
@@ -55,11 +55,17 @@ function takeLacks(state: SessionProjects, lacks: SessionListLacks | undefined):
 }
 
 /** Takes in what an answer says of the rights of a list and of what was left out, once for each list. */
-export function takeListWord(state: Follows, word: SessionListResult, now: number): Follows {
+export function takeListWord(
+  state: Follows,
+  { over }: ListCall,
+  word: SessionListResult,
+  now: number,
+  random: () => number
+): Follows {
   if (word.status === "no_list")
     return { ...state, projects: takeLacks(state.projects, word.lacks) };
   if (word.status !== "changed") return state;
-  const under = takeOtherList(state.under, word.list, word.context_id);
+  const under = takeOtherList(state.under, word, over, now, random);
   if (under === state.under) return state;
   const next = { ...state, under, projects: takeLacks(state.projects, word.lacks) };
   return word.context_id === under.own?.context_id ? projectsBack(next, now) : next;

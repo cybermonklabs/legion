@@ -1,6 +1,11 @@
-import type { CanonicalScope, SessionListBase } from "@legion/contracts/envoy-native";
+import type {
+  CanonicalScope,
+  SessionListBase,
+  SessionListResult,
+} from "@legion/contracts/envoy-native";
 import type { Follows } from "./follows";
 import { readyChanges } from "./session-changes";
+import { type Pace, sent } from "./session-waits";
 
 const BRAKE_MS = 10 * 60_000;
 
@@ -13,8 +18,8 @@ export interface SessionUnder {
 /**
  * Under which rights the library sends, and under which the list stands that it holds.
  * `needsSignIn`: the list came from elsewhere with other rights, and no token has been asked for since.
- * `isStated`: a list of ours over this one is out, so its repeats wait for nothing.
- * `sent`: when the last list went out for each two contexts.
+ * `stored`: when the last list of ours that was stored went out over each two contexts.
+ * `retry`: a list of ours over `context_id` heard `changed`, and none was stored since.
  */
 export interface ListRights {
   readonly own?: SessionUnder;
@@ -22,11 +27,13 @@ export interface ListRights {
     readonly at: SessionListBase;
     readonly context_id: string;
     readonly needsSignIn: boolean;
-    readonly isStated: boolean;
   };
   readonly signingIn?: { readonly at: SessionListBase; readonly since: number };
-  readonly sent: ReadonlyMap<string, number>;
+  readonly stored: ReadonlyMap<string, number>;
+  readonly retry?: { readonly context_id: string; readonly pace: Pace };
 }
+
+type OtherList = Extract<SessionListResult, { readonly status: "changed" }>;
 
 const isSame = (one: SessionListBase, other: SessionListBase): boolean =>
   one.log_id === other.log_id && one.list_seq === other.list_seq;
@@ -37,24 +44,55 @@ export function isForeign({ own, list }: ListRights): boolean {
   return own !== undefined && list !== undefined && list.context_id !== own.context_id;
 }
 
+/** Takes in the list of a `changed` that answers a call over a list with the rights `over`. */
 export function takeOtherList(
   state: ListRights,
-  at: SessionListBase,
-  context_id: string
+  { list: { log_id, list_seq }, context_id }: OtherList,
+  over: string | undefined,
+  now: number,
+  random: () => number
 ): ListRights {
+  const at = { log_id, list_seq };
   if (state.list !== undefined && isSame(state.list.at, at)) return state;
-  const needsSignIn = context_id !== state.own?.context_id;
-  return { ...state, list: { at, context_id, needsSignIn, isStated: false } };
+  const { retry, ...known } = state;
+  const own = state.own?.context_id;
+  const next = { ...known, list: { at, context_id, needsSignIn: context_id !== own } };
+  if (context_id === own) return next;
+  if (over === undefined || over === own) return retry === undefined ? next : { ...next, retry };
+  const pace = sent(retry?.pace ?? {}, 0, now, random);
+  return { ...next, retry: { context_id: over, pace } };
 }
 
-export function takeOwnList(state: ListRights, at: SessionListBase): ListRights {
+export function takeOwnList(
+  { retry, ...state }: ListRights,
+  at: SessionListBase,
+  sentAt: number,
+  over?: string
+): ListRights {
   if (state.own === undefined) return state;
   const { context_id } = state.own;
-  return { ...state, list: { at, context_id, needsSignIn: false, isStated: false } };
+  const stored = new Map([...state.stored].filter(([, since]) => since + BRAKE_MS > sentAt));
+  if (over !== undefined && over !== context_id) stored.set(pair(context_id, over), sentAt);
+  return { ...state, stored, list: { at, context_id, needsSignIn: false } };
 }
 
-export function needsSignIn(state: ListRights): boolean {
-  return isForeign(state) && state.list?.needsSignIn === true;
+function isPassive(state: Follows, now: number): boolean {
+  return (
+    isForeign(state.under) &&
+    state.due === undefined &&
+    state.saved.size === 0 &&
+    readyChanges(state, now).length === 0
+  );
+}
+
+/** A passive list that goes again keeps its token while the other rights stay the same. */
+export function needsSignIn(state: Follows, now: number): boolean {
+  const { list, retry } = state.under;
+  return (
+    isForeign(state.under) &&
+    list?.needsSignIn === true &&
+    (retry?.context_id !== list.context_id || !isPassive(state, now))
+  );
 }
 
 export function askSignIn(state: ListRights, now: number): ListRights {
@@ -69,27 +107,10 @@ export function signedIn({ signingIn, ...state }: ListRights): ListRights {
   return { ...state, list: { ...state.list, needsSignIn: false } };
 }
 
-/** When a list that carries nothing may go out over one with other rights, if it has to wait. */
-export function listBrakeAt(state: Follows, now: number): number | undefined {
-  const { own, list, sent } = state.under;
-  if (
-    own === undefined ||
-    list === undefined ||
-    list.context_id === own.context_id ||
-    list.isStated ||
-    state.due !== undefined ||
-    state.saved.size > 0 ||
-    readyChanges(state, now).length > 0
-  )
-    return undefined;
-  const at = sent.get(pair(own.context_id, list.context_id));
-  return at === undefined ? undefined : at + BRAKE_MS;
-}
-
-export function stateList(state: ListRights, now: number): ListRights {
-  const { own, list } = state;
-  if (own === undefined || list === undefined || !isForeign(state)) return state;
-  const sent = new Map([...state.sent].filter(([, at]) => at + BRAKE_MS > now));
-  sent.set(pair(own.context_id, list.context_id), now);
-  return { ...state, sent, list: { ...list, isStated: true } };
+/** From when on a passive list may go out: after its pause for these two rights, and after the one of its last `changed`. */
+export function listBrakeAt(state: Follows, now: number): number {
+  const { own, list, stored, retry } = state.under;
+  if (own === undefined || list === undefined || !isPassive(state, now)) return -Infinity;
+  const since = stored.get(pair(own.context_id, list.context_id)) ?? -Infinity;
+  return Math.max(since + BRAKE_MS, retry?.pace.wait?.until ?? -Infinity);
 }
