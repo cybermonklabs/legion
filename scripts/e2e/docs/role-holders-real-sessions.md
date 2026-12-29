@@ -19,7 +19,7 @@ What stands in: each seeded claim's model endpoint, one HTTP stand-in per claim,
 A role-holder PUT is the daemon's publication, `PUT /api/v2/issues/<key>/role-holder-session-set`: the proxy records each one with its issue and the fault it answered it with, and mode `""`'s restart counts the ones Dispatch's access log records.
 The model endpoint has no part in registering, readying, stopping or restarting a claim.
 The start of each seeded claim is held at the runtime until the step that drives it opens it (`rhrGatedRuntime`), as a Sandbox launch waits out its pod; the process that starts then is the real one, and it registers and readies by itself.
-In mode `""` the runtime also holds the start of every task claim on the last of the fifty issues, whatever its token's hash, until step 1d opens it.
+In mode `""` the runtime also holds the start of every hashed task claim (`task-<hex>`) on the last of the fifty issues, until step 1d opens it.
 Mode `landed`'s same-session relaunch holds its claim's start again, for the retry, and opens it once it has read the set the held start leaves.
 
 `RH_MODE` picks the run:
