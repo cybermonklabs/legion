@@ -496,7 +496,7 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 }
 
 func planGateRows(t *testing.T, gates *gateReads) []gateRow {
-	w := newCookieCommandWitness(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), gates), metrics: metrics.New(), serve: gates.serve})
+	w := newCookieCommandWitnessOn(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), gates), metrics: metrics.New(), serve: gates.serve})
 	createTestIssue(t, w.bob, "HIDE", "Out of alice's sight")
 	seedExec(t, w.db, "another person's project made private", `update projects set owner = $1, visibility = 'private' where key = 'HIDE'`, commandWitnessBob)
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")

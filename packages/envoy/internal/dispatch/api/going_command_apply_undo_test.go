@@ -33,10 +33,15 @@ type commandWitness struct {
 
 func newCommandWitness(t *testing.T) commandWitness {
 	t.Helper()
-	return newCookieCommandWitness(t, testServerOptions{store: storetest.Open(t)})
+	return newCookieCommandWitness(t, storetest.Open(t), false)
 }
 
-func newCookieCommandWitness(t *testing.T, options testServerOptions) commandWitness {
+func newCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) commandWitness {
+	t.Helper()
+	return newCookieCommandWitnessOn(t, testServerOptions{store: db, testHooks: testHooks})
+}
+
+func newCookieCommandWitnessOn(t *testing.T, options testServerOptions) commandWitness {
 	t.Helper()
 	db := options.store
 	people := peoplestore.NewPgPeopleStore(db.Pool, testSigningKey, nil)
