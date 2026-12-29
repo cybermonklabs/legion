@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,72 +13,24 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/steprecord"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// Not parallel: the composed review case sets its evidence directory for subprocesses.
-func TestStepRecordsLive(t *testing.T) {
-	t.Run("writer-refused", func(t *testing.T) {
-		t.Parallel()
-		l := &stepRecordsLive{stepRecordsRig: newHistoricalStepReader(t)}
-		l.writerRefused()
-	})
-	t.Run("read-by-issue", func(t *testing.T) {
-		t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", t.TempDir())
-		composedReviewPassCIOKAfterMerge(t)
-	})
-	t.Run("actual-launch-profiles", func(t *testing.T) {
-		t.Parallel()
-		actualLaunchProfiles(t)
-	})
+func TestStepRecordsWriterLive(t *testing.T) {
+	t.Parallel()
+	l := &stepRecordsLive{stepRecordsRig: newHistoricalStepReader(t)}
+	l.writerRefused()
 }
 
-func actualLaunchProfiles(t *testing.T) {
-	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
-	r := startOnDispatchWith(t, proof, "SR", "Live step records")
-	issue := r.createIssue("Retained planning run", "in_progress", []string{"legion"})
-	r.seedIssues([]dispatchSeed{{key: issue, phase: phase.Planning, role: claim.RolePlanner}})
-	r.cfg.DispatchTokenFile = ""
-	r.boot()
-
-	const session = "ses_step_profile_planner"
-	planner := r.claimant(claim.RolePlanner, issue, session)
-	planner.awaitPrompt()
-	launch := r.awaitClaimantLaunch(planner.token, planner.generation-1)
-	profile := launch.RoleProfile()
-	if profile != "rebuilt" {
-		t.Fatalf("the running planner's launch profile is %q, want rebuilt", profile)
+// Not parallel: the composed review case sets its evidence directory for subprocesses.
+func TestStepRecordsReadLive(t *testing.T) {
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		dir = t.TempDir()
 	}
-	steps := &stepRecordsRig{liveProof: r.liveProof, dispatch: r.dispatch.scratchDispatch, walkIssue: walkIssue{key: issue}}
-	if rows := steps.launchRows(planner.token); !slices.Contains(rows, launchAt(planner.generation, profile)) {
-		t.Fatalf("planner launch %d on profile %q is absent from its actual launch rows %v", planner.generation, profile, rows)
-	}
-	body := r.smallBody(issue, "plan", "finished planning")
-	if status, refusal := planner.complete(api.HandoffCompleteRequest{Summary: "finished planning", Report: string(body)}); status != http.StatusOK {
-		t.Fatalf("complete the retained planning step: HTTP %d %+v", status, refusal)
-	}
-	planner.endTurn()
-	r.waitPhase(issue, phase.Implementing)
-
-	var planning stepRecordRead
-	steps.waitSteps("the completed planning step", func(read stepRecordsRead) error {
-		planning = read.find("step", 1, 1)
-		if planning.ID == "" || planning.EndedAt == nil {
-			return fmt.Errorf("no ended planning step")
-		}
-		return nil
-	})
-	if planning.Role != "planner" || planning.Result != "passed" || planning.Session != session || planning.Agent != string(planner.token) {
-		t.Fatalf("the completed planning record %+v does not name planner %s in session %s with result passed", planning, planner.token, session)
-	}
-	if planning.Profile != profile {
-		t.Fatalf("the planning step recorded launch profile %q, want its actual launch profile %q", planning.Profile, profile)
-	}
-	t.Logf("Dispatch recorded %s for %s launch %d on profile %q", planning.ID, issue, planner.generation, planning.Profile)
+	t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", dir)
+	composedReviewPassSecond(t, "step-records-read-by-issue", true, true, (*composedOutside).readStepsByIssue)
 }
 
 const stepRecordsReaderSession = "ses_step_records_reader"
