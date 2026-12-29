@@ -520,9 +520,9 @@ func LogRefusal(log *slog.Logger, installation, app, path string, status int, he
 func logObservation(log *slog.Logger, answer QuotaResponse, inspected bool) {
 	log = quotaLog(log)
 	if class := answer.Kind.RefusalClass(); class != "" {
-		attrs := make([]slog.Attr, 0, 6)
+		attrs := make([]slog.Attr, 0, 7)
 		attrs = append(attrs, slog.String("resource", answer.Resource), slog.String("class", class),
-			slog.Int64("observed_timestamp_seconds", answer.At.Unix()))
+			slog.Int("status", answer.Status), slog.Int64("observed_timestamp_seconds", answer.At.Unix()))
 		attrs = credentialAttrs(attrs, answer.QuotaSource)
 		if answer.RequestID != "" {
 			attrs = append(attrs, slog.String("request_id", answer.RequestID))

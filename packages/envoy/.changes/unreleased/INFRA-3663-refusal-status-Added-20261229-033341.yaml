@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The `github_quota_refusal` line names `status`, the HTTP status GitHub answered with, as an
+  integer, in Dispatch's log and the broker's alike: `403`, `422` or `429`, or `200` for a GraphQL
+  query whose errors name a rate limit. A `429` with no `Retry-After` while requests remain and a
+  `403` whose message the refusal rule does not know are both `unclassified`; the status tells
+  them apart afterwards.
+time: 2026-12-29T03:33:41Z
+custom:
+  Issue: INFRA-3663
