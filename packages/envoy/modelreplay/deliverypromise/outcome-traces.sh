@@ -1,17 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
+args=("$@")
 
-usage='usage: outcome-traces.sh <quint> <quint row> <evaluator> <evaluator row> <jq> <tar> <model> <seed> <samples> <steps> <module>.tar...'
-[[ $# -ge 11 ]] || {
-  echo "outcome-traces.sh: $usage" >&2
+usage='usage: outcome-traces.sh <quint> <quint row> <evaluator> <evaluator row> <jq> <tar> <git> <bound s> <model file>... -- {<archive>.tar <main> <module or -> <seed> <traces> <samples> <steps> <patch or ->}...'
+fail_usage() {
+  echo "outcome-traces.sh: $1; $usage" >&2
   exit 2
 }
+[[ $# -ge 18 ]] || fail_usage "too few arguments"
 root=$PWD
-quint=$root/$1 quint_row=$2 evaluator=$root/$3 evaluator_row=$4 jq=$root/$5 tar=$root/$6 model=$7 seed=$8 samples=$9 steps=${10}
-shift 10
-archives=("$@")
-unset CDPATH LD_LIBRARY_PATH LD_PRELOAD
-bound=300
+quint=$root/$1 quint_row=$2 evaluator=$root/$3 evaluator_row=$4 jq=$root/$5 tar=$root/$6 git=$root/$7 bound=$8
+shift 8
+[[ $bound =~ ^[1-9][0-9]*$ ]] || fail_usage "bound $bound is not a whole number of seconds"
+sources=()
+while [[ $# -gt 0 && $1 != -- ]]; do
+  sources+=("$1")
+  shift
+done
+[[ $# -gt 0 && ${#sources[@]} -gt 0 ]] || fail_usage "no model files before --"
+shift
+(($# > 0 && $# % 8 == 0)) || fail_usage "the runs after -- are not groups of 8 arguments"
+runs=("$@")
+count=$((${#runs[@]} / 8))
+unset CDPATH LD_LIBRARY_PATH LD_PRELOAD TAR_OPTIONS
+export LC_ALL=C
 
 clock() {
   local uptime rest
@@ -22,8 +34,18 @@ clock() {
   fi
   now=$((10#${BASH_REMATCH[1]} * 100 + 10#${BASH_REMATCH[2]}))
 }
-clock
-deadline=$((now + bound * 100))
+if [[ -z ${OUTCOME_TRACES_DEADLINE:-} ]]; then
+  clock
+  status=0
+  OUTCOME_TRACES_DEADLINE=$((now + bound * 100)) timeout -s KILL "$bound" "$BASH" "$0" "${args[@]}" || status=$?
+  if ((status == 137)); then
+    printf 'outcome-traces.sh: the %d runs did not finish within the %d s they share; the action was killed\n' "$count" "$bound" >&2
+    exit 1
+  fi
+  exit "$status"
+fi
+[[ $OUTCOME_TRACES_DEADLINE =~ ^[0-9]+$ ]] || fail_usage "OUTCOME_TRACES_DEADLINE $OUTCOME_TRACES_DEADLINE is not a deadline"
+deadline=$OUTCOME_TRACES_DEADLINE
 
 pin() {
   local row=$1 name=$2 fields
@@ -41,7 +63,7 @@ bounded() {
   clock
   left=$((deadline - now))
   if ((left <= 0)); then
-    printf 'outcome-traces.sh: %s did not start within the %d s that the %d traces share\n' "$what" "$bound" "${#archives[@]}" >&2
+    printf 'outcome-traces.sh: %s did not start within the %d s that the %d runs share\n' "$what" "$bound" "$count" >&2
     exit 1
   fi
   printf -v seconds '%d.%02d' $((left / 100)) $((left % 100))
@@ -53,10 +75,13 @@ bounded() {
   group=$!
   wait "$group" 2>/dev/null || status=$?
   kill -KILL -- "-$group" 2>/dev/null || true
-  out=$(<"$scratch/log")
+  out=$(<"$scratch/log") || {
+    printf 'outcome-traces.sh: %s: could not read its output\n' "$what" >&2
+    exit 1
+  }
   clock
   if [[ $status -eq 137 ]] && ((now >= deadline)); then
-    printf 'outcome-traces.sh: %s did not finish within the %d s that the %d traces share; its process group was killed:\n%s\n' "$what" "$bound" "${#archives[@]}" "$out" >&2
+    printf 'outcome-traces.sh: %s did not finish within the %d s that the %d runs share; its process group was killed:\n%s\n' "$what" "$bound" "$count" "$out" >&2
     exit 1
   fi
   return "$status"
@@ -82,47 +107,109 @@ if [[ $evaluator != "$home/rust-evaluator-v$evaluator_version/quint_evaluator" |
   echo "outcome-traces.sh: $home lacks the executable pinned evaluator $evaluator" >&2
   exit 1
 fi
-
-for archive in "${archives[@]}"; do
-  module=${archive##*/}
-  module=${module%.tar}
-  if [[ $archive != */"$module.tar" || ! $module =~ ^[A-Za-z][A-Za-z0-9_]*$ ]]; then
-    echo "outcome-traces.sh: $archive names no trace module; $usage" >&2
-    exit 2
+for source in "${sources[@]}"; do
+  if [[ $source == /* || $source == bazel-out/* || $source == external/* || $source == ../* || $source == */../* || ! -f $source ]]; then
+    echo "outcome-traces.sh: model file $source is not a source file of this repository" >&2
+    exit 1
   fi
-  work=$scratch/$module
-  mkdir -- "$work" "$work/quint"
-  flags=(--main="$module" --n-traces=1 --max-samples="$samples" --max-steps="$steps" --seed="$seed" --mbt --n-threads=1 --backend=rust --verbosity=1)
-  options="$model ${flags[*]}"
+done
+
+normalize='if (.["#meta"] | has("description") and has("timestamp")) then .["#meta"].description = "Created by Quint" | .["#meta"].timestamp = 0 else error("\(input_filename): the trace has no #meta description and timestamp") end | (input_filename | sub(".*/"; "")) + "\t" + tojson'
+
+for ((i = 0; i < count; i++)); do
+  set -- "${runs[@]:i*8:8}"
+  archive=$1 main=$2 module=$3 seed=$4 traces=$5 samples=$6 steps=$7 patch=$8
+  name=${archive##*/}
+  name=${name%.tar}
+  if [[ $archive != */"$name.tar" || ! $name =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]]; then
+    fail_usage "$archive names no archive"
+  fi
+  for number in "$traces" "$samples" "$steps"; do
+    [[ $number =~ ^[1-9][0-9]*$ ]] || fail_usage "$archive: $number is not a positive count"
+  done
+  work=$scratch/run-$i
+  mkdir -- "$work" "$work/tree" "$work/quint" "$work/out"
+  found=
+  for source in "${sources[@]}"; do
+    [[ $source != "$main" ]] || found=1
+    mkdir -p -- "$work/tree/${source%/*}"
+    cp --dereference -- "$source" "$work/tree/$source"
+    chmod 0644 -- "$work/tree/$source"
+  done
+  [[ -n $found ]] || fail_usage "$archive: the model files do not include $main"
+  if [[ $patch != - ]]; then
+    status=0
+    (cd -- "$work/tree" && HOME=$work GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+      bounded "$archive: git apply -p1 $patch" "$scratch/log" "$git" apply -p1 "$root/$patch") || status=$?
+    if [[ $status -ne 0 ]]; then
+      printf 'outcome-traces.sh: %s: git apply -p1 %s failed:\n%s\n' "$archive" "$patch" "$(<"$scratch/log")" >&2
+      exit 1
+    fi
+    if ! (cd -- "$work/tree" && find . ! -type d -printf '%y %P\n') >"$work/present.raw" ||
+      ! sort -- "$work/present.raw" >"$work/present" || ! printf 'f %s\n' "${sources[@]}" | sort >"$work/declared"; then
+      printf 'outcome-traces.sh: %s: could not list the model files after git apply -p1 %s\n' "$archive" "$patch" >&2
+      exit 1
+    fi
+    mapfile -t present <"$work/present"
+    mapfile -t declared <"$work/declared"
+    if [[ ${present[*]} != "${declared[*]}" ]]; then
+      printf 'outcome-traces.sh: %s: git apply -p1 %s changed the set of model files to %s, want %s\n' "$archive" "$patch" "${present[*]}" "${declared[*]}" >&2
+      exit 1
+    fi
+  fi
+  flags=(--n-traces="$traces" --max-samples="$samples" --max-steps="$steps" --seed="$seed" --mbt --n-threads=1 --backend=rust --verbosity=1)
+  [[ $module == - ]] || flags=(--main="$module" "${flags[@]}")
+  options="$main ${flags[*]}"
   status=0
-  cd -- "${model%/*}"
-  QUINT_HOME=$home NO_COLOR=1 FORCE_COLOR=0 bounded "module $module: quint run $options" "$scratch/log" "$quint" run "${model##*/}" \
+  cd -- "$work/tree/${main%/*}"
+  QUINT_HOME=$home NO_COLOR=1 FORCE_COLOR=0 bounded "$archive: quint run $options" "$scratch/log" "$quint" run "${main##*/}" \
     --out-itf="$work/quint/trace_{seq}.itf.json" "${flags[@]}" || status=$?
   cd -- "$root"
   log=$out
   if [[ $log == *"Fetching Rust evaluator"* || $log == *"Downloading Apalache"* ]]; then
-    printf 'outcome-traces.sh: module %s: Quint tried to download a tool:\n%s\n' "$module" "$log" >&2
+    printf 'outcome-traces.sh: %s: Quint tried to download a tool:\n%s\n' "$archive" "$log" >&2
     exit 1
   fi
   if [[ $status -ne 0 ]]; then
-    printf 'outcome-traces.sh: module %s: quint run %s failed with exit %d:\n%s\n' "$module" "$options" "$status" "$log" >&2
+    printf 'outcome-traces.sh: %s: quint run %s failed with exit %d:\n%s\n' "$archive" "$options" "$status" "$log" >&2
     exit 1
   fi
-  traces=("$work"/quint/trace_*.itf.json)
-  if [[ ${#traces[@]} -ne 1 || ${traces[0]} != "$work/quint/trace_0.itf.json" || ! -f ${traces[0]} ]]; then
-    printf 'outcome-traces.sh: module %s: quint run %s wrote %s, want one trace_0.itf.json:\n%s\n' "$module" "$options" "${traces[*]}" "$log" >&2
+  shopt -s nullglob
+  written=("$work"/quint/trace_*.itf.json)
+  shopt -u nullglob
+  if [[ ${#written[@]} -ne $traces ]]; then
+    printf 'outcome-traces.sh: %s: quint run %s wrote %d trace_*.itf.json, want %d:\n%s\n' "$archive" "$options" "${#written[@]}" "$traces" "$log" >&2
     exit 1
   fi
-  if ! bounded "module $module: jq" "$work/trace_0.itf.json" "$jq" -cj \
-    'if (.["#meta"] | has("description") and has("timestamp")) then .["#meta"].description = "Created by Quint" | .["#meta"].timestamp = 0 else error("the trace has no #meta description and timestamp") end' \
-    "$work/quint/trace_0.itf.json"; then
-    printf "outcome-traces.sh: module %s: jq could not set the trace's #meta:\n%s\n" "$module" "$out" >&2
+  for ((j = 0; j < traces; j++)); do
+    if [[ ! -f $work/quint/trace_$j.itf.json ]]; then
+      printf 'outcome-traces.sh: %s: quint run %s wrote no trace_%d.itf.json\n' "$archive" "$options" "$j" >&2
+      exit 1
+    fi
+  done
+  if ! bounded "$archive: jq" "$work/traces.tsv" "$jq" -r "$normalize" "${written[@]}"; then
+    printf "outcome-traces.sh: %s: jq could not set the traces' #meta:\n%s\n" "$archive" "$out" >&2
     exit 1
   fi
+  names=()
+  while IFS=$'\t' read -r trace json; do
+    printf '%s' "$json" >"$work/out/$trace"
+    names+=("$trace")
+  done <"$work/traces.tsv"
+  if [[ ${#names[@]} -ne ${#written[@]} ]]; then
+    printf 'outcome-traces.sh: %s: jq gave %d traces of the %d that quint run wrote\n' "$archive" "${#names[@]}" "${#written[@]}" >&2
+    exit 1
+  fi
+  for ((j = 0; j < ${#written[@]}; j++)); do
+    if [[ ${names[j]} != "${written[j]##*/}" ]]; then
+      printf 'outcome-traces.sh: %s: jq row %d names %s, want %s\n' "$archive" "$((j + 1))" "${names[j]}" "${written[j]##*/}" >&2
+      exit 1
+    fi
+  done
   printf '%s\nquint %s\nquint-evaluator %s\n' "$options" "$version" "$evaluator_version" >"$work/options.txt"
-  if ! bounded "module $module: tar" "$scratch/log" "$tar" --dereference --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=0644 \
-    -cf "$root/$archive" -C "$work" options.txt -C "$root/${model%/*}" "${model##*/}" -C "$work" trace_0.itf.json; then
-    printf 'outcome-traces.sh: module %s: tar could not write %s:\n%s\n' "$module" "$archive" "$out" >&2
+  if ! bounded "$archive: tar" "$scratch/log" "$tar" --dereference --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=0644 --no-recursion \
+    -cf "$root/$archive" -C "$work" options.txt -C "$work/tree" "${sources[@]}" -C "$work/out" "${names[@]}"; then
+    printf 'outcome-traces.sh: %s: tar could not write it:\n%s\n' "$archive" "$out" >&2
     exit 1
   fi
 done

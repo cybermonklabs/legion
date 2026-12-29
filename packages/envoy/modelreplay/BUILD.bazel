@@ -1,8 +1,9 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "modelreplay",
     srcs = [
+        "archive.go",
         "cache.go",
         "itf.go",
         "quint.go",
@@ -13,4 +14,11 @@ go_library(
         "//packages/envoy/internal/testwait",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
+)
+
+go_test(
+    name = "modelreplay_test",
+    size = "small",
+    srcs = ["archive_test.go"],
+    embed = [":modelreplay"],
 )

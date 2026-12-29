@@ -32,7 +32,11 @@ type QuintRunner struct {
 
 func Quint(t testing.TB) QuintRunner {
 	t.Helper()
-	runner, err := findQuint(t.Context())
+	find := func() (QuintRunner, error) { return findQuint(t.Context()) }
+	if _, archived := os.LookupEnv(TraceArchivesEnv); archived {
+		find = archivedQuint
+	}
+	runner, err := find()
 	if err != nil {
 		t.Fatalf("model replay unavailable: %v. %s", err, toolHint)
 	}
@@ -229,12 +233,17 @@ type RunOptions struct {
 	Seed            string
 	Traces, Samples int
 	Steps           int
+	Archive         string
+	Models          []string
 }
 
 func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	t.Helper()
 	if !filepath.IsLocal(opts.Main) || opts.Traces < 1 || opts.Samples < 1 || opts.Steps < 1 || opts.Seed == "" {
 		t.Fatalf("model replay unavailable: invalid Quint run options: %+v", opts)
+	}
+	if names, set := os.LookupEnv(TraceArchivesEnv); set {
+		return q.archived(t, names, opts)
 	}
 	q.env = q.environment()
 	if cache := os.Getenv(TraceCacheEnv); cache != "" {
