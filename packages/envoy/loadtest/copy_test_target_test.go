@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -43,4 +46,18 @@ func (t storeTestCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (
 		PostgresVersion: pgVer,
 		DatabaseName:    curDB,
 	}, nil
+}
+
+func copyProtocolRead(t *testing.T, handler http.Handler, path, person string, out any) {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet, path, nil)
+	request.Header.Set("X-Dispatch-User", person)
+	answer := httptest.NewRecorder()
+	handler.ServeHTTP(answer, request)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("GET %s -> %d: %s", path, answer.Code, answer.Body.String())
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), out); err != nil {
+		t.Fatalf("decode GET %s: %v", path, err)
+	}
 }
