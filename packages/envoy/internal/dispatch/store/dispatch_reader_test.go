@@ -80,6 +80,14 @@ var readerRunReportColumns = []string{
 	"workflow_run_reports.verdict",
 }
 
+var readerSearchColumns = []string{
+	"related_checks.cross_project_drop_reason",
+	"related_checks.cross_project_dropped",
+	"related_checks.cross_project_ms",
+	"search_records.degraded",
+	"search_records.degraded_cause",
+}
+
 const readerColumnCensus = `
 select c.relname || '.' || a.attname, has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT')
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -190,7 +198,8 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	}
 	tx := readerTx(t, st)
 	columns := readColumnCensus(t, tx)
-	want := []string{readerEventHourColumn, readerColumnBeforeTheCutover}
+	want := append(slices.Clone(readerSearchColumns), readerEventHourColumn, readerColumnBeforeTheCutover)
+	slices.Sort(want)
 	if unread := unreadColumns(columns); !slices.Equal(unread, want) {
 		t.Errorf("reader cannot read %v at the cutover, want %v alone; name non-secret columns in the grant migration", unread, want)
 	}
@@ -249,6 +258,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				"pull_request_heads.commit_trailer_keys",
 				"pull_request_heads.read_inputs_digest",
 			)
+			wantUnread = append(wantUnread, readerSearchColumns...)
 			slices.Sort(wantUnread)
 			if unread := unreadColumns(readColumnCensus(t, tx)); !slices.Equal(unread, wantUnread) {
 				t.Errorf("before the additive grant the census finds %v unread, want %v", unread, wantUnread)

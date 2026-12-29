@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -18,6 +17,8 @@ type serverSearchState struct {
 	searchLogKey           []byte
 	searchPipeline         string
 	searchRecordFailures   *metrics.Counter
+	searchDegraded         *metrics.Counter
+	hedgeFailing           atomic.Bool
 	beforeSearchAskStates  func(ctx context.Context) error
 	searchScanned          func(displaymodel.SearchResponse)
 	meaningSlots           meaningSlots
@@ -28,6 +29,7 @@ type serverSearchState struct {
 	betweenPersonPageReads func()
 	crossProjectWait       time.Duration
 	meaningBound           time.Duration
+	writeSearchBudget      time.Duration
 	keepLosingKeywordRead  bool
 	duplicateBound         time.Duration
 	beforeDuplicateRead    func(ctx context.Context) error
@@ -36,9 +38,10 @@ type serverSearchState struct {
 	searchFallbackBudget   time.Duration
 	slotWait               time.Duration
 	searchBound            time.Duration
+	embedBudget            time.Duration
 	searchCutKeywordBudget time.Duration
 	cutStatementBound      time.Duration
-	termStats              singleflight.Group
+	meaningStatementBound  time.Duration
 	readWorkers            *duty.Work
 	relatedRecordRetrying  atomic.Int32
 }

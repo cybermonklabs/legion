@@ -129,6 +129,9 @@ type AppContextOptions struct {
 	EnvoyCallDeadline            clock.Deadline
 	Docs                         docs.API
 	Embedder                     embed.Embedder
+	HedgeEmbedder                embed.Embedder
+	EmbedKeepWarmInterval        time.Duration
+	EmbedKeepWarmIdentity        string
 	Answerer                     api.Answerer
 	AnswerModel                  string
 	RewriteDefine                *api.RewriteDefine
@@ -264,6 +267,9 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyCallDeadline:            opts.EnvoyCallDeadline,
 		Docs:                         opts.Docs,
 		Embedder:                     opts.Embedder,
+		HedgeEmbedder:                opts.HedgeEmbedder,
+		EmbedKeepWarmInterval:        opts.EmbedKeepWarmInterval,
+		EmbedKeepWarmIdentity:        opts.EmbedKeepWarmIdentity,
 		Answerer:                     opts.Answerer,
 		AnswerModel:                  opts.AnswerModel,
 		Decider:                      opts.Decider,

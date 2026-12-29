@@ -335,7 +335,6 @@ func TestTheAnsweredQuestionsOfOtherProjectsAreReadOffTheirNodes(t *testing.T) {
 	const words = "Empty the page store first; the index store costs more to rebuild."
 	offered := seedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?", words, 0.9, 2)
-	refreshTermStats(t, database, "XASKN")
 	processAllPending(t, database, embedder)
 	if tag, err := database.Pool.Exec(context.Background(), `update asks set state = 'open', answer = null where id = $1`, offered); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", offered, err)

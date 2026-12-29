@@ -164,15 +164,6 @@ func transactionIDHolders(t *testing.T, database *store.Store) (int, string) {
 
 func awaitNoTransactionIDHolder(t *testing.T, database *store.Store) {
 	t.Helper()
-	testwait.Until(t, "the TEST project's search term statistics to be refreshed (whether its search_term_totals row exists)", func() (bool, bool) {
-		var refreshed bool
-		if err := database.Pool.QueryRow(context.Background(), `
-			select exists (select 1 from search_term_totals where project_key = 'TEST')
-		`).Scan(&refreshed); err != nil {
-			t.Fatalf("read search_term_totals: %v", err)
-		}
-		return refreshed, refreshed
-	})
 	type holding struct {
 		Holders int
 		Running string

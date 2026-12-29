@@ -135,11 +135,11 @@ type DuplicateCandidate struct {
 // null for a build nothing stamped. ReadMS is how long the create waited on the gate's read, in
 // milliseconds, from the gate's start until the read returned, its transaction's rollback
 // included, and ReadStage the step the read was in when it answered or ended: connect (taking a
-// pool connection and opening the read transaction), terms (picking the new text's rarest words),
-// keys (reading the lexemes the project's issue keys give) or score (scoring the project's open
-// issues, which every answered read ends in); a row whose reason is bound or failed says by them
-// at which step its read was waiting. Both are null together on a row written before Dispatch
-// recorded them.
+// pool connection, opening the read transaction and reading the creator's access), terms (picking
+// the new text's rarest words), keys (reading the lexemes the project's issue keys give) or score
+// (scoring the project's open issues, which every answered read ends in); a row whose reason is
+// bound or failed says by them at which step its read was waiting. Both are null together on a row
+// written before Dispatch recorded them.
 type NearCopyCheck struct {
 	ID          string                   `json:"id"`
 	CreatedAt   time.Time                `json:"created_at"`

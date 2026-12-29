@@ -4799,26 +4799,26 @@ describe("executeDispatchTool", () => {
         href: "/issues/LEGION-12",
       },
     ];
-    const fetchImpl = async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-      new Response(
-        JSON.stringify({
-          error: "possible duplicate of LEGION-12: Global search across issues and documents",
-          code: "POSSIBLE_DUPLICATE",
-          candidates,
-        }),
-        { status: 409, headers: { "Content-Type": "application/json" } }
-      );
+    const refusedWith = (error: string, named: readonly unknown[]) =>
+      executeDispatchTool({
+        tool: "dispatch_issue",
+        args: { project: "LEGION", title: "Global search across issues and documents" },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: (async () =>
+          Response.json(
+            { error, code: "POSSIBLE_DUPLICATE", candidates: named },
+            { status: 409 }
+          )) as unknown as typeof fetch,
+      });
 
-    const result = await executeDispatchTool({
-      tool: "dispatch_issue",
-      args: { project: "LEGION", title: "Global search across issues and documents" },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
+    const result = await refusedWith(
+      "possible duplicate of LEGION-12: Global search across issues and documents",
+      candidates
+    );
 
     expect(result).toEqual({
       text: [
@@ -4828,6 +4828,14 @@ describe("executeDispatchTool", () => {
         "If none is, run dispatch issue again with --force, and write in the new issue's spec why it is not each issue named here.",
       ].join("\n"),
       details: { duplicates: candidates },
+      refused: true,
+    });
+
+    const unreadable =
+      "possible duplicate of an issue the caller may no longer read: this request wrote nothing, so it may be sent again under a new Idempotency-Key";
+    expect(await refusedWith(unreadable, [])).toEqual({
+      text: unreadable,
+      details: { duplicates: [] },
       refused: true,
     });
   });

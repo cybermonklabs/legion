@@ -356,7 +356,7 @@ func TestASearchDuringAMoveReadsBuiltinUntilEveryIndexIsBuilt(t *testing.T) {
 	seedExec(t, w.database, "the record of the built-in ranking", `insert into search_builtin_ranking default values`)
 	var bm25 []store.SearchIndex
 	for _, index := range store.SearchIndexes() {
-		if strings.Contains(index.Statement, "using bm25") {
+		if strings.Contains(index.Statement, "USING bm25") {
 			bm25 = append(bm25, index)
 			dropSearchIndex(t, w.database, index.Name)
 		}

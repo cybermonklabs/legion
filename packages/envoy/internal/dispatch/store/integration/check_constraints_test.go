@@ -141,10 +141,13 @@ var checkKinds = map[string]checkClass{
 	"projects.projects_visibility_check":                                       words("model.ProjectVisibilities", goWords(&model.ProjectVisibilities), false),
 	"pull_request_closes.pull_request_closes_rule_check":                       words("prclose.Rules", goWords(&prclose.Rules), false),
 	"pull_request_heads.pull_request_heads_state_check":                        words("delivery.PullRequestHeadStates", delivery.PullRequestHeadStates, false),
+	"related_checks.related_checks_cross_project_drop_reason_check":            words("api.RelatedCrossProjectDropReasons", goWords(&api.RelatedCrossProjectDropReasons), true),
 	"related_checks.related_checks_outcome_check":                              words("api.RelatedCheckOutcomes", goWords(&api.RelatedCheckOutcomes), false),
 	"related_checks.related_checks_reason_check":                               words("api.RelatedCheckReasons", goWords(&api.RelatedCheckReasons), true),
 	"related_checks.related_checks_search_check":                               words("api.RelatedCheckSearchModes", goWords(&api.RelatedCheckSearchModes), true),
 	"search_items.search_items_kind_check":                                     {kind: enumeration, reason: "store's search item sources (searchItemSources)", internalTest: "store.TestEveryEnumerationCheckMatchesItsGoSet"},
+	"search_records.search_records_degraded_cause_check":                       words("api.SearchRecordDegradedCauses", goWords(&api.SearchRecordDegradedCauses), true),
+	"search_records.search_records_degraded_check":                             words("api.SearchRecordDegradedReasons", goWords(&api.SearchRecordDegradedReasons), true),
 	"search_records.search_records_fallback_reason_check":                      words("api.SearchRecordFallbackReasons", goWords(&api.SearchRecordFallbackReasons), true),
 	"search_records.search_records_source_check":                               words("searchorigin.Sources", searchorigin.Sources, false),
 	"search_records.search_records_status_check":                               words("api.SearchRecordStatuses", goWords(&api.SearchRecordStatuses), false),
@@ -479,6 +482,7 @@ var checkKinds = map[string]checkClass{
 	"write_suggestions.write_suggestions_source_kind_check":                           onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
 
 	"merge_window_file_bootstrap_budget.merge_window_file_bootstrap_budget_singleton_check": singleton,
+	"related_checks.related_checks_cross_project_dropped_check":                             rowInvariant,
 }
 
 var (

@@ -26,6 +26,13 @@ var versionFormMigrations = []string{
 	taskRunStartsMigration,
 }
 
+const artifactVersionsTriggerMigration = "20261224203453_artifact_versions_search_items_queue.up.sql"
+
+func appliesBesideTheHeldLocks(migration pgmigrate.Migration) bool {
+	return slices.Contains(versionFormMigrations, migration.Name) ||
+		migration.Version >= readerGrantVersion && migration.Name != artifactVersionsTriggerMigration
+}
+
 var heldTables = []string{"artifact_versions", "server_processes"}
 
 var heldTableModes = []string{"ShareLock", "ShareRowExclusiveLock", "AccessExclusiveLock"}
@@ -116,7 +123,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		}
 		var want []string
 		for _, migration := range shippedMigrations(t) {
-			if slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion {
+			if appliesBesideTheHeldLocks(migration) {
 				want = append(want, migration.Name)
 			}
 		}
@@ -351,9 +358,7 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 			below = migration.Version
 		}
 	}
-	base := slices.DeleteFunc(slices.Clone(shipped), func(migration pgmigrate.Migration) bool {
-		return slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion
-	})
+	base := slices.DeleteFunc(slices.Clone(shipped), appliesBesideTheHeldLocks)
 	store := openMigratedTestStore(t, below)
 	applyAbove(t, store, base, below, latestVersion)
 	if _, err := store.Pool.Exec(ctx, `

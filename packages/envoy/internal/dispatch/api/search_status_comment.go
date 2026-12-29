@@ -85,6 +85,10 @@ func searchBM25StatusComment(viewer string) string {
 	return `(` + searchStatusProjectFilterSQL(viewer) + ` and ` + searchStatusCommentAuthorSQL("s.author") + `)`
 }
 
+func searchBM25StatusItem(p searchBM25Params) string {
+	return `(s.kind = 'comment' and ` + searchBM25StatusComment(searchParam(p.viewer)) + `)`
+}
+
 func searchBM25NewestCommentVector(viewer string) string {
 	return `(case when ` + searchBM25StatusComment(viewer) + ` then
       (select ` + searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("c.body", viewer)) + `

@@ -42,7 +42,7 @@ func execForTest(t *testing.T, conn *pgx.Conn, statements ...string) {
 func dropBM25IndexesForTest(t *testing.T, conn *pgx.Conn) {
 	t.Helper()
 	for _, index := range store.SearchIndexes() {
-		if strings.Contains(index.Statement, "using bm25") {
+		if strings.Contains(index.Statement, "USING bm25") {
 			execForTest(t, conn, "drop index "+index.Name)
 		}
 	}
