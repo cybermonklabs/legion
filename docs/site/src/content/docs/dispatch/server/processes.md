@@ -191,6 +191,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The background refresh revisits previously checked merged pull requests to collect the IDs.
   Verified close may return `CLOSE_DELIVERY_MISSING` until that refresh reaches the pull request.
   A report from a build that checks identity at acceptance uses the IDs recorded at acceptance.
+  A close holds deploy advisory keys, not deploy rows, until its commit, so an older fan-out may hold a deploy row while it waits for the issue owner.
+  For a live check with no program, the close also holds each sampled program's shared key, because an older recorder takes only that program's exclusive key before changing a deploy's commit and time.
+  An older recorder can still insert a program that has never been recorded; a lock of sampled rows does not exclude that insert either.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it, so an older server does not have to guess what the new value means.

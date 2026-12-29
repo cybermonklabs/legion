@@ -878,34 +878,27 @@ func checkedDeployReads(checks []displaymodel.CheckBlock, answers map[string]cur
 	return reads
 }
 
-// Acquire writer exclusion first, then pin the observed rows in the same order
-// as deploy fan-out: deployment rows before issue owners.
 func (read *verifiedCloseCheckRead) lockDeployInputs(ctx context.Context, tx pgx.Tx) error {
 	if read == nil {
 		return nil
 	}
-	var ids []int64
 	for _, repo := range slices.Sorted(maps.Keys(read.deploys)) {
 		answer := read.deploys[repo]
 		if err := delivery.LockCheckedDeploys(ctx, tx, repo, answer.programs); err != nil {
 			return err
 		}
-		for _, deploy := range answer.before {
-			ids = append(ids, deploy.ID)
+		if answer.implicit && len(answer.before) != 0 {
+			programs := make([]string, len(answer.before))
+			for i, deploy := range answer.before {
+				programs[i] = deploy.Program
+			}
+			slices.Sort(programs)
+			if err := delivery.LockCheckedDeploys(ctx, tx, repo, programs); err != nil {
+				return err
+			}
 		}
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	if err := store.ExecLockWait(ctx, tx, `select id from deploys where id = any($1) order by id for share`, ids); err != nil {
-		return err
-	}
-	// Fan-out skips locked rows. Wake it after this transaction releases any
-	// pinned rows that still need to announce their deployment.
-	_, err := tx.Exec(ctx, `select pg_notify($1, '') where exists (
-		select from deploys where id = any($2) and fanned_out_at is null
-	)`, delivery.DeployFanOutChannel, ids)
-	return err
+	return nil
 }
 
 func (s *server) verifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue model.Issue, read *verifiedCloseCheckRead,
