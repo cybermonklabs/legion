@@ -27,14 +27,17 @@ type capturedAnswers struct {
 	ended   func(alone bool)
 }
 
-const capturedWait = 250 * time.Millisecond
+const (
+	capturedWait       = 250 * time.Millisecond
+	capturedExtraWaits = 80
+)
 
 func (given capturedAnswers) owed() func(server, subject string, answers int) bool {
 	due := int64(4)
 	if given.mute != "" {
 		due--
 	}
-	var answered atomic.Int64
+	var answered, extra atomic.Int64
 	return func(server, subject string, answers int) bool {
 		alone := server == "" || subject != natsgrant.HoldCensusAccountz
 		if given.ended != nil {
@@ -43,7 +46,7 @@ func (given capturedAnswers) owed() func(server, subject string, answers int) bo
 		if !alone && answers > 0 {
 			answered.Add(1)
 		}
-		return answers == 0 && (alone || answered.Load() < due)
+		return answers == 0 && (alone || answered.Load() < due) && extra.Add(1) <= capturedExtraWaits
 	}
 }
 
@@ -156,7 +159,8 @@ func TestAnAccountThatGetsNoAnswerRefusesAsSilent(t *testing.T) {
 }
 
 // A server that answers no account before all four are asked is read in full, so the accounts share
-// one wait, and their graphs come back by account name.
+// one wait, and their graphs come back by account name. A census that asks for them in turn gets no
+// first answer, and the cap on the hook's extra waits ends its read long before the test's deadline.
 func TestOneServersAccountsAreAskedAtTheSameTime(t *testing.T) {
 	t.Parallel()
 	census, err := readCaptured(t, capturedAnswers{connz: whole, hold: 4})
