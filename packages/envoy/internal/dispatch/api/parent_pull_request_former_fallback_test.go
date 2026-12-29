@@ -381,3 +381,40 @@ func TestAnUnscopedFallbackAtAFormerHeadIsVerifiedInTheParentsRetainedListenerRe
 		}
 	}
 }
+
+// TestAForksOwnPullRequestAtTheSameCommitKeepsTheVerifiedFormerParentFallback: after the installed
+// parent's #70 moves from eachHeadH1 to eachHeadH2, the fork opens its own #90 at eachHeadH1,
+// attributed to the issue. The results route's read naming eachHeadH1 still stands the tester's
+// CI-absent pass that the parent's retained record verifies, both for pf, whose ci_repo names the
+// parent, and for pn, which has none, and for a pass written now (the fork's key) or stored before
+// the roll under the parent (main's key). Main filters the fork's own row out of a parent-scoped
+// read and keeps the parent's former head from the lifetime lookup, and its unscoped read
+// deduplicates heads by the row's repository, so the bridged parent survives beside the fork's
+// current row (review of 0b0561a4, blocker 2).
+//
+// Control: po's recorded pass, which names the fork, stands nowhere.
+//
+// Mutants: the record selection takes a current row of another repository at the commit in place of
+// the admitted former row (M-FormerRowMaskedByCurrent), or the bridged former row is dropped as a
+// duplicate of the current row at the same commit (M-FormerHeadDedupedByCommitRepo).
+func TestAForksOwnPullRequestAtTheSameCommitKeepsTheVerifiedFormerParentFallback(t *testing.T) {
+	t.Parallel()
+	for _, check := range []string{"pf", "pn"} {
+		for _, row := range parentFormerRows {
+			t.Run(check+"/"+row, func(t *testing.T) {
+				t.Parallel()
+				r := newParentFormerRig(t, false)
+				storedResult(t, r.checkStatesRig, "po", "tester", "pass", eachHeadH1, parentFormerFork)
+				id := r.fallbackOf(t, check, row)
+				parentFormerPush(t, r.checkStatesRig, parentFormerParent, r.attributed)
+				writeHead(t, r.database, parentFormerFork, 90, eachHeadH1, "open", r.issue)
+				read := readResultsAt(t, r.route, r.issue, eachHeadH1)
+				if stands := checkOf(t, read, check).PassStands; stands.Answer != model.PassStandsYes || !slices.Contains(stands.Results, id) {
+					t.Errorf("%s's fallback %s stands %+v at the read at %.7s while the fork holds its own #90 there, want yes on it, as on main",
+						check, id, stands, eachHeadH1)
+				}
+				wantParentFormerControl(t, read)
+			})
+		}
+	}
+}
