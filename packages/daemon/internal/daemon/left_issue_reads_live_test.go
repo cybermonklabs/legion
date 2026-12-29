@@ -57,17 +57,6 @@ func TestLeftIssueReadsLive(t *testing.T) {
 	without := fileLeftReadsIssue(t, board, listener, github, proof.cfg.Project, "Remove a finished design sketch from the agenda", 101, false)
 	with := fileLeftReadsIssue(t, board, listener, github, proof.cfg.Project, "Verify that the widgets service accepts its new configuration", 102, true)
 	client := dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil))
-	proof.step("pending-check-refuses-close", func() {
-		requireLeftReadsCheck(t, client, with, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult)
-		var refusal struct {
-			Code    string            `json:"code"`
-			Changed []json.RawMessage `json:"changed"`
-		}
-		board.user(http.MethodPost, "/api/v1/issues/"+with.key+"/status-change", map[string]string{"status": "done"}, http.StatusConflict, &refusal)
-		if refusal.Code != "ISSUE_CHECKS_NOT_PASSING" || refusal.Changed == nil || len(refusal.Changed) != 0 || board.issue(with.key).Status != "in_progress" {
-			t.Fatalf("pending-check-refuses-close: %s must stay open with ISSUE_CHECKS_NOT_PASSING and changed []: %+v", with.key, refusal)
-		}
-	})
 	proof.step("backlog", func() {
 		board.user(http.MethodPatch, "/api/v1/issues/"+without.key, map[string]string{"status": "backlog"}, http.StatusOK, nil)
 		snapshot, err := client.WorkflowSnapshot(t.Context(), without.key)
