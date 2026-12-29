@@ -187,3 +187,71 @@ test("a line break typed at the end of a paragraph leaves no backslash in the st
     await context.close();
   }
 });
+
+// SLOW(>=2s): ten addresses typed into a live document, and the stored text opened as another.
+test("an address typed before a blank or a line break links to the typed address", async ({
+  browser,
+}) => {
+  const spec =
+    "One\n\n# Two\n\n| Column |\n| --- |\n| Three |\n\nFour\n\n*Five*\n\n*Six*\n\nSeven\n\nEight\n\nNine\n\nTen\n\nLast.\n";
+  const address = "https://x.test/a";
+  const typed = [
+    { word: "One", keys: [` ${address} `], stored: `One <${address}>&#32;` },
+    { word: "Two", keys: [` ${address} `], stored: `Two <${address}>&#32;` },
+    { word: "Three", keys: [` ${address} `], stored: `Three <${address}>&#32;` },
+    { word: "Four", keys: [` ${address}. `], stored: `Four <${address}>.&#32;` },
+    { word: "*Five*", keys: [` ${address} `], stored: `*Five <${address}>&#32;*` },
+    { word: "*Six*", keys: [` ${address}`, "italic", " "], stored: `*Six <${address}>*&#32;` },
+    { word: "Seven", keys: [` ${address}`, "break", "next"], stored: `Seven <${address}>\\\nnext` },
+    {
+      word: "Eight",
+      keys: [" www.x.test/a", "break", "next"],
+      stored: "Eight [www.x.test/a](http://www.x.test/a)\\\nnext",
+    },
+    {
+      word: "Nine",
+      keys: [` ${address}`, "break", "https://x.test/b"],
+      stored: `Nine <${address}>\\\nhttps://x.test/b`,
+    },
+    { word: "Ten", keys: [` ${address} `, "break"], stored: `Ten <${address}>&#32;` },
+  ];
+  const shortcuts = new Map([
+    ["break", "Shift+Enter"],
+    ["italic", "ControlOrMeta+i"],
+  ]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec, title: "Blanks after addresses" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openSpec(page, issue.key, "Last.");
+    let expected = spec;
+    for (const { word, keys, stored } of typed) {
+      await placeCaret(page, "after", word.replaceAll("*", ""));
+      for (const key of keys) {
+        const shortcut = shortcuts.get(key);
+        await (shortcut === undefined ? page.keyboard.type(key) : page.keyboard.press(shortcut));
+      }
+      expected = expected.replace(word, () => stored);
+    }
+    await expect
+      .poll(async () => (await getIssueArtifactText(issue.key, "spec")).markdown)
+      .toBe(expected);
+
+    const again = await createIssue({ project: "CORE", spec: expected, title: "Read again" });
+    await openSpec(page, again.key, "Last.");
+    const links = documentEditor(page).locator('a[href*="://"]');
+    const linked: string[] = typed.map(({ word }) =>
+      word === "Eight" ? "http://www.x.test/a" : address
+    );
+    linked.splice(linked.length - 1, 0, "https://x.test/b");
+    await expect(links).toHaveCount(linked.length);
+    expect(await links.evaluateAll((all) => all.map((link) => link.getAttribute("href")))).toEqual(
+      linked
+    );
+    await expect(documentEditor(page)).not.toContainText("\\");
+    await expect(documentEditor(page)).not.toContainText("&#");
+  } finally {
+    await context.close();
+  }
+});

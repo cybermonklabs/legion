@@ -6573,3 +6573,50 @@ func TestTypedWordsSettleWithoutABackslashNobodyTyped(t *testing.T) {
 		t.Errorf("the open document lost the typed line break: it ends with %q", title[len(title)-1].Type)
 	}
 }
+
+func TestAWriteBesideATypedAddressAndABlankIsTaken(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	edit := func(find, with string) func(*testing.T, *Service, string) error {
+		return func(_ *testing.T, service *Service, artifactID string) error {
+			_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}}, alice, nil)
+			return err
+		}
+	}
+	for _, row := range []struct {
+		name, words string
+		write       func(*testing.T, *Service, string) error
+	}{
+		{"an API edit beside it", "The last.", edit("Last.", "The last.")},
+		{"an API edit of the words before it", "Look at <https://x.test/a>&#32;", edit("See", "Look at")},
+		{"an API edit whose own text ends so", "https://x.test/b", edit("Last.", "Go to https://x.test/b ")},
+		{"an accepted suggestion beside it", "The last.", func(t *testing.T, service *Service, artifactID string) error {
+			if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: alice}, "Last.", nil); err != nil {
+				t.Fatalf("mark the suggestion: %v", err)
+			}
+			return joinedAcceptSuggestion(service, artifactID, "s1", "The last.", alice)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "First.\n\nLast.\n")
+			editLiveTree(t, service, artifactID, replaceRun("First.", "See https://x.test/a "))
+			settleCurrentGeneration(t, service, artifactID)
+			if stored, want := latestVersionMarkdown(t, service, artifactID), "See <https://x.test/a>&#32;\n\nLast.\n"; stored != want {
+				t.Errorf("the typed address and its blank are stored as %q, want %q", stored, want)
+			}
+			if err := row.write(t, service, artifactID); err != nil {
+				t.Fatalf("the write is refused: %v", err)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			if stored := latestVersionMarkdown(t, service, artifactID); !strings.Contains(stored, row.words) {
+				t.Errorf("the write is stored as %q, which does not hold %q", stored, row.words)
+			}
+			if live := pmdoc.TextContent(liveTree(t, service, artifactID).Children[0]); !strings.HasSuffix(live, "https://x.test/a ") {
+				t.Errorf("the open document holds %q, want the typed blank kept", live)
+			}
+		})
+	}
+}

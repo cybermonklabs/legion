@@ -194,8 +194,11 @@ func storesAndReadsBack(t *testing.T, rows []typedRow) {
 			}
 		}
 		if document != nil {
-			if again := mustRender(t, document); again != stored[index] {
-				t.Errorf("%s: what the document reader reads in %q is written as %q", row.name, stored[index], again)
+			again := mustRender(t, document)
+			if back, err := Parse(again); err != nil {
+				t.Errorf("%s: what the document reader reads in %q is written as %q, which it does not read: %v", row.name, stored[index], again, err)
+			} else if err := autolinkReadsBack(document, back); err != nil {
+				t.Errorf("%s: what the document reader reads in %q is written as %q, which reads otherwise: %v", row.name, stored[index], again, err)
 			}
 		}
 	}

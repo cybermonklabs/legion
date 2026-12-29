@@ -85,9 +85,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 	}
 	r.b.Truncate(from)
 	if firstReads == 0 && (needs.colons || needs.dots) && escapesNearAddress(written) {
-		r.addresses = newTypedAddresses(nodes)
-		r.writeInlineRun(nodes, prefix, context, runSpelling{})
-		r.addresses = nil
+		r.writeBesideAddresses(nodes, prefix, context, needs.held)
 		return
 	}
 	r.b.WriteString(written)

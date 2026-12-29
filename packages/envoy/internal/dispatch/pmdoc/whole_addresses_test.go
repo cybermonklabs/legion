@@ -131,6 +131,65 @@ func TestATypedAddressIsStoredWithoutABackslash(t *testing.T) {
 			[]*Node{typedLink("https://a_.b.x.test/c", "https://a_.b.x.test/c")}},
 	)
 	storesAndReadsBack(t, rows)
+	typedRow{"with a pipe in a table cell", "| h |\n| --- |\n| x |\n", []*Node{typedText("https://x.test/Go_(a)_b?a|b now")},
+		"| h |\n| --- |\n| https://x.test/Go_(a)_b?a\\|b now |\n", nil}.stores(t)
+}
+
+func TestATypedAddressBesideABlankOrALineBreakKeepsBoth(t *testing.T) {
+	t.Parallel()
+	const paragraph, address, second = "x\n", "https://x.test/a", "https://x.test/a.html#object.__init__"
+	see, linked, blank := typedText("see "), typedLink(address, address), typedText(" ")
+	shown := strings.TrimRight(second, "_")
+	www, underscored, slanted := typedLink("www.x.test/a", "http://www.x.test/a"), typedLink(shown, shown), typedLink(shown, shown, typedItalic)
+	var rows []typedRow
+	for _, place := range []struct{ name, markdown string }{
+		{"a paragraph", paragraph},
+		{"a heading", "# x\n"},
+		{"a table cell", "| h |\n| --- |\n| x |\n"},
+		{"a quote", "> x\n"},
+		{"a list item", "- x\n- next\n"},
+	} {
+		stored := strings.Replace(place.markdown, "x", "see <"+address+">&#32;", 1)
+		rows = append(rows,
+			typedRow{"a blank in " + place.name, place.markdown, []*Node{typedText("see " + address + " ")}, stored, []*Node{see, linked, blank}},
+			typedRow{"a blank and a last line break in " + place.name, place.markdown, []*Node{typedText("see " + address + " "), typedLineBreak}, stored, []*Node{see, linked, blank}})
+	}
+	storesAndReadsBack(t, append(rows,
+		typedRow{"a blank after an address without a scheme", paragraph, []*Node{typedText("www.x.test/a ")}, "[www.x.test/a](http://www.x.test/a)&#32;\n", []*Node{www, blank}},
+		typedRow{"a tab", paragraph, []*Node{typedText("see " + address + "\t")}, "see <" + address + ">&#9;\n", []*Node{see, linked, typedText("\t")}},
+		typedRow{"a full stop and a blank", paragraph, []*Node{typedText("see " + address + ". ")}, "see <" + address + ">.&#32;\n", []*Node{see, linked, typedText(". ")}},
+		typedRow{"a blank at the end of italic text", paragraph, []*Node{typedText(address+" ", typedItalic)}, "*<" + address + ">&#32;*\n",
+			[]*Node{typedLink(address, address, typedItalic), typedText(" ", typedItalic)}},
+		typedRow{"a blank after italic text", paragraph, []*Node{typedText(address, typedItalic), blank}, "*<" + address + ">*&#32;\n",
+			[]*Node{typedLink(address, address, typedItalic), blank}},
+		typedRow{"a line break and a word", paragraph, []*Node{typedText("see " + address), typedLineBreak, typedText("next")}, "see <" + address + ">\\\nnext\n",
+			[]*Node{see, linked, typedLineBreak, typedText("next")}},
+		typedRow{"a line break and a word after an address without a scheme", paragraph, []*Node{typedText("www.x.test/a"), typedLineBreak, typedText("next")},
+			"[www.x.test/a](http://www.x.test/a)\\\nnext\n", []*Node{www, typedLineBreak, typedText("next")}},
+		typedRow{"a line break and a second address", paragraph, []*Node{typedText(address), typedLineBreak, typedText("https://x.test/b")}, "<" + address + ">\\\nhttps://x.test/b\n",
+			[]*Node{linked, typedLineBreak, typedLink("https://x.test/b", "https://x.test/b")}},
+		typedRow{"a pipe in a table cell and a blank", "| h |\n| --- |\n| x |\n", []*Node{typedText("https://x.test/?a|b ")},
+			"| h |\n| --- |\n| [https://x.test/?a\\|b](https://x.test/?a\\|b)&#32; |\n", []*Node{typedLink("https://x.test/?a|b", "https://x.test/?a|b"), blank}},
+		typedRow{"a backslash before the address", paragraph, []*Node{typedText(`\` + address + " ")}, `\\<` + address + ">&#32;\n", []*Node{typedText(`\`), linked, blank}},
+		typedRow{"loose stars that would pair beside a link", paragraph, []*Node{typedText("*(so)* " + address + " ")}, `\*(so)\* <` + address + ">&#32;\n", []*Node{typedText("*(so)* "), linked, blank}},
+		typedRow{"a tilde in another address", paragraph, []*Node{typedText("https://x.test/~b and " + address + " ")}, "https://x.test/~b and <" + address + ">&#32;\n",
+			[]*Node{typedLink("https://x.test/~b", "https://x.test/~b"), typedText(" and "), linked, blank}},
+		typedRow{"loose stars, of which one ends another address", paragraph, []*Node{typedText("*(so)* https://x.test/b* and " + address + " ")}, `\*(so)\* <https://x.test/b>\* and <` + address + ">&#32;\n",
+			[]*Node{typedText("*(so)* "), typedLink("https://x.test/b", "https://x.test/b"), typedText("* and "), linked, blank}},
+		typedRow{"an underscore at the address's end", paragraph, []*Node{typedText(second + " ")}, "<https://x.test/a.html#object.__init>\\_\\_&#32;\n", []*Node{underscored, typedText("__ ")}},
+		typedRow{"two addresses that end with underscores", paragraph, []*Node{typedText(second), typedLineBreak, typedText(second + " ")},
+			"<https://x.test/a.html#object.__init>\\_\\_\\\n<https://x.test/a.html#object.__init>\\_\\_&#32;\n",
+			[]*Node{underscored, typedText("__"), typedLineBreak, underscored, typedText("__ ")}},
+		typedRow{"two addresses in italic text that end with underscores", paragraph, []*Node{typedText(second, typedItalic), typedLineBreak, typedText(second+" ", typedItalic)},
+			"*<https://x.test/a.html#object.__init>\\_\\_*\\\n*<https://x.test/a.html#object.__init>\\_\\_&#32;*\n",
+			[]*Node{slanted, typedText("__", typedItalic), typedLineBreak, slanted, typedText("__ ", typedItalic)}},
+		typedRow{"an escape at the start of the address's line", paragraph, []*Node{typedText(":a{b} " + address + " ")}, `\:a{b} <` + address + ">&#32;\n", []*Node{typedText(":a{b} "), linked, blank}},
+		typedRow{"escapes at the start of the address's line and after it", paragraph, []*Node{typedText(":a{b} *so* " + address), typedLineBreak, typedText(":a{b} *so* " + address + " ")},
+			`\:a{b} \*so\* <` + address + ">\\\n" + `\:a{b} \*so\* <` + address + ">&#32;\n", []*Node{typedText(":a{b} *so* "), linked, typedLineBreak, typedText(":a{b} *so* "), linked, blank}},
+		typedRow{"characters of more than one byte before the address and in it", paragraph, []*Node{typedText("é 😀 https://x.test/é ")}, "é 😀 <https://x.test/é>&#32;\n",
+			[]*Node{typedText("é 😀 "), typedLink("https://x.test/é", "https://x.test/é"), blank}},
+	))
+	typedRow{"a blank at the end of italic text before a word", paragraph, []*Node{typedText(address+" ", typedItalic), typedText("next")}, "*<" + address + ">&#32;*next\n", nil}.stores(t)
 }
 
 func TestAnUnderscoreThatEndsATypedAddressIsStoredAsTyped(t *testing.T) {
@@ -169,7 +228,12 @@ func TestTextBesideATypedAddressKeepsItsBackslash(t *testing.T) {
 		{"a host with no dot, which is no link as text", paragraph, []*Node{typedText("https://localhost/Go_(a)_b")}, `https\://localhost/Go\_(a)\_b` + "\n", nil},
 		{"a pipe in a table cell", cell, []*Node{typedText("https://x.test/?a|b")}, "| h |\n| --- |\n| https://x.test/?a\\|b |\n", nil},
 		{"a last blank after another word", paragraph, []*Node{typedText("https://x.test/a now ")}, "https://x.test/a now&#32;\n", nil},
-		{"two last blanks, of which the first ends the address", paragraph, []*Node{typedText("https://x.test/a  ")}, "https://x.test/a &#32;\n", nil},
+		{"two last blanks", paragraph, []*Node{typedText("https://x.test/a  ")}, "https://x.test/a &#32;\n", nil},
+		{"a last blank after a link", paragraph, []*Node{typedLink("https://x.test/a", "https://x.test/a"), typedText(" ")}, "<https://x.test/a>&#32;\n", nil},
+		{"a last blank in a paragraph whose italic and bold text meet", paragraph, []*Node{typedText("so", typedItalic), typedText("see", Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}), typedText(" https://x.test/a ")},
+			"*so***see** https://x.test/a&#32;\n", nil},
+		{"a word right before an address and a blank in italic text", paragraph, []*Node{typedText("so"), typedText("https://x.test/a ", typedItalic)}, "so*https://x.test/a&#32;*\n", nil},
+		{"a word right after an address in italic text", paragraph, []*Node{typedText("https://x.test/a", typedItalic), typedText("next")}, "*https://x.test/a*next\n", nil},
 		{"brackets in an address", paragraph, []*Node{typedText("https://x.test/[a](b)")}, `https://x.test/\[a]\(b)` + "\n", nil},
 	} {
 		row.stores(t)

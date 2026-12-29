@@ -205,7 +205,7 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 	r.markRuns = r.markRuns[:0]
 	r.segments.reset(from)
 	if r.addresses != nil {
-		r.addresses = newTypedAddresses(nodes)
+		r.addresses = &typedAddresses{bareUnderscore: r.addresses.bareUnderscore}
 	}
 	fused = r.writeInlineNodes(nodes, prefix, context, spelling)
 	r.escapedOpeners = nil
@@ -508,6 +508,7 @@ func (r *renderer) shiftOffsets(after, by int) {
 		r.markRuns[index].end += by
 	}
 	r.segments.shift(after, by)
+	r.addresses.shift(after, by)
 }
 
 func (r *renderer) refusedByTheBrowserReading(written []byte, lineFrom int, candidate *lineCandidate) bool {

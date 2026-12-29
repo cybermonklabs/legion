@@ -483,10 +483,16 @@ func linkOpener(value string, offset int, scan *forwardScan) bool {
 type typedAddresses struct {
 	reader         parser.Context
 	text           []byte
-	at, end        int
+	end            int
 	url, taken     bool
 	openLabels     int
 	bareUnderscore bool
+	found          []typedAddress
+}
+
+type typedAddress struct {
+	at   int
+	link *Node
 }
 
 func newTypedAddresses(nodes []*Node) *typedAddresses {
@@ -495,8 +501,21 @@ func newTypedAddresses(nodes []*Node) *typedAddresses {
 	})}
 }
 
+func (a *typedAddresses) shift(after, by int) {
+	if a == nil {
+		return
+	}
+	for index := len(a.found) - 1; index >= 0 && a.found[index].at > after; index-- {
+		a.found[index].at += by
+	}
+}
+
 func escapesNearAddress(written string) bool {
-	return strings.Contains(written, `\*`) || strings.Contains(written, `\_`)
+	return strings.Contains(written, `\*`) || strings.Contains(written, `\_`) || holdsBlankOrBreak(written)
+}
+
+func holdsBlankOrBreak(written string) bool {
+	return strings.Contains(written, escaped(' ')) || strings.Contains(written, escaped('\t')) || strings.Contains(written, "\\\n")
 }
 
 func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten string, escape bool) bool {
@@ -508,10 +527,16 @@ func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten str
 		typed.reader, typed.text, typed.end = parser.NewContext(), []byte(node.Text), 0
 	}
 	if offset >= typed.end && typed.openLabels == 0 && gfmAtext(typed.text[offset]) {
-		length, kind, _ := literalAddress(typed.text[offset:], r.characterBefore(unwritten), typed.reader, offset)
+		length, kind, www := literalAddress(typed.text[offset:], r.characterBefore(unwritten), typed.reader, offset)
 		typed.end, typed.url, typed.taken = offset+length, length != 0 && kind == ast.AutoLinkURL, false
 		if typed.url {
-			typed.at = r.b.Len() + len(unwritten)
+			address := node.Text[offset:typed.end]
+			href := address
+			if www {
+				href = "http://" + address
+			}
+			link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: Null[string]()}}}
+			typed.found = append(typed.found, typedAddress{at: r.b.Len() + len(unwritten), link: &Node{Type: "text", Text: address, Marks: []Mark{link}}})
 			for typed.bareUnderscore && typed.end < len(typed.text) && typed.text[typed.end] == '_' {
 				typed.end++
 			}
@@ -519,7 +544,7 @@ func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten str
 	}
 	inside := offset < typed.end
 	switch {
-	case escape && inside && typed.url && (char == '*' || char == '_'):
+	case escape && inside && typed.url && (char == '*' || char == '_' || char == '~'):
 		typed.taken = typed.taken || r.addressTakes(unwritten, escaped(char))
 		if !typed.taken {
 			typed.end = offset
@@ -534,9 +559,75 @@ func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten str
 }
 
 func (r *renderer) addressTakes(unwritten, next string) bool {
-	at, written := r.addresses.at, r.b.Bytes()
+	at, written := r.addresses.found[len(r.addresses.found)-1].at, r.b.Bytes()
 	word := string(written[min(at, len(written)):]) + unwritten[max(0, at-len(written)):]
 	return literalLength(word+next) > len(word)
+}
+
+func (r *renderer) writeBesideAddresses(nodes []*Node, prefix string, context inlineContext, held delimiterEscapes) {
+	from := r.b.Len()
+	r.addresses = newTypedAddresses(nodes)
+	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
+	written := string(r.b.Bytes()[from:])
+	for index := range r.addresses.found {
+		if _, _, taken := r.addresses.takenBy(index, written, from); fused || !holdsBlankOrBreak(taken) {
+			continue
+		}
+		var spelling runSpelling
+		if held != delimitersAsRuled {
+			spelling.escapes = delimitersAll
+		}
+		r.b.Truncate(from)
+		r.addresses = &typedAddresses{}
+		r.writeInlineRun(nodes, prefix, context, spelling)
+		if !r.linkAddressesThatTakeAnEscape(from, context.tableCell) {
+			r.b.Truncate(from)
+			r.b.WriteString(written)
+		}
+		break
+	}
+	r.addresses = nil
+}
+
+func (a *typedAddresses) takenBy(index int, written string, from int) (start, end int, taken string) {
+	start, stop := a.found[index].at-from, len(written)
+	if index+1 < len(a.found) {
+		stop = a.found[index+1].at - from
+	}
+	stop = min(stop, start+literalLength(written[start:stop])+1)
+	end = start + len(a.found[index].link.Text)
+	if _, offsets := decodeMarkdown([]byte(written[start:stop]), true); offsets != nil {
+		end = start + int(offsets[min(len(a.found[index].link.Text), len(offsets)-1)])
+	}
+	return start, end, written[min(end, stop):stop]
+}
+
+func (r *renderer) linkAddressesThatTakeAnEscape(from int, tableCell bool) bool {
+	written, copied := string(r.b.Bytes()[from:]), 0
+	r.b.Truncate(from)
+	for index, address := range r.addresses.found {
+		start, end, taken := r.addresses.takenBy(index, written, from)
+		if !strings.ContainsAny(taken, `\&`) {
+			continue
+		}
+		if marksHoldAWord(written[:start], written[end:]) {
+			return false
+		}
+		r.b.WriteString(written[copied:start])
+		if escapedByBackslashes(r.b.Bytes(), r.b.Len()) {
+			r.b.WriteByte('\\')
+		}
+		r.writeInlineNodes([]*Node{address.link}, "", inlineContext{tableCell: tableCell}, runSpelling{angleURLs: true, escapes: delimitersAll})
+		copied = end
+	}
+	r.b.WriteString(written[copied:])
+	return true
+}
+
+func marksHoldAWord(before, after string) bool {
+	outside, behind := strings.TrimRight(before, "*~"), strings.TrimLeft(after, "*~")
+	return outside != "" && outside != before && !flankingNeutral(lastRune(outside)) ||
+		behind != "" && behind != after && !flankingNeutral(firstRune(behind))
 }
 
 func (r *renderer) characterBefore(unwritten string) rune {
