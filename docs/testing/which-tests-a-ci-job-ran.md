@@ -59,8 +59,8 @@ If the job did not save the file's size at that moment, no event counts.
 `failed_targets` lists confirmed `test_failure` and `build_failure` rows by label, configuration and Bazel status.
 The `phase` of a row is `test-build` for a pull request's first build, `test`, `guard` or `build`.
 A build failure that `bazel test` repeats has one row, with the phase `test`.
-A pull request's job writes its records after the tests and again at its end.
-If the second write cannot read the whole event file of a command, because it was cut or removed, it keeps the failed targets and the first error that the first write named for that command.
+A pull request's job writes its records after the tests, after the command for `//bazel/go:check_go_work_sum` if that ran, and again at its end.
+If a later write cannot read the whole event file of a command, because it was cut or removed, it keeps the failed targets and the first error that an earlier write named for that command.
 `first_error` has the phase and the text of the first error that Bazel printed, with the output of the action that failed.
 It is null if there is none: Bazel prints no such text for a failed test.
 The text can also hold the log of a test that failed at the same time, and it ends early if the action printed a line that starts like one of Bazel's own, such as `INFO` or `Target`.

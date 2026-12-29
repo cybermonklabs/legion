@@ -615,12 +615,12 @@ jobs:
               # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
               # the complete selection above.
               if [[ $status == 4 ]]; then status=0; fi
-              # Saved now, because a build that fills the disk leaves a later step no room to write it.
-              recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
-              if [[ ${phases[-1]} == build && -f "$recorder" ]]; then
-                bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB" ||
-                  echo '::warning::The record of the tests could not be saved before the build.'
-              fi
+            fi
+            # Saved now, because a build that fills the disk leaves a later step no room to write it.
+            recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+            if [[ $phase == @(test|guard) && ${phases[-1]} == build && -f "$recorder" ]]; then
+              bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB" ||
+                echo '::warning::The record of the tests could not be saved before the build.'
             fi
             if [[ $result == 0 ]]; then result=$status; fi
             # The tests need what the build made. The build does not need the tests.
