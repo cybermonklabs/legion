@@ -2,11 +2,17 @@
 // process that holds the publisher hold (Outbox).
 //
 // The record of the destinations that an event reached (published_destinations, recordBatch) is
-// read outside this package too. GET /api/v1/agents/{session_id}/answers (sessionanswers.List)
-// lists what a person wrote to a session from that record. The Claude Code plugin shows that list
-// to its agents when a session starts and when a subagent starts, and the Codex plugin, built from
-// the same source, shows it when a session starts. So a change to the routes that reach a session,
-// or to what the record holds, changes what those agents are shown.
+// read outside this package too: the store's recipients' catch-up pass (store.CatchUpRecipients)
+// writes from it the rows of what an older build published. GET /api/v1/agents/{session_id}/answers
+// (sessionanswers.List) lists what a person wrote to a session from two sources. One is the
+// session's event_recipients rows: a write records them at its commit, and recordBatch records one
+// for an event with no mark once a copy reached the session. The other is the session's mentions
+// and messages: their intents while pending, and their attempts once Envoy took them. The Claude
+// Code plugin shows that list to its agents when a session starts and when a subagent starts, and
+// the Codex plugin, built from the same source, shows it when a session starts. So a change to the
+// routes that reach a session, or to the rows recordBatch writes, changes what those agents are
+// shown.
+<<<<<<< refs/keep/j11527z
 //
 // Where Deps.RoleSender is set, each copy of an event for a role goes through Envoy's role service
 // (roleForward.sendThroughRoleService), and none goes back to the forwards and keeps. Envoy keeps a
@@ -22,4 +28,6 @@
 // destination and the comment about it commit together. That transaction locks the event's issue or
 // document before the event's row, as a writer of an earlier event does. Where it does not commit, the
 // copy is a failed send, since recordBatch writes a refusal whoever holds the publisher hold.
+=======
+>>>>>>> refs/keep/landmain
 package outbox
