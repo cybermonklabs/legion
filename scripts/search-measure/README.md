@@ -86,8 +86,6 @@ python3 scripts/search-measure/load_fixture.py --corpus "$TMPDIR/corpus" \
   --database searchfix --dsn "$LEGION_TEST_PG_DSN" --server "$TMPDIR/envoy-dispatch"
 ```
 
-Then serve the fixture with no embedder.
-
 ```bash
 env -u AWS_REGION -u AWS_DEFAULT_REGION -u AWS_CONFIG_FILE -u AWS_PROFILE \
   DATABASE_URL="postgres://…/searchfix" DISPATCH_AGENT_TOKEN=fixture-token \
@@ -95,8 +93,6 @@ env -u AWS_REGION -u AWS_DEFAULT_REGION -u AWS_CONFIG_FILE -u AWS_PROFILE \
   DISPATCH_SERVER_URL=http://127.0.0.1:8799 DISPATCH_SIGNING_KEY=fixture-key \
   "$TMPDIR/envoy-dispatch"
 ```
-
-Build the cases once against the corpus, then run them.
 
 ```bash
 python3 scripts/search-measure/build_cases.py --corpus "$TMPDIR/corpus" \
