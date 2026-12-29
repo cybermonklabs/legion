@@ -3,17 +3,33 @@ package store
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
 const GitHubAuthorityChannel = "dispatch_github_authority"
 
+// GitHubAuthorityChange is the authority a GitHub event ends. GitHubUserID names a user whose grant
+// of the App was revoked. The revocation ends each connection of the user that is not unlinked and
+// deletes the user's reader proofs, but when ConnectionsWrittenBy is not zero it ends only the
+// connections written at or before that time and keeps the proofs of a connection it left.
+//
+// Only an envelope the intake parked sets ConnectionsWrittenBy, in the reconcile's replay and in a
+// delivery of it after the park, to the time the intake parked the revocation
+// (delivery_owed_envelopes.owed_since: Postgres's now() at the park, the clock that writes
+// github_connections.updated_at). GitHub sends the revocation after it revokes the grant, and the
+// park is written after the listener received the revocation and after at least
+// headWriteMaxDeliveries deliveries of it. So a connection written after the park was linked
+// after the grant was revoked; a refresh of a connection whose grant was revoked fails at GitHub
+// and leaves it reconnect_required. A link or a refresh written between the receipt and the park
+// is ended with the rest: that fails closed.
 type GitHubAuthorityChange struct {
-	RepositoryIDs   []int64
-	Repositories    []string
-	EveryRepository bool
-	GitHubUserID    int64
+	RepositoryIDs        []int64
+	Repositories         []string
+	EveryRepository      bool
+	GitHubUserID         int64
+	ConnectionsWrittenBy time.Time
 }
 
 type GitHubAuthorityEnded struct {
@@ -39,14 +55,25 @@ func EndGitHubAuthority(ctx context.Context, tx pgx.Tx, change GitHubAuthorityCh
 		}
 	}
 	if change.GitHubUserID > 0 {
+		var writtenBy *time.Time
+		if !change.ConnectionsWrittenBy.IsZero() {
+			writtenBy = &change.ConnectionsWrittenBy
+		}
 		tag, err := tx.Exec(ctx, `update github_connections set state = 'reconnect_required', access_token = null,
 			refresh_token = null, connection_generation = connection_generation + 1, updated_at = clock_timestamp()
-			where github_user_id = $1 and state <> 'unlinked'`, change.GitHubUserID)
+			where github_user_id = $1 and state <> 'unlinked' and ($2::timestamptz is null or updated_at <= $2::timestamptz)`,
+			change.GitHubUserID, writtenBy)
 		if err != nil {
 			return ended, fmt.Errorf("end the GitHub connections of user %d: %w", change.GitHubUserID, err)
 		}
 		ended.Connections = tag.RowsAffected()
-		if _, err := tx.Exec(ctx, `delete from github_reader_proofs where github_user_id = $1`, change.GitHubUserID); err != nil {
+		// A proof stands only for a connection that is connected at the proof's generations. So
+		// this deletes each proof of the user but those of a connection the revocation left.
+		if _, err := tx.Exec(ctx, `delete from github_reader_proofs p where p.github_user_id = $1 and not exists (
+			select 1 from github_connections c where c.issuer = p.issuer and c.subject = p.subject
+			and c.github_user_id = p.github_user_id and c.state = 'connected'
+			and c.connection_generation = p.connection_generation and c.token_generation = p.token_generation)`,
+			change.GitHubUserID); err != nil {
 			return ended, fmt.Errorf("delete the reader proofs of user %d: %w", change.GitHubUserID, err)
 		}
 	}

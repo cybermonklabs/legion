@@ -117,6 +117,7 @@ type heldDurable struct {
 	attemptHook func()
 	clock       intakeClock
 	holdClock   clock.Clock
+	floor       ackFloorSeen
 
 	mu           sync.Mutex
 	delivering   *intakeDelivery
@@ -218,11 +219,13 @@ func (d *heldDurable) run(ctx context.Context) {
 	}
 }
 
-// letGoOfLostHold is main's handling of a lost hold, a red stub; the fix also resets the floor-age gauge.
+// letGoOfLostHold stops the delivering of a durable whose hold is lost, and forgets its hold, its
+// subscription and its floor sample, so the next attempt takes the hold again.
 func (d *heldDurable) letGoOfLostHold() {
 	d.tuning.log.Warn(intakeHoldLost, "name", d.name)
 	d.stopDeliveringWithin(intakeHoldMargin)
 	d.hold, d.settled, d.subject = nil, nil, ""
+	d.forgetAckFloor()
 }
 
 func (d *heldDurable) stopDeliveringWithin(budget time.Duration) {
@@ -328,6 +331,7 @@ func (d *heldDurable) fenced() bool {
 
 func (d *heldDurable) check(ctx context.Context) {
 	if d.subject == "" {
+		d.tuning.metrics.ackFloorAge(d.name, 0)
 		return
 	}
 	info, err := d.lookupDurable(ctx)
@@ -337,6 +341,7 @@ func (d *heldDurable) check(ctx context.Context) {
 	case err != nil:
 		return
 	case info.Config.DeliverSubject == d.subject:
+		d.observeAckFloor(info)
 		if !deliveredNothing(info) {
 			d.resumeAt = bus.AckFloor(consumerPosition(info)) + 1
 		}
@@ -357,8 +362,37 @@ func (d *heldDurable) check(ctx context.Context) {
 	d.subject = ""
 }
 
-// observeAckFloor is a red stub; the fix sets the floor-age gauge here.
-func (d *heldDurable) observeAckFloor(info *natsgo.ConsumerInfo) {}
+// ackFloorSeen is where a held durable's ack floor stood, on which subscription, whether messages
+// waited at it, and since when.
+type ackFloorSeen struct {
+	subject string
+	seq     uint64
+	waiting bool
+	since   time.Time
+}
+
+// observeAckFloor sets the durable's floor-age gauge from a check's ConsumerInfo: the time its ack
+// floor has stood while messages waited for their acknowledgement, counted from the first check
+// that saw them wait at that floor, and 0 while none waits. A floor that stands only because no
+// message came counts nothing, and neither does the time before the check that first saw a message
+// wait, since nothing says when between the two checks it came. The time starts again with each
+// subscription, so a durable this process takes over again does not count the time before it held
+// it. A check whose read of the durable fails sets nothing, so the gauge keeps the last sample.
+func (d *heldDurable) observeAckFloor(info *natsgo.ConsumerInfo) {
+	now := d.holdClock.Now()
+	waiting := info.NumAckPending > 0
+	if d.floor.subject != d.subject || d.floor.seq != info.AckFloor.Stream || !waiting || !d.floor.waiting {
+		d.floor = ackFloorSeen{subject: d.subject, seq: info.AckFloor.Stream, waiting: waiting, since: now}
+	}
+	d.tuning.metrics.ackFloorAge(d.name, now.Sub(d.floor.since))
+}
+
+// forgetAckFloor sets the durable's floor-age gauge to 0 and drops the floor sample, for a process
+// that no longer delivers the durable: it stopped, or it lost its hold.
+func (d *heldDurable) forgetAckFloor() {
+	d.floor = ackFloorSeen{}
+	d.tuning.metrics.ackFloorAge(d.name, 0)
+}
 
 func (d *heldDurable) recordLoss(ctx context.Context) {
 	d.tuning.log.Error(durableLost, "name", d.name, "start_seq", d.resumeAt)
@@ -371,6 +405,7 @@ func (d *heldDurable) recordLoss(ctx context.Context) {
 
 func (d *heldDurable) stop(ctx context.Context) {
 	d.StopDelivering(ctx)
+	d.forgetAckFloor()
 	if d.hold == nil {
 		return
 	}

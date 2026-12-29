@@ -22,6 +22,7 @@ const (
 	effectDeployRecorded  = "deploy_recorded"
 	effectGitHubAuthority = "github_authority"
 	effectMergeWindow     = "merge_window"
+	effectPushHandOff     = "push_hand_off"
 )
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour

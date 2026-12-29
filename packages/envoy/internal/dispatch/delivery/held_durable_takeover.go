@@ -135,7 +135,8 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 		return
 	}
 	if pastEnd != 0 {
-		d.tuning.log.Error("dispatch delivery: a NATS consumer's start lay past the stream's end; it was created at created_at instead",
+		d.tuning.metrics.startedPastEnd(d.name)
+		d.tuning.log.Error("dispatch delivery: a NATS consumer's start lay past the stream's end, or the stream was created after it; it was created at created_at instead",
 			"name", d.name, "start_seq", pastEnd, "created_at", create.OptStartSeq)
 	}
 	d.recordBound(finish, create, create.OptStartSeq, "start_seq", create.OptStartSeq)

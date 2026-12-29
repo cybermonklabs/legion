@@ -311,6 +311,31 @@
 // each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
 // A scrape opens no pool.
 //
+// dispatch_delivery_envelopes_parked_total{kind} counts the rows the GitHub intake wrote in
+// delivery_owed_envelopes for the reconcile, one for each envelope it did not apply in the
+// deliveries allowed. It counts the row written, not the acknowledgement of the envelope that
+// follows it. Today only a GitHub authority event is parked this way; each row written logs
+// "dispatch delivery: a GitHub authority delivery was parked past the cap" at ERROR. A later
+// delivery of an envelope whose row is still there writes no row, is acknowledged, and is not
+// counted.
+//
+// dispatch_delivery_start_past_end_total{name, moved_to} counts each creation of a delivery
+// durable that a take-over moved to the first message the stream holds, by durable; moved_to is
+// always first. The take-over reads the stream's ends once, and moves the start when it lay past
+// that read's end (a durable that is gone and whose recorded start lay there, or a durable whose
+// floor did), or when that read shows that the stream was created after the durable (the only
+// sign for a durable that delivered nothing). It counts after the creation succeeds. Each such
+// creation logs "dispatch delivery: a NATS consumer's start lay past the stream's end, or the
+// stream was created after it; it was created at created_at instead" at ERROR with start_seq, the
+// start it moved from. A take-over that keeps the durable it found creates nothing and counts
+// nothing.
+//
+// dispatch_delivery_ack_floor_age_seconds{name} is, for each delivery durable this process holds,
+// the seconds its ack floor has stood while messages waited for their acknowledgement, counted from
+// the first check of the hold that saw them wait at that floor. It is 0 when none is pending, in a
+// process that holds no durable, and after the process stops or loses its hold. A check whose read
+// of the durable fails leaves the last value.
+//
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
 // logs "dispatch: a result write named its role" at INFO with the issue, the session and held.
