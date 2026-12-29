@@ -27,10 +27,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 /// A name of this process that no other has, also none on another machine that uses the same store.
-static ENGINE: LazyLock<String> = LazyLock::new(|| {
-    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-    format!("{}-{}", std::process::id(), since.as_nanos())
-});
+fn engine() -> String {
+    static SINCE: LazyLock<u128> =
+        LazyLock::new(|| SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos());
+    // The number of the process is asked each time: a copy after a `fork(2)` has another one, and the rest is the same.
+    format!("{}-{}", std::process::id(), *SINCE)
+}
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -413,7 +415,7 @@ impl Store {
 
     fn replace(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         let _span = Span::new(Class::Write);
-        let scratch = self.scratch()?;
+        let scratch = self.scratch();
         fs::write(&scratch, bytes).on(scratch.display())?;
         fs::rename(&scratch, path).on(path.display())
     }
@@ -539,10 +541,9 @@ impl Store {
         views::read_groups(&bytes)
     }
 
-    fn scratch(&self) -> Result<PathBuf> {
-        let path = scratch_in(&self.clock_dir());
-        remove(&path)?;
-        Ok(path)
+    /// Nothing is at this path: no engine ever had the name.
+    fn scratch(&self) -> PathBuf {
+        scratch_in(&self.clock_dir())
     }
 
     /// The key of this store ([`key_in`]).
@@ -592,7 +593,7 @@ impl Store {
 
     /// Withdraws, and gives the new number.
     pub fn withdraw(&self, what: &Withdrawal) -> Result<u64> {
-        let scratch = self.scratch()?;
+        let scratch = self.scratch();
         fs::write(&scratch, serde_json::to_vec(what).on("the withdrawal")?).on(scratch.display())?;
         fs::File::open(&scratch).and_then(|file| file.sync_all()).on(scratch.display())?;
         let mut number = self.withdrawn()?.number + 1;
@@ -693,7 +694,7 @@ impl Store {
     }
 
     fn put_object(&self, object: Object, search: &mut Search) -> io::Result<String> {
-        let scratch = self.scratch().map_err(|error| io::Error::other(error.to_string()))?;
+        let scratch = self.scratch();
         let digest = match object {
             Object::File(path) => {
                 search.begin();
@@ -724,7 +725,7 @@ impl Store {
             return Ok(Err(refused));
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let beside = parent.join(format!(".{name}.incremental-{}", *ENGINE));
+        let beside = parent.join(format!(".{name}.incremental-{}", engine()));
         if let Err(refused) = remove_refused(&beside) {
             return Ok(Err(refused));
         }
@@ -806,7 +807,7 @@ impl Store {
     /// file is as it was.
     pub fn keep_original(&self, path: &Path, was: &[u8], made: &[u8]) -> Result<PathBuf> {
         let name = path.as_os_str().as_bytes();
-        let (scratch, place) = (self.scratch()?, self.dir.join("originals").join(world::digest(name)));
+        let (scratch, place) = (self.scratch(), self.dir.join("originals").join(world::digest(name)));
         fs::create_dir(&scratch).on(scratch.display())?;
         for (part, bytes) in [("path", name), ("was", was), ("made", made)] {
             fs::write(scratch.join(part), bytes).on(scratch.display())?;
@@ -1221,7 +1222,7 @@ pub fn key_in(dir: &Path) -> Result<hidden::Key> {
 fn scratch_in(dir: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!("{}-{number}", *ENGINE))
+    dir.join(format!("{}-{number}", engine()))
 }
 
 /// The time that the file system of this directory gives to a file that is written now. What was written before has the same
@@ -1238,7 +1239,7 @@ pub fn moment_in(dir: &Path) -> io::Result<SystemTime> {
 pub fn write_whole(halves: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or_else(|| Error::new(format!("{} has no directory", path.display())))?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let beside = parent.join(format!(".{name}.incremental-{}", *ENGINE));
+    let beside = parent.join(format!(".{name}.incremental-{}", engine()));
     remove(&beside)?;
     // An engine that is killed here leaves a half beside the file. The next one in this project finds it by this note.
     let _held = note_half(halves, &beside)?;
@@ -1281,5 +1282,48 @@ fn note_half(halves: &Path, half: &Path) -> Result<fs::File> {
 pub fn output(kept: &Kept) -> Answer {
     match kept {
         Kept::Path(_, content) | Kept::Text(content) => Answer::Found(content.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+
+    /// Nobody looks whether something has the name of a scratch file already, so no two are the same, also in the copy after
+    /// a `fork(2)`, which goes on with all that this process had.
+    #[test]
+    fn a_copy_of_the_process_has_other_scratch_names() {
+        let dir = Path::new("/d");
+        let first = scratch_in(dir);
+        let mut ends = [0; 2];
+        // SAFETY: the array has the two places that it fills.
+        assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+        // SAFETY: the child calls nothing that another thread could have held a lock for, but the allocator, which libc makes
+        // fit for use in the child.
+        let child = unsafe { libc::fork() };
+        if child == 0 {
+            let name = scratch_in(dir);
+            let bytes = name.as_os_str().as_bytes();
+            // SAFETY: the bytes live until the call returns, and the child ends at once.
+            unsafe {
+                libc::write(ends[1], bytes.as_ptr().cast(), bytes.len());
+                libc::_exit(0)
+            }
+        }
+        let own = scratch_in(dir);
+        // SAFETY: nobody else has these two.
+        let [mut from, to] = ends.map(|end| unsafe { fs::File::from_raw_fd(end) });
+        drop(to);
+        let mut name = String::new();
+        from.read_to_string(&mut name).unwrap();
+        let mut status = 0;
+        // SAFETY: it waits for that child.
+        assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child);
+        assert_eq!(status, 0);
+        assert!(name.starts_with("/d/"), "{name}");
+        let names = [first, own, PathBuf::from(name)];
+        assert_eq!(names.iter().collect::<std::collections::BTreeSet<_>>().len(), 3, "{names:?}");
     }
 }

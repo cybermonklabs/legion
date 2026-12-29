@@ -621,7 +621,7 @@ impl Engine<'_> {
         let now = self.now()?;
         // One look at each directory on the way serves all.
         let shares = self.world.shares_looks();
-        self.world.moved();
+        self.moved();
         self.world.share_looks();
         self.world.begin_looks(now);
         let mut first: Map<NoteNo, Moment> = Map::default();
@@ -647,7 +647,7 @@ impl Engine<'_> {
                 record.complete = Complete::No(format!("{} changed while it ran", self.text(question)));
             }
         }
-        self.world.moved();
+        self.moved();
         if !shares {
             self.world.stop_sharing_looks();
         }

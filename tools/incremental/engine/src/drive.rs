@@ -53,10 +53,11 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// The units are decided again, all of them, where something was withdrawn while they were settled, or where the load of
 /// the project does not hold once they are ([`Engine::confirm_load`]): a keep that rests on the load stands only then. So
 /// they are where a unit made something anew that the load had read, and where the project can't be loaded again the run
-/// ends with an error ([`Engine::made_anew`]). And so they are once where a unit of the pass may have got "nothing" for a path
-/// that goes up out of a directory that the pass made later ([`Engine::went_up_early`]); where that comes again, the run ends
-/// as one that read too early, and the host runs again. A unit that ran or was restored in an earlier pass and is kept in a
-/// later one is told as in the earlier one.
+/// ends with an error ([`Engine::made_anew`]). And so they are once at most where an output that was put back changed the
+/// answer of a look that served on ([`Engine::confirm_looks`]), and once where a unit of the pass may have got "nothing" for a
+/// path that goes up out of a directory that the pass made later ([`Engine::went_up_early`]); where that comes again, the run
+/// ends as one that read too early, and the host runs again. A unit that ran or was restored in an earlier pass and is kept in
+/// a later one is told as in the earlier one.
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     let (mut before, mut went_up) = (BTreeMap::new(), false);
     let ends = loop {
@@ -72,10 +73,11 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
                 *end = did;
             }
         }
+        let is_confirmed = engine.confirm_looks();
         // What the pass did is written before the load is confirmed, which can take long.
         engine.close()?;
         let is_old = engine.takes_old();
-        if !is_old && engine.confirm_load()? && engine.store().withdrawn()?.number == number {
+        if !is_old && engine.confirm_load()? && is_confirmed && engine.store().withdrawn()?.number == number {
             match engine.made_anew() {
                 None => {
                     let wrote =
@@ -241,7 +243,7 @@ pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) 
 /// be one that another unit makes, and nobody knows which, so each unit that makes others is wanted then.
 fn list(engine: &mut Engine, plan: &mut Plan, maker: Option<&str>, wanted: &[String]) -> Result<()> {
     let units = engine.units(maker)?;
-    let reads = engine.reads(&units, plan.all().chain(units.iter().map(|unit| unit.unit.as_str())));
+    let reads = engine.reads(&units, plan.all().chain(units.iter().map(|unit| unit.unit.as_str())))?;
     let of_project: BTreeMap<&str, bool> = units.iter().map(|unit| (unit.unit.as_str(), unit.makes)).collect();
     let seeks = maker.is_none() && wanted.iter().any(|one| !of_project.contains_key(one.as_str()));
     let mut are_wanted: BTreeSet<String> = wanted.iter().cloned().collect();
@@ -506,10 +508,10 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
             taken.push((unit, verdict));
         }
-        let done: Vec<String> =
+        let asked: Vec<String> =
             taken.iter().filter(|(_, is)| use_of(is).is_some()).map(|(unit, _)| unit.unit.clone()).collect();
-        let done: Vec<&str> = done.iter().map(String::as_str).collect();
-        let mut given = self.engine.give_all(&done)?.into_iter();
+        let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
+        let (mut given, mut done) = (self.engine.give_all(&asked)?.into_iter(), Vec::with_capacity(asked.len()));
         for (unit, verdict) in taken {
             let before = self.settled.get(&unit.unit).map(|one| &one.end);
             let has_made =
@@ -518,16 +520,26 @@ impl<'a, 'b> Drive<'a, 'b> {
             if has_made && !matches!(verdict, Verdict::Keep { .. }) {
                 self.twice.insert(unit.unit.clone());
             }
-            let kept = match verdict {
+            let (kept, what) = match verdict {
                 Verdict::Run(why) => {
                     self.queue.push((unit, why));
                     continue;
                 }
-                Verdict::Keep { observed_by, .. } => End::Kept(observed_by),
-                Verdict::Restore { observed_by, .. } => End::Restored(observed_by),
+                Verdict::Keep { observed_by, .. } => (End::Kept(observed_by), Use::Keep),
+                Verdict::Restore { observed_by, .. } => (End::Restored(observed_by), Use::PutBack),
             };
             let (given, took) =
                 given.next().ok_or_else(|| Error::new(format!("nobody said whether {} is given out", unit.unit)))?;
+            if matches!(given, Ok(Some(_))) && self.engine.is_decided_again(&unit.unit) {
+                // It was decided with looks from before an output was put back. It is held once more, under the claim
+                // that it has: it keeps it, so it is not in `done`, which gives the claims back.
+                match what {
+                    Use::Keep => again.0.push(unit),
+                    Use::PutBack => again.1.push(unit),
+                }
+                continue;
+            }
+            done.push(unit.unit.clone());
             let end = match given {
                 Ok(Some(why)) => {
                     self.queue.push((unit, why));
@@ -542,7 +554,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                 ended.push(WithoutRun { unit: unit.unit, end, restored, took });
             }
         }
-        self.engine.let_go(&done)?;
+        self.engine.let_go(&done.iter().map(String::as_str).collect::<Vec<_>>())?;
         self.engine.tell_ended(ended)?;
         self.decide_again(again.0, Use::Keep)?;
         self.decide_again(again.1, Use::PutBack)

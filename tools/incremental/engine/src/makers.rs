@@ -96,6 +96,11 @@ impl Makers {
             && self.of.get(path).is_none_or(|one| **one == *unit)
     }
 
+    /// Whether an output is at this path or above it.
+    pub fn is_in_one(&self, path: &Path) -> bool {
+        self.above(&plain(path)).next().is_some()
+    }
+
     /// The units that make what is at this path, something above it or something below it.
     pub fn around(&self, path: &Path) -> Vec<&str> {
         let path = plain(path);

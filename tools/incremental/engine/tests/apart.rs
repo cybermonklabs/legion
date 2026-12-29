@@ -211,12 +211,15 @@ fn a_program_and_a_copy_of_the_process_have_what_the_host_has() {
     from.read_exact(&mut there).unwrap();
     assert_eq!(&there, b"there\n");
     assert!(!String::from_utf8_lossy(&said.stdout).contains("/dev/null -> "), "{said:?}");
-    // The copy has no thread that reads, and gets one of its own.
+    // The copy has no thread that reads, and gets one of its own. The one that waits here for the next thread is not there.
+    in_a_new_thread(|| assert!(World::new(scratch.path("")).answer(&file("link")).is_some()));
     lock(&host, libc::F_WRLCK);
     // SAFETY: the child calls nothing that another thread could have held a lock for, but the allocator, which libc makes
     // fit for use in the child.
     let child = unsafe { libc::fork() };
     if child == 0 {
+        // SAFETY: it ends the child where that waits for a thread that is not there.
+        unsafe { libc::alarm(20) };
         let is_right = catch(|| {
             World::new(scratch.path("")).answer(&file("db/base")).is_some() && (&to).write_all(b"child\n").is_ok()
         });
@@ -274,6 +277,82 @@ fn a_file_that_the_host_named_is_never_read() {
         assert_eq!(world.answer(&question), Some(Answer::Unknown), "{question:?}");
         assert!(world.why_not_read(&question).unwrap().contains("never read"));
     }
+}
+
+/// It is told by the file and not by a name: a link in another directory with a name of its own, a second hard link, and the
+/// link that the host itself named. No other test names a file as this one does, since the process has one list of them.
+#[test]
+fn a_file_that_is_never_read_is_told_by_what_it_is() {
+    let _alone = alone();
+    let scratch = Scratch::new();
+    scratch.write("db/told", "pages");
+    scratch.write("beside/plain", "plain");
+    for name in ["beside/soft", "beside/named"] {
+        std::os::unix::fs::symlink("../db/told", scratch.path(name)).unwrap();
+    }
+    fs::hard_link(scratch.path("db/told"), scratch.path("beside/hard")).unwrap();
+    never_open(scratch.path("beside/named"));
+    let answer = |name: &str| World::new(scratch.path("")).answer(&file(name));
+    for name in ["beside/named", "beside/soft", "beside/hard", "db/told"] {
+        assert_eq!(answer(name), Some(Answer::Unknown), "{name}");
+    }
+    assert!(matches!(answer("beside/plain"), Some(Answer::Found(_))));
+    // With one name left, only that tells.
+    fs::remove_file(scratch.path("beside/hard")).unwrap();
+    assert_eq!(answer("db/told"), Some(Answer::Unknown));
+}
+
+/// The host makes its database after it named it.
+#[test]
+fn a_file_that_is_made_after_it_was_named_is_never_read() {
+    let _alone = alone();
+    let scratch = Scratch::new();
+    never_open(scratch.path("later/base"));
+    scratch.write("later/base", "a database");
+    std::os::unix::fs::symlink("later/base", scratch.path("other")).unwrap();
+    for name in ["later/base", "other"] {
+        assert_eq!(World::new(scratch.path("")).answer(&file(name)), Some(Answer::Unknown), "{name}");
+    }
+}
+
+/// How many threads of this process read files for others.
+fn readers() -> usize {
+    let tasks = fs::read_dir("/proc/self/task").unwrap().map(|task| task.unwrap().path().join("comm"));
+    tasks.filter(|name| fs::read_to_string(name).is_ok_and(|name| name.trim() == "reads-files")).count()
+}
+
+/// A host starts a thread for each unit. What reads for one of them reads for the next, and all of them keep the locks.
+#[test]
+fn threads_one_after_the_other_have_one_reader() {
+    let _alone = alone();
+    let (scratch, host) = with_a_database();
+    lock(&host, libc::F_WRLCK);
+    let read = || in_a_new_thread(|| assert!(World::new(scratch.path("")).answer(&file("db/base")).is_some()));
+    read();
+    let before = readers();
+    for _ in 0..50 {
+        read();
+    }
+    assert_eq!(readers(), before);
+    assert!(is_locked(&host));
+    // At once each has its own, and not all of them stay.
+    let (all_read, go_on) = (std::sync::Barrier::new(40), std::sync::Barrier::new(40));
+    thread::scope(|scope| {
+        for _ in 0..40 {
+            scope.spawn(|| {
+                assert!(World::new(scratch.path("")).answer(&file("db/base")).is_some());
+                all_read.wait();
+                assert!(readers() >= 40);
+                go_on.wait();
+            });
+        }
+    });
+    let until = Instant::now() + Duration::from_secs(10);
+    while readers() > before + 16 && Instant::now() < until {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(readers() <= before + 16, "{} readers, {before} before", readers());
+    assert!(is_locked(&host));
 }
 
 /// Where the system gives a thread no table of its own, the unit runs each time, and it says why.
