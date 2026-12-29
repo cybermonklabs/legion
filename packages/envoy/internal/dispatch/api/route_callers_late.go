@@ -352,6 +352,7 @@ func (s *server) executesOutsideTask(r *http.Request, route apiRoute, writer iss
 	if project == "" || !writer.provesProjectDaemon(project) || hidesIssue(ctx, issue) {
 		return false, nil
 	}
+	defer authTimeOf(ctx).span()()
 	switch kind := route.Caller.Kind; {
 	case kind == callerReportDaemon && route.Resource == "take":
 		decoded, read := decodedV2(r)

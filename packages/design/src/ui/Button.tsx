@@ -31,7 +31,7 @@ const OWN_LOOK: Readonly<Record<OwnLookVariant, string>> = {
 };
 
 export function buttonLook(variant: StandardButtonVariant, square: boolean): string {
-  return `${PRESSABLE} ${square ? CONTROL_SQUARE : `${CONTROL_FACE} px-3`} gap-2 rounded-md border ${VARIANT[variant]}`;
+  return `${CONTROL_TARGET} ${square ? CONTROL_SQUARE : `${CONTROL_FACE} px-3`} inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border text-sm font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${VARIANT[variant]}`;
 }
 
 interface ShownReason {

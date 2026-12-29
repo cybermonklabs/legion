@@ -208,7 +208,9 @@ func (s *server) preparedPullBasis(ctx context.Context, writer issueWriter, issu
 	}
 	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var project string
+		stop := authTimeOf(ctx).span()
 		err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
+		stop()
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errorf(apicode.IssueNotFound, "issue not found")
 		}

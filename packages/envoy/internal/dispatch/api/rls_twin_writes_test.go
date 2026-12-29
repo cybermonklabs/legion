@@ -1,0 +1,292 @@
+//go:build testhooks
+
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+var twinNoise = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d(:\d\d)?)?`)
+
+func twinScrub(text string) string {
+	return strings.NewReplacer(`"alice"`, `"WHO"`, `"bob"`, `"WHO"`).Replace(twinNoise.ReplaceAllString(text, "X"))
+}
+
+// twinStored is every row of every table, with ids, times and the writer's name taken out.
+func twinStored(t *testing.T, database *store.Store) map[string][]string {
+	t.Helper()
+	var tables []string
+	if err := database.Pool.QueryRow(t.Context(), `select array_agg(c.relname::text order by c.relname) from pg_class c
+		where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and not exists (select from pg_inherits h where h.inhrelid = c.oid)`).Scan(&tables); err != nil {
+		t.Fatal(err)
+	}
+	all := map[string][]string{}
+	for _, table := range tables {
+		var rows []string
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(to_jsonb(x)::text), '{}') from `+table+` x`).Scan(&rows); err != nil {
+			t.Fatalf("read %s: %v", table, err)
+		}
+		for index := range rows {
+			rows[index] = twinScrub(rows[index])
+		}
+		slices.Sort(rows)
+		all[table] = rows
+	}
+	return all
+}
+
+// twinOnly is the rows of a that b does not hold, each as often as it is missing.
+func twinOnly(a, b []string) []string {
+	held := map[string]int{}
+	for _, row := range b {
+		held[row]++
+	}
+	var only []string
+	for _, row := range a {
+		if held[row] > 0 {
+			held[row]--
+			continue
+		}
+		only = append(only, row)
+	}
+	return only
+}
+
+type twinCall struct {
+	method, path string
+	body         map[string]any
+}
+
+type twinCase struct {
+	row, name string
+	seed      func(*testing.T, *store.Store)
+	calls     []twinCall
+	want      []int
+	// reach is what the full viewer's write must store, or the case never meets the hidden issue.
+	table, reach string
+}
+
+const twinID = "11111111-1111-4111-8111-111111111111"
+
+func twinCases() []twinCase {
+	legion := func(t *testing.T, d *store.Store, keys ...string) {
+		seedExec(t, d, "the legion label", `update issues set labels = '{legion}' where key = any($1)`, keys)
+	}
+	blocks := func(t *testing.T, d *store.Store, pairs ...[2]string) {
+		for _, pair := range pairs {
+			seedExec(t, d, "a blocker", `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, pair[0], pair[1])
+		}
+	}
+	waits := func(status string) func(*testing.T, *store.Store) {
+		return func(t *testing.T, d *store.Store) {
+			seedIssueWriteRow(t, d, "PUB-1", "", "todo", "C", nil)
+			seedIssueWriteRow(t, d, "PUB-2", "", "todo", "D", nil)
+			seedIssueWriteRow(t, d, "PRIV-1", "", status, "B", nil)
+			blocks(t, d, [2]string{"PUB-1", "PRIV-1"}, [2]string{"PUB-1", "PUB-2"})
+		}
+	}
+	held := func(t *testing.T, d *store.Store) {
+		seedIssueWriteRow(t, d, "PUB-1", "", "in_progress", "C", nil)
+		seedIssueWriteRow(t, d, "PRIV-1", "", "todo", "B", nil)
+		seedIssueWriteRow(t, d, "PUB-2", "", "todo", "D", nil)
+		blocks(t, d, [2]string{"PRIV-1", "PUB-1"}, [2]string{"PUB-2", "PUB-1"})
+	}
+	team := func(t *testing.T, d *store.Store) {
+		seedIssueWriteRow(t, d, "PUB-1", "", "in_progress", "C", nil)
+		seedIssueWriteRow(t, d, "PRIV-1", "PUB-1", "in_progress", "B", nil)
+		seedIssueWriteRow(t, d, "PUB-2", "PRIV-1", "in_progress", "D", nil)
+		seedIssueWriteRow(t, d, "PUB-3", "PUB-1", "in_progress", "E", nil)
+		legion(t, d, "PUB-1")
+	}
+	ordered := func(t *testing.T, d *store.Store) {
+		seedIssueWriteRow(t, d, "PRIV-1", "", "todo", "Y", new(3))
+		seedIssueWriteRow(t, d, "PRIV-2", "", "todo", "B", new(3))
+		seedIssueWriteRow(t, d, "PUB-1", "", "todo", "X", new(3))
+		seedIssueWriteRow(t, d, "PUB-2", "", "todo", "C", new(3))
+		legion(t, d, "PRIV-1", "PRIV-2", "PUB-1", "PUB-2")
+		blocks(t, d, [2]string{"PUB-1", "PRIV-1"})
+	}
+	var cases []twinCase
+	for _, version := range []string{"v1", "v2"} {
+		issue, list := "/api/"+version+"/issues/PUB-1", "/api/"+version+"/issues"
+		patch := func(body map[string]any) []twinCall { return []twinCall{{http.MethodPatch, issue, body}} }
+		for _, status := range []string{"in_progress", "done"} {
+			reach := `"unmet_blockers": \[[^\]]*"PRIV-1"`
+			if status == "done" {
+				reach = `"unmet_blockers": \["PUB-2"\]`
+			}
+			cases = append(cases, twinCase{"B1", version + " PATCH of an issue with a hidden blocker " + status, waits(status), patch(map[string]any{"title": "Retitled"}), []int{200}, "events", reach})
+		}
+		cases = append(cases,
+			twinCase{"B1", version + " PATCH that drops the visible blocker beside a hidden one", waits("in_progress"), patch(map[string]any{"needs_remove": []string{"PUB-2"}}), []int{200}, "events", `"unmet_blockers": \["PRIV-1"\]`},
+			twinCase{"B2", version + " PATCH of a priority that lifts a hidden blocker", ordered, patch(map[string]any{"priority": 1}), []int{200}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
+			twinCase{"B2", version + " PATCH of a rank beside a hidden blocker", ordered, patch(map[string]any{"rank": map[string]string{"before": "PUB-2"}}), []int{200}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
+			twinCase{"B2", version + " POST that waits for an issue behind a hidden one", ordered, []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "title": "New work", "force": true, "priority": 1, "labels": []string{"legion"}, "blocked_by": []string{"PUB-1"}}}}, []int{201}, "events", `"PRIV".*project.updated|project.updated.*"PRIV"`},
+			twinCase{"B3", version + " PATCH that parks a team over a hidden child", team, patch(map[string]any{"status": "backlog"}), []int{200}, "events", `PRIV-1.*issue.stopped|issue.stopped.*PRIV-1`},
+			twinCase{"B3", version + " PATCH that takes the legion label off over a hidden child", team, patch(map[string]any{"labels": []string{}}), []int{200}, "events", `PRIV-1.*issue.stopped|issue.stopped.*PRIV-1`},
+			twinCase{"B4", version + " PATCH that closes what a hidden issue waits for", held, patch(map[string]any{"status": "done"}), []int{200}, "events", `PRIV-1.*issue.eligibility_changed|issue.eligibility_changed.*PRIV-1`},
+			twinCase{"B4", version + " PATCH that closes and opens it again", held, append(patch(map[string]any{"status": "done"}), patch(map[string]any{"status": "in_progress"})...), []int{200, 200}, "events", `PRIV-1.*issue.eligibility_changed|issue.eligibility_changed.*PRIV-1`},
+		)
+		for _, ref := range []string{"acme/widgets#7", "https://github.com/ACME/Widgets/issues/7", "https://github.com/acme/widgets/pull/7"} {
+			cases = append(cases, twinCase{"B10", version + " POST that imports what a hidden issue holds, as " + ref, func(t *testing.T, d *store.Store) {
+				seedIssueWriteRow(t, d, "PRIV-1", "", "todo", "B", nil)
+				seedExec(t, d, "the hidden issue's link", `insert into issue_external_links (issue_key, url, kind) values ('PRIV-1', 'https://github.com/acme/widgets/pull/7', 'url')`)
+			}, []twinCall{{http.MethodPost, list, map[string]any{"project": "PUB", "external": ref}}}, []int{400}, "", ""})
+		}
+	}
+	write := func(route, status string) twinCall {
+		if route == "status-writes" {
+			return twinCall{http.MethodPost, "/api/v2/issues/PUB-1/status-writes", map[string]any{"status": status, "reason": "a reason", "expected_sequence": 0, "write_id": twinID}}
+		}
+		return twinCall{http.MethodPost, "/api/v1/issues/PUB-1/status-change", map[string]any{"status": status, "reason": "a reason"}}
+	}
+	for _, route := range []string{"status-change", "status-writes"} {
+		cases = append(cases,
+			twinCase{"B1", route + " of an issue with a hidden open blocker", waits("in_progress"), []twinCall{write(route, "in_progress")}, []int{200}, "events", `"unmet_blockers": \[[^\]]*"PRIV-1"`},
+			twinCase{"B3", route + " that parks a team over a hidden child", team, []twinCall{write(route, "backlog")}, []int{200}, "events", `PRIV-1.*issue.stopped|issue.stopped.*PRIV-1`},
+			twinCase{"B4", route + " that closes what a hidden issue waits for", held, []twinCall{write(route, "done")}, []int{200}, "events", `PRIV-1.*issue.eligibility_changed|issue.eligibility_changed.*PRIV-1`},
+		)
+	}
+	return cases
+}
+
+// The same write by an outsider and by a person who sees everything ends in the same rows, whatever table holds them.
+func TestIndependentAnOutsidersWriteStoresWhatAFullViewersStores(t *testing.T) {
+	for _, c := range twinCases() {
+		t.Run(c.row+" "+c.name, func(t *testing.T) {
+			run := func(person string) (stored, fresh map[string][]string, answers []string) {
+				database := storetest.Open(t)
+				seedIssueWriteProjects(t, database)
+				mounted := newRLSServer(t, database, true, testServerOptions{})
+				c.seed(t, database)
+				seedExec(t, database, "count the seeded issues", `update projects p set next_number = 1 + coalesce((select max(i.number) from issues i where i.project_key = p.key), 0)`)
+				takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+				before := twinStored(t, database)
+				for index, call := range c.calls {
+					response := issueWriteRequest(t, mounted, person, call.method, call.path, call.body)
+					if response.Code != c.want[index] {
+						t.Errorf("%s %s by %s: %d %.400s, want %d", call.method, call.path, person, response.Code, response.Body, c.want[index])
+					}
+					answers = append(answers, twinScrub(response.Body.String()))
+				}
+				mounted.awaitWork(t)
+				stored, fresh = twinStored(t, database), map[string][]string{}
+				for table, rows := range stored {
+					fresh[table] = twinOnly(rows, before[table])
+				}
+				return stored, fresh, answers
+			}
+			full, fresh, seen := run("alice")
+			again, _, _ := run("alice")
+			outside, _, told := run("bob")
+			if c.reach != "" && !slices.ContainsFunc(fresh[c.table], regexp.MustCompile(c.reach).MatchString) {
+				t.Errorf("VACUOUS: the full viewer's write stored nothing that matches %s in %s: %.900s", c.reach, c.table, strings.Join(fresh[c.table], "\n"))
+			}
+			var loud []string
+			for table, rows := range full {
+				if !slices.Equal(rows, again[table]) {
+					loud = append(loud, table)
+					if table == "events" || strings.HasPrefix(table, "issue") || strings.HasPrefix(table, "delivery_rank") {
+						t.Errorf("BLIND: two runs of the full viewer differ in %s: %.700s", table, strings.Join(twinOnly(rows, again[table]), "\n"))
+					}
+					if len(rows) != len(outside[table]) {
+						t.Errorf("ROWS of %s: %d by the full viewer, %d by the outsider", table, len(rows), len(outside[table]))
+					}
+					continue
+				}
+				for _, row := range twinOnly(rows, outside[table]) {
+					t.Errorf("ONLY THE FULL VIEWER'S WRITE STORES in %s: %.900s", table, row)
+				}
+				for _, row := range twinOnly(outside[table], rows) {
+					t.Errorf("ONLY THE OUTSIDER'S WRITE STORES in %s: %.900s", table, row)
+				}
+			}
+			for index, answer := range told {
+				if strings.Contains(answer, "PRIV") {
+					t.Errorf("LEAK in the outsider's answer: %.600s", answer)
+				}
+				if c.row == "B10" && twinCode(answer) != twinCode(seen[index]) {
+					t.Errorf("the outsider reads %s, the full viewer %s", answer, seen[index])
+				}
+			}
+			slices.Sort(loud)
+			t.Logf("TWIN %s %s: %d tables, differing by chance: %v", c.row, c.name, len(full), loud)
+		})
+	}
+}
+
+func twinCode(answer string) string {
+	var refusal struct{ Code string }
+	_ = json.Unmarshal([]byte(answer), &refusal)
+	return refusal.Code
+}
+
+// twinEligible is each eligible, blocked and blocked-count field of an answer, by its path.
+func twinEligible(value any, path string, into map[string]string) {
+	switch value := value.(type) {
+	case map[string]any:
+		for name, member := range value {
+			if name == "eligible" || name == "blocked" || name == "is_blocked" || name == "ready" {
+				into[path+"."+name] = fmt.Sprint(member)
+			}
+			twinEligible(member, path+"."+name, into)
+		}
+	case []any:
+		for index, member := range value {
+			twinEligible(member, fmt.Sprintf("%s[%d]", path, index), into)
+		}
+	}
+}
+
+// Whether an issue may start is worked out from all of its blockers for every reader; only the names differ.
+func TestIndependentEligibilityCountsEveryBlockerForEveryReader(t *testing.T) {
+	for _, status := range []string{"in_progress", "done"} {
+		t.Run("hidden blocker "+status, func(t *testing.T) {
+			database := storetest.Open(t)
+			seedIssueWriteProjects(t, database)
+			mounted := newRLSServer(t, database, true, testServerOptions{})
+			seedIssueWriteRow(t, database, "PUB-1", "", "todo", "C", nil)
+			seedIssueWriteRow(t, database, "PRIV-1", "", status, "B", nil)
+			seedExec(t, database, "a blocker", `insert into issue_links (issue_key, kind, target_key) values ('PUB-1', 'blocked_by', 'PRIV-1')`)
+			takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+			fields := 0
+			for _, path := range []string{"/api/v1/issues?project=PUB", "/api/v2/issues?project=PUB", "/api/v2/projects/PUB/issues", "/api/v1/issues/PUB-1", "/api/v2/issues/PUB-1", "/api/v1/issues?project=PUB&order=rank&limit=20", "/api/v1/issues/PUB-1/map", "/api/v2/issues/PUB-1/tree", "/api/v1/issues/PUB-1/summary"} {
+				read := map[string]map[string]string{}
+				for _, person := range []string{"alice", "bob"} {
+					response := issueWriteRequest(t, mounted, person, http.MethodGet, path, nil)
+					if response.Code != http.StatusOK {
+						t.Fatalf("%s by %s: %d %.300s", path, person, response.Code, response.Body)
+					}
+					var body any
+					if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+						t.Fatal(err)
+					}
+					read[person] = map[string]string{}
+					twinEligible(body, "", read[person])
+					if person == "bob" && strings.Contains(response.Body.String(), "PRIV") {
+						t.Errorf("LEAK %s: %.600s", path, response.Body)
+					}
+				}
+				fields += len(read["alice"])
+				for at, want := range read["alice"] {
+					if got, held := read["bob"][at]; !held || got != want {
+						t.Errorf("%s %s: %s for the full viewer, %q for the outsider (there: %t)", path, at, want, got, held)
+					}
+				}
+				t.Logf("ELIGIBLE %s: %v", path, read["alice"])
+			}
+			if fields == 0 {
+				t.Error("VACUOUS: no answer holds a field that says whether the issue may start")
+			}
+		})
+	}
+}

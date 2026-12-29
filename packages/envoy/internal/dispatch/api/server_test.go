@@ -250,6 +250,7 @@ type testServerOptions struct {
 	dashboardAssets        DashboardAssets
 	relay                  bool
 	metrics                *metrics.Registry
+	serve                  func(*server) http.Handler
 	shares                 *accesslog.Shares
 	listenerRosterUncached bool
 	notices                *pglisten.Hub

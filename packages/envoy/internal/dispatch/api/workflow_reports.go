@@ -810,7 +810,9 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer issueWriter) er
 	if err != nil {
 		return err
 	}
+	stop := authTimeOf(ctx).span()
 	teamProject, teamIssue, err := taskRunAuthority(ctx, pool, target.issue, target.run)
+	stop()
 	if err == nil {
 		err = taskSourceScope(ctx, pool, writer, target.issue)
 	}
@@ -841,6 +843,7 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer issueWriter) er
 }
 
 func readReportProject(ctx context.Context, q store.Queryer, issue string) (string, error) {
+	defer authTimeOf(ctx).span()()
 	var project string
 	err := q.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1338,7 +1341,9 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point run
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	stop = authTimeOf(ctx).span()
 	teamProject, teamIssue, err := taskRunAuthority(ctx, pool, target.issue, target.run)
+	stop()
 	if err == nil {
 		err = taskSourceScope(ctx, pool, writer, target.issue)
 	}

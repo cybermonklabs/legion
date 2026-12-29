@@ -13,7 +13,7 @@ export function DisclosureButton({ children, open, ...props }: DisclosureButtonP
     <button
       {...props}
       aria-expanded={open}
-      className="group inline-flex min-h-11 shrink-0 cursor-pointer select-none items-center gap-2 text-sm text-disclosure"
+      className="group inline-flex min-h-11 shrink-0 cursor-pointer select-none items-center gap-2 text-sm text-empty-state"
       data-design-focus=""
       type="button"
     >
