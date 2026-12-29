@@ -25,6 +25,7 @@ type renderer struct {
 	breakLineHTML                      map[*Node]bool
 	openers, escapedOpeners            []angleOpener
 	segments                           *runSegments
+	addresses                          *typedAddresses
 	markRuns                           []markRun
 	footnoteLineAt                     int
 	footnoteLabel                      string
@@ -912,6 +913,13 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 	if textblock && holdsLineBreakToWrite(out) {
 		out = writtenLineBreaks(out)
 		kept = false
+	}
+	if last := len(out) - 1; textblock && last >= 0 && out[last].Type == "hardbreak" {
+		end := last
+		for end > 0 && out[end-1].Type == "hardbreak" {
+			end--
+		}
+		out, kept = out[:end:end], false
 	}
 	return out, kept
 }

@@ -204,6 +204,9 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 	r.escapedOpeners = escaped
 	r.markRuns = r.markRuns[:0]
 	r.segments.reset(from)
+	if r.addresses != nil {
+		r.addresses = newTypedAddresses(nodes)
+	}
 	fused = r.writeInlineNodes(nodes, prefix, context, spelling)
 	r.escapedOpeners = nil
 	return fused
@@ -668,6 +671,9 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		context.textLineStart = textLineStart
 		context.afterMarker = position.afterMarker
 		escape := needsInlineEscape(value, byteOffset, char, context) || char == '<' && r.escapesOpener(node, byteOffset)
+		if r.addresses != nil {
+			escape = r.escapesTyped(node, byteOffset, char, value[segmentStart:byteOffset], escape)
+		}
 		if lineStart >= 0 && r.heldLineStart == nil {
 			switch lineStartOf(value, lineStart, byteOffset, char, escape, context.paragraph) {
 			case lineStartEscaped:
@@ -681,8 +687,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 				lineStart = -1
 			}
 		}
-		flank := byteOffset == 0 && context.flankFirst || byteOffset+width == len(value) && context.flankLast
-		if flank {
+		if byteOffset == 0 && context.flankFirst || byteOffset+width == len(value) && context.flankLast {
 			r.writeText(value[segmentStart:byteOffset])
 			if context.pairBackslash && escapedByBackslashes(r.b.Bytes(), r.b.Len()) {
 				r.writeSyntax(`\`)

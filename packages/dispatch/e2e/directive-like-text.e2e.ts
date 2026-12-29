@@ -11,7 +11,7 @@ import {
   listPriorities,
   markdownRoundTrip,
 } from "./api";
-import { documentEditor, openSpec, placeCaretAtEnd, typeAtEnd } from "./editor";
+import { documentEditor, openSpec, placeCaret, placeCaretAtEnd, typeAtEnd } from "./editor";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -96,6 +96,93 @@ test("a line :0{x} typed in a document's paragraph reads back as typed after a r
     expect(await paragraphs.allTextContents()).toEqual(["First paragraph.", LINE, SPACED]);
     const { markdown } = await getIssueArtifactText(issue.key, "spec");
     expect((await markdownRoundTrip({ markdown })).markdown).toBe(markdown);
+  } finally {
+    await context.close();
+  }
+});
+
+const STARRED = "https://x.test/a*b*c";
+
+const ADDRESSES = [
+  { address: "https://en.wikipedia.org/wiki/Go_(programming_language)", put: "type" },
+  { address: "https://github.com/a/b/blob/main/__init__.py", put: "type" },
+  { address: STARRED, put: "insertText" },
+] as const;
+
+const HELD_WORDS = ["Paragraph.", "Heading", "Cell", "Quote.", "Item."] as const;
+
+const EVERY_PLACE =
+  "Paragraph.\n\n*Slanted.*\n\n# Heading\n\n| Column |\n| --- |\n| Cell |\n\n> Quote.\n\n- Item.\n";
+
+for (const { address, put } of ADDRESSES) {
+  // SLOW(>=2s): six addresses typed into a live document, and the stored text opened as another.
+  test(`${address} typed in each kind of block is stored as typed and links to the typed address`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", spec: EVERY_PLACE, title: "Addresses" });
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await openSpec(page, issue.key, "Item.");
+      await placeCaret(page, "after", "Slanted.");
+      await page.keyboard.insertText(` ${STARRED} now`);
+      let typed = EVERY_PLACE.replace("Slanted.", `Slanted. ${STARRED} now`);
+      for (const word of HELD_WORDS) {
+        await placeCaret(page, "after", word);
+        await page.keyboard[put](` ${address} now`);
+        typed = typed.replace(word, `${word} ${address} now`);
+      }
+      await expect
+        .poll(async () => (await getIssueArtifactText(issue.key, "spec")).markdown)
+        .toBe(typed);
+
+      const again = await createIssue({ project: "CORE", spec: typed, title: "Read again" });
+      await openSpec(page, again.key, "Item.");
+      const editor = documentEditor(page);
+      const links = editor.locator('a[href*="://"]');
+      const linked = [address, STARRED, address, address, address, address];
+      await expect(links).toHaveText(linked);
+      expect(
+        await links.evaluateAll((all) => all.map((link) => link.getAttribute("href")))
+      ).toEqual(linked);
+      await expect(editor.locator("h1")).toHaveText([`Heading ${address} now`]);
+      await expect(editor).not.toContainText("\\");
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+// SLOW(>=2s): line breaks typed at the end of six paragraphs, read back from the server.
+test("a line break typed at the end of a paragraph leaves no backslash in the stored text", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const spec = "One.\n\n> Two.\n\n- Three.\n\nFour.\n\nFive *six*\n\nLast.\n";
+  const issue = await createIssue({ project: "CORE", spec, title: "Line breaks" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openSpec(page, issue.key, "Last.");
+    for (const word of ["One.", "Two.", "Three.", "Four.", "six"]) {
+      await placeCaret(page, "after", word);
+      await page.keyboard.press("Shift+Enter");
+    }
+    await placeCaret(page, "after", "Four.");
+    await page.keyboard.press("Shift+Enter");
+    await typeAtEnd(page, "");
+    await page.keyboard.press("Shift+Enter");
+    const typedBreaks = documentEditor(page).locator("br:not(.ProseMirror-trailingBreak)");
+    await expect(typedBreaks).toHaveCount(7);
+    await placeCaret(page, "after", "Last.");
+    await page.keyboard.type(" The end.");
+    await expect
+      .poll(async () => (await getIssueArtifactText(issue.key, "spec")).markdown)
+      .toContain("The end.");
+    const { markdown } = await getIssueArtifactText(issue.key, "spec");
+    expect(markdown.trimEnd()).toBe(`${spec.trimEnd()} The end.`);
+    await expect(typedBreaks).toHaveCount(7);
   } finally {
     await context.close();
   }

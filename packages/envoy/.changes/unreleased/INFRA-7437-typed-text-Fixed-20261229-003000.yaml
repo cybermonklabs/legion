@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  What a person types in a document is stored without a backslash that nobody typed.
+  A line break at the end of a paragraph or a heading is left out of the stored text. It was stored
+  as a backslash that showed at the next reading, and a heading of level 1 or 2 that ended with one
+  came back as paragraphs.
+  An address typed as plain text keeps its `_` and `*` as typed, as in
+  `https://en.wikipedia.org/wiki/Go_(programming_language)`. It was stored as `Go\_(`, and its link
+  led to an address with the backslash in it.
+time: 2026-12-29T00:30:00Z
+custom:
+  Issue: INFRA-7437

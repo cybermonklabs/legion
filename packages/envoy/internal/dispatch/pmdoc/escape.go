@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
@@ -477,6 +478,76 @@ func linkOpener(value string, offset int, scan *forwardScan) bool {
 		return false
 	}
 	return linkCloser(value, closing)
+}
+
+type typedAddresses struct {
+	reader         parser.Context
+	text           []byte
+	at, end        int
+	url, taken     bool
+	openLabels     int
+	bareUnderscore bool
+}
+
+func newTypedAddresses(nodes []*Node) *typedAddresses {
+	return &typedAddresses{bareUnderscore: !slices.ContainsFunc(nodes, func(node *Node) bool {
+		return node.Type == "text" && !HasMark(node, "inlineCode") && freeDelimiterRuns(node.Text, '_') > 0
+	})}
+}
+
+func escapesNearAddress(written string) bool {
+	return strings.Contains(written, `\*`) || strings.Contains(written, `\_`)
+}
+
+func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten string, escape bool) bool {
+	if HasMark(node, "link") {
+		return escape
+	}
+	typed := r.addresses
+	if offset == 0 {
+		typed.reader, typed.text, typed.end = parser.NewContext(), []byte(node.Text), 0
+	}
+	if offset >= typed.end && typed.openLabels == 0 && gfmAtext(typed.text[offset]) {
+		length, kind, _ := literalAddress(typed.text[offset:], r.characterBefore(unwritten), typed.reader, offset)
+		typed.end, typed.url, typed.taken = offset+length, length != 0 && kind == ast.AutoLinkURL, false
+		if typed.url {
+			typed.at = r.b.Len() + len(unwritten)
+			for typed.bareUnderscore && typed.end < len(typed.text) && typed.text[typed.end] == '_' {
+				typed.end++
+			}
+		}
+	}
+	inside := offset < typed.end
+	switch {
+	case escape && inside && typed.url && (char == '*' || char == '_'):
+		typed.taken = typed.taken || r.addressTakes(unwritten, escaped(char))
+		if !typed.taken {
+			typed.end = offset
+		}
+		return !typed.taken
+	case !escape && !inside && char == '[':
+		typed.openLabels++
+	case !escape && !inside && char == ']' && typed.openLabels > 0:
+		typed.openLabels--
+	}
+	return escape
+}
+
+func (r *renderer) addressTakes(unwritten, next string) bool {
+	at, written := r.addresses.at, r.b.Bytes()
+	word := string(written[min(at, len(written)):]) + unwritten[max(0, at-len(written)):]
+	return literalLength(word+next) > len(word)
+}
+
+func (r *renderer) characterBefore(unwritten string) rune {
+	if unwritten != "" {
+		return lastRune(unwritten)
+	}
+	if r.b.Len() == 0 {
+		return '\n'
+	}
+	char, _ := utf8.DecodeLastRune(r.b.Bytes())
+	return char
 }
 
 type forwardScan struct {

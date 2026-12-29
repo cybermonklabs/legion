@@ -69,3 +69,109 @@ func TestNoAutolinkStartsInsideAnAddress(t *testing.T) {
 		}
 	}
 }
+
+func typedLink(address, href string, marks ...Mark) *Node {
+	link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: Null[string]()}}}
+	return typedText(address, append(marks, link)...)
+}
+
+func TestATypedAddressIsStoredWithoutABackslash(t *testing.T) {
+	t.Parallel()
+	var rows []typedRow
+	for _, address := range []string{
+		"https://en.wikipedia.org/wiki/Go_(programming_language)",
+		"https://github.com/a/b/blob/main/__init__.py",
+		"https://x.test/a*b*c",
+	} {
+		for _, place := range []struct{ name, markdown string }{
+			{"a paragraph", "x\n"},
+			{"a heading", "# x\n"},
+			{"a table cell", "| h |\n| --- |\n| x |\n"},
+			{"a quote", "> x\n"},
+			{"a list item", "- x\n- next\n"},
+		} {
+			rows = append(rows, typedRow{
+				name:   address + " in " + place.name,
+				place:  place.markdown,
+				typed:  []*Node{typedText("see " + address + " now")},
+				stored: strings.Replace(place.markdown, "x", "see "+address+" now", 1),
+				reads:  []*Node{typedText("see "), typedLink(address, address), typedText(" now")},
+			})
+		}
+	}
+	strong := Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}
+	const address = "https://x.test/Go_(a)_b"
+	rows = append(rows,
+		typedRow{"two stars in italic text", "x\n",
+			[]*Node{typedText("see https://x.test/a*b*c now", typedItalic)}, "*see https://x.test/a*b*c now*\n",
+			[]*Node{typedText("see ", typedItalic), typedLink("https://x.test/a*b*c", "https://x.test/a*b*c", typedItalic), typedText(" now", typedItalic)}},
+		typedRow{"two stars at the end of italic text", "x\n",
+			[]*Node{typedText("https://x.test/a*b*c", typedItalic), typedText(" now")}, "*https://x.test/a*b*c* now\n",
+			[]*Node{typedLink("https://x.test/a*b*c", "https://x.test/a*b*c", typedItalic), typedText(" now")}},
+		typedRow{"an address without TLS", "x\n",
+			[]*Node{typedText("see http://x.test/__init__.py now")}, "see http://x.test/__init__.py now\n",
+			[]*Node{typedText("see "), typedLink("http://x.test/__init__.py", "http://x.test/__init__.py"), typedText(" now")}},
+		typedRow{"an address without a scheme", "x\n",
+			[]*Node{typedText("see www.x.test/Go_(a_b) now")}, "see www.x.test/Go_(a_b) now\n",
+			[]*Node{typedText("see "), typedLink("www.x.test/Go_(a_b)", "http://www.x.test/Go_(a_b)"), typedText(" now")}},
+		typedRow{"after words in brackets", "x\n",
+			[]*Node{typedText("[note] " + address)}, "[note] " + address + "\n",
+			[]*Node{typedText("[note] "), typedLink(address, address)}},
+		typedRow{"after bold text", "x\n",
+			[]*Node{typedText("bold", strong), typedText(" " + address)}, "**bold** " + address + "\n",
+			[]*Node{typedText("bold", strong), typedText(" "), typedLink(address, address)}},
+		typedRow{"two addresses", "x\n",
+			[]*Node{typedText(address + " and " + address)}, address + " and " + address + "\n",
+			[]*Node{typedLink(address, address), typedText(" and "), typedLink(address, address)}},
+		typedRow{"between words marked with underscores", "x\n",
+			[]*Node{typedText("_so_ " + address + " _so_")}, `\_so\_ ` + address + ` \_so\_` + "\n",
+			[]*Node{typedText("_so_ "), typedLink(address, address), typedText(" _so_")}},
+		typedRow{"in the name of a host", "x\n",
+			[]*Node{typedText("https://a_.b.x.test/c")}, "https://a_.b.x.test/c\n",
+			[]*Node{typedLink("https://a_.b.x.test/c", "https://a_.b.x.test/c")}},
+	)
+	storesAndReadsBack(t, rows)
+}
+
+func TestAnUnderscoreThatEndsATypedAddressIsStoredAsTyped(t *testing.T) {
+	t.Parallel()
+	const address, second = "https://x.test/a.html#object.__init__", "https://x.test/a.html#object.__del__"
+	linked := func(address string, marks ...Mark) *Node {
+		shown := strings.TrimRight(address, "_")
+		return typedLink(shown, shown, marks...)
+	}
+	storesAndReadsBack(t, []typedRow{
+		{"alone", "x\n", []*Node{typedText(address)}, address + "\n", []*Node{linked(address), typedText("__")}},
+		{"before a blank and words", "x\n", []*Node{typedText(address + " now")}, address + " now\n", []*Node{linked(address), typedText("__ now")}},
+		{"before a full stop", "x\n", []*Node{typedText("see " + address + ".")}, "see " + address + ".\n", []*Node{typedText("see "), linked(address), typedText("__.")}},
+		{"at the end of italic text", "x\n", []*Node{typedText("see "+address, typedItalic), typedText(" now")}, "*see " + address + "* now\n",
+			[]*Node{typedText("see ", typedItalic), linked(address, typedItalic), typedText("__", typedItalic), typedText(" now")}},
+		{"inside italic text", "x\n", []*Node{typedText("see "+address+" now", typedItalic)}, "*see " + address + " now*\n",
+			[]*Node{typedText("see ", typedItalic), linked(address, typedItalic), typedText("__ now", typedItalic)}},
+		{"before a second one", "x\n", []*Node{typedText(address + " and " + second + " too")}, address + " and " + second + " too\n",
+			[]*Node{linked(address), typedText("__ and "), linked(second), typedText("__ too")}},
+	})
+	typedRow{"after an underscore that it could pair with", "x\n", []*Node{typedText(`"_" ` + address + " now")},
+		`"_" https://x.test/a.html#object.__init\_\_ now` + "\n", nil}.stores(t)
+}
+
+func TestTextBesideATypedAddressKeepsItsBackslash(t *testing.T) {
+	t.Parallel()
+	const paragraph, cell = "x\n", "| h |\n| --- |\n| x |\n"
+	for _, row := range []typedRow{
+		{"a star on each side", paragraph, []*Node{typedText("*https://x.test/a* now")}, `\*https://x.test/a\* now` + "\n", nil},
+		{"stars around words and an address", paragraph, []*Node{typedText("*see https://x.test/a*")}, `\*see https://x.test/a\*` + "\n", nil},
+		{"an underscore before an address", paragraph, []*Node{typedText("_https://x.test/a now")}, `\_https://x.test/a now` + "\n", nil},
+		{"a line break inside a paragraph", paragraph, []*Node{typedText("a"), typedLineBreak, typedText("b")}, "a\\\nb\n", nil},
+		{"text that only looks like an address", paragraph, []*Node{typedText("xhttps://x.test/Go_(a_b)_c")}, `xhttps://x.test/Go\_(a_b)\_c` + "\n", nil},
+		{"an address of a mailbox", paragraph, []*Node{typedText("a@www.x.test/Go_(a)_b")}, `a@www.x.test/Go\_(a)\_b` + "\n", nil},
+		{"after a bracket that nothing closes", paragraph, []*Node{typedText("[see https://x.test/Go_(a)_b now")}, `[see https://x.test/Go\_(a)\_b now` + "\n", nil},
+		{"a host with no dot, which is no link as text", paragraph, []*Node{typedText("https://localhost/Go_(a)_b")}, `https\://localhost/Go\_(a)\_b` + "\n", nil},
+		{"a pipe in a table cell", cell, []*Node{typedText("https://x.test/?a|b")}, "| h |\n| --- |\n| https://x.test/?a\\|b |\n", nil},
+		{"a last blank after another word", paragraph, []*Node{typedText("https://x.test/a now ")}, "https://x.test/a now&#32;\n", nil},
+		{"two last blanks, of which the first ends the address", paragraph, []*Node{typedText("https://x.test/a  ")}, "https://x.test/a &#32;\n", nil},
+		{"brackets in an address", paragraph, []*Node{typedText("https://x.test/[a](b)")}, `https://x.test/\[a]\(b)` + "\n", nil},
+	} {
+		row.stores(t)
+	}
+}

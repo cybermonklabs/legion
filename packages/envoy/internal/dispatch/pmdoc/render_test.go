@@ -94,6 +94,100 @@ func TestRenderHardBreakUsesBackslash(t *testing.T) {
 	}
 }
 
+func TestALineBreakThatEndsItsTextblockIsLeftOut(t *testing.T) {
+	t.Parallel()
+	hello, inside := typedText("hello"), []*Node{typedText("a"), typedLineBreak, typedText("b")}
+	italic := []*Node{typedText("hello "), typedText("there", typedItalic)}
+	storesAndReadsBack(t, []typedRow{
+		{"a paragraph", "x\n", []*Node{hello, typedLineBreak}, "hello\n", []*Node{hello}},
+		{"a quote", "> x\n", []*Node{hello, typedLineBreak}, "> hello\n", []*Node{hello}},
+		{"a list item", "- x\n- next\n", []*Node{hello, typedLineBreak}, "- hello\n- next\n", []*Node{hello}},
+		{"a table cell", "| h |\n| --- |\n| x |\n", []*Node{hello, typedLineBreak}, "| h |\n| --- |\n| hello |\n", []*Node{hello}},
+		{"two breaks", "x\n", []*Node{hello, typedLineBreak, typedLineBreak}, "hello\n", []*Node{hello}},
+		{"last words in italic", "x\n", append(slices.Clone(italic), typedLineBreak), "hello *there*\n", italic},
+		{"a break inside too", "x\n", append(slices.Clone(inside), typedLineBreak), "a\\\nb\n", inside},
+		{"a level-one heading", "# x\n", []*Node{hello, typedLineBreak}, "# hello\n", []*Node{hello}},
+		{"a level-one heading with a break inside too", "# x\n", append(slices.Clone(inside), typedLineBreak), "a\\\nb\n===\n", inside},
+		{"a level-two heading", "## x\n", []*Node{hello, typedLineBreak}, "## hello\n", []*Node{hello}},
+		{"a level-three heading", "### x\n", []*Node{hello, typedLineBreak}, "### hello\n", []*Node{hello}},
+		{"a level-six heading", "###### x\n", []*Node{hello, typedLineBreak}, "###### hello\n", []*Node{hello}},
+		{"nothing else in a document", "x\n", []*Node{typedLineBreak}, "", nil},
+		{"nothing else in a list item", "- x\n- next\n", []*Node{typedLineBreak, typedLineBreak}, "- \n- next\n", nil},
+		{"nothing else in a heading", "# x\n", []*Node{typedLineBreak}, "# \n", nil},
+	})
+}
+
+var (
+	typedLineBreak = &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
+	typedItalic    = Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}}
+)
+
+type typedRow struct {
+	name, place string
+	typed       []*Node
+	stored      string
+	reads       []*Node
+}
+
+func typedText(value string, marks ...Mark) *Node {
+	return &Node{Type: "text", Text: value, Marks: marks}
+}
+
+func (row typedRow) holding(t *testing.T, inline []*Node) *Node {
+	t.Helper()
+	doc, err := Parse(row.place)
+	if err != nil {
+		t.Fatalf("%s: Parse(%q): %v", row.name, row.place, err)
+	}
+	Walk(doc, func(node *Node) bool {
+		if len(node.Children) == 1 && node.Children[0].Text == "x" {
+			node.Children = inline
+			return false
+		}
+		return true
+	})
+	return doc
+}
+
+func (row typedRow) stores(t *testing.T) string {
+	t.Helper()
+	stored := mustRender(t, row.holding(t, row.typed))
+	if stored != row.stored {
+		t.Errorf("%s is stored as %q, want %q", row.name, stored, row.stored)
+	}
+	return stored
+}
+
+func storesAndReadsBack(t *testing.T, rows []typedRow) {
+	t.Helper()
+	stored := make([]string, len(rows))
+	for index, row := range rows {
+		stored[index] = row.stores(t)
+	}
+	readings := engineReadings(t, stored)
+	for index, row := range rows {
+		want := row.holding(t, row.reads)
+		document, documentErr := Parse(stored[index])
+		upload, uploadErr := ParseForWrite(stored[index], nil)
+		for _, reading := range []struct {
+			by   string
+			tree *Node
+			err  error
+		}{{"the document reader", document, documentErr}, {"the upload's reader", upload, uploadErr}, {"the browser editor", readings[index], nil}} {
+			if reading.tree == nil {
+				t.Errorf("%s: %s does not read %q (%v)", row.name, reading.by, stored[index], reading.err)
+			} else if err := autolinkReadsBack(want, reading.tree); err != nil {
+				t.Errorf("%s: %s reads %q otherwise than it was typed: %v", row.name, reading.by, stored[index], err)
+			}
+		}
+		if document != nil {
+			if again := mustRender(t, document); again != stored[index] {
+				t.Errorf("%s: what the document reader reads in %q is written as %q", row.name, stored[index], again)
+			}
+		}
+	}
+}
+
 func TestRenderTableCellEscapesPipes(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{{

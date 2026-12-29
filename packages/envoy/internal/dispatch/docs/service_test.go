@@ -6547,3 +6547,29 @@ func assertTableCellPipeVersionAndEventCounts(t *testing.T, database *store.Stor
 		t.Fatalf("document counts = versions:%d events:%d, want versions:%d events:%d", versions, events, wantVersions, wantEvents)
 	}
 }
+
+func TestTypedWordsSettleWithoutABackslashNobodyTyped(t *testing.T) {
+	t.Parallel()
+	const address = "https://en.wikipedia.org/wiki/Go_(programming_language)"
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "# Title\n\nFirst.\n\n- Item.\n\nLast.\n")
+	lineBreak := func() *pmdoc.Node {
+		return &pmdoc.Node{Type: "hardbreak", Attrs: pmdoc.Attrs{Core: pmdoc.HardbreakAttrs{IsInline: pmdoc.Some(false)}}}
+	}
+	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		title, item := tree.Children[0], tree.Children[2].Children[0].Children[0]
+		title.Children = append(title.Children, lineBreak())
+		item.Children = append(item.Children, lineBreak(), lineBreak())
+		return replaceRun("First.", "First: "+address+" now.")(tree)
+	})
+	settleCurrentGeneration(t, service, artifactID)
+	want := "# Title\n\nFirst: " + address + " now.\n\n- Item.\n\nLast.\n"
+	if got := latestVersionMarkdown(t, service, artifactID); got != want {
+		t.Errorf("the typed words are stored as %q, want %q", got, want)
+	}
+	live := liveTree(t, service, artifactID)
+	if title := live.Children[0].Children; title[len(title)-1].Type != "hardbreak" {
+		t.Errorf("the open document lost the typed line break: it ends with %q", title[len(title)-1].Type)
+	}
+}
