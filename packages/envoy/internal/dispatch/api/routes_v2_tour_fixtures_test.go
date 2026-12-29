@@ -77,17 +77,6 @@ func roleHolderPublication[T any](issue tourIssue, holders []T) tourRequest {
 	}
 }
 
-func roleHolderPublication[T any](issue tourIssue, holders []T) tourRequest {
-	return tourRequest{
-		Path: map[string]string{"key": issue.Key},
-		Body: map[string]any{
-			"holders": holders,
-			"actor":   map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
-		},
-		As: tourBearer("agent-token"),
-	}
-}
-
 func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {
 	tour.brokerTokens.Says(token, answer)
 	tour.brokerAnswersMu.Lock()
