@@ -87,8 +87,6 @@ import {
 import { ThreadOn } from "./ThreadOn";
 import { UnsentText } from "./UnsentText";
 
-export type ReplyActions = (reply: CommentWithTrees) => ReactNode;
-
 const AskReply = memo(function AskReply({
   comment,
   current = false,
@@ -96,7 +94,6 @@ const AskReply = memo(function AskReply({
   markRef,
   owner,
   threadOn,
-  turnActions,
 }: {
   comment: CommentWithTrees;
   current?: boolean;
@@ -104,16 +101,8 @@ const AskReply = memo(function AskReply({
   markRef?: DwellRef;
   owner?: DocumentOwner;
   threadOn?: OpenAskOwner | null;
-  turnActions?: ReplyActions;
 }): ReactNode {
   const reference = itemRoute("comment", comment, owner);
-  const actions = turnActions?.(comment);
-  const actionsAt = (place: string) =>
-    actions == null ? null : (
-      <span className={`${place} flex shrink-0 items-center gap-1`} data-inbox-turn-actions="">
-        {actions}
-      </span>
-    );
   const tooltips = useTooltips();
   const words = (
     <PostBody
@@ -144,9 +133,8 @@ const AskReply = memo(function AskReply({
             <ThreadOn owner={threadOn} /> · <Timestamp at={comment.created_at} />
             <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
           </span>
-          {actionsAt("ml-auto")}
           {reference === undefined ? null : (
-            <CopyRefButton className={actions == null ? "ml-auto" : undefined} route={reference} />
+            <CopyRefButton className="ml-auto" route={reference} />
           )}
         </p>
         <div className={`col-start-2 mt-1 ${tooltips ? textPrimaryOnSurface : pageInkText}`}>
@@ -173,7 +161,6 @@ const AskReply = memo(function AskReply({
           <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
         </span>
         {}
-        {actionsAt("")}
         {reference === undefined ? null : <CopyRefButton route={reference} />}
       </p>
     </li>
@@ -502,7 +489,6 @@ export interface AskThreadProps {
   repliesWhileOpen?: boolean;
   framed?: boolean;
   threadOn?: OpenAskOwner | null;
-  turnActions?: ReplyActions;
 }
 
 export function AskThread({
@@ -520,7 +506,6 @@ export function AskThread({
   repliesWhileOpen = false,
   threadOn,
   framed = false,
-  turnActions,
 }: AskThreadProps): ReactNode {
   const [, setOrder] = useThreadOrder();
   const held = usePaneHoldsFoot() && framed;
@@ -547,7 +532,6 @@ export function AskThread({
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
             threadOn={threadOn}
-            turnActions={turnActions}
           />
         ))}
       </ul>
@@ -568,7 +552,6 @@ export function AskThread({
               key={comment.id}
               owner={owner}
               threadOn={threadOn}
-              turnActions={turnActions}
             />
           ))}
         </ul>

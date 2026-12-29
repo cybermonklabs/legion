@@ -30,7 +30,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as routes from "../refs/routes";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
-import { AskThread, type AskThreadQuery, type ReplyActions, useUnsentReply } from "./AskThread";
+import { AskThread, type AskThreadQuery, useUnsentReply } from "./AskThread";
 import { threadOwner } from "./list-row";
 import { setReplyDraft } from "./reply-drafts";
 
@@ -226,63 +226,6 @@ test("an edited reply in an ask thread marks its byline edited, and one nobody e
   } finally {
     view.unmount();
   }
-});
-
-test("a reply action stands at the right end of its reply's byline, before Copy, and without actions nothing is drawn", async () => {
-  const first: Comment = { ...reply, body: "Holding." };
-  const second: Comment = {
-    ...reply,
-    body: "Agreed.",
-    created_at: "2026-09-09T04:00:00Z",
-    id: "comment-2",
-  };
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
-  const thread = { data: { ...read, replies: [first, second] } } as unknown as AskThreadQuery;
-  const drawn = (turnActions?: ReplyActions) =>
-    render(
-      <MemoryRouter>
-        <QueryClientProvider client={queryClient}>
-          <AskThread
-            ask={answeredAsk}
-            framed
-            order="oldest"
-            showComposer={false}
-            thread={thread}
-            turnActions={turnActions}
-          />
-        </QueryClientProvider>
-      </MemoryRouter>
-    );
-  const markup = (view: RenderResult) =>
-    view.container.innerHTML
-      .replace(/«[^»]*»|:r[0-9a-z]+:|_r_[0-9a-z]+_/g, "«id»")
-      .replace(/data-block-id="[^"]*"/g, 'data-block-id="«id»"');
-
-  const withActions = drawn((comment) => <button type="button">Pin {comment.id}</button>);
-  await waitFor(() => expect(withActions.container.textContent).toContain("Agreed."));
-  const lines = [...withActions.container.querySelectorAll<HTMLElement>("li[data-reply] > p")];
-  expect(lines).toHaveLength(2);
-  for (const line of lines) {
-    const actions = line.querySelector("[data-inbox-turn-actions]");
-    expect(actions?.className).toContain("ml-auto");
-    expect(actions?.nextElementSibling?.hasAttribute("data-copy-ref")).toBe(true);
-  }
-  expect(lines.map((line) => line.querySelector("[data-inbox-turn-actions]")?.textContent)).toEqual(
-    [`Pin ${first.id}`, "Pin comment-2"]
-  );
-  withActions.unmount();
-
-  const without = drawn();
-  await waitFor(() => expect(without.container.textContent).toContain("Agreed."));
-  const plain = markup(without);
-  without.unmount();
-  const nothing = drawn(() => null);
-  await waitFor(() => expect(nothing.container.textContent).toContain("Agreed."));
-  expect(plain).not.toContain("data-inbox-turn-actions");
-  expect(markup(nothing)).toBe(plain);
-  nothing.unmount();
 });
 
 test("a thread whose refetch fails after a reply's edit and delete reads the reply as edited, then deleted", async () => {
