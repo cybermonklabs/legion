@@ -290,22 +290,21 @@ func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, with
 }
 
 func (s *server) sweepClosedIssueAsksTx(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
 	var closed bool
-	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
-		select closed_at is not null from issues where key = $1
-	`, []any{issueKey}, &closed); err != nil {
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
+			select closed_at is not null from issues where key = $1
+		`, []any{issueKey}, &closed)
+	})
+	if err != nil {
 		return fmt.Errorf("lock the closed issue: %w", err)
 	}
+	defer tx.Rollback(ctx)
 	if !closed {
 		return nil
 	}
+	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
 	ids := make([]string, len(withdrawn))
 	for index, ask := range withdrawn {
 		ids[index] = ask.ID
