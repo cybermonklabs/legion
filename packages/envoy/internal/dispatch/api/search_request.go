@@ -55,6 +55,7 @@ type searchParameters struct {
 	logKey         string
 	clock          clock.Clock
 	deadline       time.Time
+	keywordHelpers *searchKindRead
 }
 
 func (p searchParameters) boundClock() clock.Clock {
