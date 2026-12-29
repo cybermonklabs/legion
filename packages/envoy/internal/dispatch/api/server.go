@@ -3628,8 +3628,6 @@ func (s *server) clock() clock.Clock {
 	return clock.Real()
 }
 
-var errDatabaseUnavailable = errors.New("database unavailable")
-
 // log is the logger a line of the server is written to (Deps.Logger names which): Deps.Logger, or
 // the default logger as it is now when that is nil, so a server built with none writes exactly
 // where slog.Info would. It answers the logger rather than writing the line itself, so each line

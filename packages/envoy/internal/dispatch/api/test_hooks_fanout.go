@@ -180,7 +180,8 @@ func (f *testHookFanout) heard(payload string) {
 	ack := testHookAck{ID: id, Key: key, Status: http.StatusOK}
 	var call testHookCall
 	if err := json.Unmarshal([]byte(strings.Join(partial.pieces, "")), &call); err != nil {
-		slog.Warn("dispatch: a test-hook call could not be read", append([]any{"process", int(key)}, apirefusal.LogFields(err)...)...)
+		slog.Warn("dispatch: a test-hook call could not be read",
+			append([]any{"code", apicode.TestHookFailed.Name(), "process", int(key)}, apirefusal.LogFields(err)...)...)
 		ack.Status, ack.Body = testHookFailure(apicode.TestHookFailed, "process "+strconv.Itoa(int(key))+" could not read the call")
 	} else {
 		ctx, cancel := context.WithTimeout(f.lifetime, testHookTimeout)
@@ -225,7 +226,8 @@ func (f *testHookFanout) acknowledged(payload string) {
 func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []byte) {
 	encoded, err := json.Marshal(call)
 	if err != nil {
-		slog.Warn("dispatch: a test-hook call could not be encoded", apirefusal.LogFields(err)...)
+		slog.Warn("dispatch: a test-hook call could not be encoded",
+			append([]any{"code", apicode.TestHookFailed.Name(), "operation", routeName(ctx)}, apirefusal.LogFields(err)...)...)
 		return testHookFailure(apicode.TestHookFailed, "the call could not be encoded")
 	}
 	id := rand.Text()
@@ -359,7 +361,8 @@ func (f *testHookFanout) unanswered(ctx context.Context, err error, what string)
 		return testHookFailure(apicode.TestHookTimeout,
 			fmt.Sprintf("%s within %v (lock key %d)", what, testHookTimeout, own))
 	}
-	slog.Warn("dispatch: a test-hook call was not answered", append([]any{"what", what}, apirefusal.LogFields(err)...)...)
+	slog.Warn("dispatch: a test-hook call was not answered",
+		append([]any{"code", apicode.TestHookUnavailable.Name(), "operation", routeName(ctx), "what", what}, apirefusal.LogFields(err)...)...)
 	return testHookFailure(apicode.TestHookUnavailable, what)
 }
 

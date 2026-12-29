@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -151,6 +152,11 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 					}
 				} else if header != row.dryRetryAfter {
 					t.Errorf("the /api/v2 %s carries Retry-After %q, want %q", answer.name, header, row.dryRetryAfter)
+				}
+				for _, banned := range row.lacks {
+					if strings.Contains(answer.response.Body.String(), banned) {
+						t.Errorf("the /api/v2 %s reads %s, want none of GitHub's words %q", answer.name, answer.response.Body.String(), banned)
+					}
 				}
 			}
 			if rows := resultRowsOn(t, database, issue); rows != 0 {

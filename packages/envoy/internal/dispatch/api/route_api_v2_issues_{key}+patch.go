@@ -142,6 +142,7 @@ var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
+			apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			rankInvalidRefusal,
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},

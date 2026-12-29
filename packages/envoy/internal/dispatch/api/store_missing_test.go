@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,8 +14,7 @@ import (
 // is refused for it: the index answers 200, and each route whose store read goes through a store
 // helper answers 503, with no violation of its route's declared set, whether its handler or a gate
 // in front of it met the helper. Each helper construction a request of a server with no store
-// reaches first has a route of its own, and the one an earlier guard stops every such request
-// before is held by a call of its own.
+// reaches first has a route of its own.
 func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
@@ -72,14 +70,6 @@ func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 		if response.Code != http.StatusServiceUnavailable || response.Body.String() != want {
 			t.Errorf("POST /api/v1/issues/ACME-1/status-change on a server with no store answered %d %s, want 503 %s",
 				response.Code, response.Body.String(), want)
-		}
-	})
-
-	t.Run("readCommentRoutes returns the helper's error", func(t *testing.T) {
-		t.Parallel()
-		_, _, err := directServer(Deps{}).readCommentRoutes(t.Context(), issueOwner("ACME-1"), nil)
-		if !errors.Is(err, errDatabaseUnavailable) {
-			t.Errorf("readCommentRoutes on a server with no store returned %v, want errDatabaseUnavailable", err)
 		}
 	})
 

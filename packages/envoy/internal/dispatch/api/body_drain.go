@@ -62,7 +62,7 @@ func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) htt
 			handler(w, r)
 			return
 		}
-		body := &drainedBody{ReadCloser: r.Body, fixedText: form == apirefusal.V2Problem}
+		body := &drainedBody{ReadCloser: fixedTextFor(form, r.Body)}
 		r.Body = body
 		handler(&drainingWriter{
 			ResponseWriter: w,
@@ -79,10 +79,9 @@ func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) htt
 
 type drainedBody struct {
 	io.ReadCloser
-	read      int64
-	touched   bool
-	ended     bool
-	fixedText bool
+	read    int64
+	touched bool
+	ended   bool
 }
 
 func (b *drainedBody) Read(p []byte) (int, error) {
@@ -92,17 +91,21 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 	if err != nil {
 		b.ended = true
 	}
-	if b.fixedText {
-		return n, withFixedText(err)
-	}
 	return n, err
 }
 
-type fixedTextBody struct{ io.Reader }
+type fixedTextBody struct{ io.ReadCloser }
 
 func (b fixedTextBody) Read(p []byte) (int, error) {
-	n, err := b.Reader.Read(p)
+	n, err := b.ReadCloser.Read(p)
 	return n, withFixedText(err)
+}
+
+func fixedTextFor(form apirefusal.Form, body io.ReadCloser) io.ReadCloser {
+	if form != apirefusal.V2Problem {
+		return body
+	}
+	return fixedTextBody{body}
 }
 
 func withFixedText(err error) error {

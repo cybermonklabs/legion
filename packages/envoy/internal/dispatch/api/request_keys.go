@@ -627,10 +627,7 @@ func (prepared *preparedKeyedRequest) restoreBody(r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("reread a keyed request's body: %w", err)
 	}
-	if requestRefusalForm(r) == apirefusal.V2Problem {
-		body = fixedTextBody{body}
-	}
-	r.Body = io.NopCloser(body)
+	r.Body = fixedTextFor(requestRefusalForm(r), io.NopCloser(body))
 	return nil
 }
 

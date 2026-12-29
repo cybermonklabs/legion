@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -75,7 +76,8 @@ func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, test
 	if event {
 		recorded, err := s.deps.ciEvidence().Read(ctx, tested.repo, sha)
 		if err != nil {
-			s.log().Warn("dispatch: read the CI record for an absent-job result", append([]any{"repo", tested.repo, "sha", sha}, apirefusal.LogFields(err)...)...)
+			s.log().Warn("dispatch: read the CI record for an absent-job result",
+				append([]any{"code", apicode.CheckProvedByCI.Name(), "operation", routeName(ctx), "repo", tested.repo, "sha", sha}, apirefusal.LogFields(err)...)...)
 			return refused(fmt.Sprintf("Dispatch could not read its CI record of %s at %s", tested.repo, sha))
 		}
 		maps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, []string{refs.RepoKey(tested.repo)})
@@ -95,8 +97,9 @@ func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, test
 		return nil
 	}
 	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: sha, pullRequests: tested.pullRequests})
-	if bucket.readFailed {
-		s.log().Warn("dispatch: read the listener's CI record for an absent-job result", append([]any{"repo", tested.repo, "sha", sha}, apirefusal.LogFields(bucket.readErr)...)...)
+	if bucket.readErr != nil {
+		s.log().Warn("dispatch: read the listener's CI record for an absent-job result",
+			append([]any{"code", apicode.CheckProvedByCI.Name(), "operation", routeName(ctx), "repo", tested.repo, "sha", sha}, apirefusal.LogFields(bucket.readErr)...)...)
 		return refused(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s", tested.repo, sha))
 	}
 	if cichecks.IsWholeSuiteJob(name) {
@@ -249,13 +252,13 @@ func eventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, s
 func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords, check displaymodel.CheckBlock,
 	name string, at delivery.NewestHead, ciMap cichecks.Map, keepExpired, rememberCI bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
 ) (checkStateCI, error) {
-	if bucket.readFailed {
+	if bucket.readErr != nil {
 		unreadCase = ciCaseReadFailed
 	}
 	if cichecks.IsWholeSuiteJob(name) {
 		if bucket.problem != "" {
 			answer := bridgeUnreadCase(check, name, at, bucket.problem, words, unreadCase)
-			if !bucket.readFailed {
+			if bucket.readErr == nil {
 				answer.cannotDecide = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: bucket.problem}
 			}
 			return answer, nil
@@ -266,7 +269,7 @@ func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords,
 	if problem != "" && (eventSelectionAbsent(selected) || selected.Case == cichecks.CaseReadFailed ||
 		selected.Case == "" && selected.Conclusion != "" && delivery.ProofOfCheckRun(selected.Conclusion).Verdict != model.CIStateFail) {
 		answer := bridgeUnreadCase(check, name, at, problem, words, unreadCase)
-		if !bucket.readFailed {
+		if bucket.readErr == nil {
 			answer.cannotDecide = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: problem, Missing: selected.Missing}
 		}
 		return answer, nil
@@ -354,11 +357,10 @@ func annotateBridgeCI(results []displaymodel.CheckResult, atHead map[ciHeadKey]*
 }
 
 type headCIRecords struct {
-	reads      []ciRecordRead
-	problem    string
-	settled    bool
-	readFailed bool
-	readErr    error
+	reads   []ciRecordRead
+	problem string
+	settled bool
+	readErr error
 }
 
 func readHeadCIRecords(ctx context.Context, records delivery.CIRecords, head checkStateHead) headCIRecords {
@@ -384,7 +386,7 @@ func readHeadCIRecords(ctx context.Context, records delivery.CIRecords, head che
 
 func headCIRecordsOf(reads []ciRecordRead, err error) headCIRecords {
 	if err != nil {
-		return headCIRecords{problem: fmt.Sprintf("Dispatch could not read the listener's CI record: %v.", err), readFailed: true, readErr: err}
+		return headCIRecords{problem: fmt.Sprintf("Dispatch could not read the listener's CI record: %v.", err), readErr: err}
 	}
 	bucket := headCIRecords{reads: reads, settled: listenerAbsenceVerified(reads)}
 	var held bool

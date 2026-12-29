@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -166,7 +167,7 @@ func (c *Branches) ObserveCommitOnBranch(
 	read := c.readCommitOnBranch(ctx, pool, client, answers, carry, repoFull, branch, sha, now, fetched, &observation)
 	if carry == nil && read.asked {
 		if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
-			slog.Warn("dispatch: record a commit's branch answer", "repo", repoFull, "branch", read.branch, "commit", sha, "error", err)
+			slog.Warn("dispatch: record a commit's branch answer", append([]any{"repo", repoFull, "branch", read.branch, "commit", sha}, apirefusal.LogFields(err)...)...)
 		} else {
 			observation = StoredBranchObservation{branch: read.branch, answer: read.answer}
 		}
@@ -230,7 +231,7 @@ func (c *Branches) readCommitOnBranch(
 		*observation = StoredBranchObservation{branch: branch, answer: effectiveStoredBranchAnswer(stored, found, now)}
 	}
 	if err != nil {
-		slog.Warn("dispatch: read a commit's branch answer", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
+		slog.Warn("dispatch: read a commit's branch answer", append([]any{"repo", repoFull, "branch", branch, "commit", sha}, apirefusal.LogFields(err)...)...)
 	} else if mergeLearnedOnBranch(answers, repoFull, branch, sha) {
 		stored, found = BranchCommit{OnBranch: true, CheckedAt: now}, true
 	}
@@ -248,7 +249,7 @@ func (c *Branches) readCommitOnBranch(
 	}
 	if err != nil {
 		if !cannotSeeRepository(err) {
-			slog.Warn("dispatch: ask whether a commit is on a branch", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
+			slog.Warn("dispatch: ask whether a commit is on a branch", append([]any{"repo", repoFull, "branch", branch, "commit", sha}, apirefusal.LogFields(err)...)...)
 			return branchRead{answer: BranchUnknown}
 		}
 		return branchRead{answer: BranchUnseen}
@@ -277,7 +278,7 @@ func (c *Branches) branchOf(
 		case err == nil:
 			answer, read = named, RepositoryReadable
 		case !cannotSeeRepository(err):
-			slog.Warn("dispatch: read the default branch of a repository", "repo", repoFull, "error", err)
+			slog.Warn("dispatch: read the default branch of a repository", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
 			read = RepositoryReadFailed
 		}
 	}

@@ -10,22 +10,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const failedReadRepo = "acme/widgets"
 
 const (
-	resultsPlantedCredential   = "ghs_PLANTED" + "canaryOfAFailedResultsRead"
-	resultsPlantedUpstreamText = "upstream-only diagnostic: " + resultsPlantedCredential
+	resultsCanary         = "ghs_PLANTED" + "canaryOfAFailedResultsRead"
+	resultsUpstreamCanary = "upstream-only diagnostic: " + resultsCanary
 )
-
-func captureServerLog(t *testing.T) *logtest.Buffer {
-	t.Helper()
-	logged := new(logtest.Buffer)
-	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	return logged
-}
 
 const (
 	failedReadBeforeMerge = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\n" +
@@ -68,7 +60,7 @@ type planted struct {
 	fired func(*testing.T) bool
 }
 
-//nolint:paralleltest // it swaps the default logger (captureServerLog, logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 	for _, row := range []struct {
 		name, verification, logs string
@@ -129,7 +121,7 @@ func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			gitHub := new(failingGitHub)
-			logged := captureServerLog(t)
+			logged := captureDebugLog(t)
 			options := resultsGitHubOptions(t, map[string]bool{failedReadRepo: true}, nil, "main",
 				func(string, string) (int, string) { return http.StatusOK, "diverged" }, gitHub.routes()...)
 			options.logger = slog.Default()
@@ -149,11 +141,11 @@ func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 				t.Fatalf("the plant %s did not fire: no statement or request of the results read met it", plant.what)
 			}
 			for line := range strings.Lines(logged.String()) {
-				if strings.Contains(line, resultsPlantedCredential) || strings.Contains(line, "upstream-only diagnostic") {
+				if strings.Contains(line, resultsCanary) || strings.Contains(line, "upstream-only diagnostic") {
 					t.Errorf("a log line holds the failed read's text: %s", line)
 				}
 			}
-			if body := response.Body.String(); strings.Contains(body, resultsPlantedCredential) || strings.Contains(body, "upstream-only diagnostic") {
+			if body := response.Body.String(); strings.Contains(body, resultsCanary) || strings.Contains(body, "upstream-only diagnostic") {
 				t.Errorf("the results read answered the failed read's text: %s", body)
 			}
 			if line := logged.Lines(row.logs); !strings.Contains(line, "error_types=") || !strings.Contains(line, "site=") {
@@ -190,7 +182,7 @@ func (g *failingGitHub) route(pattern string, answer http.HandlerFunc) gitHubRou
 			g.failed.Store(true)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(fails.status)
-			fmt.Fprintf(w, `{"message":%q}`, resultsPlantedUpstreamText)
+			fmt.Fprintf(w, `{"message":%q}`, resultsUpstreamCanary)
 			return
 		}
 		answer(w, r)
@@ -241,7 +233,7 @@ func plantFailedRead(table, statement string) failedReadPlant {
 			end;
 			$$;
 			create view %[1]s as select * from planted_%[1]s where planted_%[1]s_read();`,
-			table, strings.ReplaceAll(statement, "'", "''"), resultsPlantedUpstreamText))
+			table, strings.ReplaceAll(statement, "'", "''"), resultsUpstreamCanary))
 		return firedBySequence(rig, what, "planted_"+table+"_read_fired")
 	}
 }
@@ -258,7 +250,7 @@ func plantFailedInsert(table string) failedReadPlant {
 			end;
 			$$;
 			create trigger planted_%[1]s_insert before insert on %[1]s
-				for each row execute function planted_%[1]s_insert();`, table, resultsPlantedUpstreamText))
+				for each row execute function planted_%[1]s_insert();`, table, resultsUpstreamCanary))
 		return firedBySequence(rig, what, "planted_"+table+"_insert_fired")
 	}
 }
@@ -274,7 +266,7 @@ func plantFailedHeadsOfIssue(t *testing.T, rig failedReadRig) planted {
 			perform nextval('planted_heads_of_issue_fired');
 			raise exception using message = '%s';
 		end;
-		$$;`, resultsPlantedUpstreamText))
+		$$;`, resultsUpstreamCanary))
 	return firedBySequence(rig, what, "planted_heads_of_issue_fired")
 }
 
@@ -299,13 +291,13 @@ func firedBySequence(rig failedReadRig, what, sequence string) planted {
 // reaches neither the answer nor the API's log, and the log records the code, the operation and
 // the error's fields.
 //
-//nolint:paralleltest // it swaps the default logger (captureServerLog, logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestALinkedReadGitHubFailedNamesNoneOfGitHubsWords(t *testing.T) {
 	const canary = "ghs_" + "canaryOfAFailedLinkedRead"
 	linkedCommit := strings.Repeat("9f", 20)
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
-			logged := captureServerLog(t)
+			logged := captureDebugLog(t)
 			linked := &linkedGitHub{
 				held:         map[string][]string{"acme/widgets": {headCommit}, "acme/tools": {linkedCommit}},
 				pulls:        map[string]string{"acme/tools#7": "open"},

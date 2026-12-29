@@ -974,6 +974,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *v2Request) error {
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		var spool *fs.PathError
+		var unread bodyReadFailure
 		switch {
 		case errors.As(err, &tooLarge):
 			return bodyLimitRefusal(limit)
@@ -981,6 +982,8 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *v2Request) error {
 			return errorf(apicode.CapExceededTooLarge, "the upload's form fields are too large to read")
 		case errors.As(err, &spool):
 			return fmt.Errorf("spool a multipart upload: %w", err)
+		case errors.As(err, &unread):
+			return unreadableBody(r, err)
 		}
 		return errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
 	}

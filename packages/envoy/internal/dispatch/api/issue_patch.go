@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -1376,21 +1375,32 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		urls[index] = link.URL
 		kinds[index] = cmp.Or(link.Kind, "url")
 	}
-	err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
-		write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
-		if len(links) > 0 {
-			write.Queue("", `
-				insert into issue_external_links (issue_key, url, kind)
-				select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
-				order by link.url
-			`, key, urls, kinds)
-		}
-		return nil
-	})
-	if isUniqueViolation(err) {
-		return &externalLinkTakenError{key: key, urls: urls}
+	if _, err := tx.Exec(ctx, `delete from issue_external_links where issue_key = $1`, key); err != nil {
+		return err
 	}
-	return err
+	if len(links) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `
+		insert into issue_external_links (issue_key, url, kind)
+		select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
+		order by link.url
+		on conflict (url) do nothing
+		returning url
+	`, key, urls, kinds)
+	if err != nil {
+		return err
+	}
+	written, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, url := range slices.Sorted(slices.Values(urls)) {
+		if !slices.Contains(written, url) {
+			return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", url)
+		}
+	}
+	return nil
 }
 
 func (s *server) leaveRelinkedHeadsUnread(ctx context.Context, changed []string) {
@@ -1419,27 +1429,4 @@ func changedLinkURLs(before, after []model.ExternalLink) []string {
 		changed = append(changed, url)
 	}
 	return changed
-}
-
-type externalLinkTakenError struct {
-	key  string
-	urls []string
-}
-
-func (e *externalLinkTakenError) Error() string {
-	return "an external link the request names is already linked from another issue"
-}
-
-func (s *server) takenExternalLink(ctx context.Context, taken *externalLinkTakenError) string {
-	var url string
-	err := s.deps.Store.Pool.QueryRow(ctx,
-		`select url from issue_external_links where url = any($1) and issue_key <> $2 order by url limit 1`,
-		taken.urls, taken.key).Scan(&url)
-	switch {
-	case err == nil:
-		return url
-	case !errors.Is(err, pgx.ErrNoRows):
-		slog.Warn("dispatch: the holder of a taken external link could not be read", apirefusal.LogFields(err)...)
-	}
-	return strings.Join(taken.urls, ", ")
 }

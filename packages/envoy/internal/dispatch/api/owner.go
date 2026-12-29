@@ -202,10 +202,11 @@ func refuseMissingArtifact(err error) error {
 // refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal the locked
 // is spooled (refuseUploadToAClosedIssue). The locked check still decides; this one only spares
 func (s *server) refuseOwnerBeforeResolving(ctx context.Context, owner owner, write closedWrite) error {
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return errDatabaseUnavailable
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
 	}
-	_, open, err := ownerStatus(ctx, owner, pooledOwnerRead(s.deps.Store.Pool), refusesDeleted)
+	_, open, err := ownerStatus(ctx, owner, pooledOwnerRead(pool), refusesDeleted)
 	if err != nil {
 		return err
 	}

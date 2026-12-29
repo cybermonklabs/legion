@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"runtime"
@@ -142,10 +141,6 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, errDatabaseUnavailable) {
-		writeError(w, r, apicode.DatabaseUnavailable, "database unavailable")
-		return
-	}
 	err = s.uploadRefusal(err)
 	closed := accesslog.ClosedByClient(w, err)
 	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
@@ -154,12 +149,6 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeBody(w, r, apicode.SpecForm, 0, func(name string) any {
 			return formRefusal.body(name)
 		})
-		return
-	}
-	var takenLink *externalLinkTakenError
-	if errors.As(err, &takenLink) {
-		writeError(w, r, apicode.ExternalLinkTaken,
-			fmt.Sprintf("%s is already linked from another issue", s.takenExternalLink(r.Context(), takenLink)))
 		return
 	}
 	var apiErr *apiError

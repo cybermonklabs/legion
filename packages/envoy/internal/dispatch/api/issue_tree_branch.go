@@ -21,11 +21,11 @@ import (
 )
 
 type issueTreeQuery struct {
-	Branch         *string `query:"branch"`
-	Kind           *string `query:"kind" enum:"issue"`
-	Cursor         *string `query:"cursor"`
-	CommentsBefore *string `query:"comments_before"`
-	View           string  `query:"view" enum:"plan"`
+	Branch         string `query:"branch"`
+	Kind           string `query:"kind" enum:"issue"`
+	Cursor         string `query:"cursor"`
+	CommentsBefore string `query:"comments_before"`
+	View           string `query:"view" enum:"plan"`
 }
 
 type treeQuery struct {
@@ -62,28 +62,17 @@ func (c treeCursor) matchesBranch(branch string) bool {
 }
 
 func parseIssueTreeQuery(query issueTreeQuery, who model.Actor, projectScope string) (treeQuery, error) {
-	asked := treeQuery{branch: deref(query.Branch), kind: deref(query.Kind), view: query.View}
+	asked := treeQuery{branch: query.Branch, kind: query.Kind, view: query.View}
 	identity, err := json.Marshal(refs.VisibilityArg(who))
 	if err != nil {
 		return treeQuery{}, err
 	}
 	digest := sha256.Sum256(append(append(identity, 0), projectScope...))
 	asked.reader = hex.EncodeToString(digest[:16])
-	for _, field := range []struct {
-		name  string
-		value *string
-	}{
-		{"branch", query.Branch}, {"kind", query.Kind}, {"cursor", query.Cursor}, {"comments_before", query.CommentsBefore},
-	} {
-		if field.value != nil && *field.value == "" {
-			return treeQuery{}, errorf(apicode.InvalidQuery, "%s is a nonempty value given once", field.name)
-		}
-	}
-	before := deref(query.CommentsBefore)
-	if asked.view != "" && (asked.branch != "" || asked.kind != "" || before != "") {
+	if asked.view != "" && (asked.branch != "" || asked.kind != "" || query.CommentsBefore != "") {
 		return treeQuery{}, errorf(apicode.InvalidQuery, "view=plan does not go beside branch, kind or comments_before")
 	}
-	if before != "" {
+	if before := query.CommentsBefore; before != "" {
 		if asked.branch != "" || asked.kind != "" {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "comments_before does not go beside branch or kind")
 		}
@@ -95,13 +84,13 @@ func parseIssueTreeQuery(query issueTreeQuery, who model.Actor, projectScope str
 		}
 		asked.before = &treeCommentPosition{madeAt: stamp, id: parsed.String()}
 	}
-	if text := deref(query.Cursor); text != "" {
+	if text := query.Cursor; text != "" {
 		if len(text) > 4096 {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "invalid cursor")
 		}
 		data, err := base64.RawURLEncoding.DecodeString(text)
 		var cursor treeCursor
-		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Reader != asked.reader || cursor.Kind != asked.kind || cursor.View != asked.view || cursor.Before != before {
+		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Reader != asked.reader || cursor.Kind != asked.kind || cursor.View != asked.view || cursor.Before != query.CommentsBefore {
 			return treeQuery{}, errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
 		if cursor.SourceArtifact != "" && (cursor.Source != "" || uuid.Validate(cursor.SourceArtifact) != nil) {
@@ -152,6 +141,12 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "unknown issue tree query parameter %q", "session"))
 		return
 	}
+	for _, name := range []string{"branch", "kind", "cursor", "comments_before"} {
+		if values := decoded.values[name]; len(values) != 0 && values[0] == "" {
+			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "%s is a nonempty value given once", name))
+			return
+		}
+	}
 	asked, err := parseIssueTreeQuery(query, who, treeProjectScope(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -186,7 +181,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	before := deref(query.CommentsBefore)
+	before := query.CommentsBefore
 	if c := asked.cursor; c != nil {
 		if c.Issue != key || !c.matchesBranch(position.ID) {
 			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "cursor does not match this branch"))
