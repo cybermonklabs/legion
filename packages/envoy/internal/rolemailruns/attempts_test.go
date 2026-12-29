@@ -293,6 +293,13 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			"the end without an answer has not gone again", true,
 		},
 		{
+			"a gap comes while the answer to a message is on its way, and stands behind that message",
+			`{"steps": [{"do": "start"}, {"at": 0.5, "do": "gap", "role": "b"}, {"at": 1, "do": "store", "role": "b", "messages": ["put_off"]}]}`, nil,
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {4500 * time.Millisecond, tellsTheGap}, {14 * time.Second, gives}},
+			[]string{"host answers b1: not now", "host gets a gap of b", "host answers gap b", "host gets b1"},
+			"a gap that it put off before has not come again", false,
+		},
+		{
 			"a newer gap comes while the answer to the older one is on its way",
 			`{"steps": [{"do": "start"}, {"at": 0.5, "do": "gap", "role": "b"}, {"at": 2.6, "do": "gap", "role": "b"}]}`, nil,
 			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, tellsTheGap}, {2800 * time.Millisecond, readsAnew}, {4 * time.Second, tellsTheGap}},
