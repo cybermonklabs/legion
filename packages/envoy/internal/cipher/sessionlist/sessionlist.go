@@ -23,6 +23,7 @@ import (
 type Store struct {
 	Pool   *pgxpool.Pool
 	Schema string
+	Looks  bool
 }
 
 // List is what a session's token may see: the token's project_scope claim as it stands, never its
