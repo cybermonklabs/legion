@@ -594,6 +594,13 @@ No search reads `meaning_vectors` yet.
 The default partition can hold multiple projects and has no HNSW index; a search routed there must use an exact project-filtered scan.
 After a move to another project an owner's vectors stay in the old partition at least until the owner repair, or until a write of their source copies them, so until then an indexed search of the new project does not find them.
 
+Every database login can read the names, bounds and constraints of all tables, and those of a partition hold its project's key.
+So a project that is private, or whose latest privacy preparation is not cancelled, has no partition, and its vectors stand in the default partition.
+The pass that makes the partitions first takes such a project's partition away, in steps that commit on their own, and a later pass goes on from the step where one stopped.
+Between the detach and the last batch, a read of `meaning_vectors` finds only the rows that have moved.
+A pass leaves a partition that it cannot lock within 500 ms for the next one, so the key of a project made private while its graph is built stands in names until that build ends.
+While a release rolls out, a server of a release without this rule can make the partition again; the next pass of a newer server takes it away.
+
 `select progress_at from meaning_vectors_fill;` answers when the fill's row last changed, by a batch, a pause or a resume: a resume that measures the database's load over a past hour reads it first, to tell whether that hour can hold the fill's own batches.
 `progress_at` records changes of the row alone, not the partitions' first graph builds that run once the fill is done, or that a pause lets finish.
 Until the fill first changes after migration `20261221001222`, it holds the time of that migration, which can be later than the last batch.

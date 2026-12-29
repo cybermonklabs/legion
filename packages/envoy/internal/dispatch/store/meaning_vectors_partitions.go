@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -17,19 +18,58 @@ const meaningVectorProjectHasPartition = `exists (
 		  where h.inhparent='public.meaning_vectors'::regclass and n.nspname='public'
 		    and c.relname=public.meaning_vectors_partition_name(p.key))`
 
+// EnsureMeaningVectorPartitions first takes away the partition of each project that is private or whose privacy
+// preparation stands, since every database login can read the names, bounds and constraints of all tables and those of
+// a partition hold its project's key. Then it gives each other project a partition of meaning_vectors. While a
+// partition is taken away, a reader of meaning_vectors finds only the vectors of the project that have moved already.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
-	rows, err := s.Pool.Query(ctx, `select p.key, public.meaning_vectors_partition_name(p.key)
+	if err := s.dropHiddenMeaningVectorPartitions(ctx); err != nil {
+		return err
+	}
+	return s.attachMissingMeaningVectorPartitions(ctx)
+}
+
+func (s *Store) dropHiddenMeaningVectorPartitions(ctx context.Context) error {
+	rows, err := s.Pool.Query(ctx, `select p.key from public.projects p where `+meaningVectorPartitionMustGo+` order by p.key`)
+	if err != nil {
+		return fmt.Errorf("list the meaning vector partitions of hidden projects: %w", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("list the meaning vector partitions of hidden projects: %w", err)
+	}
+	for _, key := range keys {
+		err := s.dropMeaningVectorPartition(ctx, key, dropMeaningVectorPartitionStep)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		switch {
+		case err == nil:
+		case errors.Is(err, ErrMeaningVectorPartitionsBusy), errors.Is(err, ErrProjectKeyNamed):
+			slog.Info("dispatch: meaning vector partition removal stopped; a later pass goes on from there", "project", key, "error", err)
+		default:
+			slog.Error("dispatch: meaning vector partition removal failed", "project", key, "error", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) attachMissingMeaningVectorPartitions(ctx context.Context) error {
+	rows, err := s.Pool.Query(ctx, `select p.key, public.meaning_vectors_partition_name(p.key), `+meaningVectorPartitionStands+`
 		from public.projects p
-		where not `+meaningVectorProjectHasPartition+`
+		where not `+meaningVectorProjectHasPartition+` and not `+projectKeyUnnamed+`
 		order by p.key`)
 	if err != nil {
 		return fmt.Errorf("list missing meaning vector partitions: %w", err)
 	}
-	type project struct{ key, table string }
+	type project struct {
+		key, table string
+		detached   bool
+	}
 	var missing []project
 	for rows.Next() {
 		var p project
-		if err := rows.Scan(&p.key, &p.table); err != nil {
+		if err := rows.Scan(&p.key, &p.table, &p.detached); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan missing meaning vector partitions: %w", err)
 		}
@@ -44,11 +84,18 @@ func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := s.attachMeaningVectorPartition(ctx, p.key, p.table); err != nil {
+		var err error
+		if p.detached {
+			err = s.dropMeaningVectorPartition(ctx, p.key, finishMeaningVectorDropStep)
+		}
+		if err == nil {
+			err = s.attachMeaningVectorPartition(ctx, p.key, p.table)
+		}
+		if err != nil {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			if errors.Is(err, ErrMeaningVectorPartitionsBusy) || ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 				slog.Info("dispatch: meaning vector partition attach timed out", "project", p.key, "error", err)
 			} else {
 				slog.Error("dispatch: meaning vector partition attach failed", "project", p.key, "error", err)
@@ -75,13 +122,14 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 	if !locked {
 		return nil
 	}
-	var attached bool
+	var attached, unnamed bool
 	if err := tx.QueryRow(ctx, `select exists(select 1 from pg_inherits h join pg_class c on c.oid=h.inhrelid
 		join pg_namespace n on n.oid=c.relnamespace where h.inhparent='public.meaning_vectors'::regclass
-		and n.nspname='public' and c.relname=$1)`, table).Scan(&attached); err != nil {
+		and n.nspname='public' and c.relname=$1),
+		coalesce((select `+projectKeyUnnamed+` from public.projects p where p.key=$2), true)`, table, key).Scan(&attached, &unnamed); err != nil {
 		return err
 	}
-	if attached {
+	if attached || unnamed {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `lock table public.meaning_vectors_default in access exclusive mode`); err != nil {
