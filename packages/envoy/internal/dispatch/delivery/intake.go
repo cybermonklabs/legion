@@ -776,10 +776,9 @@ func (a *Attributor) completionHistory(ctx context.Context, waits pageClock, log
 }
 
 func (a *Attributor) storeCompletion(ctx context.Context, pool *store.Pool, repoFull string, number int, fetched FetchedPullRequest, messages []string, mergeEventAt *time.Time) (bool, error) {
-	inputs := attributionInputsFrom(attributionFacts{
-		Repo: repoFull, URL: fetched.URL, Title: fetched.Title, Body: fetched.Body,
-		HeadRef: fetched.HeadRef, CommitMessages: messages,
-	})
+	facts := heldFacts(repoFull, repoFull, fetched.payload)
+	facts.CommitMessages = messages
+	inputs := attributionInputsFrom(facts)
 	inputs.HeadRepo = &fetched.HeadRepo
 	return a.storeCompletedPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: repoFull, Number: number, Title: fetched.Title, URL: fetched.URL, Author: fetched.Author,
