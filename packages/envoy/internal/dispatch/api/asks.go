@@ -152,6 +152,7 @@ type createAskInput struct {
 	Urgency  string             `json:"urgency"`
 	Anchor   *model.AnchorInput `json:"anchor"`
 	AskedOf  *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
+	Under    *string            `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment or a message of the issue."`
 	Actor    *model.Actor       `json:"actor"`
 }
 
@@ -162,12 +163,12 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	var people []string
-	ask, advice, suggestions, ok := s.openAsk(w, r, owner, input, nil, &people)
+	opened, advice, suggestions, ok := s.openAsk(w, r, owner, input, nil, &people)
 	if !ok {
 		return
 	}
 	WriteJSON(w, http.StatusCreated, withSuggestions(askMentionResponse{
-		shapedAsk: newShapedAsk(ask, wantsDisplayTrees(r)), People: people,
+		shapedAsk: newShapedAsk(opened.Ask, wantsDisplayTrees(r)), People: people, Under: opened.under,
 	}, advice, suggestions))
 }
 
@@ -189,41 +190,46 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 	})
 }
 
+type openedAsk struct {
+	model.Ask
+	under string
+}
+
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, people *[]string,
-) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool) {
+) (openedAsk, *writeAdvice, *displaymodel.Suggestions, bool) {
 	for index := range input.Options {
 		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
 		input.Options[index].Description = pmdoc.LineFeeds(input.Options[index].Description)
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	kind, err := normalizeAskKind(input.Kind)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	if err := validateAskInputLength(input.Question, "question"); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	input.Question = lineending.ToLF(input.Question)
 	if err := validateAskQuestion(input.Question); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	if input.Options == nil {
 		input.Options = []model.AskOption{}
 	}
 	if err := validateAskOptions(input.Options); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	if err := validateAskWording(input.Question, input.Options); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	multiple := false
 	if input.Multiple != nil {
@@ -232,7 +238,7 @@ func (s *server) openAsk(
 	urgency, err := normalizeAskUrgency(input.Urgency)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	var askedOf *string
 	if input.AskedOf != nil {
@@ -245,21 +251,31 @@ func (s *server) openAsk(
 		})
 		if err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
+			return openedAsk{}, nil, nil, false
 		}
 		askedOf = &canonical
 	}
 
+	if err := askUnderInput(owner, input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return openedAsk{}, nil, nil, false
+	}
+	var reader model.Actor
+	if input.Under != nil {
+		if reader, ok = s.underReader(w, r); !ok {
+			return openedAsk{}, nil, nil, false
+		}
+	}
 	if owner.IssueKey != nil {
 		if err := s.refuseMissingIssueOnPool(r.Context(), *owner.IssueKey); err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
+			return openedAsk{}, nil, nil, false
 		}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
@@ -267,14 +283,19 @@ func (s *server) openAsk(
 	status, err := s.requireOpenOwnerStatus(r.Context(), tx, owner)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
+	}
+	place, err := askUnderPlace(r.Context(), tx, reader, deref(owner.IssueKey), input.Under)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return openedAsk{}, nil, nil, false
 	}
 	var ask model.Ask
 	var issueSpec *string
 	if err := tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).
 		Scan(&ask.ID, &ask.CreatedAt, &issueSpec); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	rowID := ask.ID
 	var waitingOnPerson string
@@ -282,7 +303,7 @@ func (s *server) openAsk(
 		waitingOnPerson, err = askWaitingOnPerson(r.Context(), tx, owner, askedOf)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
+			return openedAsk{}, nil, nil, false
 		}
 	}
 	var advice *writeAdvice
@@ -294,31 +315,31 @@ func (s *server) openAsk(
 	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, docs.MarkAsk, rowID, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 
 	options, err := encodeJSON(input.Options)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	author, err := encodeJSON(actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	var anchorJSON any
 	if anchor != nil {
 		anchorJSON, err = encodeJSON(anchor)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
+			return openedAsk{}, nil, nil, false
 		}
 	}
 	project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	var anchorArtifact *string
 	if anchor != nil {
@@ -327,17 +348,17 @@ func (s *server) openAsk(
 	places, err := graphstore.ReadAskPlaces(r.Context(), tx, anchorArtifact, owner.ArtifactID, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	nodes, facts, marked := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
 	nodes[0] = graphstore.Created(nodes[0])
-	askNode := graphstore.PlanUncaused(nodes, facts)
+	askNode := graphstore.PlanUncaused(nodes, append(facts, place.tuples(graphstore.KindAsk, rowID, actor, ask.CreatedAt)...))
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, askNode)
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, marked)
 	if err := queueExec(ledger, `
@@ -345,14 +366,14 @@ func (s *server) openAsk(
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress, askedOf); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	if err := queuePersonMentions(r.Context(), tx, ledger, inbox.MentionWrite{
 		ThreadID: rowID, Kind: "ask", ItemKind: "ask", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
 		ID: rowID, At: ask.CreatedAt, Author: actor, Question: true,
 	}, bodyPersonMentions(input.Question, s.deps.Origins), nil, people); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	follow := asks.PlanFollowNewAsk(rowID, actor, ask.CreatedAt)
 	var followed graphstore.Uncaused
@@ -362,7 +383,7 @@ func (s *server) openAsk(
 		return err
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	ask.IssueKey = owner.IssueKey
 	ask.ArtifactID = owner.ArtifactID
@@ -379,29 +400,29 @@ func (s *server) openAsk(
 		ask.AnchorArtifact, err = s.loadAskAnchorArtifact(r.Context(), tx, anchor.ArtifactID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
+			return openedAsk{}, nil, nil, false
 		}
 	}
 	askChanges, err := s.queueNewAskReferences(r.Context(), tx, ledger, ask)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	appended := []*model.Event{}
 	if snapshot != nil {
 		snapshotEvent, err := s.commitArtifactVersionEvent(ledger, owner, actor, anchor.ArtifactID, artifactName, *snapshot, nil)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
+			return openedAsk{}, nil, nil, false
 		}
 		appended = append(appended, snapshotEvent)
 	}
-	event, err := s.queueLoggedEvent(ledger, owner.event(
-		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges, refs.AskScopeOf(ask, deref(issueSpec))),
-	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
+	payload := model.NewAskEventPayload(ask, askChanges, refs.AskScopeOf(ask, deref(issueSpec)))
+	payload.Under = place.address()
+	event, err := s.queueLoggedEvent(ledger, owner.event("ask.opened", actor, payload), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
@@ -409,13 +430,13 @@ func (s *server) openAsk(
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	ask.WaitingOnPerson = waitingOnPerson
 	appended = append(appended, event)
 	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return openedAsk{}, nil, nil, false
 	}
 	ask.OpenedEventID = &event.ID
 	s.publish(r.Context(), appendedEvents(appended...)...)
@@ -429,7 +450,7 @@ func (s *server) openAsk(
 	suggestions := s.relatedCheckOf(r, relatedInput{
 		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
 	})
-	return ask, advice, suggestions, true
+	return openedAsk{Ask: ask, under: place.address()}, advice, suggestions, true
 }
 
 type editAskInput struct {
