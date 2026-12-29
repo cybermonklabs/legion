@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/dispatch/api/edit_time_measure_hooks_test.go b/packages/envoy/internal/dispatch/api/edit_time_measure_hooks_test.go
+index cf932c0..bb2df13 100644
+--- a/packages/envoy/internal/dispatch/api/edit_time_measure_hooks_test.go
++++ b/packages/envoy/internal/dispatch/api/edit_time_measure_hooks_test.go
+@@ -413,6 +413,7 @@ func placesOf(t *testing.T, state []byte) editPlaces {
+ 		places.change = appendPlace(places.change, editPlacesWanted, markdown, block, !isList(at-1) && !isList(at+1))
+ 		if isList(at) && len(block.Children[0].Children) == 1 {
+ 			places.inAList = appendPlace(places.inAList, editsInACell, markdown, block.Children[0].Children[0], true)
++			places.inAList[len(places.inAList)-1].block = block.ID()
+ 		}
+ 	}
+ 	places.own = places.change[:min(editsInACell, len(places.change))]
+@@ -439,7 +440,7 @@ func rowPlaces(t *testing.T, markdown string, table *pmdoc.Node) editPlaces {
+ 				t.Fatalf("encode the paragraph of a cell: %v", err)
+ 			}
+ 			token := fmt.Sprintf("sha256:%x", sha256.Sum256(encoded))
+-			places.change = append(places.change, editPlace{block: paragraph.ID(), unlistedToken: token, phrase: phrase})
++			places.change = append(places.change, editPlace{block: table.ID(), unlistedToken: token, phrase: phrase})
+ 		}
+ 		if len(places.change) == editPlacesWanted {
+ 			break
