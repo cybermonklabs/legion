@@ -1,9 +1,8 @@
 kind: Fixed
 body: |-
-  JSON readers for secrets-broker request bodies, signed-record values and listener Dispatch frames
-  refuse non-whitespace after the value. `/api/v2` refuses bodies whose members cannot be decoded
-  before checking member-dependent permissions. Delegated requests with an empty optional body
-  still meet their operation's member and state rules.
+  The secrets broker's general and container JSON body readers, signed-record value reader and
+  listener Dispatch-frame reader refuse non-whitespace after the value. `/api/v2` refuses bodies
+  whose members cannot be decoded before checking member-dependent permissions.
 time: 2026-12-29T06:45:00Z
 custom:
   Issue: INFRA-7328
