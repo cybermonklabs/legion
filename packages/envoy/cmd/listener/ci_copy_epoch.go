@@ -145,6 +145,9 @@ type epochWitness struct {
 // stale epoch and the newer one when an answer was stale, and 0, 0 otherwise.
 func (w *epochWitness) saw(epoch int64, sent time.Time) (stale, newer int64) {
 	if epoch <= 0 {
+		w.mu.Lock()
+		w.newest, w.sent = 0, time.Time{}
+		w.mu.Unlock()
 		return 0, 0
 	}
 	w.mu.Lock()
