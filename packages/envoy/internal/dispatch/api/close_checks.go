@@ -269,14 +269,15 @@ type closeCheckRead struct {
 }
 
 type closeRun struct {
-	live          *liveFacts
-	blocks        []displaymodel.CheckBlock
-	answers       map[string]string
-	storedAnswers map[string]string
-	words         checkWordsMemo
-	discovers     bool
-	keys          closeKeySet
-	commits       []string
+	live       *liveFacts
+	blocks     []displaymodel.CheckBlock
+	answers    map[string]string
+	storedView *delivery.CloseFacts
+	observed   storedDecision
+	words      checkWordsMemo
+	discovers  bool
+	keys       closeKeySet
+	commits    []string
 }
 
 func (run *closeRun) queries(edit *delivery.CloseBasisEdit, copies closeCopies) delivery.CloseFactQueries {
@@ -359,6 +360,9 @@ func (s *server) runCloseChecks(ctx context.Context, pool *store.Pool, key strin
 		read.run.answers[check.BlockID] = check.PassStands.Answer
 	}
 	prepared := s.prepareCloseRun(ctx, pool, key, read)
+	if prepared == nil && read.refusal != nil && read.run.storedView != nil {
+		read.run.observed, prepared = s.decideFromStorage(ctx, pool, key, read, *read.run.storedView, read.run.keys, read.run.live.observed)
+	}
 	flushed = read.run.live.requestOf(ctx).flushWholeReads(ctx, pool)
 	read.storedShared = read.run.live.storedShared
 	return flushed, prepared
@@ -448,12 +452,12 @@ func (s *server) prepareCloseRun(ctx context.Context, q queryer, key string, rea
 		for {
 			var misses closeMisses
 			for index, view := range views {
-				decided, err := s.decideFromStorage(ctx, q, key, read, view, asked)
+				decided, err := s.decideFromStorage(ctx, q, key, read, view, asked, nil)
 				if err != nil {
 					return err
 				}
 				if index == 0 {
-					run.storedAnswers = decided.answers
+					run.storedView = &views[index]
 				}
 				run.keys.add(decided.wanted)
 				misses.add(decided.misses)
@@ -510,6 +514,7 @@ func (s *server) fillCloseMisses(ctx context.Context, key string, read *closeChe
 
 type storedDecision struct {
 	answers map[string]string
+	reasons map[string]string
 	wanted  closeKeySet
 	misses  closeMisses
 }
@@ -518,10 +523,15 @@ func (d storedDecision) agrees(answers map[string]string) bool {
 	return maps.Equal(d.answers, answers)
 }
 
-func (s *server) decideFromStorage(ctx context.Context, q queryer, key string, read *closeCheckRead, view delivery.CloseFacts, asked closeKeySet) (storedDecision, error) {
+func (d storedDecision) decidesAs(other storedDecision) bool {
+	return maps.Equal(d.answers, other.answers) && maps.Equal(d.reasons, other.reasons)
+}
+
+func (s *server) decideFromStorage(ctx context.Context, q queryer, key string, read *closeCheckRead, view delivery.CloseFacts, asked closeKeySet,
+	observed map[delivery.CloseBranchQuery]delivery.BranchAnswer) (storedDecision, error) {
 	run := read.run
 	facts := newStoredFacts(key, view, asked, &read.copies, s.resultsNow())
-	facts.discovers = run.discovers
+	facts.discovers, facts.observed = run.discovers, observed
 	facts.server, facts.q = s, q
 	reader := newReader(s, noCommitNamed, facts, map[string]repositoryAnswer{})
 	reader.words, reader.asked = run.words, &closeKeySet{}
@@ -529,32 +539,34 @@ func (s *server) decideFromStorage(ctx context.Context, q queryer, key string, r
 	if _, err := s.decideChecks(ctx, reader, key, blocks, nil); err != nil {
 		return storedDecision{}, err
 	}
-	answers := make(map[string]string, len(blocks))
+	answers, reasons := make(map[string]string, len(blocks)), make(map[string]string, len(blocks))
 	for _, block := range blocks {
-		answers[block.BlockID] = block.PassStands.Answer
+		answers[block.BlockID], reasons[block.BlockID] = block.PassStands.Answer, closeCheckReason(block)
 	}
-	return storedDecision{answers: answers, wanted: *reader.asked, misses: facts.misses}, nil
+	return storedDecision{answers: answers, reasons: reasons, wanted: *reader.asked, misses: facts.misses}, nil
 }
 
 func (s *server) decideCloseAgain(ctx context.Context, q queryer, key string, read *closeCheckRead, snapshot delivery.CloseSnapshot) error {
 	if !snapshot.Found {
 		return errStaleCloseChecks
 	}
-	stored, err := s.decideFromStorage(ctx, q, key, read, snapshot.Stored, read.run.keys)
+	stored, err := s.decideFromStorage(ctx, q, key, read, snapshot.Stored, read.run.keys, nil)
 	if err != nil {
 		return err
 	}
-	want := read.run.answers
 	if read.refusal != nil {
-		want = read.run.storedAnswers
-	}
-	if !stored.agrees(want) {
-		return errStaleCloseChecks
-	}
-	if read.refusal != nil || snapshot.Proposed == nil || !hasMergedCloseHead(snapshot.Proposed.Heads) {
+		if !stored.decidesAs(read.run.observed) {
+			return errStaleCloseChecks
+		}
 		return nil
 	}
-	proposed, err := s.decideFromStorage(ctx, q, key, read, *snapshot.Proposed, read.run.keys)
+	if !stored.agrees(read.run.answers) {
+		return errStaleCloseChecks
+	}
+	if snapshot.Proposed == nil || !hasMergedCloseHead(snapshot.Proposed.Heads) {
+		return nil
+	}
+	proposed, err := s.decideFromStorage(ctx, q, key, read, *snapshot.Proposed, read.run.keys, nil)
 	if err != nil {
 		return err
 	}
