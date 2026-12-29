@@ -1,7 +1,9 @@
 kind: Changed
 body: |-
   The daemon module pins ygo at `v1.55.1-legion.35`, the same version as
-  Envoy. Existing name-based room closes keep their default behavior.
-time: 2026-12-25T14:08:07Z
+  Envoy, in place of `v1.55.1-legion.33`. `v1.55.1-legion.35` contains every
+  member of `v1.55.1-legion.33`. Existing name-based room closes keep their
+  default behavior.
+time: 2026-12-29T14:06:14Z
 custom:
   Issue: INFRA-9179
