@@ -356,7 +356,9 @@ export class TranscriptRows {
   readonly #rows: TranscriptRow[] = [];
   readonly #bySlot = new Map<string, TranscriptRow>();
   #unsorted = false;
-  #byTie: Map<string, TranscriptRow> | undefined;
+  readonly #added: TranscriptRow[] = [];
+  readonly #byTie = new Map<string, TranscriptRow>();
+  #tied = 0;
 
   add(key: string, at: number, position: number): void {
     const held = this.#bySlot.get(key);
@@ -369,7 +371,7 @@ export class TranscriptRows {
     if (last !== undefined && compareHistory(last, row) > 0) this.#unsorted = true;
     this.#rows.push(row);
     this.#bySlot.set(key, row);
-    this.#byTie?.set(historyTie(row), row);
+    this.#added.push(row);
   }
 
   move(key: string, at: number): void {
@@ -384,8 +386,15 @@ export class TranscriptRows {
     this.#rows.splice(firstAtOrAfter(this.#rows, row), 0, row);
   }
 
+  tieNext(): boolean {
+    const row = this.#added[this.#tied];
+    if (row === undefined) return false;
+    this.#byTie.set(historyTie(row), row);
+    this.#tied += 1;
+    return true;
+  }
+
   positionOfTie(tie: string): number | undefined {
-    this.#byTie ??= new Map(this.#rows.map((row) => [historyTie(row), row]));
     return this.#byTie.get(tie)?.position;
   }
 

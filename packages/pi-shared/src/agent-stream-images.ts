@@ -20,7 +20,19 @@ export interface ImagePlace {
   readonly offset: number;
 }
 
-export type MintImageCursor = (tie: string, part: number, data: string) => string;
+export type MintImageCursor = (tie: string, part: number, digest: string) => string;
+
+interface CheckedData {
+  readonly data: string;
+  digest?: string;
+}
+
+interface ImageCheck {
+  readonly source: string;
+  readonly checked: CheckedData | undefined;
+}
+
+const checks = new WeakMap<object, ImageCheck>();
 
 export interface ListedImages {
   readonly images?: readonly AgentStreamImage[];
@@ -81,7 +93,23 @@ function paddedBase64(data: string): string | undefined {
     : undefined;
 }
 
-function inlineImage(raw: unknown): { readonly data: string; readonly mimeType: string } | null {
+function checkedData(raw: { readonly data: string }): CheckedData | undefined {
+  const known = checks.get(raw);
+  if (known?.source === raw.data) return known.checked;
+  const data = paddedBase64(raw.data);
+  const checked = data === undefined ? undefined : { data };
+  checks.set(raw, { checked, source: raw.data });
+  return checked;
+}
+
+function digestOf(checked: CheckedData): string {
+  checked.digest ??= imageDigest(checked.data);
+  return checked.digest;
+}
+
+function inlineImage(
+  raw: unknown
+): { readonly checked: CheckedData; readonly mimeType: string } | null {
   if (!isImagePart(raw) || !("mimeType" in raw)) return null;
   const { mimeType } = raw;
   if (
@@ -92,13 +120,13 @@ function inlineImage(raw: unknown): { readonly data: string; readonly mimeType: 
   ) {
     return null;
   }
-  const data = paddedBase64(raw.data);
-  return data === undefined ? null : { data, mimeType };
+  const checked = checkedData(raw);
+  return checked === undefined ? null : { checked, mimeType };
 }
 
 function dataOf(raw: unknown, digest: string): string | undefined {
-  const data = inlineImage(raw)?.data;
-  return data !== undefined && imageDigest(data) === digest ? data : undefined;
+  const checked = inlineImage(raw)?.checked;
+  return checked !== undefined && digestOf(checked) === digest ? checked.data : undefined;
 }
 
 export function imageData(
@@ -126,13 +154,13 @@ export function listImages(
   content.forEach((raw: unknown, part) => {
     if (!isImagePart(raw)) return;
     const inline = images.length === AGENT_STREAM_LIMITS.images ? null : inlineImage(raw);
-    const cursor = inline === null ? undefined : mint?.(tie, part, inline.data);
+    const cursor = inline === null ? undefined : mint?.(tie, part, digestOf(inline.checked));
     if (inline === null || cursor === undefined) {
       omitted += 1;
       return;
     }
     images.push({
-      bytes: Buffer.byteLength(inline.data, "base64"),
+      bytes: Buffer.byteLength(inline.checked.data, "base64"),
       cursor,
       mimeType: inline.mimeType,
     });

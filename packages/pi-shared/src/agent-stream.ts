@@ -64,7 +64,6 @@ import {
   type ImagePlace,
   imageCursor,
   imageData,
-  imageDigest,
   imagePiece,
   isImageCursor,
   listImages,
@@ -1942,8 +1941,7 @@ export class AgentStreamPublisher {
 
   #images(history: AttachedHistory | undefined): MintImageCursor | undefined {
     if (history === undefined) return undefined;
-    return (tie, part, data) =>
-      imageCursor(history.secret, { digest: imageDigest(data), offset: 0, part, tie });
+    return (tie, part, digest) => imageCursor(history.secret, { digest, offset: 0, part, tie });
   }
 
   #heldByTie(tie: string): RingEntry | undefined {
@@ -1978,7 +1976,14 @@ export class AgentStreamPublisher {
     transcript: AgentStreamHistoryRead<M, Body>
   ): Promise<string | undefined> {
     const index = await this.#indexed(history, transcript.messages, transcript.positionOf);
-    const position = index?.rows.positionOfTie(place.tie);
+    if (index === undefined) return undefined;
+    const slice = new LoopSlice();
+    while (index.rows.tieNext()) {
+      if (!slice.spent) continue;
+      await slice.next();
+      if (this.#attachedHistory() !== history || !this.watched) return undefined;
+    }
+    const position = index.rows.positionOfTie(place.tie);
     const raw = position === undefined ? undefined : transcript.messages[position];
     if (raw === undefined) return undefined;
     return transcript.withMessageBodies(async (materialize) => {
