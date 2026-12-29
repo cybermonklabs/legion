@@ -3136,7 +3136,6 @@ function installRelay(
       stopped: undefined,
     }
     vars.relay = owner
-    consumer.adoptFollows(topics)
     subscribeRelay(owner)
   }
 
