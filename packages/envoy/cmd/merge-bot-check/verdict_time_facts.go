@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -27,7 +28,8 @@ func labelGitHubMoment(at time.Time, skew time.Duration, bounded bool) labelMome
 
 type labelTimelineEvent struct {
 	moment               labelMoment
-	name                 string
+	name, actorLogin     string
+	actorAppID           int64
 	add, app, maybeHuman bool
 }
 
@@ -84,11 +86,18 @@ func labelTimeline(p *dayPull, day, end time.Time, expected map[labelPopulationK
 		if e.Label != nil {
 			name = e.Label.Name
 		}
-		evidence = append(evidence, labelTimelineEvent{
+		event := labelTimelineEvent{
 			moment: labelGitHubMoment(e.CreatedAt, labelGitHubProcessSkew, true), name: name,
 			add: e.Event == "labeled", app: e.App != nil && e.App.ID == labelWriterAppID,
 			maybeHuman: e.App == nil || e.App.ID <= 0,
-		})
+		}
+		if e.Actor != nil {
+			event.actorLogin = e.Actor.Login
+		}
+		if e.App != nil {
+			event.actorAppID = e.App.ID
+		}
+		evidence = append(evidence, event)
 	}
 	if len(expected) != 0 {
 		return nil, false
@@ -167,6 +176,45 @@ func labelKnownCloser(row journalRow, others []journalRow) (closer time.Time, co
 	return closer, false
 }
 
+type labelAttribution struct {
+	Name, Login string
+	AppID       int64
+}
+
+func labelAttributionsCompatible(source, event labelAttribution) bool {
+	switch {
+	case source.Name != "" && event.Name != "" && !strings.EqualFold(source.Name, event.Name):
+		return false
+	case source.AppID > 0 && event.AppID > 0:
+		return source.AppID == event.AppID
+	case source.AppID == 0 && event.AppID == 0 &&
+		source.Login != "" && event.Login != "" && !strings.EqualFold(source.Login, "ghost") && !strings.EqualFold(event.Login, "ghost"):
+		return strings.EqualFold(source.Login, event.Login)
+	default:
+		return true
+	}
+}
+
+func labelTriggerCandidates(row journalRow, rows []journalRow, event labelTimelineEvent) (compatible, missing bool) {
+	kind := "unlabeled"
+	if event.add {
+		kind = "labeled"
+	}
+	attribution := labelAttribution{Name: event.name, Login: event.actorLogin, AppID: event.actorAppID}
+	for _, source := range rows {
+		if source.DecidedAt == nil || !source.DecidedAt.Equal(*row.DecidedAt) || source.Number != row.Number || source.Source != "github" || source.Kind != kind {
+			continue
+		}
+		candidate := labelAttribution{Name: source.LabelName, Login: source.ActorLogin, AppID: source.ActorAppID}
+		if labelAttributionsCompatible(candidate, attribution) {
+			compatible = true
+		} else {
+			missing = true
+		}
+	}
+	return compatible, missing || !compatible
+}
+
 func labelUnmatchedWrites(rows []labelWrite, pulls map[int]*dayPull, day, end time.Time) (attempts int, unmatched, unread []labelWrite) {
 	for _, row := range rows {
 		if !within(row.WrittenAt, day, end) {
@@ -181,18 +229,28 @@ func labelUnmatchedWrites(rows []labelWrite, pulls map[int]*dayPull, day, end ti
 			unread = append(unread, row)
 			continue
 		}
-		if !slices.ContainsFunc(p.IssueEvents, func(e issueEvent) bool {
-			if e.App != nil && e.App.ID > 0 && e.App.ID != labelWriterAppID || e.CreatedAt.IsZero() ||
-				e.Label != nil && e.Label.Name != "" && e.Label.Name != heldLabel {
-				return false
-			}
-			if e.Event != "labeled" && e.Event != "unlabeled" || (row.Action == "add") != (e.Event == "labeled") {
-				return false
-			}
-			return !labelGitHubMoment(e.CreatedAt, labelGitHubDatabaseSkew, true).first.After(row.WrittenAt)
-		}) {
+		if !slices.ContainsFunc(p.IssueEvents, func(e issueEvent) bool { return labelAttemptCandidate(row, e) }) {
 			unmatched = append(unmatched, row)
 		}
 	}
 	return attempts, unmatched, unread
+}
+
+func labelAttemptCandidate(row labelWrite, event issueEvent) bool {
+	if row.Outcome != "written" && row.Outcome != "unknown" || row.Action != "add" && row.Action != "remove" {
+		return false
+	}
+	if event.App != nil && event.App.ID > 0 && event.App.ID != labelWriterAppID || event.CreatedAt.IsZero() ||
+		event.Label != nil && event.Label.Name != "" && event.Label.Name != heldLabel {
+		return false
+	}
+	if event.Event != "labeled" && event.Event != "unlabeled" || (row.Action == "add") != (event.Event == "labeled") {
+		return false
+	}
+	if sent := row.SentAt; sent != nil && !sent.IsZero() && !sent.After(row.WrittenAt.Add(labelProcessDatabaseSkew)) &&
+		(row.DecidedAt == nil || !row.DecidedAt.After(*sent)) &&
+		labelGitHubMoment(event.CreatedAt, labelGitHubProcessSkew, true).last.Before(*sent) {
+		return false
+	}
+	return row.Outcome == "unknown" || !labelGitHubMoment(event.CreatedAt, labelGitHubDatabaseSkew, true).first.After(row.WrittenAt)
 }

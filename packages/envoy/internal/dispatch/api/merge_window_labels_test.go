@@ -70,6 +70,35 @@ func TestMergeWindowLabelsRouteAnswersTheRepositorysWritesOfTheDayOldestFirst(t 
 	}
 }
 
+func TestMergeWindowLabelsRouteAnswersOptionalAttemptEvidence(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	seedPeople(t, db, "alice")
+	seedExec(t, db, "label attempts", `insert into merge_window_label_writes
+		(repo, number, head, action, written_at, outcome, decided_at, sent_at, pass_id) values
+		('acme/widgets', 7, 'h7', 'add', '2026-12-07T12:00:03Z', 'unknown', '2026-12-07T12:00:00Z', '2026-12-07T12:00:01Z', 42),
+		('acme/widgets', 7, 'h7', 'remove', '2026-12-07T12:05:03Z', 'written', null, '2026-12-07T12:05:01Z', null),
+		('acme/widgets', 7, 'h7', 'add', '2026-12-07T12:10:03Z', 'failed', null, null, null)`)
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-window/labels?repo=acme/widgets&day=2026-12-07", nil, "alice")
+	var body struct {
+		Writes []map[string]json.RawMessage `json:"writes"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); response.Code != http.StatusOK || err != nil || len(body.Writes) != 3 {
+		t.Fatalf("read label attempts: %d %s (%v)", response.Code, response.Body, err)
+	}
+	for i, want := range [][3]string{
+		{`"2026-12-07T12:00:00Z"`, `"2026-12-07T12:00:01Z"`, `42`},
+		{``, `"2026-12-07T12:05:01Z"`, ``},
+		{},
+	} {
+		for j, name := range []string{"decided_at", "sent_at", "pass_id"} {
+			if got := string(body.Writes[i][name]); got != want[j] {
+				t.Errorf("attempt %d's %s = %q; want %q", i, name, got, want[j])
+			}
+		}
+	}
+}
+
 func TestMergeWindowLabelsRouteRefusesAsTheMergeBotDayReads(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)

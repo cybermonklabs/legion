@@ -20,12 +20,13 @@ import (
 const labelStall = 30 * time.Second
 
 type heldLabels struct {
-	h        *mergewindowtest.Harness
-	mu       sync.Mutex
-	writes   []string
-	refusing bool
-	stalled  bool
-	late     bool
+	h            *mergewindowtest.Harness
+	mu           sync.Mutex
+	writes       []string
+	refusing     bool
+	stalled      bool
+	late         bool
+	beforeAnswer func()
 }
 
 func (l *heldLabels) AddHeld(ctx context.Context, repo string, number int) ([]string, error) {
@@ -41,6 +42,9 @@ func (l *heldLabels) write(ctx context.Context, repo string, number int, action 
 	l.writes = append(l.writes, fmt.Sprintf("%s %s #%d", action, repo, number))
 	refusing, stalled, late := l.refusing, l.stalled, l.late
 	l.mu.Unlock()
+	if l.beforeAnswer != nil {
+		l.beforeAnswer()
+	}
 	unanswered := func() ([]string, error) {
 		select {
 		case <-ctx.Done():
@@ -128,6 +132,101 @@ func requireJournalledLabelWrite(t *testing.T, r *verdictRig, number int, action
 	}
 	if got != action || gotOutcome != outcome || head == "" {
 		t.Fatalf("#%d's last label write is %s (%s) at %q; want %s, %s, at its head", number, got, gotOutcome, head, action, outcome)
+	}
+}
+
+func TestMergeWindowLabelAttemptsLinkOnlyToTheDecisionThatSentThem(t *testing.T) {
+	t.Parallel()
+	r, labels := gatedRig(t)
+	r.issue("ACME-1", "ACME", 1, "A")
+	r.issue("ACME-2", "ACME", 2, "M")
+	r.open(1, "ACME-1", true, "s.txt")
+	r.open(2, "ACME-2", true, "s.txt")
+	called := make(chan time.Time, 8)
+	labels.beforeAnswer = func() {
+		called <- r.h.Clock.Now().Truncate(time.Microsecond)
+		r.h.Clock.Advance(time.Second)
+	}
+	var passStarted time.Time
+	pass := func(read bool) {
+		passStarted = r.h.Clock.Now().Truncate(time.Microsecond)
+		r.pass(read)
+	}
+	check := func(attempt int, outcome string, withDecision bool) {
+		t.Helper()
+		var decidedAt, passDecidedAt *time.Time
+		var sentAt time.Time
+		var passID *int64
+		var verdict *string
+		var gotOutcome string
+		if err := r.h.Store.Pool.QueryRow(t.Context(), `select w.decided_at, w.sent_at, w.pass_id, p.decided_at, d.verdict, w.outcome
+			from merge_window_label_writes w
+			left join merge_window_decision_passes p on p.pass_id=w.pass_id and p.repo=w.repo
+			left join merge_window_pass_decisions d on d.pass_id=p.pass_id and d.number=w.number and d.head=w.head
+			where w.repo=$1 and w.number=2 order by w.id desc limit 1`, mergewindowtest.Repo).
+			Scan(&decidedAt, &sentAt, &passID, &passDecidedAt, &verdict, &gotOutcome); err != nil {
+			t.Fatalf("read attempt %d: %v", attempt, err)
+		}
+		select {
+		case entered := <-called:
+			if sentAt.Before(passStarted) || sentAt.After(entered) || !sentAt.Before(r.h.Clock.Now()) {
+				t.Fatalf("attempt %d: sent_at %v outside [%v, %v], clock now %v", attempt, sentAt, passStarted, entered, r.h.Clock.Now())
+			}
+		default:
+			t.Fatalf("attempt %d did not call the label writer", attempt)
+		}
+		if gotOutcome != outcome {
+			t.Fatalf("attempt %d: got %q, want %q", attempt, gotOutcome, outcome)
+		}
+		if withDecision {
+			if decidedAt == nil || passID == nil || passDecidedAt == nil || !decidedAt.Equal(*passDecidedAt) ||
+				sentAt.Before(*decidedAt) || verdict == nil || *verdict != "held" {
+				t.Fatalf("attempt %d: origin time %v, pass %v, pass time %v, verdict %v", attempt, decidedAt, passID, passDecidedAt, verdict)
+			}
+		} else if decidedAt != nil || passID != nil {
+			t.Fatalf("attempt %d: recorded-state retry or cleanup got origin %v and pass %v", attempt, decidedAt, passID)
+		}
+	}
+	labels.refuse(true)
+	pass(true)
+	requireWrites(t, "the evaluated attempt", labels, "add "+mergewindowtest.Repo+" #2")
+	check(1, "failed", true)
+	labels.refuse(false)
+	pass(false)
+	requireWrites(t, "recorded-state retry", labels, "add "+mergewindowtest.Repo+" #2")
+	check(2, "written", false)
+	r.h.Evaluator.CIGate = nil
+	pass(false)
+	requireWrites(t, "cleanup", labels, "remove "+mergewindowtest.Repo+" #2")
+	check(3, "written", false)
+}
+
+func TestMergeWindowLabelAttemptSurvivesDecisionRollback(t *testing.T) {
+	t.Parallel()
+	r, labels := gatedRig(t)
+	r.issue("ACME-1", "ACME", 1, "A")
+	r.issue("ACME-2", "ACME", 2, "M")
+	r.open(1, "ACME-1", true, "s.txt")
+	r.open(2, "ACME-2", true, "s.txt")
+	r.h.Exec(`create function refuse_pass_commit() returns trigger language plpgsql as $$
+		begin raise exception 'refuse the settlement at commit'; end $$;
+		create constraint trigger refuse_pass_commit after insert on merge_window_decision_passes
+		deferrable initially deferred for each row execute function refuse_pass_commit()`)
+	r.pass(true)
+	requireWrites(t, "failed settlement", labels, "add "+mergewindowtest.Repo+" #2")
+	var recorded, sent bool
+	var passID *int64
+	var outcome string
+	if err := r.h.Store.Pool.QueryRow(t.Context(), `select decided_at is not null, sent_at >= decided_at, pass_id, outcome
+		from merge_window_label_writes where repo=$1 and number=2`, mergewindowtest.Repo).
+		Scan(&recorded, &sent, &passID, &outcome); err != nil || !recorded || !sent || passID != nil || outcome != "written" {
+		t.Fatalf("attempt after rollback: decision time %t, send order %t, pass %v, outcome %s, error %v", recorded, sent, passID, outcome, err)
+	}
+	for _, table := range []string{"merge_window_decisions", "merge_window_decision_inputs", "merge_window_decision_passes", "merge_window_pass_decisions"} {
+		var count int
+		if err := r.h.Store.Pool.QueryRow(t.Context(), "select count(*) from "+table).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s survived rollback: %d rows, %v", table, count, err)
+		}
 	}
 }
 

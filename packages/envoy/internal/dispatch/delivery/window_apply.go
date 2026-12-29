@@ -143,6 +143,17 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return malformed(err)
 		}
 		p = windowPullRequestFields(event)
+		if event.Action == "labeled" || event.Action == "unlabeled" {
+			var attribution struct {
+				Label struct{ Name string }
+				App   struct{ ID int64 } `json:"performed_via_github_app"`
+			}
+			_ = json.Unmarshal(body.Raw, &attribution)
+			p["label_name"] = attribution.Label.Name
+			if attribution.App.ID > 0 {
+				p["actor_app_id"] = strconv.FormatInt(attribution.App.ID, 10)
+			}
+		}
 	case "pull_request_review":
 		event, err := githubbody.ReviewOf(body)
 		if err != nil {

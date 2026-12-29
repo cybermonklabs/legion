@@ -45,6 +45,7 @@ go_library(
         "verdict_time_collect.go",
         "verdict_time_facts.go",
         "verdict_time_label.go",
+        "verdict_time_passes.go",
         "verdict_time_population.go",
         "verdict_time_rate.go",
         "verdict_time_rules.go",
@@ -123,6 +124,7 @@ go_test(
         "verdict_time_simulator_test.go",
         "verdict_time_soundness_test.go",
         "verdict_time_test.go",
+        "verdict_time_writer_test.go",
         "writer_test.go",
     ],
     data = glob(["testdata/**"]) + [

@@ -71,6 +71,39 @@ func TestMergeWindowJournalPruneDeletesOldRowsOfEveryRepository(t *testing.T) {
 	}
 }
 
+func TestMergeWindowJournalPruneRemovesWholeExpiredDecisionPasses(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	database := storetest.Open(t)
+	ctx := t.Context()
+	now := time.Now()
+	for _, sample := range []struct {
+		input      string
+		recordedAt time.Time
+	}{
+		{"expired", now.Add(-31 * 24 * time.Hour)},
+		{"retained", now.Add(-29 * 24 * time.Hour)},
+	} {
+		if _, err := database.Pool.Exec(ctx, `with pass as (
+			insert into merge_window_decision_passes (repo,input,decided_at,recorded_at,decision_count)
+			values ('acme/widgets',$1,$2,$2,1) returning pass_id
+		)
+		insert into merge_window_pass_decisions (pass_id,number,head,verdict)
+		select pass_id,7,'h7','free' from pass`, sample.input, sample.recordedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := mergewindow.PruneJournal(ctx, database.Pool, now); err != nil {
+		t.Fatal(err)
+	}
+	var headers, decisions int
+	var kept string
+	if err := database.Pool.QueryRow(ctx, `select count(*), min(input), (select count(*) from merge_window_pass_decisions)
+		from merge_window_decision_passes`).Scan(&headers, &kept, &decisions); err != nil || headers != 1 || decisions != 1 || kept != "retained" {
+		t.Fatalf("pruned pass evidence = %d headers, %d decisions, %q retained; error %v", headers, decisions, kept, err)
+	}
+}
+
 // PruneJournal deletes each write of the held label older than 30 days that does not count as the
 // last write (a failed one, a remove of unknown outcome), or that a later counted write of its pull
 // request followed, so the last counted write of each pull request stays: #1's old add, followed
