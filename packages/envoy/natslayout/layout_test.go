@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -270,6 +271,23 @@ func TestEveryStoreAccountOfEveryStepHasItsOperatorUser(t *testing.T) {
 		"operator-roleleases", "operator-rolesuccession", "operator-presence", "operator-redelivery", "operator-store",
 	}, users)
 	require.ElementsMatch(t, users, OperatorUsers())
+}
+
+// StoreAccountWords names the word of every store account of every step. None is the token under
+// which the role service answers a listener beside its per-account prefixes, or a listener's right
+// to that account's deliveries would reach the role service's answers.
+func TestNoStoreAccountsWordIsTheRoleServicesReplyToken(t *testing.T) {
+	t.Parallel()
+	var words []string
+	for _, step := range declaredSteps {
+		for _, a := range declared(t, step, Inputs{}).StoreAccounts() {
+			if word := AccountWord(a.Name); !slices.Contains(words, word) {
+				words = append(words, word)
+			}
+		}
+	}
+	require.ElementsMatch(t, words, StoreAccountWords())
+	require.NotContains(t, words, native.RoleReplyToken)
 }
 
 func accountsMissingINFO(l Layout) []string {

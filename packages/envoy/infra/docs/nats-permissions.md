@@ -43,8 +43,8 @@ Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
 ### Listener grant
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
-but the session consumers' and the merge-state purge is the base `HostPermissions` and
-`DispatchPermissions` are built from.
+but the session consumers', the merge-state purge and the account replies is the base
+`HostPermissions` and `DispatchPermissions` are built from.
 It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
@@ -302,6 +302,12 @@ builds admits a subscription to any lane subject, so a push consumer that one of
 at the lane finds no subscriber. A hub's operator user, which `envoy-infra buckets` runs as,
 subscribes every subject: a push consumer aimed at the lane delivers there while an operator holds
 an exact subscription to its deliver subject.
+
+It also subscribes to its own machine's account replies, `_INBOX_envoy.listener.<m>.<word>.>` (`natsgrant.ListenerAccountReplyPrefix`), one entry for the word of each store account that the [account layout](nats-hub.md#the-account-layout) declares (`natslayout.StoreAccountWords`).
+Once each store has an account of its own, a push consumer's messages reach a listener only under a prefix that names that account.
+`ListenerHostPermissions`, `WebhookListenerHostPermissions` and `DispatchPermissions` hold the same entries for their own machine, and so do the auth service's `listener`, `webhook-listener` and `dispatch` kinds.
+`HostPermissions`, `EdgePermissions` and every other set hold none.
+No set holds `_INBOX_envoy.listener.<m>.>` whole: the role service answers a listener under it too, and a listener whose own projects differ from its entry has to be refused those answers.
 
 The server sends some messages through its own client, which no permission of a user's holds back,
 so any user that holds a JetStream request, every set here but `SessionPermissions`, can have
@@ -747,7 +753,8 @@ calls for `envoy_webhook_redelivery`; publication of every session's agent-strea
 subscription to every session's agent-stream frames; publication and subscription on
 `dispatch.rooms.>` for document-room messages and their replies under the same prefix; the
 control store's two reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
-`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; and subscription to every subject
+`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there; subscription to the account
+replies of the listener beside it, as `ListenerPermissions` holds them; and subscription to every subject
 under Dispatch's reply prefix, `_INBOX_envoy.dispatch.<machine id>` with the machine id spelled as
 the listener spells it (`natsgrant.DispatchReplyPrefix`), whose `outbox` token no other grant's
 allow entry reaches. A `gcp:NatsHub` user with
