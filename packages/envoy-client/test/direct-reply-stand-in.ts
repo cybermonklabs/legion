@@ -12,10 +12,19 @@ const MESSAGE = `/api/v1/messages/${DIRECT_POST}`;
 
 export const ROUTE_TRIES = NO_ROUTE_RETRY_DELAYS_MS.length + 1;
 
-export type ReplyAnswer = "older build" | "unknown post" | "unavailable" | "landed" | "stored";
+export type ReplyAnswer =
+  | "older build"
+  | "unknown post"
+  | "unavailable"
+  | "refused"
+  | "not signed in"
+  | "proxy refused"
+  | "landed"
+  | "stored";
 
 export interface DirectReplyStandIn {
   readonly tries: { readonly body?: string; readonly error?: string }[];
+  readonly triedAt: number[];
   readonly fetchImpl: typeof fetch;
   answers: (attempt: number) => ReplyAnswer;
 }
@@ -31,6 +40,24 @@ function replyAnswer(kind: ReplyAnswer, body: string | undefined): Response {
       return Response.json(
         { code: "MESSAGE_NOT_FOUND", error: `no message ${DIRECT_POST}` },
         { status: 404 }
+      );
+    case "refused":
+      return Response.json(
+        { code: "REPLY_FORBIDDEN", error: "the thread is closed" },
+        { status: 403 }
+      );
+    case "not signed in":
+      return Response.json(
+        { code: "UNAUTHENTICATED", error: "the token is not accepted" },
+        { status: 401 }
+      );
+    case "proxy refused":
+      return Response.json(
+        { error: "this session has no grant" },
+        {
+          status: 403,
+          headers: { "Cipher-Proxy-Forwarded": "false", "Cipher-Proxy-Code": "GRANT_REFUSED" },
+        }
       );
     case "unavailable":
       return Response.json({ code: "UNAVAILABLE", error: "starting" }, { status: 503 });
@@ -49,8 +76,11 @@ export function directReplyStandIn(
   storedBody = ""
 ): DirectReplyStandIn {
   const tries: DirectReplyStandIn["tries"] = [];
+  const triedAt: number[] = [];
+  let taken: Readonly<Record<string, string | number>> | undefined;
   const standIn: DirectReplyStandIn = {
     tries,
+    triedAt,
     answers,
     fetchImpl: keyedLayer(
       async (input: string | URL | Request, init?: RequestInit) => {
@@ -58,14 +88,30 @@ export function directReplyStandIn(
         if (pathname === REPLIES || pathname === `${MESSAGE}/reply`) {
           const sent = JSON.parse(String(init?.body)) as DirectReplyStandIn["tries"][number];
           tries.push(sent);
+          triedAt.push(Date.now());
           return replyAnswer(standIn.answers(tries.length), sent.body);
         }
         if (pathname === TAKE) {
+          const { actor } = JSON.parse(String(init?.body)) as {
+            readonly actor: { readonly id: string };
+          };
+          taken ??= {
+            attempt: 1,
+            session_id: actor.id,
+            state: "sent",
+            accepted_at: new Date().toISOString(),
+          };
           return Response.json({ comment_id: DIRECT_POST, body: storedBody, delivery: "steer" });
         }
         if (pathname === POST) {
           return Response.json({
-            comment: { id: DIRECT_POST, issue_key: null, artifact_id: null, deliveries: [] },
+            comment: {
+              id: DIRECT_POST,
+              issue_key: null,
+              artifact_id: null,
+              body: storedBody,
+              deliveries: taken === undefined ? [] : [taken],
+            },
             replies: [],
           });
         }
@@ -104,6 +150,10 @@ export function asMessageFrame(frame: string): string {
       },
     }),
   });
+}
+
+export function longestWait({ triedAt }: DirectReplyStandIn): number {
+  return Math.max(...triedAt.slice(1).map((at, index) => at - (triedAt[index] ?? at)));
 }
 
 export function cardCommand(frame: string, session: string): string {

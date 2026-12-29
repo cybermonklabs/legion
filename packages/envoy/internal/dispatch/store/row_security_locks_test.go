@@ -65,7 +65,7 @@ func TestNewFunctionsGoIntoTheFileAhead(t *testing.T) {
 // then. The next file holds its locks while it changes the functions that stand, so it makes none.
 func TestTheFileAheadOfTheStampsChangesNoFunctionThatStands(t *testing.T) {
 	t.Parallel()
-	const ahead, stamps = 20261225193611, 20261225193612
+	const ahead, stamps = 20261229080210, 20261229080211
 	database := openMigratedTestStore(t, migrationBefore(t, ahead))
 	functions := func() map[string]string {
 		t.Helper()
