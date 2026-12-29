@@ -382,9 +382,6 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 			if current, err := check(tx); err != nil || !current {
 				return err
 			}
-			if err := store.LiftHold(tx); err != nil {
-				return err
-			}
 			if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
 				hooks.headLocked(repo, number, sha)
 			}
