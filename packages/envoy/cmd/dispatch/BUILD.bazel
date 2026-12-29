@@ -20,8 +20,12 @@ workspace_sources(name = "tree")
 # gazelle:build_tags odatrace
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
+# gazelle:build_tags versionmeasure
 
 # gazelle:exclude proof_failover_test.go
+# gazelle:exclude version_size_test.go
+# gazelle:exclude versions_repack_check_test.go
+# gazelle:exclude versions_repack_check_timeouts_test.go
 
 # keep
 _EVENT_STORE_PARTS = [
@@ -166,6 +170,7 @@ go_library(
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
@@ -836,6 +841,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
@@ -1439,6 +1445,7 @@ dispatch_build_test(
             "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
             "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
         ]),
+        DISPATCH_TWOBUILD_READ_BACK_RESTORE = "off",
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
@@ -1537,7 +1544,10 @@ dispatch_build_test(
         "resources:memory:3700",
         "x86_64",
     ],
-    tools = ["bun"],
+    tools = [
+        "bun",
+        "postgresql",
+    ],
 )
 
 # keep

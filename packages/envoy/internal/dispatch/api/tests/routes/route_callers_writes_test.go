@@ -467,6 +467,7 @@ func callerWrites() map[string]callerRequest {
 	onDocument("POST /api/v1/artifacts/{id}/_test/emptied-task", nil)
 	onDocument("POST /api/v1/artifacts/{id}/_test/stored-version", map[string]any{"markdown": "- [x] one\n"})
 	plain("POST /api/v1/artifacts/_test/quiesce", nil)
+	plain("PUT /api/v1/artifacts/_test/version-pass", nil)
 	hook("POST /api/v1/github/_test/age", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
 		if _, err := tour.Database.Pool.Exec(t.Context(), `
 			insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)

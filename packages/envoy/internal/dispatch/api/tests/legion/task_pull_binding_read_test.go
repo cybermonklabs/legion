@@ -3,8 +3,10 @@
 package legion_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,7 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestTaskPlanReadsNamedOriginalPullThroughGitHubApp(t *testing.T) {
@@ -719,4 +725,49 @@ func TestTaskPlanBindsAPullRequestOnlyWithGitHubsIDs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAPlanThatBindsAPullRequestHoldsNoIssueWhileItWaitsForTheRepository(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const repo = "acme/widgets"
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+	testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+
+	branchWriter, err := rig.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = branchWriter.Rollback(context.Background()) })
+	if _, err := branchWriter.Exec(t.Context(), `
+		select pg_advisory_xact_lock(hashtextextended('dispatch.repository-default-branch:' || lower($1), 0))`, repo); err != nil {
+		t.Fatalf("hold the repository as the write of its default branch does: %v", err)
+	}
+	request := rig.RequestFor(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+		"source": "default", "generation": 1,
+		"tasks": []map[string]any{{"id": "check", "role": "reviewer", "pull_request": 73}},
+	})
+	handler, pid := testserver.OneConnectionHandler(t, *api.ServerDepsForTest(rig.Served))
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, request)
+		answers <- answer
+	}()
+	if early, answered := storetest.WaitForQueuedBehind(t, branchWriter, pid, answers); answered {
+		t.Fatalf("the plan's write did not wait for the repository: %d %s", early.Code, early.Body)
+	}
+	var headFree bool
+	if err := branchWriter.QueryRow(t.Context(), `select pg_try_advisory_xact_lock(`+refs.PullRequestHeadLockKey+`) from (values ($2::bigint)) pr(number)`,
+		repo, 73).Scan(&headFree); err != nil || !headFree {
+		t.Fatalf("the pull request's lock is free while the plan's write waits = %t, %v; want true", headFree, err)
+	}
+	if err := store.LockOwner(t.Context(), branchWriter, store.IssueOwner(rig.Issue.Key)); err != nil {
+		t.Fatalf("take the plan's issue in the default branch's write, while the plan's write waits: %v", err)
+	}
+	if err := branchWriter.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	apitest.WantStatus(t, "save the plan once the default branch is written", apitest.AwaitResponse(t, answers), http.StatusOK)
 }

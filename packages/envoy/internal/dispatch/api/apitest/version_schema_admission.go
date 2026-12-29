@@ -4,9 +4,11 @@ package apitest
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -45,4 +47,13 @@ func StoreDeclaredVersion(t *testing.T, database *store.Store, artifactID string
 		t.Fatalf("store version %d of %s as %s: %v (%d rows)", number, artifactID, v.Name, err, written)
 	}
 	return stored
+}
+
+func DeclaredIssue(t *testing.T, handler http.Handler, project, spec string) model.Issue {
+	t.Helper()
+	response := CreateIssueRequest(t, handler, map[string]any{"project": project, "title": "A declared version", "spec": spec, "force": true})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create an issue of %s: status=%d body=%s", project, response.Code, response.Body.String())
+	}
+	return DecodeBody[model.Issue](t, response)
 }

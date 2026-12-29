@@ -487,8 +487,6 @@ var FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
 
 var FootnoteParseOfForTest = footnoteParseOf
 
-const GitHubReasonBytesForTest = GitHubReasonBytes
-
 type GoingActionV2ForTest = GoingActionV2
 
 const GoingActionsPathForTest = goingActionsPath

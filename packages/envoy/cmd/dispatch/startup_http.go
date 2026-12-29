@@ -102,20 +102,23 @@ func (state *startupState) registerBeforeLoops() bool {
 }
 
 func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
-	embedderIdentity := ""
-	if state.embedder != nil {
-		embedderIdentity = state.embedder.Identity()
-	}
 	return joinRegistry(state.ctx, state.database, processes.Instance{
 		Commit:             buildCommit,
 		DashboardBuild:     state.release.DashboardBuild,
 		SigningKeys:        state.signingKey.Fingerprints(),
 		SchemaVersion:      pmdoc.SchemaVersion(),
 		SchemaCreatable:    pmdoc.SchemaCreatable(),
-		EmbedderIdentity:   embedderIdentity,
+		EmbedderIdentity:   state.embedderIdentity(),
 		FileStore:          state.fileStore != nil,
 		MergeableReadSince: state.mergeableReadSince,
 	}, state.release.DashboardAssets, state.gate)
+}
+
+func (state *startupState) embedderIdentity() string {
+	if state.embedder == nil {
+		return ""
+	}
+	return state.embedder.Identity()
 }
 
 func (state *startupState) prepareServer() {
@@ -271,6 +274,12 @@ func (state *startupState) serve() {
 	registerPoolMetrics(met, database.Pool, registration)
 	ciInstance.set(registration.ID)
 	state.startEmbeddingQueue()
+	runner.startJob(jobSearchCoverageReport, func() {
+		embedqueue.RunReport(ctx, embedqueue.ReportDeps{
+			Store: database, Leases: leases.jobs[jobSearchCoverageReport], Identity: state.embedderIdentity(),
+			Window: boot.SearchCoverageWindow, Interval: cmp.Or(boot.LeaseInterval, embedqueue.ReportInterval),
+		})
+	})
 	runner.startJob(jobRegistryPrune, func() {
 		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
 	})

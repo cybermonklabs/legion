@@ -127,6 +127,7 @@ func ReadFootnotedTree(t *testing.T, tree json.RawMessage) footnotedTree {
 }
 
 const (
+	CallsDefinedFootnote   = "Read the note[^k1] first."
 	FootnoteDefinedOutside = "[^k1]: The note.\n"
 )
 

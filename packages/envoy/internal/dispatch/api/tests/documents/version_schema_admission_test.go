@@ -84,15 +84,6 @@ func requireDeclaredOutcome(t *testing.T, what string, v apitest.DeclaredVariant
 	}
 }
 
-func declaredIssue(t *testing.T, handler http.Handler, project, spec string) model.Issue {
-	t.Helper()
-	response := apitest.CreateIssueRequest(t, handler, map[string]any{"project": project, "title": "A declared version", "spec": spec, "force": true})
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create an issue of %s: status=%d body=%s", project, response.Code, response.Body.String())
-	}
-	return apitest.DecodeBody[model.Issue](t, response)
-}
-
 func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -148,7 +139,7 @@ func declaredStoredReads(t *testing.T) {
 		d.asked = apitest.UploadDocument(t, handler, owner, name+"-asked.md", declaredAskText).Artifact
 		apitest.UploadDocument(t, handler, project, name+"-project.md", "# Notes\n\nThe first text.\n")
 		d.inProject = apitest.UploadDocument(t, handler, project, name+"-project.md", "# Notes\n\nThe second text.\n").Artifact
-		d.checks = declaredIssue(t, handler, "SVR", "The checks' spec.\n")
+		d.checks = apitest.DeclaredIssue(t, handler, "SVR", "The checks' spec.\n")
 		d.verification = apitest.UploadDocument(t, handler, "/api/v1/issues/"+d.checks.Key, "verification.md", "# Verification\n\nThe checks.\n").Artifact
 	}
 	testserver.SettleServed(t, served)
@@ -206,7 +197,7 @@ func declaredPinnedFootnotes(t *testing.T) {
 	variants := declaredVariants()
 	issues := make([]model.Issue, len(variants))
 	for index := range variants {
-		issues[index] = declaredIssue(t, handler, "SVF", ":::requirement{#r1}\n"+callsDefinedFootnote+"\n:::\n\n"+apitest.FootnoteDefinedOutside)
+		issues[index] = apitest.DeclaredIssue(t, handler, "SVF", ":::requirement{#r1}\n"+apitest.CallsDefinedFootnote+"\n:::\n\n"+apitest.FootnoteDefinedOutside)
 	}
 	for index, v := range variants {
 		apitest.StoreDeclaredVersion(t, database, issues[index].PrimaryArtifactID, 1, v)
@@ -231,7 +222,7 @@ func declaredLatestFootnotes(t *testing.T) {
 	variants := declaredVariants()
 	issues := make([]model.Issue, len(variants))
 	for index := range variants {
-		issue := declaredIssue(t, handler, "SVL", ":::requirement{#r1}\n"+callsDefinedFootnote+"\n:::\n\n"+apitest.FootnoteDefinedOutside)
+		issue := apitest.DeclaredIssue(t, handler, "SVL", ":::requirement{#r1}\n"+apitest.CallsDefinedFootnote+"\n:::\n\n"+apitest.FootnoteDefinedOutside)
 		requirement := refs.BlockRef("dispatch://"+issue.Key+"/spec", "r1")
 		if proposed := apitest.WriteStateAs(t, handler, issue.Key, requirement, graphstore.StateProposed, "alice"); proposed.Code != http.StatusOK {
 			t.Fatalf("propose %s: status=%d body=%s", requirement, proposed.Code, proposed.Body.String())
@@ -627,7 +618,7 @@ func declaredSnapshot(t *testing.T) {
 	apitest.CreateReferenceAPIProject(t, handler, "SVS")
 	another := pmdoc.RendererVersion - 1
 	for _, v := range declaredVariants() {
-		issue := declaredIssue(t, handler, "SVS", respellSpec)
+		issue := apitest.DeclaredIssue(t, handler, "SVS", respellSpec)
 		apitest.RespellVersion(t, database, issue.PrimaryArtifactID, 1, &another)
 		apitest.StoreDeclaredVersion(t, database, issue.PrimaryArtifactID, 1, v)
 		comment := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{

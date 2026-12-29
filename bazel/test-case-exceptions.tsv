@@ -22897,7 +22897,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestScopeSourcesSeedArmsAnswerTheOneSeed"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestScopeSourcesSeedReadsCommentsThroughItsIndexes"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestSharedRepositoryNameTable"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestSplitGitHubRepoBoundsTheNameAsTheGitHubPathCarriesIt"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTargetOfStoresRecordsAndNeitherURLsNorParties"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheClosureAnswersADocumentReservedForItsAuthorTwoHopsAwayToThatAuthorAlone"]	900	-
@@ -23696,7 +23695,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_2","go",["TestGitHubConnectionsDisconnectEndsOnlyTheCallersConnection"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_25","go",["TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestGitHubLinkFlowIsTakenOnceByItsOwnPrincipalWithinItsBound"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_24","go",["TestGitHubLinkFlowIsTakenOnceByItsOwnPrincipalWithinItsBound"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_28","go",["TestGitHubReadAttemptsKeepOneRowPerReadWithTheNewestValues"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestGithubTokenSealBindsTheOwnerAndTheKind"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_9","go",["TestGithubTokenSealBindsTheOwnerAndTheKind"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestGithubTokenSealDrawsAFreshNonce"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_8","go",["TestGithubTokenSealDrawsAFreshNonce"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestGithubTokenSealHasAPurposeOfItsOwn"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_10","go",["TestGithubTokenSealHasAPurposeOfItsOwn"]]
@@ -23881,7 +23879,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestReadSideBySideAnswersTheFirstErrorAndEndsTheOtherReads"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_14","go",["TestReadSideBySideAnswersTheFirstErrorAndEndsTheOtherReads"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestReadSideBySideGivesEachReadAMarkOfItsOwn"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_16","go",["TestReadSideBySideGivesEachReadAMarkOfItsOwn"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestReadSideBySideRefusesACallerHoldingAConnectionBeforeAnyRead"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_15","go",["TestReadSideBySideRefusesACallerHoldingAConnectionBeforeAnyRead"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestRecordingAGitHubReadAttemptNotifiesItsChannel"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_30","go",["TestRecordingAGitHubReadAttemptNotifiesItsChannel"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestRequestKeyWireMigrationPreservesLegacyAndNormalizesEnvelopes"]	1800	-
 //packages/envoy/internal/dispatch/store:store_test	go	["TestRequestKeyWireMigrationRefusesAnEnvelopeWithoutItsValue"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_2","go",["TestRequestKeyWireMigrationRefusesAnEnvelopeWithoutItsValue"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_26","go",["TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem"]]
@@ -23964,7 +23961,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheGateRetirementAndARetiredBuildReadBothFinish"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_17","go",["TestTheGateRetirementAndARetiredBuildReadBothFinish"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheGateRetirementKeepsTheLastReleasesFleetObjects"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_23","go",["TestTheGateRetirementKeepsTheLastReleasesFleetObjects"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_21","go",["TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_29","go",["TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_29","go",["TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheIssueCreateMigrationKeepsStoredScopesAndAdmitsIssueCreate"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_7","go",["TestTheIssueCreateMigrationKeepsStoredScopesAndAdmitsIssueCreate"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_3","go",["TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders"]]

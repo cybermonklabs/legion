@@ -104,7 +104,7 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 			limited, rateLimited := githubapp.AsRateLimit(err)
 			switch {
 			case rateLimited || (ok && status.Status >= http.StatusInternalServerError):
-				refusal := core.Errorf(apicode.GitHubUnreadable, "GitHub did not answer the read of %s %q: %s. Nothing was saved", workflow.field, *workflow.path, core.GitHubReason(err))
+				refusal := core.Errorf(apicode.GitHubUnreadable, "GitHub did not answer the read of %s %q: %s. Nothing was saved", workflow.field, *workflow.path, githubapp.Reason(err))
 				if rateLimited && limited.Wait > 0 {
 					refusal.RetryAfter = ratelimit.RetryAfterSeconds(limited.Wait)
 				}
@@ -114,7 +114,7 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 				core.WriteError(w, r, apicode.DeliverySettingsInput, fmt.Sprintf("%s %q was not found in %s/%s", workflow.field, *workflow.path, repoOwner, repoName))
 				return
 			case ok && status.Status == http.StatusForbidden:
-				core.WriteError(w, r, apicode.DeliverySettingsAccess, fmt.Sprintf("the GitHub App cannot read the workflows of %s/%s: %s", repoOwner, repoName, core.GitHubReason(err)))
+				core.WriteError(w, r, apicode.DeliverySettingsAccess, fmt.Sprintf("the GitHub App cannot read the workflows of %s/%s: %s", repoOwner, repoName, githubapp.Reason(err)))
 				return
 			}
 			s.WriteHandlerError(w, r, err)

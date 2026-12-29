@@ -108,7 +108,7 @@ func (s *server) holdToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 				s.WriteHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, core.SightPathForAPI))
 			}
 		}
-		notFound, noun := core.SightNotFound(route.ProjectOf, route.IDs)
+		notFound, message := core.SightNotFound(route.ProjectOf, route.IDs)
 		browserLate := core.CallerKindFactsOf(route.Caller.Kind).BrowserLate
 		return func(w http.ResponseWriter, r *http.Request) {
 			caller, human, _ := core.AdmittedCallerOf(r)
@@ -140,7 +140,7 @@ func (s *server) holdToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 				return
 			}
 			if !found || !sees {
-				core.WriteError(w, r, notFound, noun)
+				core.WriteError(w, r, notFound, message)
 				return
 			}
 			next(w, r)
