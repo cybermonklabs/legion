@@ -93,7 +93,7 @@ func (p *legionIssuePage) next(t *testing.T, stored time.Time, set ...string) wi
 	if got, want := slices.Sorted(maps.Keys(delta.Set)), slices.Sorted(slices.Values(set)); !slices.Equal(got, want) {
 		t.Fatalf("%s's delta sets %v, want %v: %s", p.what(), got, want, raw)
 	}
-	p.held = requireLandsOnGET(t, p.rig.handler, issueLegionKind, p.held, delta, "")
+	p.held = requireLandsOnRead(t, p.rig.handler, p.rig.database, issueLegionKind, p.held, delta, "")
 	answer := p.answer(t)
 	requireLegionNames(t, p.key, answer)
 	return answer
@@ -199,7 +199,7 @@ func legionLiveViewRows(t *testing.T) {
 
 	seedLegionProjects(t, rig.handler, "LIVE", "OTHER", "BARE")
 	for _, project := range []string{"LIVE", "OTHER", "BARE"} {
-		nameLegionDaemon(t, rig.handler, project, "http://legion-"+strings.ToLower(project)+".internal:13370")
+		nameLegionDaemon(t, rig.handler, project, "http://legion-"+strings.ToLower(project)+".invalid:13370")
 	}
 	for number, title := range map[int]string{
 		1: "The issue the page shows", 2: "Another issue of its project",
@@ -416,7 +416,7 @@ func legionLiveViewRows(t *testing.T) {
 	}
 
 	from = notesAt()
-	nameLegionDaemon(t, rig.handler, "BARE", "http://legion-bare.internal:13370")
+	nameLegionDaemon(t, rig.handler, "BARE", "http://legion-bare.invalid:13370")
 	stored = time.Now()
 	passQuietWindow(from, legion.StateChannel, "BARE")
 	named := legionIssueBody{configured: true, state: &legionIssueWant{
@@ -475,7 +475,7 @@ func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefus
 	t.Parallel()
 	rig := newHubRig(t, nil)
 	seedLegionProjects(t, rig.handler, "LIVE")
-	nameLegionDaemon(t, rig.handler, "LIVE", "http://legion-live.internal:13370")
+	nameLegionDaemon(t, rig.handler, "LIVE", "http://legion-live.invalid:13370")
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame(legionIssueSub, legionIssueSubscription("LIVE-999")))
 	refusal := conn.refusal(t, legionIssueSub, "NOT_FOUND")
@@ -494,7 +494,7 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
 	seedLegionProjects(t, rig.handler, "LIVE")
-	nameLegionDaemon(t, rig.handler, "LIVE", "http://legion-live.internal:13370")
+	nameLegionDaemon(t, rig.handler, "LIVE", "http://legion-live.invalid:13370")
 	key := seedLegionIssue(t, rig.database, "LIVE", 5, "An issue the daemon has not recorded", "a", nil, "")
 	read := &wireLegionRead{At: time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC), OK: true}
 	seedLegionRead(t, rig.database, "LIVE", read.At, "")

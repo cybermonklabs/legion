@@ -54,17 +54,12 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 	if told["LEGION_CONTROLLER"] != "1" {
 		t.Errorf("LEGION_CONTROLLER = %q, want 1", told["LEGION_CONTROLLER"])
 	}
-	if value, ok := told["LEGION_SLACK_CHANNELS"]; !ok || value != "" {
-		t.Errorf("LEGION_SLACK_CHANNELS = %q (set %v), want it set and empty", value, ok)
-	}
 	want := map[string]bool{}
 	for name := range runtimeOwned {
 		if name != "LEGION_TREE" && name != "LEGION_ISSUE" && name != "LEGION_ISSUE_TRAILER" && name != "LEGION_WORKSPACE" {
 			want[name] = true
 		}
 	}
-	delete(want, "LEGION_GIT_CREDENTIAL_CONFIG_DIR")
-	delete(want, "LEGION_GITHUB_PROBE_REPOSITORY")
 	maps.Copy(want, controllerOwned)
 	maps.Copy(want, composed)
 	names := map[string]bool{}

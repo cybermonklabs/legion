@@ -59,6 +59,9 @@ const (
 	TypeLauncherLeakCheckResult      = "launcher_leak_check_result"
 	TypeLauncherAdopt                = "launcher_adopt"
 	TypeLauncherAdoptResult          = "launcher_adopt_result"
+	TypeLauncherRefreshGitHub        = "launcher_refresh_github"
+	TypeLauncherRefreshGitHubResult  = "launcher_refresh_github_result"
+	TypeTurnEndAck                   = "turn_end_ack"
 )
 
 const SyntheticModel = "<synthetic>"
@@ -93,6 +96,9 @@ type Hello2 struct {
 	AgentSecrets   *AgentSecretsHello `json:"agentSecrets,omitempty"`
 	ModelTotals    bool               `json:"modelTotals,omitempty"`
 	GitHubRoleStep bool               `json:"githubRoleStep,omitempty"`
+	// TurnEnds says the shim numbers each agent_end (turnEnd) and, after this hello, sends again
+	// each end the daemon did not acknowledge. A shim from before numbered turn ends omits it.
+	TurnEnds bool `json:"turnEnds,omitempty"`
 }
 
 type AgentSecretsEnrollment struct {
@@ -106,19 +112,22 @@ type AgentSecretsEnrollmentResult struct {
 	Error string `json:"error,omitempty"`
 }
 
-// GitHubSessionStep is sent only by the daemon. Start follows a successful signed
-// broker update. End names the same step and waits for its transport to stop.
+// GitHubSessionStep carries the daemon's signed role decision or its observed
+// connection failure. End waits for the named step's transport to stop.
 type GitHubSessionStep struct {
 	ID           string `json:"id"`
 	EnrollmentID string `json:"enrollmentId"`
 	StepID       string `json:"stepId"`
+	Session      string `json:"session,omitempty"`
+	Unreachable  bool   `json:"unreachable,omitempty"`
 	Active       bool   `json:"active"`
 }
 
 type GitHubSessionStepResult struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	ID          string `json:"id"`
+	OK          bool   `json:"ok"`
+	Unreachable bool   `json:"unreachable,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
 type AgentSecretsToken struct {
@@ -186,6 +195,17 @@ type LauncherAdoptRole struct {
 type LauncherAdoptResult struct {
 	ID    string `json:"id"`
 	Issue string `json:"issue,omitempty"`
+	OK    bool   `json:"ok,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+type LauncherRefreshGitHub struct {
+	ID string            `json:"id"`
+	GH map[string]string `json:"gh"`
+}
+
+type LauncherRefreshGitHubResult struct {
+	ID    string `json:"id"`
 	OK    bool   `json:"ok,omitempty"`
 	Error string `json:"error,omitempty"`
 }
@@ -323,9 +343,11 @@ type LauncherExit struct {
 	Generation uint64 `json:"generation"`
 	Code       int    `json:"code"`
 	Signal     string `json:"signal,omitempty"`
+	ScopeEnded bool   `json:"scopeEnded,omitempty"`
 }
 
 const LauncherExitSetupFailed = -2
+const LauncherExitMissingCheckout = -3
 
 type LauncherState struct {
 	Child    *LauncherChild `json:"child,omitempty"`
@@ -335,6 +357,7 @@ type LauncherState struct {
 type LauncherStart struct {
 	ID               string                    `json:"id"`
 	Generation       uint64                    `json:"generation"`
+	TaskScope        bool                      `json:"taskScope,omitempty"`
 	Argv             []string                  `json:"argv"`
 	Env              []string                  `json:"env"`
 	Files            map[string]string         `json:"files,omitempty"`
@@ -380,18 +403,26 @@ type LauncherStartResult struct {
 }
 
 type LauncherStop struct {
+	ProveScope bool   `json:"proveScope,omitempty"`
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`
 	GraceMs    int    `json:"graceMs"`
 }
 
 type LauncherStopResult struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	ScopeEnded bool   `json:"scopeEnded,omitempty"`
+	ID         string `json:"id"`
+	OK         bool   `json:"ok"`
+	Error      string `json:"error,omitempty"`
 }
 
-type HelloAck struct{}
+// HelloAck answers a shim's hello. TurnEndAcks says the daemon acknowledges each numbered
+// turn end with a TurnEndAck, so the shim sends every turn end it holds unacknowledged again
+// on this connection; an older daemon's hello_ack says nothing, and the shim sends none again.
+type HelloAck struct {
+	RecordTaskScopeEnd bool `json:"recordTaskScopeEnd,omitempty"`
+	TurnEndAcks        bool `json:"turnEndAcks,omitempty"`
+}
 
 type NegotiateProtocol struct {
 	ID              string `json:"id"`
@@ -399,9 +430,10 @@ type NegotiateProtocol struct {
 }
 
 type Prompt struct {
-	ID         string `json:"id"`
-	DeliveryID string `json:"deliveryId"`
-	Message    string `json:"message"`
+	ID         string            `json:"id"`
+	DeliveryID string            `json:"deliveryId"`
+	Message    string            `json:"message"`
+	TaskLaunch *claim.TaskLaunch `json:"taskLaunch,omitempty"`
 }
 
 type Response struct {
@@ -432,7 +464,18 @@ type AgentStart struct {
 	DeliveryID string `json:"deliveryId,omitempty"`
 }
 
-type AgentEnd struct{}
+// AgentEnd is the end of a turn. TurnEnd is the shim's number of it, counted from 1 in each
+// shim process, which the daemon acknowledges with a TurnEndAck once it has recorded the end;
+// it is 0 from a shim that numbers no turn end.
+type AgentEnd struct {
+	TurnEnd uint64 `json:"turnEnd,omitempty"`
+}
+
+// TurnEndAck tells the shim that the daemon has recorded every turn end numbered TurnEnd or
+// lower, so the shim no longer holds them to send again.
+type TurnEndAck struct {
+	TurnEnd uint64 `json:"turnEnd"`
+}
 
 const PromptStatusCompleted = "completed"
 
@@ -595,17 +638,23 @@ func (LauncherLeakCheck) FrameType() string            { return TypeLauncherLeak
 func (LauncherLeakCheckResult) FrameType() string      { return TypeLauncherLeakCheckResult }
 func (LauncherAdopt) FrameType() string                { return TypeLauncherAdopt }
 func (LauncherAdoptResult) FrameType() string          { return TypeLauncherAdoptResult }
+func (LauncherRefreshGitHub) FrameType() string        { return TypeLauncherRefreshGitHub }
+func (LauncherRefreshGitHubResult) FrameType() string  { return TypeLauncherRefreshGitHubResult }
 func (ModelTotals) FrameType() string                  { return TypeModelTotals }
 func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
 func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
 func (LegionSetModel) FrameType() string               { return TypeLegionSetModel }
+func (TurnEndAck) FrameType() string                   { return TypeTurnEndAck }
 
 func (f Hello) MarshalJSON() ([]byte, error) {
 	type plain Hello
 	return marshalFrame(TypeHello, plain(f))
 }
 
-func (HelloAck) MarshalJSON() ([]byte, error) { return marshalFrame(TypeHelloAck, struct{}{}) }
+func (f HelloAck) MarshalJSON() ([]byte, error) {
+	type plain HelloAck
+	return marshalFrame(TypeHelloAck, plain(f))
+}
 
 func (f NegotiateProtocol) MarshalJSON() ([]byte, error) {
 	type plain NegotiateProtocol
@@ -637,7 +686,15 @@ func (f AgentStart) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeAgentStart, plain(f))
 }
 
-func (AgentEnd) MarshalJSON() ([]byte, error) { return marshalFrame(TypeAgentEnd, struct{}{}) }
+func (f AgentEnd) MarshalJSON() ([]byte, error) {
+	type plain AgentEnd
+	return marshalFrame(TypeAgentEnd, plain(f))
+}
+
+func (f TurnEndAck) MarshalJSON() ([]byte, error) {
+	type plain TurnEndAck
+	return marshalFrame(TypeTurnEndAck, plain(f))
+}
 
 func (f ToolExecutionStart) MarshalJSON() ([]byte, error) {
 	type plain ToolExecutionStart
@@ -792,6 +849,16 @@ func (f LauncherAdoptResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherAdoptResult, plain(f))
 }
 
+func (f LauncherRefreshGitHub) MarshalJSON() ([]byte, error) {
+	type plain LauncherRefreshGitHub
+	return marshalFrame(TypeLauncherRefreshGitHub, plain(f))
+}
+
+func (f LauncherRefreshGitHubResult) MarshalJSON() ([]byte, error) {
+	type plain LauncherRefreshGitHubResult
+	return marshalFrame(TypeLauncherRefreshGitHubResult, plain(f))
+}
+
 func (f Hello) Validate() error {
 	if f.BootToken == "" {
 		return fmt.Errorf("%w: hello carries no bootToken", ErrMalformedFrame)
@@ -889,7 +956,13 @@ func (f WorkspaceWorkResult) Validate() error {
 	return nil
 }
 
-var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
+// commitIDShape is a whole commit id as the workspace names it: 40 lowercase hex digits, or 64 in a
+// SHA-256 repository. It holds a workspace answer's head and commits, and a request's merged heads,
+// which in a SHA-256 repository are the 64-digit commits origin holds that the read again leaves out
+// (runtime/sandbox leaveOutOriginHeld). A shim built before this refuses a request with a 64-digit
+// merged head as malformed; the read again then fails and the first read's work stands, as when the
+// daemon refused to send it.
+var commitIDShape = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func cutForError(value string) string {
 	if len(value) <= 64 {
@@ -1077,10 +1150,6 @@ func (f LauncherStart) Validate() error {
 // role's gh directory or is not in its clean form (path.Clean).
 func (f LauncherAdopt) Validate() error {
 	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: launcher_adopt carries no id", ErrMalformedFrame)
-	case f.Issue == "":
-		return fmt.Errorf("%w: launcher_adopt carries no issue", ErrMalformedFrame)
 	case f.Repo == "":
 		return fmt.Errorf("%w: launcher_adopt carries no repo", ErrMalformedFrame)
 	case f.DefaultBranch == "":
@@ -1091,13 +1160,19 @@ func (f LauncherAdopt) Validate() error {
 		return fmt.Errorf("%w: launcher_adopt carries no initArgv", ErrMalformedFrame)
 	case len(f.Provision) == 0:
 		return fmt.Errorf("%w: launcher_adopt carries no provision file", ErrMalformedFrame)
-	case len(f.Roles) == 0:
-		return fmt.Errorf("%w: launcher_adopt carries no role", ErrMalformedFrame)
 	}
 	for name := range f.Provision {
 		if !plainName(name) {
 			return fmt.Errorf("%w: launcher_adopt provision file name %q is not a plain file name", ErrMalformedFrame, name)
 		}
+	}
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_adopt carries no id", ErrMalformedFrame)
+	case f.Issue == "":
+		return fmt.Errorf("%w: launcher_adopt carries no issue", ErrMalformedFrame)
+	case len(f.Roles) == 0:
+		return fmt.Errorf("%w: launcher_adopt carries no role", ErrMalformedFrame)
 	}
 	for role, files := range f.Roles {
 		if !plainName(role) || strings.HasPrefix(role, ".") {
@@ -1205,8 +1280,15 @@ func (f AgentSecretsEnrollment) Validate() error {
 }
 
 func (f GitHubSessionStep) Validate() error {
-	if f.ID == "" || f.EnrollmentID == "" || f.StepID == "" {
-		return fmt.Errorf("%w: github-session-step needs id, enrollmentId and stepId", ErrMalformedFrame)
+	switch {
+	case f.ID == "" || f.StepID == "":
+		return fmt.Errorf("%w: github-session-step needs id and stepId", ErrMalformedFrame)
+	case f.Active && f.Session == "":
+		return fmt.Errorf("%w: a GitHub role start needs the daemon's session id", ErrMalformedFrame)
+	case f.Active && !f.Unreachable && f.EnrollmentID == "":
+		return fmt.Errorf("%w: a reachable GitHub role start needs an enrollmentId", ErrMalformedFrame)
+	case !f.Active && f.Unreachable:
+		return fmt.Errorf("%w: a GitHub role end cannot enable outage fallback", ErrMalformedFrame)
 	}
 	return nil
 }
@@ -1233,7 +1315,7 @@ func Decode(line []byte) (Frame, error) {
 	case TypeHello:
 		return decodeInto[Hello](trimmed)
 	case TypeHelloAck:
-		return HelloAck{}, nil
+		return decodeInto[HelloAck](trimmed)
 	case TypeNegotiateProtocol:
 		return decodeInto[NegotiateProtocol](trimmed)
 	case TypePrompt:
@@ -1247,7 +1329,7 @@ func Decode(line []byte) (Frame, error) {
 	case TypeAgentStart:
 		return decodeInto[AgentStart](trimmed)
 	case TypeAgentEnd:
-		return AgentEnd{}, nil
+		return decodeInto[AgentEnd](trimmed)
 	case TypeToolExecutionStart:
 		return decodeInto[ToolExecutionStart](trimmed)
 	case TypeToolExecutionEnd:
@@ -1308,6 +1390,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherAdopt](trimmed)
 	case TypeLauncherAdoptResult:
 		return decodeInto[LauncherAdoptResult](trimmed)
+	case TypeLauncherRefreshGitHub:
+		return decodeInto[LauncherRefreshGitHub](trimmed)
+	case TypeLauncherRefreshGitHubResult:
+		return decodeInto[LauncherRefreshGitHubResult](trimmed)
 	case TypeModelTotals:
 		return decodeInto[ModelTotals](trimmed)
 	case TypeModelTotalsResult:
@@ -1316,6 +1402,8 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[ModelTotalsFinal](trimmed)
 	case TypeLegionSetModel:
 		return decodeInto[LegionSetModel](trimmed)
+	case TypeTurnEndAck:
+		return decodeInto[TurnEndAck](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

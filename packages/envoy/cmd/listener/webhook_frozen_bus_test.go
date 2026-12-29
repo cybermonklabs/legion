@@ -17,6 +17,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -123,19 +124,19 @@ type observedCIRecord struct {
 	run, suite chan error
 }
 
-func (r observedCIRecord) Record(ctx context.Context, observation contracts.CIObservation) error {
-	err := r.CIRecorder.Record(ctx, observation)
+func (r observedCIRecord) Record(ctx context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
+	decision, err := r.CIRecorder.Record(ctx, observation)
 	r.run <- err
-	return err
+	return decision, err
 }
 
-func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
-	err := r.CIRecorder.RecordSuite(ctx, observation)
+func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
+	decision, err := r.CIRecorder.RecordSuite(ctx, observation)
 	r.suite <- err
-	return err
+	return decision, err
 }
 
-func (r observedCIRecord) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
+func (r observedCIRecord) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	heads, err := r.CIRecorder.RecordHeld(ctx, observation)
 	r.run <- err
 	return heads, err
@@ -150,7 +151,7 @@ func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
 	gate := newStartingGate("v1", logger)
 	gate.open(http.NewServeMux())
 	open := func(client *bus.Client) (*listenerDeps, http.Handler, http.Handler) {
-		store, err := cistore.Open(testwait.Context(t), client.Conn, logger)
+		store, err := cistore.Open(testwait.Context(t), client.Conn, logger, cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 		if err != nil {
 			t.Fatalf("open the CI store: %v", err)
 		}

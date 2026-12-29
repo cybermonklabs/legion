@@ -67,9 +67,9 @@ kind "openai": placeholder_prefix the default, agent-secrets-placeholder-
 kind "openai": max_grant none
 profile "GITHUB_ADMIN_PAT": added
 profile "GITHUB_ADMIN_PAT": source GITHUB_ADMIN_PAT
+profile "GITHUB_ADMIN_PAT": loginAlias no
 profile "GITHUB_ADMIN_PAT": tier the source's
 profile "GITHUB_ADMIN_PAT": requesters the source's
-profile "GITHUB_ADMIN_PAT": sessionPrincipal none
 profile "GITHUB_ADMIN_PAT": maxGrant the source's
 profile "GITHUB_ADMIN_PAT": proxy none
 profile "GITHUB_ADMIN_PAT": allow none
@@ -78,9 +78,9 @@ profile "GITHUB_ADMIN_PAT": google none
 profile "GITHUB_ADMIN_PAT": proxy block none
 profile "OPENAI": added
 profile "OPENAI": source OPENAI
+profile "OPENAI": loginAlias no
 profile "OPENAI": tier agent
 profile "OPENAI": requesters the source's
-profile "OPENAI": sessionPrincipal none
 profile "OPENAI": maxGrant the source's
 profile "OPENAI": proxy openai
 profile "OPENAI": allow none
@@ -724,9 +724,9 @@ profile "GITHUB_READ": github.permissions pull_requests read added
 profile "GITHUB_READ": github.value installations → token
 profile "LEGACY": removed
 profile "LEGACY": source LEGACY
+profile "LEGACY": loginAlias no
 profile "LEGACY": tier the source's
 profile "LEGACY": requesters the source's
-profile "LEGACY": sessionPrincipal none
 profile "LEGACY": maxGrant the source's
 profile "LEGACY": proxy none
 profile "LEGACY": allow none
@@ -745,29 +745,6 @@ profiles check: the kinds both files declare were compared on their own (1 kind)
 `, now, old)
 	if stdout := withoutOrderLines(stdout); stdout != want {
 		t.Fatalf("the report is\n%s\nwant\n%s", stdout, want)
-	}
-}
-
-func TestProfilesCheckReportsSessionPrincipalChanges(t *testing.T) {
-	t.Parallel()
-	const unbound = `{"kinds":[{"name":"github","hosts":["api.github.com"],"headers":["authorization"],"ways":["swap","mint"]}],
- "profiles":[{"name":"ROLE_GITHUB","source":"LEGION_IMPLEMENT_APP","tier":"agent",
- "github":{"accounts":["example-org"],"permissions":{"metadata":"read"},"value":"installations"},"proxy":"github"}]}`
-	bound := strings.Replace(unbound, `"proxy":"github"`, `"sessionPrincipal":{"role":"controller"},"proxy":"github"`, 1)
-	old := profilesFile(t, unbound)
-	now := profilesFile(t, `{"generation":1,`+bound[1:])
-	retired := profilesFile(t, `{"generation":2,`+unbound[1:])
-	source := policytest.TypeSecret("LEGION_IMPLEMENT_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
-	source.Tags[policy.TagGitHubOwners] = "example-org"
-	tags := gcloudList(t, []memory.Secret{policytest.Proxied(source, "github")})
-	for _, row := range []struct{ before, after, want string }{
-		{old, now, `profile "ROLE_GITHUB": sessionPrincipal none → controller`},
-		{now, retired, `profile "ROLE_GITHUB": sessionPrincipal controller → none`},
-	} {
-		code, stdout, stderr := runCheck(t, row.after, "--against", row.before, "--secrets-json", tags)
-		if code != 0 || stderr != "" || !slices.Contains(strings.Split(stdout, "\n"), row.want) {
-			t.Fatalf("exit %d, stderr %q, want %q in report:\n%s", code, stderr, row.want, stdout)
-		}
 	}
 }
 
@@ -933,8 +910,8 @@ func TestProfilesCheckServesNoTagByAKindAFileOfNoKindsMadeForABlock(t *testing.T
 	old := profilesFile(t, `{"profiles": [{"name": "TOKEN", "proxy": {"hosts": ["api.example.com"]}}, {"name": "OTHER", "source": "OTHER_SRC"}]}`)
 	now := profilesFile(t, `{"generation": 1, "kinds": [{"name": "token", "hosts": ["api.example.com"], "ways": ["swap", "mint"]}], "profiles": [{"name": "TOKEN", "proxy": "token"}, {"name": "OTHER", "source": "OTHER_SRC"}]}`)
 	tags := writeTempFile(t, "secrets.json", []byte(`[
-  {"name": "projects/1/secrets/agent-secrets-token", "annotations": {"tier": "agent"}},
-  {"name": "projects/1/secrets/agent-secrets-other-src", "annotations": {"tier": "agent", "proxy": "token"}}
+  {"name": "projects/1/secrets/agent-secrets-token", "annotations": {"owner": "shared", "tier": "agent"}},
+  {"name": "projects/1/secrets/agent-secrets-other-src", "annotations": {"owner": "shared", "tier": "agent", "proxy": "token"}}
 ]`))
 	code, stdout, stderr := runCheck(t, now, "--against", old, "--secrets-json", tags)
 	if code != 0 || stderr != "" {

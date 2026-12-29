@@ -46,8 +46,10 @@ func TestTheTmuxBootWritesThePaneLauncherForTheLegionItIsGiven(t *testing.T) {
 					t.Errorf("bin/%s reads %q, want it to exec %s", script.Name(), body, tc.want)
 				}
 			}
-			if !found["legion"] || !found["gh"] {
-				t.Errorf("launcher directory %s must contain legion and the gh watch gate; it holds %v", bin, found)
+			for _, name := range []string{"legion", "gh"} {
+				if !found[name] {
+					t.Errorf("the launcher directory %s holds no %s; it holds %v", bin, name, found)
+				}
 			}
 		})
 	}

@@ -99,7 +99,6 @@ func newFakeBroker(t *testing.T) (*fakeBroker, *httptest.Server) {
 	mux.HandleFunc("POST /v1/enrollments", b.handleEnrollmentRoute)
 	mux.HandleFunc("DELETE /v1/enrollments/{id}", b.handleEnrollmentRoute)
 	mux.HandleFunc("POST /v1/enrollments/carried", b.handleEnrollmentRoute)
-	mux.HandleFunc("PUT /v1/enrollments/{id}/github-role-step", b.handleEnrollmentRoute)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return b, server
@@ -343,6 +342,24 @@ func isKeySetOutage(err error) bool {
 	return errors.As(err, &api) && api.Status == http.StatusServiceUnavailable && api.Code == "ISSUER_UNAVAILABLE" && !IsPermanent(err)
 }
 
+func TestATokenLoginNamesTheClientsService(t *testing.T) {
+	for _, tc := range []struct{ name, service, want string }{
+		{"a client that names no service", "", "legion-daemon"},
+		{"a client that names its service", "example-daemon", "example-daemon"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker, server := newFakeBroker(t)
+			c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Service: tc.service}
+			if _, err := c.Login(context.Background()); err != nil {
+				t.Fatalf("Login: %v", err)
+			}
+			if got := broker.login(0); got.identifier != tc.want || got.service != tc.want {
+				t.Fatalf("token login = %+v, want identifier and service %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoginPostsTheTokenAndAKeyItThenSignsWith(t *testing.T) {
 	broker, server := newFakeBroker(t)
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token")}
@@ -419,7 +436,7 @@ func TestALoginTheBrokerRefusesIsFailedAndAsksNoOne(t *testing.T) {
 		{http.StatusForbidden, `{"code":"ACCOUNT_NOT_LISTED","error":"this ServiceAccount does not log in as this service"}`},
 		{http.StatusUnauthorized, `{"code":"TOKEN_EXPIRED","error":"the ServiceAccount token has expired"}`},
 	}
-	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "token")}
+	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "token"), Service: "example-daemon"}
 	for i, code := range []string{"ACCOUNT_NOT_LISTED", "TOKEN_EXPIRED"} {
 		_, err := c.Login(context.Background())
 		var api *APIError
@@ -441,6 +458,11 @@ func TestALoginTheBrokerRefusesIsFailedAndAsksNoOne(t *testing.T) {
 	}
 	if got := broker.loginCount(); got != 2 {
 		t.Fatalf("the broker saw %d logins, want the two refused ones and none from a missing token", got)
+	}
+	for i := range 2 {
+		if got := broker.login(i); got.service != "example-daemon" || got.identifier != "example-daemon" {
+			t.Fatalf("refused login %d asked for identifier %q and service %q, want example-daemon for both: a refused login asks for no other service", i, got.identifier, got.service)
+		}
 	}
 }
 
@@ -958,26 +980,6 @@ func TestRevokeIsIdempotent(t *testing.T) {
 	broker.enrollAnswers = []enrollAnswer{{status: http.StatusServiceUnavailable, body: `{"code":"DATABASE","error":"down"}`}}
 	if err := c.Revoke(context.Background(), "enr-1"); err == nil || IsPermanent(err) {
 		t.Fatalf("503 revoke: err %v, want a transient failure", err)
-	}
-}
-
-func TestGitHubRoleStepUsesTheDaemonLauncherProof(t *testing.T) {
-	broker, c := newIssuedClient(t)
-	broker.enrollAnswers = []enrollAnswer{{status: http.StatusNoContent}}
-	updater, ok := any(c).(interface {
-		SetGitHubRoleStep(context.Context, string, string, string, string, bool) error
-	})
-	if !ok {
-		t.Fatal("daemon broker client cannot record a GitHub role step")
-	}
-	if err := updater.SetGitHubRoleStep(t.Context(), "enr-1", "next", "old", "reviewer", true); err != nil {
-		t.Fatal(err)
-	}
-	req := broker.lastEnrollRequest()
-	if req.method != http.MethodPut || req.path != "/v1/enrollments/enr-1/github-role-step" ||
-		req.proof == "" || req.authorization != "" || req.body["step"] != "next" ||
-		req.body["previous_step"] != "old" || req.body["role"] != "reviewer" || req.body["active"] != true {
-		t.Fatal("the daemon did not send the expected launcher-authenticated role update")
 	}
 }
 

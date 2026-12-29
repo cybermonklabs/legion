@@ -33,6 +33,7 @@ const (
 	ProjectScopeNone      = oauthwire.ProjectScopeNone
 	ProjectScopeResults   = oauthwire.ProjectScopeResults
 	ProjectScopePublic    = oauthwire.ProjectScopePublic
+	ProjectScopeDeploys   = oauthwire.ProjectScopeDeploys
 	ProjectScopeConsented = oauthwire.ProjectScopeConsented
 	ProjectScopeDelegated = oauthwire.ProjectScopeDelegated
 )
@@ -40,6 +41,8 @@ const (
 const ScopeRead = oauthwire.ScopeRead
 
 const ScopeResults = oauthwire.ScopeResults
+
+const ScopeDeploys = oauthwire.ScopeDeploys
 
 type CIRun = oauthwire.CIRun
 
@@ -87,9 +90,13 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		ReadOnly:     shape == shapeReadOnly,
 		ResultsOnly:  shape == shapeResults,
 		ApproveOnly:  shape == shapeApproveOnly,
+		DeploysOnly:  shape == shapeDeploys,
 		CI:           run,
 		Cut:          cut,
 		Held:         answer.Held,
+		StoredPath:   answer.StoredPath,
+		PathProblem:  answer.PathProblem,
+		PathInstall:  answer.PathInstall,
 	}
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID
@@ -192,8 +199,11 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 		ctx, cancel = context.WithTimeout(ctx, introspectTimeout)
 	}
 	defer cancel()
-	form := url.Values{"token": []string{token}}.Encode()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, v.brokerURL+IntrospectPath, strings.NewReader(form))
+	form := url.Values{"token": []string{token}}
+	if v.asksStoredPath {
+		form.Set(oauthwire.FormPath, oauthwire.FormPathStored)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, v.brokerURL+IntrospectPath, strings.NewReader(form.Encode()))
 	if err != nil {
 		return Introspection{}, 0, fmt.Errorf("%w: build the introspection request: %w", ErrBrokerUnreachable, redact.Error(err, v.brokerURL))
 	}

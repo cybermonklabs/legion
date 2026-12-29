@@ -82,8 +82,8 @@ Each row's check, and the fact a passing one reports:
 - `web-search`: `web_search` is registered and one `runSearchQuery` for `jujutsu version control` is answered by a provider
   — `web_search registered; provider <name> answered in <n> ms`.
 
-- `mcp`: every server the workspace's `.mcp.json` or `.omp/mcp.json` or the Oh My Pi profile configures is connected, measured through a second, short-lived client per server that the check disconnects (the session's own clients are the host's), so a server that admits one client reads open with its error
-  — `connected: <name> (<config file>), …`, or `no MCP server configured`.
+- `mcp`: every server the workspace's `.mcp.json` or `.omp/mcp.json` or the Oh My Pi profile configures is connected, measured through a second, short-lived client per server that the check disconnects (the session's own clients are the host's), so a server that admits one client reads open with its error; a server configured `lazy: true`, which Oh My Pi connects only at its first tool call, passes unconnected while Oh My Pi has recorded no error for it, and one with a recorded error fails the row as a server that is not connected does
+  — `connected: <name> (<config file>), …`, then `; lazy: <name> (<config file>), …` for the lazy servers not connected (`lazy: <name> (<config file>), …` alone when no server is connected), or `no MCP server configured`.
 
 - `repository-extensions`: every `.omp/extensions/` module, `.omp/skills/*/SKILL.md` and `.claude/skills/*/SKILL.md` the workspace carries is among what Oh My Pi discovers
   — `discovered: <paths>`, or `the repository carries no .omp/extensions, .omp/skills or
@@ -92,10 +92,9 @@ Each row's check, and the fact a passing one reports:
 - `dispatch-envoy-tools`: the eleven Envoy tools (the ten `envoy_*` tools and `slack_post`) are registered and `dispatch read --issue <issue>` answers, which is why the row's summary reads "reaches Dispatch through the `dispatch` command and Envoy through the pi-envoy tools" — `11
   Envoy tools registered; dispatch read <issue> answered from <path>`.
 
-- `github`: `gh api repos/<owner>/<repository> --jq .full_name` reads the repository selected by the daemon for the launch.
-  The row passes when GitHub names that repository and says `gh repository access: <owner>/<repository>`.
-  With no selected repository, the report says that access was not measured and makes no GitHub call.
-  A request still running at 8 s is stopped and reported as `did not finish within 8 s`.
+- `github`: `gh api graphql -f query='{ viewer { login } }'` answers the role's App login under the role's token file (REST `GET /user` is not a call an App installation token may make, so the row never reads it), and runs from `/`, a directory that is no git repository, so a workspace whose remotes name two owners (a fork checkout) cannot turn the row into the `legion gh` wrapper's refusal — `gh viewer login: <login>`.
+  The row hands `legion gh` a step file in a directory of mode 0700 of its own (`LEGION_GH_STEP_FILE`), where `legion gh` writes the step it is in as each starts (`config`, `help`, `check`, `visibility`, `rules`, then `gh`), and its own deadline (`LEGION_GH_DEADLINE`, in Unix milliseconds), so the leak guard waits for no rate-limit reset the row would not see.
+  A call still running at the row's 8 s, or failing at or after it (`legion gh` stops there too, exit 2), reads `did not finish within 8 s; at <step>, <ms> ms after legion gh started`, the step from that file, or `did not finish within 8 s; legion gh wrote no step` where the file holds no step.
 
   - A call whose real gh, or whose leak guard's own gh read, meets Go's `net/http: TLS handshake timeout` writes one more line on `legion gh`'s standard error, at that moment, or for the leak guard's own gh read once the call is over, and in that pod, and `agent-secrets` and `legion`'s own HTTP clients (named at the end of this item) write the same line for theirs:
     `<client>: tls handshake timeout recorded: host=<host> event=<event> go_dns_s=… go_connect_s=… go_tls_start_s=… go_tls_done_s=… go_tls_version=… go_tls_curve=… go_error="…" curl_namelookup_s=… curl_connect_s=… curl_appconnect_s=… curl_total_s=… curl_exit=… proc_user_s=… proc_sys_s=… [child_user_s=… child_sys_s=…] cpu_quota_us=… cpu_period_us=… cpu_usage_s=… pids=… bound_s=… at=<RFC 3339 UTC>`, where `<client>` is `legion-gh`, `agent-secrets` or `legion`.
@@ -113,7 +112,7 @@ Each row's check, and the fact a passing one reports:
   - The HTTP clients that write the line: `agent-secrets`' calls to the broker, trades, sign-in and machine identity exchanges, and its read of Google's userinfo endpoint for `--owner me`; the daemon's GitHub REST client and its agent-secrets login; the trades at the secrets broker that the daemon and `legion controller start` make, with their machine identity's exchanges; the launcher's and the session proxy's token exchanges; workspace-init's downloads from the repository cache's bucket; the CLI's reads of the daemon's API; and the Claude bridge's turn reports.
 
 The daemon renders a live row from its live sessions' reports.
-A live session is a claim that is ready, working or idle whose report came from its current process (the report's `incarnation` is the claim's locator's), so a claim relaunched, suspended or retired since its session reported keeps no row open until the new process reports.
+A live session is a claim that is ready, working or idle whose report came from its current process (the report's `incarnation` is the claim's locator's), so a claim relaunched or stopped since its session reported keeps no row open until the new process reports.
 The row is `present` when no live session fails it and at least one proved it, its detail `proved by <N> live session(s); latest pod
 <sandbox>/<container> (<role>, <issue>) measured <RFC 3339 time>: <fact>` (the latest measurement;
 `pane <window>:<pane>` in place of the pod under tmux);
@@ -139,7 +138,7 @@ the image rows are `present` once the probe passed and `unchecked` before it or 
 — `measuredAt`, `incarnation`, `ok` (the names its checks passed) and `open[{name, detail}]` — whatever process sent it;
 compare its `incarnation` with the claim's `locator.incarnation` to tell the running process's report from a predecessor's.
 A plugin from contract 25 to 212 accepts only `configuration` or `boot` as a `source`, and refuses the whole state for any other word.
-So a caller below contract 213 is served each row whose `source` is `caches` without its `source`, with every other field of the row (`withoutUnadmittedCapabilitySources` in `internal/api/shaping.go`), where a value follows the contract the caller states in `Legion-Plugin-Contract`, else the lowest contract its pod's claims record.
+So a caller below contract 213 is served each row whose `source` is `caches` without its `source`, with every other field of the row (`withoutUnadmittedCapabilitySources` in `internal/api/shaping.go`), where a value follows the contract the caller states in `Legion-Plugin-Contract`.
 The controller's `tick` notice, whose `openCapabilities` names the open rows, live rows beside the deployment gaps, so the day's report names each (the controller's role prompt).
 And `legion config check`, which prints after its OK line the rows the file alone leaves open.
 Nothing refuses to start over a gap: a daemon that would not run its pods would itself keep workers from working, so a deployment gap is the operator's to close or to decide, by name and with the reason, and a live gap is the session's environment to fix.

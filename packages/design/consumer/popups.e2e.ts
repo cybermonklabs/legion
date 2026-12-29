@@ -8,9 +8,32 @@ function button(page: Page | Locator, name: string) {
   return page.getByRole("button", { name, exact: true });
 }
 
+async function nextFrames(page: Page) {
+  await page.evaluate(() => {
+    const frames = Promise.withResolvers<void>();
+    requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+    return frames.promise;
+  });
+}
+
 async function activate(trigger: Locator) {
   await trigger.focus();
   await trigger.press("Enter");
+}
+
+async function expectNoSeriousAxeFindingOpen(
+  page: Page,
+  popups: readonly (readonly ["button" | "combobox", string, Locator])[]
+) {
+  for (const [role, name, openPopup] of popups) {
+    const trigger = page.getByRole(role, { name, exact: true });
+    if (name.startsWith("Search ")) await trigger.press("ArrowDown");
+    else await activate(trigger);
+    await expect(openPopup, name).toBeVisible();
+    expect(await seriousAxeFindings(page), `${name} open`).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(openPopup, name).toBeHidden();
+  }
 }
 
 async function expectActiveOption(input: Locator, option: Locator) {
@@ -54,6 +77,7 @@ for (const width of [1440, 390]) {
         ["c", "Close issue"],
       ] as const) {
         await page.keyboard.press(key);
+        await nextFrames(page);
         await expect(item(name), `${key} moves focus to ${name}`).toBeFocused();
       }
       await page.keyboard.press("Escape");
@@ -109,6 +133,7 @@ for (const width of [1440, 390]) {
           await expect(page.getByRole("menuitem", { name: "Assign" })).toBeFocused();
         } else if (surface === "Select") {
           await activate(page.getByRole("combobox", { name: "Priority" }));
+          await nextFrames(page);
           await expect(page.getByRole("option", { name: "Normal" })).toBeFocused();
         } else {
           const input = page.getByRole("combobox", { name: "Search labels" });
@@ -138,10 +163,13 @@ for (const width of [1440, 390]) {
       const details = button(dialog, "More details");
       const close = button(dialog, "Close preferences");
       await expect(dialog).toBeVisible();
+      await nextFrames(page);
       await expect(details).toBeFocused();
       await page.keyboard.press("Shift+Tab");
+      await nextFrames(page);
       await expect(close, "backward Tab stays inside the modal").toBeFocused();
       await page.keyboard.press("Tab");
+      await nextFrames(page);
       await expect(details, "forward Tab stays inside the modal").toBeFocused();
       await page.keyboard.press("Escape");
       await expect(dialog).toBeHidden();
@@ -151,6 +179,7 @@ for (const width of [1440, 390]) {
       await activate(remove);
       const alert = page.getByRole("alertdialog", { name: "Remove project?" });
       await expect(alert).toBeVisible();
+      await nextFrames(page);
       await expect(button(alert, "Cancel"), "the irreversible act opens on Cancel").toBeFocused();
       await page.keyboard.press("Enter");
       await expect(alert).toBeHidden();
@@ -227,10 +256,13 @@ for (const width of [1440, 390]) {
         ).toBe(true);
         await expectTooltipLink(trigger, outside);
         await page.keyboard.press("Tab");
+        await expect(trigger).not.toHaveAttribute("aria-describedby");
+        await nextFrames(page);
         await expect(outside).toBeHidden();
       });
 
       await activate(button(page, "Open dialog"));
+      await nextFrames(page);
       const modal = page.getByRole("dialog", { name: "Preferences" });
       await expect(button(modal, "More details")).toBeFocused();
       await page.keyboard.press("Tab");
@@ -376,26 +408,29 @@ for (const width of [1440, 390]) {
     });
 
     for (const scheme of SCHEMES) {
-      test(`no serious or critical axe finding in ${scheme}`, async ({ page }) => {
+      test(`no serious or critical axe finding in ${scheme}: closed, menu and listboxes`, async ({
+        page,
+      }) => {
         await open(page, width, scheme);
         expect(await seriousAxeFindings(page), "closed popups").toEqual([]);
-        for (const [role, name, openPopup] of [
+        await expectNoSeriousAxeFindingOpen(page, [
           ["button", "Actions", page.getByRole("menu", { name: "Actions" })],
           ["combobox", "Priority", page.getByRole("listbox")],
           ["combobox", "Search labels", page.getByRole("listbox")],
           ["combobox", "Search assignee", page.getByRole("listbox")],
+        ]);
+        expect(await seriousAxeFindings(page), "after the listboxes").toEqual([]);
+      });
+
+      test(`no serious or critical axe finding in ${scheme}: popover and dialogs`, async ({
+        page,
+      }) => {
+        await open(page, width, scheme);
+        await expectNoSeriousAxeFindingOpen(page, [
           ["button", "Open popover", page.getByRole("dialog", { name: "Popover example" })],
           ["button", "Open dialog", page.getByRole("dialog", { name: "Preferences" })],
           ["button", "Remove project", page.getByRole("alertdialog", { name: "Remove project?" })],
-        ] as const) {
-          const trigger = page.getByRole(role, { name, exact: true });
-          if (name.startsWith("Search ")) await trigger.press("ArrowDown");
-          else await activate(trigger);
-          await expect(openPopup, name).toBeVisible();
-          expect(await seriousAxeFindings(page), `${name} open`).toEqual([]);
-          await page.keyboard.press("Escape");
-          await expect(openPopup, name).toBeHidden();
-        }
+        ]);
       });
     }
   });

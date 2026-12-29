@@ -42,8 +42,9 @@ type proofClaims struct {
 	LauncherID string `json:"lid"`
 }
 
-// PublicKeyThumbprint gives the unpadded base64url RFC 7638 digest of the public key.
-func PublicKeyThumbprint(pub *ecdsa.PublicKey) (string, error) {
+func PublicKeyThumbprint(pub *ecdsa.PublicKey) (string, error) { return thumbprint(pub) }
+
+func thumbprint(pub *ecdsa.PublicKey) (string, error) {
 	jwk := jose.JSONWebKey{Key: pub}
 	sum, err := jwk.Thumbprint(crypto.SHA256)
 	if err != nil {
@@ -52,7 +53,7 @@ func PublicKeyThumbprint(pub *ecdsa.PublicKey) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(sum), nil
 }
 
-func signRequestObject(key *ecdsa.PrivateKey, audience, host string, now time.Time) (string, error) {
+func signRequestObject(key *ecdsa.PrivateKey, audience, service string, now time.Time) (string, error) {
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, &jose.SignerOptions{
 		EmbedJWK:     true,
 		ExtraHeaders: map[jose.HeaderKey]any{jose.HeaderType: requestTyp},
@@ -60,7 +61,7 @@ func signRequestObject(key *ecdsa.PrivateKey, audience, host string, now time.Ti
 	if err != nil {
 		return "", err
 	}
-	iss, err := PublicKeyThumbprint(&key.PublicKey)
+	iss, err := thumbprint(&key.PublicKey)
 	if err != nil {
 		return "", err
 	}
@@ -72,7 +73,7 @@ func signRequestObject(key *ecdsa.PrivateKey, audience, host string, now time.Ti
 		IssuedAt: iat,
 		Expires:  iat + requestLifetimeSeconds,
 		AuthorizationDetails: []authorizationDetail{
-			{Type: "launcher_credential", Identifier: host, Service: launcherService},
+			{Type: "launcher_credential", Identifier: service, Service: service},
 		},
 	})
 	if err != nil {

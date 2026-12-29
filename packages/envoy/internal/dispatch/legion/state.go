@@ -38,7 +38,8 @@ type State struct {
 	Admission *Admission `json:"admission,omitempty"`
 	// Settings is the settings the daemon reports, which hold no secret, each value kept as the
 	// bytes the daemon sent: the board carries them and Dispatch models none of them, so a key
-	// added to legion.yaml is recorded the day a daemon sends it.
+	// added to legion.yaml is recorded the day a daemon sends it. Any of them can name a project or
+	// an issue, so only a reader who sees every project is given them.
 	Settings map[string]json.RawMessage `json:"settings,omitempty"`
 	// Daemon is the daemon block, which no observation records: a whole read (fetchWhole) checks
 	// the state is the setting's project's and takes the starting point it reflects from it.
@@ -76,8 +77,9 @@ type Admission struct {
 	// Cap is the deployment's admission cap, the slots the header counts against.
 	Cap *int `json:"cap,omitempty"`
 	// P0Holders is how many of the issues holding a slot are P0 and hold it outside the cap, the
-	// daemon's own count (dispatch://INFRA-5636), which the board's header copies and never
-	// counts itself. It is absent from the state of a daemon before that change and from the body
+	// daemon's own count (dispatch://INFRA-5636), which the board's header copies for a reader who
+	// sees every project. For any other reader Dispatch counts the holders they see, by the
+	// priority it stores. It is absent from the state of a daemon before that change and from the body
 	// a daemon serves a caller below that contract, so none stays none here rather than 0.
 	P0Holders *int `json:"p0Holders,omitempty"`
 	// Active is every issue holding a slot, which a daemon may widen to children as well as
@@ -126,6 +128,9 @@ type RankUnread struct {
 type BlockedIssue struct {
 	Issue     string   `json:"issue"`
 	BlockedBy []string `json:"blockedBy,omitempty"`
+	// Withheld says that BlockedBy lacks an issue that the reader may not see. A read sets it; no
+	// daemon sends it and no stored block holds it.
+	Withheld bool `json:"-"`
 }
 
 // HeldIssue is one entry of `admission.held`: the issue, and the daemon's word for why it is held.
@@ -181,7 +186,8 @@ type Slot struct {
 // Claim is one role's claim, in the one field Dispatch observes: where it is in its life
 // (supervise.ClaimState).
 type Claim struct {
-	State string `json:"state"`
+	State  string `json:"state"`
+	InTurn *bool  `json:"inTurn,omitempty"`
 }
 
 // Worker is one phase worker of an issue, keyed by its role in Issue.Workers.
@@ -214,7 +220,8 @@ const (
 	FieldSettings = "settings"
 	// ClaimFieldPrefix starts the field of one role's claim state: `claim.architect`,
 	// `claim.implementer`.
-	ClaimFieldPrefix = "claim."
+	ClaimFieldPrefix  = "claim."
+	InTurnFieldPrefix = "in_turn."
 )
 
 // The phases the daemon reports, which is what a FieldPhase observation holds
@@ -258,6 +265,13 @@ func JSONString(raw []byte) string {
 	return value
 }
 
+func InTurnObserved(value []byte) bool {
+	var inTurn bool
+	return json.Unmarshal(value, &inTurn) == nil && inTurn
+}
+
+func WorkingObserved(value []byte) bool { return JSONString(value) == claimWorking }
+
 // AdmissionKey is the issue key every project-level observation is written under — the admission
 // block and the settings: the empty string, which no issue key can be
 // (legion_observations.issue_key is free text with no foreign key, so the rows cost no issue).
@@ -294,7 +308,7 @@ func (s State) Observations() []Observation {
 	// The four fields every issue carries and one claim each, and the project's two.
 	observations := make([]Observation, 0, len(keys)*5+2)
 	observations = append(observations,
-		Observation{IssueKey: AdmissionKey, Field: FieldAdmission, Value: admissionValue(s.Admission)},
+		Observation{IssueKey: AdmissionKey, Field: FieldAdmission, Value: AdmissionValue(s.Admission)},
 		Observation{IssueKey: AdmissionKey, Field: FieldSettings, Value: settingsValue(s.Settings)},
 	)
 	for _, key := range keys {
@@ -312,11 +326,17 @@ func (s State) Observations() []Observation {
 		}
 		add(FieldSlot, slotValue(issue.Slot))
 		add(FieldWaitingOn, waitingOnValue(issue.WaitingOn))
+		addClaim := func(role string, claim Claim) {
+			add(ClaimFieldPrefix+role, claimValue(claim.State))
+			if claim.InTurn != nil {
+				add(InTurnFieldPrefix+role, inTurnValue(claim.InTurn))
+			}
+		}
 		if issue.Architect != nil {
-			add(ClaimFieldPrefix+"architect", claimValue(issue.Architect.State))
+			addClaim("architect", *issue.Architect)
 		}
 		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
-			add(ClaimFieldPrefix+role, claimValue(issue.Workers[role].Claim.State))
+			addClaim(role, issue.Workers[role].Claim)
 		}
 	}
 	return observations
@@ -367,9 +387,11 @@ func waitingOnValue(waitingOn json.RawMessage) json.RawMessage {
 // claimValue is one role's claim state, `null` for a claim that names none.
 func claimValue(state string) json.RawMessage { return encodeValue(optional(state)) }
 
-// admissionValue is the admission block in the members Dispatch records (Admission), `null` for
+func inTurnValue(inTurn *bool) json.RawMessage { return encodeValue(inTurn) }
+
+// AdmissionValue is the admission block in the members Dispatch records (Admission), `null` for
 // none.
-func admissionValue(admission *Admission) json.RawMessage {
+func AdmissionValue(admission *Admission) json.RawMessage {
 	if admission == nil {
 		return encodeValue(nil)
 	}

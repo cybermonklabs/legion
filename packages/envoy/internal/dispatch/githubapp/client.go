@@ -537,6 +537,7 @@ type Client struct {
 	limits           Limits
 	rate             *githubrate.Counter
 	rateApp          string
+	conditional      *ConditionalReads
 	limitClock       clock.Clock
 	appScope         string
 	requestTimeout   time.Duration
@@ -661,6 +662,9 @@ func NewRepositoryReader(base string, source RepositoryTokenSource, options ...O
 func (c *Client) configureREST(options []Option) error {
 	for _, option := range options {
 		option(c)
+	}
+	if c.conditional == nil {
+		c.conditional = NewConditionalReads()
 	}
 	if c.http == nil {
 		c.http = &http.Client{Transport: ownTransport()}
@@ -912,7 +916,8 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 		return nil, err
 	}
 	var installations []Installation
-	walk := pageWalk{perPage: installationsPerPage, maxPages: installationListingPages, capped: errInstallationPages}
+	var items int
+	walk := pageWalk{perPage: installationsPerPage, maxPages: installationListingPages, capped: errInstallationPages, items: &items}
 	err = c.walkPages("/app/installations", walk, func(target string, page int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: c.appScope}, nil)
 		if err == nil {
@@ -925,6 +930,7 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 		if err := json.Unmarshal(body, &payload); err != nil {
 			return nil, false, fmt.Errorf("decode installations (page %d): %w", page, ShownErr(err))
 		}
+		items = len(payload)
 		if len(payload) > maxInstallationEntries-len(installations) {
 			return nil, false, fmt.Errorf("%w: the App has more than %d installations", ErrInstallationListingTooLarge, maxInstallationEntries)
 		}
@@ -1130,7 +1136,10 @@ func (c *Client) Read(ctx context.Context, token, path string) ([]byte, int, htt
 // ReadWithin is Read with the caller's own body limit, for a caller that keeps only part of a
 // large answer; a body past limit is a *ResponseTooLargeError.
 func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64) ([]byte, int, http.Header, error) {
-	return c.ReadConditionalWithin(ctx, token, path, "", limit)
+	if c == nil {
+		return nil, 0, nil, ErrNoAppKey
+	}
+	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), limit: limit, raw: true})
 }
 
 // ReadConditionalWithin is ReadWithin with the ETag a caller remembered from this URL's last
@@ -1141,7 +1150,7 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
-	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), etag: etag, limit: limit, raw: true})
+	return c.readREST(Unconditional(ctx), http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), etag: etag, limit: limit, raw: true})
 }
 
 // GraphQL posts query/variables to the API origin's /graphql endpoint with an installation token,
@@ -1447,7 +1456,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 
 func (c *Client) rememberTokenLocked(token string, installationID int64, expires time.Time) {
 	if c.rate != nil {
-		c.rate.Register(token, strconv.FormatInt(installationID, 10))
+		c.rate.RegisterInstallation(token, strconv.FormatInt(installationID, 10), c.rateApp)
 	}
 	now := c.now()
 	for remembered, minted := range c.installationOf {
@@ -1800,6 +1809,17 @@ type DirFile struct {
 	Size int64
 }
 
+type gitTreeResponse struct {
+	SHA  string `json:"sha"`
+	Tree []struct {
+		Path string `json:"path"`
+		Mode string `json:"mode"`
+		Type string `json:"type"`
+		SHA  string `json:"sha"`
+		Size int64  `json:"size"`
+	} `json:"tree"`
+}
+
 // Dir lists the files directly inside dir at commit sha that keep accepts with
 // one subtree read (`GET /repos/{owner}/{repo}/git/trees/{sha}:{dir}`): only
 // the directory's own entries come back, so a large repository elsewhere
@@ -1831,15 +1851,8 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 		return Dir{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
 	}
 	var tree struct {
-		SHA       string `json:"sha"`
-		Truncated bool   `json:"truncated"`
-		Tree      []struct {
-			Path string `json:"path"`
-			Mode string `json:"mode"`
-			Type string `json:"type"`
-			SHA  string `json:"sha"`
-			Size int64  `json:"size"`
-		} `json:"tree"`
+		gitTreeResponse
+		Truncated bool `json:"truncated"`
 	}
 	if err := json.Unmarshal(body, &tree); err != nil {
 		return Dir{}, fmt.Errorf("decode tree %s:%s: %w", sha, dir, ShownErr(err))
@@ -1860,6 +1873,67 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 		})
 	}
 	return listing, nil
+}
+
+type gitTreeObject struct {
+	sha  string
+	mode string
+}
+
+func (entry gitTreeObject) subtree() string {
+	if entry.mode == "040000" {
+		return entry.sha
+	}
+	return ""
+}
+
+func (entry gitTreeObject) leaf() gitTreeObject {
+	if entry.subtree() != "" {
+		return gitTreeObject{}
+	}
+	return entry
+}
+
+func (c *Client) gitTree(ctx context.Context, token, owner, repo, sha string) (map[string]gitTreeObject, error) {
+	repoFull := owner + "/" + repo
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/git/trees/"+url.PathEscape(sha), repoFull)
+	if err != nil {
+		return nil, err
+	}
+	var tree struct {
+		gitTreeResponse
+		Truncated *bool `json:"truncated"`
+	}
+	if err := json.Unmarshal(body, &tree); err != nil {
+		return nil, fmt.Errorf("decode tree %s@%s: %w", repoFull, sha, ShownErr(err))
+	}
+	if tree.Truncated != nil && *tree.Truncated {
+		return nil, fmt.Errorf("%w: %s@%s", ErrTreeTruncated, repoFull, sha)
+	}
+	if tree.SHA != sha || tree.Truncated == nil || tree.Tree == nil {
+		return nil, fmt.Errorf("GitHub did not return the complete tree %s@%s", repoFull, sha)
+	}
+	entries := make(map[string]gitTreeObject, len(tree.Tree))
+	for _, entry := range tree.Tree {
+		var kind string
+		switch entry.Mode {
+		case "040000":
+			kind = "tree"
+		case "100644", "100755", "120000":
+			kind = "blob"
+		case "160000":
+			kind = "commit"
+		}
+		if kind == "" || entry.Type != kind || !commitid.Valid(entry.SHA) || commitid.Zero(entry.SHA) ||
+			entry.Path == "" || entry.Path == "." || entry.Path == ".." || strings.ContainsAny(entry.Path, "/\x00") {
+			return nil, fmt.Errorf("tree %s@%s has an invalid entry at %q", repoFull, sha, entry.Path)
+		}
+		if _, exists := entries[entry.Path]; exists {
+			return nil, fmt.Errorf("tree %s@%s has duplicate entries at %q", repoFull, sha, entry.Path)
+		}
+		entries[entry.Path] = gitTreeObject{sha: entry.SHA, mode: entry.Mode}
+	}
+	return entries, nil
 }
 
 // CommitTree reads the root tree of a commit.

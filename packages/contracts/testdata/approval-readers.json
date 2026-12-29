@@ -13,7 +13,7 @@
     },
     {
       "id": "G2",
-      "reads": "docs.ScanReview and ReviewColumns, every newest, approved and person-review read, and changesRequestedSince, which reads a given review's artifact_id, created_at, id and event_seq to ask whether a request for changes followed it and answers no review, so it drops no member; no non-test code calls it",
+      "reads": "docs.ScanReview and ReviewColumns, every newest, approved and person-review read, and changesRequestedSince, which reads a given review's artifact_id, created_at, id and event_seq to ask whether a request for changes followed it and answers no review, so it drops no member; no non-test code calls it. The shared review SQL fragments check current parent authority and order verdicts by their recorded sequence",
       "anchors": [],
       "mode": "go typed",
       "held": [
@@ -340,6 +340,40 @@
       "later": []
     },
     {
+      "id": "G25",
+      "reads": "the issue workflow snapshot projects the newest review with current authority for each visible issue document, with its event sequence and published gate bindings. A former parent review cannot stand. The snapshot exposes only the public review actor fields.",
+      "anchors": [],
+      "mode": "go typed",
+      "held": [
+        [
+          "envoy/internal/dispatch/api/workflow_people_test.go",
+          "TestWorkflowPeopleKeepsApprovalAndStatusAtTheirStandingRevisions"
+        ],
+        [
+          "envoy/internal/dispatch/api/workflow_people_test.go",
+          "TestWorkflowPeopleLeavesDeletedDocumentOutOfStandingApprovals"
+        ]
+      ],
+      "later": []
+    },
+    {
+      "id": "G26",
+      "reads": "task readiness and take and confirmation read the version and verdict of a source approval. They check the exact pinned version when given and otherwise choose the latest deciding version. Both reads require an authorized person or current parent verdict.",
+      "anchors": [],
+      "mode": "go typed",
+      "held": [
+        [
+          "envoy/internal/dispatch/api/task_approval_basis_test.go",
+          "TestTaskDraftKeepsStandingSourceApproval"
+        ],
+        [
+          "envoy/internal/dispatch/api/task_take_authority_test.go",
+          "TestTaskTakeAndConfirmRequireCurrentSourceApproval"
+        ]
+      ],
+      "later": []
+    },
+    {
       "id": "D1",
       "reads": "HTTPClient.Approval, GET /api/v1/artifacts/{id} with no query and no added header",
       "anchors": [
@@ -432,7 +466,10 @@
       "id": "C1",
       "reads": "ArtifactApprovalSchema, exported and invoked by no deployed reader",
       "anchors": [
-        ["contracts/src/dispatch-api-documents.ts", "export const ArtifactApprovalSchema = z"]
+        [
+          "contracts/src/dispatch-api-documents.ts",
+          "export const ArtifactApprovalSchema = /* @__PURE__ */ lazySchema(\"ArtifactApprovalSchema\", () =>"
+        ]
       ],
       "mode": "zod strict",
       "held": [
@@ -446,27 +483,27 @@
       "anchors": [
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const ArtifactSchema = z.strictObject("
+          "export const ArtifactSchema = /* @__PURE__ */ lazySchema(\"ArtifactSchema\", () =>"
         ],
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const WrittenArtifactCreatedEventPayloadSchema = z"
+          "export const WrittenArtifactCreatedEventPayloadSchema = /* @__PURE__ */ lazySchema("
         ],
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const ArtifactRenamedEventPayloadSchema = z"
+          "export const ArtifactRenamedEventPayloadSchema = /* @__PURE__ */ lazySchema("
         ],
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const ArtifactRemovedEventPayloadSchema = z"
+          "export const ArtifactRemovedEventPayloadSchema = /* @__PURE__ */ lazySchema("
         ],
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const ArtifactRestoredEventPayloadSchema = z"
+          "export const ArtifactRestoredEventPayloadSchema = /* @__PURE__ */ lazySchema("
         ],
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const ArtifactCreatedEventPayloadSchema = z.object({"
+          "export const ArtifactCreatedEventPayloadSchema = /* @__PURE__ */ lazySchema("
         ]
       ],
       "mode": "zod strict",
@@ -479,14 +516,17 @@
       "id": "C3",
       "reads": "VersionSchema and the version event's written and bus readings",
       "anchors": [
-        ["contracts/src/dispatch-api-documents.ts", "export const VersionSchema = z.strictObject("],
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const WrittenArtifactVersionEventPayloadSchema = z"
+          "export const VersionSchema = /* @__PURE__ */ lazySchema(\"VersionSchema\", () =>"
         ],
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const ArtifactVersionEventPayloadSchema = z.object({"
+          "export const WrittenArtifactVersionEventPayloadSchema = /* @__PURE__ */ lazySchema("
+        ],
+        [
+          "contracts/src/dispatch-api-documents.ts",
+          "export const ArtifactVersionEventPayloadSchema = /* @__PURE__ */ lazySchema("
         ]
       ],
       "mode": "zod strict",
@@ -504,7 +544,7 @@
       "anchors": [
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const WrittenArtifactReviewEventPayloadSchema = z"
+          "export const WrittenArtifactReviewEventPayloadSchema = /* @__PURE__ */ lazySchema("
         ]
       ],
       "mode": "zod strict",
@@ -519,7 +559,7 @@
       "anchors": [
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const ArtifactReviewEventPayloadSchema = z.object({"
+          "export const ArtifactReviewEventPayloadSchema = /* @__PURE__ */ lazySchema("
         ]
       ],
       "mode": "zod strip",
@@ -535,7 +575,10 @@
       "id": "C6",
       "reads": "DispatchEventSchema and readDispatchPayload, the general event and frame readers",
       "anchors": [
-        ["contracts/src/dispatch-api-events.ts", "export const DispatchEventSchema = z.object({"],
+        [
+          "contracts/src/dispatch-api-events.ts",
+          "export const DispatchEventSchema = /* @__PURE__ */ lazySchema(\"DispatchEventSchema\", () =>"
+        ],
         ["contracts/src/dispatch-api-targeted.ts", "export function readDispatchPayload("]
       ],
       "mode": "zod passthrough",

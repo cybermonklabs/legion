@@ -165,10 +165,10 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 			StorageClass: "standard", IssueVolume: resource.MustParse("1Gi"), StreamURL: "tcp://127.0.0.1:13371", Resources: defaultReservations(t),
 			SessionStore: ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}, Contracts: sandboxContracts(),
 			Tools:       sandbox.Tools{GH: "/usr/bin/gh", Git: "/usr/bin/git", JJ: "/usr/bin/jj", Legion: "/opt/legion/bin/legion", AgentSecrets: "/opt/legion/bin/agent-secrets"},
-			BootTimeout: 300 * time.Millisecond, RegistrationIntervals: 3, BusyBackoff: time.Millisecond, TerminationGrace: 100 * time.Millisecond, ProbeInterval: time.Hour, SlowCommandTimeout: time.Second,
+			BootTimeout: 300 * time.Millisecond, RegistrationIntervals: 3, BusyBackoff: time.Millisecond, TerminationGrace: 100 * time.Millisecond, ProbeInterval: time.Hour,
 			Tokens: issueProvisionTokens{}, GitHubBundles: appauth.GitHubBundles(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, appauth.RoleApps{}, logger),
 			ControllerCredential: appauth.ControllerCredential(outboxTokens{}, servesLegion, ghrepo.Renames{}, legionInstalled, nil, logger),
-			GitHubDirs:           legionDirs, Conns: fake.NewConns(), Log: logger,
+			GitHubDirs:           legionDirs, Log: logger,
 			RepositoryCache: defaultRepositoryCache(t), CacheRepositories: noRepositories,
 		})
 		if err != nil {
@@ -191,12 +191,12 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 	}
 	t.Cleanup(sup.stop)
 	architect := supervise.Claim{Token: "legion-legion-legion-207-architect", Project: "legion", Tree: rootKey, TreeEpoch: 1, Issue: rootKey,
-		Role: claim.RoleArchitect, State: supervise.StateRetired, Generation: 1}
+		Role: claim.RoleArchitect, State: supervise.StateQueued, Generation: 1}
 	implementer := supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: "legion", Tree: rootKey, TreeEpoch: 1, Issue: childKey,
-		Role: claim.RoleImplementer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Generation: 1,
+		Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1,
 		Session: "saved-implementer", SessionFile: "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-acme-widgets-legion-208--/implementer.jsonl"}
 	for _, c := range []supervise.Claim{architect, implementer} {
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1781,6 +1782,10 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				mutationErr = adviseRemovedPreconditionBlock(start, ops, err)
 				return
 			}
+			if expected := reviewedDocument(ctx); expected != "" && expected != before {
+				mutationErr = reviewedDocumentChanged(expected, before)
+				return
+			}
 			if len(snapshots) > 0 {
 				if err := verifyTableAnchorSnapshots(tree, ops, snapshots, before); err != nil {
 					mutationErr = err
@@ -2125,7 +2130,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if s.afterReadWarm != nil {
 		s.afterReadWarm(room)
 	}
-	head, deletes, err := headUnderDocumentLock(ctx, tx, room)
+	history, deletes, err := historyHeadUnderDocumentLock(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -2139,17 +2144,29 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
+	if fromStore {
+		if live := s.residentRoomAt(room, deletes); live != nil {
+			if _, err := s.roomBehindHead(ctx, room, live, history); err != nil {
+				return renderedTree{}, authorCapture{}, err
+			}
+		}
+	}
 	var read []byte
 	var point roomPoint
+	offHistory := false
 	if !fromStore {
+		if err := s.residentCursorResolved(ctx, room); err != nil {
+			return renderedTree{}, authorCapture{}, err
+		}
 		var readErr error
 		err = s.srv.Apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
 			if s.closeStaleRoom(room, s.instanceOf(live), deletes) {
 				fromStore = true
 				return
 			}
-			if cursor := s.cursorOf(live); cursor != nil && (cursor.heldThrough() != head || cursor.droppedRefusal()) {
+			if cursor := s.cursorOf(live); cursor != nil && (roomOffHistory(cursor.stand(), history) || cursor.droppedRefusal()) {
 				fromStore = true
+				offHistory = history.generation > cursor.historyGeneration()
 				return
 			}
 			read, point, _, readErr = s.readPoint(room, live)
@@ -2157,6 +2174,9 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 				read, point, fromStore = nil, roomPoint{}, true
 			}
 		})
+		if offHistory {
+			s.catchUps.request(room, catchUpAsked)
+		}
 		if readErr != nil {
 			return renderedTree{}, authorCapture{}, readErr
 		}
@@ -2173,7 +2193,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	stored, err := transactionHead(ctx, tx, room)
+	stored, err := transactionHistoryHead(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -2192,7 +2212,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, head: &stored}, capture, nil
+	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, head: &stored.head}, capture, nil
 }
 
 func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {
@@ -2311,6 +2331,7 @@ func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unst
 		}
 		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
+	s.requestOlderRoomCatchUp(artifactID, loaded.Generation)
 	doc := loaded.Doc
 	if doc == nil {
 		doc = newDocumentCopy()
@@ -2329,6 +2350,7 @@ type latestVersionRow struct {
 	docUpdateVersion int64
 	rendererVersion  *int
 	schemaVersion    int
+	taskRunStarts    map[string]int
 }
 
 func (v latestVersionRow) holds(rendering string) bool {
@@ -2463,23 +2485,41 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	var cursor int64
 	if docUpdateVersion != nil {
 		cursor = *docUpdateVersion
-	} else if cursor, err = transactionHead(ctx, tx, artifactID); err != nil {
-		return model.Version{}, err
+	} else {
+		stored, err := transactionHistoryHead(ctx, tx, artifactID)
+		if err != nil {
+			return model.Version{}, err
+		}
+		cursor = stored.head
 	}
-	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion)
+	ledger := queueFor(ctx, tx)
+	var pending *map[string]int
+	if ledger != nil {
+		if previous, ok := ledger.latest[artifactID]; ok && previous.Number == number-1 {
+			pending = &previous.taskRunStarts
+		}
+	}
+	starts, err := versions.TaskRunStartsForWrite(ctx, tx, artifactID, number, markdown, pending)
+	if err != nil {
+		return model.Version{}, fmt.Errorf("read task run starts for document %s version %d: %w", artifactID, number, err)
+	}
+	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion, starts)
 	if err != nil {
 		return model.Version{}, err
 	}
 	if err := write(ctx, tx, insert); err != nil {
 		return model.Version{}, err
 	}
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		ledger.queuedVersion(artifactID, latestVersionRow{Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer, schemaVersion: schemaVersion})
+	if ledger != nil {
+		ledger.queuedVersion(artifactID, latestVersionRow{
+			Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer,
+			schemaVersion: schemaVersion, taskRunStarts: starts,
+		})
 	}
 	return version, nil
 }
 
-func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int) (model.Version, WriteStep, error) {
+func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int, taskRunStarts map[string]int) (model.Version, writequeue.Step, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("encode document version authors: %w", err)
@@ -2496,6 +2536,7 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer},
 		Markdown:      markdown,
 		SchemaVersion: schemaVersion,
+		TaskRunStarts: taskRunStarts,
 	})
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("write document version %d of %s: %w", number, artifactID, err)
@@ -2561,4 +2602,109 @@ func actorSlice(actors map[string]model.Actor) []model.Actor {
 		result = append(result, actors[key])
 	}
 	return result
+}
+
+type reviewedDocumentKey struct{}
+
+// WithReviewedDocument binds a command write to the document displayed for approval.
+// ApplyOps and MarkQuote compare the token on their actual write fork.
+func WithReviewedDocument(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, reviewedDocumentKey{}, token)
+}
+
+func reviewedDocument(ctx context.Context) string {
+	token, _ := ctx.Value(reviewedDocumentKey{}).(string)
+	return token
+}
+
+func reviewedDocumentChanged(expected, current string) error {
+	return &ErrPreconditionFailed{
+		CurrentDocument: current,
+		Mismatches: []model.EditPreconditionMismatch{{
+			Scope: "document", Expected: expected, Current: &current,
+		}},
+	}
+}
+
+func checkReviewedDocument(ctx context.Context, tree pmdoc.ValidDocument) error {
+	expected := reviewedDocument(ctx)
+	if expected == "" {
+		return nil
+	}
+	current, err := validToken(tree)
+	if err != nil {
+		return err
+	}
+	if current != expected {
+		return reviewedDocumentChanged(expected, current)
+	}
+	return nil
+}
+
+// PreviewEdit runs the same structural operations and guard checks as ApplyOps
+// on a read-only tree. It returns the canonical before and proposed renderings.
+func (s *Service) PreviewEdit(ctx context.Context, artifactID string, ops []model.EditOp, base model.EditPrecondition) (before, after, token string, err error) {
+	tree, _, err := s.loadTree(ctx, artifactID)
+	if err != nil {
+		return "", "", "", err
+	}
+	if tree == nil {
+		return "", "", "", &ErrInvalidOp{Field: "ops", Reason: "the document has no live content"}
+	}
+	token, err = checkEditPrecondition(tree, base)
+	if err != nil {
+		return "", "", "", err
+	}
+	start := newBatchTree(tree)
+	batch, err := applyBatch(start, ops, nil, token)
+	if err != nil {
+		return "", "", "", err
+	}
+	if _, err := requirePreconditionCoverage(start, ops, base, token); err != nil {
+		return "", "", "", err
+	}
+	batch, err = settleBatchTree(batch)
+	if err != nil {
+		return "", "", "", err
+	}
+	before, err = renderTree(tree)
+	if err != nil {
+		return "", "", "", err
+	}
+	after, err = renderTree(batch.tree)
+	return before, after, token, err
+}
+
+// PreviewSuggestion resolves the quote and uses Accept's splice on a read-only
+// tree. The mark and replacement are not written.
+func (s *Service) PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error) {
+	tree, _, err := s.loadTree(ctx, artifactID)
+	if err != nil {
+		return "", "", "", err
+	}
+	if tree == nil {
+		return "", "", "", &ErrInvalidOp{Field: "quote", Reason: "the document has no live content"}
+	}
+	valid, err := pmdoc.ValidateDocument(tree, "EncodeTokenJSON")
+	if err != nil {
+		return "", "", "", err
+	}
+	match, err := pmdoc.FindQuote(tree, quote, occurrence, nil)
+	if err != nil {
+		return "", "", "", err
+	}
+	next, err := acceptedSuggestionTree(valid, match, "", pmdoc.LineFeeds(replacement))
+	if err != nil {
+		return "", "", "", err
+	}
+	token, err = validToken(valid)
+	if err != nil {
+		return "", "", "", err
+	}
+	before, err = renderTree(tree)
+	if err != nil {
+		return "", "", "", err
+	}
+	after, err = renderTree(next)
+	return before, after, token, err
 }

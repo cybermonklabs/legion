@@ -20,7 +20,7 @@ The run has two arms, `base` and then `head`, on the one host, so the ratio comp
 Each arm is a cluster of [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s of its own, `legion-issue-pod-start-<pid>-<arm>`, made and deleted in turn, and deleted on any exit.
 `head` is the checkout's commit, and `base` its merge base with `main`, as git reads it from `main`'s history and the head's, fetched without trees from `origin` ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)).
 Each arm resolves its commit's worker image by digest.
-If it is absent, dispatch `worker-image-build.yaml` on a ref at that commit.
+If it is absent, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
 Both arms run this checkout's script and driver, which build the same pod for both images, since the pod template, the init container's flags and its environment are the same at both commits.
 The driver's `legion.yaml` gives the issue pod a CPU limit of 4 and a memory limit of 12Gi, requesting 500m and 2Gi, and the repository cache 2 CPUs and 4Gi, requesting 500m and 1Gi, the same in both arms (`issuePodStartLiveResources`, `internal/daemon/issue_pod_start_kind_test.go`):
 the requests only place the pods on the runner's one node, and the memory limit leaves room for the tree the checkout writes, which gVisor counts as the pod's memory.

@@ -26,9 +26,24 @@ if ! git -C "$tree" cat-file -e "$BS_SHA:$suite_driver"; then
   fail_setup "$BS_SHA does not contain the archived browser shard driver; choose a baseline revision"
 fi
 
-gover=$(awk '$1 == "toolchain" {sub(/^go/, "", $2); print $2; exit}' "$tree/go.work")
-[ -n "$gover" ] || gover=$(awk '$1 == "go" {print $2; exit}' "$tree/go.work")
-[[ $gover =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || fail_setup "go.work names no Go version ('$gover')"
+select_go_version() {
+  local go_metadata go_reader quoted
+  go_metadata=$tree/go.work
+  [ -e "$go_metadata" ] || go_metadata=$tree/go.mod
+  [ -f "$go_metadata" ] || fail_setup "the selected tree has no Go workspace or root module metadata"
+  go_reader=$tree/.github/actions/setup-bazel/go-version.sh
+  if [ -f "$go_reader" ]; then
+    gover=$(GITHUB_WORKSPACE="$tree" bash "$go_reader" "$go_metadata") || fail_setup "read Go version from $go_metadata"
+  else
+    gover=$(awk '$1 == "toolchain" && $2 != "default" {sub(/^go/, "", $2); print $2; exit}' "$go_metadata")
+    [ -n "$gover" ] || gover=$(awk '$1 == "go" {print $2; exit}' "$go_metadata")
+  fi
+  if ! [[ $gover =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+    printf -v quoted '%q' "$gover"
+    fail_setup "$go_metadata names no Go version ($quoted)"
+  fi
+}
+select_go_version
 digest=$(curl -fsSL --retry 5 'https://go.dev/dl/?mode=json&include=all' | jq -r --arg f "go$gover.linux-amd64.tar.gz" '.[].files[] | select(.filename == $f) | .sha256' | head -n 1)
 [[ $digest =~ ^[0-9a-f]{64}$ ]] || fail_setup "go.dev lists no digest for go$gover"
 curl -fsSL --retry 5 -o "$W/go.tgz" "https://go.dev/dl/go$gover.linux-amd64.tar.gz" || fail_setup "download Go $gover"
@@ -201,7 +216,7 @@ if [ "$BS_SHARD" = 1 ]; then
   bun e2e/browser-select-closure.ts "$W/res/closure.json" "${specs[@]}" > "$W/closure.log" 2>&1 || say "closure failed: $(tail -c 400 "$W/closure.log")"
 fi
 
-export BROWSERSELECT_OUT=$W/cov BROWSERSELECT_COVER_DIR=$W/gocover GOCOVERDIR=$W/goexit TEST_UNDECLARED_OUTPUTS_DIR=$W/out RUNNER_TEMP=$W/rt
+export BROWSERSELECT_OUT=$W/cov BROWSERSELECT_COVER_DIR=$W/gocover GOCOVERDIR=$W/goexit TEST_UNDECLARED_OUTPUTS_DIR=$W/out RUNNER_TEMP=$W/rt DISPATCH_E2E_CPU_BUDGET=4
 mkdir -p "$W/gocover" "$W/rt"
 if [ "$BS_STACK" = real ]; then
   suite=(--target $((900 + BS_SHARD)) real --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")

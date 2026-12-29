@@ -37,7 +37,7 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	}
 	onLanes, onTeam := make(chan *natsgo.Msg, 16), make(chan *natsgo.Msg, 16)
-	lanes := []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix}
+	lanes := []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix, bus.ListTopicPrefix}
 	for _, lane := range lanes {
 		subscribe(lane+">", onLanes)
 	}
@@ -45,6 +45,7 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 	if err := harness.client.Conn.Flush(); err != nil {
 		t.Fatalf("flush the subscriptions: %v", err)
 	}
+	addStreamSubject(t, harness.client.JS(), bus.ListTopicPrefix+">")
 	d := harness.publishDeps(t)
 	noLaneMessage := func(t *testing.T, what string) {
 		t.Helper()
@@ -70,6 +71,7 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		{contracts.GithubTopicPrefix, contracts.GithubTopicPrefix + "example-org.example-repo.pr.1.review"},
 		{contracts.CITopicPrefix, contracts.CITopicPrefix + "example-org.example-repo.workflow_job"},
 		{contracts.GithubRateTopicPrefix, contracts.GithubRateSubject(contracts.GithubRateScopeNone, "legion-daemon", "")},
+		{bus.ListTopicPrefix, bus.ListTopicPrefix + holder},
 	} {
 		t.Run("refuses "+row.lane, func(t *testing.T) {
 			recorder, _ := publishThrough(d, `{"topic":"`+row.topic+`","source":"agent","message":"a forged event"}`)
@@ -82,6 +84,18 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 			}
 			if !strings.Contains(refusal.Error, "cannot publish to "+row.lane+" topics") || !reflect.DeepEqual(refusal.Expected, []string{"topic"}) {
 				t.Fatalf("publish to %s: refusal %+v, want the refusal that names the lane %s and the topic field", row.topic, refusal, row.lane)
+			}
+		})
+	}
+	for _, topic := range []string{contracts.RoleTopicPrefix + "PRIV.*", contracts.RoleTopicPrefix + ">", contracts.RoleTopicPrefix + "PRIV."} {
+		t.Run("refuses "+topic, func(t *testing.T) {
+			recorder, _ := publishThrough(d, `{"topic":"`+topic+`","source":"agent","source_session":"ses_lane_refusal_sender","message":"for no one role"}`)
+			var refusal listenerwire.APIError
+			if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
+				t.Fatalf("decode the answer to %s %s: %v", topic, recorder.Body.String(), err)
+			}
+			if recorder.Code != http.StatusBadRequest || !strings.Contains(refusal.Error, "cannot publish to "+topic+": a role topic names one role") || !reflect.DeepEqual(refusal.Expected, []string{"topic"}) {
+				t.Fatalf("publish to %s: status %d, refusal %+v; want 400 naming the topic and why", topic, recorder.Code, refusal)
 			}
 		})
 	}

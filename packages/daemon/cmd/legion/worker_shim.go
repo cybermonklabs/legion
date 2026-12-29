@@ -48,11 +48,12 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	podSafety := flags.Bool("pod-safety", false, "start OMP on a pod's baseline (internal/podsafety)")
 	flags.DurationVar(&given.stopGrace, "stop-grace", 0, "how long the runtime gives this shim to exit after its stop signal before killing it (a pod's terminationGracePeriodSeconds, which the launcher passes); the wait for an in-flight CodeGraph warm-up stays inside it and is never under 3s, so the daemon refuses a worker_stop_timeout_seconds under 9 for pods; unset is the daemon's default worker_stop_timeout_seconds")
 	flags.BoolVar(&given.warmCodegraph, "warm-codegraph", false, "once Oh My Pi has started, build the CodeGraph index of the workspace LEGION_WORKSPACE names, in the background (a role's shim in an issue pod; never a tmux pane's or the controller's)")
+	flags.BoolVar(&given.taskScope, shimwire.TaskScopeFlag, false, "report when the shim has ended everything in the task process scope")
 	flags.BoolVar(&given.reapOrphans, shimwire.ReapOrphansFlag, false, "become the child subreaper of everything this shim starts and reap their orphans (Linux; the controller pod's launcher passes it when no role-init is above the shim, internal/shim's Config.ReapOrphans)")
+	flags.BoolVar(&given.freezeWriters, shimwire.FreezeWritersFlag, false, "stop every process this shim's worker started before ending the worker (every tmux pane's shim)")
 	flags.StringVar(&given.keyDir, "agent-secrets-key-dir", "", "the pod's tmpfs directory for its agent-secrets key and enrollment id")
 	flags.StringVar(&given.tokenFile, "pod-token-file", "", "the projected service-account token for the secrets broker's audience")
 	flags.StringVar(&given.agentSecretsBin, shimwire.AgentSecretsBinFlag, "", "the agent-secrets binary that generates the key and renews the lease")
-	flags.StringVar(&given.githubLaunchFile, "github-launch-file", "", "the private file with this tmux launch's GitHub broker enrollment")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
 		return runWorkerShim(ctx, cmd, given, *podSafety, args, stdout, stderr)
 	})
@@ -108,8 +109,9 @@ func podSafeEnvironment(environ []string) ([]string, error) {
 
 type workerShimFlags struct {
 	connect, bootTokenFile, providerEnvDir, path, dir, keyDir, tokenFile, agentSecretsBin string
-	githubLaunchFile, sessionEvidenceID                                                   string
-	warmCodegraph, reapOrphans                                                            bool
+	sessionEvidenceID                                                                     string
+	taskScope                                                                             bool
+	warmCodegraph, reapOrphans, freezeWriters                                             bool
 	stopGrace                                                                             time.Duration
 }
 
@@ -170,9 +172,6 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 	if err != nil {
 		return shim.Config{}, err
 	}
-	if set["github-launch-file"] && (!filepath.IsAbs(given.githubLaunchFile) || agentSecrets != nil) {
-		return shim.Config{}, errors.New("--github-launch-file requires an absolute path and cannot use the pod enrollment flags")
-	}
 	cfg := shim.Config{
 		Network:           network,
 		Address:           address,
@@ -181,10 +180,11 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 		Env:               os.Environ(),
 		ProviderEnv:       providerEnv,
 		AgentSecrets:      agentSecrets,
-		GitHubLaunchFile:  given.githubLaunchFile,
 		Grace:             programbound.Of(&workerShimGrace),
 		StopGrace:         given.stopGrace,
 		ReapOrphans:       given.reapOrphans,
+		TaskScope:         given.taskScope,
+		FreezeWriters:     given.freezeWriters,
 		SessionEvidenceID: given.sessionEvidenceID,
 	}
 	if given.warmCodegraph {

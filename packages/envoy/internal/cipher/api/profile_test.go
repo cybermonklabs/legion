@@ -112,7 +112,7 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 	tester := "WIDGETS_TEST_SESSION"
 	reviewer := "WIDGETS_REVIEW_SESSION"
 	profile := func(name, role, contents string) string {
-		return fmt.Sprintf(`{"name":%q,"source":"APP_KEY","tier":"agent","requesters":["legion-daemon"],"sessionPrincipal":{"role":%q},"github":{"accounts":["acme"],"permissions":{"contents":%q,"metadata":"read"},"value":"installations"},%s}`, name, role, contents, proxyBlock)
+		return fmt.Sprintf(`{"name":%q,"source":"APP_KEY","tier":"agent","requesters":["legion-daemon"],"sessionPrincipal":{"role":%q},"github":{"accounts":["acme"],"permissions":{"contents":%q,"metadata":"read"},"value":"installations"},"proxy":{"hosts":["api.github.com","uploads.github.com"],"headers":["Authorization"]}}`, name, role, contents)
 	}
 	var machine *requests.Machine
 	var local *memory.Store
@@ -121,7 +121,7 @@ func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
 		local = d.Machine.Secrets.(*memory.Store)
 		local.Put(policytest.TypeSecret("APP_KEY", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 		cur := policytest.Roll(t, d.Machine.Policy, local, d.Machine.Store,
-			policytest.KindsFile(profile(tester, "tester", "read"), profile(reviewer, "reviewer", "write")), "legion-daemon")
+			policytest.ProfilesFile(profile(tester, "tester", "read"), profile(reviewer, "reviewer", "write")), "legion-daemon")
 		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: "legion-daemon"}
 		d.Machine.GitHubAppFieldRequesters = []string{"legion-daemon"}

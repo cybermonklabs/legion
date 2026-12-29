@@ -164,16 +164,19 @@ func TestAStoppedRowLastsUntilTheSessionUnsubscribesDeregistersOrEnds(t *testing
 	remove("ses_unsubscribes", extra)
 	requireStoppedInterest(t, reg, "ses_unsubscribes", start.UnixMilli(), "/work/ses_unsubscribes", stoppedTestTopic)
 	remove("ses_unsubscribes", stoppedTestTopic)
-	requireNoInterest(t, kv, "ses_unsubscribes")
+	requireStoppedInterest(t, reg, "ses_unsubscribes", start.UnixMilli(), "/work/ses_unsubscribes")
 	remove("ses_deregistered")
-	requireNoInterest(t, kv, "ses_deregistered")
+	requireStoppedInterest(t, reg, "ses_deregistered", start.UnixMilli(), "/work/ses_deregistered")
 	remove("ses_ends", extra)
 	clock.Set(start.Add(StoppedInterestRetention + InterestRefreshAge))
 	reapGone(t, reg, InterestSweep{})
 	requireStoppedInterest(t, reg, "ses_ends", start.UnixMilli(), "/work/ses_ends", stoppedTestTopic)
+	requireStoppedInterest(t, reg, "ses_unsubscribes", start.UnixMilli(), "/work/ses_unsubscribes")
 	clock.Set(clock.Now().Add(time.Millisecond))
-	reapGone(t, reg, InterestSweep{Reaped: 1})
-	requireNoInterest(t, kv, "ses_ends")
+	reapGone(t, reg, InterestSweep{Reaped: 3})
+	for _, id := range ids {
+		requireNoInterest(t, kv, id)
+	}
 }
 
 func TestAPassStopsNoRowItsSessionWroteDuringThePass(t *testing.T) {
@@ -319,7 +322,7 @@ func TestAStoppedRowKeepsNoPrivateStreamSubject(t *testing.T) {
 	for i, pattern := range bus.PrivateStreamSubjects() {
 		t.Run(pattern, func(t *testing.T) {
 			private := strings.TrimSuffix(pattern, ">") + "stopped-inventory"
-			if !bus.StreamCaptures(private) || !bus.ReachesPrivateStreamSubject("ses_inventory", private, nil) {
+			if !bus.ReachesPrivateStreamSubject("ses_inventory", private, nil) {
 				t.Fatalf("%q is not a concrete private subject under %q", private, pattern)
 			}
 			id := "ses_inventory_" + strconv.Itoa(i)

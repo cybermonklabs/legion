@@ -53,7 +53,15 @@ func receiverProcessOf(t *testing.T, binary, url string, platformPort bool, envi
 		addr, metrics := net.JoinHostPort(host, strconv.Itoa(ports[0])), net.JoinHostPort(host, strconv.Itoa(ports[1]))
 		listen := "ENVOY_INTAKE_LISTEN=" + addr
 		if platformPort {
-			listen = "PORT=" + strconv.Itoa(ports[0])
+			everyAddress, err := net.Listen("tcp", ":0")
+			if err != nil {
+				return err
+			}
+			port := strconv.Itoa(everyAddress.Addr().(*net.TCPAddr).Port)
+			if err := everyAddress.Close(); err != nil {
+				return err
+			}
+			addr, listen = net.JoinHostPort(host, port), "PORT="+port
 		}
 		command := exec.Command(binary)
 		command.Env = append([]string{

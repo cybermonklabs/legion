@@ -15,10 +15,11 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { createIssue, createProject } from "./api";
 import { chromiumLaunch } from "./chromium-network";
 import { connectedDot, documentEditor } from "./editor";
+import { dispatchListening, printedPort } from "./harness-listeners";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { oidcSignIn } from "./harness-signin";
 import { Supervisor } from "./local-instance-support";
-import { dropDatabase, sqlAt } from "./psql";
+import { createServerDatabase, dropDatabase } from "./psql";
 
 const canonical = "https://a.example.test";
 const served = "https://b.example.test";
@@ -59,25 +60,25 @@ interface ServedAddressesRig {
   readonly clientSecret: string;
 }
 
-function reported(
+function reported<T>(
   supervisor: Supervisor,
   name: string,
   argv: readonly string[],
   env: NodeJS.ProcessEnv,
-  report: RegExp,
+  report: (line: string) => T | undefined,
   log?: string
-): Promise<RegExpExecArray> {
+): Promise<T> {
   const running = supervisor.startPiped(name, argv, dispatchPackage, env);
   const file = log === undefined ? undefined : createWriteStream(log);
   const tail: string[] = [];
-  const found = Promise.withResolvers<RegExpExecArray>();
-  let match: RegExpExecArray | null = null;
+  const found = Promise.withResolvers<T>();
+  let value: T | undefined;
   const see = (line: string) => {
     tail.push(line);
     if (tail.length > tailLines) tail.shift();
-    if (match !== null) return;
-    match = report.exec(line);
-    if (match !== null) found.resolve(match);
+    if (value !== undefined) return;
+    value = report(line);
+    if (value !== undefined) found.resolve(value);
   };
   const read = async (stream: Readable) => {
     const decoder = new TextDecoder();
@@ -94,7 +95,7 @@ function reported(
   void Promise.allSettled([read(running.child.stdout), read(running.child.stderr)]).then(
     async () => {
       file?.end();
-      if (match !== null) return;
+      if (value !== undefined) return;
       const code = await running.exited.catch((error: unknown) => String(error));
       found.reject(
         new Error(
@@ -139,15 +140,15 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
         }
         const serverPort = Number(readFileSync(portFile, "utf8").trim());
         const hosts = [canonical, served, former, other].map((origin) => new URL(origin).hostname);
-        const [, proxyPort] = await reported(
+        const proxyPort = await reported(
           supervisor,
           "the served-hosts proxy",
           ["bun", script("served-hosts-proxy.ts"), String(serverPort), ...hosts],
           process.env,
-          /^served-hosts proxy listening port=(\d+) /
+          printedPort(/^served-hosts proxy listening port=(\d+) /)
         );
         const clientSecret = randomBytes(32).toString("base64url");
-        const [, issuer] = await reported(
+        const issuer = await reported(
           supervisor,
           "the dev OIDC issuer",
           ["bash", script("run-signin-issuer.sh")],
@@ -160,9 +161,9 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
             DISPATCH_E2E_SIGNIN_CLIENT_SECRET: clientSecret,
             DISPATCH_E2E_SIGNIN_GROUP: oidcSignIn.group,
           },
-          /issuer listening url=(http:\/\/127\.0\.0\.1:\d+)$/
+          (line) => /issuer listening url=(http:\/\/127\.0\.0\.1:\d+)$/.exec(line)?.[1]
         );
-        await use({ clientSecret, issuer, keeper, proxyPort: Number(proxyPort), serverPort });
+        await use({ clientSecret, issuer, keeper, proxyPort, serverPort });
       } finally {
         await supervisor.stop();
         rmSync(dir, { force: true, recursive: true });
@@ -227,7 +228,7 @@ async function startServer(
         DISPATCH_SERVED_ORIGINS: served,
         ...(formerOrigins === undefined ? {} : { DISPATCH_FORMER_ORIGINS: formerOrigins }),
       },
-      /msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/,
+      dispatchListening,
       log
     );
     await expect
@@ -293,7 +294,7 @@ servedTest.skip(
   "it starts servers of its own on this stack's Postgres, which a deployed run has none of"
 );
 
-// SLOW(>=2s): it starts a Dispatch server twice, the first on an empty database it migrates, and
+// SLOW(>=2s): it starts a Dispatch server twice.
 servedTest(
   "a link at a served or former address opens at the page's own origin, and is an ordinary link under a server that lists no former address",
   async ({ browser, rig }, testInfo) => {
@@ -305,7 +306,7 @@ servedTest(
     const servers: Supervisor[] = [];
     const context = await browser.newContext({ ignoreHTTPSErrors: true });
     try {
-      await sqlAt(stackDatabase, [`create database ${name}`]);
+      await createServerDatabase(stackDatabase, name);
       servers.push(
         await startServer(
           rig,
@@ -343,18 +344,18 @@ servedTest(
       let editor = await openDocument(page, document.key);
       for (const origin of [canonical, served, former]) {
         await expect(
-          paragraphOf(editor, origin).locator("a.dispatch-reference"),
+          paragraphOf(editor, origin).locator(".dispatch-reference"),
           `the link at ${origin} is a reference to ${target.key}`
-        ).toHaveAttribute("data-dispatch-href", `dispatch://${target.key}`);
+        ).toHaveAttribute("data-dispatch-ref", `dispatch://${target.key}`);
       }
       const elsewhere = paragraphOf(editor, other);
       await expect(elsewhere.getByRole("link", { name: `${other}${path}` })).toHaveAttribute(
         "href",
         `${other}${path}`
       );
-      await expect(elsewhere.locator("a.dispatch-reference")).toHaveCount(0);
+      await expect(elsewhere.locator(".dispatch-reference")).toHaveCount(0);
 
-      await paragraphOf(editor, former).locator("a.dispatch-reference").click();
+      await paragraphOf(editor, former).locator(".dispatch-reference").click();
       await expect(page).toHaveURL(`${served}${path}`);
       await expect(page.getByRole("heading", { name: target.title }).first()).toBeVisible();
 
@@ -372,15 +373,15 @@ servedTest(
       const reopened = await context.newPage();
       editor = await openDocument(reopened, document.key);
       await expect(
-        paragraphOf(editor, canonical).locator("a.dispatch-reference"),
+        paragraphOf(editor, canonical).locator(".dispatch-reference"),
         `the link at ${canonical} is still a reference to ${target.key}`
-      ).toHaveAttribute("data-dispatch-href", `dispatch://${target.key}`);
+      ).toHaveAttribute("data-dispatch-ref", `dispatch://${target.key}`);
       const old = paragraphOf(editor, former);
       await expect(old.getByRole("link", { name: `${former}${path}` })).toHaveAttribute(
         "href",
         `${former}${path}`
       );
-      await expect(old.locator("a.dispatch-reference")).toHaveCount(0);
+      await expect(old.locator(".dispatch-reference")).toHaveCount(0);
     } finally {
       await context.close();
       for (const server of servers) await server.stop();

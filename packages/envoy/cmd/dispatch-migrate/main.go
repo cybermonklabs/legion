@@ -10,12 +10,10 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
@@ -31,8 +29,9 @@ func main() {
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-migrate", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to migrate (required)")
-	migrationsDir := flags.String("migrations-dir", "", "read migration files from this directory (default: use the embedded migrations)")
+	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to migrate (required unless --database-url-env is set)")
+	databaseURLEnv := flags.String("database-url-env", "", "the name of the environment variable that holds the Postgres DSN (required unless --database-url is set)")
+	migrationsDir := flags.String("migrations-dir", "", "read migration files from this directory and apply this build's earlier-text list. Use a directory from main's history at or after the listed texts (default: use the embedded migrations)")
 	versionsFile := flags.String("versions-file", "", "read the migration versions to apply from this file (default: apply all migrations)")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
@@ -43,23 +42,55 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if flags.NArg() > 0 {
-		fmt.Fprintf(stderr, "dispatch-migrate: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
+		fmt.Fprintf(stderr, "dispatch-migrate: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url or --database-url-env\n", flags.NArg())
 		return 2
 	}
-	if err := pgdsnflag.CheckFlag("--database-url", *databaseURL); err != nil {
-		fmt.Fprintf(stderr, "dispatch-migrate: %v\n", err)
-		return 2
-	}
-	var useVersionsFile bool
+	var useDatabaseURL, useDatabaseURLEnv, useVersionsFile bool
 	var migrationFS fs.FS
 	flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
+		case "database-url":
+			useDatabaseURL = true
+		case "database-url-env":
+			useDatabaseURLEnv = true
 		case "migrations-dir":
 			migrationFS = os.DirFS(*migrationsDir)
 		case "versions-file":
 			useVersionsFile = true
 		}
 	})
+	if useDatabaseURL && useDatabaseURLEnv {
+		fmt.Fprintln(stderr, "dispatch-migrate: --database-url and --database-url-env cannot be used together")
+		return 2
+	}
+	if !useDatabaseURL && !useDatabaseURLEnv {
+		fmt.Fprintln(stderr, "dispatch-migrate: --database-url or --database-url-env is required")
+		return 2
+	}
+	databaseFlag := "--database-url"
+	if useDatabaseURLEnv {
+		if *databaseURLEnv == "" || strings.ContainsAny(*databaseURLEnv, "=\x00") {
+			fmt.Fprintln(stderr, "dispatch-migrate: --database-url-env requires a valid environment variable name")
+			return 2
+		}
+		value, ok := os.LookupEnv(*databaseURLEnv)
+		if !ok || strings.TrimSpace(value) == "" {
+			fmt.Fprintln(stderr, "dispatch-migrate: --database-url-env requires a set environment variable with a nonempty, non-whitespace value")
+			return 2
+		}
+		// pgx takes what a DSN leaves out from PGHOST, PGAPPNAME and its other variables, and an error
+		// prints the host: a DSN left in one of them would be printed with its password.
+		if err := os.Unsetenv(*databaseURLEnv); err != nil {
+			fmt.Fprintf(stderr, "dispatch-migrate: clear the variable that --database-url-env names: %v\n", err)
+			return 2
+		}
+		*databaseURL = value
+		databaseFlag = "--database-url-env"
+	}
+	if err := pgdsnflag.CheckFlag(databaseFlag, *databaseURL); err != nil {
+		fmt.Fprintf(stderr, "dispatch-migrate: %v\n", err)
+		return 2
+	}
 	var versions []int
 	if useVersionsFile {
 		var err error
@@ -117,42 +148,13 @@ func migrate(ctx context.Context, databaseURL string, migrationFS fs.FS, version
 	}
 	defer database.Pool.Close()
 
-	before, err := recordedVersions(ctx, database)
-	if err != nil {
-		return err
-	}
-	err = database.MigrateVersions(ctx, migrationFS, versions)
-	return errors.Join(err, printNewVersions(ctx, database, before, out))
+	applied, err := database.MigrateVersions(ctx, migrationFS, versions)
+	slices.Sort(applied)
+	return errors.Join(err, printVersions(applied, out))
 }
 
-func recordedVersions(ctx context.Context, database *store.Store) ([]int, error) {
-	rows, err := database.Pool.Query(ctx, "select version from schema_migrations order by version")
-	var versions []int
-	if err == nil {
-		versions, err = pgx.CollectRows(rows, pgx.RowTo[int])
-	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read schema_migrations: %w", err)
-	}
-	return versions, nil
-}
-
-func printNewVersions(ctx context.Context, database *store.Store, before []int, out io.Writer) error {
-	after, err := recordedVersions(ctx, database)
-	if err != nil {
-		return err
-	}
-	for _, version := range after {
-		for len(before) > 0 && before[0] < version {
-			before = before[1:]
-		}
-		if len(before) > 0 && before[0] == version {
-			continue
-		}
+func printVersions(versions []int, out io.Writer) error {
+	for _, version := range versions {
 		if _, err := fmt.Fprintln(out, version); err != nil {
 			return fmt.Errorf("print migration version: %w", err)
 		}

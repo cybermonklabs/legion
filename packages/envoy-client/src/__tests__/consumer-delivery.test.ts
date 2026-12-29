@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { settled as waitSettled } from "@legion/test-fixtures/wait";
 import { decode } from "@toon-format/toon";
 import namedOnlyFollow from "../../../contracts/fixtures/github-named-only-follow.json";
 import {
@@ -9,11 +10,11 @@ import {
   createConsumerDelivery,
   DELIVER_SUBJECT_PREFIX,
   deliverSubject,
-  FOLLOW_CLOCK_ALLOWANCE_MS,
   RELAY_PROGRESS_INTERVAL_MS,
 } from "../consumer-delivery";
 import { INBOUND_CARD_MAX_BYTES, renderInbound } from "../delivery";
 import { createDeliveryLedger, type DeliveryLedger, type LedgerSnapshot } from "../delivery-ledger";
+import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../host/follows";
 import { decodeRelayFrame, RelayHeader, type RelayMessage } from "../relay-frame";
 import type { DeliveryAnswer } from "../transport";
 import { AGENT, SESSION } from "./consumer-session";
@@ -175,7 +176,10 @@ function setup(
     let seen: number;
     do {
       seen = running.length + notices.length;
-      await Promise.allSettled([...running, ...notices]);
+      await waitSettled(
+        "pending consumer deliveries and notices to finish",
+        Promise.allSettled([...running, ...notices])
+      );
       await Promise.resolve();
     } while (running.length + notices.length !== seen);
   };
@@ -372,6 +376,46 @@ describe("relay frames", () => {
         reply: "_INBOX.x",
       },
     });
+  });
+
+  test("a damaged identity of a loss leaves the message and a loss without a key", () => {
+    const decode = (extra: Record<string, string>) => {
+      const headers: Record<string, string> = {
+        "Envoy-Subject": ISSUE,
+        "Envoy-Stream-Seq": "42",
+        "Envoy-Stream-Id": STREAM,
+        "Envoy-Delivered": "1",
+        "Envoy-Stored-At": "2026-10-27T05:00:01Z",
+        ...extra,
+      };
+      return decodeRelayFrame({
+        data: "{}",
+        headers: { get: (name) => headers[name] ?? "" },
+        reply: "_INBOX.gap-key",
+      });
+    };
+    const keyed = {
+      "Envoy-Gap": "true",
+      "Envoy-Gap-Stream-Id": "lost-stream",
+      "Envoy-Gap-Stream-Seq": "12",
+    };
+    expect(decode(keyed)).toMatchObject({
+      frame: { gap: true, gapKey: { stream_id: "lost-stream", sequence: 12 } },
+    });
+    for (const damaged of [
+      { ...keyed, "Envoy-Gap-Stream-Id": "" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "0" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "-1" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "1.5" },
+      { ...keyed, "Envoy-Gap-Stream-Seq": "9007199254740992" },
+      { ...keyed, "Envoy-Gap": "false" },
+    ]) {
+      const decoded = decode(damaged);
+      expect(decoded).toMatchObject({ frame: { gap: true, data: "{}" } });
+      expect(decoded).not.toHaveProperty("frame.gapKey");
+    }
+    expect(decode({ "Envoy-Gap": "true" })).toMatchObject({ frame: { gap: true } });
   });
 
   test("a frame that cannot decode is answered done and never handed over", () => {
@@ -1202,8 +1246,8 @@ describe("hand-off order", () => {
       delivery.receive(relay({ seq: 2, delivered: 2 }));
       expect(seqs(handed)).toEqual([1]);
 
-      monotonicMs = 40;
       first.resolve();
+      now.mockRestore();
       await settled();
 
       expect(seqs(handed)).toEqual([1, 2]);
@@ -1605,6 +1649,72 @@ describe("follow filter", () => {
       delivery.receive(relay({ seq: 1, subject, storedAt: T0 - 60 * MINUTE }));
 
       expect(seqs(handed), subject).toEqual([]);
+    }
+  });
+
+  test("each per-session form naming the session is taken with no follow, and none naming another session", () => {
+    for (const subject of [
+      "notifications.dispatch.agent.PRIV.ses_a",
+      "notifications.dispatch.agent._.ses_a",
+      "notifications.github._._.merge_state.ses_a.acme.widgets.7",
+      "notifications.envoy.brokerwake.ses_a",
+      "notifications.envoy.notice.PRIV.ses_a",
+      "notifications.envoy.notice._.ses_a",
+    ]) {
+      const { delivery, handed } = setup();
+      delivery.receive(relay({ seq: 1, subject, storedAt: T0 - 60 * MINUTE }));
+
+      expect(seqs(handed), subject).toEqual([1]);
+    }
+    const wideFollows = [
+      "notifications.dispatch.>",
+      "notifications.github.>",
+      "notifications.envoy.>",
+    ];
+    for (const followed of [[], wideFollows]) {
+      for (const subject of [
+        "notifications.dispatch.agent.PRIV.ses_other",
+        "notifications.dispatch.agent._.ses_other",
+        "notifications.github._._.merge_state.ses_other.acme.widgets.7",
+        "notifications.envoy.brokerwake.ses_other",
+        "notifications.envoy.notice.PRIV.ses_other",
+        "notifications.envoy.notice._.ses_other",
+      ]) {
+        const { delivery, handed } = setup();
+        delivery.setFollowed(followed);
+        delivery.receive(relay({ seq: 1, subject, storedAt: T0 + MINUTE }));
+        delivery.receive(relay({ seq: 2, subject: ISSUE, storedAt: T0 + MINUTE }));
+
+        expect(seqs(handed), `${subject} following [${followed.join(", ")}]`).toEqual(
+          followed.length === 0 ? [] : [2]
+        );
+      }
+    }
+  });
+
+  test("a malformed per-session form that names the session's own id is no session's, whatever the follows cover", () => {
+    const wideFollows = [
+      "notifications.dispatch.>",
+      "notifications.github.>",
+      "notifications.envoy.>",
+    ];
+    for (const followed of [[], wideFollows]) {
+      for (const subject of [
+        "notifications.dispatch.agent.priv.ses_a",
+        "notifications.dispatch.agent.PRIV.ses_a.x",
+        "notifications.github._._.merge_state.ses_a.acme.widgets.07",
+        "notifications.envoy.brokerwake.ses_a.x",
+        "notifications.envoy.notice.priv.ses_a",
+      ]) {
+        const { delivery, handed } = setup();
+        delivery.setFollowed(followed);
+        delivery.receive(relay({ seq: 1, subject, storedAt: T0 + MINUTE }));
+        delivery.receive(relay({ seq: 2, subject: ISSUE, storedAt: T0 + MINUTE }));
+
+        expect(seqs(handed), `${subject} following [${followed.join(", ")}]`).toEqual(
+          followed.length === 0 ? [] : [2]
+        );
+      }
     }
   });
 

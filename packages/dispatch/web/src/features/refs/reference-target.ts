@@ -106,7 +106,9 @@ export interface ReferenceTarget {
   readonly deleted: PostDeletion | null;
   readonly edited: string | null;
   readonly descriptionTree: DisplayTree | undefined;
+  readonly questionDocument: string | null | undefined;
   readonly picture: string | undefined;
+  readonly answered: boolean;
   readonly missing: boolean;
   readonly refused: boolean;
   readonly known: boolean;
@@ -114,7 +116,15 @@ export interface ReferenceTarget {
 
 type ShownTarget = Omit<
   ReferenceTarget,
-  "cited" | "deleted" | "edited" | "missing" | "known" | "refused" | "status"
+  | "answered"
+  | "cited"
+  | "deleted"
+  | "edited"
+  | "missing"
+  | "known"
+  | "questionDocument"
+  | "refused"
+  | "status"
 >;
 
 const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
@@ -256,9 +266,18 @@ export function useReferenceQuery<
 }
 
 export function answerStillOut(
-  result: { readonly data: unknown; readonly fetchStatus: FetchStatus } | undefined
+  result:
+    | {
+        readonly data: unknown;
+        readonly fetchStatus: FetchStatus;
+        readonly isLoading: boolean;
+        readonly status: QueryStatus;
+      }
+    | undefined
 ): boolean {
-  return result !== undefined && result.data === undefined && result.fetchStatus === "fetching";
+  if (result === undefined || result.data !== undefined) return false;
+  if (result.isLoading) return true;
+  return result.status === "error" && result.fetchStatus === "fetching";
 }
 
 export const issueSummaryQuery = (key: string | undefined) =>
@@ -369,24 +388,28 @@ export const blockQuery = (reference: string | undefined) => {
   });
 };
 
-export const questionsQuery = (source: TextSource | undefined) =>
+const SOURCE_BINDING = { sourceBinding: true } as const;
+
+export const questionsQuery = (source: Pick<TextSource, "id" | "kind">) =>
   queryOptions({
-    queryKey: ["references", "questions", source?.kind, source?.id] as const,
-    queryFn: async () => {
-      if (source === undefined) {
-        throw new Error("the question map is read for one named source");
-      }
-      return await api.getReferenceQuestions(source.kind, source.id);
-    },
-    ...singleRead(
-      "/api/v1/references/questions",
-      {},
-      { id: source?.id, kind: source?.kind },
-      { enables: true }
-    ),
+    queryKey: ["references", "questions", source.kind, source.id] as const,
+    queryFn: async () => await api.getReferenceQuestions(source.kind, source.id),
     retry: false,
     ...EVENT_FRESH,
+    meta: {
+      ...singleRead(
+        "/api/v1/references/questions",
+        {},
+        { id: source.id, kind: source.kind },
+        { enables: true }
+      ).meta,
+      ...(source.kind === "artifact" ? {} : SOURCE_BINDING),
+    },
   });
+
+function documentQuestionsQuery(document: string) {
+  return questionsQuery({ id: document, kind: "artifact" });
+}
 
 interface QuestionMapRead {
   readonly answer: ReferenceQuestions | undefined;
@@ -395,16 +418,18 @@ interface QuestionMapRead {
 
 export function useQuestionMap(source: TextSource | undefined, enabled: boolean): QuestionMapRead {
   const held = useContext(ReferenceReadsHeld);
-  const known = source?.kind === "artifact" ? undefined : source?.document;
+  const named = source?.document;
   const sourceRead = useReferenceQuery(
-    enabled && source !== undefined && known === undefined ? questionsQuery(source) : undefined
+    enabled && source !== undefined && named === undefined ? questionsQuery(source) : undefined
   );
-  const named = source?.kind === "artifact" ? undefined : sourceRead?.data?.document;
-  const document = enabled && known !== undefined ? known : named;
+  const document =
+    named !== undefined
+      ? (named ?? undefined)
+      : source?.kind === "artifact"
+        ? undefined
+        : sourceRead?.data?.document;
   const documentRead = useReferenceQuery(
-    document === undefined
-      ? undefined
-      : questionsQuery({ id: document, issue: undefined, kind: "artifact" })
+    enabled && document !== undefined ? documentQuestionsQuery(document) : undefined
   );
   return {
     answer: documentRead?.data ?? sourceRead?.data,
@@ -467,6 +492,7 @@ export interface ReferenceData {
   readonly sessionKnown: boolean;
   readonly personKnown: boolean;
   readonly roleKnown: boolean;
+  readonly answered: boolean;
   readonly missing: boolean;
   readonly blockDeletion: PostDeletion | null;
   readonly documentDeletion: PostDeletion | null;
@@ -790,6 +816,15 @@ export function useReferenceData(
     (blockOfDeletedDocument && documentBlockDeletion === null) ||
     (answeredNotFound(block?.error) &&
       (goneBlockPost === undefined || (post !== undefined && blockDeletion === null)));
+  const recordReads = [
+    issue,
+    messageQueryResult,
+    projectDocument,
+    sessionArtifact,
+    ask,
+    comment,
+    architecture,
+  ];
   return {
     issue: issue?.data,
     artifact,
@@ -804,19 +839,14 @@ export function useReferenceData(
     sessionKnown: listed !== undefined || recorded?.data?.known === true,
     personKnown,
     roleKnown,
+    answered: [...recordReads, block, collaborators, people].some(
+      (read) => read?.data !== undefined
+    ),
     missing:
       (unlisted && recorded?.data?.known === false) ||
       roleUnknown ||
       blockMissing ||
-      [
-        issue,
-        messageQueryResult,
-        projectDocument,
-        sessionArtifact,
-        ask,
-        comment,
-        architecture,
-      ].some((read) => answeredNotFound(read?.error)) ||
+      recordReads.some((read) => answeredNotFound(read?.error)) ||
       (componentRoute !== undefined &&
         architecture?.data !== undefined &&
         component === undefined) ||
@@ -886,6 +916,7 @@ export function useReferenceTarget(
   options: ReferenceReadOptions
 ): ReferenceTarget {
   const {
+    answered,
     artifact,
     ask,
     block,
@@ -926,6 +957,7 @@ export function useReferenceTarget(
       break;
   }
   const headline = useReferenceHeadline(route, authoredTree, authored);
+  const wordsPending = headline === undefined && (authoredTree !== undefined || !!authored);
   const post =
     kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
   const deleted =
@@ -935,6 +967,12 @@ export function useReferenceTarget(
     kind === "ask" ? ask?.ask.author : kind === "block" ? block?.node.made_by?.[0] : post?.author;
   const cited =
     route === undefined || !citesPost(route) ? undefined : author === undefined ? {} : { author };
+  const questionDocument =
+    kind === "ask"
+      ? ask?.ask.question_document
+      : kind === "block"
+        ? block?.node.parent?.question_document
+        : post?.question_document;
 
   let shown: ShownTarget;
   if (kind === "message") {
@@ -993,10 +1031,12 @@ export function useReferenceTarget(
   }
   return {
     ...shown,
+    answered: answered && !wordsPending,
     cited,
     deleted,
     edited,
     missing,
+    questionDocument,
     refused,
     known: kind === "session" && sessionKnown && sessionTitle === undefined,
     status: route !== undefined && issueOfRoute(route) !== undefined ? issue?.status : undefined,
@@ -1157,11 +1197,13 @@ export function useReferenceHref(route: DispatchReferenceRoute | undefined): str
 
 export async function fetchReferenceHref(
   queryClient: QueryClient,
-  route: DispatchReferenceRoute
+  route: DispatchReferenceRoute,
+  { strictPin = false } = {}
 ): Promise<string | undefined> {
   if (!needsSpecSlug(route)) {
     return referenceHref(route);
   }
   const issue = await queryClient.fetchQuery(issueSummaryQuery(route.key)).catch(() => undefined);
-  return referenceHref(route, summarySpec(issue)?.slug);
+  const slug = summarySpec(issue)?.slug;
+  return strictPin && slug === undefined ? undefined : referenceHref(route, slug);
 }

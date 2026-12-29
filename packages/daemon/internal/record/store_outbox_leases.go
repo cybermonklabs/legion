@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.Time, leaseFor time.Duration) (OutboxRow, bool, error) {
@@ -63,6 +66,24 @@ func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseT
 		return false, fmt.Errorf("read the lease of outbox row %d: %w", id, err)
 	}
 	return leased, nil
+}
+
+// LockCheckWakeLease keeps the lease stable during the fact. Contention fails immediately so
+// normal outbox settlement can retry after the fact releases the project lock.
+func (s *Postgres) LockCheckWakeLease(ctx context.Context, tx pgx.Tx, issue string, id int64, leaseToken string, now time.Time) error {
+	if leaseToken == "" {
+		return ErrOutboxLeaseLost
+	}
+	var held int64
+	err := tx.QueryRow(ctx, `select id from outbox where id = $1 and `+heldUnder("$2")+`
+		and issue = $3 and kind = $4 and lease_until > $5 for update nowait`, id, leaseToken, issue, OutboxKindCheckWake, now).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrOutboxLeaseLost
+	}
+	if err != nil {
+		return fmt.Errorf("lock the lease of check wake row %d: %w", id, err)
+	}
+	return nil
 }
 
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {
@@ -115,25 +136,47 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 	return nil
 }
 
-func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish) (FirstPublish, error) {
-	encoded, err := json.Marshal(first)
-	if err != nil {
-		return FirstPublish{}, fmt.Errorf("encode the first publish of outbox row %d: %w", id, err)
-	}
+func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, withholding *Withholding) (FirstPublish, error) {
 	var kept []byte
-	err = tx.QueryRow(ctx, `update outbox set first_publish = coalesce(first_publish, $3::jsonb)
-		where id = $1 and `+heldUnder("$2")+` returning first_publish`, id, leaseToken, string(encoded)).Scan(&kept)
+	err := tx.QueryRow(ctx, `select first_publish from outbox where id = $1 and `+heldUnder("$2")+` for no key update`, id, leaseToken).Scan(&kept)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, ErrOutboxLeaseLost)
 	}
 	if err != nil {
 		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, err)
 	}
-	var stored FirstPublish
-	if err := json.Unmarshal(kept, &stored); err != nil {
-		return FirstPublish{}, fmt.Errorf("read the first publish that outbox row %d keeps: %w", id, err)
+	if kept != nil {
+		var stored FirstPublish
+		if err := json.Unmarshal(kept, &stored); err != nil {
+			return FirstPublish{}, fmt.Errorf("read the first publish that outbox row %d keeps: %w", id, err)
+		}
+		return stored, nil
 	}
-	return stored, nil
+	encoded, err := json.Marshal(first)
+	if err != nil {
+		return FirstPublish{}, fmt.Errorf("encode the first publish of outbox row %d: %w", id, err)
+	}
+	if _, err := tx.Exec(ctx, `update outbox set first_publish = $2::jsonb where id = $1`, id, string(encoded)); err != nil {
+		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, err)
+	}
+	if withholding != nil {
+		if err := s.keepWithholding(ctx, tx, *withholding); err != nil {
+			return FirstPublish{}, fmt.Errorf("keep whether the first publish of outbox row %d withholds its kept approval: %w", id, err)
+		}
+	}
+	return first, nil
+}
+
+func (s *Postgres) keepWithholding(ctx context.Context, tx pgx.Tx, withholding Withholding) error {
+	told, err := s.Processed(ctx, tx, KeptToldSource, withholding.Key)
+	if err != nil || told {
+		return err
+	}
+	if withholding.Withheld {
+		_, err = s.MarkProcessed(ctx, tx, KeptApprovalWithheldSource, withholding.Key)
+		return err
+	}
+	return s.ForgetProcessed(ctx, tx, KeptApprovalWithheldSource, withholding.Key)
 }
 
 func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
@@ -191,12 +234,38 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 	return nil
 }
 
+func (s *Postgres) NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
+	if _, err := tx.Exec(ctx, `update outbox set refusals = refusals + 1, first_publish = null where id = $1 and `+heldUnder("$2"), id, leaseToken); err != nil {
+		return fmt.Errorf("count the refused or taken attempt of outbox row %d: %w", id, err)
+	}
+	return nil
+}
+
 func (s *Postgres) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
 	if _, err := tx.Exec(ctx, `update outbox set next_at = $3, last_error = $4,
 		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, lastErr); err != nil {
 		return fmt.Errorf("hold outbox row %d: %w", id, err)
 	}
 	return nil
+}
+
+const releaseHoldForm = "outbox row %s: %s"
+
+func ReleaseHoldText(row int64, held string) string {
+	return fmt.Sprintf(releaseHoldForm, strconv.FormatInt(row, 10), held)
+}
+
+func (s *Postgres) ExpediteReleaseHeldStarts(ctx context.Context, tx pgx.Tx, project, held string, now time.Time) (int64, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return 0, err
+	}
+	tag, err := tx.Exec(ctx, `update outbox set next_at = $3
+		where project = $1 and kind = $4 and payload->>'op' = 'start' and next_at > $3 and last_error ~ $2`,
+		project, "^"+fmt.Sprintf(releaseHoldForm, "[0-9]+", regexp.QuoteMeta(held))+"$", now, string(OutboxKindSupervise))
+	if err != nil {
+		return 0, fmt.Errorf("make due the starts the project release held in %s: %w", project, err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 func (s *Postgres) StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error) {

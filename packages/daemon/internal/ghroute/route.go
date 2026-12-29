@@ -29,19 +29,12 @@ type Target struct {
 	FileArguments       []FileArgument
 	RewrittenArgs       []string
 	PrintsOnly          bool
-	// Watches marks a call that reads GitHub again and again until something ends. A watch whose
-	// repository could not be resolved comes back with no Dir, Owner or Repo and no error, so a
-	// caller refuses a watch before it routes the target.
-	Watches bool
+	Watches             bool
 }
 
 type TargetOptions struct {
 	PrivateNames bool
 	ReadBranch   func() (string, error)
-	// Unrouted stops once the command is read, before any repository is chosen, and takes an
-	// extension's call as a call of its own: the read of a gh that holds no owner's token, which
-	// asks only whether the call is gh's own and whether it watches.
-	Unrouted bool
 }
 
 type FileArgument struct {
@@ -116,7 +109,6 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if len(argv) == 1 && (argv[0] == "--version" || argv[0] == "-h") {
 		return printsOnly(nil), nil
 	}
-	commandOnly := len(options) != 0 && options[0].Unrouted
 	walk := ghWalk{help: help}
 	var rest []string
 	var cmd, runs *ghCommand
@@ -124,10 +116,13 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 		arg := argv[i]
 		switch {
 		case len(walk.path) == 0 && arg == "help":
-			if err := ghHelpTarget(argv[i+1:], help); err != nil {
+			path, err := ghHelpTarget(argv[i+1:], help)
+			if err != nil {
 				return Target{}, err
 			}
-			return printsOnly(nil), nil
+			target := printsOnly(nil)
+			target.RewrittenArgs = append(slices.Clone(path), "--help")
+			return target, nil
 		case arg == "-R" || arg == "--repo":
 			if i+1 == len(argv) {
 				return Target{}, cannotPlace("-R/--repo", "has no value", false)
@@ -153,9 +148,6 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 			return Target{}, cannotPlace(Shown(arg, "an option given before the command's name"), "is refused: only -R/--repo and --help may come there", false)
 		default:
 			if err := walk.check(arg); err != nil {
-				if commandOnly && walk.parent != nil && walk.parent.extensions[arg] {
-					return Target{Command: append(slices.Clone(walk.path), arg), Sent: &leakguard.GhSent{}}, nil
-				}
 				return Target{}, err
 			}
 			read, err := walk.read(arg)
@@ -190,9 +182,6 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 		return Target{}, err
 	}
 	watches := slices.Equal(cmd.path, []string{"run", "watch"}) || parsed.booleans["watch"] && !parsed.booleans["web"]
-	if commandOnly {
-		return Target{Command: cmd.path, Sent: &leakguard.GhSent{}, Watches: watches}, nil
-	}
 	unrouted := func(err error) (Target, error) {
 		if watches {
 			return Target{Command: cmd.path, Sent: &leakguard.GhSent{}, Watches: true}, nil
@@ -564,8 +553,8 @@ func WatchRefusal(command []string) error {
 
 var refusedCommands = map[string]string{
 	"agent-task":     "sends the token to the Copilot API host GitHub names, not to GitHub's own API",
-	"alias import":   "writes gh aliases, and gh expands an alias to a command no reader of its arguments sees, so an alias call is refused",
-	"alias set":      "writes a gh alias, and gh expands an alias to a command no reader of its arguments sees, so an alias call is refused",
+	"alias import":   ghAliasSet,
+	"alias set":      ghAliasSet,
 	"auth login":     "writes a token into the gh directory, which the daemon alone writes",
 	"auth logout":    "removes the token from the gh directory, which the daemon alone writes",
 	"auth refresh":   "writes a new token into the gh directory, which the daemon alone writes",
@@ -574,6 +563,8 @@ var refusedCommands = map[string]string{
 	"config set":     "writes the gh directory's configuration, where api_host or http_unix_socket would send the token's requests somewhere other than github.com and any other key is written all the same; the daemon writes that directory, and no Legion role runs this command",
 	"gist edit":      "opens an editor program and posts the text it wrote, which the leak guard never read",
 }
+
+const ghAliasSet = "sets a gh alias, and `legion gh` runs none and refuses a gh directory that sets one; run the gh command the alias would stand for"
 
 func refusedCommand(path []string) error {
 	for n := len(path); n > 0; n-- {

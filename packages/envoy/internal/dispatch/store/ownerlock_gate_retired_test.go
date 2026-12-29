@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -48,7 +49,7 @@ func TestTheOwnerLockReadsNoFleetAndTakesNoGate(t *testing.T) {
 					t.Errorf("%s still names %s", row.function, forbidden)
 				}
 			}
-			for _, required := range []string{"check_violation", "use a build that carries 91be99d7ce57 or later"} {
+			for _, required := range []string{"check_violation", "use legion-envoy-v51.5.9 or later"} {
 				if !strings.Contains(definition, required) {
 					t.Errorf("%s does not name %s", row.function, required)
 				}
@@ -88,6 +89,117 @@ func TestTheOwnerLockReadsNoFleetAndTakesNoGate(t *testing.T) {
 			t.Fatalf("a third session could not lock %s's row while LockOwner and the old gate were held", owners.issueA.Key)
 		}
 	})
+}
+
+func TestRetiredProtocolZeroWritesAreRefusedWithoutBlockingCurrentWrites(t *testing.T) {
+	t.Parallel()
+	for _, disabled := range []string{"", "dashboard_builds", "server_processes"} {
+		name := disabled + " refusal disabled"
+		if disabled == "" {
+			name = "both refusals active"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			database := openMigratedTestStore(t, latestVersion)
+			if _, err := database.Pool.Exec(ctx, `
+				insert into dashboard_builds (build, entry, owner_lock_protocol)
+				values ('current-publish', '/assets/index.js', $1)
+			`, OwnerLockProtocol); err != nil {
+				t.Fatalf("seed the valid published counterpart: %v", err)
+			}
+			if _, err := database.Pool.Exec(ctx, `
+				insert into server_processes (instance, commit, dashboard_build, owner_lock_protocol)
+				values ('287b2be7-f5fe-44eb-b445-1fd6e7eb0b90', 'counterpart', 'current-publish', $1)
+			`, OwnerLockProtocol); err != nil {
+				t.Fatalf("seed valid current counterparts of both entry points: %v", err)
+			}
+			if disabled != "" {
+				if _, err := database.Pool.Exec(ctx, `alter table `+disabled+` disable trigger `+disabled+`_owner_lock_legacy_arrival`); err != nil {
+					t.Fatalf("disable only %s's refusal in the isolated control: %v", disabled, err)
+				}
+			}
+			for _, entry := range []struct {
+				table, column, key, sql string
+			}{
+				{"dashboard_builds", "build", "refused-publish", `
+					insert into dashboard_builds (build, entry, commit, owner_lock_protocol)
+					values ($1, '/assets/index.js', 'refusal-test', $2)
+				`},
+				{"server_processes", "instance", "b8d3be98-e180-4196-a07b-be0c1a1a4c79", `
+					insert into server_processes (instance, commit, dashboard_build, signing_keys,
+						schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol)
+					values ($1::uuid, 'refusal-test', 'current-publish', '{}', 1, 1, '', false, $2)
+				`},
+			} {
+				_, err := database.Pool.Exec(ctx, entry.sql, entry.key, 0)
+				want := 0
+				if disabled == entry.table {
+					want = 1
+					if err != nil {
+						t.Fatalf("%s control still refused the protocol-zero write: %v", entry.table, err)
+					}
+				} else if !ReadSQLState(err).Is(pgerrcode.CheckViolation) ||
+					!strings.Contains(err.Error(), entry.table+" refuses owner-lock protocol 0") {
+					t.Fatalf("%s admitted protocol zero or refused it for another cause: %v", entry.table, err)
+				}
+				var count int
+				if err := database.Pool.QueryRow(ctx, `select count(*) from `+entry.table+` where `+entry.column+`::text = $1`, entry.key).Scan(&count); err != nil || count != want {
+					t.Fatalf("%s contains %d protocol-zero rows after its write, want %d: %v", entry.table, count, want, err)
+				}
+				current := entry.key + "-current"
+				if entry.table == "server_processes" {
+					current = "4fbda3d8-14b9-4f4a-a3df-cce66bfb5886"
+				}
+				if _, err := database.Pool.Exec(ctx, entry.sql, current, OwnerLockProtocol); err != nil {
+					t.Fatalf("the current %s write failed: %v", entry.table, err)
+				}
+				if err := database.Pool.QueryRow(ctx, `select count(*) from `+entry.table+` where `+entry.column+`::text = $1 and owner_lock_protocol = $2`, current, OwnerLockProtocol).Scan(&count); err != nil || count != 1 {
+					t.Fatalf("the current %s write left %d rows: %v", entry.table, count, err)
+				}
+			}
+			var before time.Time
+			if err := database.Pool.QueryRow(ctx, `
+				select heartbeat_at from server_processes
+				where instance = '4fbda3d8-14b9-4f4a-a3df-cce66bfb5886'
+			`).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, processRegistryLock); err != nil {
+				t.Fatal(err)
+			}
+			tag, err := tx.Exec(ctx, `
+				update server_processes set heartbeat_at = now()
+				where instance = '4fbda3d8-14b9-4f4a-a3df-cce66bfb5886'
+			`)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("the current heartbeat updated %d rows: %v", tag.RowsAffected(), err)
+			}
+			var heartbeat time.Time
+			if err := tx.QueryRow(ctx, `
+				select heartbeat_at from server_processes
+				where instance = '4fbda3d8-14b9-4f4a-a3df-cce66bfb5886'
+			`).Scan(&heartbeat); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the current heartbeat: %v", err)
+			}
+			var stored time.Time
+			if err := database.Pool.QueryRow(ctx, `
+				select heartbeat_at from server_processes
+				where instance = '4fbda3d8-14b9-4f4a-a3df-cce66bfb5886'
+			`).Scan(&stored); err != nil || !stored.Equal(heartbeat) || !stored.After(before) {
+				t.Fatalf("read the committed current heartbeat %s, want %s after %s: %v", stored, heartbeat, before, err)
+			}
+			t.Logf("%s: both real entry points judged independently; current publish, registration and heartbeat committed", name)
+		})
+	}
 }
 
 func TestTheGateRetirementKeepsTheLastReleasesFleetObjects(t *testing.T) {

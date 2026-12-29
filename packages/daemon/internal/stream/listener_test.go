@@ -56,6 +56,9 @@ func TestListenRefusesAnAddressItDoesNotSpeak(t *testing.T) {
 		"unix://",
 		"tcp://127.0.0.1",
 		"tcp://127.0.0.1:port",
+		"ws://daemon.example.test:443/stream",
+		"wss://daemon.example.test:443/",
+		"wss://daemon.example.test:443/stream?token=example",
 	} {
 		ctx, cancel := context.WithCancel(context.Background())
 		_, err := Listen(ctx, addr, defaultResolver().resolve, Options{RPCTimeout: time.Second})
@@ -422,32 +425,6 @@ func TestAHello2WithAnIdentityRegistersAndReportsIt(t *testing.T) {
 	}
 }
 
-func TestHelloAdvertisesGitHubRoleStepSupport(t *testing.T) {
-	for _, tc := range []struct {
-		name, capability string
-		want             bool
-	}{
-		{"old pod shim", "", false},
-		{"current pod shim", `,"githubRoleStep":true`, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := startListener(t, harnessOptions{})
-			p := h.dial()
-			p.writeRaw(`{"type":"hello2","bootToken":"` + testToken + `","modelTotals":true,"agentSecrets":{"thumbprint":"` +
-				testIdentity.Thumbprint + `","podToken":"` + testIdentity.PodToken + `"}` + tc.capability + "}\n")
-			p.expect(shimwire.TypeHelloAck)
-			nextAs[Hello](t, h)
-			conn, ok := h.listener.Conn(testClaim)
-			if !ok {
-				t.Fatal("the accepted connection is not registered")
-			}
-			if got := conn.SupportsGitHubRoleStep(); got != tc.want {
-				t.Fatalf("SupportsGitHubRoleStep() = %t, want %t", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestAHello2WithoutAnIdentityRegistersWithNone(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := dial(t, h.listener.Addr())
@@ -455,6 +432,18 @@ func TestAHello2WithoutAnIdentityRegistersWithNone(t *testing.T) {
 	p.expect(shimwire.TypeHelloAck)
 	if event := h.next(); event != (Hello{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want Hello{%s, %d} with no identity", event, testClaim, testGeneration)
+	}
+}
+
+func TestAHello2SaysWhetherTheShimNumbersItsTurnEnds(t *testing.T) {
+	for _, numbers := range []bool{true, false} {
+		h := startListener(t, harnessOptions{})
+		p := dial(t, h.listener.Addr())
+		p.send(shimwire.Hello2{BootToken: testToken, TurnEnds: numbers})
+		p.expect(shimwire.TypeHelloAck)
+		if event := h.next(); event != (Hello{Claim: testClaim, Generation: testGeneration, TurnEnds: numbers}) {
+			t.Fatalf("event = %#v, want Hello{%s, %d} with TurnEnds %t", event, testClaim, testGeneration, numbers)
+		}
 	}
 }
 
@@ -673,7 +662,7 @@ func TestADrainMarkFollowsEveryEventQueuedBeforeIt(t *testing.T) {
 	close(mark.Done)
 	testwait.Receive(t, "the drain mark's answer once its consumer closed it", done)
 	p.send(shimwire.Raw{Type: "message_end", JSON: []byte(`{"type":"message_end","message":{"role":"assistant","provider":"second","model":"second-model"}}`)})
-	if got := h.next(); got != (Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration}) {
+	if got := h.next(); got != (Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration, ConnSequence: h.conn().Sequence()}) {
 		t.Fatalf("third event = %#v, want the answer read after the mark", got)
 	}
 	h.stop()

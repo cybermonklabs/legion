@@ -117,6 +117,7 @@ export interface PinnedConversationCard {
   readonly kind: ConversationPinKind;
   readonly recordId: string;
   readonly issue: string | null;
+  readonly questionDocument: string | null | undefined;
 }
 
 const NO_PINS: string[] = [];
@@ -356,6 +357,7 @@ export function useMarginItems(
     issue,
     issueClosed,
     newPage = false,
+    pathname = "",
   }: {
     readonly asksRead?: MarginAsksRead;
     readonly documentShown?: boolean;
@@ -364,6 +366,7 @@ export function useMarginItems(
     readonly issue?: DecisionDocuments;
     readonly issueClosed?: boolean;
     readonly newPage?: boolean;
+    readonly pathname?: string;
   } = {}
 ) {
   const queryClient = useQueryClient();
@@ -479,6 +482,7 @@ export function useMarginItems(
           kind,
           recordId: id,
           issue: row.issue_key,
+          questionDocument: row.question_document,
         },
       ];
     });
@@ -492,27 +496,49 @@ export function useMarginItems(
   ]);
   const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
   const takenOut = useAsksTakenOut();
-  const listedAt = answeredAsks.updatedAt;
   const askComments = owner?.kind === "document" ? comments.data : undefined;
-  const needsYou = useMemo<Ask[]>(() => {
-    const shown = (ask: Ask) => ask.state === "open" && isInBlock(ask.anchor, blockFilterId);
-    if (!everyOpenAsk) return answeredAsks.asks.filter(shown);
+  const [drawnAsks, setDrawnAsks] = useState<{
+    pathname: string;
+    artifactId: string | undefined;
+    ids: ReadonlySet<string>;
+  }>();
+  const drawnHere =
+    drawnAsks?.pathname === pathname && drawnAsks.artifactId === artifactId
+      ? drawnAsks.ids
+      : undefined;
+  const { needsYou, visibleOpenAsks } = useMemo(() => {
     const visible = new Set(answeredAsks.asks.map((ask) => ask.id));
-    return inInboxOrder(
-      answeredAsks.all.filter(
-        (ask) => shown(ask) && (visible.has(ask.id) || !takenOut(ask.id, listedAt))
-      ),
-      askComments
+    const open = answeredAsks.listed.filter(
+      (ask) =>
+        ask.state === "open" &&
+        isInBlock(ask.anchor, blockFilterId) &&
+        (everyOpenAsk || visible.has(ask.id)) &&
+        ((visible.has(ask.id) && drawnHere?.has(ask.id)) ||
+          (!answeredAsks.listedAnswered(ask.id) &&
+            !takenOut(ask.id, answeredAsks.listedReadAt(ask.id))))
     );
+    return {
+      needsYou: everyOpenAsk ? inInboxOrder(open, askComments) : open,
+      visibleOpenAsks: new Set(open.filter((ask) => visible.has(ask.id)).map((ask) => ask.id)),
+    };
   }, [
-    answeredAsks.all,
     answeredAsks.asks,
+    answeredAsks.listed,
+    answeredAsks.listedAnswered,
+    answeredAsks.listedReadAt,
     blockFilterId,
     askComments,
+    drawnHere,
     everyOpenAsk,
-    listedAt,
     takenOut,
   ]);
+  if (
+    drawnHere === undefined ||
+    drawnHere.size !== visibleOpenAsks.size ||
+    [...visibleOpenAsks].some((id) => !drawnHere.has(id))
+  ) {
+    setDrawnAsks({ artifactId, ids: visibleOpenAsks, pathname });
+  }
   const openAskCount = needsYou.length;
   const anchoredAsks = useMemo(
     () =>

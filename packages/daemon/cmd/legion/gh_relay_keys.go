@@ -1,5 +1,3 @@
-//go:build !legion_worker
-
 package main
 
 import (

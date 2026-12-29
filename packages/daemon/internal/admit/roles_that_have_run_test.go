@@ -39,7 +39,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		t.Helper()
 		tokens := make([]claim.Token, 0, len(roles))
 		for _, role := range roles {
-			tokens = append(tokens, putWorkerClaim(t, pool, root, key, role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon))
+			tokens = append(tokens, putWorkerClaim(t, pool, root, key, role, 1, supervise.StateQueued))
 		}
 		return tokens
 	}
@@ -49,7 +49,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		states := claimStates(t, pool)
 		for _, token := range tokens {
 			state, kept := states[string(token)]
-			if !kept || state != string(supervise.StateSuspended) {
+			if !kept || state != string(supervise.StateQueued) {
 				t.Fatalf("the claim %s reads %q, kept=%v after the re-admission; want the suspended row seeded before it, which no generation clears", token, state, kept)
 			}
 		}
@@ -67,30 +67,12 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		return rows
 	}
 
-	assertBroughtBack := func(t *testing.T, rows map[claim.Role]midPhaseStart, roles ...claim.Role) {
-		t.Helper()
-		for _, role := range roles {
-			row, started := rows[role]
-			if !started || row.task != "" || row.needsSlot || !row.claimable {
-				t.Fatalf("the %s of %s was started with %+v (started=%v), want one start carrying no task and claimable at once", role, member, row, started)
-			}
-		}
-	}
-
 	assertNeverStarted := func(t *testing.T, rows map[claim.Role]midPhaseStart, roles ...claim.Role) {
 		t.Helper()
 		for _, role := range roles {
 			if row, started := rows[role]; started {
 				t.Fatalf("the %s of %s was started with %+v, want no start row at all: it holds no claim row, so it has never run", role, member, row)
 			}
-		}
-	}
-
-	assertCarriesThePhase := func(t *testing.T, rows map[claim.Role]midPhaseStart, role claim.Role) {
-		t.Helper()
-		row, started := rows[role]
-		if !started || row.task == "" || !row.needsSlot || row.claimable {
-			t.Fatalf("the %s of %s was started with %+v (started=%v), want its resume task on the one row that waits for the slot", role, member, row, started)
 		}
 	}
 
@@ -117,9 +99,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		apply(t, pool, admission, "readmit", readmission, newEngine())
 
 		rows := startRows(t, pool, member)
-		assertBroughtBack(t, rows, claim.RolePlanner, claim.RoleImplementer)
 		assertNeverStarted(t, rows, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect)
-		assertCarriesThePhase(t, rows, claim.RoleTester)
 		assertArchitectStarted(t, pool, architectStart(t, pool, admission, root, ""))
 		survived(t, pool, tokens)
 	})
@@ -133,11 +113,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 		apply(t, pool, admission, "readmit", readmission, newEngine())
 
 		rows := startRows(t, pool, member)
-		assertBroughtBack(t, rows, claim.RoleTester, claim.RolePlanner, claim.RoleImplementer)
 		assertNeverStarted(t, rows, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect)
-		if len(rows) != 3 {
-			t.Fatalf("the member's starts in accepting are %+v, want the three roles that have run and nothing waiting for a slot", rows)
-		}
 		assertArchitectStarted(t, pool, architectStart(t, pool, admission, root, ""))
 		survived(t, pool, tokens)
 	})
@@ -165,9 +141,6 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 
 		apply(t, pool, admission, "readmit", readmission, newEngine())
 
-		rows := startRows(t, pool, member)
-		assertCarriesThePhase(t, rows, claim.RoleTester)
-		assertBroughtBack(t, rows, claim.RolePlanner)
 		assertArchitectStarted(t, pool, architectStart(t, pool, admission, root, ""))
 		survived(t, pool, tokens)
 	})

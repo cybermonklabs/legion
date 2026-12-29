@@ -34,13 +34,14 @@ import (
 )
 
 const (
-	githubSessionForm    = "github-session"
-	githubSessionSocket  = "github.sock"
-	githubSessionAPI     = "api.github.com"
-	githubSessionUploads = "uploads.github.com"
-	githubSessionAlias   = "GITHUB_SESSION"
-	githubSessionReason  = "Use GitHub through the session socket"
-	githubPilotReason    = "Read GitHub CI status and logs through the session socket"
+	githubSessionForm              = "github-session"
+	githubSessionSocket            = "github.sock"
+	githubSessionAPI               = "api.github.com"
+	githubSessionUploads           = "uploads.github.com"
+	githubSessionAlias             = "GITHUB_SESSION"
+	githubSessionReason            = "Use GitHub through the session socket"
+	githubPilotReason              = "Read GitHub CI status and logs through the session socket"
+	githubSessionUnavailableHeader = "X-Legion-Cipher-Unreachable"
 )
 
 type pilotGrantDecisionError string
@@ -50,9 +51,9 @@ func (e pilotGrantDecisionError) Error() string { return string(e) }
 func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path string, uid int) int) int {
 	flags := newFlagSet(githubSessionForm, stderr)
 	dir := flags.String("runtime-dir", "", "absolute path to an empty 0700 directory owned by this user")
-	profile := flags.String("profile", "", "the launcher's approved GitHub App profile")
+	profile := flags.String("profile", "", "a read-only GitHub profile, or GITHUB_SESSION for a daemon-authorized role")
 	var target string
-	flags.Func("target", "optional OWNER/REPO for the read-only pilot", func(value string) error {
+	flags.Func("target", "OWNER/REPO, required for a read-only GitHub profile", func(value string) error {
 		if strings.Count(value, "/") != 1 {
 			return errors.New("the pilot target must be OWNER/REPO")
 		}
@@ -72,6 +73,11 @@ func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path s
 	}
 	if _, err := parseNameArgs([]string{*profile}); err != nil {
 		report(err)
+		return exitUsageError
+	}
+	roleMode := *profile == githubSessionAlias
+	if roleMode && target != "" || !roleMode && target == "" {
+		report(errors.New("--target OWNER/REPO is required for the read-only pilot and unavailable for GITHUB_SESSION"))
 		return exitUsageError
 	}
 	var locations []string
@@ -121,7 +127,7 @@ func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path s
 	}
 	var signer Signer
 	keyDir := os.Getenv("AGENT_SECRETS_KEY_DIR")
-	if *profile == githubSessionAlias && !filepath.IsAbs(keyDir) {
+	if roleMode && !filepath.IsAbs(keyDir) {
 		report(errors.New("the role socket needs an absolute AGENT_SECRETS_KEY_DIR from its launch"))
 		return 1
 	}
@@ -144,12 +150,8 @@ func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path s
 	}
 	grant, err := acquire(startup, "")
 	if err != nil {
-		var refusal *apiError
-		if *profile == githubSessionAlias && target == "" && errors.As(err, &refusal) &&
-			refusal.Status == http.StatusForbidden && refusal.Code == "GITHUB_SESSION_PROFILE_ABSENT" {
-			if _, writeErr := io.WriteString(ready, "unconfigured\n"); writeErr != nil {
-				report(writeErr)
-			}
+		if roleMode && githubSessionDialFailed(err) {
+			_, _ = io.WriteString(ready, "unreachable\n")
 		}
 		report(err)
 		return 1
@@ -532,6 +534,19 @@ func githubSessionTransport(proxyURL *url.URL, roots *x509.CertPool) *http.Trans
 	return transport
 }
 
+func githubSessionDialFailed(err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	for err != nil {
+		if op, ok := err.(*net.OpError); ok && op.Op == "dial" {
+			return true
+		}
+		err = errors.Unwrap(err)
+	}
+	return false
+}
+
 func githubSessionCallerPart(s string) string {
 	if len(s) > 128 || strings.IndexFunc(s, func(r rune) bool {
 		return r > 127 || !placeholder.ASCIILetterOrDigit(byte(r)) && r != '.' && r != '_' && r != '-'
@@ -583,7 +598,10 @@ func newGitHubSessionRelay(sentinel, token string, pilot, uploads bool, api, dow
 		return &httputil.ReverseProxy{
 			Transport: transport,
 			ErrorLog:  log.New(io.Discard, "", 0),
-			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+				if !pilot && auth != "" && githubSessionDialFailed(err) {
+					w.Header().Set(githubSessionUnavailableHeader, "1")
+				}
 				fmt.Fprintln(stderr, "agent-secrets github-session: upstream unavailable or GitHub session grant no longer live")
 				http.Error(w, "upstream unavailable or GitHub session grant no longer live", http.StatusBadGateway)
 			},
@@ -607,6 +625,8 @@ func newGitHubSessionRelay(sentinel, token string, pilot, uploads bool, api, dow
 				}
 			},
 			ModifyResponse: func(res *http.Response) error {
+				res.Header.Del(githubSessionUnavailableHeader)
+				res.Trailer.Del(githubSessionUnavailableHeader)
 				if res.StatusCode == http.StatusProxyAuthRequired {
 					fmt.Fprintln(stderr, "agent-secrets github-session: the broker refused the GitHub session grant")
 				}

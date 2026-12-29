@@ -34,36 +34,29 @@ type Compaction struct {
 	Bound              time.Duration
 }
 
-type GitHubSessionStep struct {
-	EnrollmentID, StepID string
-	Active               bool
-}
-
 type Conn struct {
 	seq           uint64
 	mu            sync.Mutex
 	prompts       []Prompt
 	compactions   []Compaction
 	compactGate   chan struct{}
+	compactAsked  chan struct{}
 	compactsHeld  int
 	workReads     []WorkspaceWorkRead
 	work          *runtime.WorkspaceWork
 	unpushedReads []runtime.UnpushedRead
 	unpushed      *runtime.UnpushedWork
 	enrollments   []string
-	gitHubSteps   []GitHubSessionStep
 	podToken      string
 	tokenReads    int
 	shutdowns     int
 	state         runtime.ConnState
 	unresulted    string
 	failures      map[string]error
-
-	githubRoleStep bool
 }
 
 func NewConn() *Conn {
-	return &Conn{failures: map[string]error{}, githubRoleStep: true}
+	return &Conn{failures: map[string]error{}}
 }
 
 func (c *Conn) Sequence() uint64 {
@@ -116,6 +109,10 @@ func (c *Conn) Compact(ctx context.Context, customInstructions string, bound tim
 	if gate != nil {
 		c.compactsHeld++
 	}
+	if c.compactAsked != nil {
+		close(c.compactAsked)
+		c.compactAsked = nil
+	}
 	c.mu.Unlock()
 	if gate != nil {
 		defer func() {
@@ -150,6 +147,21 @@ func (c *Conn) HoldCompact() func() {
 	c.compactGate = gate
 	c.mu.Unlock()
 	return sync.OnceFunc(func() { close(gate) })
+}
+
+// CompactionAsked closes after this connection records its first compaction.
+func (c *Conn) CompactionAsked() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.compactions) != 0 {
+		recorded := make(chan struct{})
+		close(recorded)
+		return recorded
+	}
+	if c.compactAsked == nil {
+		c.compactAsked = make(chan struct{})
+	}
+	return c.compactAsked
 }
 
 func (c *Conn) RefuseCompact(reason string) {
@@ -228,33 +240,6 @@ func (c *Conn) AgentSecretsEnrollment(_ context.Context, enrollmentID string) er
 	c.enrollments = append(c.enrollments, enrollmentID)
 	return c.failures["AgentSecretsEnrollment"]
 }
-
-func (c *Conn) SupportsGitHubRoleStep() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.githubRoleStep
-}
-
-func (c *Conn) SetSupportsGitHubRoleStep(supported bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.githubRoleStep = supported
-}
-
-func (c *Conn) GitHubSessionStep(_ context.Context, enrollmentID, stepID string, active bool) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.gitHubSteps = append(c.gitHubSteps, GitHubSessionStep{EnrollmentID: enrollmentID, StepID: stepID, Active: active})
-	return c.failures["GitHubSessionStep"]
-}
-
-func (c *Conn) GitHubSessionSteps() []GitHubSessionStep {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.gitHubSteps)
-}
-
-func (c *Conn) FailGitHubSessionStep(err error) { c.fail("GitHubSessionStep", err) }
 
 func (c *Conn) AgentSecretsToken(_ context.Context) (string, error) {
 	c.mu.Lock()

@@ -13,8 +13,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -27,6 +30,17 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
+
+const (
+	tourExclusionProject = "TOURROSTER"
+	tourExclusionService = "roster-reader"
+	interruptTestSession = "6aa5f170-2fe7-4444-a65a-01da43530be1"
+	tourPrincipalLogin   = "verified-alice"
+)
+
+const runReportSubmissionPattern = "/issues/{key}/runs/{run}/reports"
+
+var tourPrincipal = auth.Principal{Issuer: "https://issuer.tour.example", Subject: "tour-subject-alice"}
 
 type routeTour struct {
 	handler                     http.Handler
@@ -45,6 +59,18 @@ type routeTour struct {
 	rewriteModel                *modeltest.Model
 	statements                  *statementCounter
 	keys                        atomic.Int32
+	routeRequests               *routeRequests
+}
+
+func roleHolderPublication[T any](issue tourIssue, holders []T) tourRequest {
+	return tourRequest{
+		Path: map[string]string{"key": issue.Key},
+		Body: map[string]any{
+			"holders": holders,
+			"actor":   map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
+		},
+		As: tourBearer("agent-token"),
+	}
 }
 
 func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {
@@ -57,22 +83,33 @@ func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection
 	tour.brokerAnswers[token] = answer
 }
 
-func (tour *routeTour) expectedTie(token string) string {
+func (tour *routeTour) brokerAnswer(token string) (ciphertoken.Introspection, bool) {
 	tour.brokerAnswersMu.Lock()
+	defer tour.brokerAnswersMu.Unlock()
 	answer, told := tour.brokerAnswers[token]
-	tour.brokerAnswersMu.Unlock()
+	return answer, told
+}
+
+func (tour *routeTour) expectedTie(token string) string {
+	answer, told := tour.brokerAnswer(token)
 	if !told || answer.Person == "" || answer.ProjectScope == ciphertoken.ProjectScopeResults {
 		return ""
 	}
 	return answer.Session + " " + answer.Person
 }
 
-const (
-	tourExclusionProject = "TOURROSTER"
-	tourExclusionService = "roster-reader"
-)
+var routeTourTestHooks bool
+
+const tourAccessAccount = "system:serviceaccount:agent-secrets:broker"
+
+const tourContentWriteInstructions = "Shorten the route probe question."
 
 func newRouteTour(t *testing.T) *routeTour {
+	t.Helper()
+	return newRouteTourTracing(t, nil)
+}
+
+func newRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
 	listenerURL := tourDeliveryListener(t, fakeURL)
@@ -82,16 +119,28 @@ func newRouteTour(t *testing.T) *routeTour {
 	brokerTokens := ciphertokentest.NewStubBroker(t)
 	pemText := fixtureAppPEM(t)
 	stand := modeltest.New(t,
+		modeltest.Rule{Contains: tourContentWriteInstructions, Reply: modeltest.Reply{Text: `{
+			"body":"Which store keeps these records?",
+			"options":[
+				{"label":"Postgres","description":"The store Dispatch runs on."},
+				{"label":"Files","description":"A directory beside it."}
+			],"multiple":false,"kept":[]
+		}`}},
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
 	agentStream := agentstream.NewMemory()
 	statements := &statementCounter{}
+	var tracer pgx.QueryTracer = statements
+	if queryTracer != nil {
+		tracer = multitracer.New(statements, queryTracer)
+	}
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
+	requests := newRouteRequests()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		testHooks:                true,
+		testHooks:                routeTourTestHooks,
 		envoyURL:                 listenerURL,
 		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
 		githubAPIBase:            githubURL,
@@ -108,19 +157,14 @@ func newRouteTour(t *testing.T) *routeTour {
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
 		admins:                   []string{"alice"},
-		tracer:                   statements,
+		tracer:                   tracer,
 		ciStamps:                 stampedCIStamps{},
 		pushPublicKey:            pushTestPublicKey,
+		routeRequests:            requests,
 	})
 	principals.header = headerIdentity(database)
-	routes := map[string]apiRoute{}
-	for _, route := range served.routes() {
-		if route.v2Bound() {
-			routes[route.Method+" "+route.Pattern] = route
-		}
-	}
 	tour := &routeTour{
-		handler: handler, database: database, served: served, routes: routes,
+		handler: handler, database: database, served: served, routes: tourRouteIndex(served),
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  serviceTokens,
 		agentStream:    agentStream,
@@ -128,6 +172,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
 		statements:     statements,
+		routeRequests:  requests,
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", runLeft(t).Seconds()); err != nil {
 		t.Fatalf("set the last use of the tour's personal tokens: %v", err)
@@ -135,10 +180,14 @@ func newRouteTour(t *testing.T) *routeTour {
 	return tour
 }
 
-type stampedCIStamps struct{}
-
-func (stampedCIStamps) Stamp(context.Context, string, string, string, string) (CIStamp, bool, error) {
-	return CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
+func tourRouteIndex(served *server) map[string]apiRoute {
+	routes := map[string]apiRoute{}
+	for _, route := range served.routes() {
+		if route.v2Bound() {
+			routes[route.Method+" "+route.Pattern] = route
+		}
+	}
+	return routes
 }
 
 func (tour *routeTour) requireMounted(t *testing.T, method, pattern string) apiRoute {
@@ -163,11 +212,6 @@ func (tour *routeTour) project(t *testing.T) string {
 	return key
 }
 
-type tourIssue struct {
-	Key      string `json:"key"`
-	Document string `json:"primary_artifact_id"`
-}
-
 func (tour *routeTour) issue(t *testing.T) tourIssue {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]string{
@@ -180,10 +224,6 @@ func (tour *routeTour) issue(t *testing.T) tourIssue {
 	awaitSettled(t, tour.database, issue.Document)
 	return issue
 }
-
-const tourSourceMap = "index-tour.js.map"
-
-const tourSession = "session-tour-0123456789"
 
 func (tour *routeTour) ask(t *testing.T, issue tourIssue) string {
 	t.Helper()
@@ -212,6 +252,18 @@ func (tour *routeTour) comment(t *testing.T, issue tourIssue) string {
 	}](t, created).ID
 }
 
+func (tour *routeTour) targetedMessage(t *testing.T, issue tourIssue) string {
+	t.Helper()
+	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		"body": "Is the tour green?", "target": "session:" + tourRecipient, "delivery": "btw",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("post targeted message: %d %s", created.Code, created.Body.String())
+	}
+	id := decodeBody[model.Message](t, created).ID
+	return id
+}
+
 func (tour *routeTour) eventCount(t *testing.T, issue, eventType string) int {
 	t.Helper()
 	awaitBackgroundWrites(t, tour.served)
@@ -226,7 +278,7 @@ func (tour *routeTour) eventCount(t *testing.T, issue, eventType string) int {
 
 func (tour *routeTour) eventsBesideReceipts(t *testing.T) int {
 	t.Helper()
-	awaitBackgroundWrites(t, tour.served)
+	awaitQuietDatabase(t, tour.database, false)
 	var count int
 	if err := tour.database.Pool.QueryRow(t.Context(), `
 		select count(*) from events where type not in ('comment.delivery', 'message.delivery')
@@ -235,6 +287,50 @@ func (tour *routeTour) eventsBesideReceipts(t *testing.T) int {
 	}
 	return count
 }
+
+type stampedCIStamps struct{}
+
+func (stampedCIStamps) Stamp(context.Context, string, string, string, string) (CIStamp, bool, error) {
+	return CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
+}
+
+type tourIssue struct {
+	Key      string `json:"key"`
+	Document string `json:"primary_artifact_id"`
+}
+
+func stepWriteOf(issue tourIssue, run string, body map[string]any) tourRequest {
+	body["actor"] = map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)}
+	return tourRequest{
+		Path: map[string]string{"key": issue.Key, "id": run},
+		Body: body,
+		As:   tourBearer("agent-token"),
+	}
+}
+
+func (tour *routeTour) writeStep(t *testing.T, issue tourIssue, run string, body map[string]any) model.StepRecord {
+	t.Helper()
+	written := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}"}),
+		stepWriteOf(issue, run, body), "")
+	if written.Code != http.StatusOK {
+		t.Fatalf("write step %s of %s: %d %s", run, issue.Key, written.Code, written.Body.String())
+	}
+	return decodeBody[model.StepRecord](t, written)
+}
+
+func (tour *routeTour) writePlan(t *testing.T, issue tourIssue, plan string, body map[string]any) model.PlanRecord {
+	t.Helper()
+	written := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}"}),
+		stepWriteOf(issue, plan, body), "")
+	if written.Code != http.StatusOK {
+		t.Fatalf("write plan %s of %s: %d %s", plan, issue.Key, written.Code, written.Body.String())
+	}
+	return decodeBody[model.PlanRecord](t, written)
+}
+
+const tourSourceMap = "index-tour.js.map"
+
+const tourSession = "session-tour-0123456789"
 
 const tourRecipient = "session-tour-recipient"
 
@@ -284,6 +380,32 @@ func (g *tourGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	handler(w, r)
 }
 
+const tourInstallation = 77
+
+func (tour *routeTour) architectureRepo(t *testing.T) string {
+	t.Helper()
+	repo := "tour/arch-" + uuid.NewString()[:8]
+	answerJSON := func(status int, body any) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			if err := json.NewEncoder(w).Encode(body); err != nil {
+				t.Errorf("encode GitHub's answer: %v", err)
+			}
+		}
+	}
+	tour.github.answer(http.MethodGet, "/repos/"+repo+"/installation", answerJSON(http.StatusOK, map[string]any{
+		"id": tourInstallation, "app_slug": "dispatch-tour", "permissions": map[string]string{"contents": "read"},
+	}))
+	tour.github.answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", tourInstallation),
+		answerJSON(http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}))
+	tour.github.answer(http.MethodGet, "/repos/"+repo, answerJSON(http.StatusOK, map[string]any{}))
+	tour.github.answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", answerJSON(http.StatusOK, map[string]any{
+		"ref": "refs/heads/main", "object": map[string]string{"sha": shaOne, "type": "commit"},
+	}))
+	return repo
+}
+
 type tourSecretsBroker struct {
 	server  *httptest.Server
 	mu      sync.Mutex
@@ -330,4 +452,19 @@ func (b *tourSecretsBroker) callsTo(method, path string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.calls[method+" "+path]
+}
+
+const plannerSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
+
+func outageByItsDaemon(t *testing.T, tour *routeTour, key string, body map[string]any) tourRequest {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	token := "a-tour-outage-daemon-token-" + key
+	answer := liveDaemonTokenOf(caller.jkt, key)
+	tour.brokerSays(token, answer)
+	return tourRequest{
+		Path: map[string]string{"key": key},
+		Body: body,
+		As:   tourCaller{Token: token, Broker: caller},
+	}
 }

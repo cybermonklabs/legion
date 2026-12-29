@@ -7,7 +7,7 @@ import type {
   BlockSchemaElement,
   BlockTypeSchema,
 } from "@legion/contracts";
-import { PARENT_ATTRIBUTE } from "@legion/contracts/dispatch-block-ref";
+import { blockPointersProblem, PARENT_ATTRIBUTE } from "@legion/contracts/dispatch-block-ref";
 import {
   type DOMOutputSpec,
   DOMParser,
@@ -16,12 +16,12 @@ import {
   type Schema,
 } from "@milkdown/kit/prose/model";
 import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/kit/transformer";
-import { $nodeSchema } from "@milkdown/kit/utils";
 
 import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
+import type { NamedNodeSchema } from "./editor/schema/headless-schemas.js";
 import {
   minutesText,
   minutesValue,
@@ -83,10 +83,16 @@ function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | u
   }
   for (const [attributeName, attribute] of Object.entries(type?.attributes ?? {})) {
     const value: unknown = node.attrs[attributeName];
+    const stagedIssueNeed =
+      name === "plan_task" &&
+      attributeName === "needs" &&
+      schema.version < (attribute.issue_tree_creatable_since ?? 0) &&
+      Array.isArray(value) &&
+      blockPointersProblem(value) !== undefined;
     if (
       value !== undefined &&
       value !== null &&
-      !creatableValue(schema.version, attribute, value)
+      (stagedIssueNeed || !creatableValue(schema.version, attribute, value))
     ) {
       return `this editor cannot write ${JSON.stringify(value)} into typed block ${JSON.stringify(name)} attribute ${JSON.stringify(attributeName)} yet`;
     }
@@ -217,7 +223,8 @@ function parseAttribute(
   name: string,
   attribute: BlockAttributeSchema,
   value: string,
-  written = false
+  written = false,
+  attrs?: Readonly<Record<string, string>>
 ): string | boolean | number | string[] {
   switch (attribute.kind) {
     case "string":
@@ -262,7 +269,15 @@ function parseAttribute(
       return values;
     }
     case "block[]":
-      return parseBlockPointers(typeName, name, value);
+      return parseBlockPointers(
+        {
+          type: typeName,
+          attribute: name,
+          attrs,
+          issueTreeCreatableSince: attribute.issue_tree_creatable_since,
+        },
+        value
+      );
   }
 }
 
@@ -305,7 +320,8 @@ function directiveAttrs(
             name,
             attribute,
             value,
-            written && creatable(version, attribute)
+            written && creatable(version, attribute),
+            !written || (attribute.issue_tree_creatable_since ?? 0) <= version ? attrs : undefined
           );
   }
   for (const name of Object.keys(attrs ?? {})) {
@@ -370,13 +386,25 @@ function parsedDomAttrs(
   version: number,
   documentRef: string | undefined
 ): Record<string, unknown> | false {
-  const attributes: Record<string, unknown> = {};
+  const rawAttributes: Record<string, string> = Object.create(null);
   for (const [name, definition] of Object.entries(type.attributes)) {
     if (definition.server) continue;
     const value = dom.getAttribute(domAttributeName(name));
-    if (value === null) continue;
+    if (value !== null) rawAttributes[name] = value;
+  }
+  const attributes: Record<string, unknown> = {};
+  for (const [name, definition] of Object.entries(type.attributes)) {
+    const value = rawAttributes[name];
+    if (value === undefined) continue;
     try {
-      attributes[name] = parseAttribute(type.name, name, definition, value, true);
+      attributes[name] = parseAttribute(
+        type.name,
+        name,
+        definition,
+        value,
+        true,
+        (definition.issue_tree_creatable_since ?? 0) <= version ? rawAttributes : undefined
+      );
     } catch {
       return false;
     }
@@ -448,19 +476,20 @@ export function typedBlockSpec(
   });
 }
 
-export function blockSchemaPlugins(
+export function typedBlockSpecs(
   schema: BlockSchema,
   renderBlock?: HostBlockRenderer,
   documentRef?: string
-) {
+): NamedNodeSchema[] {
   validateBlockSchema(schema);
-  return schema.types.map((type) =>
-    $nodeSchema(type.name, () =>
+  return schema.types.map(
+    (type): NamedNodeSchema => [
+      type.name,
       typedBlockSpec(type, renderBlock, schema.version, {
         admitted: admittedAfterContent(schema, type.name),
         documentRef,
-      })
-    )
+      }),
+    ]
   );
 }
 

@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/listenerwire"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -103,44 +105,6 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 	return nil
 }
 
-const keptPodControllerSource = "workspace-kept-controller"
-
-func diskNotice(kind record.NoticeKind) bool {
-	return kind == record.WorkspaceKeptNotice || kind == record.WorkspaceTakenNotice
-}
-
-func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row int64, notice record.Notice, key string,
-	architect claim.Token, why string) error {
-	if !diskNotice(notice.Kind) {
-		return nil
-	}
-	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
-	if err != nil {
-		return fmt.Errorf("the controller's copy of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
-	}
-	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "architect", architect, "because", why, "key", key}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := r.records.MarkProcessed(ctx, tx, keptPodControllerSource, key)
-		if err != nil {
-			return err
-		}
-		pg.OnCommit(ctx, func() {
-			if !fresh {
-				r.log.Info("outbox disk notice handed to the controller before under this key", args...)
-				return
-			}
-			r.log.Info("outbox disk notice sent to the controller: no architect will hear it", args...)
-		})
-		if !fresh {
-			return nil
-		}
-		return r.records.Enqueue(ctx, tx, copied)
-	}); err != nil {
-		return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
-	}
-	return nil
-}
-
 func (r *outbox) settleKept(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, gave bool) error {
 	if payload.Kept == nil {
 		return nil
@@ -206,29 +170,18 @@ func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 	return nil
 }
 
-func (r *outbox) withheldKept(ctx context.Context, root, key string) error {
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
-		if err != nil || told {
-			return err
-		}
-		_, err = r.records.MarkProcessed(ctx, tx, record.KeptApprovalWithheldSource, key)
-		return err
-	}); err != nil {
-		return fmt.Errorf("record that the catch-up of %s withholds the kept approval it claims: %w", root, err)
-	}
-	return nil
-}
-
 func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if payload.CatchUp == nil || payload.CatchUp.Kept == nil {
 		return nil
 	}
 	root := row.Issue
 	_, key := payload.Published(row.ID)
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return r.writeSettlement(ctx, root, row.ID, func(ctx context.Context, tx pgx.Tx) error {
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
 		if err != nil || !told {
+			return err
+		}
+		if unread, err := r.records.Processed(ctx, tx, record.KeptUnreadSource, key); err != nil || unread {
 			return err
 		}
 		tree, err := r.treeOfIssue(ctx, tx, root)
@@ -248,10 +201,7 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 		}
 		_, err = r.records.ReleaseKeptClaims(ctx, tx, row.ID)
 		return err
-	}); err != nil {
-		return fmt.Errorf("tell the decisions the catch-up of %s named: %w", root, err)
-	}
-	return nil
+	})
 }
 
 func (r *outbox) treeOfIssue(ctx context.Context, tx pgx.Tx, issue string) (string, error) {
@@ -302,5 +252,31 @@ func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key s
 			return err
 		}
 		return engine.CatchUpTheTreesOwed(ctx, tx, []string{tree}, r.now().UTC())
+	})
+}
+
+func (r *outbox) unreadKept(ctx context.Context, reported reportedNotice, reason string) error {
+	source, _, _, ok := record.ParseOutboxKey(reported.key)
+	if !ok {
+		return fmt.Errorf("owe again what the catch-up of %s named: its key %q names no outbox row", reported.issue, reported.key)
+	}
+	key := record.OutboxKey(source)
+	return r.writeSettlement(ctx, reported.issue, source, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := r.records.MarkProcessed(ctx, tx, record.KeptUnreadSource, key); err != nil {
+			return err
+		}
+		named := *reported.notice.CatchUp.Kept
+		withheld, err := r.records.Processed(ctx, tx, record.KeptApprovalWithheldSource, key)
+		if err != nil {
+			return err
+		}
+		if withheld {
+			named.KeptApproval = record.KeptApproval{}
+		}
+		engine, err := r.workflowEngine()
+		if err != nil {
+			return err
+		}
+		return engine.ReturnUnreadKept(ctx, tx, reported.issue, reported.notice.CatchUp.Generation, named, reason != listenerwire.ReasonRecipientRefused, r.now().UTC())
 	})
 }

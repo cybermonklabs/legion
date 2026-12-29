@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -54,9 +56,8 @@ type createEnrollmentBody struct {
 	// matching ^[a-z][a-z0-9-]{0,127}$, else 400 INVALID_CLAIM). A request the pod makes belongs to
 	// that claim, so the next pod of the claim reads and cancels it and takes the grants a dormant
 	// pod of it left (enroll.Service.ownerKey).
-	Claim string `json:"claim"`
-	// Generation is the daemon's monotonically increasing launch generation for a tmux claim.
-	Generation int64 `json:"generation"`
+	Claim      string `json:"claim"`
+	Generation int64  `json:"generation"`
 }
 
 // enrollmentResponse is POST /v1/enrollments's answer: 201 for a new enrollment, 200 when the same
@@ -119,14 +120,14 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 	if !readJSON(w, r, &body, "INVALID_ENROLLMENT") {
 		return
 	}
-	switch body.Kind {
-	case "session", "pod", "tmux":
-	default:
+	if body.Kind != "session" && body.Kind != "pod" && body.Kind != "tmux" {
 		writeError(w, http.StatusBadRequest, "INVALID_KIND", `kind must be "session", "pod" or "tmux"`)
 		return
 	}
+	kind := body.Kind
+
 	result, err := s.deps.Enroll.Create(r.Context(), cred, enroll.Enrollment{
-		Kind:       body.Kind,
+		Kind:       kind,
 		RuntimeID:  body.RuntimeID,
 		Slot:       body.Slot,
 		Operator:   body.Operator,
@@ -166,6 +167,15 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		writeError(w, http.StatusBadRequest, "INVALID_TMUX_LAUNCH", err.Error())
 		return
 	case errors.Is(err, enroll.ErrSessionHeld):
+		note := answer.RefusalNote{Session: derefOr(body.SessionID, "")}
+		var held *oauthstore.SessionHeldError
+		if errors.As(err, &held) {
+			note.Holder = held.Holder
+			if held.DeclaredFrom != "" {
+				note.Reason = "the session name's holder is not the one BROKER_SESSION_HANDOVERS declares"
+			}
+		}
+		answer.FromWriter(w).NoteRefusal(note)
 		writeError(w, http.StatusForbidden, "SESSION_HELD", err.Error())
 		return
 	case errors.Is(err, enroll.ErrProjectsInvalid):
@@ -299,7 +309,9 @@ func (s *server) putGitHubRoleStep(w http.ResponseWriter, r *http.Request, cred 
 		writeError(w, http.StatusBadRequest, "INVALID_GITHUB_ROLE_STEP", err.Error())
 	case errors.Is(err, enroll.ErrGitHubRoleStepChanged):
 		writeError(w, http.StatusConflict, "GITHUB_ROLE_STEP_CHANGED", err.Error())
-	case errors.Is(err, enroll.ErrNotLive), errors.Is(err, enroll.ErrNotEnrollingCredential):
+	case errors.Is(err, enroll.ErrNotLive):
+		writeError(w, http.StatusGone, "GITHUB_ROLE_ENROLLMENT_ENDED", "the claim enrollment is no longer live")
+	case errors.Is(err, enroll.ErrNotEnrollingCredential):
 		writeError(w, http.StatusForbidden, "NOT_ENROLLING_CREDENTIAL", "no live claim enrollment for this launcher")
 	case err != nil:
 		writeInternal(w, "update GitHub role step", err)

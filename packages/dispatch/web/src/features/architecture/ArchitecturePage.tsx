@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -11,8 +12,9 @@ import type {
   ArchitectureTreeSource,
 } from "../../api/types";
 import { Chip } from "../../components/Chip";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import {
@@ -54,7 +56,6 @@ import {
 } from "../../theme/shell-classes";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, roveFocus } from "../shell/roving";
 import { endedWithoutVerdict } from "../writes/keyed-write";
@@ -412,18 +413,16 @@ function ArchitectureTreeView({
 
       <nav
         aria-label="Component level"
-        className={`flex flex-wrap items-center gap-1 text-sm ${textSecondaryOnCanvas}`}
+        className={`flex flex-wrap items-center gap-1 text-sm [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
       >
         {view === "no-work" ? (
           <>
             <span className="font-medium">Components with no tracked work</span>
-            <button
-              className={`ml-2 min-h-11 text-xs font-medium md:min-h-0 ${linkText} ${linkHoverText}`}
-              onClick={() => setView(null)}
-              type="button"
-            >
-              Clear filter
-            </button>
+            <span className="ml-2 flex">
+              <Button onClick={() => setView(null)} variant="link">
+                Clear filter
+              </Button>
+            </span>
           </>
         ) : (
           <>
@@ -517,7 +516,7 @@ function SourceLine({
   const refreshing = mine && refresh.pending;
   return (
     <div data-testid="architecture-source">
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:min-h-11">
         <span className={`font-medium ${textSecondaryOnCanvas}`}>
           {source.repo}/{source.branch}
         </span>
@@ -539,14 +538,17 @@ function SourceLine({
           </span>
         )}
         <span aria-hidden="true">·</span>
-        <button
+        <Button
           aria-label={refreshing ? `Refreshing ${source.repo}…` : `Refresh ${source.repo}`}
-          className={`min-h-11 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-0 ${linkText} ${linkHoverText}`}
-          {...heldPress(refresh?.pending === true, onRefresh)}
-          type="button"
+          onClick={(event) => {
+            armHeldClick(event);
+            onRefresh();
+          }}
+          pending={refresh?.pending === true}
+          variant="link"
         >
           {refreshing ? "Refreshing…" : "Refresh"}
-        </button>
+        </Button>
         {mine && refresh.error !== null ? (
           <span className={`text-xs ${dangerText}`} role="alert">
             {refresh.error}

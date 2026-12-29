@@ -36,7 +36,6 @@ type Call struct {
 	Issue        string
 	PodUID       string
 	Token        claim.Token
-	AllHeads     bool
 	MergedHeads  []string
 	GatewayClass runtime.GatewayClassTarget
 	BootID       int64
@@ -76,6 +75,7 @@ type Runtime struct {
 	issueDrift            map[string]runtime.DriftReasons
 	repository            map[claim.Token]string
 	gone                  map[claim.Token]bool
+	processes             map[claim.Token]map[uint64]runtime.Locator
 	issuePods             map[string]string
 	keptVolumes           map[string]time.Time
 	sessions              map[claim.Token]string
@@ -84,7 +84,7 @@ type Runtime struct {
 	replaceNoPod          bool
 	holdIssue             func()
 	stopped               map[stoppedProcess]bool
-	holdSuspend           func(runtime.Locator)
+	holdStop              func(runtime.Locator)
 	suspendedOver         map[string]bool
 	onRead                func()
 	took                  map[string]bool
@@ -116,6 +116,7 @@ func NewRuntime() *Runtime {
 		issueDrift:    map[string]runtime.DriftReasons{},
 		repository:    map[claim.Token]string{},
 		gone:          map[claim.Token]bool{},
+		processes:     map[claim.Token]map[uint64]runtime.Locator{},
 		probesOf:      map[claim.Token][]ProbeResult{},
 		issuePods:     map[string]string{},
 		keptVolumes:   map[string]time.Time{},
@@ -169,7 +170,7 @@ func (r *Runtime) Emit(observations ...runtime.Observation) {
 	r.pending.Broadcast()
 }
 
-func (r *Runtime) FailSuspend(err error) { r.fail("Suspend", err) }
+func (r *Runtime) FailStop(err error) { r.fail("Stop", err) }
 
 func (r *Runtime) FailRelease(err error) { r.fail("Release", err) }
 
@@ -283,11 +284,11 @@ func (r *Runtime) reading() {
 	}
 }
 
-func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.reading()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue, AllHeads: allHeads, MergedHeads: slices.Clone(mergedHeads)})
+	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue, MergedHeads: slices.Clone(mergedHeads)})
 	pod := ""
 	if scripted, ok := r.issuePods[issue]; ok && scripted != "" {
 		if now, live := r.podNow(scripted); live {
@@ -375,10 +376,10 @@ func (r *Runtime) HoldProbe(hold func(runtime.Locator)) {
 	r.holdProbe = hold
 }
 
-func (r *Runtime) HoldSuspend(hold func(runtime.Locator)) {
+func (r *Runtime) HoldStop(hold func(runtime.Locator)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.holdSuspend = hold
+	r.holdStop = hold
 }
 
 type stoppedProcess struct {
@@ -493,10 +494,26 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 }
 
 func (r *Runtime) launched(ctx context.Context, spec runtime.SpawnSpec, next SpawnResult) (runtime.Locator, error) {
-	if next.Err != nil || next.Locator.Sandbox == nil {
-		return next.Locator, next.Err
+	loc, err := next.Locator, next.Err
+	if err == nil && loc.Sandbox != nil {
+		loc, err = r.launchInto(ctx, spec, loc)
 	}
-	return r.launchInto(ctx, spec, next.Locator)
+	if err == nil {
+		r.mu.Lock()
+		if r.processes[spec.Claim] == nil {
+			r.processes[spec.Claim] = map[uint64]runtime.Locator{}
+		}
+		r.processes[spec.Claim][spec.Generation] = loc
+		r.mu.Unlock()
+	}
+	return loc, err
+}
+
+func (r *Runtime) FindTaskProcess(_ context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	loc, found := r.processes[token][generation]
+	return loc, found && !r.gone[token] && !r.stopped[stoppedOf(loc)], nil
 }
 
 func (r *Runtime) launchInto(ctx context.Context, spec runtime.SpawnSpec, loc runtime.Locator) (runtime.Locator, error) {
@@ -555,17 +572,17 @@ func (r *Runtime) buildIn(replaced string) string {
 	return pod
 }
 
-func (r *Runtime) Suspend(_ context.Context, loc runtime.Locator) error {
+func (r *Runtime) Stop(_ context.Context, loc runtime.Locator) error {
 	r.mu.Lock()
-	hold := r.holdSuspend
+	hold := r.holdStop
 	r.mu.Unlock()
 	if hold != nil {
 		hold(loc)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "Suspend", Locator: loc})
-	if err := r.failures["Suspend"]; err != nil {
+	r.calls = append(r.calls, Call{Method: "Stop", Locator: loc})
+	if err := r.failures["Stop"]; err != nil {
 		return err
 	}
 	r.stopped[stoppedOf(loc)] = true
@@ -602,6 +619,9 @@ func (r *Runtime) Probe(_ context.Context, loc runtime.Locator) (runtime.Observa
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "Probe", Locator: loc})
 	next := ProbeResult{Kind: runtime.Alive}
+	if r.stopped[stoppedOf(loc)] {
+		next = ProbeResult{Kind: runtime.Gone}
+	}
 	if own := r.probesOf[loc.Claim]; len(own) > 0 {
 		next, r.probesOf[loc.Claim] = own[0], own[1:]
 	} else if len(r.probes) > 0 {

@@ -25,6 +25,7 @@ import type {
   RepoProjectUpdatedEventPayload,
   SpecSourceUpdatedEventPayload,
 } from "./dispatch-api-core";
+import { ActorSchema } from "./dispatch-api-core";
 import type {
   ArtifactCreatedEventPayload,
   ArtifactHumanEditedEventPayload,
@@ -48,11 +49,13 @@ import type {
   DeployRecordedEventPayload,
   IssueClaimEventPayload,
   IssueDeployedEventPayload,
+  IssueEligibilityChangedEventPayload,
   IssueEventPayload,
   IssuePullRequestAttributionEventPayload,
   IssuePullRequestClosedEventPayload,
   IssueReleasedEventPayload,
   IssueRoleHoldersChangedEventPayload,
+  IssueStoppedEventPayload,
 } from "./dispatch-api-issues";
 import type {
   MessageAcceptedEventPayload,
@@ -70,104 +73,189 @@ import type {
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
 import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
+import type { PullRequestFinalizedPayload } from "./dispatch-verified-close";
+import { lazySchema } from "./lazy-schema";
 
-export const HandoffRecordedPayloadSchema = z.strictObject({
-  handoff_id: z.string(),
-  phase: z.string(),
-  version: z.number().int().positive(),
-  waits_for: z.array(z.string()).min(1).optional(),
-});
+export const HandoffRecordedPayloadSchema = /* @__PURE__ */ lazySchema(
+  "HandoffRecordedPayloadSchema",
+  () =>
+    z.strictObject({
+      handoff_id: z.string(),
+      phase: z.string(),
+      version: z.number().int().positive(),
+      waits_for: z.array(z.string()).min(1).optional(),
+    })
+);
 
 export type HandoffRecordedPayload = z.output<typeof HandoffRecordedPayloadSchema>;
 
 const STEP_RECORD_RESULTS = ["", ...STEP_RESULTS] as const;
 
-export const StepRecordSchema = z.object({
-  id: z.string(),
-  issue: z.string(),
-  task: z.string(),
-  step: z.number().int().nonnegative(),
-  kind: z.enum(STEP_KINDS),
-  role: z.string(),
-  type: z.string(),
-  agent: z.string(),
-  session: z.string(),
-  model: z.string(),
-  set_model: z.string(),
-  answers: z.array(z.object({ model: z.string(), calls: z.number().int().positive() })).nullable(),
-  profile: z.string().nullable(),
-  generation: z.number().int().positive(),
-  attempt: z.number().int().positive(),
-  started_at: z.iso.datetime().nullable(),
-  ended_at: z.iso.datetime().nullable(),
-  result: z.enum(STEP_RECORD_RESULTS),
-  returned_to: z.number().int().nonnegative().nullable(),
-  report: z.string().nullable(),
-  rating: z.number().int().nullable(),
-  rating_reason: z.string().nullable(),
-  experiment: z.string().nullable(),
-  variant: z.string().nullable(),
-  start_commit: z.string().nullable(),
-  end_commit: z.string().nullable(),
-  fix_check: z.string().nullable(),
-  repo: z.string().nullable(),
-  pull_request: z.number().int().positive().nullable(),
-  plan_document: z
-    .object({ artifact_id: z.string(), version: z.number().int().positive() })
-    .nullable(),
-});
+export const StepRecordSchema = /* @__PURE__ */ lazySchema("StepRecordSchema", () =>
+  z.object({
+    id: z.string(),
+    issue: z.string(),
+    task: z.string(),
+    step: z.number().int().nonnegative(),
+    kind: z.enum(STEP_KINDS),
+    role: z.string(),
+    type: z.string(),
+    agent: z.string(),
+    session: z.string(),
+    model: z.string(),
+    set_model: z.string(),
+    answers: z
+      .array(z.object({ model: z.string(), calls: z.number().int().positive() }))
+      .nullable(),
+    profile: z.string().nullable(),
+    generation: z.number().int().positive(),
+    attempt: z.number().int().positive(),
+    started_at: z.iso.datetime().nullable(),
+    ended_at: z.iso.datetime().nullable(),
+    result: z.enum(STEP_RECORD_RESULTS),
+    returned_to: z.number().int().nonnegative().nullable(),
+    report: z.string().nullable(),
+    rating: z.number().int().nullable(),
+    rating_reason: z.string().nullable(),
+    experiment: z.string().nullable(),
+    variant: z.string().nullable(),
+    start_commit: z.string().nullable(),
+    end_commit: z.string().nullable(),
+    fix_check: z.string().nullable(),
+    repo: z.string().nullable(),
+    pull_request: z.number().int().positive().nullable(),
+    plan_document: z
+      .object({ artifact_id: z.string(), version: z.number().int().positive() })
+      .nullable(),
+  })
+);
 
-export const StepRecordedPayloadSchema = StepRecordSchema.extend({
-  changed: z.array(z.string()).nonempty(),
-});
+export const StepRecordedPayloadSchema = /* @__PURE__ */ lazySchema(
+  "StepRecordedPayloadSchema",
+  () =>
+    StepRecordSchema.extend({
+      changed: z.array(z.string()).nonempty(),
+    })
+);
 
 export type StepRecordedPayload = z.output<typeof StepRecordedPayloadSchema>;
 
-export const PlanRecordSchema = z.object({
-  id: z.string(),
-  issue: z.string(),
-  generation: z.number().int().positive(),
-  source: z.enum(["default", "owner"]),
-  artifact_id: z.string().nullable(),
-  version: z.number().int().positive().nullable(),
-  tasks: z.array(
-    z.object({
-      id: z.string(),
-      steps: z.array(z.string()),
-      needs: z.array(z.string()).nullable(),
-      attesters: z
-        .array(z.object({ task: z.string(), place: z.number().int().positive() }))
-        .nullable(),
-    })
-  ),
-});
+export const PlanRecordSchema = /* @__PURE__ */ lazySchema("PlanRecordSchema", () =>
+  z.object({
+    id: z.string(),
+    issue: z.string(),
+    generation: z.number().int().positive(),
+    source: z.enum(["default", "owner"]),
+    plan_group: z.enum(["owner", "default", "owner-alone"]).optional(),
+    production_check_role: z.string().optional(),
+    artifact_id: z.string().nullable(),
+    version: z.number().int().positive().nullable(),
+    text_edit_base_version: z.number().int().optional(),
+    attempts: z
+      .array(
+        z.object({
+          task: z.string(),
+          task_key: z.string(),
+          attempt: z.string(),
+          state: z.enum(["running", "waiting"]),
+        })
+      )
+      .optional(),
+    tasks: z.array(
+      z.object({
+        id: z.string(),
+        block_id: z.string().optional(),
+        steps: z.array(z.string()).optional(),
+        role: z.string().optional(),
+        type: z.string().optional(),
+        agent: z.string().optional(),
+        model: z.string().optional(),
+        attests: z.array(z.string()).optional(),
+        workspace: z.enum(["issue", "worktree", "pod"]).optional(),
+        merges: z.boolean().optional(),
+        repository: z.string().optional(),
+        pull_request: z.number().int().positive().optional(),
+        fixes_defect: z.uuid().optional(),
+        needs: z.array(z.string()).nullable(),
+        attesters: z
+          .array(z.object({ task: z.string(), place: z.number().int().positive() }))
+          .nullable(),
+        guidance: z.object({ skills: z.string(), docs: z.string() }).optional(),
+        role_prompt: z.string().nullable().optional(),
+      })
+    ),
+  })
+);
 
-export const PlanRecordedPayloadSchema = PlanRecordSchema.extend({
-  changed: z.array(z.string()).nonempty(),
-});
+export const PlanRecordedPayloadSchema = /* @__PURE__ */ lazySchema(
+  "PlanRecordedPayloadSchema",
+  () =>
+    PlanRecordSchema.extend({
+      changed: z.array(z.string()).nonempty(),
+    })
+);
 
 export type PlanRecordedPayload = z.output<typeof PlanRecordedPayloadSchema>;
 
-export const DispatchServerStartedPayloadSchema = z.strictObject({
-  commit: z.string().min(1),
-  started_at: z.iso.datetime(),
-  emits: z.array(z.string().min(1)).nullable().optional(),
-  emits_fields: z
-    .array(z.string().regex(/^[^:\s]+:[^:\s]+$/))
-    .nullable()
-    .optional(),
-});
+export const DispatchServerStartedPayloadSchema = /* @__PURE__ */ lazySchema(
+  "DispatchServerStartedPayloadSchema",
+  () =>
+    z.strictObject({
+      commit: z.string().min(1),
+      started_at: z.iso.datetime(),
+      emits: z.array(z.string().min(1)).nullable().optional(),
+      emits_fields: z
+        .array(z.string().regex(/^[^:\s]+:[^:\s]+$/))
+        .nullable()
+        .optional(),
+    })
+);
 
 export type DispatchServerStartedPayload = z.output<typeof DispatchServerStartedPayloadSchema>;
 
-export const GitHubRepositoryInvalidatedPayloadSchema = z.object({
-  repository_ids: z.array(z.string().regex(/^[1-9][0-9]*$/)),
-  every_repository: z.boolean(),
-});
+export const GitHubRepositoryInvalidatedPayloadSchema = /* @__PURE__ */ lazySchema(
+  "GitHubRepositoryInvalidatedPayloadSchema",
+  () =>
+    z.object({
+      repository_ids: z.array(z.string().regex(/^[1-9][0-9]*$/)),
+      every_repository: z.boolean(),
+    })
+);
 
 export type GitHubRepositoryInvalidatedPayload = z.output<
   typeof GitHubRepositoryInvalidatedPayloadSchema
 >;
+
+export const ControllerFeedEventPayloadSchema = z
+  .object({
+    project: z.string(),
+    write: z
+      .object({
+        event_type: z.enum(["issue.created", "issue.updated", "issue.closed", "priority.updated"]),
+        event_id: z.number().int().positive(),
+        actor: ActorSchema,
+      })
+      .readonly(),
+    changes: z
+      .array(
+        z
+          .object({
+            kind: z.enum(["created", "closed", "level", "membership", "priority"]),
+            issue: z.string().optional(),
+            title: z.string().optional(),
+            priority: z.string().optional(),
+            field: z.enum(["priority", "resolved_priority", "title", "rank", "deleted"]).optional(),
+            before: z.string().optional(),
+            after: z.string().optional(),
+          })
+          .readonly()
+      )
+      .readonly(),
+    text: z.string(),
+  })
+  .readonly();
+
+export type ControllerFeedEventPayload = z.output<typeof ControllerFeedEventPayloadSchema>;
 
 interface DispatchEventBase {
   readonly id: number;
@@ -179,6 +267,8 @@ interface DispatchEventBase {
   readonly notify: boolean;
   readonly created_at: string;
   readonly trees?: Readonly<Record<string, DisplayTree>>;
+  readonly question_document?: string | null;
+  readonly ask_question_document?: string | null;
 }
 
 export type DispatchEvent =
@@ -186,7 +276,16 @@ export type DispatchEvent =
       readonly type: "project.created";
       readonly payload: Project & Pick<ProjectCreatedEventPayload, "visibility">;
     })
-  | (DispatchEventBase & { readonly type: "project.updated"; readonly payload: Project })
+  | (DispatchEventBase & {
+      readonly type: "project.updated";
+      readonly payload: Project & {
+        readonly changed?: readonly string[];
+        readonly rank_order?: {
+          readonly revision: number;
+          readonly keys: readonly string[];
+        };
+      };
+    })
   | (DispatchEventBase & {
       readonly type: "github_repository.invalidated";
       readonly payload: GitHubRepositoryInvalidatedPayload;
@@ -255,9 +354,17 @@ export type DispatchEvent =
         readonly written_at: string;
       };
     })
+  | (DispatchEventBase & {
+      readonly type: "controller.feed";
+      readonly payload: ControllerFeedEventPayload;
+    })
   | (DispatchEventBase & { readonly type: "issue.created"; readonly payload: IssueEventPayload })
   | (DispatchEventBase & { readonly type: "issue.updated"; readonly payload: IssueEventPayload })
   | (DispatchEventBase & { readonly type: "issue.closed"; readonly payload: IssueEventPayload })
+  | (DispatchEventBase & {
+      readonly type: "issue.eligibility_changed";
+      readonly payload: IssueEligibilityChangedEventPayload;
+    })
   | (DispatchEventBase & {
       readonly type: "issue.claimed";
       readonly payload: IssueClaimEventPayload;
@@ -273,6 +380,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.deployed";
       readonly payload: IssueDeployedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.stopped";
+      readonly payload: IssueStoppedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "deploy.recorded";
@@ -319,6 +430,22 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "plan.recorded";
       readonly payload: PlanRecordedPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.report.accepted";
+      readonly payload: { readonly run: string; readonly receipt: string };
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.task.changed";
+      readonly payload: { readonly task: string };
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.task.github_readiness.changed";
+      readonly payload: {
+        readonly repository: string;
+        readonly number: number;
+        readonly head: string;
+      };
     })
   | (DispatchEventBase & {
       readonly type: "artifact.created";
@@ -409,6 +536,15 @@ export type DispatchEvent =
       readonly payload: CheckResultRetractedEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "result.superseded";
+      readonly payload: {
+        readonly result_id: string;
+        readonly supersedes: string;
+        readonly check_block_id: string;
+        readonly commit_sha: string;
+      };
+    })
+  | (DispatchEventBase & {
       readonly type: "check.state_changed";
       readonly payload: CheckStateChangedEventPayload;
     })
@@ -419,6 +555,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_closed";
       readonly payload: IssuePullRequestClosedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "pull_request.finalized";
+      readonly payload: PullRequestFinalizedPayload;
     })
   | (DispatchEventBase & {
       readonly type: "comment.created";
@@ -527,19 +667,40 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "thread.follower_removed";
       readonly payload: ThreadFollowerEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.wait.declared";
+      readonly payload: {
+        readonly wait_id: string;
+        readonly ask_id: string;
+        readonly ask_revision: number;
+        readonly deadline?: string;
+      };
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.wait.acknowledged";
+      readonly payload: {
+        readonly wait_id: string;
+        readonly disposition: "received" | "superseded";
+      } & (
+        | { readonly answer_event_id: number; readonly deadline_event_id?: never }
+        | { readonly deadline_event_id: number; readonly answer_event_id?: never }
+      );
     });
 
 export type EventType = DispatchEvent["type"];
 
 export type PublishedDispatchEvent = DispatchEvent & { readonly quiet?: boolean };
 
-export const DispatchEventSchema = z.object({
-  issue_key: z.string().nullable(),
-  artifact_id: z.string().nullish(),
-  project: z.string().optional(),
-  type: z.string(),
-  actor: z.object({ kind: z.string(), id: z.string().optional() }).passthrough(),
-  payload: z.object({}).passthrough(),
-});
+export const DispatchEventSchema = /* @__PURE__ */ lazySchema("DispatchEventSchema", () =>
+  z.object({
+    issue_key: z.string().nullable(),
+    artifact_id: z.string().nullish(),
+    project: z.string().optional(),
+    type: z.string(),
+    actor: z.object({ kind: z.string(), id: z.string().optional() }).passthrough(),
+    payload: z.object({}).passthrough(),
+  })
+);
 
 export type InboundDispatchEvent = z.output<typeof DispatchEventSchema>;

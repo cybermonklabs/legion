@@ -453,14 +453,10 @@ type GhReadChild struct {
 }
 
 func (g *Guard) ghReadChild(slug string, args []string) (child, error) {
-	env := ghReadEnv(slug)
-	if g.opts.NoDirectGitHub {
-		env = append(env, "GH_TOKEN=", "GITHUB_TOKEN=", "GH_ENTERPRISE_TOKEN=", "GITHUB_ENTERPRISE_TOKEN=", "GH_PROMPT_DISABLED=1")
-	}
 	if g.opts.GhRead == nil {
-		return child{argv: append([]string{"gh"}, args...), env: env}, nil
+		return child{argv: append([]string{"gh"}, args...), env: ghReadEnv(slug)}, nil
 	}
-	read, err := g.opts.GhRead(slug, g.env(g.base(), nil, env...))
+	read, err := g.opts.GhRead(slug, g.env(g.base(), nil, ghReadEnv(slug)...))
 	if err != nil {
 		return child{}, err
 	}

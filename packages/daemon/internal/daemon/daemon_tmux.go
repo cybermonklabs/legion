@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -57,7 +58,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 		}
 	}
 	dispatchTokenFile := ""
-	if paneDispatchToken != "" {
+	if paneDispatchToken != "" && !(cfg.DispatchTokenBroker && runtime.TmuxDispatchUsesOnlyBroker(slices.Collect(maps.Keys(launchers)))) {
 		var err error
 		if dispatchTokenFile, err = runtime.WriteDispatchTokenFile(cfg.StateDir, paneDispatchToken, p.paneModes); err != nil {
 			return fmt.Errorf("write the pane Dispatch token file: %w", err)
@@ -132,7 +133,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 		var githubSession *tmux.GitHubSession
 		if broker != nil {
 			githubSession = &tmux.GitHubSession{
-				Enroll: broker.EnrollTmux, Revoke: broker.Revoke, BrokerURL: broker.URL, Binary: binary,
+				Revoke: broker.Revoke, BrokerURL: broker.URL, Binary: binary,
 			}
 			p.secretsEnroller = brokerEnroller{client: broker}
 		}
@@ -214,7 +215,8 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 	return nil
 }
 
-func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, githubSession *tmux.GitHubSession, keepLogin func(context.Context), log *slog.Logger, paneLegion string) runtimeFactory {
+func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads,
+	githubSession *tmux.GitHubSession, keepLogin func(context.Context), log *slog.Logger, paneLegion string) runtimeFactory {
 	project, served, installed, left, launchGate := p.project, p.repositories.servesRepository, p.installed, p.left, p.launchGate
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
@@ -222,9 +224,6 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log, paneLegion)
 		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
 		opts.GitHubSession = githubSession
-		if githubSession != nil {
-			opts.GH = reads.tools["gh"]
-		}
 		if tokens != nil {
 			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, roleApps, log), reads.tools["gh"]
 			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
@@ -269,7 +268,7 @@ func tmuxGitHubBroker(cfg config.Config, reads tmuxReads, log *slog.Logger) (*ci
 	switch getenv(cipherclient.IdentityVar) {
 	case cipherclient.IdentityMetadata, cipherclient.IdentityPool:
 	default:
-		return nil, "", nil, errors.New("tmux GitHub enrollment requires a daemon machine identity (AGENT_SECRETS_MACHINE_IDENTITY)")
+		return nil, "", nil, errors.New("tmux GitHub enrollment requires the daemon's machine identity")
 	}
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {

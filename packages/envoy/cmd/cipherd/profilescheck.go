@@ -389,15 +389,11 @@ func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
 	if p.MaxGrant != 0 {
 		maxGrant = p.MaxGrant.String()
 	}
-	sessionPrincipal := noneWord
-	if p.SessionPrincipal != nil {
-		sessionPrincipal = p.SessionPrincipal.Role
-	}
 	report := &entryReport{fields: []reportField{
 		textField("source", p.Source),
+		textField("loginAlias", loginAliasWord(p)),
 		textField("tier", cmp.Or(p.Tier, sourcesWord)),
 		listOr("requesters", p.Requesters, sourcesWord),
-		textField("sessionPrincipal", sessionPrincipal),
 		textField("maxGrant", maxGrant),
 		textField("proxy", cmp.Or(p.ProxyKind, noneWord)),
 		allowField("allow", p.Allow, noneWord),
@@ -431,6 +427,16 @@ func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
 	}
 	report.blocks = []reportBlock{github, google, proxy}
 	return report
+}
+
+func loginAliasWord(p *policy.Profile) string {
+	switch {
+	case p.ReplacesSourceName:
+		return "yes, in place of its source's name"
+	case p.LoginAlias:
+		return "yes"
+	}
+	return "no"
 }
 
 func writeFileChanges(out io.Writer, old, now policy.Profiles) {
@@ -685,8 +691,8 @@ func servingOf(file policy.Profiles, name string, tags *storeTags) serving {
 		}
 		return serving{state: notBehind, how: fmt.Sprintf("the profile names no kind, and its source %s carries no %s tag", p.Source, policy.TagProxy)}
 	}
-	if of := file.Of(name); len(of) > 0 {
-		return serving{state: notBehind, how: "no profile holds the name, and its stored secret is served only as the profiles " + strings.Join(of, ", ")}
+	if file.ReplacesSource(name) {
+		return serving{state: notBehind, how: "no profile holds the name, and its stored secret is served only as the profiles " + strings.Join(file.Of(name), ", ")}
 	}
 	switch {
 	case !declares:

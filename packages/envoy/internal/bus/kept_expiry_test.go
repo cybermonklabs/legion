@@ -14,27 +14,37 @@ import (
 func TestAKeepCarriesItsReceiptsInItsHeaders(t *testing.T) {
 	t.Parallel()
 	keep := Keep{For: 90 * time.Minute, Key: "publish.legion-outbox:13", Since: time.UnixMilli(1797606912632), Receipts: true,
-		Receipt: KeptReceipt{ID: "envoy.receipt.architect.m-1", Key: "legion-outbox:13", Role: "architect"}}
+		Receipt: KeptReceipt{ID: "envoy.receipt.architect.m-1", Key: "legion-outbox:13", Role: "architect"}, Origin: "notifications.dispatch.agent.EXAMPLE.ses_a"}
 	header := keep.header()
 	for name, want := range map[string]string{
 		"Envoy-Keep-Receipts": "true", "Envoy-Receipt-Id": "envoy.receipt.architect.m-1", "Envoy-Receipt-Key": "legion-outbox:13",
-		"Envoy-Receipt-Role": "architect", "Envoy-Keep-Since": "1797606912632",
+		"Envoy-Receipt-Role": "architect", "Envoy-Keep-Since": "1797606912632", "Envoy-Origin-Subject": "notifications.dispatch.agent.EXAMPLE.ses_a",
 	} {
 		if got := header.Get(name); got != want {
 			t.Errorf("header %s is %q, want %q", name, got, want)
 		}
 	}
-	if got := KeepOf(header); !reflect.DeepEqual(got, keep) {
+	if got := KeepOf("notifications.envoy.kept.for.90.role.architect", header); !reflect.DeepEqual(got, keep) {
 		t.Fatalf("the keep read back is %+v, want %+v", got, keep)
 	}
 	partial := nats.Header{}
 	partial.Set(KeptReceiptIDHeader, "envoy.receipt.architect.m-1")
 	partial.Set(KeptReceiptKeyHeader, "legion-outbox:13")
-	if got := KeepOf(partial).Receipt; got != (KeptReceipt{}) {
+	if got := KeepOf("notifications.envoy.kept.role.architect", partial).Receipt; got != (KeptReceipt{}) {
 		t.Fatalf("a receipt with no role reads as %+v, want none", got)
 	}
 	if header := (Keep{}).header(); header != nil {
 		t.Fatalf("the default keep writes %v, want no header", header)
+	}
+	projectKeep := Keep{Receipt: KeptReceipt{ID: "take-id", Key: "legion-outbox:27", Role: "legion-example-example-1-implementer", Project: "EXAMPLE"}}
+	projectSubject := KeptRoleSubject(projectKeep.Receipt.Role)
+	projectHeader := projectKeep.header()
+	if projectHeader.Get("Envoy-Receipt-Project") != "EXAMPLE" || KeepOf(projectSubject, projectHeader).Receipt != projectKeep.Receipt {
+		t.Fatalf("the proven receipt project did not survive storage: headers %v", projectHeader)
+	}
+	projectHeader.Del(KeptReceiptRoleHeader)
+	if receipt := KeepOf(projectSubject, projectHeader).Receipt; receipt != (KeptReceipt{}) {
+		t.Fatalf("a project header without a complete receipt acquired a receipt: %+v", receipt)
 	}
 }
 

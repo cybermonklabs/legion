@@ -20,6 +20,7 @@ COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
 COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
+COPY plugins/pi-dispatch/package.json plugins/pi-dispatch/package.json
 COPY packages/design/package.json packages/design/package.json
 COPY packages/dispatch/package.json packages/dispatch/package.json
 COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
@@ -39,8 +40,7 @@ RUN bun install --frozen-lockfile --ignore-scripts \
 COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
-COPY packages/design/src/theme.css packages/design/src/theme.css
-COPY packages/design/src/ui packages/design/src/ui
+COPY packages/design/src packages/design/src
 COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 WORKDIR /repo/packages/contracts
@@ -51,7 +51,7 @@ RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
 
 FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
 
-WORKDIR /src/packages/envoy
+WORKDIR /src
 
 ENV GOPROXY=https://proxy.golang.org|direct
 
@@ -70,14 +70,14 @@ COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listen
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
-      ./cmd/listener ./cmd/envoy-probe ./cmd/dispatch ./cmd/cipherd ./cmd/cipher ./cmd/event-jobs \
+      ./cmd/listener ./cmd/envoy-probe ./cmd/dispatch ./cmd/cipherd ./cmd/cipher ./cmd/event-jobs ./cmd/audit-reader \
     && (cd infra && CGO_ENABLED=0 go-third-party-notices.sh /tmp/infra-notices ./cmd/envoy-infra) \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
-      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-probe, envoy-dispatch, envoy-broker, agent-secrets and event-jobs" /tmp/go-notices \
+      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-probe, envoy-dispatch, envoy-broker, agent-secrets, event-jobs and envoy-audit-reader" /tmp/go-notices \
       "Go modules compiled into /usr/local/bin/envoy-infra" /tmp/infra-notices \
       "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
-      "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
+      "The plain-words rules embedded in envoy-dispatch: Legion's plain-words skill, adapted from ce-noslop (EveryInc/compound-engineering-plugin)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
 
 ARG LEGION_COMMIT=
 RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
@@ -96,6 +96,8 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/event-jobs ./cmd/event-jobs \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+    go build -ldflags "$build" -o /out/envoy-audit-reader ./cmd/audit-reader \
     && cd infra && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-infra ./cmd/envoy-infra
 
@@ -109,40 +111,23 @@ COPY --from=web /repo/packages/dispatch/web/dist /srv/dispatch-web
 ENV DISPATCH_WEB_DIST=/srv/dispatch-web
 ENTRYPOINT ["/out/dispatchd-test"]
 
-# Build the same Legion command the worker uses for private-name and credential
-# checks, without the standalone controller's GitHub relay. Ship no worker
-# tools or deployment checker files in the public Envoy image.
-FROM build AS broker-scanner
-WORKDIR /src
-COPY go.work go.work.sum ./
-COPY tools/go.mod tools/go.sum tools/
-COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
-RUN go work edit -dropuse=./packages/envoy/infra
-WORKDIR /src/packages/daemon
-COPY packages/daemon ./
-RUN CGO_ENABLED=0 go build -tags legion_worker -ldflags "-X main.revision=${LEGION_COMMIT}" -o /out/legion ./cmd/legion \
-    && CGO_ENABLED=0 GOFLAGS=-tags=legion_worker go-third-party-notices.sh /out/BROKER_SCANNER_NOTICES ./cmd/legion
-
 FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git python3 && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/* \
     && groupadd -r envoy && useradd -r -g envoy envoy \
-    && mkdir -p /home/envoy/.local/share/dispatch /opt/leak-check \
+    && mkdir -p /home/envoy/.local/share/dispatch \
     && chown -R envoy:envoy /home/envoy
 
 COPY --from=build /out/envoy-listener /usr/local/bin/envoy-listener
 COPY --from=build /out/envoy-probe /usr/local/bin/envoy-probe
 COPY --from=build /out/envoy-dispatch /usr/local/bin/envoy-dispatch
 COPY --from=build /out/envoy-broker /usr/local/bin/envoy-broker
-# Agent Infra mounts the manifest-checked bundle at /opt/leak-check and the
-# private-name rules separately. The image contains neither of those inputs.
-COPY --from=broker-scanner /out/legion /opt/legion/bin/legion
-COPY --from=broker-scanner /out/BROKER_SCANNER_NOTICES /usr/share/doc/legion/BROKER_SCANNER_NOTICES
 COPY --from=build /out/agent-secrets /usr/local/bin/agent-secrets
 COPY --from=build /out/envoy-infra /usr/local/bin/envoy-infra
 COPY --from=build /out/event-jobs /usr/local/bin/event-jobs
+COPY --from=build /out/envoy-audit-reader /usr/local/bin/envoy-audit-reader
 COPY --from=build /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=web --chown=envoy:envoy /repo/packages/dispatch/web/dist /srv/dispatch-web
 COPY packages/envoy/docker/rds-global-bundle.pem /etc/ssl/rds/global-bundle.pem

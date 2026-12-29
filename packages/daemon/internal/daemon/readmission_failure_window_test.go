@@ -72,7 +72,7 @@ func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, role)
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: r.root.Key, Issue: issue, Role: role,
-		State: supervise.StateQueued}, "")
+		State: supervise.StateQueued})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -505,7 +505,7 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	rig.written("release", childAt("todo", 2))
+	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	rig.drain()
 	architect := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")

@@ -2,23 +2,23 @@ package shimwire
 
 import "strings"
 
-// GitHubSessionProfile is the capability name Cipher resolves against the enrolled session's role.
-const GitHubSessionProfile = "GITHUB_SESSION"
+const WarmCodegraphEnv = "LEGION_WARM_CODEGRAPH"
 
-// GitCredentialConfigDir is the default owner directory used only by legion git-credential.
-const GitCredentialConfigDir = "LEGION_GIT_CREDENTIAL_CONFIG_DIR"
+const OpWarmCodegraphPodRun = "warm-codegraph-pod-run"
 
-// TmuxGitHubLaunch is exchanged only through the private launch file.
+const (
+	GitHubCipherEnabled         = "LEGION_GH_CIPHER"
+	GitHubCipherDir             = "LEGION_GH_CIPHER_DIR"
+	GitHubCipherLaunchFile      = "LEGION_GH_CIPHER_LAUNCH_FILE"
+	GitHubCipherUnreachableFile = "cipher-unreachable"
+)
+
 type TmuxGitHubLaunch struct {
 	EnrollmentID string `json:"enrollment_id"`
 	Key          []byte `json:"key"`
 	BrokerURL    string `json:"broker_url"`
 	Binary       string `json:"binary"`
 }
-
-const WarmCodegraphEnv = "LEGION_WARM_CODEGRAPH"
-
-const OpWarmCodegraphPodRun = "warm-codegraph-pod-run"
 
 func EnvValue(env []string, name string) string {
 	for i := len(env) - 1; i >= 0; i-- {

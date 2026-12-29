@@ -3,7 +3,8 @@
 The leak guard's recording push tests require `LEGION_PREPUSH_STRACE` to name an absolute path to an executable regular file.
 They never search `PATH` and never skip for a missing recorder.
 Parser-only tests and pushes with recording disabled need no recorder.
-Only `//packages/daemon/internal/leakguard:leakguard_prepush_step_test` inherits this variable under Bazel.
+Only the `leakguard_prepush_record_*` targets of `//packages/daemon/internal/leakguard` get this variable under Bazel.
+Those targets are tagged `requires-ptrace`, so Bazel runs them on its own machine: an executor's seccomp filter can refuse `ptrace`, and strace then fails with `PTRACE_TRACEME: Operation not permitted`.
 
 ## Install locally
 
@@ -58,7 +59,9 @@ The checked-in [installer](../../bazel/tools/prepush-strace/install.sh) verifies
 The identity records the source manifest, installer digest, inputs digest, platform and resulting binary digest.
 Version `6.8` alone never identifies the corrected binary.
 
-Bazel builds `//bazel/tools:prepush_strace` with pinned Make and Zig on both x86-64 and Arm64.
+Bazel builds `//bazel/tools:prepush_strace` from the pinned source and patches.
+The action runs pinned BusyBox, GNU Make, GNU Patch and Zig without the build host's command search path.
+It writes a recorder without build-path debug metadata, so independent builds can share the same Bazel action result.
 The Arm64 compiler target is `aarch64-linux-gnu`, without a glibc version suffix.
 Bazel's [source manifest](../../bazel/tools/prepush-strace/source.json) pins the additional compiler compatibility patches.
 

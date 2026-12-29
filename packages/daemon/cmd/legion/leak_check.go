@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
@@ -27,18 +29,6 @@ const (
 )
 
 var leakCheckStdin io.Reader = os.Stdin
-
-var (
-	leakguardCurl           string
-	leakguardLsRemoteOrigin string
-	leakguardClock          leakguard.Clock
-	ghRoleStateBase         = leakguard.RoleStateBase
-)
-
-func leakguardOptions(options leakguard.Options) leakguard.Options {
-	options.Curl, options.LsRemoteOrigin, options.Clock = leakguardCurl, leakguardLsRemoteOrigin, leakguardClock
-	return options
-}
 
 var prepushCheckPath = "/opt/legion/githooks/prepush-check"
 
@@ -109,36 +99,36 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 	if err != nil {
 		return setupFailure("the repository the hook runs in could not be read", err)
 	}
-	environ := os.Environ()
-	gitDir := envValue(environ, gitCredentialConfigDir)
-	var credentialHelper string
-	if gitDir != "" {
-		var err error
-		credentialHelper, err = os.Executable()
-		if err != nil {
-			return setupFailure("the Git credential helper could not be located", err)
+	var guardTLS guardTLSTimeout
+	environ := ghRoutedEnviron(os.Environ())
+	env := clicmd.EnvironmentOf(environ)
+	call := newGhCall(env, stderr)
+	call.kind, call.command = ghKindPrePush, "leak-check pre-push"
+	call.repository = leakguard.RepoFromURL(url)
+	if readEnv := clicmd.EnvironmentOf(ghGuardReadEnviron(environ)); ghroute.CallerToken(readEnv) == "" {
+		dir := env["GH_CONFIG_DIR"]
+		owner, name, _ := strings.Cut(call.repository, "/")
+		if call.repository != "" {
+			if routed, err := ghroute.DirFor(env["LEGION_GH_OWNERS_DIR"], owner, name); err == nil {
+				dir = routed
+			}
 		}
+		call.owner = ghCallOwner(readEnv, dir, owner)
+		call.appSlug = ghAppSlug(readEnv)
 	}
-	options := leakguard.Options{
-		RoleState:           ghRoleStateBase,
-		Env:                 environ,
-		GitCredentialHelper: credentialHelper,
-		Stderr:              stderr,
-	}
-	finish, after := configurePrePushGitHub(&options, url, stderr)
-	if finish != nil {
-		defer func() { finish(status) }()
-	}
-	guard := leakguard.New(leakguardOptions(options))
+	defer func() { call.end(status) }()
+	guard := leakguard.New(leakguardOptions(leakguard.Options{
+		OnCurl: call.curlRead(ghKindPrePush), RoleState: ghRoleStateBase,
+		GhRead: ghGuardRead(env, call.relays, call.guardRepository), Env: environ,
+		OnVisibility: call.guardAnswered, OnTLSTimeout: guardTLS.told, Stderr: stderr,
+	}))
 	if guard.StaysLocal(ctx, dir, url) {
 		return leakguard.StatusClean, nil
 	}
 	req := leakguard.PushRequest{Dir: dir, Remote: remote, URL: url, Updates: updates}
 	status = leakCheckReport(ctx, stderr, "", guard.Push(ctx, req))
-	if after != nil {
-		if signal, ok := after(ctx); ok {
-			return signal, nil
-		}
+	if signal, ok := recordGuardTLSTimeout(ctx, guardTLS, stderr); ok {
+		return signal, nil
 	}
 	if status != leakguard.StatusClean {
 		return status, nil

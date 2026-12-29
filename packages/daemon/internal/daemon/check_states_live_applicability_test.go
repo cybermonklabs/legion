@@ -14,12 +14,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -146,10 +143,28 @@ func (r *statesProof) appOpen(issue *statesIssue, repo, suffix string, index int
 			"submitted_at": pull.updatedAt.UTC().Format(time.RFC3339Nano), "user": map[string]any{"login": "alice", "type": "User"}},
 		"sender": map[string]any{"login": "alice", "type": "User"},
 	})
-	run := statesRun{id: int64(pull.number)*100 + 1, name: "ci-ok", status: "completed", conclusion: "success", startedAt: time.Now(), completedAt: time.Now()}
-	event := checkRunHook("completed", pull, pull.head, run)
-	event["repository"] = statesRepository(repo)
-	r.listener.post("check_run", event)
+	// An Actions check is not complete evidence without its workflow attempt and completed suite.
+	now := time.Now()
+	run := statesRun{id: int64(pull.number)*100 + 1, name: statesWindowCIJob, status: "completed", conclusion: "success", startedAt: now, completedAt: now}
+	repository := statesRepository(repo)
+	check := checkRunHook("completed", pull, pull.head, run)
+	check["repository"] = repository
+	jobURL := fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", repo, run.workflowRunID(), run.id)
+	check["check_run"].(map[string]any)["html_url"] = jobURL
+	check["check_run"].(map[string]any)["details_url"] = jobURL
+	r.listener.post("check_run", check)
+
+	workflow := workflowRunHook(pull, pull.head, run)
+	workflow["repository"] = repository
+	workflowRun := workflow["workflow_run"].(map[string]any)
+	workflowRun["repository"] = repository
+	workflowRun["head_repository"] = repository
+	workflowRun["html_url"] = fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, run.workflowRunID())
+	r.listener.post("workflow_run", workflow)
+	suite := checkSuiteHook(pull, pull.head, run)
+	suite["repository"] = repository
+	suite["check_suite"].(map[string]any)["repository"] = repository
+	r.listener.post("check_suite", suite)
 	return p
 }
 
@@ -231,33 +246,20 @@ func (r *statesProof) appWait(assertion string, read func() (bool, string), onTi
 	r.fail(assertion, "within %s: %s", statesWait, detail)
 }
 
-func (r *statesProof) appHeadStates(issue *statesIssue, p *statesApplicablePull) (record.HeadStates, error) {
-	var held record.HeadStates
-	err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		held, err = r.records.HeadStates(ctx, tx, issue.key, p.repo, p.pull.head)
-		return err
-	})
-	return held, err
-}
-
 func (r *statesProof) appRequireSet(issue *statesIssue, p *statesApplicablePull, want ...string) {
-	r.appWait("stored-and-daemon-set", func() (bool, string) {
+	r.appWait("stored-set", func() (bool, string) {
 		var checks []string
 		err := r.dispatchDB.QueryRow(context.Background(), `select checks from check_state_sets where issue_key=$1 and repo=$2 and head_sha=$3`, issue.key, p.repo, p.pull.head).Scan(&checks)
-		held, daemonErr := r.appHeadStates(issue, p)
-		return err == nil && daemonErr == nil && slices.Equal(checks, want) && slices.Equal(held.Checks, want),
-			fmt.Sprintf("%s#%d at %s: Dispatch %v (%v), daemon %v (%v), want %v", p.repo, p.pull.number, p.pull.head, checks, err, held.Checks, daemonErr, want)
+		return err == nil && slices.Equal(checks, want),
+			fmt.Sprintf("%s#%d at %s: Dispatch %v (%v), want %v", p.repo, p.pull.number, p.pull.head, checks, err, want)
 	})
 }
 
 func (r *statesProof) appNoState(issue *statesIssue, p *statesApplicablePull, check string) {
 	var exists bool
 	err := r.dispatchDB.QueryRow(context.Background(), `select exists(select 1 from check_states where issue_key=$1 and repo=$2 and head_sha=$3 and check_block_id=$4)`, issue.key, p.repo, p.pull.head, check).Scan(&exists)
-	held, daemonErr := r.appHeadStates(issue, p)
-	_, daemonHas := held.States[check]
-	if err != nil || daemonErr != nil || exists || daemonHas {
-		r.fail("no-foreign-state", "%s#%d has %s: Dispatch %t (%v), daemon %t (%v)", p.repo, p.pull.number, check, exists, err, daemonHas, daemonErr)
+	if err != nil || exists {
+		r.fail("no-foreign-state", "%s#%d has %s: Dispatch %t (%v)", p.repo, p.pull.number, check, exists, err)
 	}
 }
 

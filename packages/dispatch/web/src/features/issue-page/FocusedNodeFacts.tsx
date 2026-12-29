@@ -1,3 +1,4 @@
+import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -11,8 +12,9 @@ import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { Actor, UserState } from "../../api/types";
+import type { Actor, CommentDelivery, MessageDelivery, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
+import { StatusWord } from "../../components/list/status";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
 import {
   pageInkText,
@@ -29,11 +31,13 @@ import {
   deliveryMode,
   deliveryOutcomeState,
   duplicateText,
+  failedSendWords,
   failureGuidance,
   isSafeRetry,
   keptForRole,
   queuedAttemptParts,
   rowAnsweredWithError,
+  takenLater,
   withGuidance,
 } from "../conversation/delivery";
 import { AskRecipients } from "../inbox/AskRecipients";
@@ -49,6 +53,7 @@ import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import type { FocusedNode } from "./focused-node";
 import { recipient } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
+import { PAGE_WORDS } from "./NoTooltips";
 import { NodeReferences } from "./node-references/NodeReferences";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
@@ -66,12 +71,14 @@ import { useThreadsOpen } from "./threads-open";
 export function FocusedNodeFacts({
   isClosed,
   issueKey,
+  issueStatus,
   issueTitle,
   node,
   state,
 }: {
   isClosed: boolean;
   issueKey: string;
+  issueStatus?: string;
   issueTitle: string;
   node: FocusedNode;
   state: UserState | undefined;
@@ -103,7 +110,13 @@ export function FocusedNodeFacts({
             value={sentenceCase(NODE_TYPE_NAMES[node.type])}
           />
         )}
-        {node.state === undefined ? null : (
+        {issueStatus !== undefined ? (
+          <FactRow label={PROPERTY_LABELS.status}>
+            <dd className="min-w-0 break-words" {...pageChrome}>
+              <StatusWord status={issueStatus} wording="page" words={PAGE_WORDS} />
+            </dd>
+          </FactRow>
+        ) : node.state === undefined ? null : (
           <Fact chrome label={PROPERTY_LABELS.status} value={node.state} />
         )}
         {node.author === undefined ? null : asker === undefined ? (
@@ -221,11 +234,24 @@ function AskThreadFacts({
 
 interface Delivery extends DeliveryOutcome {
   readonly error: string | null;
+  readonly failure: string | null;
   readonly key: string;
   readonly keptFor: string | undefined;
   readonly recipient: AgentPart;
   readonly retry: (bounds: WriteBounds) => Promise<unknown>;
   readonly surface: "card" | "mention";
+}
+
+/** A send that Dispatch stopped with no session named reached nobody, so it is named by its role. */
+function deliveryRecipient(
+  attempt: Pick<CommentDelivery | MessageDelivery, "session_id" | "stopped_at">,
+  target: string | undefined
+): AgentPart {
+  return target !== undefined &&
+    attempt.stopped_at !== undefined &&
+    keptForRole(target, attempt.session_id)
+    ? target
+    : recipient(attempt.session_id, undefined, target);
 }
 
 function ItemControls({
@@ -311,9 +337,12 @@ function ItemControls({
         createdAt: row.created_at,
         duplicate: row.duplicate,
         error: row.error,
+        failure: row.error === null ? null : failedSendWords(row.error, row),
         key: `${row.target}:${row.attempt}`,
         keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
-        recipient: recipient(row.session_id, undefined, row.target),
+        neverTried: sendNeverTried(row),
+        takenLater: takenLater(row, comment?.deliveries ?? []),
+        recipient: deliveryRecipient(row, row.target),
         retry: (bounds: WriteBounds) =>
           api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
         state: deliveryOutcomeState(row.state),
@@ -328,9 +357,12 @@ function ItemControls({
         createdAt: row.created_at,
         duplicate: row.duplicate,
         error: row.error,
+        failure: row.error === null ? null : failedSendWords(row.error, row),
         key: `${row.message_id}:${index}`,
         keptFor: keptForRole(target, row.session_id) ? target : undefined,
-        recipient: recipient(row.session_id, undefined, target),
+        neverTried: sendNeverTried(row),
+        takenLater: takenLater(row, message?.deliveries ?? []),
+        recipient: deliveryRecipient(row, target),
         retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
         state: deliveryOutcomeState(row.state),
         surface: "card" as const,
@@ -446,7 +478,7 @@ function ItemControls({
             const guidance = failureGuidance(delivery, delivery.surface);
             return (
               <li
-                className="flex flex-wrap items-center gap-x-2"
+                className="flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere]"
                 key={delivery.key}
                 {...authorText}
               >
@@ -464,9 +496,9 @@ function ItemControls({
                   ) : (
                     <span {...pageChrome}>{DELIVERY_STATE_WORDS[delivery.state]}</span>
                   )}
-                  {delivery.error === null
+                  {delivery.failure === null
                     ? ""
-                    : ` · ${guidance === undefined ? delivery.error : withGuidance(delivery.error, guidance)}`}
+                    : ` · ${guidance === undefined ? delivery.failure : withGuidance(delivery.failure, guidance)}`}
                 </span>
                 {isSafeRetry(delivery) ? (
                   <button

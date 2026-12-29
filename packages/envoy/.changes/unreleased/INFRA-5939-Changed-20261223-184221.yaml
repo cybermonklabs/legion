@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The Dispatch issue page reads the latest versions of its documents instead of the complete history of every attachment. It still shows the total artifact count and opens files and images at their existing addresses. The Spec version picker loads older versions as you scroll.
-time: 2026-12-23T18:42:21Z
-custom:
-    Issue: INFRA-5939

@@ -752,8 +752,12 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // release makes besides — the approval chain, the policy re-evaluation, the max-grant and the
 // profile fingerprint — are AirlockValues's, once per grant per pod.
 //
-// Session-bound grants recheck the principal and profile under the current policy fence on
-// every admission, including when the proxy already has the grant's values cached.
+// Its two ends, the restricted member's and the project rule's, are written only under the policy
+// set the connection captured at its start, in a fenced transaction of their own (endFenced),
+// which reads the head for share and compares it with that set before it writes: a process behind
+// the committed head takes its one catch-up load and checks the connection again under the set
+// that publishes (fenced), and still behind refuses policy.ErrPolicyStale, ending nothing. A
+// connection that ends nothing reads no head: a cache hit's admission costs what it did.
 func (m *Machine) AirlockConnection(ctx context.Context, presented string) (AirlockConnection, error) {
 	if word, tail := placeholder.MintedFromProxyPassword(presented); word != "" {
 		return m.mintedConnection(ctx, m.mintedKind(word), presented, tail)
@@ -1148,6 +1152,11 @@ type AirlockSecret struct {
 	// Channels, under Limited, are the Slack channel ids every private project the credential
 	// names allows: the intersection of their owners' lists, sorted, never nil.
 	Channels []string
+	// ChannelsOnly says the secret serves the Legion Slack bot token
+	// (policy.Secret.ServesLegionSlackBotToken), whoever's grant it is: Legion posts only in Slack
+	// channels, so the proxy carries only a short list of reads, a post to a channel and a file's
+	// download of it (proxy's slackChannelsOnly).
+	ChannelsOnly bool
 	// Azure is the tenant and the application an azure-login name's own document names, which
 	// the proxy holds every exchange of its federated token to, and zero for every other type.
 	// The two travel as fields of their own rather than as slots or as the document whole. Not
@@ -1260,6 +1269,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 			Slots: released.split.values, Expires: expires, Type: released.secretType,
 			GitHubValue: released.gitHubValue, Azure: released.split.azure, Installations: released.split.installations,
 			GitHubScopes: gitHubScopesBySlot(released.gitHubValue, released.scopes),
+			ChannelsOnly: checked.set.Secrets[released.name].ServesLegionSlackBotToken(),
 		}
 		if checked.set.Secrets[released.name].ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {

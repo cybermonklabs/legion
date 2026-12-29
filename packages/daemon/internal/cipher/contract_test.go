@@ -269,7 +269,7 @@ func TestContractASiblingRoleIsRefusedAnotherRolesSession(t *testing.T) {
 
 func keyThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
-	tp, err := PublicKeyThumbprint(&key.PublicKey)
+	tp, err := thumbprint(&key.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}

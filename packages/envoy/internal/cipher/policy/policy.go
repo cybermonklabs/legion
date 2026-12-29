@@ -873,6 +873,21 @@ func (secret Secret) PersonApprovesEveryRelease() bool {
 	return secret.Admin || secret.Type() == TypeAnthropicFederation
 }
 
+// LegionSlackBotToken is the stored secret that holds the Legion Slack app's bot token, by the
+// name slack_post asks for (SLACK_BOT_TOKEN_SECRET in packages/envoy-client/src/slack-post.ts).
+// Legion posts only in Slack channels and never sends a person a direct message, so the
+// airlock's proxy holds every grant of it to that (requests.AirlockSecret.ChannelsOnly).
+const LegionSlackBotToken = "LEGION_SLACK_BOT_TOKEN"
+
+// ServesLegionSlackBotToken reports whether the secret serves LegionSlackBotToken's credential:
+// that stored secret by its own name, or a profile whose source it is, under any name.
+func (secret Secret) ServesLegionSlackBotToken() bool {
+	if secret.Profile != nil {
+		return secret.Profile.Source == LegionSlackBotToken
+	}
+	return secret.Name == LegionSlackBotToken
+}
+
 // GitHubOwnerLogins is GitHubOwners as a list of lowercase logins, nil when it is "".
 func (secret Secret) GitHubOwnerLogins() []string {
 	if secret.GitHubOwners == "" {
@@ -982,25 +997,25 @@ type Set struct {
 // name uses, and for every name of a set no profiles were applied to (Profiles.apply).
 func (s *Set) ProfilesOf(source string) []string { return s.profiles.Of(source) }
 
-// SessionPrincipal reads the binding even when its profile's source is temporarily unservable.
+// SessionPrincipal also finds profiles whose source is temporarily unservable.
 func (s *Set) SessionPrincipal(name string) *SessionPrincipal {
-	if p := s.Secrets[name].Profile; p != nil && p.SessionPrincipal != nil {
-		return p.SessionPrincipal
+	if profile := s.Secrets[name].Profile; profile != nil && profile.SessionPrincipal != nil {
+		return profile.SessionPrincipal
 	}
-	if p := s.profiles.Lookup(name); p != nil {
-		return p.SessionPrincipal
+	if profile := s.profiles.Lookup(name); profile != nil {
+		return profile.SessionPrincipal
 	}
 	return nil
 }
 
-// GitHubRoleProfile resolves only an unambiguous binding in the effective served policy.
+// GitHubRoleProfile names the active profile for a daemon-assigned role.
 func (s *Set) GitHubRoleProfile(role string) string {
 	if role == "" {
 		return ""
 	}
 	var found string
-	for name, served := range s.Secrets {
-		if p := served.Profile; p != nil && p.SessionPrincipal != nil && p.SessionPrincipal.Role == role {
+	for name, secret := range s.Secrets {
+		if profile := secret.Profile; profile != nil && profile.SessionPrincipal != nil && profile.SessionPrincipal.Role == role {
 			if found != "" {
 				return ""
 			}

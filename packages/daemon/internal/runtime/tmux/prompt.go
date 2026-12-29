@@ -4,6 +4,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, session, promptFile string) string {
@@ -22,18 +23,18 @@ func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, se
 }
 
 type shimCommand struct {
-	tmux             string
-	socket           string
-	path             string
-	workspace        string
-	legion           string
-	streamAddress    string
-	bootTokenFile    string
-	providerEnvDir   string
-	githubLaunchFile string
-	sudo             string
-	paneUser         string
-	inner            string
+	tmux           string
+	socket         string
+	path           string
+	workspace      string
+	legion         string
+	streamAddress  string
+	bootTokenFile  string
+	providerEnvDir string
+	taskScope      bool
+	sudo           string
+	paneUser       string
+	inner          string
 }
 
 func shimShellCommand(c shimCommand) string {
@@ -51,12 +52,13 @@ func shimShellCommand(c shimCommand) string {
 	if c.providerEnvDir != "" {
 		providerEnv = " --provider-env-dir " + shellprefix.Word(c.providerEnvDir)
 	}
-	if c.githubLaunchFile != "" {
-		providerEnv += " --github-launch-file " + shellprefix.Word(c.githubLaunchFile)
+	var scope string
+	if c.taskScope {
+		scope = " --" + shimwire.TaskScopeFlag
 	}
 	return marker + export + "exec " + switchUser + shellprefix.Word(c.legion) +
 		" worker-shim" + pathFlag + " --dir " + shellprefix.Word(c.workspace) +
 		" --connect " + shellprefix.Word(c.streamAddress) +
-		" --boot-token-file " + shellprefix.Word(c.bootTokenFile) + providerEnv +
+		" --boot-token-file " + shellprefix.Word(c.bootTokenFile) + providerEnv + scope + " --" + shimwire.FreezeWritersFlag +
 		" -- " + c.inner
 }

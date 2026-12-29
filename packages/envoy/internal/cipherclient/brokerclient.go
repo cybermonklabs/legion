@@ -19,11 +19,14 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -40,8 +43,21 @@ const (
 	maxRetryAfter         = time.Minute
 	callBound             = 2 * time.Minute
 	issuerUnavailable     = "ISSUER_UNAVAILABLE"
+
+	replacedNamed = 16
 )
 
+// PathTryAgain is the Token.PathProblem of an answer that could not tell the session's mail path.
+// The hub refuses such a token for good, so a Client asks for another one every PathAskEvery.
+const PathTryAgain = "try_again"
+
+// PathAskEvery is how far apart a client asks for a new token because the hub refuses the one it
+// has.
+const PathAskEvery = 30 * time.Second
+
+// Token is one of the broker's access tokens. Path is the session's mail path and PathProblem why
+// its program gets no mail with this token, each as the broker words it and "" where it said none:
+// with a problem and no path the path is unknown, and with neither the broker told nothing of it.
 type Token struct {
 	AccessToken         string
 	TokenType           string
@@ -50,7 +66,31 @@ type Token struct {
 	CredentialExpiresAt time.Time
 	Scope               string
 	ApproveRequest      *ApproveRequest
+	Path                string
+	PathProblem         string
+	authority           json.RawMessage
 	renewsAt            time.Time
+}
+
+// ErrNoAuthority is that the auth service answered a token without its authority, as one of a release
+// before the member does, so its session cannot compute the subject of a role send.
+var ErrNoAuthority = errors.New("the auth service named no authority for this token")
+
+// Authority is what the token may do, as the answer of its trade stated it. A renewed token brings its
+// own, so a caller takes the authority and whatever it computes from it from one Token. An answer with
+// no authority, or with one outside the form, still gives a token that serves everything else.
+//
+// It reads the members' values and not the one text of native.DecodeTokenAnswer, since a JSON writer
+// may escape a character such as & in an object that stands inside another.
+func (t *Token) Authority() (native.TokenAnswer, error) {
+	if t.authority == nil {
+		return native.TokenAnswer{}, ErrNoAuthority
+	}
+	var authority native.TokenAnswer
+	if err := json.Unmarshal(t.authority, &authority); err != nil {
+		return native.TokenAnswer{}, err
+	}
+	return authority, nil
 }
 
 type ApproveRequest struct {
@@ -138,6 +178,10 @@ type outageGate struct {
 	outage *UnavailableError
 }
 
+// Config is what a Client trades and for whom. Paths are the mail paths that the session's program
+// can run. Replaces are the sessions that this one replaces, the newest first: each trade names the
+// first 16 until the session is admitted at the hub (Client.Admitted). A trade says nothing of
+// either where it is empty.
 type Config struct {
 	BrokerURL            cipheraddr.Address
 	Key                  *ecdsa.PrivateKey
@@ -149,6 +193,8 @@ type Config struct {
 	Scope                string
 	AsOf                 string
 	ApproveRequest       bool
+	Paths                []string
+	Replaces             []string
 	HTTP                 *http.Client
 	UserAgent            string
 	Log                  *slog.Logger
@@ -168,16 +214,21 @@ type Client struct {
 	scope                string
 	asOf                 string
 	approveRequest       bool
+	paths                string
+	replaces             string
+	admitted             atomic.Bool
 	http                 *http.Client
 	userAgent            string
 	log                  *slog.Logger
 	now                  func() time.Time
 	after                func(time.Duration) <-chan time.Time
+	timeouts             clock.Timeouts
 	wake                 chan struct{}
 
-	mu   sync.Mutex
-	held atomic.Pointer[Token]
-	gate atomic.Pointer[outageGate]
+	mu      sync.Mutex
+	armedMu ctxlock.Mutex
+	held    atomic.Pointer[Token]
+	gate    atomic.Pointer[outageGate]
 }
 
 func WithoutTrailingSlashes(raw string) string { return strings.TrimRight(raw, "/") }
@@ -187,6 +238,8 @@ func New(cfg Config) (*Client, error) {
 	switch {
 	case brokerURL.Empty():
 		return nil, errors.New("brokerclient: no broker URL")
+	case ProxiedLocalhost(brokerURL.Raw()):
+		return nil, fmt.Errorf("brokerclient: the broker URL %w", ErrProxiedLocalhost)
 	case cfg.Key == nil:
 		return nil, errors.New("brokerclient: no DPoP key: a trade is judged on a proof of the caller's own key")
 	case cfg.Subject == nil:
@@ -207,6 +260,8 @@ func New(cfg Config) (*Client, error) {
 		scope:                cfg.Scope,
 		asOf:                 cfg.AsOf,
 		approveRequest:       cfg.ApproveRequest,
+		paths:                strings.Join(cfg.Paths, " "),
+		replaces:             strings.Join(cfg.Replaces[:min(len(cfg.Replaces), replacedNamed)], " "),
 		http:                 cfg.HTTP,
 		userAgent:            cfg.UserAgent,
 		log:                  cfg.Log,
@@ -225,6 +280,16 @@ func New(cfg Config) (*Client, error) {
 	return client, nil
 }
 
+// NewWithTimeouts keeps IO give-up separate from token and proof time.
+func NewWithTimeouts(cfg Config, timeouts clock.Timeouts) (*Client, error) {
+	client, err := New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	client.timeouts = timeouts
+	return client, nil
+}
+
 func (c *Client) Key() *ecdsa.PrivateKey { return c.key }
 
 func (c *Client) Now() time.Time { return c.now() }
@@ -237,8 +302,10 @@ func (c *Client) Token(ctx context.Context) (*Token, error) {
 		return c.file.token(c.session, c.now)
 	}
 	return waitOut(ctx, c, func() (*Token, error) {
-		c.mu.Lock()
-		defer c.mu.Unlock()
+		if err := c.lock(ctx); err != nil {
+			return nil, fmt.Errorf("wait for the secrets broker's token, which another call is trading: %w", err)
+		}
+		defer c.unlock()
 		return c.token(ctx)
 	})
 }
@@ -327,15 +394,45 @@ func (c *Client) live() *Token {
 	return nil
 }
 
-func (c *Client) Drop(token *Token) {
+func (c *Client) Drop(token *Token) { c.drop(context.Background(), token) }
+
+func (c *Client) drop(ctx context.Context, token *Token) {
 	if token == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if c.lock(ctx) != nil {
+		for {
+			held := c.held.Load()
+			if held == nil || held.AccessToken != token.AccessToken || c.held.CompareAndSwap(held, nil) {
+				return
+			}
+		}
+	}
+	defer c.unlock()
 	if held := c.held.Load(); held != nil && held.AccessToken == token.AccessToken {
 		c.held.Store(nil)
 	}
+}
+
+// Admitted tells the client that the hub admitted a connection of its session: no later trade names
+// the sessions that this one replaces. natscred.Session tells it of each admission, and a host that
+// presents the client's tokens to the hub in another way tells it itself.
+func (c *Client) Admitted() { c.admitted.Store(true) }
+
+func (c *Client) lock(ctx context.Context) error {
+	if c.timeouts == nil {
+		c.mu.Lock()
+		return nil
+	}
+	return c.armedMu.LockContext(ctx)
+}
+
+func (c *Client) unlock() {
+	if c.timeouts == nil {
+		c.mu.Unlock()
+		return
+	}
+	c.armedMu.Unlock()
 }
 
 func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) error) error {
@@ -344,14 +441,17 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 	}
 	wait := defaultRetryWait
 	var since, logged time.Time
+	var last *Token
 	for {
 		if !c.waitOutage(ctx) {
 			return nil
 		}
-		c.mu.Lock()
-		token, err := c.tradeHeld(ctx)
+		if c.lock(ctx) != nil {
+			return nil
+		}
+		token, err := c.tradeAfter(ctx, last)
 		held := c.held.Load()
-		c.mu.Unlock()
+		c.unlock()
 		switch {
 		case err == nil:
 			if !since.IsZero() {
@@ -360,6 +460,7 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 			}
 			wait = defaultRetryWait
 			since, logged = time.Time{}, time.Time{}
+			last = token
 			if err := onToken(ctx, token); err != nil {
 				return err
 			}
@@ -399,6 +500,15 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 	}
 }
 
+func (c *Client) tradeAfter(ctx context.Context, last *Token) (*Token, error) {
+	if last != nil && last.PathProblem == PathTryAgain {
+		if held := c.held.Load(); held != nil && c.now().Before(held.renewsAt) {
+			return held, nil
+		}
+	}
+	return c.tradeHeld(ctx)
+}
+
 func (c *Client) RenewalAt(token *Token) time.Time {
 	if token.renewsAt.IsZero() {
 		return c.renewalAt(token, c.now())
@@ -436,6 +546,9 @@ func credentialDueAt(token *Token) (due time.Time, named bool) {
 
 func (c *Client) renewalAt(token *Token, now time.Time) time.Time {
 	at := halfLeft(token.Expiry, now)
+	if again := now.Add(PathAskEvery); token.PathProblem == PathTryAgain && again.Before(at) {
+		at = again
+	}
 	if due, named := credentialDueAt(token); named && token.CredentialExpiresAt.After(now) {
 		if credential := renewalBy(due, token.CredentialExpiresAt, now); credential.Before(at) {
 			at = credential
@@ -463,6 +576,9 @@ func renewalBy(due, end, now time.Time) time.Time {
 
 func retryStep(wait, outage time.Duration, held *Token, now time.Time) time.Duration {
 	if held != nil && now.Before(held.Expiry) {
+		if held.PathProblem == PathTryAgain {
+			return max(held.renewsAt.Sub(now), outage)
+		}
 		wait = min(wait, max(liveRetryLeast, held.Expiry.Sub(now)/2))
 	}
 	return max(wait, outage)
@@ -507,6 +623,14 @@ func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
 		c.held.Store(token)
 	case IsFinalRefusal(err):
 		c.held.Store(nil)
+	case ctx.Err() == nil:
+		if held := c.held.Load(); held != nil && held.PathProblem == PathTryAgain {
+			later := *held
+			if later.renewsAt = c.now().Add(PathAskEvery); later.renewsAt.After(later.Expiry) {
+				later.renewsAt = later.Expiry
+			}
+			c.held.Store(&later)
+		}
 	}
 	return token, err
 }
@@ -536,6 +660,12 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 	}
 	if c.approveRequest {
 		form.Set(oauthwire.FormApprove, "true")
+	}
+	if c.paths != "" {
+		form.Set(oauthwire.FormPaths, c.paths)
+	}
+	if c.replaces != "" && !c.admitted.Load() {
+		form.Set(oauthwire.FormReplaces, c.replaces)
 	}
 	if c.noLauncherCredential {
 		form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
@@ -575,9 +705,12 @@ type tokenAnswer struct {
 		ExpiresAt       json.RawMessage `json:"expires_at"`
 		VerificationURI string          `json:"verification_uri"`
 	} `json:"approve_request"`
-	Error            string `json:"error"`
-	ErrorDescription string `json:"error_description"`
-	Code             string `json:"code"`
+	Path             string          `json:"envoy_path"`
+	PathProblem      string          `json:"envoy_path_problem"`
+	Authority        json.RawMessage `json:"authority"`
+	Error            string          `json:"error"`
+	ErrorDescription string          `json:"error_description"`
+	Code             string          `json:"code"`
 }
 
 func (c *Client) post(ctx context.Context, form url.Values) (*Token, error) {
@@ -598,7 +731,12 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 	if _, outage := c.outageLeft(c.now()); outage != nil {
 		return nil, shown, outage
 	}
-	ctx, cancel := context.WithTimeout(ctx, tradeTimeout)
+	var cancel context.CancelFunc
+	if c.timeouts == nil {
+		ctx, cancel = context.WithTimeout(ctx, tradeTimeout)
+	} else {
+		ctx, cancel = c.timeouts.WithTimeout(ctx, tradeTimeout)
+	}
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -813,6 +951,9 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		Expiry:       now.Add(time.Duration(seconds) * time.Second),
 		CredentialID: answer.CredentialID,
 		Scope:        answer.Scope,
+		Path:         answer.Path,
+		PathProblem:  answer.PathProblem,
+		authority:    answer.Authority,
 	}
 	if answer.CredentialExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)

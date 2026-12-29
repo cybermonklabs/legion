@@ -91,8 +91,6 @@ export interface CapabilityInput {
   readonly cwd: string;
   readonly sessionId: string;
   readonly issue: string;
-  readonly githubRepository?: string;
-  readonly legacyGitHubDiagnostics?: boolean;
   readonly promptAgents: readonly string[];
   readonly activeTools: readonly string[];
   readonly agentsExposed: boolean;
@@ -219,21 +217,31 @@ const checkMCP: Check = async (host, input, signal) => {
   try {
     await manager.waitForPendingConnections();
     const connected: string[] = [];
+    const lazy: string[] = [];
     const unconnected: string[] = [];
+    const located = (name: string) => {
+      const source = sources[name]?.path;
+      return source === undefined ? name : `${name} (${path.relative(input.cwd, source)})`;
+    };
     for (const name of configured) {
       const status = manager.getConnectionStatus(name);
       if (status === "connected") {
-        const source = sources[name]?.path;
-        connected.push(
-          source === undefined ? name : `${name} (${path.relative(input.cwd, source)})`
-        );
-      } else {
-        unconnected.push(`${name} (${mcpErrorFor(errors, name) ?? `status ${status}`})`);
+        connected.push(located(name));
+        continue;
       }
+      const config = configs[name];
+      const lazyConfig =
+        typeof config === "object" && config !== null && "lazy" in config && config.lazy === true;
+      const error = mcpErrorFor(errors, name);
+      if (error === undefined && lazyConfig) lazy.push(located(name));
+      else unconnected.push(`${name} (${error ?? `status ${status}`})`);
     }
-    if (unconnected.length === 0) return ok(`connected: ${connected.join(", ")}`);
-    const suffix = connected.length === 0 ? "" : `; connected: ${connected.join(", ")}`;
-    return failed(`not connected: ${unconnected.join(", ")}${suffix}`);
+    const usable = [
+      ...(connected.length === 0 ? [] : [`connected: ${connected.join(", ")}`]),
+      ...(lazy.length === 0 ? [] : [`lazy: ${lazy.join(", ")}`]),
+    ];
+    if (unconnected.length === 0) return ok(usable.join("; "));
+    return failed([`not connected: ${unconnected.join(", ")}`, ...usable].join("; "));
   } finally {
     signal.removeEventListener("abort", tearDown);
     await tearDown();
@@ -367,41 +375,31 @@ function stepAt(file: string): string {
 
 const GITHUB_PROBE_CWD = "/";
 
-const checkGitHub: Check = async (host, input, signal, row) => {
-  const repository = input.githubRepository;
-  if (repository === undefined || repository === "") {
-    return failed("GitHub repository access not measured: no repository selected for this launch");
-  }
-  const stepDirectory = input.legacyGitHubDiagnostics ? makeStepDirectory() : undefined;
-  let env: Record<string, string> | undefined;
-  if (input.legacyGitHubDiagnostics) {
-    env = { LEGION_GH_DEADLINE: String(row.deadline) };
-    if (stepDirectory !== undefined) {
-      const file = path.join(stepDirectory, "step");
-      env.LEGION_GH_STEP_FILE = file;
-      row.onDeadline(() => {
-        const step = stepAt(file);
-        removeStepDirectory(stepDirectory);
-        return step;
-      });
-    } else {
-      row.onDeadline(() => GH_NO_STEP);
-    }
+const checkGitHub: Check = async (host, _input, signal, row) => {
+  const stepDirectory = makeStepDirectory();
+  const env: Record<string, string> = { LEGION_GH_DEADLINE: String(row.deadline) };
+  if (stepDirectory !== undefined) {
+    const file = path.join(stepDirectory, "step");
+    env.LEGION_GH_STEP_FILE = file;
+    row.onDeadline(() => {
+      const step = stepAt(file);
+      removeStepDirectory(stepDirectory);
+      return step;
+    });
+  } else {
+    row.onDeadline(() => GH_NO_STEP);
   }
   try {
-    const result = await host.run("gh", ["api", `repos/${repository}`, "--jq", ".full_name"], {
-      cwd: GITHUB_PROBE_CWD,
-      signal,
-      env,
-    });
+    const result = await host.run(
+      "gh",
+      ["api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"],
+      { cwd: GITHUB_PROBE_CWD, signal, env }
+    );
     if (result.code !== 0) {
       if (Date.now() >= row.deadline) return row.missed();
-      return failed(`gh repository read failed: ${commandFailure(result)}`);
+      return failed(`gh viewer login failed: ${commandFailure(result)}`);
     }
-    if (result.stdout.trim().toLowerCase() !== repository.toLowerCase()) {
-      return failed("gh repository read did not identify the selected repository");
-    }
-    return ok(`gh repository access: ${repository}`);
+    return ok(`gh viewer login: ${result.stdout.trim()}`);
   } finally {
     if (stepDirectory !== undefined) removeStepDirectory(stepDirectory);
   }
@@ -820,7 +818,8 @@ export function ompCapabilityHost(): CapabilityHost {
   const hostSettings = async () =>
     (await import("@oh-my-pi/pi-coding-agent/config/settings")).settings;
   return {
-    discoverAgents: async (cwd) => (await import("@oh-my-pi/pi-coding-agent")).discoverAgents(cwd),
+    discoverAgents: async (cwd) =>
+      (await import("@oh-my-pi/pi-coding-agent/task/discovery")).discoverAgents(cwd),
     disabledAgents: async () => {
       const [{ cfgTaskDisabledAgents }, settings] = await Promise.all([
         import("@oh-my-pi/pi-coding-agent/task/settings"),
@@ -829,11 +828,11 @@ export function ompCapabilityHost(): CapabilityHost {
       return cfgTaskDisabledAgents.get(settings);
     },
     runSearchQuery: async (args, options) =>
-      (await import("@oh-my-pi/pi-coding-agent")).runSearchQuery(args, options),
+      (await import("@oh-my-pi/pi-coding-agent/web/search/index")).runSearchQuery(args, options),
     loadMCPConfigs: async (cwd) =>
       (await import("@oh-my-pi/pi-coding-agent/mcp/config")).loadAllMCPConfigs(cwd),
     discoverMCPServers: async (cwd) =>
-      (await import("@oh-my-pi/pi-coding-agent")).discoverMCPServers(cwd),
+      (await import("@oh-my-pi/pi-coding-agent/mcp/loader")).discoverAndLoadMCPTools(cwd),
     discoverExtensionPaths: async (cwd) => {
       const [{ discoverExtensionPaths }, { cfgDisabledExtensions }, settings] = await Promise.all([
         import("@oh-my-pi/pi-coding-agent/extensibility/extensions/loader"),
@@ -849,7 +848,7 @@ export function ompCapabilityHost(): CapabilityHost {
     },
     loadSkills: async (cwd) => {
       const [{ loadSkills }, { cfgDisabledExtensions, cfgSkills }, settings] = await Promise.all([
-        import("@oh-my-pi/pi-coding-agent"),
+        import("@oh-my-pi/pi-coding-agent/extensibility/skills"),
         import("@oh-my-pi/pi-coding-agent/extensibility/settings"),
         hostSettings(),
       ]);

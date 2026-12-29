@@ -13,6 +13,26 @@ CREATE TABLE IF NOT EXISTS events.git_base_commits (
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (repo, sha);
 
+CREATE TABLE IF NOT EXISTS events.git_merge_proofs (
+    repo String,
+    sha String,
+    first_parent String,
+    repository_id Nullable(UInt64),
+    pr_state LowCardinality(String),
+    pr Nullable(UInt64),
+    merged_at Nullable(DateTime64(3, 'UTC')),
+    evidence LowCardinality(String),
+    files Array(Tuple(
+        old_path String,
+        new_path String,
+        status LowCardinality(String),
+        before_count Nullable(UInt32),
+        after_count Nullable(UInt32),
+        complete UInt8)),
+    run_at DateTime64(3, 'UTC')
+) ENGINE = ReplicatedReplacingMergeTree(run_at)
+ORDER BY (repo, sha);
+
 CREATE TABLE IF NOT EXISTS events.git_merges (
     repo String,
     pr UInt64,
@@ -63,7 +83,8 @@ CREATE TABLE IF NOT EXISTS events.git_return_fixes (
     comments UInt32,
     tests UInt32,
     production UInt32,
-    run_at DateTime64(3, 'UTC')
+    run_at DateTime64(3, 'UTC'),
+    line_count_kind LowCardinality(String) DEFAULT 'upper_bound'
 ) ENGINE = ReplicatedReplacingMergeTree(run_at)
 ORDER BY (repo, pr, review_id);
 
@@ -127,9 +148,11 @@ SELECT listed AS repository, fact_key, number, kind, action,
        JSONExtractString(payload, 'commit_id') AS commit_id,
        JSONExtractString(payload, 'author') AS author,
        parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'submitted_at'), 3, 'UTC') AS submitted_at,
-       received_at
+       received_at,
+       repository_id,
+       parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'merged_at'), 3, 'UTC') AS merged_at
 FROM (
-    SELECT arrayFirst(n -> n.1 = repository, names).2 AS listed, fact_key, number, kind, action, payload, received_at
+    SELECT arrayFirst(n -> n.1 = repository, names).2 AS listed, fact_key, number, kind, action, payload, received_at, repository_id
     FROM events.github_deliveries
     WHERE kind IN ('pr', 'review') AND number > 0
         AND repository IN (SELECT name FROM events.code_repository_names)
@@ -164,6 +187,7 @@ GRANT SELECT ON events.code_repository_list TO events_git;
 GRANT SELECT ON events.github_pull_items TO events_git;
 GRANT SELECT ON events.review_app_list TO events_git;
 GRANT INSERT ON events.git_base_commits TO events_git;
+GRANT SELECT, INSERT ON events.git_merge_proofs TO events_git;
 GRANT SELECT, INSERT ON events.git_merges TO events_git;
 GRANT INSERT ON events.git_pair_conflicts TO events_git;
 GRANT SELECT, INSERT ON events.git_pr_runs TO events_git;

@@ -153,25 +153,28 @@ const ROW_GLYPHS = '[data-margin-section] > div > div > div:first-child > span[a
 const STATUS_MARK =
   '[data-margin-section="development"] > div > div:first-child > div:last-child > span > svg[data-status-glyph]';
 
+function hiddenHeight(locator: Locator): Promise<number> {
+  return locator.evaluate((element) => {
+    let most = 0;
+    for (let node = element.parentElement; node !== null; node = node.parentElement) {
+      if (getComputedStyle(node).overflowY !== "visible") {
+        most = Math.max(most, node.scrollHeight - node.clientHeight);
+      }
+    }
+    return most;
+  });
+}
+
 async function assertWholeInDetails(page: Page, locators: readonly Locator[]): Promise<void> {
   const viewport = page.viewportSize();
   if (viewport === null) throw new Error("the page has no viewport");
-  let taller = 0;
-  for (const locator of locators) {
-    const hidden = await locator.evaluate((element) => {
-      let most = 0;
-      for (let node = element.parentElement; node !== null; node = node.parentElement) {
-        if (getComputedStyle(node).overflowY !== "visible") {
-          most = Math.max(most, node.scrollHeight - node.clientHeight);
-        }
-      }
-      return most;
-    });
-    taller = Math.max(taller, hidden);
-  }
-  await page.setViewportSize({ height: viewport.height + taller + 16, width: viewport.width });
   try {
-    for (const locator of locators) await assertWhole(locator);
+    await expect(async () => {
+      await page.setViewportSize(viewport);
+      const hidden = Math.max(...(await Promise.all(locators.map(hiddenHeight))));
+      await page.setViewportSize({ height: viewport.height + hidden + 16, width: viewport.width });
+      for (const locator of locators) await assertWhole(locator);
+    }).toPass({ timeout: 5_000 });
   } finally {
     await page.setViewportSize(viewport);
   }
@@ -1711,7 +1714,7 @@ test("the Details panel holds the Legion block with the phase, every role and th
     await expect(phaseLine.locator("time")).toHaveAttribute("datetime", read.state.phase_since);
     await expect(block.getByRole("listitem")).toHaveText([
       roleLine("architect", "in_turn"),
-      roleLine("planner", "paused"),
+      roleLine("planner", "starting"),
       roleLine("implementer", "in_turn"),
       roleLine("tester", "idle"),
     ]);
@@ -1744,7 +1747,7 @@ test("the Details panel holds the Legion block with the phase, every role and th
       PHASE_WORDS.steps.implementing,
       LEGION.at_work,
       ROLE_STATE_WORDS.in_turn,
-      ROLE_STATE_WORDS.paused,
+      ROLE_STATE_WORDS.starting,
       LEGION.read_at,
     ]) {
       await expect(header, `the header says "${word}"`).not.toContainText(word);
@@ -1760,7 +1763,7 @@ test("the Details panel holds the Legion block with the phase, every role and th
     });
     await expect(block.getByRole("listitem")).toHaveText([
       roleLine("architect", "in_turn"),
-      roleLine("planner", "paused"),
+      roleLine("planner", "starting"),
       roleLine("implementer", "idle"),
       roleLine("tester", "idle"),
     ]);

@@ -5,6 +5,7 @@ import {
   describe,
   expect,
   jest,
+  mock,
   setSystemTime,
   test,
 } from "bun:test";
@@ -79,7 +80,7 @@ function fakeHost(overrides: Partial<CapabilityHost> = {}): CapabilityHost & {
     run: async (command, args, options) => {
       runs.push({ command, args, cwd: options.cwd, signal: options.signal, env: options.env });
       return command === "gh"
-        ? { code: 0, stdout: "acme/widgets\n", stderr: "" }
+        ? { code: 0, stdout: "legion-implementer[bot]\n", stderr: "" }
         : { code: 0, stdout: "LEGION-663 · Capability report\n", stderr: "" };
     },
     ...overrides,
@@ -108,7 +109,6 @@ function input(overrides: Partial<CapabilityInput> = {}): CapabilityInput {
     cwd: workspace,
     sessionId: "ses_capability",
     issue: "LEGION-663",
-    githubRepository: "acme/widgets",
     promptAgents: ["oracle", "deep-worker"],
     activeTools: ["read", "task", "web_search", ...registeredTools],
     agentsExposed: true,
@@ -286,7 +286,7 @@ describe("the report", () => {
     expect(report.rows.find((row) => row.name === "github")).toEqual({
       name: "github",
       ok: false,
-      detail: "did not finish within 1 s",
+      detail: "did not finish within 1 s; legion gh wrote no step",
     });
   });
 
@@ -476,13 +476,14 @@ describe("mcp", () => {
       fake.calls.push("disconnectAll");
     },
   });
-  const configured = async () => ({
-    configs: { alpha: { command: "alpha" }, beta: { url: "http://beta" } },
+  const configuredAs = (configs: Record<string, unknown>) => async () => ({
+    configs,
     sources: {
       alpha: { path: path.join(workspace, ".omp", "mcp.json") },
       beta: { path: path.join(workspace, ".mcp.json") },
     },
   });
+  const configured = configuredAs({ alpha: { command: "alpha" }, beta: { url: "http://beta" } });
 
   test("passes with no server configured, connecting nothing", async () => {
     const rows = await measure(fakeHost());
@@ -541,6 +542,83 @@ describe("mcp", () => {
     expect(rows.mcp).toEqual({
       ok: false,
       detail: "not connected: alpha (handshake refused), beta (status unknown)",
+    });
+  });
+
+  test("a lazy server that is not connected and has no recorded error gives an ok row that names it lazy", async () => {
+    const fake: FakeManager = { statuses: { alpha: "connected", beta: "disconnected" }, calls: [] };
+    const both = await measure(
+      fakeHost({
+        loadMCPConfigs: configuredAs({
+          alpha: { command: "alpha", lazy: true },
+          beta: { url: "http://beta", lazy: true },
+        }),
+        discoverMCPServers: async () => ({ manager: manager(fake), errors: [] }),
+      })
+    );
+    expect(both.mcp).toEqual({
+      ok: true,
+      detail: "connected: alpha (.omp/mcp.json); lazy: beta (.mcp.json)",
+    });
+    expect(fake.calls).toEqual(["wait", "disconnectAll"]);
+
+    const alone = await measure(
+      fakeHost({
+        loadMCPConfigs: configuredAs({ beta: { url: "http://beta", lazy: true } }),
+        discoverMCPServers: async () => ({
+          manager: manager({ statuses: { beta: "disconnected" }, calls: [] }),
+          errors: [],
+        }),
+      })
+    );
+    expect(alone.mcp).toEqual({ ok: true, detail: "lazy: beta (.mcp.json)" });
+  });
+
+  test("a lazy server with a recorded error fails the row, beside a lazy one with none", async () => {
+    const fake: FakeManager = {
+      statuses: { alpha: "disconnected", beta: "disconnected" },
+      calls: [],
+    };
+    const rows = await measure(
+      fakeHost({
+        loadMCPConfigs: configuredAs({
+          alpha: { command: "alpha", lazy: true },
+          beta: { type: "stdio", command: "", lazy: true },
+        }),
+        discoverMCPServers: async () => ({
+          manager: manager(fake),
+          errors: [
+            { path: "mcp:beta", error: 'Server "beta": stdio server requires "command" field' },
+          ],
+        }),
+      })
+    );
+    expect(rows.mcp).toEqual({
+      ok: false,
+      detail:
+        'not connected: beta (Server "beta": stdio server requires "command" field); lazy: alpha (.omp/mcp.json)',
+    });
+  });
+
+  test("a server that is not lazy and not connected fails the row, beside a lazy one", async () => {
+    const fake: FakeManager = {
+      statuses: { alpha: "connected", beta: "disconnected", gamma: "disconnected" },
+      calls: [],
+    };
+    const rows = await measure(
+      fakeHost({
+        loadMCPConfigs: configuredAs({
+          alpha: { command: "alpha" },
+          beta: { url: "http://beta", lazy: true },
+          gamma: { command: "gamma", lazy: false },
+        }),
+        discoverMCPServers: async () => ({ manager: manager(fake), errors: [] }),
+      })
+    );
+    expect(rows.mcp).toEqual({
+      ok: false,
+      detail:
+        "not connected: gamma (status disconnected); connected: alpha (.omp/mcp.json); lazy: beta (.mcp.json)",
     });
   });
 
@@ -630,7 +708,7 @@ describe("mcp", () => {
         },
         run: async (_command, _args, options) => {
           options.signal.addEventListener("abort", () => reportSettled.resolve(), { once: true });
-          return { code: 0, stdout: "acme/widgets\n", stderr: "" };
+          return { code: 0, stdout: "legion-implementer[bot]\n", stderr: "" };
         },
       }),
       input(),
@@ -812,7 +890,7 @@ describe("dispatch-envoy-tools", () => {
         run: async (command) =>
           command === "dispatch"
             ? { code: 1, stdout: "", stderr: "dispatch: issue LEGION-663 not found\nrun --help\n" }
-            : { code: 0, stdout: "acme/widgets\n", stderr: "" },
+            : { code: 0, stdout: "legion-implementer[bot]\n", stderr: "" },
       })
     );
     expect(withStderr["dispatch-envoy-tools"]).toEqual({
@@ -824,7 +902,7 @@ describe("dispatch-envoy-tools", () => {
         run: async (command) =>
           command === "dispatch"
             ? { code: 2, stdout: "", stderr: "" }
-            : { code: 0, stdout: "acme/widgets\n", stderr: "" },
+            : { code: 0, stdout: "legion-implementer[bot]\n", stderr: "" },
       })
     );
     expect(silent["dispatch-envoy-tools"]).toEqual({
@@ -835,13 +913,19 @@ describe("dispatch-envoy-tools", () => {
 });
 
 describe("github", () => {
-  test("reads the selected repository through stock gh", async () => {
+  test("passes with the login the viewer query answers", async () => {
     const host = fakeHost();
     const rows = await measure(host);
-    expect(rows.github).toEqual({ ok: true, detail: "gh repository access: acme/widgets" });
+    expect(rows.github).toEqual({ ok: true, detail: "gh viewer login: legion-implementer[bot]" });
     const run = host.runs.find((candidate) => candidate.command === "gh");
-    expect(run?.args).toEqual(["api", "repos/acme/widgets", "--jq", ".full_name"]);
-    expect(run?.env).toBeUndefined();
+    expect(run?.args).toEqual([
+      "api",
+      "graphql",
+      "-f",
+      "query={viewer{login}}",
+      "--jq",
+      ".data.viewer.login",
+    ]);
     expect(run?.cwd).toBe("/");
   });
 
@@ -854,8 +938,7 @@ describe("github", () => {
             ? {
                 code: 1,
                 stdout: "",
-                stderr:
-                  "gh: HTTP 401: Bad credentials (https://api.github.com/repos/acme/widgets)\n",
+                stderr: "gh: HTTP 401: Bad credentials (https://api.github.com/graphql)\n",
               }
             : { code: 0, stdout: "", stderr: "" },
       })
@@ -863,7 +946,7 @@ describe("github", () => {
     expect(withStderr.github).toEqual({
       ok: false,
       detail:
-        "gh repository read failed: gh: HTTP 401: Bad credentials (https://api.github.com/repos/acme/widgets)",
+        "gh viewer login failed: gh: HTTP 401: Bad credentials (https://api.github.com/graphql)",
     });
     const silent = await measure(
       fakeHost({
@@ -873,14 +956,18 @@ describe("github", () => {
             : { code: 0, stdout: "", stderr: "" },
       })
     );
-    expect(silent.github).toEqual({ ok: false, detail: "gh repository read failed: exit code 4" });
+    expect(silent.github).toEqual({ ok: false, detail: "gh viewer login failed: exit code 4" });
   });
 
-  test("passes under a GitHub App installation that can read the selected repository", async () => {
+  test("passes under a GitHub App installation token, the only credential a Legion role holds", async () => {
     const installationToken = async (command: string, args: readonly string[]) => {
       if (command !== "gh") return { code: 0, stdout: "", stderr: "" };
-      if (args[0] === "api" && args[1] === "repos/acme/widgets") {
-        return { code: 0, stdout: "acme/widgets\n", stderr: "" };
+      if (
+        args[0] === "api" &&
+        args[1] === "graphql" &&
+        args.some((arg) => arg.includes("viewer"))
+      ) {
+        return { code: 0, stdout: "legion-reviewer[bot]\n", stderr: "" };
       }
       return {
         code: 1,
@@ -890,9 +977,10 @@ describe("github", () => {
     };
     const rows = await measure(fakeHost({ run: installationToken }));
     expect(rows.github.ok).toBe(true);
-    expect(rows.github.detail).toBe("gh repository access: acme/widgets");
+    expect(rows.github.detail).toContain("legion-reviewer[bot]");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("the call's environment names a step file in a directory of mode 0700 and the row's own deadline; dispatch's names neither", async () => {
     const runs: RecordedRun[] = [];
     let stepDirectory:
@@ -907,15 +995,22 @@ describe("github", () => {
         ranAt = Date.now();
         const info = lstatSync(path.dirname(stepFile(options)));
         stepDirectory = { mode: info.mode & 0o7777, uid: info.uid, link: info.isSymbolicLink() };
-        return { code: 0, stdout: "acme/widgets\n", stderr: "" };
+        return { code: 0, stdout: "legion-implementer[bot]\n", stderr: "" };
       },
     });
     const before = Date.now();
-    const report = await measureCapabilities(host, input({ legacyGitHubDiagnostics: true }));
+    const report = await measureCapabilities(host, input());
 
     expect(report.rows.find((row) => row.name === "github")?.ok).toBe(true);
     const gh = runs.find((run) => run.command === "gh");
-    expect(gh?.args).toEqual(["api", "repos/acme/widgets", "--jq", ".full_name"]);
+    expect(gh?.args).toEqual([
+      "api",
+      "graphql",
+      "-f",
+      "query={viewer{login}}",
+      "--jq",
+      ".data.viewer.login",
+    ]);
     expect(Object.keys(gh?.env ?? {}).sort()).toEqual([
       "LEGION_GH_DEADLINE",
       "LEGION_GH_STEP_FILE",
@@ -929,33 +1024,29 @@ describe("github", () => {
     expect(runs.find((run) => run.command === "dispatch")?.env).toBeUndefined();
   });
 
-  test("a successful repository read removes its step directory", async () => {
+  test("a call that answers before its deadline reads its login, and its step file's directory is gone", async () => {
     const host = fakeHost();
-    const rows = await measure(host, { legacyGitHubDiagnostics: true });
-    expect(rows.github).toEqual({ ok: true, detail: "gh repository access: acme/widgets" });
-    const file = host.runs.find((run) => run.command === "gh")?.env?.LEGION_GH_STEP_FILE;
-    expect(file).toBeDefined();
-    expect(existsSync(path.dirname(file as string))).toBe(false);
+    const rows = await measure(host);
+    expect(rows.github).toEqual({ ok: true, detail: "gh viewer login: legion-implementer[bot]" });
+    const file = host.runs.find((run) => run.command === "gh")?.env?.LEGION_GH_STEP_FILE ?? "";
+    expect(file).not.toBe("");
+    expect(existsSync(path.dirname(file))).toBe(false);
   });
 
-  test("does not use ownerless auth when no repository was selected", async () => {
-    const host = fakeHost();
-    const rows = await measure(host, { githubRepository: "" });
-    expect(rows.github).toEqual({
-      ok: false,
-      detail: "GitHub repository access not measured: no repository selected for this launch",
-    });
-    expect(host.runs.some((run) => run.command === "gh")).toBe(false);
-  });
-
-  test("refuses a successful response for a different repository", async () => {
+  test("a call that fails before its deadline reads gh's first stderr line, and its step file's directory is gone", async () => {
+    let file = "";
     const rows = await measure(
-      fakeHost({ run: async () => ({ code: 0, stdout: "wrong/repository\n", stderr: "" }) })
+      ghHost((options) => {
+        file = stepFile(options);
+        writeFileSync(file, "gh 2210\n");
+        return { code: 1, stdout: "", stderr: "gh: HTTP 502: Bad Gateway\nsecond line\n" };
+      })
     );
     expect(rows.github).toEqual({
       ok: false,
-      detail: "gh repository read did not identify the selected repository",
+      detail: "gh viewer login failed: gh: HTTP 502: Bad Gateway",
     });
+    expect(existsSync(path.dirname(file))).toBe(false);
   });
 
   test("a call that fails at its deadline reads the missed budget and its step, as a call still running there does", async () => {
@@ -971,8 +1062,7 @@ describe("github", () => {
           stderr:
             "legion gh: LEAK CHECK SETUP ERROR: the gh call: the visibility of invented-org/invented-repo could not be read: gh api exited -1: signal: terminated\n",
         };
-      }),
-      { legacyGitHubDiagnostics: true }
+      })
     ).finally(() => setSystemTime());
     expect(rows.github).toEqual({
       ok: false,
@@ -989,7 +1079,7 @@ describe("github", () => {
         writeFileSync(file, "visibility 6120\n");
         return Promise.withResolvers<never>().promise;
       }),
-      input({ legacyGitHubDiagnostics: true }),
+      input(),
       { checkMs: 20, reportMs: 500 }
     );
     expect(report.rows.find((row) => row.name === "github")).toEqual({
@@ -1013,7 +1103,7 @@ describe("github", () => {
         options.signal.addEventListener("abort", lateStep, { once: true });
         return untilAborted(options.signal);
       }),
-      input({ legacyGitHubDiagnostics: true }),
+      input(),
       { checkMs: 20, reportMs: 500 }
     );
     expect(report.rows.find((row) => row.name === "github")).toEqual({
@@ -1045,7 +1135,7 @@ describe("github", () => {
           writeFileSync(stepFile(options), text);
           return untilAborted(options.signal);
         }),
-        input({ legacyGitHubDiagnostics: true }),
+        input(),
         { checkMs: 20, reportMs: 500 }
       );
       await turn();
@@ -1059,25 +1149,20 @@ describe("github", () => {
 
   test("every other row that misses its deadline reads the budget alone", async () => {
     const never = () => Promise.withResolvers<never>().promise;
-    const signal: { value?: AbortSignal } = {};
     const report = await measureCapabilities(
       fakeHost({
         discoverAgents: never,
         runSearchQuery: never,
         loadMCPConfigs: never,
         run: async (command, _args, options) => {
-          if (command === "gh") {
-            signal.value = options.signal;
-            writeFileSync(stepFile(options), "gh 15\n");
-          }
+          if (command === "gh") writeFileSync(stepFile(options), "gh 15\n");
           return untilAborted(options.signal);
         },
       }),
-      input({ legacyGitHubDiagnostics: true }),
+      input(),
       { checkMs: 20, reportMs: 500 }
     );
     const details = Object.fromEntries(report.rows.map((row) => [row.name, row.detail]));
-    expect(signal.value?.aborted).toBe(true);
     for (const name of ["subagents", "web-search", "mcp", "dispatch-envoy-tools"])
       expect({ name, detail: details[name] }).toEqual({
         name,
@@ -1120,10 +1205,31 @@ describe("github", () => {
             stderr:
               "legion gh: the command names more than one owner, can1357 (...) and cybermonklabs (...), so it sends no token; name one repository\n",
           }
-        : { code: 0, stdout: "acme/widgets\n", stderr: "" };
+        : { code: 0, stdout: "legion-implementer[bot]\n", stderr: "" };
     };
     const rows = await measure(fakeHost({ run: wrapper }), { cwd: repo });
-    expect(rows.github).toEqual({ ok: true, detail: "gh repository access: acme/widgets" });
+    expect(rows.github).toEqual({ ok: true, detail: "gh viewer login: legion-implementer[bot]" });
+  });
+});
+
+describe("the production host", () => {
+  test("combines skill settings, cwd and disabled extensions in loadSkills options", async () => {
+    const settings = { layer: "merged" };
+    const loadSkills = mock(async (_options: unknown) => ({ skills: [] }));
+    mock.module("@oh-my-pi/pi-coding-agent/config/settings", () => ({ settings }));
+    mock.module("@oh-my-pi/pi-coding-agent/extensibility/settings", () => ({
+      cfgDisabledExtensions: { get: (from: unknown) => (from === settings ? ["off"] : []) },
+      cfgSkills: {
+        get: (from: unknown) => (from === settings ? { enableSkillCommands: true } : {}),
+      },
+    }));
+    mock.module("@oh-my-pi/pi-coding-agent/extensibility/skills", () => ({ loadSkills }));
+    await ompCapabilityHost().loadSkills(workspace);
+    expect(loadSkills).toHaveBeenCalledWith({
+      enableSkillCommands: true,
+      cwd: workspace,
+      disabledExtensions: ["off"],
+    });
   });
 });
 

@@ -302,12 +302,12 @@ func durableUnbound(info *nats.ConsumerInfo, client *bus.Client) bool {
 
 const durableProbeConfirm = 250 * time.Millisecond
 
-func durableProbe(ctx context.Context, client *bus.Client, consumer string) error {
+func durableProbe(ctx context.Context, client *bus.Client, consumer string, onBound ...func(*nats.ConsumerInfo, time.Time)) error {
 	for read := range 2 {
 		if read > 0 && clock.Real().Sleep(ctx, durableProbeConfirm) != nil {
 			return nil
 		}
-		info, err := durableInfo(ctx, client, consumer)
+		info, at, err := durableInfoWithTime(ctx, client, consumer)
 		if err != nil {
 			if errors.Is(err, nats.ErrConsumerNotFound) {
 				return err
@@ -315,6 +315,12 @@ func durableProbe(ctx context.Context, client *bus.Client, consumer string) erro
 			return nil
 		}
 		if !durableUnbound(info, client) {
+			if ctx.Err() != nil {
+				return nil
+			}
+			for _, bound := range onBound {
+				bound(info, at)
+			}
 			return nil
 		}
 	}
@@ -363,6 +369,12 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
 		return durableDeliver, 0
 	}
+	if session, underForm := formSession(subject); underForm {
+		if session == "" {
+			return durableAcknowledge, 0
+		}
+		return agentSubjectNeedsDelivery(cfg, session, storedSeq, heldForConsumer)
+	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject), storedSeq, heldForConsumer)
 	}
@@ -398,9 +410,9 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 	return durableAcknowledge, skipped
 }
 
-// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject. Every message
-// on it is the session's own consumer's to deliver, so this listener delivers none of them; what
-// it decides is whether that consumer took the copy.
+// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject, or one of its
+// per-session forms. Every message on it is the session's own consumer's to deliver, so this
+// listener delivers none of them; what it decides is whether that consumer took the copy.
 //
 // A copy whose session has a cached record that is not past the gone horizon, and whose consumer
 // that record says holds the copy (session.SessionEntry.ConsumerHoldsStored), is held for that
@@ -428,13 +440,15 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 //
 // Every other copy is acknowledged with no count when the cached interest row names another
 // listener, which decides it itself (session.AgentOwnedElsewhere), and delivered otherwise, to
-// agentSubjectDelivery, which reads the session bucket itself, since this cache trails it.
+// agentSubjectDelivery, which reads the session bucket itself, since this cache trails it. A row
+// with no topics, which an emptying removal leaves, names no listener (store.Interest.Owner).
 func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
 	if heldForConsumer {
 		return durableHoldForConsumer, 0
 	}
 	interest, cached := cfg.registry.CachedInterest(sessionID)
-	ours := !cached || interest.MachineID == "" || interest.MachineID == cfg.machineID
+	owner := interest.Owner()
+	ours := !cached || owner == "" || owner == cfg.machineID
 	if entry, state := cfg.sessions.Lookup(sessionID); notGone(state) {
 		if ours && entry.ConsumerHoldsStored(storedSeq) && readsSessionConsumers(cfg) {
 			return durableHoldForConsumer, 0
@@ -448,6 +462,9 @@ func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID stri
 }
 
 func agentSubjectSession(subject string) string {
+	if form, ok := contracts.PerSessionFormOf(subject); ok {
+		return form.Session
+	}
 	if twin, ok := contracts.LegacyTwin(subject); ok {
 		subject = twin
 	}

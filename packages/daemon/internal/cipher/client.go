@@ -7,9 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -57,9 +55,10 @@ type Client struct {
 	URL             string
 	HTTP            *http.Client
 	TokenFile       string
+	Service         string
 	Log             *slog.Logger
-	MachineLauncher func(context.Context) (string, *ecdsa.PrivateKey, error)
 	Machine         MachineIdentity
+	MachineLauncher func(context.Context) (string, *ecdsa.PrivateKey, error)
 
 	state             atomic.Pointer[loginState]
 	changed           chan struct{}
@@ -124,6 +123,8 @@ type APIError struct {
 	Status  int
 	Code    string
 	Message string
+
+	beforeProof bool
 }
 
 func (e *APIError) Error() string {
@@ -172,7 +173,7 @@ func (c *Client) Login(ctx context.Context) (time.Time, error) {
 		return time.Time{}, err
 	}
 	c.state.Store(&loginState{cred: cred})
-	c.log().Info("agent-secrets: logged in with the daemon's ServiceAccount token", "expires_at", cred.expires.UTC().Format(time.RFC3339))
+	c.log().Info("agent-secrets: logged in with the daemon's ServiceAccount token", "service", c.loginService(), "expires_at", cred.expires.UTC().Format(time.RFC3339))
 	return cred.expires, nil
 }
 
@@ -191,7 +192,8 @@ func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 		return nil, fmt.Errorf("agent-secrets login: generate key: %w", err)
 	}
 	now, issued := time.Now(), c.clockOrReal().Now()
-	request, err := signRequestObject(key, c.URL, launcherService, now)
+	service := c.loginService()
+	request, err := signRequestObject(key, c.URL, service, now)
 	if err != nil {
 		return nil, fmt.Errorf("agent-secrets login: sign request object: %w", err)
 	}
@@ -216,6 +218,13 @@ func (c *Client) tokenLogin(ctx context.Context) (*credential, error) {
 		return nil, fmt.Errorf("broker answered %d with no credential_id or no expires_at", status)
 	}
 	return &credential{key: key, id: answer.CredentialID, expires: answer.ExpiresAt, renewAt: issued.Add(answer.ExpiresAt.Sub(issued) / 2)}, nil
+}
+
+func (c *Client) loginService() string {
+	if c.Service != "" {
+		return c.Service
+	}
+	return launcherService
 }
 
 func unansweredLogin(ctx context.Context, err error) error {
@@ -317,7 +326,7 @@ func (c *Client) keepLoggedIn(ctx context.Context, retry loginRetry, retryAt tim
 func (c *Client) retryAfter(ctx context.Context, retry *loginRetry, err error) time.Time {
 	class, wait := retry.failed(err)
 	if ctx.Err() == nil {
-		c.log().Error("agent-secrets: the token login failed; retrying",
+		c.log().Error("agent-secrets: the token login failed; retrying", "service", c.loginService(),
 			"class", string(class), "schedule", class.schedule(), "retry_in", wait, "error", err)
 	}
 	return c.clockOrReal().Now().Add(wait)
@@ -414,40 +423,49 @@ func (c *Client) Enroll(ctx context.Context, e PodEnrollment) (Enrollment, error
 	return Enrollment{ID: answer.EnrollmentID, LeaseExpires: answer.LeaseExpiresAt}, nil
 }
 
-// EnrollTmux creates a key for one launch. Only the public thumbprint goes to
-// the broker, and the returned private key is for this enrollment alone.
-func (c *Client) EnrollTmux(ctx context.Context, claim string, generation int64) (string, []byte, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return "", nil, err
-	}
-	jkt, err := PublicKeyThumbprint(&key.PublicKey)
-	if err != nil {
-		return "", nil, err
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		return "", nil, err
-	}
+// EnrollTmux binds a launch's public key to the daemon's signed enrollment.
+func (c *Client) EnrollTmux(ctx context.Context, claim string, generation int64, thumbprint string) (string, error) {
 	body := struct {
 		Kind       string `json:"kind"`
 		RuntimeID  string `json:"runtime_id"`
 		Claim      string `json:"claim"`
 		Thumbprint string `json:"thumbprint"`
 		Generation int64  `json:"generation"`
-	}{"tmux", claim, claim, jkt, generation}
+	}{"tmux", claim, claim, thumbprint, generation}
 	status, raw, cut, err := c.doProof(ctx, http.MethodPost, enrollmentsPath, body, answerBytes)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	if status != http.StatusCreated && status != http.StatusOK {
-		return "", nil, refusal(status, raw, cut)
+		return "", refusal(status, raw, cut)
 	}
 	var answer enrollmentAnswer
 	if cut || json.Unmarshal(raw, &answer) != nil || answer.EnrollmentID == "" {
-		return "", nil, errors.New("the broker did not return the tmux enrollment id")
+		return "", errors.New("the broker did not return the tmux enrollment id")
 	}
-	return answer.EnrollmentID, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), nil
+	return answer.EnrollmentID, nil
+}
+
+// GitHubUnreachable reports a dial failure to Cipher, using its public health
+// route only when no launcher proof was available to send the original request.
+func (c *Client) GitHubUnreachable(ctx context.Context, cause error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	var api *APIError
+	if errors.As(cause, &api) && api.beforeProof {
+		probing, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		_, _, _, _, cause = c.do(probing, http.MethodGet, "/healthz", nil, answerBytes, nil)
+	}
+	var transport *url.Error
+	var op *net.OpError
+	if !errors.As(cause, &transport) || !errors.As(transport.Err, &op) || op.Op != "dial" || !strings.HasPrefix(op.Net, "tcp") {
+		return false
+	}
+	destination, err := url.Parse(transport.URL)
+	broker, brokerErr := url.Parse(c.URL)
+	return err == nil && brokerErr == nil && destination.Scheme == broker.Scheme && destination.Host == broker.Host
 }
 
 // GitHubRoleStep recovers the broker's previous step, including an ended step.
@@ -707,27 +725,21 @@ func (c *Client) doProof(ctx context.Context, method, path string, body any, lim
 			return 0, nil, false, err
 		}
 	}
+	cred := c.snapshot().cred
 	if c.MachineLauncher != nil {
 		id, key, err := c.MachineLauncher(ctx)
 		if err != nil {
 			return 0, nil, false, err
 		}
 		if id == "" || key == nil {
-			return 0, nil, false, errors.New("the broker did not issue a launcher credential to this daemon")
+			return 0, nil, false, errors.New("Cipher did not issue a daemon launcher credential")
 		}
-		proof, err := signLauncherProof(key, id, method, c.URL+path, time.Now())
-		if err != nil {
-			return 0, nil, false, err
-		}
-		status, _, raw, cut, err := c.do(ctx, method, path, body, limit, func(req *http.Request) {
-			req.Header.Set("Proof", proof)
-		})
-		return status, raw, cut, err
-	}
-	cred := c.snapshot().cred
-	if !cred.live(c.clockOrReal().Now()) {
+		cred = &credential{id: id, key: key}
+	} else if !cred.live(c.clockOrReal().Now()) {
 		c.wake()
-		return 0, nil, false, c.noCredentialError()
+		unavailable := c.noCredentialError()
+		unavailable.beforeProof = true
+		return 0, nil, false, unavailable
 	}
 	proof, err := signLauncherProof(cred.key, cred.id, method, c.URL+path, time.Now())
 	if err != nil {
@@ -739,7 +751,7 @@ func (c *Client) doProof(ctx context.Context, method, path string, body any, lim
 	if err != nil {
 		return 0, nil, false, err
 	}
-	if status == http.StatusUnauthorized {
+	if status == http.StatusUnauthorized && c.MachineLauncher == nil {
 		c.update(func(cur loginState) (loginState, bool) {
 			return loginState{failure: "the broker refused the daemon's launcher credential; logging in again"}, cur.cred == cred
 		})
@@ -833,7 +845,7 @@ func (e *brokerUnavailableError) Error() string { return e.err.Error() }
 
 func (e *brokerUnavailableError) Unwrap() error { return e.err }
 
-func (c *Client) noCredentialError() error {
+func (c *Client) noCredentialError() *APIError {
 	state := c.LoginStatus()
 	message := "no token login yet"
 	switch state.State {

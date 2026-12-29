@@ -12,8 +12,9 @@ import (
 )
 
 type Send struct {
-	Delivery string
-	ID       string
+	Delivery   string
+	ID         string
+	TaskLaunch *claim.TaskLaunch
 }
 
 const SendSeparator = "."
@@ -50,6 +51,8 @@ func RefusalReason(err error) string {
 
 var ErrTokenRefused = errors.New("runtime: the shim did not read its projected token")
 
+var ErrGitHubCipherUnreachable = errors.New("the worker's Cipher GitHub endpoint cannot be reached before sending a request")
+
 const UnpushedReadTimeout = 5 * time.Minute
 
 const CompactTimeout = 10 * time.Minute
@@ -62,11 +65,14 @@ type Conn interface {
 	WorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (WorkspaceWork, error)
 	ReadUnpushed(ctx context.Context, read UnpushedRead, timeout time.Duration) (UnpushedWork, error)
 	AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error
-	SupportsGitHubRoleStep() bool
-	GitHubSessionStep(ctx context.Context, enrollmentID, stepID string, active bool) error
 	AgentSecretsToken(ctx context.Context) (string, error)
 	ModelTotals(ctx context.Context) (LaunchTotals, error)
 	Sequence() uint64
+}
+
+type TaskScopeConn interface {
+	TaskScopePeer() (pid int, generation uint64, err error)
+	TaskScopeEnded(context.Context) bool
 }
 
 type Conns interface {

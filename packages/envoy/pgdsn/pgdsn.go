@@ -3,13 +3,16 @@ package pgdsn
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -21,6 +24,10 @@ func Refusal(setting, dsn string) error {
 			" part of its user name, password or database name as its host, port, database or query and prints it;"+
 			" write each \"@\" in a password, a user name or a query value other than a database name as %%40, and a \"/\" in a"+
 			" password as %%2F; a database name holds no \"@\"", setting)
+	case queryPasswordHoldsAt:
+		return fmt.Errorf("%s cannot be read: its first \"@\" follows a password in its query, so Postgres reads all before that"+
+			" \"@\" as the user name and password and the rest of the password as the host, and"+
+			" prints it; write each \"@\" in a password as %%40, and a \"?\" in a user name or password as %%3F", setting)
 	case schemeMistyped:
 		return fmt.Errorf("%s cannot be read: it names the postgres scheme but does not begin with postgres:// or postgresql://"+
 			" in lower case, with nothing before it, so Postgres would read it as one keyword setting and can print it whole;"+
@@ -62,6 +69,7 @@ type refusal int
 const (
 	kept refusal = iota
 	atPast
+	queryPasswordHoldsAt
 	schemeMistyped
 	keyMalformed
 	queryKeyMalformed
@@ -76,6 +84,9 @@ func refusalOf(dsn string) refusal {
 	if _, _, _, isURL := cutURL(dsn); isURL {
 		if atPastUserinfo(dsn) {
 			return atPast
+		}
+		if queryPasswordInUserinfo(dsn) {
+			return queryPasswordHoldsAt
 		}
 		settings := urlSettings(dsn)
 		for _, setting := range settings {
@@ -247,6 +258,17 @@ func urlDecoded(part string) string {
 	return part
 }
 
+func queryPasswordInUserinfo(dsn string) bool {
+	userinfo, _, _, _ := cutURL(dsn)
+	_, query, _ := strings.Cut(userinfo, "?")
+	for pair := range strings.SplitSeq(query, "&") {
+		if key, _, valued := strings.Cut(pair, "="); valued && isPasswordKey(urlDecoded(key)) {
+			return true
+		}
+	}
+	return false
+}
+
 func atPastUserinfo(dsn string) bool {
 	_, _, rest, isURL := cutURL(dsn)
 	return isURL && strings.Contains(rest, "@")
@@ -304,6 +326,157 @@ func URLHasPassword(dsn string) bool {
 	return false
 }
 
+// WithoutPassword is dsn, a postgres:// or postgresql:// URL, without its password, and the
+// password libpq would read from it, percent-decoded; given is false where it holds none. It
+// refuses a URL whose password PGPASSWORD cannot carry with the connection unchanged: one that also
+// names a service, whose profile's password wins over PGPASSWORD, one where the password holds
+// the only "/" before a later raw "@", which libpq would then read as the end of the user name, and
+// one libpq refuses for the password's own text or for an empty query parameter, which would connect
+// once the password is out. An error prints nothing of the URL. scripts/lib/pg-url.sh, the repository's
+// scripts/search-measure/pg.py and packages/dispatch/e2e/pg-url.ts hold the same rules, and
+// scripts/fixtures/pg-url.json is the corpus all four are tested on.
+func WithoutPassword(dsn string) (bare, password string, given bool, err error) {
+	userinfo, hasUserinfo, location, isURL := cutURL(dsn)
+	if !isURL {
+		return urlRefused("it is not a postgres:// or postgresql:// URL")
+	}
+	scheme, afterScheme, _ := strings.Cut(dsn, "://")
+	beforeQuery, _, _ := strings.Cut(afterScheme, "?")
+	if _, path, slashed := strings.Cut(beforeQuery, "/"); slashed && strings.Contains(path, "@") {
+		return urlRefused("an @ sits between the first / and the ?")
+	}
+	user := ""
+	if hasUserinfo {
+		name, encoded, _ := strings.Cut(userinfo, ":")
+		if query := strings.IndexByte(userinfo, '?'); query >= 0 &&
+			(strings.Contains(name, "?") || strings.ContainsAny(userinfo[query+1:], "=&")) {
+			return urlRefused("a raw ? before @ makes the user information ambiguous; encode it as %3F")
+		}
+		user = userinfo + "@"
+		if encoded != "" {
+			if strings.Contains(strings.Trim(encoded, " "), " ") {
+				return urlRefused("its password holds an interior raw space; encode it as %20")
+			}
+			decoded, ok := libpqDecoded(encoded)
+			if !ok {
+				return urlRefused("its password holds a % that starts no %XX escape, or %00")
+			}
+			password, given, user = decoded, true, name+"@"
+		}
+	}
+	hosts := location
+	if end := strings.IndexAny(location, "/?"); end >= 0 {
+		hosts = location[:end]
+	}
+	if strings.Contains(hosts, "@") {
+		return urlRefused("a host holds a raw @")
+	}
+	tail := location
+	for {
+		if after, bracketed := strings.CutPrefix(tail, "["); bracketed {
+			_, past, closed := strings.Cut(after, "]")
+			if !closed {
+				return urlRefused("a host's [ has no ]")
+			}
+			tail = past
+		} else if end := strings.IndexAny(tail, ":/?,"); end >= 0 {
+			tail = tail[end:]
+		} else {
+			tail = ""
+		}
+		if port, ported := strings.CutPrefix(tail, ":"); ported {
+			tail = ""
+			if end := strings.IndexAny(port, "/?,"); end >= 0 {
+				tail = port[end:]
+			}
+		}
+		next, more := strings.CutPrefix(tail, ",")
+		if !more {
+			break
+		}
+		tail = next
+	}
+	if tail != "" && tail[0] != '/' && tail[0] != '?' {
+		return urlRefused("a host's ] is followed by something other than :, /, ? or ,")
+	}
+	if strings.HasPrefix(tail, "/") {
+		if at := strings.IndexByte(tail, '?'); at >= 0 {
+			tail = tail[at:]
+		} else {
+			tail = ""
+		}
+	}
+	head := location[:len(location)-len(tail)]
+	service := false
+	if query, asked := strings.CutPrefix(tail, "?"); asked {
+		var kept []string
+		removed := false
+		for _, param := range strings.Split(query, "&") {
+			key, value, valued := strings.Cut(param, "=")
+			name, ok := libpqDecoded(key)
+			service = service || valued && ok && name == "service"
+			if valued && ok && name == "sslpassword" {
+				return urlRefused("sslpassword cannot be passed separately from the URL")
+			}
+			if !valued || !ok || name != "password" {
+				kept = append(kept, param)
+				continue
+			}
+			if strings.Contains(value, "=") {
+				return urlRefused("its query string's password holds a raw =; encode it as %3D")
+			}
+			if strings.Contains(strings.Trim(value, " "), " ") {
+				return urlRefused("its query string's password holds an interior raw space; encode it as %20")
+			}
+			decoded, ok := libpqDecoded(value)
+			if !ok {
+				return urlRefused("its query string's password holds a % that starts no %XX escape, or %00")
+			}
+			password, given, removed = decoded, true, true
+		}
+		if removed {
+			if strings.HasPrefix(query, "&") || strings.Contains(query, "&&") {
+				return urlRefused("its query string holds an empty parameter")
+			}
+			tail = ""
+			if len(kept) > 0 {
+				tail = "?" + strings.Join(kept, "&")
+			}
+		}
+	}
+	if given && service {
+		return urlRefused("a URL password and a service cannot be used together")
+	}
+	bare = scheme + "://" + user + head + tail
+	_, bareHasUserinfo, bareLocation, _ := cutURL(bare)
+	if bareHasUserinfo != hasUserinfo || bareLocation != head+tail {
+		return urlRefused("removing its password changes its authority")
+	}
+	return bare, password, given, nil
+}
+
+func libpqDecoded(text string) (string, bool) {
+	text = strings.Trim(text, " ")
+	decoded, err := url.PathUnescape(text)
+	if err != nil || strings.Contains(decoded, "\x00") {
+		return "", false
+	}
+	return decoded, true
+}
+
+func urlRefused(fault string) (bare, password string, given bool, err error) {
+	return "", "", false, errors.New("refused a Postgres URL: " + fault + " (the URL is not printed)")
+}
+
+// SetRuntimeParam sets a server setting in a connection's startup parameters, after it deletes every
+// key that names the same setting in another letter case: PostgreSQL reads setting names without
+// regard to case, so a key a DSN spelled differently would otherwise reach the server beside this
+// one, and the value the server keeps would depend on map order.
+func SetRuntimeParam(params map[string]string, name, value string) {
+	maps.DeleteFunc(params, func(key, _ string) bool { return strings.EqualFold(key, name) })
+	params[name] = value
+}
+
 func ConnectError(setting, dsn string, err error) error {
 	var unparsed *pgconn.ParseConfigError
 	switch {
@@ -313,7 +486,11 @@ func ConnectError(setting, dsn string, err error) error {
 		return &connectError{text: "connect to Postgres: " + setting + " cannot be parsed as a Postgres DSN; the driver's error is not printed, since it quotes the DSN", err: err}
 	}
 	address, password := target(dsn)
-	return &connectError{text: fmt.Sprintf("connect to Postgres at %s: %s", address, redactPassword(err.Error(), append(dsnSecrets(dsn), password))), err: err}
+	secrets := append(dsnSecrets(dsn), password)
+	if slices.ContainsFunc(secrets, func(secret string) bool { return !utf8.ValidString(secret) }) {
+		return &connectError{text: "connect to Postgres at " + address + ": the driver's error is not printed: the password of this connection is not valid UTF-8, so it cannot be masked there; if " + setting + " is a URL that holds it, write its \"%\" as %25", err: err}
+	}
+	return &connectError{text: fmt.Sprintf("connect to Postgres at %s: %s", address, redactPassword(err.Error(), secrets)), err: err}
 }
 
 const spilledAddress = "the configured Postgres"

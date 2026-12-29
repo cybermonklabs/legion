@@ -34,6 +34,7 @@ func writerJS(t *testing.T, conn *natsgo.Conn) natsgo.JetStreamContext {
 }
 
 func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -123,6 +124,7 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 }
 
 func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
@@ -148,6 +150,7 @@ func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -174,8 +177,9 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	}{
 		{"no record", "40", func(string) error { return nil }, false, false},
 		{"a check run", "41", func(sha string) error {
-			return store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "41", SHA: sha, CheckName: "build",
+			_, err := store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "41", SHA: sha, CheckName: "build",
 				CheckRunID: 7, Status: "completed", Conclusion: "success", ObservedAt: "2026-09-07T03:01:00Z"})
+			return err
 		}, true, true},
 		{"a commit status alone", "42", func(sha string) error {
 			_, err := writer.RecordStatus(ctx, contracts.StatusObservation{Owner: owner, Repo: repo, Number: "42", SHA: sha,
@@ -183,16 +187,20 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 			return err
 		}, false, false},
 		{"a completed suite that holds nothing", "43", func(sha string) error {
-			return store.RecordSuite(ctx, suite("43", sha, "15368", "success", true))
+			_, err := store.RecordSuite(ctx, suite("43", sha, "15368", "success", true))
+			return err
 		}, false, true},
 		{"GitHub Actions' suite of a fork waiting for approval", "44", func(sha string) error {
-			return store.RecordSuite(ctx, suite("44", sha, "15368", "action_required", true))
+			_, err := store.RecordSuite(ctx, suite("44", sha, "15368", "action_required", true))
+			return err
 		}, true, true},
 		{"another App's action_required suite", "45", func(sha string) error {
-			return store.RecordSuite(ctx, suite("45", sha, "777", "action_required", true))
+			_, err := store.RecordSuite(ctx, suite("45", sha, "777", "action_required", true))
+			return err
 		}, false, true},
 		{"GitHub Actions' action_required suite that lists its pull request", "46", func(sha string) error {
-			return store.RecordSuite(ctx, suite("46", sha, "15368", "action_required", false))
+			_, err := store.RecordSuite(ctx, suite("46", sha, "15368", "action_required", false))
+			return err
 		}, false, true},
 		{"a record that overflowed", "47", func(sha string) error {
 			runs := make([]contracts.CIObservation, 0, 200)
@@ -212,7 +220,7 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 			return err
 		}, false, false},
 		{"a read of a head written into a record a webhook wrote", "49", func(sha string) error {
-			if err := store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "49", SHA: sha, CheckName: "build",
+			if _, err := store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "49", SHA: sha, CheckName: "build",
 				CheckRunID: 9, Status: "in_progress", ObservedAt: "2026-11-30T05:32:00Z"}); err != nil {
 				return err
 			}
@@ -250,15 +258,71 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// A head that a marked record of a finished run carries under one spelling of its repository's
+// name is answered carried with AskedWaits where the record under the asked spelling holds an older
+// run of the check still running and no webhook marked it, as a read written under that spelling
+// leaves it: only the other spelling's record carries the head, and the listener asks no read of
+// this one. Where a webhook marked the asked record, which then carries the head itself, or the
+// bucket holds no record under the asked spelling, it is answered carried without AskedWaits. The
+// control is a CarriesHead that never sets AskedWaits.
+func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, uri := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("bus connect: %v", err)
+	}
+	defer client.Close()
+	store := openListener(t, client.Conn)
+	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	if err != nil {
+		t.Fatalf("open the writer: %v", err)
+	}
+	const owner, repo = "example-org", "example-repo"
+	build := func(owner, repo, number string, id uint64, status, conclusion string) contracts.CIObservation {
+		return contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: fmt.Sprintf("%040s", number), CheckName: "build",
+			CheckRunID: id, Status: status, Conclusion: conclusion, ObservedAt: "2026-12-01T09:00:00Z"}
+	}
+	for _, c := range []struct {
+		name   string
+		number string
+		write  func(running contracts.CIObservation) error
+		want   bool
+	}{
+		{"an asked record no webhook marked", "60", func(running contracts.CIObservation) error {
+			_, err := writer.RecordRuns(ctx, []contracts.CIObservation{running})
+			return err
+		}, true},
+		{"an asked record a webhook marked", "61", func(running contracts.CIObservation) error {
+			_, err := store.Record(ctx, running)
+			return err
+		}, false},
+		{"no asked record", "62", func(contracts.CIObservation) error { return nil }, false},
+	} {
+		if _, err := store.Record(ctx, build("Example-Org", "Example-Repo", c.number, 8, "completed", "success")); err != nil {
+			t.Fatalf("%s: record the other spelling's finished run as a webhook: %v", c.name, err)
+		}
+		running := build(owner, repo, c.number, 7, "in_progress", "")
+		if err := c.write(running); err != nil {
+			t.Fatalf("%s: record the asked spelling's running run: %v", c.name, err)
+		}
+		carriage, err := writer.CarriesHead(owner, repo, c.number, running.SHA)
+		if err != nil || !carriage.Carried || carriage.AskedWaits != c.want {
+			t.Fatalf("%s: CarriesHead = %+v (%v), want carried, AskedWaits %t", c.name, carriage, err, c.want)
+		}
+	}
+}
+
 func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	listener := testnats.Connect(t, uri)
 	store := openListener(t, listener)
 	t.Cleanup(store.StopWatch)
 	const owner, repo, number = "example-org", "example-repo", "51"
 	sha := fmt.Sprintf("%040s", number)
-	if err := store.Record(testnats.Context(t), contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha, CheckName: "build",
+	if _, err := store.Record(testnats.Context(t), contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha, CheckName: "build",
 		CheckRunID: 11, Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"}); err != nil {
 		t.Fatalf("record the head's check run as a webhook: %v", err)
 	}
@@ -266,11 +330,8 @@ func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
 	direct := testnats.StartUnansweredRelayOn(t, leader.URL(),
 		"$JS.API.DIRECT.GET.KV_"+bus.CIStateBucket+".$KV."+bus.CIStateBucket+"."+cistore.Key(owner, repo, number, sha))
 	conn := testnats.Connect(t, direct.URL())
-	js, err := conn.JetStream(natsgo.MaxWait(bus.RequestTimeout))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	writer, err := cistore.OpenWriter(conn, js, logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
+	fake := clocktest.New(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+	writer, err := cistore.OpenWriter(conn, writerJS(t, conn), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(fake))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
@@ -280,28 +341,44 @@ func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
 	type answer struct {
 		carriage cistore.Carriage
 		err      error
-		took     time.Duration
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		began := time.Now()
 		carriage, err := writer.CarriesHead(owner, repo, number, sha)
-		answered <- answer{carriage, err, time.Since(began)}
+		answered <- answer{carriage, err}
 	}()
-	got := testwait.Receive(t, "CarriesHead to end its unanswered read of the record", answered)
-	if got.took >= bus.RequestTimeout {
-		t.Fatalf("CarriesHead took %s over a read the bucket never answers (%v), want it ended within RecordWait, %s, not a read's RequestTimeout, %s",
-			got.took, got.err, cistore.RecordWait, bus.RequestTimeout)
+	testwait.Until(t, "a read of the record to reach an unanswered relay", func() (int, bool) {
+		sent := leader.Sent() + direct.Sent()
+		return sent, sent > 0
+	})
+	end := fake.Now().Add(cistore.RecordWait)
+	fake.Set(end.Add(-time.Nanosecond))
+	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(end) {
+		t.Fatalf("CarriesHead's deadline just before RecordWait = %v, want only %s", armed, end)
 	}
+	select {
+	case got := <-answered:
+		t.Fatalf("CarriesHead answered %+v before RecordWait", got)
+	default:
+	}
+	fake.Set(end)
+	got := testwait.Receive(t, "CarriesHead to end its unanswered read of the record", answered)
 	if !errors.Is(got.err, context.DeadlineExceeded) || got.carriage != (cistore.Carriage{}) {
 		t.Fatalf("CarriesHead over a read the bucket never answers = %+v (%v), want nothing carried and RecordWait's context.DeadlineExceeded", got.carriage, got.err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the writer before counting reads: %v", err)
 	}
 	if sent := leader.Sent(); sent != 1 {
 		t.Fatalf("the record was read %d times from the stream's leader, want once", sent)
 	}
+	if sent := direct.Sent(); sent != 0 {
+		t.Fatalf("the record was read %d times from any copy, want no direct reads", sent)
+	}
 }
 
 func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -358,6 +435,7 @@ func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))

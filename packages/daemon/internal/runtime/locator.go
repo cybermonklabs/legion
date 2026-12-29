@@ -13,12 +13,13 @@ const (
 )
 
 type Locator struct {
-	Runtime            string          `json:"runtime"`
-	Claim              claim.Token     `json:"claim"`
-	Incarnation        string          `json:"incarnation"`
-	Tmux               *TmuxLocator    `json:"tmux,omitempty"`
-	Sandbox            *SandboxLocator `json:"sandbox,omitempty"`
-	GitHubEnrollmentID string          `json:"github_enrollment_id,omitempty"`
+	Runtime                    string          `json:"runtime"`
+	Claim                      claim.Token     `json:"claim"`
+	Incarnation                string          `json:"incarnation"`
+	Tmux                       *TmuxLocator    `json:"tmux,omitempty"`
+	Sandbox                    *SandboxLocator `json:"sandbox,omitempty"`
+	GitHubEnrollmentID         string          `json:"githubEnrollmentId,omitempty"`
+	GitHubEnrollmentThumbprint string          `json:"githubEnrollmentThumbprint,omitempty"`
 }
 
 type TmuxLocator struct {
@@ -27,11 +28,12 @@ type TmuxLocator struct {
 }
 
 type SandboxLocator struct {
-	Namespace  string `json:"namespace"`
-	Name       string `json:"name"`
-	PodUID     string `json:"podUid"`
-	Container  string `json:"container"`
-	Generation uint64 `json:"generation"`
+	Namespace      string `json:"namespace"`
+	Name           string `json:"name"`
+	PodUID         string `json:"podUid"`
+	Container      string `json:"container"`
+	Generation     uint64 `json:"generation"`
+	TaskRepository string `json:"taskRepository,omitempty"`
 }
 
 const (

@@ -21,9 +21,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
 func newRigRuntime(first, second runtime.Runtime, moment claim.Token) *rigRuntime {
@@ -387,6 +390,15 @@ func passAtHead(d rigDispatch, issue, head string, passes []string) error {
 	return nil
 }
 
+func rigPaneGH(stateDir, runDir string) error {
+	gh := filepath.Join(workerbin.LauncherDir(stateDir), "gh")
+	script := "#!/bin/sh\nexec " + shellprefix.Literal(filepath.Join(runDir, "bin", "gh")) + " \"$@\"\n"
+	if err := execfile.Write(gh, []byte(script), 0o755); err != nil {
+		return fmt.Errorf("make the pane's gh the rig's stand-in: %w", err)
+	}
+	return nil
+}
+
 type rigRuntime struct {
 	first, second runtime.Runtime
 	moment        claim.Token
@@ -436,8 +448,8 @@ func (r *rigRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec run
 	return r.launch(spec.Claim, rt, func() (runtime.Locator, error) { return rt.Resume(ctx, prev, spec) })
 }
 
-func (r *rigRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
-	return r.holder(loc.Claim).Suspend(ctx, loc)
+func (r *rigRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
+	return r.holder(loc.Claim).Stop(ctx, loc)
 }
 
 func (r *rigRuntime) Release(ctx context.Context, k runtime.Known) error {

@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -42,7 +41,7 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 }
 
 func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervise.Claim, trigger string) {
-	noInstall := noPluginInstall(s.cfg)
+	noInstall := noPluginInstallWithAdmission(s.cfg, s.plan.codexIssues)
 	parked, refreshes := s.parkedWakes()
 	s.refreshGate.Correct(refreshes)
 	refused := 0
@@ -117,22 +116,11 @@ func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
 	return parked, refreshes
 }
 
-func (s *supervision) replayPendingTmuxStops(ctx context.Context) {
-	rt, ok := s.runtime.(*tmux.Runtime)
-	if !ok || s.supervisor.store == nil {
-		return
-	}
-	if err := rt.ReplayPendingTmuxStops(ctx, s.plan.project, s.supervisor.store); err != nil && ctx.Err() == nil {
-		s.log.Warn("retrying recorded tmux stops", "error", err)
-	}
-}
-
 func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
-	s.replayPendingTmuxStops(ctx)
 	for attempt := 1; attempt <= bootOrphanReconcileAttempts; attempt++ {
 		claims, err := s.supervisor.LiveClaims(ctx)
 		if err == nil {
-			err = s.runtime.ReconcileOrphans(ctx, knownClaims(claims), 0)
+			err = s.runtime.ReconcileOrphans(ctx, knownClaims(claims, nil), 0)
 		}
 		if err == nil {
 			return true
@@ -173,7 +161,7 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 }
 
 func (s *supervision) sweepOnce(ctx context.Context) {
-	claims, err := s.sweepClaims(ctx)
+	claims, unread, err := s.sweepClaims(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("reconcile orphans: read the claims", "error", err)
@@ -181,8 +169,7 @@ func (s *supervision) sweepOnce(ctx context.Context) {
 		return
 	}
 	s.plan.release.sweep(func() {
-		s.replayPendingTmuxStops(ctx)
-		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims), orphanGrace); err != nil && ctx.Err() == nil {
+		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims, unread), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
 		if caches, hasCaches := s.runtime.(runtime.RepositoryCacheSweeper); hasCaches {
@@ -192,7 +179,6 @@ func (s *supervision) sweepOnce(ctx context.Context) {
 		s.refreshStalePlugins(ctx, claims, "sweep")
 		s.reconcilePodUpdates(ctx, claims)
 	})
-	s.backstopStalledTurns(ctx, claims)
 }
 
 func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.RepositoryCacheSweeper) {
@@ -204,16 +190,17 @@ func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.
 	}
 }
 
-func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error) {
+func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, map[claim.Token]bool, error) {
 	live, err := s.supervisor.LiveClaims(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	machines := s.supervisor.supervised()
 	listed := make(map[claim.Token]struct{}, len(live)+len(machines))
 	for _, c := range live {
 		listed[c.Token] = struct{}{}
 	}
+	unread := map[claim.Token]bool{}
 	claims := slices.Grow(live, max(0, len(machines)-len(live)))
 	for _, m := range machines {
 		published := m.Published()
@@ -221,11 +208,12 @@ func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error
 			continue
 		}
 		listed[published.Token] = struct{}{}
+		unread[published.Token] = true
 		claims = append(claims, supervise.Claim{
 			Token: published.Token, Project: published.Project, Tree: published.Tree, Issue: published.Issue,
-			Role: published.Role, Generation: published.Generation, State: supervise.StateRetired,
+			Role: published.Role, Generation: published.Generation, State: supervise.StateQueued,
 		})
 	}
 	slices.SortFunc(claims, func(a, b supervise.Claim) int { return strings.Compare(string(a.Token), string(b.Token)) })
-	return claims, nil
+	return claims, unread, nil
 }

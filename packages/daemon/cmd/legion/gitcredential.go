@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -80,11 +81,13 @@ func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writ
 	var unserved *leakguard.OwnerNotServedError
 	if errors.As(err, &unserved) {
 		if repo, ok := ghroute.ForkRepository(ownersDir, owner, name); ok {
-			source := prepareGitForkRead(ctx, repo, stderr)
-			if source.finish != nil {
-				defer func() { source.finish(status) }()
+			call := ghForkReadRecord(ctx)
+			if call == nil {
+				call = newGhCall(clicmd.EnvironmentOf(ghRoutedEnviron(os.Environ())), stderr)
+				call.kind, call.command = ghKindCredential, "git-credential"
+				defer func() { call.end(status) }()
 			}
-			dir, route, err = forkUpstreamDir(ctx, ownersDir, repo, err, source)
+			dir, route, err = forkUpstreamDir(ctx, call, ownersDir, repo, err)
 		}
 	}
 	if err != nil {

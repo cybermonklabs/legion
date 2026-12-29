@@ -255,10 +255,10 @@ type grantRelease struct {
 func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Set, read releaseReads, grantID, owner, at string) (grantRelease, error) {
 	// The grant's eligibility as it stands under the fence: the row the reads before it found,
 	// still live, still the caller's and still held by the enrollment Dispatch was asked about.
-	var enrollmentID, kind string
+	var enrollmentID string
 	var live bool
-	err := tx.QueryRow(ctx, `select g.enrollment_id, e.kind, `+grantAndEnrollmentLive("g", "e")+` from grants g join enrollments e on e.id=g.enrollment_id where g.id=$1`, grantID).
-		Scan(&enrollmentID, &kind, &live)
+	err := tx.QueryRow(ctx, `select g.enrollment_id, `+grantAndEnrollmentLive("g", "e")+` from grants g join enrollments e on e.id=g.enrollment_id where g.id=$1`, grantID).
+		Scan(&enrollmentID, &live)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return grantRelease{}, ErrGrantNotLive
 	}
@@ -336,7 +336,7 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 			return grantRelease{}, m.endGrant(ctx, tx, grantID, kindNarrowed(g.name, lost))
 		}
 	}
-	if kind == "tmux" || sessionGrantNeedsCheck(set, read.granted) {
+	if read.enr.Kind == "tmux" || sessionGrantNeedsCheck(set, read.granted) {
 		if err := checkGitHubSessionGrant(ctx, tx, set, enrollmentID, read.requestID, read.granted); err != nil {
 			return grantRelease{}, err
 		}
@@ -2196,14 +2196,6 @@ func (m *Machine) reuseLiveGrant(ctx context.Context, principal SessionPrincipal
 		return Request{}, false, nil, err
 	}
 	defer tx.Rollback(ctx)
-	if len(sorted) == 1 && set.SessionPrincipal(sorted[0]) != nil {
-		if err := lockLiveEnrollment(ctx, tx, enr.ID); err != nil {
-			return Request{}, false, nil, err
-		}
-		if err := checkGitHubSessionPrincipal(ctx, tx, set, enr.ID, sorted[0], enr.GitHubRoleStep); err != nil {
-			return Request{}, false, nil, err
-		}
-	}
 	requestID, err := m.reuseUnder(ctx, tx, principal, enr, sorted, query, args, set, target, facts, narrowing, chains)
 	if err := tx.finish(ctx, err); err != nil {
 		return Request{}, false, nil, err
