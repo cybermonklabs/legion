@@ -1,8 +1,9 @@
 import { Popover as BasePopover } from "@base-ui/react/popover";
-import { createContext, useContext, useState } from "react";
+import { createContext, type FocusEvent, useContext, useRef, useState } from "react";
 import { buttonLook } from "./Button";
 import { CONTROL_TARGET } from "./control-size";
 import {
+  focusPanelWithin,
   isInputMethodKey,
   PANEL_MARKER,
   type PortalContainer,
@@ -14,11 +15,15 @@ import {
 import { POPUP_SURFACE } from "./list-row";
 import { usePaletteMark } from "./PaletteScope";
 
-const PopoverFocus = createContext<BasePopover.Popup.Props["finalFocus"]>(undefined);
+const PopoverFocus = createContext<{
+  finalFocus?: BasePopover.Popup.Props["finalFocus"];
+  leave?: (() => void) | undefined;
+}>({});
 
 export type PopoverChangeEventDetails = BasePopover.Root.ChangeEventDetails;
 export type PopoverProps<Payload = unknown> = BasePopover.Root.Props<Payload> & {
   restoreFocusTo?: RestoreFocus;
+  tabLeavesTo?: "next" | "trigger";
 };
 
 export function Popover<Payload = unknown>({
@@ -26,15 +31,21 @@ export function Popover<Payload = unknown>({
   defaultOpen = false,
   onOpenChange,
   restoreFocusTo,
+  tabLeavesTo = "next",
+  actionsRef,
   ...props
 }: PopoverProps<Payload>) {
   const [uncontrolledOpen, setOpen] = useState(defaultOpen);
   const open = controlledOpen ?? uncontrolledOpen;
   const finalFocus = usePopupFinalFocus(open, restoreFocusTo);
+  const ownActions = useRef<BasePopover.Root.Actions | null>(null);
+  const actions = actionsRef ?? ownActions;
+  const leave = tabLeavesTo === "trigger" ? () => actions.current?.close() : undefined;
   return (
-    <PopoverFocus.Provider value={finalFocus}>
+    <PopoverFocus.Provider value={{ finalFocus, leave }}>
       <BasePopover.Root
         {...props}
+        actionsRef={actions}
         open={open}
         onOpenChange={(next, details) => {
           if (details.event instanceof KeyboardEvent && isInputMethodKey(details.event)) {
@@ -106,7 +117,15 @@ export function PopoverPopup({
   ...props
 }: PopoverPopupProps) {
   const placement = usePopupLayer(container);
-  const finalFocus = useContext(PopoverFocus);
+  const { finalFocus, leave } = useContext(PopoverFocus);
+  const leaveByTab = (event: FocusEvent<HTMLElement>) => {
+    const { currentTarget, relatedTarget, target } = event;
+    if (!target.hasAttribute("data-base-ui-focus-guard")) return;
+    if (!(relatedTarget instanceof Node) || !currentTarget.contains(relatedTarget)) return;
+    event.stopPropagation();
+    focusPanelWithin(currentTarget);
+    leave?.();
+  };
   return (
     <BasePopover.Portal container={placement.container} keepMounted={keepMounted}>
       <BasePopover.Positioner
@@ -118,6 +137,7 @@ export function PopoverPopup({
         collisionPadding={8}
         collisionAvoidance={collisionAvoidance}
         className={placement.layer}
+        onFocusCapture={leave && leaveByTab}
       >
         <BasePopover.Popup
           {...props}
