@@ -100,41 +100,6 @@ func TestASilentServerGetsFourReadsByNumberAndEachOnce(t *testing.T) {
 	}
 }
 
-func TestARepeatedReadAsksASilentServerAgainFromOnePlace(t *testing.T) {
-	t.Parallel()
-	client, requests := readsInHand(t)
-	ctx := testwait.Context(t)
-	ended := make(chan error, 1)
-	go func() {
-		exists, err := client.StoredMessageExistsRepeated(ctx, 1)
-		if err == nil && !exists {
-			err = errors.New("the read says that the message is not there")
-		}
-		ended <- err
-	}()
-	testwait.Receive(t, "the first request of the repeated read", requests)
-	again := testwait.Receive(t, "the second request of the repeated read", requests)
-	if number := askedNumber(t, again); number != 1 {
-		t.Fatalf("the second request asks for %d, want 1 again", number)
-	}
-	beside := beginReads(ctx, client, 2, StoredReadsAtOnce)
-	var open []*nats.Msg
-	for range StoredReadsAtOnce - 1 {
-		open = append(open, testwait.Receive(t, "a read beside the repeated one", requests))
-	}
-	for _, request := range append(open, again) {
-		answerRead(t, request)
-	}
-	for range StoredReadsAtOnce - 1 {
-		if err := testwait.Receive(t, "the end of a read beside the repeated one", beside); err != nil {
-			t.Errorf("a read beside the repeated one: %v", err)
-		}
-	}
-	if err := testwait.Receive(t, "the repeated read's end", ended); err != nil {
-		t.Errorf("the repeated read, whose second request was answered: %v", err)
-	}
-}
-
 func TestReadsByNumberAreHeldOnceOneGetsNoAnswerUntilTheyResume(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())

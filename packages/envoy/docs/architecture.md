@@ -1076,14 +1076,20 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
    Under interest retention (`ENVOY_NOTIFICATIONS_RETENTION=interest`) a CI copy also leaves from inside the stream, once every consumer that covers it has acknowledged it or with the last deleted consumer that wanted it.
    The server counts every hole inside the stream in `num_deleted`, whatever made it.
 
-3. With `num_deleted` above 0, the cycle reads again each owed message at or above the first sequence that no read checked since the first sequence or `num_deleted` last changed, with one exact read of its sequence (`bus.Client.StoredMessageExistsRepeated`), within the listener's limit of reads by number ("The expiry walk", below).
+3. With `num_deleted` above 0, the cycle selects owed messages at or above the first sequence whose successful read is not cached since the first sequence or `num_deleted` last changed.
    Reads are shared across sessions by stream and sequence, oldest first, at most 256 a cycle.
-   The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves how many wait: nothing is dropped.
+   `bus.Client.ReadSequencePresence` collects those exact GETs before taking at most one final `STREAM.INFO {"deleted_details":true}` observation for ambiguous not-found candidates.
+   Readable GETs are positive and need no detailed observation.
+   The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves the exact unresolved and unselected count.
 
-4. A not-found answer counts as the removal: one `stream_removed`, and the message leaves both owed gauges and is marked ended, so a late copy counts no second expiry.
-   It does not prove the removal, because the server gives the same answer for a message that it holds and cannot load (`bus.Client.StoredMessageExists`).
-   So `stream_removed` can count a message that the stream still holds.
-   A timeout, a refusal, a reconnect or a malformed answer counts nothing: the message stays queued, and one WARN names the failure.
+4. An exact GET's not-found reply alone proves no removal: the server also returns it for unreadable storage.
+   The final response must name the expected stream and nonempty metadata identity, come from its leader, and hold complete, arithmetically consistent deletion metadata.
+   Only a candidate explicitly deleted or below the final first sequence settles as removed, unless the response lists it in `lost.msgs`.
+   A lost target, an owed target above the final tail, or an in-range target not listed deleted stays unresolved, never cached present.
+   A timeout, refusal, reconnect, cancellation, or invalid final response proves no absence; successful positive results from other reads remain cached.
+   No exact GET or final stream-info request is asked again, so a transport failure stops the batch with its first cause, and an unanswered request holds the batch until its context ends, which is the client's request wait (10 s by default) when the caller sets no deadline.
+   One WARN identifies the first unresolved sequence and cause while the backlog retains all unresolved copies.
+   A proven removal counts one `stream_removed`, leaves both owed gauges, and is marked ended so a late copy counts no second expiry.
 
 5. A new stream identity retires every record of the old stream, with no expiry.
 
@@ -1107,14 +1113,15 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A listener that is not walking reads only the number after the place.
 
 - **How the listener reads the stream by number:** each read of the walk names one sequence and no subject, so the server searches nothing (`bus.Client.StoredMessageAt`, `bus.Client.StoredMessageExists`).
-  These and the presence observer's reads pass one gate for the whole listener: at most 4 are open at once (`bus.StoredReadsAtOnce`), and one starts each millisecond at most, so 1,000 a second in even steps, whether a number holds a message or not.
+  These pass one gate for the whole listener: at most 4 are open at once (`bus.StoredReadsAtOnce`), and one starts each millisecond at most, so 1,000 a second in even steps, whether a number holds a message or not.
   The position of a session without a consumer passes that gate too: it is the session's resume record, read by its subject (`bus.Client.SessionReadFloorInTurn`).
   The server loads one block for it, as for a read by number, and a publish waits for that load in both cases; for this read the server also keeps the store's lock through the load.
   The other readers of that record, such as the create of a consumer and the takeover of a role, pass no gate (`bus.Client.SessionReadFloor`).
   A walk that is behind passes up to 30,000 numbers in a cycle that way.
   A read is sent once, and it keeps its place until the server answers, also where its caller has left.
-  One that gets no answer in 10 s holds back every later read by number until the listener's next presence cycle, since the server can still be at work on it.
-  Only the presence observer, which reads one number at a time, sends its request again: after 1 s, and then after twice as long each time.
+  One that gets no answer in 10 s holds back every later read at this gate until the listener's next presence cycle, since the server can still be at work on it.
+  The presence observer's exact reads do not pass this gate (`bus.Client.ReadSequencePresence`): they go out one after the other once the cycle's walk has ended, so one of them can be open beside the walk's last reads.
+  Dispatch makes the same reads, and nothing there opens the gate again after a read that got no answer.
   A registration makes no such read, so it never waits for the walk.
   All it has for the notice is 1 s (`knownRecordWriteBound`): where that runs out, the registration is answered without what the record holds, one WARN says so, and the session's next registration asks again.
 
@@ -1283,6 +1290,24 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 
 - **Mail that names a session:** a message on a per-session form is owed to the session that it names and to no other, whatever a follow covers, and one under a form's prefix that names no session is owed to nobody, as in delivery (`expiryReach.takes`).
 - **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`bus.LaneMessageRefusal`), a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
+
+Dispatch's interior CI receipt recovery uses the same bus batch proof.
+Its recorded stream epoch and each selected receipt's tail requirement are checked on that same final detailed response before any GitHub repair read or debt claim.
+Processing stops at the first unresolved selected debt without advancing its cursor past that position.
+The independent prefix-recovery path keeps its own coverage proof.
+An unknown receipt alone authorizes no credentials, object request, claim, answer, or recovery-checked mark.
+Once a proven-deleted receipt or independent prefix loss authorizes a canonical object read, its claim may include matching debts through the read-start boundary.
+Only a matching usable answer applied by the CI intake covers those debts.
+For example, proven-deleted sequence 4 can authorize one canonical read at boundary 9 that covers the same object's unreadable sequence-6 debt after intake applies the answer.
+Sequence 6's raw copy remains unknown: canonical coverage proves neither its absence nor its delivery.
+Repository, head, kind, object, context, attempt, raw stream, epoch, and boundary still limit coverage; another object or a debt above the boundary receives none.
+A claim, sent request, failed read, unusable answer, or unpublished answer is not success.
+Canonical recovery does not reconstruct every historical webhook field or promise event-history equivalence.
+
+The detailed response costs O(B + H log H) server work and O(H) deletion-list bytes for B storage blocks and H holes, plus reported lost-data entries.
+There is no hole-count cap, and a client deadline does not bound the server's work constructing the response.
+Each batch owns its final observation; it is not returned for reuse by a later GET or pass.
+The proof establishes membership at that observation, not an anti-rollback guarantee.
 
 ### Gap notices
 
@@ -1640,8 +1665,9 @@ A call through nats.go's legacy KV handle takes no context, so that wait is all 
 `POST /v1/interests/unsubscribe` and `DELETE /v1/sessions/{session_id}` are the exception to "the request's own context": they are a plugin's stop, the hand-back of its role claims and its deregistration, whose caller is most often a process that exits as it sends them, so apiAuth runs each, its broker-token check included, on a context the caller's going does not end (`stopOutlivesItsCaller`, `cmd/listener/apiauth.go`), bounded by its calls' own bounds end to end (`stopRequestBound`), and the claims are freed and the session's record deleted whether or not the caller is still there for the answer (`TestAStopWhoseCallerHungUpIsStillCarriedOut`).
 A call through a bucket's jetstream handle under a context with no deadline waits the owning bus client's request wait, 10 s (`bus.RequestTimeout`, unless the client set `bus.WithRequestWait`; a connection no client owns waits 10 s too), since the bus opens that handle with it as its default timeout (`wrapKeyValue`); the jetstream package's own default would end such a call at 5 s. In production that is the 10 s every store's legacy handle waits.
 Two callers that hold something while they wait have shorter bounds: a broker token's spent-proof create waits up to 3.5 s (`spentProofCreateBound`, `cmd/listener/brokerauth.go`), and each write under Dispatch's `ci-verify` lease waits up to 4 s (`cistore.RecordWait`).
-The CI verify loop starts no new request after 30 s under its lease. An admitted request has a separate 25 s deadline. A request that hits its own deadline backs off; one the pass did not start stays queued without backoff.
-After the pass deadline, the holder waits five seconds after lease cleanup before polling again. The `elapsed` field on `ci verify reached its pass deadline` measures work and cleanup, including lease release.
+The CI verify loop starts no new request after its 30-second admission window, which begins after the read-request listing and verify-placement refresh under its lease; each of those batches has one `cistore.RecordWait` bound. An admitted request has a separate 25 s deadline. A request that hits its own deadline backs off; one the pass did not start stays queued without backoff.
+Verify passes are at least five seconds apart by their start times; a pass that reaches its admission deadline releases the lease and is due again without another cooldown.
+The `elapsed` field on `ci verify reached its pass deadline` measures work and cleanup, including lease release.
 The session reaper's delete and the serial maintenance loops (the interest and role reapers, the known-session touch, the chunk writes) keep the 10 s: they hold no lock or lease a request waits on, and the listener's shutdown still ends each of their writes.
 While NATS reconnects, `bus.BoundedOn` normally waits for the bucket's connection within the same context, since with the reconnect buffer off nats.go refuses every send at once then.
 Calls marked `bus.WithLockHeld`, and every session-consumer request, instead answer an unsent connection loss immediately.

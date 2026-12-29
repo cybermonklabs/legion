@@ -128,7 +128,7 @@ func (c *Client) lastStoredMessageOnce(ctx context.Context, subject string) (Sto
 // older blocks where the subject's newest message was deleted by itself.
 func (c *Client) lastStoredMessageInTurn(ctx context.Context, subject string) (StoredMessage, error) {
 	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "end"}, func() (StoredMessage, error) {
-		message, err := readStoredAt[storedAnswer](ctx, c, lastStoredMessageRequest{LastFor: subject}, 0)
+		message, err := readStoredAt[storedAnswer](ctx, c, lastStoredMessageRequest{LastFor: subject})
 		if err != nil {
 			return StoredMessage{}, err
 		}
@@ -409,8 +409,10 @@ func cutLast(subject string) (before, after string, found bool) {
 // SessionReadFloorInTurn's reads of resume records among them.
 // The stream's leader answers them with one worker for each of its processors, five in production. The same workers
 // answer every other JetStream request, and status requests only once no other request waits, so four leave one free.
-// One place is one request on the server, but for StoredMessageExistsRepeated: a read is sent once, since the server
-// can still work on a request whose answer nobody waits for any more, and a second one would take a second worker.
+// One place is one request on the server: a read is sent once, since the server can still work on a request whose
+// answer nobody waits for any more, and a second one would take a second worker.
+// ReadSequencePresence takes no place. Dispatch calls it too and never calls ResumeStoredReads, so one read without an
+// answer would hold all its later ones.
 const StoredReadsAtOnce = 4
 
 // storedReadStep is the time from the start of one read by number to the start of the next, so a client starts at most
@@ -431,7 +433,7 @@ var (
 func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage, error) {
 	message, err := readStoredAt[storedAnswer](ctx, c, struct {
 		Seq uint64 `json:"seq"`
-	}{Seq: seq}, 0)
+	}{Seq: seq})
 	if err != nil {
 		return StoredMessage{}, err
 	}
@@ -455,25 +457,13 @@ func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage
 // names another sequence or none, ErrStoredReadsHeld, ErrStoredReadUnanswered around the transport's
 // error, NextStoredMessage's transport errors of a request that was not sent, and ctx's error.
 func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, error) {
-	return c.storedMessageExists(ctx, seq, 0)
-}
-
-// StoredMessageExistsRepeated is StoredMessageExists for a caller that reads one number at a time: it asks again each
-// time a wait of leaderReadTry, doubled each time, passes without an answer, so a request that was lost with the
-// stream's leader costs a second. All its requests share one place, so a silent server can get more than
-// StoredReadsAtOnce of them.
-func (c *Client) StoredMessageExistsRepeated(ctx context.Context, seq uint64) (bool, error) {
-	return c.storedMessageExists(ctx, seq, leaderReadTry)
-}
-
-func (c *Client) storedMessageExists(ctx context.Context, seq uint64, again time.Duration) (bool, error) {
 	type sequenceOnly struct {
 		Sequence uint64 `json:"seq"`
 	}
 	stored, err := readStoredAt[sequenceOnly](ctx, c, struct {
 		Seq      uint64 `json:"seq"`
 		NoHeader bool   `json:"no_hdr"`
-	}{Seq: seq, NoHeader: true}, again)
+	}{Seq: seq, NoHeader: true})
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return false, nil
 	}
@@ -498,10 +488,9 @@ func (c *Client) ResumeStoredReads() {
 	}
 }
 
-// readStoredAt sends one read in its turn, and again only where again is not 0, as requestRead does. The request goes
-// on when ctx ends and keeps its place until the server answers it or confirmedWait is over, because the server does
+// readStoredAt sends one read in its turn, and sends it once. The request goes on when ctx ends and keeps its place until the server answers it or confirmedWait is over, because the server does
 // not know that its caller has left.
-func readStoredAt[T any](ctx context.Context, c *Client, request any, again time.Duration) (*T, error) {
+func readStoredAt[T any](ctx context.Context, c *Client, request any) (*T, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
@@ -518,7 +507,7 @@ func readStoredAt[T any](ctx context.Context, c *Client, request any, again time
 		defer c.storedReads.leave()
 		sent, cancel := clock.WithShownTimeout(c.ownClock(), context.WithoutCancel(ctx), c.confirmedWait())
 		defer cancel()
-		reply, err := c.requestRead(sent, storedMessageAPI, body, again)
+		reply, err := c.requestConfirmed(sent, storedMessageAPI, body)
 		if sentUnanswered(sent, err) {
 			c.storedReads.hold()
 			err = fmt.Errorf("%w: %w", ErrStoredReadUnanswered, err)
