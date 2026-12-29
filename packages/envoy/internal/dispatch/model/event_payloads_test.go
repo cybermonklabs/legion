@@ -54,21 +54,31 @@ func TestDeclaredEventPayloadRejectsWrongShape(t *testing.T) {
 
 func TestRoutingPayloadRecordingsKeepNamedTargetsAndQuiet(t *testing.T) {
 	for _, tc := range []struct {
-		kind string
-		raw string
+		kind  string
+		raw   string
 		value any
 	}{
 		{"ask.answered", `{"named_targets":["session:recipient","role:reviewer"]}`, &AskAnsweredEventPayload{}},
 		{"ask.resolved", `{"quiet":true}`, &AskEventPayload{}},
 	} {
-		if err := json.Unmarshal([]byte(tc.raw), tc.value); err != nil { t.Fatal(err) }
+		if err := json.Unmarshal([]byte(tc.raw), tc.value); err != nil {
+			t.Fatal(err)
+		}
 		encoded, err := json.Marshal(tc.value)
-		if err != nil { t.Fatal(err) }
+		if err != nil {
+			t.Fatal(err)
+		}
 		var before, after map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(tc.raw), &before); err != nil { t.Fatal(err) }
-		if err := json.Unmarshal(encoded, &after); err != nil { t.Fatal(err) }
+		if err := json.Unmarshal([]byte(tc.raw), &before); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(encoded, &after); err != nil {
+			t.Fatal(err)
+		}
 		for name, stored := range before {
-			if string(after[name]) != string(stored) { t.Errorf("%s lost routing member %s: %s", tc.kind, name, encoded) }
+			if string(after[name]) != string(stored) {
+				t.Errorf("%s lost routing member %s: %s", tc.kind, name, encoded)
+			}
 		}
 	}
 }
@@ -111,12 +121,20 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 		}
 		if stored, declared := payload.(storedEventPayload); declared {
 			var members map[string]json.RawMessage
-			if err := json.Unmarshal(recorded.Payload, &members); err != nil { t.Fatal(err) }
-			if declaredMembers[recorded.Type] == nil { declaredMembers[recorded.Type] = map[string]bool{} }
+			if err := json.Unmarshal(recorded.Payload, &members); err != nil {
+				t.Fatal(err)
+			}
+			if declaredMembers[recorded.Type] == nil {
+				declaredMembers[recorded.Type] = map[string]bool{}
+			}
 			value, err := json.Marshal(stored.value)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			var roundTrip map[string]json.RawMessage
-			if err := json.Unmarshal(value, &roundTrip); err != nil { t.Fatal(err) }
+			if err := json.Unmarshal(value, &roundTrip); err != nil {
+				t.Fatal(err)
+			}
 			for name, before := range members {
 				declaredMembers[recorded.Type][name] = true
 				if after, exists := roundTrip[name]; !exists || !reflect.DeepEqual(recordedJSON(t, before), recordedJSON(t, after)) {
@@ -127,7 +145,9 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			for index := range shape.NumField() {
 				name, _, _ := strings.Cut(shape.Field(index).Tag.Get("json"), ",")
 				if name != "" && name != "-" {
-					if _, seen := declaredMembers[recorded.Type][name]; !seen { declaredMembers[recorded.Type][name] = false }
+					if _, seen := declaredMembers[recorded.Type][name]; !seen {
+						declaredMembers[recorded.Type][name] = false
+					}
 				}
 			}
 		}
@@ -142,7 +162,9 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 	}
 	for kind, members := range declaredMembers {
 		for name, seen := range members {
-			if !seen { t.Errorf("%s: no recording holds declared member %s", kind, name) }
+			if !seen {
+				t.Errorf("%s: no recording holds declared member %s", kind, name)
+			}
 		}
 	}
 	for kind, recorded := range known {
@@ -157,6 +179,8 @@ func recordedJSON(t *testing.T, raw []byte) any {
 	var value any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	if err := decoder.Decode(&value); err != nil { t.Fatal(err) }
+	if err := decoder.Decode(&value); err != nil {
+		t.Fatal(err)
+	}
 	return value
 }
