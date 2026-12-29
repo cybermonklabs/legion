@@ -852,7 +852,8 @@
 #   cluster.sh tenfold --namespace NS <up's flags except the checker and browser-typing flags>
 #                  (--dump-bucket BUCKET --dump-prefix dumps/<snapshot>/ --dump-stage-gib N [restore's flags]
 #                    [--snapshot | --snapshot-class CLASS] [--hold-before-window] [--take-over RUN] | --from-snapshot NAME
-#                   --private-projects KEYS|none [copy's --multiple, --baseline-*, --title-check-accept, --index-allowance]
+#                   --private-projects KEYS|none [copy's --multiple, --baseline-*, --title-check-accept, --index-allowance,
+#                      --migrate-image]
 #                   | --seed [--seed-multiple 1] [--seed-image REF@sha256:DIGEST]
 #                   | --database cloudsql ... (--recovery-point RFC3339 --build-start RFC3339
 #                     --private-projects KEYS|none [copy's flags] | --reuse-copy copy.json))
@@ -7205,9 +7206,18 @@ copy_check_opts() {
   column="^$column(,$column)*\$"
   [ -z "$COPY_TITLE_CHECK_ACCEPT" ] || [[ $COPY_TITLE_CHECK_ACCEPT =~ $column ]] ||
     die "$cmd: --title-check-accept '$COPY_TITLE_CHECK_ACCEPT' is not a comma-separated list of table.column or schema.table.column, the columns the copy's title check names; it takes no pattern such as '*'"
+  valid image "${OPT[migrate-image]-ghcr.io/x@sha256:$(printf '0%.0s' {1..64})}" ||
+    die "$cmd: --migrate-image '${OPT[migrate-image]}' is not an image reference with its sha256 digest"
   COPY_INDEX_ALLOWANCE=${OPT[index-allowance]:-}
   [ -z "$COPY_INDEX_ALLOWANCE" ] || valid duration "$COPY_INDEX_ALLOWANCE" ||
     die "$cmd: --index-allowance '$COPY_INDEX_ALLOWANCE' is not a duration such as 12h, 90m or 5400s: the time the multiply's work after its last replica may take together: its index builds, the display trees, search_items and the vacuum"
+}
+
+copy_migrate_image() {
+  [ -n "${OPT[migrate-image]:-}" ] || return 0
+  # shellcheck disable=SC2016 # $i is jq's variable
+  state_set '.migrate_image = $i' --arg i "${OPT[migrate-image]}"
+  note "migrate step: from now on the migrate Job runs ${OPT[migrate-image]} (--migrate-image), and every server $(state .images.dispatch)"
 }
 
 copy_snapshot() {
@@ -7340,8 +7350,6 @@ cmd_copy() {
   local private=${OPT[private-projects]:-} resume=false snapshot build_start mix=${OPT[mix]:-} write_from="" write_to=""
   [ -z "${OPT[resume]:-}" ] || resume=true
   copy_check_opts copy false
-  [[ ${OPT[migrate-image]-ghcr.io/x@sha256:$(printf '0%.0s' {1..64})} =~ ^[a-z0-9./_:-]+@sha256:[0-9a-f]{64}$ ]] ||
-    die "copy: --migrate-image '${OPT[migrate-image]}' is not an image reference with its sha256 digest"
   if [ -n "$mix" ]; then
     [ -f "$mix" ] || die "copy: --mix '$mix' is not a file"
     write_from=$(jq -er '.source.from' "$mix") || die "copy: --mix '$mix' holds no source.from"
@@ -7351,11 +7359,7 @@ cmd_copy() {
   fi
   use_run
   require_own_issuer
-  if [ -n "${OPT[migrate-image]:-}" ]; then
-    # shellcheck disable=SC2016 # $i is jq's variable
-    state_set '.migrate_image = $i' --arg i "${OPT[migrate-image]}"
-    note "migrate step: from now on the migrate Job runs ${OPT[migrate-image]} (--migrate-image), and every server $(state .images.dispatch)"
-  fi
+  copy_migrate_image
   snapshot=$(copy_snapshot copy)
   build_start=$(copy_build_start copy)
   trap pg_log_follow_cancel EXIT
@@ -9195,7 +9199,7 @@ reuse_check_complete() {
 
 cmd_tenfold() {
   local args=("$@")
-  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs dump-stage-gib multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name title-check-accept index-allowance take-over snapshot-class snapshot-ends snapshot-ends-reason from-snapshot dump-claim accept-dump accept-dump-reason $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed snapshot hold-before-window" "$@"
+  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs dump-stage-gib multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name title-check-accept index-allowance migrate-image take-over snapshot-class snapshot-ends snapshot-ends-reason from-snapshot dump-claim accept-dump accept-dump-reason $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed snapshot hold-before-window" "$@"
   positional 0 "no positional arguments"
   [ -z "${OPT[snapshot]:-}" ] || OPT[snapshot-class]=${OPT[snapshot-class]:-$SNAPSHOT_CLASS_DEFAULT}
   [ -n "${OPT[snapshot-class]:-}" ] || [ -z "${OPT[snapshot-ends]:-}${OPT[snapshot-ends-reason]:-}" ] ||
@@ -9246,8 +9250,8 @@ cmd_tenfold() {
         [ -z "$recovery" ] || die "tenfold: --recovery-point is for a source no restore loaded; on the copy's Postgres pod the copy reads the restored dump's snapshot"
         [ -z "$build" ] || die "tenfold: --build-start is for a source no restore loaded; on the copy's Postgres pod the restore's start is the start of the copy's build"
         if [ -n "${OPT[from-snapshot]:-}" ]; then
-          [ -z "$bucket$prefix${OPT[dump-claim]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}${OPT[dump-stage-gib]:-}${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private${OPT[source-size-gib]:-}${OPT[claim-multiple]:-}${OPT[pg-volume]:-}${OPT[snapshot-class]:-}" ] ||
-            die "tenfold: --from-snapshot starts from a finished copy, so it takes no flag of the dump, the multiple, the private projects, the claim's size or a new snapshot"
+          [ -z "$bucket$prefix${OPT[dump-claim]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}${OPT[dump-stage-gib]:-}${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private${OPT[source-size-gib]:-}${OPT[claim-multiple]:-}${OPT[pg-volume]:-}${OPT[snapshot-class]:-}${OPT[migrate-image]:-}" ] ||
+            die "tenfold: --from-snapshot starts from a finished copy, so it takes no flag of the dump, the multiple, the private projects, the claim's size, the migrate step's image or a new snapshot"
           valid pod "${OPT[from-snapshot]}" || die "tenfold: --from-snapshot '${OPT[from-snapshot]}' is no name of a VolumeSnapshot"
           OPT[private-projects]=none
           private=none
@@ -9277,8 +9281,8 @@ cmd_tenfold() {
   fi
   if [ -n "$reuse" ]; then
     [ -f "$reuse" ] || die "tenfold: --reuse-copy '$reuse' is not a file"
-    [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery$build${OPT[title-check-accept]:-}${OPT[index-allowance]:-}" ] ||
-      die "tenfold: --reuse-copy takes the place of --multiple, the --baseline-* counts, --private-projects, --recovery-point, --build-start, --title-check-accept and --index-allowance; give one or the other"
+    [ -z "${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private$recovery$build${OPT[title-check-accept]:-}${OPT[index-allowance]:-}${OPT[migrate-image]:-}" ] ||
+      die "tenfold: --reuse-copy takes the place of --multiple, the --baseline-* counts, --private-projects, --recovery-point, --build-start, --title-check-accept, --index-allowance and --migrate-image; give one or the other"
   else
     copy_check_opts tenfold true
     if [ "$database" = cloudsql ]; then
@@ -9338,6 +9342,7 @@ cmd_tenfold() {
       snapshot=$(copy_snapshot tenfold)
       build_start=$(copy_build_start tenfold)
     fi
+    copy_migrate_image
     copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" false "$snapshot" "$build_start" "$write_from" "$write_to" "$(duration_seconds "$duration")"
   fi
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"

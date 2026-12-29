@@ -387,8 +387,10 @@ held_step_run() {
     copy)
       snapshot=$(copy_snapshot tenfold)
       build_start=$(copy_build_start tenfold)
+      copy_migrate_image
       copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" "$( ((tries > 1)) && echo true || echo false)" "$snapshot" "$build_start" \
         "$write_from" "$write_to" "$(duration_seconds "$duration")"
+      held_priorities_vacuum
       state_set '.copy_up = true'
       ;;
     snapshot) snapshot_take "${OPT[snapshot-class]}" "copy-$RUN" ;;
@@ -424,6 +426,11 @@ held_replicas() {
   note "tenfold: the copy's Dispatch runs in this window as $(dispatch_replicas | tr '\n' ' ')"
 }
 
+held_priorities_vacuum() {
+  [ "$(psql_at dispatch "select to_regclass('public.priority_members') is not null")" != t ] ||
+    psql_maintenance dispatch 'vacuum (analyze) public.priority_members' >/dev/null || die "tenfold: vacuuming priority_members after the migrate step failed"
+}
+
 held_copy_up() {
   local file=$RUN_DIR/tmp/held-copy.json
   if [ "$(state '.copy_up == true and .window_open == null')" = true ] && [ -n "$(find_pod dispatch 2>/dev/null)" ]; then return 0; fi
@@ -434,8 +441,7 @@ held_copy_up() {
   kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" >"$file" ||
     die "tenfold: reading the finished copy's record $COPY_DIR/copy.json from the runner failed, so Dispatch was not started"
   reuse_copy_run "$file"
-  [ "$(psql_at dispatch "select to_regclass('public.priority_members') is not null")" != t ] ||
-    psql_maintenance dispatch 'vacuum (analyze) public.priority_members' >/dev/null || die "tenfold: vacuuming priority_members after the migrate step failed"
+  held_priorities_vacuum
   state_set '.copy_up = true'
 }
 

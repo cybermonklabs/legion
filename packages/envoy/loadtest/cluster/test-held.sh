@@ -85,7 +85,7 @@ held_starts() { grep -c "^$1 " "$fake/runner-starts" || true; }
 
 part_tenfold_hold() {
 
-local HELD_FLAGS HELD_PID bad
+local HELD_FLAGS HELD_PID bad migrate_image
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold FAKE_FAST_SLEEP=$replay_fast_sleep
 export "${pod_dsn_env[@]}"
@@ -99,7 +99,8 @@ pass "tenfold takes a run whose dump did not load down, with no hold"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold-copy
-FAKE_COPY_FULL_FAIL_ONCE=1 held_start --hold-before-window
+migrate_image=ghcr.io/example/envoy@sha256:$(printf 'e%.0s' {1..64})
+FAKE_MIGRATE=carries FAKE_COPY_FULL_FAIL_ONCE=1 held_start --hold-before-window --migrate-image "$migrate_image"
 held_until
 grep -qF 'HOLD: step copy failed with status 1' "$tmp/held-out" || fail "the hold does not name the failed step: $(grep -F HOLD: "$tmp/held-out")"
 [ "$(held_starts copy-multiply)" = 1 ] || fail "tenfold tried the failed multiply again without a command: $(cat "$fake/runner-starts")"
@@ -114,6 +115,9 @@ wait_for "the repeated copy to end and the hold before the window" grep -qF 'HOL
 [ "$(held_loads) $(held_starts copy-multiply) $(held_starts copy-rank-make)" = "1 2 1" ] ||
   fail "the repeat loaded the dump or ranked the source again, or did not run the multiply again: $(cat "$fake/runner-starts")"
 ! grep -q '^replay-mix-tf ' "$fake/runner-starts" || fail "--hold-before-window let the window start"
+doc_of Job migrate-dispatch "$fake/jobs.yaml" | grep -qF "image: $migrate_image" ||
+  fail "tenfold --migrate-image did not give the migrate Job that image: $(doc_of Job migrate-dispatch "$fake/jobs.yaml" | grep image:)"
+! doc_of Deployment dispatch | grep -qF "$migrate_image" || fail "tenfold --migrate-image gave the server that image too"
 [ "$(jq -c '[.steps.copy.tries, .steps.load.tries, (.steps.window == null)]' "$run_dir/state.json")" = "[2,1,true]" ] ||
   fail "state.json does not record each step's tries: $(jq -c .steps "$run_dir/state.json")"
 run_cluster next --namespace "$ns" -- window low --rate-multiple 1

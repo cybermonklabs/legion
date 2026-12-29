@@ -137,6 +137,9 @@ var (
 		"document_search":        "copyBulkWrites writes each document's row from its newest version",
 		"issues":                 "copyBulkWrites computes each issue's search vector over its newest spec",
 		"search_coverage_issues": "rebuild recomputes each issue's row, whatever its triggers wrote",
+
+		"meaning_vectors":             "the trigger clears a vector whose embedding changed, and the copy changes an embedding's times alone",
+		"user_agent_thread_dismissed": "the trigger clears a mark at a later message, and the source's marks already follow all its messages",
 	}
 )
 
