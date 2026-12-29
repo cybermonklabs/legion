@@ -224,6 +224,7 @@ func TestHeartbeatMailEncodersRefuseMalformedMail(t *testing.T) {
 		"mailbox":          func(m *native.HeartbeatMail) { m.MailboxID = "m" },
 		"log":              func(m *native.HeartbeatMail) { m.LogID = "l" },
 		"list":             func(m *native.HeartbeatMail) { m.ListSeq = new(uint64(1)) },
+		"list read":        func(m *native.HeartbeatMail) { m.ListRead = true },
 		"newest":           func(m *native.HeartbeatMail) { m.Newest = map[string]uint64{} },
 		"taken off":        func(m *native.HeartbeatMail) { m.TakenOff = map[string][]string{} },
 		"gaps":             func(m *native.HeartbeatMail) { m.Gaps = true },
@@ -249,12 +250,12 @@ func TestHeartbeatMailKeepsItsFields(t *testing.T) {
 	if err != nil || request.Mail == nil || request.Mail.MailboxID != "m" || request.Mail.AtHost["ses_a"] != 48213 || request.Mail.AtHost["ses_b"] != 48210 {
 		t.Fatalf("host-held mail read as %+v (%v)", request.Mail, err)
 	}
-	answer, err := native.DecodeHeartbeatAnswer([]byte(`{"request_id":"0123456789abcdef0123456789abcdef","result":{"presence":"stands","mail":{"state":"known","mailbox_id":"m","log_id":"l","list_seq":90211,"newest":{"ses_a":48213},"taken_off":{},"gaps":true,"given_again":false,"replaces_wanted":true}}}`))
+	answer, err := native.DecodeHeartbeatAnswer([]byte(`{"request_id":"0123456789abcdef0123456789abcdef","result":{"presence":"stands","mail":{"state":"known","mailbox_id":"m","log_id":"l","list_seq":90211,"list_read":true,"newest":{"ses_a":48213},"taken_off":{},"gaps":false,"given_again":false,"replaces_wanted":true}}}`))
 	if err != nil || answer.Mail == nil {
 		t.Fatalf("known mail read as %+v (%v)", answer.Mail, err)
 	}
 	m := answer.Mail
-	if m.State != native.HeartbeatMailStateKnown || m.MailboxID != "m" || m.LogID != "l" || m.ListSeq == nil || *m.ListSeq != 90211 || m.Newest["ses_a"] != 48213 || !m.Gaps || m.GivenAgain || !m.ReplacesWanted {
+	if m.State != native.HeartbeatMailStateKnown || m.MailboxID != "m" || m.LogID != "l" || m.ListSeq == nil || *m.ListSeq != 90211 || !m.ListRead || m.Newest["ses_a"] != 48213 || m.Gaps || m.GivenAgain || !m.ReplacesWanted {
 		t.Fatalf("known mail lost a field: %+v", m)
 	}
 }
