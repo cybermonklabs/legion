@@ -241,51 +241,60 @@ func longAnswer(chars int) string {
 
 func TestTheStreamReadsAnAnswerInWorkThatGrowsWithItsLength(t *testing.T) {
 	for _, c := range []struct {
-		clock    string
-		sessions int
-		step     time.Duration
-	}{{"a stopped clock", 0, 0}, {"a stopped clock", 50, 0}, {"a clock a second on for each piece", 0, time.Second}, {"a clock a second on for each piece", 50, time.Second}} {
-		allowed := []string{"dispatch://DEMO-1", "https://ferry.example/winter"}
-		for n := range c.sessions {
-			allowed = append(allowed, fmt.Sprintf("/agents/s%d/live", n))
-		}
-		var work []int
-		for _, chars := range []int{8000, 32000} {
-			written := longAnswer(chars)
-			link := sessionsAnswer(c.sessions).linker()
-			run := &fakeRun{}
-			now := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
-			stream := &streamer{ctx: t.Context(), run: run, link: link, now: func() time.Time { return now }}
-			for at := 0; at < len(written); at += 4 {
-				now = now.Add(c.step)
-				if err := stream.add(written[at:min(at+4, len(written))]); err != nil {
+		clock string
+		step  time.Duration
+	}{{"a stopped clock", 0}, {"a clock a second on for each piece", time.Second}} {
+		work := map[int]map[int]int{}
+		for _, sessions := range []int{0, 50, 300} {
+			work[sessions] = map[int]int{}
+			allowed := []string{"dispatch://DEMO-1", "https://ferry.example/winter"}
+			for n := range sessions {
+				allowed = append(allowed, fmt.Sprintf("/agents/s%d/live", n))
+			}
+			for _, chars := range []int{8000, 32000} {
+				written := longAnswer(chars)
+				link := sessionsAnswer(sessions).linker()
+				run := &fakeRun{}
+				now := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+				stream := &streamer{ctx: t.Context(), run: run, link: link, now: func() time.Time { return now }}
+				for at := 0; at < len(written); at += 4 {
+					now = now.Add(c.step)
+					if err := stream.add(written[at:min(at+4, len(written))]); err != nil {
+						t.Fatal(err)
+					}
+				}
+				work[sessions][chars] = link.readBytes
+				if err := stream.flush(true); err != nil {
 					t.Fatal(err)
 				}
-			}
-			work = append(work, link.readBytes)
-			if err := stream.flush(true); err != nil {
-				t.Fatal(err)
-			}
-			whole, safe := sessionsAnswer(c.sessions).linker().all(written)
-			states := pageStates(run)
-			if !safe || len(states) == 0 || states[len(states)-1] != whole || run.named(FrameReplace) != 0 {
-				t.Fatalf("%s, %d sessions, %d characters: the stream took back its text %d times and ends unlike the whole answer read at once", c.clock, c.sessions, chars, run.named(FrameReplace))
-			}
-			if c.sessions > 0 && !strings.Contains(whole, "[Implementer of DEMO-7](/agents/s7/live)") {
-				t.Fatalf("%d sessions: the answer names no session by its link", c.sessions)
-			}
-			if frames := run.named(FrameText); frames < 40 {
-				t.Errorf("%s, %d sessions, %d characters reach the page in %d frames, want at least 40", c.clock, c.sessions, chars, frames)
-			}
-			for _, text := range states {
-				if outside := drawnOutside(t, text, allowed); len(outside) > 0 || strings.Contains(text, "SECRET") {
-					t.Fatalf("%s, %d sessions, %d characters: the page draws %v", c.clock, c.sessions, chars, outside)
+				whole, safe := sessionsAnswer(sessions).linker().all(written)
+				states := pageStates(run)
+				if !safe || len(states) == 0 || states[len(states)-1] != whole || run.named(FrameReplace) != 0 {
+					t.Fatalf("%s, %d sessions, %d characters: the stream took back its text %d times and ends unlike the whole answer read at once", c.clock, sessions, chars, run.named(FrameReplace))
+				}
+				if sessions > 0 && !strings.Contains(whole, "[Implementer of DEMO-7](/agents/s7/live)") {
+					t.Fatalf("%d sessions: the answer names no session by its link", sessions)
+				}
+				if frames := run.named(FrameText); frames < 40 {
+					t.Errorf("%s, %d sessions, %d characters reach the page in %d frames, want at least 40", c.clock, sessions, chars, frames)
+				}
+				for _, text := range states {
+					if outside := drawnOutside(t, text, allowed); len(outside) > 0 || strings.Contains(text, "SECRET") {
+						t.Fatalf("%s, %d sessions, %d characters: the page draws %v", c.clock, sessions, chars, outside)
+					}
 				}
 			}
+			if work[sessions][32000] > 5*work[sessions][8000] {
+				t.Errorf("%s, %d sessions: 4 times the length took %.1f times the work (%d and %d bytes read), want at most 5 times",
+					c.clock, sessions, float64(work[sessions][32000])/float64(work[sessions][8000]), work[sessions][8000], work[sessions][32000])
+			}
 		}
-		if work[1] > 5*work[0] {
-			t.Errorf("%s, %d sessions: 4 times the length took %.1f times the work (%d and %d bytes read), want at most 5 times",
-				c.clock, c.sessions, float64(work[1])/float64(work[0]), work[0], work[1])
+		for _, sessions := range []int{50, 300} {
+			scans := 4 * sessions * 32000
+			if added := work[sessions][32000] - work[0][32000]; added > scans {
+				t.Errorf("%s: %d cited sessions add %d bytes read to an answer of 32,000 characters, want at most four readings of it for each session (%d bytes)",
+					c.clock, sessions, added, scans)
+			}
 		}
 	}
 }
