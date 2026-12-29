@@ -2530,7 +2530,8 @@ the pass copies nothing, since that holder receives its role messages from its o
 copy would come back to the subject it was taken from as a new frame. The first such pass of a
 record that had moved sets it back to reading that holder's floor anew, so the messages the holder
 reads while it holds the role are not copied when it loses the role again. Otherwise the pass reads
-the previous holder's three-token agent subject and its four per-session forms (`takenSubjects`), in stream order,
+the previous holder's own subjects (`bus.SessionOwnSubjects`: its agent subject, that subject's
+project forms and its four per-session forms), in stream order,
 from the acknowledgement floor of its session consumer on (or the floor the listener recorded when
 it deleted that consumer, or, with neither, from three hours before the claim, on the sweep's next
 pass), and copies each role message of that role stored after the claim, or before it within the
@@ -2588,8 +2589,8 @@ reading the claim. Otherwise it checks the claim and reads through that bound, w
 for a message after it. The role forward fence ensures forwards that resolved the previous
 holder before the claim have already stored if they are eligible for copying.
 A record whose former holder is a wildcard, which no claim writes, gets no pass (`bus.Client.TakeoverRecords`).
-A pass reads a former holder's forms by their full names, so it first needs the subjects that hold a message, each list with the stream's last sequence from the same answer (`bus.Client.StoredSubjects`).
-A scheduled sweep that has an unfinished record lists them once for all its passes, with one `STREAM.INFO` for each of the four forms' lanes (`listFormMail`).
+A pass reads a former holder's forms, the project forms of its agent subject among them, by their full names, so it first needs the subjects that hold a message, each list with the stream's last sequence from the same answer (`bus.Client.StoredSubjects`).
+A scheduled sweep that has an unfinished record lists them once for all its passes, with one `STREAM.INFO` for the project forms of all agent subjects (`notifications.agent.*.*`) and one for each of the four per-session forms' lanes (`listFormMail`).
 A record's last pass, a pass that a claim starts and a pass of a sweep whose list failed list the one former holder's forms, with one `STREAM.INFO` for each form (`listSessionMail`).
 nats-server reads the stream's last sequence before it lists the subjects, so a form that the list leaves out held nothing at or below that sequence, and a scan that finds a message past it lists the former holder's forms again, and reads each empty subject again, before it returns the message.
 A list that fails, that the stream's leader did not answer, or that holds fewer subjects than the server counts, is no list: the sweep logs its own at WARN, and a pass whose own list fails ends with that error and leaves its record unfinished.
@@ -2615,14 +2616,16 @@ Where that end is older too, the stream is whole and a change of leader set its 
 Where the clock catches up between the two lists, the pass fails on a whole stream, and passes of more than one sweep can fail so until the clock has caught up with the messages stored before it went back.
 A role message whose keep time ends before a pass goes through is not delivered from there, as after any other failed pass.
 What a failed pass copied is stored once, since the next pass sends it with the same message id.
-Seven ways to pass over mail are left, each with a loss or a former leader's answer in the middle of a pass:
+Eight ways to pass over mail are left, each with a loss or a former leader's answer in the middle of a pass:
 a loss between a pass's last read and the write of its record;
 a held message that the stream lost and has grown past again, with no younger message to tell of it;
 a second list that ends before the first one and is older than the younger message, which looks like a clock that went back;
+a loss between two requests of one list, where the stream has grown past its earlier end again by the second, so that the list looks whole;
 a loss just before a message that the scan reads after its second list, since the pass takes that message without a look at its time, and mail can stand before it, below a held message that is gone or on a form that the second list leaves out;
 a former leader that answers the search and the end of a subject while the leader answers the stream's info between them;
 one answer of a former leader to the read of the former holder's newest message, which can end a takeover's record early;
 and two answers of a former leader about one form in a hand-over's last pass, that the form has no newest message and then a list that leaves it out, from a stream that reaches the record, which end the record with the form's message unread.
+With no loss at all, a record's last pass leaves a message that is stored for the former session while the pass runs: it copies up to the newest message that it read at its start, and then ends the record (`lastTakenSequence`).
 A read that finds nothing then reads the subject's end (`bus.Client.NextStoredMessage`), and a failed read of the end never means empty.
 Every read of a form names the former holder's session to the bus (`bus.WithStoredReadOwner`), so a message the leader lists and cannot read holds the pass and is logged at ERROR under that session.
 A pass with no saved sequence and no floor starts at the lowest message it finds, and never past the end that the stream had before the first of those reads (`takenSubjectScan.start`).
@@ -2652,9 +2655,12 @@ frame whose payload is no event of a project the token lists, unless it is a per
 the session in its own conversation (`directMessageSession`) or a post to the session that a later
 Dispatch build writes as a comment with no issue and no document (`directPostSession`), on its own
 agent subject or its own Dispatch form. It then
-judges a role message by its role only when its topic is a role lane or an agent subject in the old
-form or in the new form under one of the token's projects (`edgeRules.role`); a role-marked frame with any other topic, or none, it judges by its
-topic, as a frame with no role mark.
+judges a role message by its role only when its topic is a role lane, an agent subject in the old
+form or in the new form under one of the token's projects (`edgeRules.role`), or the agent subject
+of no project of the session whose own per-session form the copy was first read on
+(`copyScope.topicIsFormersOwn`); a role-marked frame with any other topic, or none, it judges by its
+topic, as a frame with no role mark. So the role's next holder gets a copy that the former holder got
+on its own form.
 
 A session that replaces another of its own principal (below) gets the replaced session's unread
 messages, whether or not the replaced session's claim of the role still stands. The role claim
