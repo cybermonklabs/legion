@@ -9,10 +9,10 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The accounts the steps declare. JETSTREAM holds the notification stream at every step, and every
-// store at the first hold; the containment cut moves the other stores into the nine store accounts
-// after it. CLIENTS is the callout account, where every client the step places nowhere else sits.
-// Every other account holds the identities that must not share an account with CLIENTS' clients.
+// The accounts the containment cut declares. JETSTREAM holds the notification stream, and the nine
+// store accounts after INTAKE hold the other stores. CLIENTS is the callout account, where every
+// client the step places nowhere else sits. Every other account holds the identities that must not
+// share an account with CLIENTS' clients.
 const (
 	JetStreamAccount      = "JETSTREAM"
 	ClientsAccount        = "CLIENTS"
@@ -34,7 +34,7 @@ const (
 )
 
 // SystemAccount is nats-server's system account, which no step declares: the hold's census user
-// sits in it at every step.
+// sits in it with a layout and without one.
 const SystemAccount = "$SYS"
 
 // SourceGlobal is nats-server's global account, where every store and client sits with no layout.
@@ -301,20 +301,16 @@ func OperatorUser(storeAccount string) string {
 	return natscred.OperatorUserPrefix + AccountWord(storeAccount)
 }
 
-// OperatorUsers are the operator users of every store account of every declared step.
+// OperatorUsers are the operator users of every store account.
 func OperatorUsers() []string {
 	var users []string
-	for _, step := range []Step{StepFirstHold, StepContainment} {
-		for _, account := range storeAccountsOf(step) {
-			if user := OperatorUser(account); !slices.Contains(users, user) {
-				users = append(users, user)
-			}
-		}
+	for _, account := range storeAccountNames() {
+		users = append(users, OperatorUser(account))
 	}
 	return users
 }
 
 var operatorUsers = OperatorUsers()
 
-// IsOperatorUser reports whether user is the operator user of a store account of a declared step.
+// IsOperatorUser reports whether user is the operator user of a store account.
 func IsOperatorUser(user string) bool { return slices.Contains(operatorUsers, user) }

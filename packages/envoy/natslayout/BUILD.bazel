@@ -46,8 +46,6 @@ go_test(
         "//packages/envoy/infra/core:testdata/authorization-callout-private.golden",  # keep
         "//packages/envoy/infra/core:testdata/authorization-callout-private-before-timeout.golden",  # keep
         "//packages/envoy/infra/core:testdata/authorization-containment.golden",  # keep
-        "//packages/envoy/infra/core:testdata/authorization-first-hold.golden",  # keep
-        "//packages/envoy/infra/core:testdata/authorization-first-hold-private.golden",  # keep
         "//packages/envoy/infra/core:testdata/authorization-no-callout-before-timeout.golden",  # keep
     ],
     embed = [":natslayout"],
@@ -85,8 +83,6 @@ go_tagged_test(
         "//packages/envoy/infra/core:testdata/authorization-callout-private.golden",
         "//packages/envoy/infra/core:testdata/authorization-callout-private-before-timeout.golden",
         "//packages/envoy/infra/core:testdata/authorization-containment.golden",
-        "//packages/envoy/infra/core:testdata/authorization-first-hold.golden",
-        "//packages/envoy/infra/core:testdata/authorization-first-hold-private.golden",
         "//packages/envoy/infra/core:testdata/authorization-no-callout-before-timeout.golden",
         "//packages/envoy/natslayout/conforacletest",
         "@bubblewrap//:bwrap",

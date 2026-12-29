@@ -21,7 +21,7 @@ type deliveryFaultRow struct {
 }
 
 func deliveryFaultRows() []deliveryFaultRow {
-	jetStream, store, clients, serving := natslayout.JetStreamAccount, natslayout.StoreAccount, natslayout.ClientsAccount, natslayout.ServingAccount
+	jetStream, store, clients := natslayout.JetStreamAccount, natslayout.StoreAccount, natslayout.ClientsAccount
 	second := contextFlowSecondRow.Local
 	info, alias := contextInfoRow.Subject, contextInfoRow.Local
 	reset, resetAlias := contextResetRow.Subject, contextResetRow.Local
@@ -55,23 +55,11 @@ func deliveryFaultRows() []deliveryFaultRow {
 		*l = declaredStep(t, natslayout.StepContainment, contextInputs())
 		require.NotEmpty(t, l.Disjoint, "the fixture rows list the flow-control pair")
 	}
-	firstHold := func(change func(*testing.T, *natslayout.Layout)) func(*testing.T, *natslayout.Layout, *core.Authorization) {
-		return func(t *testing.T, l *natslayout.Layout, a *core.Authorization) {
-			*l = declaredStep(t, natslayout.StepFirstHold, productionInputs(t, a.EdgeMachines))
-			if change != nil {
-				change(t, l)
-			}
-		}
-	}
-	firstHoldInto := func(to, from, subject string) func(*testing.T, *natslayout.Layout, *core.Authorization) {
-		return firstHold(func(t *testing.T, l *natslayout.Layout) { layoutServiceImport(t, l, to, from, subject, "") })
-	}
 	const (
-		authorityPass     = "notifications.envoy.authority.pass"
-		contextHead       = "$KV.envoy_context_records.head.c1"
-		directGet         = "$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.c1"
-		pullNext          = "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_context_records.ctx-epoch-1"
-		notificationsInfo = "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"
+		authorityPass = "notifications.envoy.authority.pass"
+		contextHead   = "$KV.envoy_context_records.head.c1"
+		directGet     = "$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.c1"
+		pullNext      = "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_context_records.ctx-epoch-1"
 	)
 	rows := []deliveryFaultRow{
 		{name: "fixture"},
@@ -85,12 +73,6 @@ func deliveryFaultRows() []deliveryFaultRow {
 			containment(t, l, a)
 			l.Disjoint = nil
 		}, nil, verify.RuleDoubleDelivery, "pair-unlisted", jetStream, second},
-
-		{name: "first-hold/declaration", layout: firstHold(nil)},
-		{name: "first-hold/direct-get-same-name", layout: firstHoldInto(jetStream, serving, directGet)},
-		{name: "first-hold/pull-next-same-name", layout: firstHoldInto(jetStream, serving, pullNext)},
-		{"first-hold/pair-unlisted", firstHoldInto(clients, jetStream, notificationsInfo), nil, verify.RuleDoubleDelivery, "pair-unlisted", clients, notificationsInfo},
-		{"first-hold/server-import-reset", firstHoldInto(jetStream, serving, reset), nil, verify.RuleDoubleDelivery, "server-import", jetStream, reset},
 
 		{"listing-elsewhere", func(_ *testing.T, l *natslayout.Layout, _ *core.Authorization) {
 			elsewhere := l.Disjoint[0]
@@ -195,11 +177,7 @@ func deliveryFaultRows() []deliveryFaultRow {
 // both flow-control forms, passes into Notifications and is refused into CLIENTS, naming STORE,
 // which exports it. The containment step's declaration with the fixture context-source rows passes,
 // and is refused without its disjoint listing, its two flow-control imports then overlapping
-// unlisted. Double-delivery holds at the first hold too: its production declaration passes, and so
-// do a direct get and a pull's next request imported into JETSTREAM under their own names, while
-// a CLIENTS import of a stream's info beside CLIENTS' $JS.API.> import is refused as an unlisted
-// pair, and JETSTREAM's same-name import of a consumer reset, which its own $JS.API.> import also
-// takes, as a server import. inputs-from-the-layout: the inputs of the containment step with
+// unlisted. inputs-from-the-layout: the inputs of the containment step with
 // fixture context rows hold the streams, a declared durable and the captures of the accounts that
 // hold them, the listed pair, the context-source rows' subjects and the reviewed family rows.
 func TestTheRenderCheckRefusesEachDeliveryFault(t *testing.T) {
@@ -249,8 +227,7 @@ func passingVerifier(verify.Input) []verify.Refusal { return nil }
 // each row of TestTheRenderCheckRefusesEachDeliveryFault whose check takes its inputs from the
 // layout alone. Each faulty row gives no text and an InputError naming accountLayout that joins the
 // render's check's refusal of the row's clause, rule, account and subject; each row without a fault
-// renders, the containment step's declaration with the fixture context-source rows and the first
-// hold's production declaration among them.
+// renders, the containment step's declaration with the fixture context-source rows among them.
 func TestTheRenderRefusesAFaultyTextTheVerifierPassed(t *testing.T) {
 	t.Parallel()
 	for _, row := range deliveryFaultRows() {
