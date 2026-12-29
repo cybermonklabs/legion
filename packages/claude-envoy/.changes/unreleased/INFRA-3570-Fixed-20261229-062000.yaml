@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `dispatch read --as-of` names in words the plan needs that it leaves out of an issue: what the issue's
+  plan needs of other issues, what each child's plan needs of them, and the tasks of other issues that need
+  the issue. Before, it printed the raw field paths.
+time: 2026-12-29T06:20:00Z
+custom:
+  Issue: INFRA-3570
