@@ -117,6 +117,12 @@ func (r *lateCompletionLive) seedTheReleaseBeforeLeft() {
 	control := r.token(claim.RoleTester)
 	standingLocator := locator
 	standingLocator.Claim = control
+	standingLocator.Incarnation = "0:" + string(control)
+	if standingLocator.Tmux != nil {
+		own := *standingLocator.Tmux
+		own.Pane = own.Pane + ".tester"
+		standingLocator.Tmux = &own
+	}
 	standing, err := json.Marshal(standingLocator)
 	if err != nil {
 		t.Fatal(err)
@@ -474,6 +480,7 @@ func (r *lateCompletionLive) daemonRefusesAnUnimportedClaim() {
 	if err := json.Unmarshal(body, &granted); err != nil {
 		t.Fatalf("decode the grant of %s: %v", token, err)
 	}
+	held := r.reportInventory()
 	mark := time.Now()
 	status, body = r.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
 		GrantID: granted.GrantID, Summary: lateTestSummary, Verdict: "pass", Report: r.report("test"),
@@ -485,13 +492,14 @@ func (r *lateCompletionLive) daemonRefusesAnUnimportedClaim() {
 	for _, line := range r.answersSince(mark, token) {
 		r.note("daemon: %s", answeredLine(line))
 	}
-	if status != http.StatusConflict || refusal.Code != "HANDOFF_NO_RUN" {
-		t.Fatalf("the daemon answered the completion of %s, a claim no imported launch serves, %d %s: %s; want 409 HANDOFF_NO_RUN",
-			token, status, refusal.Code, refusal.Error)
+	if status != http.StatusConflict || refusal.Code != "HANDOFF_NO_RUN" || !strings.Contains(refusal.Error, lateNoImportedLaunch) {
+		t.Fatalf("the daemon answered the completion of %s, a claim no imported launch serves, %d %s: %s; want 409 HANDOFF_NO_RUN naming %q",
+			token, status, refusal.Code, refusal.Error, lateNoImportedLaunch)
 	}
 	if kept := r.keptReports(); kept != 1 {
 		t.Fatalf("the daemon's refusal of %s left %d staged reports of %s, want only the implementer's", token, kept, r.key)
 	}
+	r.sameInventory("the daemon's refusal of "+string(token), held)
 	r.note("read back: the daemon answered %s, the claim of the same role the release before left with no import, 409 %s at its own route, and wrote nothing: %s",
 		token, refusal.Code, refusal.Error)
 	r.sameReport("the implementer's", r.retained, r.implementReceipt)
