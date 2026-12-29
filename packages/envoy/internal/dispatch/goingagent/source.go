@@ -1,4 +1,4 @@
-package api
+package goingagent
 
 import (
 	"cmp"
@@ -11,33 +11,31 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
-	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
-	changePageLimit    = 200
-	changeIssuesMax    = 5000
-	changePageReads    = 4
-	changeClosestMax   = 100
-	changeQueryUnits   = 500
-	changeCommentsRead = 50
-	changeTextUnits    = 24000
-	changeAgentsRead   = 200
-	changeAgentPages   = 25
+	pageLimit    = 200
+	issuesMax    = 5000
+	pageReads    = 4
+	closestMax   = 100
+	searchLimit  = 50
+	queryUnits   = 500
+	commentsRead = 50
+	textUnits    = 24000
+	agentsRead   = 200
+	agentPages   = 25
 )
 
-var _ changeplan.Source = (*changeWork)(nil)
+var _ changeplan.Source = (*Work)(nil)
 
-func (w *changeWork) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
+func (w *Work) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
 	answer, err := w.answer(ctx, path, query)
 	if err != nil {
 		return false, err
@@ -45,22 +43,21 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	return w.decode(ctx, path, answer, into)
 }
 
-func (w *changeWork) answer(ctx context.Context, path string, query url.Values) (agentwire.CallAnswer, error) {
-	caller, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute))
-	if refusal != nil {
-		return agentwire.CallAnswer{}, refusal
-	}
-	caller.actor = goingVisibilityActor(caller.actor)
+func (w *Work) answer(ctx context.Context, path string, query url.Values) (agentwire.CallAnswer, error) {
 	asked := path
 	if len(query) != 0 {
 		asked += "?" + query.Encode()
 	}
-	return w.a.serveRead(ctx, caller, asked), nil
+	request := w.request(agentwire.KindRoute)
+	request.Read = asked
+	answer, refusal := w.call(ctx, request)
+	if refusal != nil {
+		return agentwire.CallAnswer{}, refusal
+	}
+	return answer, nil
 }
 
-// readListed reads a list that the route may refuse the person (403), such as the projects, the
-// people or the agents a restricted member may not list; a refused list reads as empty.
-func (w *changeWork) readListed(ctx context.Context, path string, query url.Values, into any) (bool, error) {
+func (w *Work) readListed(ctx context.Context, path string, query url.Values, into any) (bool, error) {
 	answer, err := w.answer(ctx, path, query)
 	if err != nil || answer.Status == http.StatusForbidden {
 		return false, err
@@ -68,14 +65,15 @@ func (w *changeWork) readListed(ctx context.Context, path string, query url.Valu
 	return w.decode(ctx, path, answer, into)
 }
 
-func (w *changeWork) decode(ctx context.Context, path string, answer agentwire.CallAnswer, into any) (bool, error) {
+func (w *Work) decode(ctx context.Context, path string, answer agentwire.CallAnswer, into any) (bool, error) {
 	switch {
 	case ctx.Err() != nil:
 		return false, ctx.Err()
 	case answer.Status == http.StatusNotFound || answer.Status == http.StatusGone:
 		return false, nil
 	case answer.Status != http.StatusOK || answer.Cut:
-		return false, goingAgentRefusal(agentwire.CodeCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
+		return false, &agentwire.Error{Code: agentwire.CodeCallFailed,
+			Message: fmt.Sprintf("read %s: status %d, cut %t", path, answer.Status, answer.Cut)}
 	}
 	if err := json.Unmarshal(answer.Body, into); err != nil {
 		return false, fmt.Errorf("read %s: %w", path, err)
@@ -83,21 +81,22 @@ func (w *changeWork) decode(ctx context.Context, path string, answer agentwire.C
 	return true, nil
 }
 
-type changeIssue struct {
+type readIssue struct {
 	changeplan.Issue
 	Claim             json.RawMessage `json:"claim"`
 	PrimaryArtifactID string          `json:"primary_artifact_id"`
 }
 
-func (i changeIssue) planned() changeplan.Issue {
+func (i readIssue) planned() changeplan.Issue {
 	issue := i.Issue
 	issue.Project, _, _ = strings.Cut(issue.Key, "-")
 	issue.Claimed = len(i.Claim) != 0 && string(i.Claim) != "null"
 	return issue
 }
 
-func (w *changeWork) Issue(ctx context.Context, key string) (changeplan.Issue, bool, error) {
-	var issue changeIssue
+// Issue reads one issue by its key.
+func (w *Work) Issue(ctx context.Context, key string) (changeplan.Issue, bool, error) {
+	var issue readIssue
 	found, err := w.read(ctx, "/api/v2/issues/"+url.PathEscape(key), nil, &issue)
 	if err != nil || !found {
 		return changeplan.Issue{}, false, err
@@ -105,8 +104,9 @@ func (w *changeWork) Issue(ctx context.Context, key string) (changeplan.Issue, b
 	return issue.planned(), true, nil
 }
 
-func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]changeplan.Issue, int, error) {
-	query := url.Values{"limit": {strconv.Itoa(changePageLimit)}}
+// Issues reads every page of the issues the filter picks, and how many there are in all.
+func (w *Work) Issues(ctx context.Context, filter changeplan.Filter) ([]changeplan.Issue, int, error) {
+	query := url.Values{"limit": {strconv.Itoa(pageLimit)}}
 	for _, status := range filter.Statuses {
 		query.Add("status", status)
 	}
@@ -123,8 +123,8 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 		query.Set("open", "true")
 	}
 	type page struct {
-		Items []changeIssue `json:"items"`
-		Total int           `json:"total"`
+		Items []readIssue `json:"items"`
+		Total int         `json:"total"`
 	}
 	pageAt := func(ctx context.Context, offset int) (page, error) {
 		var got page
@@ -138,7 +138,7 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 		}
 		listed, err := w.read(ctx, path, asked, &got)
 		if err == nil && !listed {
-			err = goingAgentRefusal(agentwire.CodeCallFailed, "read %s: no such list", path)
+			err = &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "read " + path + ": no such list"}
 		}
 		return got, err
 	}
@@ -146,19 +146,19 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 	if err != nil {
 		return nil, 0, err
 	}
-	pages := make([]page, 1+max(0, min(first.Total, changeIssuesMax)-1)/changePageLimit)
+	pages := make([]page, 1+max(0, min(first.Total, issuesMax)-1)/pageLimit)
 	pages[0] = first
 	reads, reading := errgroup.WithContext(ctx)
-	reads.SetLimit(changePageReads)
+	reads.SetLimit(pageReads)
 	for at := 1; at < len(pages); at++ {
 		reads.Go(func() (err error) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					w.a.s.log().Error("dispatch: a read of a project's issues panicked", "run", w.run.ID, "stack", string(debug.Stack()))
-					err = goingAgentRefusal(agentwire.CodeCallPanicked, "%v", recovered)
+					w.a.log().Error("dispatch: a read of a project's issues panicked", "run", w.run.ID, "stack", string(debug.Stack()))
+					err = &agentwire.Error{Code: agentwire.CodeCallPanicked, Message: fmt.Sprint(recovered)}
 				}
 			}()
-			pages[at], err = pageAt(reading, at*changePageLimit)
+			pages[at], err = pageAt(reading, at*pageLimit)
 			return err
 		})
 	}
@@ -178,8 +178,11 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 	return issues, max(first.Total, len(issues)), nil
 }
 
-func (w *changeWork) Labels(ctx context.Context, project string) ([]string, error) {
-	var answer projectLabelsAnswer
+// Labels reads the labels a project holds.
+func (w *Work) Labels(ctx context.Context, project string) ([]string, error) {
+	var answer struct {
+		Labels []string `json:"labels"`
+	}
 	_, err := w.read(ctx, "/api/v2/projects/"+url.PathEscape(project)+"/labels", nil, &answer)
 	return answer.Labels, err
 }
@@ -187,16 +190,11 @@ func (w *changeWork) Labels(ctx context.Context, project string) ([]string, erro
 // Closest gives the issues nearest the person's words. Its second answer says that the search was
 // degraded, which means it could not look everywhere: the bar then never says that no issue fits
 // as though it had read them all.
-func (w *changeWork) Closest(ctx context.Context, project, words string) ([]string, bool, error) {
-	origin, err := goingrun.OriginOf(ctx, w.a.s.deps.Store.Pool, w.run.ID)
-	if err != nil {
-		return nil, false, err
-	}
-	ctx = searchorigin.WithAnswerer(ctx, origin)
-	asked, _ := text.HeadUnits16(words, changeQueryUnits)
+func (w *Work) Closest(ctx context.Context, project, words string) ([]string, bool, error) {
+	asked, _ := text.HeadUnits16(words, queryUnits)
 	var keys []string
 	var incomplete bool
-	for offset := 0; offset < changeClosestMax; offset += searchMaxLimit {
+	for offset := 0; offset < closestMax; offset += searchLimit {
 		var found struct {
 			Items []struct {
 				Issue *struct{ Key string } `json:"issue"`
@@ -204,7 +202,7 @@ func (w *changeWork) Closest(ctx context.Context, project, words string) ([]stri
 			Degraded string `json:"degraded"`
 		}
 		_, err := w.read(ctx, "/api/v2/search-results", url.Values{"q": {asked}, "project": {project}, "kind": {"issue"},
-			"limit": {strconv.Itoa(searchMaxLimit)}, "offset": {strconv.Itoa(offset)}}, &found)
+			"limit": {strconv.Itoa(searchLimit)}, "offset": {strconv.Itoa(offset)}}, &found)
 		if err != nil {
 			return nil, false, err
 		}
@@ -214,15 +212,16 @@ func (w *changeWork) Closest(ctx context.Context, project, words string) ([]stri
 				keys = append(keys, item.Issue.Key)
 			}
 		}
-		if len(found.Items) < searchMaxLimit {
+		if len(found.Items) < searchLimit {
 			break
 		}
 	}
 	return keys, incomplete, nil
 }
 
-func (w *changeWork) Text(ctx context.Context, key string) (string, error) {
-	var issue changeIssue
+// Text reads an issue's specification and its latest comments.
+func (w *Work) Text(ctx context.Context, key string) (string, error) {
+	var issue readIssue
 	found, err := w.read(ctx, "/api/v2/issues/"+url.PathEscape(key), nil, &issue)
 	if err != nil || !found {
 		return "", err
@@ -233,11 +232,11 @@ func (w *changeWork) Text(ctx context.Context, key string) (string, error) {
 		if _, err := w.read(ctx, "/api/v2/artifacts/"+url.PathEscape(issue.PrimaryArtifactID), url.Values{"include": {"text"}}, &spec); err != nil {
 			return "", err
 		}
-		written, _ := text.HeadUnits16(spec.Markdown, changeTextUnits)
+		written, _ := text.HeadUnits16(spec.Markdown, textUnits)
 		told.WriteString(written)
 	}
 	comments, err := w.comments(ctx, key, 0)
-	if unread := comments.Total - changeCommentsRead; err == nil && unread > 0 {
+	if unread := comments.Total - commentsRead; err == nil && unread > 0 {
 		comments, err = w.comments(ctx, key, unread)
 	}
 	if err != nil {
@@ -246,11 +245,11 @@ func (w *changeWork) Text(ctx context.Context, key string) (string, error) {
 	for _, comment := range slices.Backward(comments.Items) {
 		fmt.Fprintf(&told, "\ncomment by %s: %s", comment.Author.ID, comment.Body)
 	}
-	all, _ := text.HeadUnits16(told.String(), 2*changeTextUnits)
+	all, _ := text.HeadUnits16(told.String(), 2*textUnits)
 	return all, nil
 }
 
-type changeComments struct {
+type readComments struct {
 	Items []struct {
 		Author struct{ ID string }
 		Body   string
@@ -258,10 +257,10 @@ type changeComments struct {
 	Total int
 }
 
-func (w *changeWork) comments(ctx context.Context, key string, offset int) (changeComments, error) {
-	var found changeComments
+func (w *Work) comments(ctx context.Context, key string, offset int) (readComments, error) {
+	var found readComments
 	_, err := w.read(ctx, "/api/v2/issues/"+url.PathEscape(key)+"/comments",
-		url.Values{"limit": {strconv.Itoa(changeCommentsRead)}, "offset": {strconv.Itoa(offset)}}, &found)
+		url.Values{"limit": {strconv.Itoa(commentsRead)}, "offset": {strconv.Itoa(offset)}}, &found)
 	return found, err
 }
 
@@ -269,13 +268,13 @@ func (w *changeWork) comments(ctx context.Context, key string, offset int) (chan
 // session replaced marked so, or, for no issue, the agents the person may list. A person who may
 // not list agents (403), or a listener that does not answer (503), leaves the list empty, so the
 // agents on the person's issues still count.
-func (w *changeWork) Agents(ctx context.Context, issue string) ([]changeplan.Agent, error) {
+func (w *Work) Agents(ctx context.Context, issue string) ([]changeplan.Agent, error) {
 	if issue == "" {
 		return w.listedAgents(ctx)
 	}
-	size := cmp.Or(w.agentPage, changeAgentsRead)
+	size := cmp.Or(w.agentPage, agentsRead)
 	var agents []changeplan.Agent
-	for page := range changeAgentPages {
+	for page := range agentPages {
 		var worked struct {
 			Items []struct {
 				Kind      string `json:"kind"`
@@ -307,14 +306,14 @@ func (w *changeWork) Agents(ctx context.Context, issue string) ([]changeplan.Age
 			return agents, nil
 		}
 	}
-	return agents, w.Note(ctx, fmt.Sprintf("Read the first %d people and agents on %s", changeAgentPages*size, issue))
+	return agents, w.Note(ctx, fmt.Sprintf("Read the first %d people and agents on %s", agentPages*size, issue))
 }
 
-func (w *changeWork) listedAgents(ctx context.Context) ([]changeplan.Agent, error) {
+func (w *Work) listedAgents(ctx context.Context) ([]changeplan.Agent, error) {
 	const path = "/api/v2/agents"
-	size := cmp.Or(w.agentPage, changeAgentsRead)
+	size := cmp.Or(w.agentPage, agentsRead)
 	var agents []changeplan.Agent
-	for page := range changeAgentPages {
+	for page := range agentPages {
 		answer, err := w.answer(ctx, path, url.Values{"limit": {strconv.Itoa(size)}, "offset": {strconv.Itoa(page * size)}})
 		switch {
 		case err != nil:
@@ -343,18 +342,20 @@ func (w *changeWork) listedAgents(ctx context.Context) ([]changeplan.Agent, erro
 			return agents, nil
 		}
 	}
-	return agents, w.Note(ctx, fmt.Sprintf("Read the first %d agents of the list", changeAgentPages*size))
+	return agents, w.Note(ctx, fmt.Sprintf("Read the first %d agents of the list", agentPages*size))
 }
 
-func (w *changeWork) People(ctx context.Context) ([]changeplan.Person, error) {
+// People reads the people the person may list.
+func (w *Work) People(ctx context.Context) ([]changeplan.Person, error) {
 	var people []changeplan.Person
 	_, err := w.readListed(ctx, "/api/v1/people", nil, &people)
 	return people, err
 }
 
-func (w *changeWork) Projects(ctx context.Context) ([]string, error) {
+// Projects reads the projects the person may list.
+func (w *Work) Projects(ctx context.Context) ([]string, error) {
 	var answer struct{ Items []struct{ Key, Name string } }
-	_, err := w.readListed(ctx, "/api/v2/projects", url.Values{"limit": {strconv.Itoa(changePageLimit)}}, &answer)
+	_, err := w.readListed(ctx, "/api/v2/projects", url.Values{"limit": {strconv.Itoa(pageLimit)}}, &answer)
 	keys := make([]string, len(answer.Items))
 	for i, project := range answer.Items {
 		keys[i] = strings.TrimSpace(project.Key + " " + project.Name)
@@ -362,59 +363,58 @@ func (w *changeWork) Projects(ctx context.Context) ([]string, error) {
 	return keys, err
 }
 
-func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+// Decide asks the server's decision model the typed questions of one step.
+func (w *Work) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
 	request := w.request(agentwire.KindDecision)
 	request.Decision = &agentwire.DecisionRequest{State: state, Questions: questions}
 	var fault agentloop.Fault
-	for range changeTries {
+	for range tries {
 		answer, refusal := w.retried(ctx, request)
 		if refusal != nil {
 			return nil, refusal
 		}
+		if answer.Decision == nil {
+			return nil, &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "the decision brought no answer"}
+		}
 		if fault = answer.Decision.Fault; fault == "" {
 			return answer.Decision.Answers, nil
 		}
-		if err := pauseFor(ctx, changeRetryPause); err != nil {
+		if err := pauseFor(ctx, retryPause); err != nil {
 			return nil, err
 		}
 	}
 	return nil, changeplan.ModelFault{Fault: fault, Detail: "a typed decision"}
 }
 
-func (w *changeWork) Write(ctx context.Context, system, input string) (string, error) {
-	if _, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute)); refusal != nil {
+// Write asks the agent's own model for the words a plan needs, once the server says that the
+// person's grant still holds.
+func (w *Work) Write(ctx context.Context, system, input string) (string, error) {
+	if _, refusal := w.call(ctx, w.request(agentwire.KindGrant)); refusal != nil {
 		return "", refusal
 	}
-	written, tokens, err := w.a.s.deps.ChangeWriter.Write(ctx, system, input)
+	if w.a.Writer == nil {
+		return "", &agentwire.Error{Code: agentwire.CodeCallRefused, Message: "no writing model is configured"}
+	}
+	written, tokens, err := w.a.Writer.Write(ctx, system, input)
 	w.tokens += tokens
 	return written, err
 }
 
-func (w *changeWork) Note(ctx context.Context, label string) error {
+// Note shows the person one line about what the run just did.
+func (w *Work) Note(ctx context.Context, label string) error {
 	return w.show(ctx, label, "call", map[string]string{"label": label})
 }
 
-func (w *changeWork) show(ctx context.Context, note, frame string, data map[string]string) error {
+func (w *Work) show(ctx context.Context, note, frame string, data map[string]string) error {
 	encoded, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
 	w.step++
-	_, refusal := w.a.step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
+	_, err = w.a.Wire.Step(ctx, agentwire.StepRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step,
 		Kind: agentwire.StepModel, Body: json.RawMessage(`{}`), Note: note, Frames: []agentwire.Frame{{Name: frame, Data: encoded}}})
-	if refusal != nil {
+	if refusal := refusalOf(err); refusal != nil {
 		return refusal
 	}
 	return nil
-}
-
-func pauseFor(ctx context.Context, wait time.Duration) error {
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }

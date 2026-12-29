@@ -76,4 +76,12 @@ func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallR
 	return a.serveRead(ctx, caller, asked.RequestURI()), nil
 }
 
+func (a *AgentListener) lastTry(ctx context.Context, request agentwire.CallRequest) bool {
+	if !request.Last {
+		return false
+	}
+	ends, err := goingrun.ReleaseUnfinishedEnds(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken)
+	return err == nil && ends
+}
+
 const goingSearchPath = "/api/v2/search-results"

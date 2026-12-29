@@ -1,0 +1,338 @@
+// Package goingagent plans the command bar's runs in the agent process. It holds no Dispatch data
+// and no secret of Dispatch: every read and every write of Dispatch runs in the server, as the
+// person, over the server's socket. The agent calls the writing model and keeps the loop.
+package goingagent
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"runtime"
+	"runtime/debug"
+	"runtime/metrics"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+)
+
+const (
+	// RunSlots is the number of runs one server's agent works on at once.
+	RunSlots = 4
+	// RunTime is the longest one turn of a run works before it gives up.
+	RunTime = 3 * time.Minute
+	// RowTime is the longest a change of an approved plan is tried again before its run is given
+	// back to the queue.
+	RowTime = time.Minute
+
+	claimPause   = time.Second
+	endTime      = 10 * time.Second
+	retryPause   = 500 * time.Millisecond
+	longestPause = 5 * time.Second
+	earlierTurns = agentwire.EarlierTurns
+	tries        = 3
+	stuckGrace   = 30 * time.Second
+	// stuckLimit is the number of goroutines that ignored their context after which the agent
+	// exits, so that the server starts it again and its runs are claimed afresh.
+	stuckLimit  = 3
+	claimMemory = 70
+
+	onlyReply    = "I can only make changes for now. Say what to change."
+	refusedReply = "I could not turn that into a change. Say it in other words, with the issue's key."
+)
+
+// Wire is the server, as the agent reaches it.
+type Wire interface {
+	Hello(ctx context.Context, request agentwire.HelloRequest) (agentwire.HelloAnswer, error)
+	Claim(ctx context.Context, request agentwire.ClaimRequest) (agentwire.ClaimAnswer, error)
+	Renew(ctx context.Context, request agentwire.RenewRequest) (agentwire.RenewAnswer, error)
+	Step(ctx context.Context, request agentwire.StepRequest) (agentwire.StepAnswer, error)
+	Call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error)
+	End(ctx context.Context, request agentwire.EndRequest) error
+}
+
+// Writer writes the words of a plan that the person did not give, and says how many tokens that
+// took. It is the one model the agent calls itself.
+type Writer interface {
+	Write(ctx context.Context, system, input string) (string, int, error)
+}
+
+// Agent works on the runs one server hands it.
+type Agent struct {
+	// Wire reaches the server. It is the agent's only way to Dispatch.
+	Wire Wire
+	// Writer is the model that words a plan's new issues.
+	Writer Writer
+	// Log says what the agent did. It names no person's words.
+	Log *slog.Logger
+	// Now reads the clock the agent dates its requests by.
+	Now func() time.Time
+	// Instance names this run of the agent to the server. An empty instance takes a new one.
+	Instance string
+	// Slots is the number of runs worked at once, RunSlots where it is zero.
+	Slots int
+	// RowTime and RunTime bound one change and one turn, RowTime and RunTime where they are zero.
+	RowTime time.Duration
+	RunTime time.Duration
+	// MemoryLimit is the agent's own ceiling in bytes, under which it claims no new run above
+	// claimMemory per cent. A zero limit reads the limit the process runs under.
+	MemoryLimit uint64
+	// AgentPage, where it is set, is the number of rows one read of the agents takes.
+	AgentPage int
+
+	mu      sync.Mutex
+	held    map[string]*held
+	stuck   int
+	stopped bool
+}
+
+type held struct {
+	token  string
+	cancel context.CancelFunc
+	by     time.Time
+}
+
+func (a *Agent) log() *slog.Logger {
+	if a.Log != nil {
+		return a.Log
+	}
+	return slog.Default()
+}
+
+func (a *Agent) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
+}
+
+func (a *Agent) slots() int {
+	if a.Slots > 0 {
+		return a.Slots
+	}
+	return RunSlots
+}
+
+func (a *Agent) runTime() time.Duration {
+	if a.RunTime > 0 {
+		return a.RunTime
+	}
+	return RunTime
+}
+
+func (a *Agent) rowTime() time.Duration {
+	if a.RowTime > 0 {
+		return a.RowTime
+	}
+	return RowTime
+}
+
+// Run says hello, keeps one renewal waiting, and works on the runs the server gives it until ctx
+// ends or the agent gives up on its own goroutines.
+func (a *Agent) Run(ctx context.Context) error {
+	if a.Instance == "" {
+		a.Instance = uuid.NewString()
+	}
+	a.held = make(map[string]*held)
+	if _, err := a.Wire.Hello(ctx, agentwire.HelloRequest{Instance: a.Instance}); err != nil {
+		return err
+	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	var renewing sync.WaitGroup
+	renewing.Go(func() { a.renewals(ctx, stop) })
+	defer renewing.Wait()
+	var working sync.WaitGroup
+	gate := make(chan struct{}, a.slots())
+	for ctx.Err() == nil {
+		select {
+		case gate <- struct{}{}:
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if a.pressed() {
+			<-gate
+			if pauseFor(ctx, claimPause) != nil {
+				break
+			}
+			continue
+		}
+		claim, err := a.claim(ctx)
+		if err != nil || claim.Run == nil {
+			<-gate
+			if err != nil && ctx.Err() == nil {
+				a.log().Warn("dispatch: claim a command-bar run", "error", err)
+			}
+			if pauseFor(ctx, claimPause) != nil {
+				break
+			}
+			continue
+		}
+		run := *claim.Run
+		working.Go(func() {
+			defer func() { <-gate }()
+			defer a.survive("work on a command-bar run", run.ID, func() {})
+			a.work(ctx, run)
+		})
+	}
+	working.Wait()
+	return nil
+}
+
+func (a *Agent) claim(ctx context.Context) (claim agentwire.ClaimAnswer, err error) {
+	defer a.survive("claim a command-bar run", "", func() {
+		err = &agentwire.Error{Code: agentwire.CodeCallPanicked, Message: "the claim of a command-bar run panicked"}
+	})
+	return a.Wire.Claim(ctx, agentwire.ClaimRequest{Instance: a.Instance})
+}
+
+func (a *Agent) survive(doing, run string, then func()) {
+	if recovered := recover(); recovered != nil {
+		a.log().Error("dispatch: "+doing+" panicked", "run", run, "panic", recovered, "stack", string(debug.Stack()))
+		then()
+	}
+}
+
+func (a *Agent) renewals(ctx context.Context, stop context.CancelFunc) {
+	defer a.survive("renew the command-bar leases", "", stop)
+	for ctx.Err() == nil {
+		leases := a.renewable()
+		answer, err := a.Wire.Renew(ctx, agentwire.RenewRequest{Instance: a.Instance, Leases: leases, Health: a.health()})
+		if err != nil {
+			if ctx.Err() != nil || pauseFor(ctx, claimPause) != nil {
+				return
+			}
+			continue
+		}
+		for _, run := range answer.Stopped {
+			a.give(run)
+		}
+		for _, run := range answer.Lost {
+			a.give(run)
+		}
+		if len(leases) == 0 && len(answer.Stopped) == 0 && len(answer.Lost) == 0 {
+			if pauseFor(ctx, retryPause) != nil {
+				return
+			}
+		}
+	}
+}
+
+func (a *Agent) renewable() []agentwire.Lease {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.now()
+	leases := make([]agentwire.Lease, 0, len(a.held))
+	for run, lease := range a.held {
+		if now.After(lease.by) {
+			a.stuck++
+			delete(a.held, run)
+			lease.cancel()
+			a.log().Error("dispatch: a command-bar run ignored its context", "run", run, "stuck", a.stuck)
+			continue
+		}
+		leases = append(leases, agentwire.Lease{Run: run, LeaseToken: lease.token})
+	}
+	if a.stuck >= stuckLimit && !a.stopped {
+		a.stopped = true
+		a.log().Error("dispatch: the agent gives up its goroutines and exits", "stuck", a.stuck)
+	}
+	return leases
+}
+
+func (a *Agent) hold(run, token string, cancel context.CancelFunc, by time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.held[run] = &held{token: token, cancel: cancel, by: by}
+}
+
+func (a *Agent) give(run string) {
+	a.mu.Lock()
+	lease, holding := a.held[run]
+	delete(a.held, run)
+	a.mu.Unlock()
+	if holding {
+		lease.cancel()
+	}
+}
+
+func (a *Agent) forget(run string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.held, run)
+}
+
+func (a *Agent) health() agentwire.Health {
+	a.mu.Lock()
+	working, stuck := len(a.held), a.stuck
+	a.mu.Unlock()
+	return agentwire.Health{Goroutines: runtime.NumGoroutine(), HeapLiveBytes: read(liveHeap),
+		TotalBytes: read(totalMemory), MemoryLimitBytes: a.limit(), Working: working, StuckGoroutines: stuck}
+}
+
+// Stuck says that the agent gave up on goroutines that ignored their context, so the process is to
+// exit and the server is to start it again.
+func (a *Agent) Stuck() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.stopped
+}
+
+func (a *Agent) pressed() bool {
+	limit := a.limit()
+	if limit == 0 {
+		return false
+	}
+	return read(totalMemory)*100 >= limit*claimMemory
+}
+
+func (a *Agent) limit() uint64 {
+	if a.MemoryLimit != 0 {
+		return a.MemoryLimit
+	}
+	if under := read(memoryLimit); under != 0 && under < 1<<62 {
+		return under
+	}
+	return 0
+}
+
+const (
+	liveHeap    = "/memory/classes/heap/objects:bytes"
+	totalMemory = "/memory/classes/total:bytes"
+	memoryLimit = "/gc/gomemlimit:bytes"
+)
+
+func read(name string) uint64 {
+	sample := []metrics.Sample{{Name: name}}
+	metrics.Read(sample)
+	if sample[0].Value.Kind() != metrics.KindUint64 {
+		return 0
+	}
+	return sample[0].Value.Uint64()
+}
+
+func pauseFor(ctx context.Context, wait time.Duration) error {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func refusalOf(err error) *agentwire.Error {
+	if err == nil {
+		return nil
+	}
+	var refusal *agentwire.Error
+	if errors.As(err, &refusal) {
+		return refusal
+	}
+	return &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "the server did not answer"}
+}

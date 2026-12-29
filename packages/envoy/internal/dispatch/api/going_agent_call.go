@@ -19,11 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
-	return a.callWith(ctx, request, false)
-}
-
-func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequest, final bool) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
+func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
 	if refusal := goingRunID(request.Run, request.LeaseToken); refusal != nil {
 		return answer, refusal
 	}
@@ -61,11 +57,13 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 		}
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindRoute:
-		answer, refusal = a.routeCall(ctx, request, caller, final)
+		answer, refusal = a.routeCall(ctx, request, caller)
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
 	case agentwire.KindPlan:
 		return a.planCall(ctx, request)
+	case agentwire.KindGrant:
+		return agentwire.CallAnswer{Status: http.StatusOK}, nil
 	default:
 		return answer, goingAgentRefusal(agentwire.CodeBadRequest, "unsupported call kind %q", request.Kind)
 	}
@@ -192,9 +190,12 @@ func goingAgentReadRoute(pattern string) bool {
 	return false
 }
 
-func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller, final bool) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Row != nil || goingWriteTool(request.Tool) {
-		return a.callApprovedRow(ctx, request, caller, final)
+		return a.callApprovedRow(ctx, request, caller, a.lastTry(ctx, request))
+	}
+	if request.Read != "" {
+		return a.plannerRead(ctx, request, caller)
 	}
 	path, refusal := a.readPath(ctx, request)
 	if refusal != nil {

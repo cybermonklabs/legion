@@ -36,6 +36,8 @@ const (
 	KindBlock    = "block"
 	KindLine     = "line"
 	KindDecision = "decision"
+	// KindGrant asks the server whether the person's grant still holds, and does nothing else.
+	KindGrant = "grant"
 )
 
 const (

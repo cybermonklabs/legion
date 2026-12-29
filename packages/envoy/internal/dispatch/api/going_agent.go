@@ -27,11 +27,12 @@ import (
 )
 
 const (
-	goingClaimWait      = 25 * time.Second
-	goingRenewWait      = 10 * time.Second
-	goingAgentFrameTime = 10 * time.Second
-	goingCallTime       = 60 * time.Second
-	goingCallSlots      = 16
+	goingClaimWait         = 25 * time.Second
+	goingRenewWait         = 10 * time.Second
+	goingAgentFrameTime    = 10 * time.Second
+	goingCallTime          = 60 * time.Second
+	goingCallSlots         = 16
+	goingAgentDecisionTime = 10 * time.Second
 )
 
 type AgentListener struct {
@@ -49,7 +50,6 @@ type AgentListener struct {
 	slots        chan struct{}
 	leaseSlots   atomic.Int64
 	decisionTime time.Duration
-	rowTime      time.Duration
 	renewed      atomic.Int64
 	health       atomic.Pointer[agentwire.Health]
 }
@@ -71,7 +71,8 @@ func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, erro
 	_, _ = rand.Read(secret)
 	ctx, cancel := context.WithCancel(context.WithoutCancel(s.lifetime))
 	a := &AgentListener{s: s, dir: dir, listener: listener, secret: secret, ctx: ctx,
-		cancel: cancel, closed: make(chan struct{}), slots: make(chan struct{}, goingCallSlots)}
+		cancel: cancel, closed: make(chan struct{}), slots: make(chan struct{}, goingCallSlots),
+		decisionTime: goingAgentDecisionTime}
 	go a.accept()
 	return a, nil
 }
@@ -377,6 +378,11 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	}
 	for _, step := range run.History {
 		claimed.History = append(claimed.History, agentwire.SavedStep{Step: step.Number, Kind: step.Kind, Body: step.Body, Note: step.Note})
+	}
+	if len(rows) == 0 {
+		if err := a.planningContext(ctx, run, claimed); err != nil {
+			return nil, a.finishRefusedClaim(ctx, run, goingAgentFailed(agentwire.CallClaim, err))
+		}
 	}
 	return claimed, nil
 }
