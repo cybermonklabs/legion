@@ -3,7 +3,6 @@ package admit
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const ciWait = "CI on head-42"
@@ -35,7 +37,6 @@ func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T)
 	seedMirror(t, pool, filler, "in_progress")
 	seedStarted(t, pool, waiter, phase.Implementing, nil)
 	seedMirror(t, pool, waiter, "in_progress")
-	pwPullRequest(t, pool, waiter, record.PullRequestOpen)
 	implementer := putWorkerClaim(t, pool, waiter, waiter, claim.RoleImplementer, 1, supervise.StateIdle)
 	session := pnSession(t, pool, implementer)
 	seedWaiting(t, pool, root, "B")
@@ -53,7 +54,7 @@ func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T)
 			t.Fatalf("the run %s works = %+v (found %t, %v), want its open implementing run", implementer, run, found, err)
 		}
 	})
-	pwApplied(t, pool, admission, "api", "wait-declared:ci", intake.WaitDeclared{Run: run.Ref, Claim: implementer, Session: session,
+	pwApplied(t, pool, admission, "api", "wait-declared:ci", intake.WaitDeclared{Run: run.Ref, Claim: implementer, Generation: 1, Session: session,
 		ID: "ci-wait", WaitingOn: ciWait, At: fixedNow, WakeAt: fixedNow.Add(time.Hour), TakenEntry: run.Entry.Entry})
 
 	assertRowHolders(t, pool, filler, root)
@@ -68,22 +69,11 @@ func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T)
 	if entry == nil || entry.Kind != record.LineWaitingOnIssue || entry.WaitingOn != ciWait || len(entry.Waits) != 0 {
 		t.Fatalf("the line holds %s as %+v, want a member that gave its slot back for its worker's declared wait %q and no issue", waiter, entry, ciWait)
 	}
-	pwApplied(t, pool, admission, "github", "settled", intake.PullRequestChecks{Repo: "acme/widgets", Number: 42, HeadSHA: "head-42",
-		Generation: 1, Snapshot: "settled-head-42", CheckRuns: []record.AttemptRun{{Name: "unit", ID: 70}}, Failing: []string{"unit"},
-		Cancelled: []string{}})
-
-	told := slices.ContainsFunc(pwPayloads[record.RoleMessage](t, pool, waiter), func(message record.RoleMessage) bool {
-		return message.Role == string(implementer) && strings.Contains(message.Body, "unit")
-	})
-	if !told {
-		t.Fatalf("the role messages of %s = %+v, want the settlement told to %s", waiter, pwPayloads[record.RoleMessage](t, pool, waiter), implementer)
-	}
-	assertRowHolders(t, pool, filler, root)
 	pwApplied(t, pool, admission, "api", "wait-redeclared:ci", intake.WaitDeclared{Run: run.Ref, Claim: implementer, Session: session,
 		ID: "ci-wait", WaitingOn: ciWait, At: fixedNow.Add(time.Minute), WakeAt: fixedNow.Add(time.Hour), TakenEntry: run.Entry.Entry})
 	assertRowHolders(t, pool, filler, root)
 
-	pwApplied(t, pool, admission, "api", "wait-news:ci", intake.WaitNews{Issue: waiter, Claim: implementer, Session: session, ID: "ci-wait"})
+	pwApplied(t, pool, admission, "api", "wait-news:ci", intake.WaitNews{Issue: waiter, Claim: implementer, Generation: 1, Session: session, ID: "ci-wait"})
 
 	assertRowHolders(t, pool, filler, root, waiter)
 	if back := issue(t, pool, waiter); back.ReleasedForWaitAt != nil || back.Phase != phase.Implementing {
@@ -276,6 +266,14 @@ func TestAnIssueGivesItsSlotBackForDeclaredWaitsOnlyWhileNoTaskHasWork(t *testin
 	})
 	tick(t, pool, admission, "task-b-owes-its-next-entry")
 	assertRowHolders(t, pool, "LEGION-53", "LEGION-54", key)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	inTx(t, pool, func(tx pgx.Tx) {
+		sent, err := engine.PhaseWorkerOwedEntry(context.Background(), tx, key, 1, claim.RoleImplementer, tokens[1])
+		if err != nil || !sent {
+			t.Fatalf("task b's live implementer asks for its next entry = sent %t, %v; want that entry's start queued", sent, err)
+		}
+	})
 	want := []agentStart{{claim: tokens[1], planTask: "b", entry: 2}}
 	if got := agentStartsOf(t, pool, key, claim.RoleImplementer); !slices.Equal(got, want) {
 		t.Fatalf("the owed starts of %s = %+v, want %+v while task a still waits", key, got, want)

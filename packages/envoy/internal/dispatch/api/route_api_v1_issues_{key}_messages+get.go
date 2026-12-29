@@ -2,6 +2,9 @@ package api
 
 import (
 	"net/http"
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -21,4 +24,5 @@ var _ = declareRoute(routeDecl{
 		Status: http.StatusOK, Response: []messageRead{}, Params: issueMessagesQuery{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: messageThreadPage{}}},
 	},
+	AbsentFields: slices.Concat(asof.MessageFields("/*/message"), asof.MessageFields("/*/replies/*")),
 })

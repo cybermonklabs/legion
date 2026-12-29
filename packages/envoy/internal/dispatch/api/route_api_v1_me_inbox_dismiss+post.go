@@ -27,9 +27,10 @@ var _ = declareRoute(routeDecl{
 		"same transaction. A person's own reply leaves the thread in the Inbox if it was there, and leaves " +
 		"it dismissed if it was dismissed. An Agent reply marks the unread replies individually. A later " +
 		"write by somebody else brings a dismissed thread back unread.",
-	Handler:    (*server).dismissInbox,
-	Successor:  successorIs(http.MethodPatch, "/me/marks"),
-	WriteClass: scopeSession,
+	Handler:     (*server).dismissInbox,
+	GoingExempt: goingWriteNoToolYet,
+	Successor:   successorIs(http.MethodPatch, "/me/marks"),
+	WriteClass:  scopeSession,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: inboxDismissResponse{}, Request: inboxDismissRequest{},
 	},

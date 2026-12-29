@@ -143,10 +143,6 @@ func (d *statusOverHTTP) SetStatusAt(ctx context.Context, issue dispatch.Issue, 
 	return d.fake.SetStatusAt(ctx, issue, status)
 }
 
-func (d *statusOverHTTP) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, issue, status)
-}
-
 func (d *statusOverHTTP) PostComment(ctx context.Context, key, body, idempotencyKey string) error {
 	return d.fake.PostComment(ctx, key, body, idempotencyKey)
 }

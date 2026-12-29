@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -127,12 +126,13 @@ func TestShutdownSettlesARoomWithAnEditorConnectedBeforeClosingIt(t *testing.T) 
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
 	editor := connectWriter(t, httpServer.URL, artifactID, "alice")
-	if err := editor.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
+	if err := editor.AwaitText(t, peerMarkdown, "before\n"); err != nil {
 		t.Fatal(err)
 	}
 	typeOver(t, editor, "before", "after")
 	waitForSettlementOwed(t, service, artifactID)
 
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatalf("shutdown with an editor connected: %v", err)
 	}
@@ -164,8 +164,8 @@ func TestShutdownSettlesTheDocumentAColdWriteLeftOwing(t *testing.T) {
 	}
 	waitForSettlementOwed(t, service, artifactID)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown with a cold write's settlement owed: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestShutdownJoinsTheSettlementItsLastBrowserLeavingStarted(t *testing.T) {
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
 	browser := connectPeer(t, httpServer.URL, artifactID, "alice")
-	if err := browser.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
+	if err := browser.AwaitText(t, peerMarkdown, "before\n"); err != nil {
 		t.Fatal(err)
 	}
 	editLiveTree(t, service, artifactID, appendUnidentifiedBlocks(t, "added"))
@@ -294,88 +294,6 @@ func TestShutdownSettlesEveryOtherRoomWhileOneRoomsQueuedAppendIsHeld(t *testing
 	}
 }
 
-func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	first := &burstGate{entered: make(chan struct{}), release: make(chan struct{})}
-	second := &burstGate{entered: make(chan struct{}), release: make(chan struct{})}
-	var secondCommitted, settleStarted, settleStartedEarly atomic.Bool
-	persist := NewPgVersioned(database)
-	persist.afterAppendCommit = func(room string, _ persistence.Version) {
-		if room != artifactID {
-			return
-		}
-		select {
-		case <-second.entered:
-			secondCommitted.Store(true)
-		default:
-		}
-	}
-	appends := &burstStore{VersionedStore: persist, room: artifactID, gates: []*burstGate{first, second}}
-	drainClock := clocktest.New(time.Now())
-	service := newShutdownTestServiceOn(t, database, appends, drainClock, nil)
-	service.beforeSettleStart = func(room string) {
-		if room != artifactID || !service.shuttingDown(room) {
-			return
-		}
-		settleStarted.Store(true)
-		if !secondCommitted.Load() {
-			settleStartedEarly.Store(true)
-		}
-	}
-	seedServiceText(t, service, artifactID, "before")
-	settleCurrentGeneration(t, service, artifactID)
-	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	testcleanup.Add(t, httpServer.Close)
-	testcleanup.Add(t, func() {
-		first.let()
-		second.let()
-	})
-	editor := connectWriter(t, httpServer.URL, artifactID, "alice")
-	if err := editor.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
-		t.Fatal(err)
-	}
-
-	appends.armed.Store(true)
-	typeOver(t, editor, "before", "first")
-	testwait.Receive(t, "the first append to reach the store", first.entered)
-
-	shutdown := make(chan error, 1)
-	go func() { shutdown <- service.Shutdown(testwait.Context(t)) }()
-	waitFor(t, 10*time.Second, "Shutdown to have scanned the room", func() bool {
-		return service.shuttingDown(artifactID)
-	})
-
-	typeOver(t, editor, "first", "second")
-	waitFor(t, 10*time.Second, "both appends to be recorded as outstanding", func() bool {
-		return service.room(artifactID).durableAppends.Load() >= 2
-	})
-	budget := drainClock.Now().Add(ShutdownDrainBudget)
-	testwait.Until(t, "Shutdown's drain budget to be armed on Deps.Clock", func() ([]time.Time, bool) {
-		armed := drainClock.Armed()
-		return armed, slices.ContainsFunc(armed, budget.Equal)
-	})
-	drainClock.Advance(7 * time.Second)
-	first.let()
-	testwait.Receive(t, "the second append to reach the store once the first let go", second.entered)
-	second.let()
-
-	shutdownErr := testwait.Receive(t, "Shutdown to return once both appends landed", shutdown)
-	if shutdownErr != nil {
-		t.Errorf("Shutdown returned %v, want nil: the burst should settle within the per-room drain budget", shutdownErr)
-	}
-	switch {
-	case !settleStarted.Load():
-		t.Errorf("Shutdown started no settlement of the room")
-	case settleStartedEarly.Load():
-		t.Errorf("Shutdown's settlement of the room started before the append recorded after its scan committed: its drain did not wait for that append")
-	}
-	if number, markdown, _ := latestDocumentVersion(t, database, artifactID); number != 2 || markdown != "second\n" {
-		t.Errorf("the document's latest version is %d holding %q, want version 2 holding %q", number, markdown, "second\n")
-	}
-}
-
 func TestShutdownReturnsNilForARenderStillRunningPastItsDrainBudget(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -448,8 +366,7 @@ func TestShutdownLeavesASettlementThatMustWriteIntoItsRoomToResume(t *testing.T)
 	settleCurrentGeneration(t, service, artifactID)
 	editLiveTree(t, service, artifactID, appendUnidentifiedBlocks(t, "added"))
 	waitForSettlementOwed(t, service, artifactID)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
 		t.Fatalf("wait for the edit to reach persistence: %v", err)
 	}
@@ -458,6 +375,7 @@ func TestShutdownLeavesASettlementThatMustWriteIntoItsRoomToResume(t *testing.T)
 	}
 	mark := logs.Len()
 
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown with a settlement that must stamp its room: %v", err)
 	}
@@ -495,6 +413,7 @@ func TestShutdownLeavesASettlementWhoseCursorLockIsHeldToResume(t *testing.T) {
 	ctx := testwait.Context(t)
 	unlock := holdDocumentLock(t, database, artifactID)
 
+	drainToGiveUp(t, service)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown with the document's cursor lock held: %v", err)
 	}
@@ -651,7 +570,10 @@ func newShutdownTestServiceWithDeps(t *testing.T, deps Deps) *Service {
 	deps.Identity = headerIdentity(deps.Store)
 	deps.Settle = time.Hour
 	service := New(deps)
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	return service
 }
 
@@ -699,9 +621,10 @@ func typeOverRecorded(t *testing.T, service *Service, artifactID string, peer *d
 
 func waitForSettlementOwed(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
-	waitFor(t, 10*time.Second, "the document to owe a settlement", func() bool {
-		owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
-		return err == nil && owed
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "the document to owe a settlement", func() (readOrError[bool], bool) {
+		owed, err := settlementPending(reading, service.store.Pool, artifactID)
+		return readOrError[bool]{Read: owed, Err: err}, err == nil && owed
 	})
 }
 

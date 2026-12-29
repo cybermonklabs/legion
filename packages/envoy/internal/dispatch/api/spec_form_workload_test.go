@@ -35,8 +35,6 @@ func (c *countingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.B
 	return c.q.SendBatch(ctx, batch)
 }
 
-const levelTwoWorkGrowth = 6
-
 func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})

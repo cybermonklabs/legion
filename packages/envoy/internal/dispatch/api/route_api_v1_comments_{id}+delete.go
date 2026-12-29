@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRoute(routeDecl{
+var routeDeleteV1CommentsId = declareRoute(routeDecl{
 	Method:  http.MethodDelete,
 	Pattern: "/api/v1/comments/{id}",
 	Caller:  callerRule{Kind: callerSignedIn},
@@ -19,6 +19,7 @@ var _ = declareRoute(routeDecl{
 	Successor:  successorIs(http.MethodDelete, "/comments/{id}"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "comment", NotFound: apicode.NotFound},
+	HidesRow:   missingRowV1,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.Comment{}, Request: actorInput{}, OptionalRequest: true,
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},

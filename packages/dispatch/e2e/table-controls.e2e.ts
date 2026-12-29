@@ -51,6 +51,7 @@ import {
 } from "./api";
 import { openAskRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
+import { CONTROL_HEIGHT } from "./design-audits";
 import { seedDismissedThreads } from "./dismissed-seed";
 import { documentEditor, placeCaret } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
@@ -102,6 +103,8 @@ import {
   valuesOf,
 } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
+import { keptWrites } from "./keyed-writes";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
@@ -903,7 +906,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect(page, "Clear filters took the section off").toHaveURL(/[?&]section=needs-you(&|$)/);
 
   const copied = await recordClipboard(page);
-  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await page.goto("/?assignee=everyone&group=none");
   const listed = main.locator("[data-inbox-row]");
   await expect(listed).toHaveCount(rows.length);
@@ -940,11 +943,6 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.keyboard.press("Enter");
   await expect(readingViewOf(page, ledger.id), "the Enter key, which opens the row").toBeVisible();
   await expect(
-    paneScroller(page),
-    "the Enter key, which leaves the focus on the view"
-  ).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(
     view.locator("[data-ask-answer]"),
     "the Enter key, into the answer box"
   ).toBeFocused();
@@ -954,6 +952,11 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     readingViewOf(page, ledger.id).locator("[data-inbox-snooze]"),
     "the h key"
   ).toBeFocused();
+  const readingMore = view.getByRole("button", { exact: true, name: "More" });
+  await expect(readingMore).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(readingMore, "Escape closes More and returns focus to its trigger").toBeFocused();
+  await expect(readingMore).toHaveAttribute("aria-expanded", "false");
   await page.keyboard.press("Escape");
   await expect(ask).toBeFocused();
   await page.keyboard.press("y");
@@ -988,7 +991,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.locator("body").focus();
   await page.keyboard.press("g");
   await page.keyboard.press("i");
-  await expect(page, "the g i keys").toHaveURL(/\/$/);
+  await expect(page, "the g i keys").toHaveURL(/\/\?sort=assignee&group=none$/);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/?assignee=everyone&group=none");
   await rowOf(order[0] ?? "")
@@ -1150,7 +1153,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
 
   const board = page.getByRole("button", { exact: true, name: "Board" });
   await board.click();
-  await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+  await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
   await page.goto("/projects/CORE/issues?needs-you=1&unread=1");
   const boardChips = control(controlRow(main), CONTROL.chip);
   const boardTrigger = control(controlRow(main), CONTROL.panelTrigger);
@@ -1318,8 +1321,12 @@ test("k-keep: each page's own bindings still run", async ({ page }) => {
   await page.keyboard.press("g");
   await page.keyboard.press("i");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+  const selected = page.locator("[data-inbox-selected]");
+  await expect(selected).toHaveCount(1);
+  const first = (await selected.getAttribute("data-inbox-row")) ?? "";
   await page.locator("body").focus();
   await page.keyboard.press("j");
+  await expect(selected).not.toHaveAttribute("data-inbox-row", first);
   await page.keyboard.press("x");
   await expect(control(page.getByTestId("main-content"), CONTROL.selectionBar)).toBeVisible();
   await page.goto("/projects/CORE/issues");
@@ -1994,11 +2001,8 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
     ],
     [
       "Author",
-      filters.getByRole("searchbox", { name: "Author" }),
-      async () => {
-        await filters.getByRole("searchbox", { name: "Author" }).fill("bob");
-        await page.keyboard.press("Enter");
-      },
+      filters.getByRole("button", { exact: true, name: "Author" }),
+      () => pick("Author", "bob"),
       ["CORE-3: Harbour pilot", "OPS-1: Harbour crane"],
     ],
     [
@@ -2545,8 +2549,10 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   );
   await expect(page).toHaveURL(/[?&]show=inbox(&|$)/);
   await blocked.click();
-  await expect(page, "Blocked on you changed the Inbox view").not.toHaveURL(/[?&]show=/);
   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
+  await expect(page, "Blocked on you changed the explicit Inbox view").toHaveURL(
+    /[?&]show=inbox(&|$)/
+  );
   for (const param of ["assignee", "type", "priority", "urgency", "project", "q"]) {
     await expect(page, `Blocked on you left ?${param}= on`).not.toHaveURL(
       new RegExp(`[?&]${param}=`)
@@ -2581,6 +2587,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
 
   await all.click();
   await expect(page).not.toHaveURL(/section=/);
+  await expect(page).toHaveURL(/[?&]show=inbox(&|$)/);
   await expect(page).toHaveURL(/[?&]sort=urgency(&|$)/);
   await expect(all).toHaveAttribute("aria-pressed", "true");
   await expect(rows).toHaveCount(mine.length + 2);
@@ -3631,7 +3638,8 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  for (let label = 1; label <= 20; label += 1) {
+  const labelCount = 20;
+  for (let label = 1; label <= labelCount; label += 1) {
     const labelled = await createIssue({ project: "CORE", title: `Labelled ${label}` });
     await patchIssue(labelled.key, { labels: [`lab-${String(label).padStart(2, "0")}`] });
   }
@@ -3698,17 +3706,37 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
     await trigger.focus();
     await page.keyboard.press("Enter");
     const listbox = page.getByRole("listbox", { name: "Labels options" });
-    await expect(listbox.getByRole("option")).toHaveCount(20);
-    for (let step = 0; step < 6; step += 1) {
+    const options = listbox.getByRole("option");
+    await expect(options).toHaveCount(labelCount);
+    const rowHeight = await page.evaluate(
+      ({ coarse, fine }) => (matchMedia("(pointer: coarse)").matches ? coarse : fine),
+      CONTROL_HEIGHT
+    );
+    expect(
+      await options.evaluateAll((rows) => [
+        ...new Set(rows.map((row) => Math.round(row.getBoundingClientRect().height))),
+      ]),
+      `${where}: its options are not each one row of the control height`
+    ).toEqual([rowHeight]);
+    const atTheBottom = async () => {
+      const sight = await activeOptionSight();
+      return sight.name !== "no option" && Math.abs(sight.shownBottom - sight.bottom) <= 1;
+    };
+    let presses = 0;
+    while (presses < labelCount && !(await atTheBottom())) {
       await page.keyboard.press("ArrowDown");
       await nextFrames(page);
+      presses += 1;
     }
-    await expect
-      .poll(
-        () => activeOptionSight().then((sight) => Math.abs(sight.shownBottom - sight.bottom) <= 1),
-        { message: `${where}: six ArrowDown left the active option off the bottom of its box` }
-      )
-      .toBe(true);
+    expect(
+      await atTheBottom(),
+      `${where}: ${presses} ArrowDown left the active option off the bottom of its box`
+    ).toBe(true);
+    expect(
+      presses,
+      `${where}: the active option stood at the box's bottom before any ArrowDown`
+    ).toBeGreaterThan(0);
+    expect(presses, `${where}: the box showed every option`).toBeLessThan(labelCount);
     const marked = await activeOptionSight();
     const option = page.locator(`[id="${marked.id}"]`);
     const foot = listbox.locator("xpath=..").getByRole("button", { name: "Clear labels" });
@@ -4142,6 +4170,9 @@ test("a double click or two clicks on a marked row's held Start next while Take 
         holding = false;
         for (const route of held.splice(0)) await route.continue();
       }
+      await expect
+        .poll(() => keptWrites(page), { message: `${where}: a held save has no answer yet` })
+        .toBe(0);
       await expect(bar).toHaveCount(0);
       await expect(page.locator(`[data-issue-row="${upper}"]`)).toHaveCount(0);
       await expect(page.locator(`[data-issue-row="${lower}"]`)).toHaveCount(0);
@@ -5438,6 +5469,9 @@ test("with Take out of epic's writes held and both marks then unticked, the proj
         `${where}: once the rows left the focus is on ${focus.body ? "the page body" : focus.name}`
       );
     }
+    await expect
+      .poll(() => keptWrites(page), { message: `${where}: a held save has no answer yet` })
+      .toBe(0);
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });

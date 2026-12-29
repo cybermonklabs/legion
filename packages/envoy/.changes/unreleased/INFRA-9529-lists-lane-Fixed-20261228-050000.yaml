@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The listener keeps the lane of the sessions' lists, `notifications.envoy.list.`, from sessions and
+  callers. A registration that follows a topic there, the session's own list too, is not stored and is
+  named in `warnings`, as for another private subject. Where an earlier listener stored such a follow,
+  the session's consumer leaves it out. `/v1/messages/publish` answers `400` for a topic there.
+time: 2026-12-28T05:00:00Z
+custom:
+    Issue: INFRA-9529

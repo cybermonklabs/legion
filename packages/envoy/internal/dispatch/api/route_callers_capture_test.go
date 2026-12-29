@@ -1,9 +1,10 @@
+//go:build testhooks
+
 package api
 
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -24,10 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var captureCallerAnswers = flag.Bool("capture-caller-answers", false,
@@ -49,27 +48,13 @@ const (
 
 const callerResultsRepo = specResultsRepository
 
+const backlinksPattern = "/api/v1/issues/{key}/references"
+
 var callerUnkeyedMounts = []string{"POST /api/v1/comments/{id}/reply", "POST /api/v1/messages/{id}/reply", "POST /api/v1/messages/{id}/deliveries/{attempt}/accept"}
 
 var callerIssueCreateMounts = []string{"POST /api/v1/issues", "POST /api/v2/issues"}
 
 var callerPersonDecisionMounts = []string{"POST /api/v1/asks/{id}/answer", "POST /api/v1/asks/{id}/decline", "PUT /api/v1/asks/{id}/asked-of"}
-
-var callerDaemonMounts = []string{
-	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
-	"PUT /api/v1/issues/{key}/plans/{id}",
-	"PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-	"PUT /api/v1/issues/{key}/role-holders",
-	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
-	"PUT /api/v1/issues/{key}/steps/{id}/rating",
-	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
-	"PUT /api/v2/issues/{key}/plans/{id}",
-	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-	"PUT /api/v2/issues/{key}/role-holder-session-set",
-	"PUT /api/v2/issues/{key}/role-holder-set",
-	"PUT /api/v2/issues/{key}/steps/{id}/experiment",
-	"PUT /api/v2/issues/{key}/steps/{id}/rating",
-}
 
 type callerSend struct {
 	method, target string
@@ -288,7 +273,7 @@ var capturedCallers = []capturedCaller{
 		})},
 	{id: "person-elsewhere", what: "the broker token of " + callerElsewhere + ", acting for alice under the project scope person and listing " +
 		callerOtherProject + " alone: it holds person and names another project than the request's, sent on the Legion daemons' writes",
-		only: callerDaemonMounts,
+		only: slices.Concat(callerDaemonMounts, callerIssuePlanMounts),
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
 			return w.personSessionToken(callerElsewhere, "alice", []string{callerOtherProject}, false)
 		})},
@@ -342,15 +327,6 @@ func callerNarrowed(t *testing.T, w *callerWorld, kind string) ciphertoken.Intro
 	return answer
 }
 
-type callerMount struct {
-	method, pattern string
-	route           apiRoute
-	socket          bool
-	hook            bool
-}
-
-func (mount callerMount) name() string { return mount.method + " " + mount.pattern }
-
 func (mount callerMount) writes() bool {
 	return !mount.socket && (mount.method != http.MethodGet || mount.route.Read.Writes != readWritesNothing)
 }
@@ -397,47 +373,8 @@ func (mount callerMount) pathValues(target string) map[string]string {
 	return named
 }
 
-type callerDocumentService struct{ docs.API }
-
-func (callerDocumentService) ServeHTTP(http.ResponseWriter, *http.Request) {}
-func (callerDocumentService) RefuseHiddenDocument(http.ResponseWriter)     {}
-
-var (
-	_ documentSocket = (*docs.Service)(nil)
-	_ documentSocket = callerDocumentService{}
-)
-
-func callerMounts(t *testing.T) []callerMount {
-	t.Helper()
-	lifetime, end := context.WithCancel(context.Background())
-	defer end()
-	mux := &routing.RecordingMux{}
-	served := register(mux, lifetime, Deps{Docs: callerDocumentService{}})
-	deployed := map[string]bool{}
-	for _, route := range served.routes() {
-		deployed[route.Method+" "+route.Pattern] = true
-	}
-	var mounts []callerMount
-	for _, route := range readOnlyTable() {
-		mount := callerMount{method: route.Method, pattern: route.Pattern, route: route}
-		mount.hook = !deployed[mount.name()]
-		mounts = append(mounts, mount)
-	}
-	for _, mounted := range mux.Mounts {
-		if deployed[mounted.Pattern] {
-			continue
-		}
-		method, path, _ := strings.Cut(mounted.Pattern, " ")
-		mounts = append(mounts, callerMount{method: method, pattern: path, socket: true})
-	}
-	if sockets := len(mounts) - len(readOnlyTable()); sockets != 2 {
-		t.Fatalf("register mounted %d mounts beside the route table's rows, want the two sockets: %v", sockets, mux.Mounts)
-	}
-	return mounts
-}
-
 type callerRuleCheck struct {
-	decided   func(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public func(caller string) (callerAnswer, bool)) (decision string, expected callerReply, ok bool)
+	decided   func(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public, backlinks func(caller string) (callerAnswer, bool)) (decision string, expected callerReply, ok bool)
 	judge     func(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply)
 	witnesses func() []callerWitness
 	unreached func(run *callerRun, witness callerWitness)
@@ -496,8 +433,10 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 			built = build(t)
 		}
 		selected, bound := w.forCaller(t, mount, kind)
-		request := kind.present(t, selected, built.send, built.target)
-		built.sentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
+		call := built
+		call.send = callerReleaseProof(t, mount, kind, built.send)
+		request := kind.present(t, selected, call.send, call.target)
+		call.sentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
 		reply := selected.send(t, bound, request)
 		untouched = !mount.writes() || reply.leavesItsTarget()
 		answer := callerAnswer{
@@ -506,7 +445,7 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 			Connection: reply.connection, CacheControl: reply.cacheControl, NamesKey: reply.namesKey, NamesExpiry: reply.namesExpiry,
 		}
 		if want, ok := run.take(answer, mount, kind); ok && callerRuleChecks != nil {
-			callerRuleChecks.judge(t, run, selected, bound, kind, built, want)
+			callerRuleChecks.judge(t, run, selected, bound, kind, call, want)
 		}
 	}
 }
@@ -531,7 +470,9 @@ func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCal
 	if callerRuleChecks != nil {
 		public := want
 		public.Projects = callerServer{public: true}.projectsSetting()
-		if decision, expected, decided := callerRuleChecks.decided(mount, kind, want, got.reply(), run.baseOf(want), run.baseOf(public)); decided {
+		backlinks := want
+		backlinks.Method, backlinks.Pattern = http.MethodGet, backlinksPattern
+		if decision, expected, decided := callerRuleChecks.decided(mount, kind, want, got.reply(), run.baseOf(want), run.baseOf(public), run.baseOf(backlinks)); decided {
 			if got.reply() != expected {
 				run.fail(passBase, "%s answered %s; the base answered %s, which %s changes to %s", where, got.reply(), want.reply(), decision, expected)
 				return callerReply{}, false

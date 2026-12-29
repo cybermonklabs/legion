@@ -16,7 +16,6 @@ export default {
       steps_unreadable: "Could not load the steps.",
       loading_collaborators: "Loading collaborators…",
       collaborators_unreadable: "Couldn't load who worked this issue.",
-      unsubscribe_failed: "Could not unsubscribe this agent.",
       ask_thread_unreadable: "Could not load this question's edits and who it reaches.",
     },
     CONTROL_LABELS: {
@@ -83,7 +82,6 @@ export default {
         schemaVersion: "Format version",
       },
       unnamed_recipient: "an agent",
-      unsubscribed_from: "unsubscribed from",
       handoff_for_step: "for",
     },
   },

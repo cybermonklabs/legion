@@ -1,5 +1,28 @@
 registry: ghcr.io/cybermonklabs/legion/ci
 tools:
+  # Docker's client, which a test with images runs to load them and, for some, to start containers.
+  # Its digest is of the `docker/docker` member, the same bytes as /usr/local/bin/docker in the
+  # docker:28.5.2-cli image, since download.docker.com publishes no checksum of the archive.
+  - name: docker
+    version: 28.5.2
+    digest: 6820392e4066adec6915f5e70bba0d287242dd13cae80f401d9a9eaa6361f3c9
+    primary_source: docker-static
+    primary: https://download.docker.com/linux/static/stable/x86_64/docker-28.5.2.tgz
+    primary_digest: ea90cfd12e1eeb12aa1c971741adb8bd4ed88e2a574eaac13f5029a1dbc6300d
+    primary_member: docker/docker
+    second_source: ghcr-mirror
+    mirror_from: https://download.docker.com/linux/static/stable/x86_64/docker-28.5.2.tgz
+    mirror_member: docker/docker
+  - name: docker-aarch64
+    version: 28.5.2
+    digest: 9bb9f26fc5c5bab24403c32f11613bc4ed0c0cacb3cc3c051066a24e343d5e19
+    primary_source: docker-static
+    primary: https://download.docker.com/linux/static/stable/aarch64/docker-28.5.2.tgz
+    primary_digest: 9e4f82996ab790724094475ebed33a736434bfe5d45231b676fef22ffb80044d
+    primary_member: docker/docker
+    second_source: ghcr-mirror
+    mirror_from: https://download.docker.com/linux/static/stable/aarch64/docker-28.5.2.tgz
+    mirror_member: docker/docker
   - name: duckdb
     version: 2.0.1
     digest: 47d96c334a04beb3b6b9d6571eb49b97af9f6ab2d4f96d4d8eb9a3f406962117

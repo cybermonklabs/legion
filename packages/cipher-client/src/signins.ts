@@ -3,7 +3,8 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import { messageOf, readErrorCode } from "./error-text";
+import { messageOf, readErrorCode, SettingError } from "./error-text";
+import { PERSON_ADDRESS } from "./refusal-text";
 import { readSettingsFile, SETTINGS_FILE_SHOWN } from "./settings-file";
 
 export const SIGNIN_DIR_VAR = "AGENT_SECRETS_SIGNIN_DIR";
@@ -111,16 +112,28 @@ export async function listSignIns(dir: string): Promise<SignInRecord[]> {
   return records.sort((a, b) => (a.person < b.person ? -1 : a.person > b.person ? 1 : 0));
 }
 
+export function personNamed(person: string): string {
+  return PERSON_ADDRESS.test(person) ? person : "a person whose sign-in names no email address";
+}
+
+export function signInNamed(person: string): string {
+  return PERSON_ADDRESS.test(person)
+    ? `${person}'s sign-in`
+    : "a sign-in that names no email address";
+}
+
 function namesOf(records: readonly SignInRecord[]): string {
-  return records.map((record) => record.person).join(", ");
+  return records.map((record) => personNamed(record.person)).join(", ");
 }
 
 export function personTradeOff(env: Environment): boolean {
   const written = (env[PERSON_TRADE_VAR] ?? "").trim();
   if (written === "") return false;
   if (written === "off") return true;
-  throw new Error(
-    `${PERSON_TRADE_VAR} is "${written}" and takes off or nothing: set it to off where this process's own credentials trade this machine and never a person signed in on it, and leave it unset where they trade the person signed in here`
+  // Its value is not quoted: it may be a secret pasted into the wrong variable. So the refusal names
+  // the variable and its cure, and prints whole (`SettingError`).
+  throw new SettingError(
+    `${PERSON_TRADE_VAR} holds a value other than off: it takes off or nothing; set it to off where this process's own credentials trade this machine and never a person signed in on it, and leave it unset where they trade the person signed in here`
   );
 }
 
@@ -132,12 +145,14 @@ export async function chooseSignIn(env: Environment): Promise<SignInRecord | und
   if (person !== "") {
     const named = records.find((record) => record.person.toLowerCase() === person);
     if (named !== undefined) return named;
-    throw new Error(
-      `${PERSON_VAR} names ${person}, who is not signed in on this machine; signed in here: ${namesOf(records)}; run: ${SIGNIN_COMMAND}`
+    // The person named is not quoted: the value may be a secret pasted into the wrong variable.
+    // So the refusal names the variable, who is signed in here, and its cure (`SettingError`).
+    throw new SettingError(
+      `${PERSON_VAR} names someone who is not signed in on this machine; set it to one of the people signed in here (${namesOf(records)}), or sign that person in with: ${SIGNIN_COMMAND}`
     );
   }
   if (records.length === 1) return records[0];
-  throw new Error(
+  throw new SettingError(
     `${records.length} people are signed in on this machine (${namesOf(records)}), so this session must say which one it acts for: set ${PERSON_VAR} to one of them`
   );
 }
@@ -147,7 +162,7 @@ export function signInSessionName(record: Pick<SignInRecord, "person" | "thumbpr
   return record.thumbprint === "" ? name : `${name}-${record.thumbprint.slice(0, 12)}`;
 }
 
-export class NoSignInClientError extends Error {
+export class NoSignInClientError extends SettingError {
   constructor(readHome: boolean) {
     const where = readHome
       ? `neither this process's environment nor ${SETTINGS_FILE_SHOWN} names a sign-in client to renew that sign-in with`
@@ -177,7 +192,7 @@ async function signInSettings(
   };
 }
 
-export class SignInClientError extends Error {
+export class SignInClientError extends SettingError {
   constructor(message: string) {
     super(message);
     this.name = "SignInClientError";

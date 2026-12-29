@@ -703,7 +703,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 			membership := &e4HeldMembership{PeopleStore: people, entered: make(chan string, 1), released: released}
 			cookieIdentity := identity.CookieIdentity{
 				SigningKey: testSigningKey, Sessions: sessions,
-				Membership: &identity.Membership{People: membership, Sessions: sessions},
+				Membership: &identity.Membership{People: membership},
 			}
 			mux, _, _, served := newRegisteredTestServer(t, testServerOptions{store: db, identity: cookieIdentity})
 			const login = "alice@d.example"
@@ -820,7 +820,7 @@ func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
 			membership := &e4HeldMembership{PeopleStore: people, entered: make(chan string, 1), released: released}
 			cookieIdentity := identity.CookieIdentity{
 				SigningKey: testSigningKey, Sessions: sessions,
-				Membership: &identity.Membership{People: membership, Sessions: sessions},
+				Membership: &identity.Membership{People: membership},
 			}
 			mux, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: db, identity: cookieIdentity})
 			const (

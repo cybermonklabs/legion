@@ -15,7 +15,7 @@ import (
 const (
 	PassIssueLastEventFill = "issue-last-event-fill"
 	PassVersionCountsFill  = "version-counts-fill"
-	PassTaskRunStartsFill  = "task-run-starts-fill"
+	PassPersonAnswersFill  = "person-answers-fill"
 	PassDecisionsPhase1    = "decisions-phase-1"
 	PassParentStatusRepair = "parent-status-repair"
 	PassProjectOwners      = "project-owners"
@@ -125,9 +125,9 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		{name: PassVersionCountsFill, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassVersionCountsFill, build.ReleaseBuild}},
-		{name: PassTaskRunStartsFill, table: "release_pass_receipts",
+		{name: PassPersonAnswersFill, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
-			args:  []any{PassTaskRunStartsFill, build.ReleaseBuild}},
+			args:  []any{PassPersonAnswersFill, build.ReleaseBuild}},
 		{name: PassDecisionsPhase1, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassDecisionsPhase1, build.ReleaseBuild}, skip: build.HoldDecisionsStep},

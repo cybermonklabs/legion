@@ -3,6 +3,7 @@ package graphcensus
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -12,16 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// TestTheSessionCensusReadsEachPublishedCopyAsTheOutboxNodesIt holds the census's session rows to
-// the nodes the outbox writes for the fallback copies it publishes: on a session's own topic, on
-// Dispatch's form with no project and under keys of four, five and ten characters and one with a
-// digit, and for a session with an equals sign, each a node; on a project's agent subject, which
-// the outbox refuses, none. A copy on a malformed form is held published from the start, so the
-// census reads it whatever the outbox would make of it, and it names no session.
-func TestTheSessionCensusReadsEachPublishedCopyAsTheOutboxNodesIt(t *testing.T) {
+// TestTheSessionCensusReadsEachPublishedCopyAsTheSessionItNames holds the census's session rows, and
+// the nodes the backfill writes from them, to the fallback copies that an older build's outbox
+// published: on a session's own topic, on Dispatch's form with no project and under keys of four,
+// five and ten characters and one with a digit, and for a session with an equals sign, each a
+// session. A copy on a malformed form names none, and neither does one that was refused.
+func TestTheSessionCensusReadsEachPublishedCopyAsTheSessionItNames(t *testing.T) {
 	ctx := context.Background()
 	writes := newAddressingWrites(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -71,12 +72,11 @@ func TestTheSessionCensusReadsEachPublishedCopyAsTheOutboxNodesIt(t *testing.T) 
 	}
 	var want []string
 	for _, held := range copies {
-		malformed := held.node == "" && !held.refused
 		if _, err := writes.database.Pool.Exec(ctx, `
 			insert into comment_fallback_copies (comment_id, destination, event_id, session_id, settled_at, published)
-			values ($1, $2, $3, $4, case when $5 then now() end, $5)
-		`, commentID, held.destination, created.ID, held.session, malformed); err != nil {
-			t.Fatalf("hold the copy on %s: %v", held.destination, err)
+			values ($1, $2, $3, $4, now(), $5)
+		`, commentID, held.destination, created.ID, held.session, !held.refused); err != nil {
+			t.Fatalf("record the settled copy on %s: %v", held.destination, err)
 		}
 		if held.node != "" {
 			want = append(want, held.node)
@@ -87,27 +87,15 @@ func TestTheSessionCensusReadsEachPublishedCopyAsTheOutboxNodesIt(t *testing.T) 
 		var parsed *string
 		var reaches bool
 		if err := writes.database.Pool.QueryRow(ctx,
-			`select `+model.DispatchFormSessionSQL("$1::text")+`, `+reachesANode("$1::text"), held.destination).Scan(&parsed, &reaches); err != nil {
+			`select `+subjectnames.AgentSessionSQL("$1::text")+`, `+reachesANode("$1::text"), held.destination).Scan(&parsed, &reaches); err != nil {
 			t.Fatalf("read the stored destination %q: %v", held.destination, err)
 		}
 		if held.node == "" && (parsed != nil || reaches) {
 			t.Errorf("malformed destination %q names session %v and reaches a node %t, want neither", held.destination, parsed, reaches)
 		}
 	}
-	runTheOutbox(t, writes.database, "settle the held copies",
-		`select bool_and(settled_at is not null) from comment_fallback_copies`)
-	for _, held := range copies {
-		if held.node == "" && !held.refused {
-			continue
-		}
-		var published bool
-		if err := writes.database.Pool.QueryRow(ctx,
-			`select published from comment_fallback_copies where destination = $1`, held.destination).Scan(&published); err != nil {
-			t.Fatalf("read the settled copy on %q: %v", held.destination, err)
-		}
-		if published == held.refused {
-			t.Errorf("the copy on %q settled published %t, want %t", held.destination, published, !held.refused)
-		}
+	if _, err := Backfill(ctx, writes.database, io.Discard); err != nil {
+		t.Fatalf("backfill: %v", err)
 	}
 
 	rows, err := writes.database.Pool.Query(ctx, `select id from graph_nodes where kind = $1 order by id`, graphstore.KindSession)
@@ -121,7 +109,7 @@ func TestTheSessionCensusReadsEachPublishedCopyAsTheOutboxNodesIt(t *testing.T) 
 	slices.Sort(want)
 	slices.Sort(nodes)
 	if !slices.Equal(nodes, want) {
-		t.Errorf("the outbox wrote the session nodes %v, want %v", nodes, want)
+		t.Errorf("the backfill wrote the session nodes %v, want %v", nodes, want)
 	}
 	sessions := censusKind(t, storeCensusOf(t, writes.database), graphstore.KindSession)
 	if sessions.RowDifferences != 0 || sessions.NodeDifferences != 0 || sessions.Rows != int64(len(want)) {

@@ -4,6 +4,7 @@ import {
   infiniteQueryOptions,
   type QueryClient,
   type QueryFunctionContext,
+  type QueryState,
   queryOptions,
   replaceEqualDeep,
   skipToken,
@@ -25,8 +26,10 @@ import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { queryRetry } from "./query-client";
 import type {
+  ArtifactV2,
   DeliveryLiveView,
   InboxRow,
+  IssueCheckResults,
   IssueDetails,
   LegionIssueResponse,
   MyAgreementRow,
@@ -182,10 +185,50 @@ export const issueCoverageQuery = (key: string, trees = true) =>
     queryFn: () => (trees ? api.getIssueCoverage(key) : api.getIssueCoverage(key, false)),
   });
 
+const UNREAD_CI_FIRST_WAIT_MS = 30_000;
+const UNREAD_CI_LONGEST_WAIT_MS = 5 * 60_000;
+
+interface UnreadCIWait {
+  readonly ms: number;
+  readonly query: object;
+  readonly reads: number;
+  readonly since: number;
+}
+
+const unreadCIWaits = new WeakMap<object, UnreadCIWait>();
+
+function rereadWhileCIUnread(query: {
+  readonly observers: readonly object[];
+  readonly state: Pick<
+    QueryState<IssueCheckResults>,
+    "data" | "dataUpdateCount" | "errorUpdateCount"
+  >;
+}): number | false {
+  const { data, dataUpdateCount, errorUpdateCount } = query.state;
+  const firstView = query.observers[0];
+  if (firstView === undefined) return false;
+  if (!(data?.checks ?? []).some(({ ci_unread }) => ci_unread)) {
+    unreadCIWaits.delete(firstView);
+    return false;
+  }
+  const reads = dataUpdateCount + errorUpdateCount;
+  const held = unreadCIWaits.get(firstView);
+  const last = held?.query === query ? held : undefined;
+  if (last?.reads === reads) return last.ms;
+  const since = Date.now();
+  let ms = last?.ms ?? UNREAD_CI_FIRST_WAIT_MS;
+  if (last !== undefined && since - last.since >= last.ms) {
+    ms = Math.min(2 * last.ms, UNREAD_CI_LONGEST_WAIT_MS);
+  }
+  unreadCIWaits.set(firstView, { ms, query, reads, since });
+  return ms;
+}
+
 export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
     queryFn: () => api.getIssueResults(key),
+    refetchInterval: rereadWhileCIUnread,
   });
 
 export const standingResultsQuery = (key: string, trees: boolean) =>
@@ -197,12 +240,14 @@ export const standingResultsQuery = (key: string, trees: boolean) =>
         trees ? { results: "standing" } : { results: "standing", comparisons: "none" },
         trees
       ),
+    refetchInterval: rereadWhileCIUnread,
   });
 
 export const checkHistoryQuery = (key: string, check: string) =>
   queryOptions({
     queryKey: ["issue", key, "results", "check", check],
     queryFn: () => api.getIssueResults(key, { check }),
+    refetchInterval: rereadWhileCIUnread,
   });
 
 export const issueCollaboratorsQuery = (key: string | undefined) =>
@@ -627,6 +672,33 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
         page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: next });
       }
     },
+  });
+
+export async function listAllProjectDocuments(
+  project: string,
+  includeDeleted = false
+): Promise<ArtifactV2[]> {
+  const documents: ArtifactV2[] = [];
+  let offset = 0;
+  for (;;) {
+    const page = await api.listProjectArtifacts(project, {
+      issue: "none",
+      ...(includeDeleted ? { include_deleted: true } : {}),
+      limit: 200,
+      offset,
+    });
+    const rows = page.items ?? [];
+    documents.push(...rows);
+    const next = nextOffsetPage({ offset: page.offset, rows, total: page.total });
+    if (next === undefined || rows.length === 0) return documents;
+    offset = next;
+  }
+}
+
+export const projectDocumentsQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project", project, "artifacts"],
+    queryFn: () => listAllProjectDocuments(project),
   });
 
 export const legionDaemonQuery = (project: string) =>

@@ -1,5 +1,5 @@
 {
-  "description": "Presence records (decodeEnvoyPresence, encodeEnvoyPresence and envoyPresenceKey in src/envoy-native-records.ts; native.DecodePresence, EncodePresence and PresenceKey in packages/envoy/listenerwire/native). valid: the key of the record's session and instance, the exact bytes Go's encoder writes (value), which both encoders write for the record, and the record a decoder reads from them; two instances of one session have two keys, and a missing instance id keeps the key <sid>._ and instance_missing true, with no id made up. refused: values both decoders refuse, a client timestamp among them: a presence holds no time, and a reader takes its age from the entry's server-stored time. A refused value's splice puts raw bytes, which a JSON string cannot hold, in place of the first of its at, and its reason, where it has one, ends each decoder's refusal: a body that is not UTF-8 is refused as such, and of two unknown fields the refusal names the first in the byte order of their UTF-8, which is neither the order they are written in nor, past U+FFFF, the order of their UTF-16.",
+  "description": "Presence records (decodeEnvoyPresence, encodeEnvoyPresence and envoyPresenceKey in src/envoy-native-records.ts; native.DecodePresence, EncodePresence and PresenceKey in packages/envoy/listenerwire/native). valid: the key of the record's session and instance, the exact bytes Go's encoder writes (value), which both encoders write for the record, and the record a decoder reads from them; two instances of one session have two keys, and a missing instance id keeps the key <sid>._ and instance_missing true, with no id made up. unknown_fields: values that hold a field no decoder names, in the record or in its tmux_place, and the record both decoders read from them: each ignores such a field, whatever its value, so a field that a later release adds stops no older reader. A client's time is such a field: a presence holds no time, and a reader takes its age from the entry's server-stored time. refused: values both decoders refuse, a missing field beside an unknown one among them. A refused value's splice puts raw bytes, which a JSON string cannot hold, in place of the first of its at, and its reason, where it has one, ends each decoder's refusal: a body that is not UTF-8 is refused as such.",
   "valid": [
     {
       "name": "an instance of ses_a, with a tmux place",
@@ -125,6 +125,131 @@
           "zoomed": false
         }
       }
+    },
+    {
+      "name": "a machine label",
+      "key": "ses_d.ZDE",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_d\",\"client_instance_id\":\"d1\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"machine_label\":\"Build box, café\",\"dir\":\"/work\",\"title\":\"\",\"capabilities\":[]}",
+      "record": {
+        "protocol": 1,
+        "session_id": "ses_d",
+        "client_instance_id": "d1",
+        "instance_missing": false,
+        "plugin": "@sjawhar/pi-envoy",
+        "plugin_version": "0.42.0",
+        "machine_id": "hub-1",
+        "host": "devbox",
+        "machine_label": "Build box, café",
+        "dir": "/work",
+        "title": "",
+        "capabilities": []
+      }
+    }
+  ],
+  "unknown_fields": [
+    {
+      "name": "a client timestamp",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false},\"updated_at\":1765490283}",
+      "record": {
+        "protocol": 1,
+        "session_id": "ses_a",
+        "client_instance_id": "6f1c0d8a2b3e4f5061728394a5b6c7d8",
+        "instance_missing": false,
+        "plugin": "@sjawhar/pi-envoy",
+        "plugin_version": "0.42.0",
+        "machine_id": "",
+        "host": "devbox",
+        "dir": "/home/agent/legion",
+        "title": "INFRA-8631 implementer",
+        "capabilities": ["aside", "btw", "steer"],
+        "tmux_place": {
+          "socket": "/tmp/tmux-1000/default",
+          "server_pid": "4242",
+          "session_name": "legion",
+          "window_id": "@3",
+          "window_index": 2,
+          "window_name": "implementer",
+          "pane_id": "%7",
+          "pane_index": 1,
+          "layout": "b25d,80x24,0,0,7",
+          "zoomed": false
+        }
+      }
+    },
+    {
+      "name": "a client's stored-at time",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[],\"stored_at\":\"2026-12-11T22:00:00Z\"}",
+      "record": {
+        "protocol": 1,
+        "session_id": "ses_a",
+        "client_instance_id": "0b9e8d7c6b5a49382716f5e4d3c2b1a0",
+        "instance_missing": false,
+        "plugin": "@sjawhar/pi-envoy",
+        "plugin_version": "0.42.0",
+        "machine_id": "hub-1",
+        "host": "devbox",
+        "dir": "/home/agent/legion",
+        "title": "INFRA-8631 implementer",
+        "capabilities": []
+      }
+    },
+    {
+      "name": "a list and a null in the record, and an object in the tmux place",
+      "value": "{\"tags\":[1.5,{\"dir\":\"/elsewhere\"}],\"protocol\":1,\"session_id\":\"ses_b\",\"client_instance_id\":\"a1\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"machine_label\":\"Build box\",\"dir\":\"/work\",\"title\":\"notes\",\"capabilities\":[\"aside\"],\"tmux_place\":{\"client\":{\"pane_id\":\"%9\"},\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":true},\"owner\":null}",
+      "record": {
+        "protocol": 1,
+        "session_id": "ses_b",
+        "client_instance_id": "a1",
+        "instance_missing": false,
+        "plugin": "@sjawhar/pi-envoy",
+        "plugin_version": "0.42.0",
+        "machine_id": "hub-1",
+        "host": "devbox",
+        "machine_label": "Build box",
+        "dir": "/work",
+        "title": "notes",
+        "capabilities": ["aside"],
+        "tmux_place": {
+          "socket": "/tmp/tmux-1000/default",
+          "server_pid": "4242",
+          "session_name": "legion",
+          "window_id": "@3",
+          "window_index": 2,
+          "window_name": "implementer",
+          "pane_id": "%7",
+          "pane_index": 1,
+          "layout": "b25d,80x24,0,0,7",
+          "zoomed": true
+        }
+      }
+    },
+    {
+      "name": "fields that differ from known ones in case alone",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_c\",\"client_instance_id\":\"c1\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/work\",\"title\":\"notes\",\"Title\":\"other notes\",\"Machine_Label\":\"Build box\",\"capabilities\":[],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"PANE_ID\":\"%9\",\"pane_index\":1,\"zoomed\":false}}",
+      "record": {
+        "protocol": 1,
+        "session_id": "ses_c",
+        "client_instance_id": "c1",
+        "instance_missing": false,
+        "plugin": "@sjawhar/pi-envoy",
+        "plugin_version": "0.42.0",
+        "machine_id": "hub-1",
+        "host": "devbox",
+        "dir": "/work",
+        "title": "notes",
+        "capabilities": [],
+        "tmux_place": {
+          "socket": "/tmp/tmux-1000/default",
+          "server_pid": "4242",
+          "session_name": "legion",
+          "window_id": "@3",
+          "window_index": 2,
+          "window_name": "implementer",
+          "pane_id": "%7",
+          "pane_index": 1,
+          "zoomed": false
+        }
+      }
     }
   ],
   "refused": [
@@ -135,14 +260,6 @@
     {
       "name": "a named instance that claims none",
       "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":true,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}"
-    },
-    {
-      "name": "a client timestamp",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false},\"updated_at\":1765490283}"
-    },
-    {
-      "name": "a client's stored-at time",
-      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[],\"stored_at\":\"2026-12-11T22:00:00Z\"}"
     },
     {
       "name": "an unknown protocol version",
@@ -235,14 +352,24 @@
       "reason": "not UTF-8"
     },
     {
-      "name": "two unknown fields, the first in byte order written second",
-      "value": "{\"zz\":1,\"aa\":1,\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[]}",
-      "reason": "unknown field aa"
+      "name": "an unknown field and no plugin",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[],\"harness\":\"omp\"}",
+      "reason": "missing field plugin"
     },
     {
-      "name": "two unknown fields, the first in byte order after the other in UTF-16 order",
-      "value": "{\"\\ud83d\\ude00\":1,\"\\uff01\":1,\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"0b9e8d7c6b5a49382716f5e4d3c2b1a0\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[]}",
-      "reason": "unknown field \uff01"
+      "name": "an unknown field in the tmux place and no pane id",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_index\":1,\"pane_title\":\"%7\",\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}",
+      "reason": "missing field pane_id"
+    },
+    {
+      "name": "an empty machine label",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_d\",\"client_instance_id\":\"d1\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"machine_label\":\"\",\"dir\":\"/work\",\"title\":\"\",\"capabilities\":[]}",
+      "reason": "machine_label is empty"
+    },
+    {
+      "name": "a machine label written as null",
+      "value": "{\"protocol\":1,\"session_id\":\"ses_d\",\"client_instance_id\":\"d1\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"hub-1\",\"host\":\"devbox\",\"machine_label\":null,\"dir\":\"/work\",\"title\":\"\",\"capabilities\":[]}",
+      "reason": "machine_label is not a string"
     }
   ]
 }

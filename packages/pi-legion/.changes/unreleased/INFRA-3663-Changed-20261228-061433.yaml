@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The `deep-worker`, `goal-red-team`, `plan-reviewer`, `spec-reviewer`, `thermonuclear-code-quality` and `thermonuclear-deep-review` agents keep each CI log and artifact copy in `${TMPDIR:-/tmp}/gh-$(id -u)/<owner>/<repo>/`, so a directory another user made under the same temporary directory does not stop them.
+  The owner of a claim writes a failure reason to a temporary file in `<copy>.claim` and renames it to `<copy>.claim/error`, so no reader reads an empty or half-written reason.
+  A reader whose 5-minute wait ends with neither the copy nor that error writes `timeout` to that error in the same way, so a later reader reports the file UNKNOWN at once and does not wait again.
+  The read-only `goal-red-team`, `plan-reviewer` and `spec-reviewer` agents name the temporary files of that copy in their one write.
+  `goal-red-team` repeats no CI read in a loop or after a `sleep`.
+time: 2026-12-28T06:14:33Z
+custom:
+    Issue: INFRA-3663

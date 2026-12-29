@@ -3,7 +3,6 @@ package identity
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -92,11 +91,10 @@ func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, cla
 		t.Fatalf("record sign-in: %v", err)
 	}
 	rig.membership = &Membership{
-		People:   rig.people,
-		Sessions: rig.sessions,
-		SignIn:   flow,
-		Rule:     rule,
-		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+		People: rig.people,
+		SignIn: flow,
+		Rule:   rule,
+		Clock:  clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	}
 	return rig
 }
@@ -434,31 +432,4 @@ type refresherFunc func(ctx context.Context, refreshToken string) (oidc.Session,
 
 func (f refresherFunc) Refresh(ctx context.Context, refreshToken string) (oidc.Session, error) {
 	return f(ctx, refreshToken)
-}
-
-func TestDomainMembershipWhoseRefreshFailsAfterAnotherAccountSignedInLeavesThatAccount(t *testing.T) {
-	rig := newDomainMembershipRig(t)
-	rig.now = rig.now.Add(2 * time.Hour)
-	var newGeneration int64
-	rig.membership.SignIn = refresherFunc(func(ctx context.Context, _ string) (oidc.Session, error) {
-		if err := rig.people.SignInSubject(ctx, memberEmail, "google-subject-B", "refresh-B", ""); err != nil {
-			t.Errorf("the new account's sign-in: %v", err)
-		}
-		generation, err := rig.sessions.EnsureSession(ctx, memberEmail)
-		if err != nil {
-			t.Errorf("the new account's session: %v", err)
-		}
-		newGeneration = generation
-		return oidc.Session{}, fmt.Errorf(`oidc: refresh: %w: oauth2: "invalid_grant"`, oidc.ErrGrantRefused)
-	})
-	if _, err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
-		t.Fatalf("the old account's failed confirmation: err = %v, want ErrNoIdentity", err)
-	}
-	login := CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions, Membership: rig.membership}
-	if email, err := login.Login(cookieRequest(t, memberEmail, newGeneration)); err != nil || email != memberEmail {
-		t.Fatalf("the new account's cookie: login %q, %v; want %s still signed in", email, err, memberEmail)
-	}
-	if membership, _ := rig.people.get(memberEmail); membership.Subject != "google-subject-B" || membership.RefreshToken != "refresh-B" {
-		t.Fatalf("the row after the old account's failure: %#v, want google-subject-B with refresh-B", membership)
-	}
 }

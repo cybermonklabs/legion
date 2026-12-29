@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -46,10 +47,12 @@ func run(args []string) error {
 	introspect := flags.String("introspect", "", "the broker's introspection route, which every session's token is asked of; without it every session is refused")
 	listed := flags.String("services", "", "the services admitted by their token, as BROKER_NATS_SERVICES lists them")
 	tokenDir := flags.String("service-tokens", "", "the directory of the services' tokens: each file is named by an account and holds that account's token")
+	daemonProjects := flags.String("daemon-projects", "", "the verified daemon account's exchange row, account=PROJECT[,PROJECT]")
 	refuseFor := flags.Duration("refuse-services-for", 0, "how long after its first service request every service is refused")
 	account := flags.String("account", "", "the hub account every client is placed in, as BROKER_NATS_ACCOUNT names it")
 	clickHouse := flags.String("clickhouse-issuer", "", "the public key ClickHouse's user JWTs are signed by, as BROKER_NATS_CLICKHOUSE_ISSUER names it")
 	clickHouseGrant := flags.String("clickhouse-grant", "", "a JSON file of the grant ClickHouse's reader is answered with in place of its own, for a negative control")
+	serviceGrants := flags.String("service-grants", "", "a directory whose file <kind>.json holds the grant a user named <kind>/… is answered with in place of its own, read at each decision")
 	holdPhase := flags.String("hold-phase", "", "the phase of the writer hold row the service reads, released, prepare or held; without it the service reads no row")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -57,10 +60,6 @@ func run(args []string) error {
 	services, err := config.ParseNATSServices(*listed, boot.Settings{})
 	if err != nil {
 		return fmt.Errorf("-services: %w", err)
-	}
-	protected, err := calloutinventory.Of(services)
-	if err != nil {
-		return fmt.Errorf("-services protected consumers: %w", err)
 	}
 	clickHouseIssuer, err := config.ParseNATSClickHouseIssuer(*clickHouse)
 	if err != nil {
@@ -73,12 +72,39 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	var projectLookup func(account, issuer string) ([]string, bool)
+	if *daemonProjects != "" {
+		daemonAccount, projectList, ok := strings.Cut(*daemonProjects, "=")
+		if !ok || daemonAccount == "" {
+			return errors.New("-daemon-projects must be account=PROJECT[,PROJECT]")
+		}
+		projects := strings.Split(projectList, ",")
+		for _, project := range projects {
+			if _, err := natsgrant.DaemonConsumers(project); err != nil {
+				return fmt.Errorf("-daemon-projects: %w", err)
+			}
+		}
+		projectLookup = func(caller, _ string) ([]string, bool) {
+			if caller != daemonAccount {
+				return nil, false
+			}
+			return projects, true
+		}
+	}
+	protected, err := calloutinventory.Of(services, projectLookup)
+	if err != nil {
+		return fmt.Errorf("-services protected consumers: %w", err)
+	}
 	tokens := &serviceTokens{accounts: accounts, refuseFor: *refuseFor}
 	sessions := noIntrospection
 	if *introspect != "" {
 		sessions = introspector(*introspect)
 	}
 	decide, err := clickHouseDecision(*clickHouseGrant)
+	if err != nil {
+		return err
+	}
+	decide, err = serviceGrantsDecision(*serviceGrants, decide)
 	if err != nil {
 		return err
 	}
@@ -101,6 +127,7 @@ func run(args []string) error {
 		ServiceToken:     tokens.caller,
 		Log:              slog.New(slog.NewTextHandler(os.Stdout, nil)),
 		ClickHouseIssuer: clickHouseIssuer,
+		DaemonProjects:   projectLookup,
 		Hold:             hold,
 	}, decide)
 	if err != nil {
@@ -157,6 +184,36 @@ func clickHouseDecision(path string) (natscallout.DecideFunc, error) {
 			decision.Grant = grant
 		}
 		return decision, err
+	}, nil
+}
+
+func serviceGrantsDecision(dir string, decide natscallout.DecideFunc) (natscallout.DecideFunc, error) {
+	if dir == "" {
+		return decide, nil
+	}
+	if _, err := os.ReadDir(dir); err != nil {
+		return nil, fmt.Errorf("-service-grants: %w", err)
+	}
+	return func(ctx context.Context, deps natscallout.Deps, services []config.NATSService, req natscallout.Request) (natscallout.Decision, error) {
+		decision, err := decide(ctx, deps, services, req)
+		if err != nil {
+			return decision, err
+		}
+		kind, _, _ := strings.Cut(decision.Name, "/")
+		path := filepath.Join(dir, kind+".json")
+		raw, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return decision, nil
+		}
+		if err != nil {
+			return natscallout.Decision{}, fmt.Errorf("-service-grants: %w", err)
+		}
+		var grant natsgrant.Permissions
+		if err := json.Unmarshal(raw, &grant); err != nil {
+			return natscallout.Decision{}, fmt.Errorf("-service-grants %s: %w", path, err)
+		}
+		decision.Grant = grant
+		return decision, nil
 	}, nil
 }
 

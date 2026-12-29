@@ -1323,7 +1323,7 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 
 func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page displaymodel.SearchResponse) string {
 	t.Helper()
-	answer := &pastAnswer{ResponseWriter: httptest.NewRecorder(), route: cutSearchRoute, cut: cut, misnamed: misnamedAbsent}
+	answer := &pastAnswer{ResponseWriter: httptest.NewRecorder(), route: cutSearchRoute, absent: declaredAbsent(cutSearchRoute), cut: cut, misnamed: misnamedAbsent}
 	ctx := context.WithValue(asof.WithCut(t.Context(), cut), pastAnswerKey{}, answer)
 	if len(page.Results) > 0 {
 		if err := served.searchAsksAtTheCut(ctx, page.Results, false); err != nil {
@@ -1822,6 +1822,9 @@ func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 			t.Errorf("release the planner input locks: %v", err)
 		}
 	})
+	if err := storetest.LetSitIdle(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
 	explainHoldPlannerInputs(t, tx, "historical search case")
 	return cutReadsSampler{database: database, inputsHeld: true}
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslevel"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -56,7 +57,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 	check := func(t *testing.T, req Request, decision Decision, denied, kept []string, unchanged bool) {
 		t.Helper()
 		req.UserNkey = userKey
-		user, refused := admit(config.GlobalNATSAccount, inventory, req, now, decision, nil)
+		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), req, now, decision, nil)
 		require.Nil(t, refused)
 		for _, subject := range denied {
 			require.Contains(t, []string(user.Pub.Deny), subject)
@@ -74,7 +75,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			}
 		}
 	}
-	for _, kind := range config.NATSServiceKinds() {
+	for _, kind := range hubServiceKinds(t) {
 		if kind == config.NATSOperator {
 			continue
 		}
@@ -252,13 +253,13 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 	machines := []string{"example-machine", "example-1", "example-2", "example-3", "example-4", "example-5"}
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
-	url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	url := startPatientCallout(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
 	admin, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
 	_, err = testnatsstream.Provision([]string{url}, testnatsstream.Settings{Environment: testnats.SeedOnly(adminSeed)})
 	require.NoError(t, err)
-	adminJS, err := jetstream.New(admin)
+	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	configOf := func(name string) jetstream.ConsumerConfig {
 		return jetstream.ConsumerConfig{Durable: name, FilterSubject: bus.DispatchTopicPrefix + "protected.fixture", AckPolicy: jetstream.AckExplicitPolicy}
@@ -308,7 +309,7 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 	}
 	acknowledge := func(t *testing.T, client *operatorConn, durable string) {
 		t.Helper()
-		js, err := jetstream.New(client.Conn)
+		js, err := jetstream.New(client.Conn, testnats.RequestTimeout(t))
 		require.NoError(t, err)
 		consumer, err := js.CreateOrUpdateConsumer(t.Context(), bus.Stream, configOf(durable))
 		require.NoError(t, err)
@@ -359,7 +360,7 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 				require.NoError(t, adminJS.DeleteConsumer(t.Context(), bus.Stream, "listener-example-machine"))
 			}
 			if kind == "listener" || kind == "webhook-listener" {
-				js, err := jetstream.New(client.Conn)
+				js, err := jetstream.New(client.Conn, testnats.RequestTimeout(t))
 				require.NoError(t, err)
 				_, err = js.CreateOrUpdateConsumer(t.Context(), bus.Stream, configOf("clickhouse-notifications"))
 				require.NoError(t, err)
@@ -382,7 +383,7 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 	})
 	t.Run("topology", func(t *testing.T) {
 		client := connect(t, "topology")
-		js, err := jetstream.New(client.Conn)
+		js, err := jetstream.New(client.Conn, testnats.RequestTimeout(t))
 		require.NoError(t, err)
 		for _, row := range []struct{ stream, subjects, durable string }{
 			{topology.CICopiesStream, topology.CICopiesSubjects, "dispatch-ci"},
@@ -405,13 +406,13 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 			}
 		})
 	}
-	t.Logf("slowest protected-consumer client connect: %s (hub timeout 2s)", slowest)
+	t.Logf("slowest protected-consumer client connect: %s", slowest)
 	t.Run("inventory without INFRA admits the listener delete", func(t *testing.T) {
 		service.Close()
 		settings.Protected = protectedInventory(t, projects[1:], machines)
 		startServiceWith(t, settings, deps, Decide)
 		client := connect(t, "listener")
-		js, err := jetstream.New(client.Conn)
+		js, err := jetstream.New(client.Conn, testnats.RequestTimeout(t))
 		require.NoError(t, err)
 		require.NoError(t, js.DeleteConsumer(t.Context(), bus.Stream, "legion-go-INFRA-wake-project"))
 		_, err = adminJS.Consumer(t.Context(), bus.Stream, "legion-go-INFRA-wake-project")

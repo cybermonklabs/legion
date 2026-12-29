@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // graphWriter is who the node and tuple store records as the writer of what a batch delivered.
@@ -121,12 +121,16 @@ func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.T
 			if dest.role == "" || dest.forward == nil {
 				continue
 			}
-			if _, held := roles[dest.role]; held {
-				continue
+			holder, at, resolved := resolvedHolder(dest.forward)
+			known, held := roles[dest.role]
+			switch {
+			case !held:
+				roles[dest.role] = resolvedRole{event: cause, holder: holder, resolved: resolved, resolvedAt: at}
+				roleOrder = append(roleOrder, dest.role)
+			case resolved && at.After(known.resolvedAt):
+				known.holder, known.resolved, known.resolvedAt = holder, true, at
+				roles[dest.role] = known
 			}
-			holder, resolved := resolvedHolder(dest.forward)
-			roles[dest.role] = resolvedRole{event: cause, holder: holder, resolved: resolved, resolvedAt: dest.forward.resolvedAt}
-			roleOrder = append(roleOrder, dest.role)
 		}
 		kind, id, delivers := deliveredItem(event.event)
 		for _, subject := range event.outcome.reached {
@@ -224,15 +228,22 @@ func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.T
 	return write
 }
 
-// resolvedHolder is the session a role's forward says holds it now, and whether the resolution
-// reached the claim at all. A read that failed (heldStateUnresolved) reached none, and the store
-// is told nothing rather than that the role is unclaimed; a holder that is not answering holds
-// its claim still, which is the holder the forward carries.
-func resolvedHolder(forward *roleForward) (string, bool) {
+// resolvedHolder is the session a role's forward says holds it now, when that was read, and whether
+// the resolution reached the claim at all. The role service's answer names the session that has the
+// copy, which outranks the earlier read; an answer that names none says nothing about the holder. A
+// read that failed (heldStateUnresolved) reached none, and the store is told nothing rather than that
+// the role is unclaimed; a holder that is not answering holds its claim still, which is the holder the
+// forward carries.
+func resolvedHolder(forward *roleForward) (string, time.Time, bool) {
 	if forward.heldState == heldStateUnresolved {
-		return "", false
+		return "", forward.resolvedAt, false
 	}
-	return forward.holder, true
+	if forward.service != nil {
+		if answered := forward.service.answered.Load(); answered != nil && answered.Holder != "" {
+			return answered.Holder, answered.at, true
+		}
+	}
+	return forward.holder, forward.resolvedAt, true
 }
 
 // addressedRoles are the roles an event addresses by its payload, whether or not the batch routes
@@ -289,11 +300,11 @@ func partOf(fromKind, fromID, toKind, toID string, at time.Time, event int64) gr
 }
 
 func nodeOfSubject(subject string) (kind, id string, ok bool) {
-	if session, found := sessionOfSubject(subject); found {
+	if session, found := subjectnames.AgentSession(subject); found {
 		return graphstore.KindSession, session, true
 	}
-	if role, found := strings.CutPrefix(subject, contracts.RoleTopicPrefix); found {
-		return graphstore.KindRole, role, role != ""
+	if role, found := subjectnames.RoleClaim(subject); found {
+		return graphstore.KindRole, role, true
 	}
 	return "", "", false
 }

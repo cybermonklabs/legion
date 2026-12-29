@@ -1,18 +1,22 @@
 import { beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
+  accessSync,
   chmodSync,
   closeSync,
+  constants,
   existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   symlinkSync,
   truncateSync,
@@ -20,16 +24,17 @@ import {
   writeSync,
 } from "node:fs";
 import path from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostGate } from "@legion/test-fixtures/host-gate";
 import { hostTool } from "@legion/test-fixtures/host-tools";
-import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import { fileLimit, spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { until } from "@legion/test-fixtures/wait";
 import { worldIssueKey } from "./rig-world";
-import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
+import { SCRIPT_RUN } from "./test-limit";
 import {
   fileBelow,
   GIT_COPY_LIMITS,
@@ -41,9 +46,9 @@ import {
   unknowns,
 } from "./visible-world";
 
-const ROW_LIMIT_MS = fileRowLimit({ ...SCRIPT_RUN, part: "visible-world.ts" });
+fileLimit(60_000);
 setDefaultTimeout(60_000);
-beforeEach(() => useRowGuard(ROW_LIMIT_MS));
+beforeEach(() => useRowGuard(60_000));
 
 const works = {
   planted: temporaryDirectory("visible-world-planted", { real: true }),
@@ -86,6 +91,7 @@ const works = {
 
 const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
 const parentBinds = temporaryDirectory("visible-world-parent-binds", { real: true });
+const bundles = temporaryDirectory("visible-world-bundle", { root: bunModuleRoot() });
 
 const git = hostTool("git");
 const refusedView =
@@ -95,6 +101,18 @@ const reason = refusedView ? "bwrap cannot make its namespaces here." : "";
 const withView = hostGate({ programs: ["bwrap"], reason });
 const withGit = hostGate({ programs: ["git", "python3"] });
 const withViewAndGit = hostGate({ programs: ["bwrap", "git", "python3"], reason });
+// A rig whose TMPDIR is in memory has its runs under /dev/shm, inside a tree the view walk skips.
+const MEMORY = "/dev/shm";
+let memoryReason = "";
+try {
+  accessSync(MEMORY, constants.W_OK | constants.X_OK);
+} catch {
+  memoryReason = `${MEMORY} is no directory this test can write.`;
+}
+const withMemoryView = hostGate({
+  programs: ["bwrap"],
+  reason: [reason, memoryReason].filter(Boolean).join(" "),
+});
 
 const asRoot = (process.getuid?.() ?? 0) === 0;
 if (asRoot)
@@ -132,15 +150,35 @@ function runIn(work: string, files: Record<string, string>, runs = RUNS) {
   }
   return run;
 }
-const search = (run: string, ...flags: string[]) => {
+const SOURCE = path.join(import.meta.dir, "visible-world.ts");
+const BUNDLE = path.join(bundles, "run-names", "visible-world.js");
+let bundled = false;
+function bundle(): string {
+  if (bundled) return BUNDLE;
+  mkdirSync(path.dirname(BUNDLE), { recursive: true });
+  const { exitCode, stderr } = spawnWithin({ ...SCRIPT_RUN, part: "visible-world.ts's bundle" }, [
+    process.execPath,
+    "build",
+    SOURCE,
+    "--target=bun",
+    `--outfile=${BUNDLE}`,
+  ]);
+  if (exitCode !== 0) throw new Error(`visible-world.ts did not bundle: ${stderr.toString()}`);
+  symlinkSync(path.join(import.meta.dir, "worlds"), path.join(bundles, "worlds"));
+  bundled = true;
+  return BUNDLE;
+}
+function launch(script: string, run: string, flags: readonly string[]) {
   const result = spawnWithin({ ...SCRIPT_RUN, part: "visible-world.ts" }, [
     "bun",
-    path.join(import.meta.dir, "visible-world.ts"),
+    script,
     run,
     ...flags,
   ]);
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
-};
+}
+const search = (run: string, ...flags: string[]) => launch(bundle(), run, flags);
+const searchFromSource = (run: string, ...flags: string[]) => launch(SOURCE, run, flags);
 
 interface FileCoverage {
   source: string;
@@ -496,7 +534,7 @@ test("a file in the run's tree that names the run's label is a hit, by its bytes
     "cwd/notes.txt": "this run is ablate-head\n",
     "cwd/ablate-head.md": "x\n",
   });
-  const { code, out } = search(run);
+  const { code, out } = searchFromSource(run);
   expect(code).toBe(1);
   expect(out).toContain(`tree\t${run}/cwd/notes.txt\tlabel (own)\tablate-head\t`);
   expect(out).toContain(`tree\t${run}/cwd/ablate-head.md (its path)\tlabel (own)\tablate-head\t`);
@@ -517,7 +555,7 @@ test("another case's name, the word ablate and a case.txt are hits too", () => {
 
 test("a world that names nothing has no hit in its own files, and the word head in prose is no hit", () => {
   const run = runIn(works.clean, { "cwd/README.md": "Review the head of #702.\n" });
-  const { code, out } = search(run);
+  const { code, out } = searchFromSource(run);
   expect(code).toBe(3);
   expect(out).toContain("hits: 0");
   expect(out).toMatch(/^read: env 2, command 1, tree \d+/m);
@@ -559,15 +597,17 @@ test("a run the map does not name is refused, not reported clean", () => {
   runIn(works.stray, {});
   const stray = path.join(works.stray, "runs", "9999999999999999");
   mkdirSync(stray);
-  expect(search(stray).code).toBe(2);
+  expect(searchFromSource(stray).code).toBe(2);
 });
 
-// The script walks each name of a view, and a hosted runner holds its toolchains in these: a view's
-// programs load nothing from them. The rig's own views have them, so no view here says that a name in
-// them gives no false hit.
+// The script walks each name of a view, and a hosted runner holds its toolchains below /usr. So a
+// view here has most directories of /usr and /usr/lib empty: /usr/share, /usr/local and /usr/libexec
+// too. git and python3 start in a view. A test that runs a program which needs an empty directory
+// binds that directory in its own view.
+// The rig's own views have them all, so no view here says that a name in them gives no false hit.
 const emptied = ["/usr", "/usr/lib"].flatMap((dir) =>
   readdirSync(dir, { withFileTypes: true })
-    .filter(({ name }) => !/^s?bin$|^lib(32|64|x32)?$|-linux-gnu/.test(name))
+    .filter(({ name }) => !/^s?bin$|^lib(32|64|x32)?$|-linux-gnu|^python3|^git-core$/.test(name))
     .flatMap((entry) => (entry.isDirectory() ? ["--tmpfs", path.join(dir, entry.name)] : []))
 );
 
@@ -579,11 +619,14 @@ function viewArgs(run: string, binds: readonly string[]): string[] {
       else view.push("--ro-bind", dir, dir);
     } catch {}
   }
+  // The script reads as system binds only those before the first other mount. As in rig.sh's view,
+  // /dev, /dev/shm and /proc come next, before the run's binds, which they would cover when the run
+  // is under /dev.
+  view.push("--dev", "/dev", "--tmpfs", "/dev/shm", "--proc", "/proc");
   view.push("--bind", path.join(run, "cwd"), path.join(run, "cwd"));
-  // After a bind of the run: the script reads as system binds only those before the first other mount.
   view.push(...emptied);
   for (const bind of binds) view.push("--ro-bind", bind, bind);
-  view.push("--proc", "/proc", "--dev", "/dev", "--unshare-pid", "--die-with-parent");
+  view.push("--unshare-pid", "--die-with-parent");
   return view;
 }
 
@@ -650,11 +693,17 @@ withView.test(
     const outside = path.join(works.view, "outside");
     const plant = path.join(outside, "a", "b", "c", "d", "merge-defect-ablate-head-2");
     mkdirSync(plant, { recursive: true });
-    viewFile(works.view, run, [outside]);
+    const sealed = path.join(outside, "sealed");
+    mkdirSync(sealed);
+    chmodSync(sealed, 0o000);
+    const inUsr = "/usr/share/outside";
+    writeView(works.view, run, [...viewArgs(run, [outside]), "--ro-bind", outside, inUsr]);
     const planted = search(run);
     expect(planted.out).toMatch(/^view: walked all \d+ names of the agent's view/m);
-    expect(planted.out).toContain(`view\t${plant}\tcase (own)\tmerge-defect\t`);
-    expect(planted.out).toContain(`view\t${plant}\tlabel (own)\tablate-head\t`);
+    for (const seen of [plant, plant.replace(outside, inUsr)]) {
+      expect(planted.out).toContain(`view\t${seen}\tcase (own)\tmerge-defect\t`);
+      expect(planted.out).toContain(`view\t${seen}\tlabel (own)\tablate-head\t`);
+    }
     expect(planted.code).toBe(1);
     viewFile(works.view, run, []);
     const clean = search(run);
@@ -664,6 +713,26 @@ withView.test(
     const broken = search(run);
     expect(broken.out).toMatch(/^UNKNOWN view \(view .*\): the walk said: bwrap: /m);
     expect(broken.code).toBe(3);
+  }
+);
+
+withMemoryView.test(
+  "a run root under /dev/shm is walked, with a bind beside it, though the walk skips the rest of /dev",
+  () => {
+    const work = realpathSync(mkdtempSync(path.join(MEMORY, "visible-world-memory-")));
+    try {
+      const run = runIn(work, { "cwd/notes.txt": "Review the head of #702.\n" });
+      const beside = path.join(work, "beside");
+      const plant = path.join(beside, "a", "merge-defect-ablate-head-2");
+      mkdirSync(plant, { recursive: true });
+      viewFile(work, run, [beside]);
+      const { code, out } = search(run);
+      expect(out).toMatch(/^view: walked all \d+ names of the agent's view/m);
+      expect(out).toContain(`view\t${plant}\tcase (own)\tmerge-defect\t`);
+      expect(code).toBe(1);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
   }
 );
 
@@ -762,7 +831,7 @@ withView.test(
       const root = form === "bind" ? "/etc" : "/bin";
       const args = viewArgs(run, []);
       if (form === "bind") {
-        args.splice(args.indexOf("--bind"), 0, "--ro-bind", root, root);
+        args.splice(args.indexOf("--dev"), 0, "--ro-bind", root, root);
       } else {
         const at = args.findIndex(
           (arg, index) => (arg === "--symlink" || arg === "--ro-bind") && args[index + 2] === root
@@ -787,7 +856,7 @@ withView.test(
         realpathSync(root),
         "--",
         reader,
-        path.join(import.meta.dir, "visible-world.ts"),
+        bundle(),
         run,
         "--live",
       ]);
@@ -869,7 +938,7 @@ withView.test(
           }
         });
       });
-      const { code, out } = search(run, "--live");
+      const { code, out } = searchFromSource(run, "--live");
       expect(coverageOf(out)).toContainEqual(
         expect.objectContaining({
           source: "its /proc/1/environ",
@@ -1147,7 +1216,7 @@ fi
   );
   const result = spawnWithin(
     { ...SCRIPT_RUN, part: "visible-world.ts --live" },
-    [process.execPath, path.join(import.meta.dir, "visible-world.ts"), run, "--live"],
+    [process.execPath, bundle(), run, "--live"],
     {
       env: {
         ...process.env,
@@ -1559,7 +1628,7 @@ withView.test("a provider link follows an intermediate symlink before consuming 
   symlinkSync("/etc/other/deeper", path.join(provider, "s"));
   symlinkSync("s/../x", path.join(provider, "key"));
   const args = viewArgs(run, [provider]);
-  args.splice(args.indexOf("--bind"), 0, "--ro-bind", "/etc", "/etc");
+  args.splice(args.indexOf("--dev"), 0, "--ro-bind", "/etc", "/etc");
   writeView(work, run, args);
   const result = spawnWithin({ ...SCRIPT_RUN, part: "visible-world.ts dotdot" }, [
     "bwrap",
@@ -1571,7 +1640,7 @@ withView.test("a provider link follows an intermediate symlink before consuming 
     realpathSync("/etc"),
     "--",
     process.execPath,
-    path.join(import.meta.dir, "visible-world.ts"),
+    bundle(),
     run,
     "--live",
   ]);

@@ -21,6 +21,7 @@ import {
   type HarEntry,
   normalise,
   recordable,
+  recordedWrite,
 } from "../stub/recording";
 import {
   familyOf,
@@ -429,9 +430,8 @@ function holdsContent(tree: unknown): boolean {
 const treesAsked = { name: "dispatch-trees", value: "1" };
 
 function asksForTrees({ request }: HarEntry): boolean {
-  return request.headers.some(
-    ({ name, value }) => name.toLowerCase() === treesAsked.name && value === treesAsked.value
-  );
+  const first = request.headers.find(({ name }) => name.toLowerCase() === treesAsked.name);
+  return first?.value === treesAsked.value;
 }
 
 function mayAskForNoTrees({ request }: HarEntry): boolean {
@@ -439,11 +439,8 @@ function mayAskForNoTrees({ request }: HarEntry): boolean {
   if (request.method !== "GET") return false;
   const read = /^\/api\/v1\/issues\/[^/]+\/(coverage|results)$/.exec(pathname)?.[1];
   if (read === "coverage") return true;
-  return (
-    read === "results" &&
-    searchParams.get("results") === "standing" &&
-    searchParams.get("comparisons") === "none"
-  );
+  searchParams.sort();
+  return read === "results" && searchParams.toString() === "comparisons=none&results=standing";
 }
 
 function treeFields(node: unknown): string[] {
@@ -914,6 +911,50 @@ describe("every committed recording answers what the generated contract declares
     ).toEqual(["GET /api/v2/projects/CORE/issues", "PATCH /api/v1/issues/CORE-1"]);
   });
 
+  test("a recorded write answers only the body it was recorded with, each body its own answer", () => {
+    const url = `${recordedOrigin}/api/v1/me/issues/CORE-1/state`;
+    const sent = (seq: number) => Buffer.from(JSON.stringify({ last_read_seq: seq }));
+    const recorded = (seq: number, status: number): HarEntry => {
+      const entry = answered("PUT", url, status, { answered: seq });
+      const postData = { mimeType: "application/json", text: sent(seq).toString("utf8") };
+      return { ...entry, request: { ...entry.request, postData } };
+    };
+    const har: Har = { log: { entries: [recorded(24, 200), recorded(25, 409)] } };
+    expect(recordedWrite(har, "PUT", url, sent(24))?.status).toBe(200);
+    expect(recordedWrite(har, "PUT", url, sent(25))?.status).toBe(409);
+    expect(recordedWrite(har, "PUT", url, sent(25))?.body.toString("utf8")).toBe(
+      JSON.stringify({ answered: 25 })
+    );
+    expect(recordedWrite(har, "PUT", url, sent(26))).toBeUndefined();
+    expect(recordedWrite(har, "PUT", url, null)).toBeUndefined();
+    expect(recordedWrite(har, "PATCH", url, sent(24))).toBeUndefined();
+    expect(recordedWrite(har, "PUT", `${url}?again=1`, sent(24))).toBeUndefined();
+  });
+
+  test("a write recorded with no body answers only a write with none, and a base64 body matches by its bytes", () => {
+    const url = `${recordedOrigin}/api/v1/me/threads/thread-1/read`;
+    const bytes = Buffer.from([0, 255, 16]);
+    const postData = {
+      encoding: "base64",
+      mimeType: "application/octet-stream",
+      text: bytes.toString("base64"),
+    };
+    const binary = answered("PUT", url, 200, {});
+    const har: Har = {
+      log: {
+        entries: [
+          answered("DELETE", url, 204, {}),
+          { ...binary, request: { ...binary.request, postData } },
+        ],
+      },
+    };
+    expect(recordedWrite(har, "DELETE", url, null)?.status).toBe(204);
+    expect(recordedWrite(har, "DELETE", url, Buffer.alloc(0))?.status).toBe(204);
+    expect(recordedWrite(har, "DELETE", url, Buffer.from("{}"))).toBeUndefined();
+    expect(recordedWrite(har, "PUT", url, bytes)?.status).toBe(200);
+    expect(recordedWrite(har, "PUT", url, Buffer.from(postData.text))).toBeUndefined();
+  });
+
   for (const file of files) {
     test(file, () => {
       checkContract(JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har, file);
@@ -976,10 +1017,19 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
         "a read that asks for no display trees is answered with some"
       );
     }
+    const firstSaysNo = [
+      { name: "Dispatch-Trees", value: "0" },
+      { name: "dispatch-trees", value: "1" },
+    ];
+    expect(checkTreeAnswer(directories(), standing, plain, treeChecks, firstSaysNo)).toBe(0);
+    expect(() =>
+      checkTreeAnswer(directories(), standing, plain, treeChecks, [...firstSaysNo].reverse())
+    ).toThrow("a stored text is answered without a display tree");
     for (const [query, headers] of [
       ["results=standing&comparisons=none", [treesAsked]],
       ["results=standing", []],
       ["comparisons=none", []],
+      ["results=standing&comparisons=none&at=0123456789abcdef0123456789abcdef01234567", []],
     ] as const) {
       const path = `/api/v1/issues/CORE-1/results?${query}`;
       expect(() => checkTreeAnswer(directories(), path, plain, treeChecks, [...headers])).toThrow(

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -47,6 +48,13 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 		return migrateWait(ctx, env, timeout, stderr)
 	}
 	boot, cfg, problems := collectConfig(env, processEnvironNames())
+	problems = slices.DeleteFunc(problems, func(problem settingProblem) bool {
+		if problem.Class != "unknown" {
+			return false
+		}
+		slog.Warn("dispatch: migrate goes on past a setting this build does not know", "setting", problem.Name)
+		return true
+	})
 	if !printConfigCheck(problems, stdout, stderr) {
 		return 1
 	}
@@ -73,6 +81,9 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
 	}
+	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
+		return fmt.Errorf("raise event ids: %w", err)
+	}
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		return err
 	}
@@ -86,10 +97,12 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err != nil {
 		return err
 	}
+	broker := events.NewBroker()
 	env := releasePassEnv{
 		Database: database, Build: build,
 		HoldDecisionsStep: boot.HoldDecisionsStep, DecisionStep: docs.NewDecisionStep(database, buildCommit, nil),
 		ProjectOwnerFallback: boot.ProjectOwnerFallback,
+		Events:               broker,
 		DashboardTimeout:     dashboardPublishTimeout, FailOnPruneError: true,
 	}
 	rule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
@@ -97,7 +110,6 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		return fmt.Errorf("%s: %w", readiness.PassParentStatusRepair, err)
 	}
 	if rule.On() {
-		broker := events.NewBroker()
 		documents, origins := newDocumentService(boot, serverURL, docs.Deps{
 			Store: database, Events: broker, BuildCommit: buildCommit,
 		})

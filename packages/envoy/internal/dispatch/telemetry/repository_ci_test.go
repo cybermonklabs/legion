@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const repositoryCIVersion = 20261222110830
@@ -195,7 +196,11 @@ func insertBusIn(t *testing.T, store *telemetrytest.Store, publishes ...telemetr
 			t.Fatal(err)
 		}
 		for _, message := range messages {
-			row, err := json.Marshal(map[string]string{"stream": "ENVOY_CI_EVENTS", "subject": message.Subject, "body": string(message.Data)})
+			stream, _, ok := testnatsstream.DurableOf(testnatsstream.NotificationsFilters, message.Subject)
+			if !ok {
+				t.Fatalf("no durable of the event store reads subject %s", message.Subject)
+			}
+			row, err := json.Marshal(map[string]string{"stream": stream, "subject": message.Subject, "body": string(message.Data)})
 			if err != nil {
 				t.Fatal(err)
 			}

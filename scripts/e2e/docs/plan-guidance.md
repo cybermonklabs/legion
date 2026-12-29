@@ -26,7 +26,7 @@ first the control, a test binary of `TestPlanGuidanceControlLive`, then the proo
 The control is the script again, run as a shell of its own with `--control`, so that run's exit trap and end mark are its own ([`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh)), and a control that fails ends the script with its status before the proof starts.
 Any other argument is refused with exit 2.
 
-The rig is `step-records.sh`'s (`newStepRecordsRigWith`, in `internal/daemon/step_records_rig_test.go`):
+The rig is the step-records rig (`newStepRecordsRigWith`, in `internal/daemon/step_records_rig_test.go`):
 the real Dispatch server on a database of its own, a project of the run's own (`SR<6 hex>`) with one issue a person creates, in progress with the `legion` label, seeded in the daemon's store at `admitted` with its design gate approved, and the whole daemon booted through `run` with `dispatch_url` at that server.
 The boot launches the issue's architect and the admission pass its planner, the agent of the issue's first step.
 The runtime is the package's fake one, which records each launch's spec, and each check composes the launch's prompt from that spec with `runtime.ComposePrompt`, the function every runtime writes an agent's prompt file with.
@@ -49,6 +49,6 @@ A nonzero config-check exit fails the whole test in either arm, rather than sati
 The live proof cannot show `worker-has-none` failing, since no deployment it runs gives a worker the guidance:
 the unit test `TestOnlyAnOwnersPromptHoldsThePlanGuidance` holds that fault.
 What the proof stands in for:
-the broker is a native `nats-server`; GitHub, the Apps' tokens and Envoy's listener are `step-records.sh`'s stand-ins;
+the broker is a native `nats-server`; GitHub, the Apps' tokens and Envoy's listener are the step-records rig's stand-ins;
 and no agent runs, so the proof reads the prompt each launch was given, not what an agent did with it.
 `PLAN_GUIDANCE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps, under `control/` and `run/`, each run's transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
