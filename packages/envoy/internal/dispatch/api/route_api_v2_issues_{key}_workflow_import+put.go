@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -33,7 +34,8 @@ var _ = declareRow(func(s *server) routeRow {
 func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[workflowstore.TaskWorkflowImport](r)
 	graphWrite := slices.ContainsFunc(input.Plan.Tasks, func(task report.PlanTask) bool {
-		return len(task.QualifiedNeeds) != 0 || task.Needs != nil && slices.ContainsFunc(*task.Needs, workflowstore.IsQualifiedNeed)
+		return task.ChildIssue != "" || len(task.DependencyInputs) != 0 || len(task.QualifiedNeeds) != 0 ||
+			task.Needs != nil && slices.ContainsFunc(*task.Needs, workflowstore.IsQualifiedNeed)
 	})
 	s.mutateTaskGraph(w, r, "", false, graphWrite, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
 		if !writer.provesProjectDaemon(workflow.Project) {
@@ -91,6 +93,16 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 	for i, task := range candidate.Tasks {
 		if !slices.Equal(task.QualifiedNeeds, written.Tasks[i].QualifiedNeeds) {
 			return errorf(apicode.PlanInput, "task %s's imported dependencies differ from the selected plan references", task.ID)
+		}
+		for _, input := range task.DependencyInputs {
+			project, private, err := issueProject(ctx, tx, input.Issue)
+			if err != nil {
+				return err
+			}
+			if project == "" || !referenceSeen(ctx)(project) ||
+				caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
+				return errorf(apicode.PlanInput, "task %s names missing or inaccessible dependency issue %s", task.ID, input.Issue)
+			}
 		}
 	}
 	return assertPlanDependencyGraph(ctx, tx, &candidate)

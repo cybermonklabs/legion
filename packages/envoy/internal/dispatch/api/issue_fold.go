@@ -20,11 +20,11 @@ const issueFoldDescription = "To cancel a child whose work moves to another issu
 	"A fold accepts no other edits. It records the target and reason with the cancelled close and keeps the child's check results. " +
 	"An exact retry from the same proven session returns the already closed issue even after later edits. A retry with an old sequence after reopening changes nothing (409 ISSUE_CHANGED). "
 
-// issueFold is carried from the PATCH input to the existing status decision and issue.closed.
 type issueFold struct {
 	target      string
 	reason      string
 	expectedSeq int64
+	absent      bool
 }
 
 func parseIssueFold(input updateIssueInput, issue, status string) (*issueFold, error) {
@@ -57,7 +57,7 @@ func (fold issueFold) verifyTarget(ctx context.Context, q queryer, writer issueW
 		return err
 	}
 	target := found[0]
-	if target.project == "" || !referenceSeen(ctx)(target.project) ||
+	if fold.absent || target.project == "" || !referenceSeen(ctx)(target.project) ||
 		(writer.callerProject != "" && !access.CredentialCovers(listedCredential(ctx, writer.callerProject), target.project, target.private)) {
 		return errorf(apicode.InvalidIssue, "fold target %s not found", fold.target)
 	}

@@ -96,10 +96,6 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
-  Its open documents are held to a share too (`internal/dispatch/docs/roomlimit.go`): a document is charged from the size of its stored rows before it loads, one that nothing uses closes to make room, and a page whose document still does not fit is closed with 4503 and connects again by itself.
-  An agent's write, a save, an edit and a page that joins an open document are never refused for that limit, since each would lose work or split a document's readers, so they can pass it.
-  When one of those uses ends, the process checks the limit again and closes documents that nothing uses; within the limit they stay cached.
-  A document larger than the limit keeps its full price beside its capped charge, so the cap cannot hide that it must close once unused.
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.
   Each GitHub client also keeps the rate holds it learns, so a request that waited for its REST permit is not sent into a hold its client knows, and this check makes no database read.
   A hold whose write to Postgres failed lives only in that client until it ends, which is safe because it stops that client's own requests alone.
@@ -115,6 +111,11 @@ The three share one module, which pins their dependency versions, and one image;
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
   Its marking triggers and the guards of its own tables fire in every session, and each process whose roles include `worker` runs the worker that counts the marked asks again.
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked: after one, the operator runs `insert into public.backlink_pending (kind, key) values ('everything', '')`.
+
+- A process's open documents are held to a share of its memory limit (`internal/dispatch/docs/roomlimit.go`): a document is charged from the size of its stored rows before it loads, one that nothing uses closes to make room, and a page whose document still does not fit is closed with 4503 and connects again by itself.
+  An agent's write, a save, an edit and a page that joins an open document are never refused for that limit, since each would lose work or split a document's readers, so they can pass it.
+  When one of those uses ends, the process checks the limit again and closes documents that nothing uses; within the limit they stay cached.
+  A document larger than the limit keeps its full price beside its capped charge, so the cap cannot hide that it must close once unused.
 
 - A source's question-map scope, revisions, body and copy sources share one read-only repeatable-read snapshot, so a concurrent edit cannot pair a new validator with an older answer.
   For `GET /api/v1/references/questions`, opening statements share the transaction's begin round trip, and copy-source reads share its commit round trip; without pending copies, the transaction commits separately.

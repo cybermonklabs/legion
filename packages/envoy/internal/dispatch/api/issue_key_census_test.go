@@ -38,6 +38,11 @@ var issueKeyPathAnswers = map[string]struct {
 	status int
 	code   string
 }{
+	"POST /api/v2/issues/{key}/tasks/{task}/take":                       {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/close":              {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open":               {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution":   {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/v2/issues/{key}/workflow/prepared-pull-check":            {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}":             {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}":          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"PUT /api/v2/issues/{key}/runs/{run}/reports":                       {http.StatusNotFound, "ISSUE_NOT_FOUND"},
@@ -270,9 +275,13 @@ func issueKeyBodyCases(t *testing.T, _ *routeTour) []issueKeyCase {
 			}
 			unborn := nextIssueKey(t, issues.tour.database, project)
 			body := tourBodyMap(t, request.Body)
+			control := request
 			row.mutate(body, unborn)
 			request.Body = body
 			issues.run(t, issues.tour.served, row, route, request, unborn)
+			if row.control {
+				issueKeyAcceptControl(t, issues.tour, row, route, control)
+			}
 		}})
 	}
 	return cases
@@ -340,6 +349,7 @@ type issueKeyRow struct {
 	status   int
 	code     string
 	namesKey bool
+	control  bool
 	setup    func(t *testing.T, tour *routeTour, unborn string) tourRequest
 	base     func(t *testing.T, tour *routeTour, route apiRoute) (string, tourRequest)
 	mutate   func(body map[string]any, unborn string)
@@ -728,7 +738,7 @@ func issueKeyBodyRows() []issueKeyRow {
 		writing(answered("POST /api/v2/going-requests", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending", "text_trees"),
 	)
-	return rows
+	return append(rows, issueKeyWorkflowBodyRows()...)
 }
 
 func withVerification(base func(*testing.T, *routeTour, apiRoute) (string, tourRequest)) func(*testing.T, *routeTour, apiRoute) (string, tourRequest) {
@@ -876,6 +886,34 @@ func issueKeyPathRows() []issueKeyRow {
 		row("POST /api/v2/_test/issues/{key}/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
 		row("POST /api/v1/issues/{key}/_test/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": testEventArtifactRemoved}))),
 		row("POST /api/v2/_test/issues/{key}/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": testEventArtifactRemoved}))),
+		row("POST /api/v2/issues/{key}/tasks/{task}/release/close", http.StatusNotFound, "ISSUE_NOT_FOUND",
+			on(person, keyAnd("task", "work"), fixed(map[string]any{}))),
+		row("POST /api/v2/issues/{key}/tasks/{task}/release/open", http.StatusNotFound, "ISSUE_NOT_FOUND",
+			on(person, keyAnd("task", "work"), fixed(map[string]any{"release_id": uuid.NewString(), "ended": []any{}}))),
+		row("PUT /api/v2/issues/{key}/workflow/import", http.StatusForbidden, "RUN_REPORT_FORBIDDEN", func(t *testing.T, tour *routeTour, unborn string) tourRequest {
+			request := issueKeyImportRequest(t, tour)
+			request.Path = key(unborn)
+			request.As = (&unbornIssues{tour: tour}).reachingCaller(t, request.As)
+			return request
+		}),
+		row("PUT /api/v2/issues/{key}/workflow/import/continuation", http.StatusForbidden, "RUN_REPORT_FORBIDDEN", func(t *testing.T, tour *routeTour, unborn string) tourRequest {
+			request := issueKeyContinuationRequest(t, tour)
+			request.Path = key(unborn)
+			request.As = (&unbornIssues{tour: tour}).reachingCaller(t, request.As)
+			return request
+		}),
+		row("PUT /api/v2/issues/{key}/workflow/waits/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", func(t *testing.T, tour *routeTour, unborn string) tourRequest {
+			issue := tour.issue(t)
+			return tourRequest{Path: keyAnd("id", uuid.NewString())(unborn),
+				As: (&unbornIssues{tour: tour}).reachingCaller(t, peopleSession(t, tour, issue, "wait-"+uuid.NewString())),
+				Body: map[string]any{"ask_id": uuid.NewString(), "ask_revision": 1}}
+		}),
+		row("PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", http.StatusNotFound, "ISSUE_NOT_FOUND", func(t *testing.T, tour *routeTour, unborn string) tourRequest {
+			issue := tour.issue(t)
+			return tourRequest{Path: keyAnd("id", uuid.NewString())(unborn),
+				As: (&unbornIssues{tour: tour}).reachingCaller(t, peopleSession(t, tour, issue, "wait-"+uuid.NewString())),
+				Body: map[string]any{"disposition": "received", "answer_event_id": 1}}
+		}),
 	}
 }
 

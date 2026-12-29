@@ -218,6 +218,22 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		s.writeHandlerError(w, r, errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue"))
 		return
 	}
+	if err := refuseMissingIssue(ctx, tx, key); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = errorf(apicode.IssueNotFound, "issue not found")
+		}
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if teamIssue != "" && teamIssue != key {
+		if err := refuseMissingIssue(ctx, tx, teamIssue); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = errorf(apicode.RunReportForbidden, "the take requires the executing team's proven current architect session")
+			}
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	lock := store.LockDeliveryEvidence
 	if graphWrite {
 		lock = lockDeploymentIssueDependencies

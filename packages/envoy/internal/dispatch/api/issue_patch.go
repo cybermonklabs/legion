@@ -643,7 +643,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 
 	named := make([]string, 0, 3+len(inheriting))
 	if fold != nil {
-		named = append(named, fold.target)
+		err := refuseMissingIssue(ctx, tx, fold.target)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return issueWriteResult{}, err
+		}
+		fold.absent = errors.Is(err, pgx.ErrNoRows)
+		if !fold.absent {
+			named = append(named, fold.target)
+		}
 	}
 	if parent != nil && !parentAbsent {
 		named = append(named, *parent)
