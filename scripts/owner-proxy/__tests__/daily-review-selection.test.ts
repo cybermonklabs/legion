@@ -273,6 +273,43 @@ test("the report uses the principle visible at its historical cutoff", async () 
   expect(body).not.toContain("Later replacement");
 });
 
+test("the report honors legacy principle retirements only before its cutoff", async () => {
+  const retired = entry(43, {
+    type: "principle_line",
+    destination: "report",
+    line: "Retired before the report",
+  });
+  const visible = entry(44, {
+    type: "principle_line",
+    destination: "report",
+    line: "Still active in the report",
+  });
+  const { body } = await renderDailyReport({
+    records: [
+      retired,
+      visible,
+      entry(45, {
+        type: "principle_retired",
+        line_id: retired.id,
+        reason: "owner_rejected",
+        at: "2026-11-05T16:00:00Z",
+      }),
+      entry(46, {
+        type: "principle_retired",
+        principle_id: visible.id,
+        reason: "owner_rejected",
+        at: to.toISOString(),
+      }),
+    ],
+    config: { owner: { email: owner, github: "example-owner" } } as ProxyConfig,
+    from,
+    to,
+    reviewWritten: true,
+  });
+  expect(body).not.toContain("Retired before the report");
+  expect(body).toContain("Still active in the report");
+});
+
 test("follow-through elapsed time reports the observed decision range", async () => {
   const run = "https://github.com/example/app/actions/runs/414";
   const pending = "2026-11-05T05:00:00Z";
