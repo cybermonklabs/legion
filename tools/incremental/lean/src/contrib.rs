@@ -166,6 +166,7 @@ pub mod field {
     pub const LIST: u8 = 6;
     pub const DECLARATION: u8 = 8;
     pub const PROVIDERS: u8 = 9;
+    pub const IS_MODULE: u8 = 11;
     pub const FIND: u8 = 12;
     pub const CONTAINS: u8 = 13;
 }

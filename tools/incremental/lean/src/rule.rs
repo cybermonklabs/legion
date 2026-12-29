@@ -7,7 +7,7 @@
 //! asked for a constant also used "who declares this name", and a module whose declaration comes or goes gives that key.
 
 use crate::contrib::{self, Contrib, Item, Key, UNVOUCHED, field, flag, kind, view};
-use crate::dec::{ANONYMOUS, Digest, Name, Split, hash, mix, prefixes, split, with_last};
+use crate::dec::{ANONYMOUS, Digest, Name, Split, hash, mix, prefixes, prefixes_of_text, split, with_last};
 use crate::keys::{Keys, Shape, through};
 use incremental::message::{Group, Used};
 use incremental::{Error, Result};
@@ -68,7 +68,11 @@ pub fn used(keys: &Keys) -> Result<Uses> {
             match shape.kind {
                 // No module is exported to a file without the header, so this has no answer.
                 _ if shape.through == through::PUBLIC => {}
-                kind::MODULES | kind::MODULE_PLACE | kind::MODULE_ORDER => list = true,
+                kind::MODULES => {
+                    list = true;
+                    push(kind::MODULES, field::NONE, ANONYMOUS);
+                }
+                kind::MODULE_PLACE | kind::MODULE_ORDER => list = true,
                 // Each compile asks whether there is a module of Lean's own. That is a part of what the plug-in says of all
                 // that is below a module ([`crate::heads::Below`]).
                 kind::MODULES_UNDER if shape.field == field::ANY && section.keys.iter().all(|key| key == lean) => {}
@@ -146,8 +150,9 @@ struct Given {
 impl Given {
     /// Adds this name under a kind. What the interpreter reads of a module is read as code alone, and all else as both.
     fn add(&mut self, view: u8, kind: u8, field: u8, first: u64, name: u64) {
-        // Who declares a name is also asked of the code of a module.
-        let as_what: &[bool] = if view == view::IR && kind != more::DECLARED { &[true] } else { &[false, true] };
+        // Who declares a name, and which names there are, is also asked of the code of a module.
+        let is_of_both = view != view::IR || [more::DECLARED, kind::ALL_RESOLVED].contains(&kind);
+        let as_what: &[bool] = if is_of_both { &[false, true] } else { &[true] };
         for is_code in as_what {
             self.names.entry(number(kind, field, *is_code, first)).or_default().push(name);
         }
@@ -159,6 +164,14 @@ impl Given {
         if let Some(last) = name.last.filter(|last| DERIVED.contains(last)) {
             self.add(view, kind, field, with_last(first, last), name.front);
         }
+    }
+
+    /// Adds the keys of what a compile is told of a module of its closure, by the hashes of the beginnings of its name.
+    fn member(&mut self, beginnings: &[u64]) {
+        let name = *beginnings.last().expect("the anonymous one is there");
+        self.add(view::PLAIN, kind::MODULE, field::NONE, ANONYMOUS, name);
+        self.add(view::PLAIN, kind::MODULES, field::NONE, ANONYMOUS, 0);
+        beginnings.iter().for_each(|one| self.add(view::PLAIN, kind::MODULES_UNDER, field::LIST, ANONYMOUS, *one));
     }
 
     /// Adds the key of an item whose answer is not the one that it was.
@@ -258,6 +271,16 @@ pub fn differs(then: Option<&[u8]>, now: Option<&[u8]>) -> Result<Vec<Group>> {
     Ok(given.groups())
 }
 
+/// Under which keys a module gives something else to such a file when the import line that leads to it first gets `meta` or
+/// loses it ([`crate::lists::seen`]). Nothing else hangs on that.
+pub fn line_differs(module: &str, then_meta: bool, now_meta: bool) -> Result<Vec<Group>> {
+    let mut given = Given::default();
+    if then_meta != now_meta {
+        given.member(&prefixes_of_text(module)?);
+    }
+    Ok(given.groups())
+}
+
 fn compare(given: &mut Given, then: Option<&Contrib>, now: Option<&Contrib>) -> Result<()> {
     let Some(one) = then.or(now) else {
         return Ok(());
@@ -270,14 +293,11 @@ fn compare(given: &mut Given, then: Option<&Contrib>, now: Option<&Contrib>) -> 
         let is_same = |view: &u8| digest(then, *view).is_some() && digest(then, *view) == digest(now, *view);
         views.retain(|view| made(then) != made(now) || !is_same(view));
     } else {
-        for field in [field::NONE, 11] {
-            let name = hash(one.head.module)?;
-            given.add(view::PLAIN, kind::MODULE, field, ANONYMOUS, name);
-        }
-        for field in [field::ANY, field::LIST] {
-            for name in prefixes(one.head.module)? {
-                given.add(view::PLAIN, kind::MODULES_UNDER, field, ANONYMOUS, name);
-            }
+        let beginnings = prefixes(one.head.module)?;
+        given.member(&beginnings);
+        given.add(view::PLAIN, kind::MODULE, field::IS_MODULE, ANONYMOUS, hash(one.head.module)?);
+        for name in beginnings {
+            given.add(view::PLAIN, kind::MODULES_UNDER, field::ANY, ANONYMOUS, name);
         }
     }
     let is_read = |item: &&Item| views.contains(&item.view);

@@ -13,6 +13,7 @@ use crate::contrib;
 use crate::graph::{Graph, side_by_side};
 use crate::heads::{Below, Heads, record_of};
 use crate::keys::{self, wrong};
+use crate::lists::{self, RECORD};
 use crate::project::{Lib, Project, sha256};
 use crate::rule::{self, Uses};
 use incremental::message::{
@@ -30,10 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 /// Goes up with each change of what a key means, of what a module's compile gets, or of what is recorded of it.
-const VERSION: &str = "1";
-
-/// The output that says what a module gives to others.
-const RECORD: &str = "qcontrib";
+const VERSION: &str = "2";
 
 /// How a module compiles: by the compiler, or in a test by taking the files that another build made ([`crate::taken`]).
 pub trait Compiler: Send + Sync {
@@ -59,6 +57,8 @@ impl Compiler for Lean {
 struct Shared {
     project: Project,
     graph: Graph,
+    /// See [`lists::led_by_meta`].
+    is_led: Vec<bool>,
     heads: Mutex<Heads>,
     compiler: Box<dyn Compiler>,
 }
@@ -82,32 +82,18 @@ fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The name of the list of what a module sees.
-fn list_of(graph: &Graph, node: usize) -> String {
-    let node = &graph.nodes[node];
-    if node.module.is_some() { node.name.clone() } else { format!("toolchain {}", node.name) }
-}
-
 fn own(kind: &str, of: &str) -> Question {
     Question::Own(kind.to_owned(), of.to_owned())
 }
 
 impl Shared {
-    /// What a module sees, in order: for each import what that one sees, and then itself.
+    /// The name of the list of what a module sees.
+    fn list_of(&self, node: usize) -> String {
+        lists::name_of(&self.graph.nodes[node])
+    }
+
     fn seen(&self, node: usize) -> Vec<Seen> {
-        let mut seen = Vec::with_capacity(self.graph.nodes[node].imports.len() * 2);
-        for edge in &self.graph.nodes[node].imports {
-            let other = &self.graph.nodes[edge.node];
-            if !other.imports.is_empty() {
-                seen.push(Seen::Asked(Question::View(list_of(&self.graph, edge.node))));
-            }
-            seen.push(match other.module {
-                Some(_) => Seen::Asked(Question::Output(other.name.clone(), RECORD.to_owned())),
-                // The digest of the whole toolchain is in what each compile gets, so no two of them are ever compared.
-                None => Seen::Got(own("toolchain", &other.name), Answer::Found(self.project.toolchain_digest.clone())),
-            });
-        }
-        seen
+        lists::seen(&self.graph.nodes, node, &self.is_led, &self.project.toolchain_digest)
     }
 
     fn units(&self) -> Vec<Unit> {
@@ -118,7 +104,7 @@ impl Shared {
             let mut needs: Vec<String> = needs.map(|edge| nodes[edge.node].name.clone()).collect();
             needs.sort_unstable();
             needs.dedup();
-            let list = list_of(&self.graph, at);
+            let list = self.list_of(at);
             units.push(Unit {
                 unit: node.name.clone(),
                 asker: None,
@@ -134,7 +120,7 @@ impl Shared {
         // The lists of the toolchain's modules belong to no unit alone.
         if let Some(first) = units.first_mut() {
             let of_toolchain = nodes.iter().enumerate().filter(|(_, node)| node.module.is_none());
-            first.views.extend(of_toolchain.map(|(at, _)| (list_of(&self.graph, at), self.seen(at))));
+            first.views.extend(of_toolchain.map(|(at, _)| (self.list_of(at), self.seen(at))));
         }
         units
     }
@@ -159,17 +145,10 @@ impl Shared {
         let module = &self.project.modules[node.module?];
         let lib = self.project.lib(module);
         let flags = if node.is_module { &lib.identity_flags_module } else { &lib.identity_flags };
-        // The source is here too: the imports were read from this one.
-        let of = json!([
-            node.name,
-            node.is_module,
-            node.sha256,
-            module.source_name,
-            lib.package_id,
-            lib.identity,
-            flags,
-            self.project.lean_path
-        ]);
+        // The source is here too: the imports were read from this one. The path along which Lean searches for modules is not: a
+        // compile gets the file of each import, and the record of one that searched all the same is not complete.
+        let of =
+            json!([node.name, node.is_module, node.sha256, module.source_name, lib.package_id, lib.identity, flags]);
         Some(sha256(of.to_string().as_bytes()))
     }
 
@@ -185,15 +164,13 @@ impl Shared {
         Asks { asks, complete: Complete::No("what a compile reads is known only when it ended".to_owned()) }
     }
 
-    /// The answer about what is below a module, which is not known where the import can refuse two modules together. Whether it
-    /// does so depends on which of the imports between them loaded both, and no record of these two says that.
+    /// The answer about what is below a module.
     fn below_text(below: &Below) -> Answer {
-        if !below.clash.is_empty() {
-            return Answer::Unknown;
-        }
         let lean = if below.has_lean { "a module of Lean" } else { "no module of Lean" };
         let doubt = if below.is_doubtful { ", and a record that does not say all" } else { "" };
-        Answer::Found(format!("{lean}{doubt}"))
+        let clash =
+            below.clash.as_ref().map_or(String::new(), |all| format!(", and a name that several declare: {all}"));
+        Answer::Found(format!("{lean}{doubt}{clash}"))
     }
 
     fn below(&self, nodes: &[usize]) -> Result<Vec<Below>> {
@@ -339,6 +316,16 @@ impl Shared {
 
     /// Under which keys two answers about one module give something else.
     fn differs(&self, two: &Two) -> Option<Vec<Group>> {
+        if let Question::Own(kind, module) = &two.question
+            && kind == lists::LINE
+        {
+            let is_meta = |side: &Side| match &side.answer {
+                Answer::Found(line) if line == lists::META => Some(true),
+                Answer::Found(_) | Answer::Absent => Some(false),
+                _ => None,
+            };
+            return rule::line_differs(module, is_meta(&two.then)?, is_meta(&two.now)?).ok();
+        }
         let file = |side: &Side| match (&side.answer, &two.question) {
             (Answer::Absent, _) => Some(None),
             (Answer::Found(_), Question::Output(_, name)) if name == RECORD => {
@@ -346,7 +333,7 @@ impl Shared {
             }
             // It is a file of this toolchain only where it has this digest.
             (Answer::Found(digest), Question::Own(kind, name))
-                if kind == "toolchain" && *digest == self.project.toolchain_digest =>
+                if kind == lists::TOOLCHAIN && *digest == self.project.toolchain_digest =>
             {
                 let node = self.graph.nodes.iter().position(|node| node.module.is_none() && node.name == *name)?;
                 std::fs::read(record_of(&self.project, &self.graph, node)).ok().map(Some)
@@ -361,8 +348,8 @@ impl Shared {
 impl Lake {
     /// The plug-in for this project, which compiles so many modules at once.
     pub fn new(project: Project, graph: Graph, compiler: Box<dyn Compiler>, jobs: usize) -> Self {
-        let heads = Mutex::new(Heads::new(&graph));
-        let shared = Arc::new(Shared { project, graph, heads, compiler });
+        let (is_led, heads) = (lists::led_by_meta(&graph.nodes), Mutex::new(Heads::new(&graph)));
+        let shared = Arc::new(Shared { project, graph, is_led, heads, compiler });
         let ((work, next), (say, ran)) = (channel::<usize>(), channel());
         let next = Arc::new(Mutex::new(next));
         for _ in 0..jobs.max(1) {
@@ -479,7 +466,7 @@ impl Plugin for Lake {
                 value: None,
                 file: None,
                 by_asker: false,
-                rests_on: vec![Question::View(list_of(&self.shared.graph, node))],
+                rests_on: vec![Question::View(self.shared.list_of(node))],
                 complete: Complete::Yes,
             })
         });

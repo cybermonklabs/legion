@@ -3,9 +3,10 @@
 
 use crate::contrib::{self, UNVOUCHED, flag};
 use crate::dec::{ANONYMOUS, Digest, with_last};
-use crate::graph::{Graph, side_by_side};
+use crate::graph::{Edge, Graph, Node, side_by_side};
 use crate::project::{Project, sha256};
 use incremental::Result;
+use serde_json::json;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::os::unix::fs::{FileExt, MetadataExt};
@@ -32,6 +33,8 @@ struct Known {
     /// Whether its compile may have read something that its record does not say, for an importer that is not strict and for
     /// one that is ([`crate::graph::Node::is_strict`]).
     is_doubtful: [bool; 2],
+    /// See [`Heads::shape`], once somebody asked for it.
+    shape: Option<String>,
 }
 
 /// What the starts of the records say, by the places of the modules.
@@ -78,10 +81,9 @@ pub struct Below {
     pub has_lean: bool,
     /// Whether some record there does not say all that its compile read. Then nobody can say what the importer sees.
     pub is_doubtful: bool,
-    /// The modules there that declare a name which another one there declares too, so that the import may refuse them together:
-    /// in the order in which they are loaded, each with the digest of its record. The same ones with the same records in the
-    /// same order are refused or not as they were.
-    pub clash: Vec<(usize, String)>,
+    /// Where two modules there declare a name of which the import can refuse two declarations: all by which it does so or not,
+    /// as one digest ([`Heads::clash`]).
+    pub clash: Option<String>,
 }
 
 /// The file of the contribution record of a module.
@@ -132,6 +134,7 @@ fn known(bytes: &[u8], stamp: Stamp) -> Result<Known> {
         is_marked: head.views.iter().any(|(_, digest)| *digest == UNVOUCHED),
         is_sealed: head.flags & flag::SEALED != 0,
         is_doubtful: [head.reads_past(false)? || is_part, head.reads_past(true)? || is_part],
+        shape: None,
     })
 }
 
@@ -252,13 +255,58 @@ impl Heads {
         self.suspects.as_deref().expect("it was made")
     }
 
+    /// The modules of these that declare a name which another one of them declares too, where the import can refuse the two.
+    fn clashing(&self, is_below: &[bool]) -> BTreeSet<usize> {
+        let mut found = BTreeSet::new();
+        for name in self.suspects.iter().flatten() {
+            let here = self.many[name].iter().map(|holder| *holder as usize).filter(|holder| is_below[*holder]);
+            let here: Vec<usize> = here.collect();
+            found.extend(here.iter().filter(|_| here.len() > 1));
+        }
+        found
+    }
+
+    /// What of a module says which declarations of others an import compares: its import lines, since two that one import of
+    /// the importer had together are not compared again, and the names that it declares, since one below a name of two others
+    /// has these two compared all the same.
+    fn shape(&mut self, nodes: &[Node], at: usize) -> &str {
+        let known = self.of[at].as_mut().expect("it was read");
+        known.shape.get_or_insert_with(|| {
+            let node = &nodes[at];
+            let line = |edge: &Edge| json!([nodes[edge.node].name, edge.all, edge.public, edge.meta]);
+            let lines: Vec<serde_json::Value> = node.imports.iter().map(line).collect();
+            let names: Vec<u64> = known.declared.iter().map(|(name, _)| *name).collect();
+            sha256(json!([node.name, node.is_module, lines, names]).to_string().as_bytes())
+        })
+    }
+
+    /// All by which the import refuses two of these modules together or not: their order, the shape of each, and the whole
+    /// records of those that clash.
+    fn clash(
+        &mut self,
+        nodes: &[Node],
+        order: &[usize],
+        clashing: &BTreeSet<usize>,
+        record: impl Fn(usize) -> Result<Vec<u8>>,
+    ) -> Result<String> {
+        let mut all = String::new();
+        for one in order {
+            all.push_str(self.shape(nodes, *one));
+            if clashing.contains(one) {
+                all.push_str(&sha256(&record(*one)?));
+            }
+            all.push('\n');
+        }
+        Ok(sha256(all.as_bytes()))
+    }
+
     /// What each of these modules has below it. All of that is settled.
     pub fn below(&mut self, project: &Project, graph: &Graph, nodes: &[usize]) -> Result<Vec<Below>> {
         self.settle(project, graph, nodes)?;
         let is_simple = self.suspects().is_empty() && self.doubtful[1].is_empty();
         let mut all = Vec::with_capacity(nodes.len());
         for node in nodes {
-            let mut below = Below { has_lean: self.has_lean[*node], is_doubtful: false, clash: Vec::new() };
+            let mut below = Below { has_lean: self.has_lean[*node], is_doubtful: false, clash: None };
             if !is_simple {
                 let order = graph.below(*node);
                 let mut is_below = vec![false; graph.nodes.len()];
@@ -267,15 +315,11 @@ impl Heads {
                 }
                 let doubtful = &self.doubtful[usize::from(graph.nodes[*node].is_strict)];
                 below.is_doubtful = doubtful.iter().any(|one| is_below[*one]);
-                let mut clashes: BTreeSet<usize> = BTreeSet::new();
-                for name in self.suspects.iter().flatten() {
-                    let here = self.many[name].iter().map(|holder| *holder as usize).filter(|holder| is_below[*holder]);
-                    let here: Vec<usize> = here.collect();
-                    clashes.extend(here.iter().filter(|_| here.len() > 1));
-                }
-                for one in order.into_iter().filter(|one| clashes.contains(one)) {
-                    let record = std::fs::read(record_of(project, graph, one));
-                    below.clash.push((one, sha256(&record.map_err(|error| wrong(graph, one, &error))?)));
+                let clashing = self.clashing(&is_below);
+                if !clashing.is_empty() {
+                    let record =
+                        |one| std::fs::read(record_of(project, graph, one)).map_err(|error| wrong(graph, one, &error));
+                    below.clash = Some(self.clash(&graph.nodes, &order, &clashing, record)?);
                 }
             }
             all.push(below);
@@ -307,4 +351,127 @@ fn wrong(graph: &Graph, node: usize, why: &dyn std::fmt::Display) -> incremental
 /// The hash of [`LEAN`] as a name.
 pub fn lean() -> u64 {
     with_last(ANONYMOUS, LEAN)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two axioms of one name, a theorem of it, two modules that import one axiom each, and one that imports all three.
+    const ORDER: [usize; 6] = [0, 3, 1, 4, 2, 5];
+    const IMPORTS: [&[usize]; 6] = [&[], &[], &[], &[0], &[1], &[0, 2, 1]];
+    const NAME: u64 = 7;
+    const DECLARED: [&[(u64, Option<Digest>)]; 6] =
+        [&[(NAME, None)], &[(NAME, None)], &[(NAME, Some([1, 1]))], &[], &[(8, None)], &[]];
+
+    fn nodes(imports: [&[usize]; 6]) -> Vec<Node> {
+        let edge = |node: &usize| Edge { node: *node, all: false, public: true, meta: false };
+        let node = |(at, imports): (usize, &[usize])| Node {
+            name: format!("M{at}"),
+            imports: imports.iter().map(edge).collect(),
+            ..Node::default()
+        };
+        imports.into_iter().enumerate().map(node).collect()
+    }
+
+    /// So many modules of which nothing is known.
+    fn unread(count: usize) -> Heads {
+        Heads {
+            of: std::iter::repeat_with(|| None).take(count).collect(),
+            is_settled: vec![false; count],
+            has_lean: vec![false; count],
+            names: HashMap::default(),
+            many: HashMap::default(),
+            suspects: None,
+            doubtful: Default::default(),
+        }
+    }
+
+    fn declares(names: &[(u64, Option<Digest>)]) -> Known {
+        Known { declared: names.to_vec(), ..Known::default() }
+    }
+
+    /// What an importer of all six is told of the clash. The record of a module is `record` with its place.
+    fn clash(
+        imports: [&[usize]; 6],
+        declared: [&[(u64, Option<Digest>)]; 6],
+        order: &[usize],
+        record: &str,
+    ) -> Option<String> {
+        let mut heads = unread(6);
+        declared.iter().enumerate().for_each(|(at, names)| heads.take(at, declares(names)));
+        heads.suspects();
+        let clashing = heads.clashing(&[true; 6]);
+        let record = |at: usize| Ok(format!("{record} {at}").into_bytes());
+        (!clashing.is_empty()).then(|| heads.clash(&nodes(imports), order, &clashing, record).unwrap())
+    }
+
+    #[test]
+    fn a_clash_hangs_on_all_that_the_import_looks_at() {
+        let then = clash(IMPORTS, DECLARED, &ORDER, "record");
+        assert!(then.is_some());
+        assert_eq!(then, clash(IMPORTS, DECLARED, &ORDER, "record"));
+        // The last module drops one axiom, which stays where it was, since another module imports it too.
+        let mut imports = IMPORTS;
+        imports[5] = &[0, 2];
+        assert_ne!(then, clash(imports, DECLARED, &ORDER, "record"));
+        // A module that has nothing to do with the name declares one more, which can stand below it.
+        let mut declared = DECLARED;
+        declared[4] = &[(8, None), (9, None)];
+        assert_ne!(then, clash(IMPORTS, declared, &ORDER, "record"));
+        assert_ne!(then, clash(IMPORTS, DECLARED, &[0, 3, 2, 1, 4, 5], "record"));
+        assert_ne!(then, clash(IMPORTS, DECLARED, &ORDER, "another record"));
+    }
+
+    #[test]
+    fn only_the_records_of_those_that_clash_are_read() {
+        let mut heads = unread(6);
+        DECLARED.iter().enumerate().for_each(|(at, names)| heads.take(at, declares(names)));
+        heads.suspects();
+        let clashing = heads.clashing(&[true; 6]);
+        assert_eq!(clashing, BTreeSet::from([0, 1, 2]));
+        let record = |at: usize| if at < 3 { Ok(Vec::new()) } else { panic!("{at} declares no such name") };
+        heads.clash(&nodes(IMPORTS), &ORDER, &clashing, record).unwrap();
+        // One of them alone clashes with nobody.
+        assert!(heads.clashing(&[true, false, false, true, true, true]).is_empty());
+    }
+
+    #[test]
+    fn the_same_theorem_twice_is_no_clash() {
+        let mut declared = DECLARED;
+        (declared[0], declared[1]) = (&[(NAME, Some([1, 1]))], &[(NAME, Some([1, 1]))]);
+        assert_eq!(clash(IMPORTS, declared, &ORDER, "record"), None);
+        declared[1] = &[(NAME, Some([1, 2]))];
+        assert!(clash(IMPORTS, declared, &ORDER, "record").is_some());
+    }
+
+    /// The names of which there can be a clash, after records came again and again, against the same from the records alone.
+    #[test]
+    fn a_record_that_is_read_again_takes_the_place_of_the_one_before() {
+        let (mut heads, mut all) = (unread(5), vec![Vec::new(); 5]);
+        let mut chance = 1_u64;
+        let mut number = |below: u64| {
+            chance = chance.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+            (chance >> 33) % below
+        };
+        let mut found = 0;
+        for _ in 0..2000 {
+            let at = number(5) as usize;
+            let statement = |of: u64| (of > 0).then_some([of, of]);
+            let names: BTreeSet<u64> = (0..number(5)).map(|_| number(6)).collect();
+            all[at] = names.into_iter().map(|name| (name, statement(number(3)))).collect();
+            heads.take(at, declares(&all[at]));
+            let can_clash = |name: &u64| {
+                let of_name = all.iter().flatten().filter(|(one, _)| one == name).map(|(_, statement)| *statement);
+                let of_name: Vec<Option<Digest>> = of_name.collect();
+                of_name.len() > 1 && !(of_name[0].is_some() && of_name.iter().all(|one| *one == of_name[0]))
+            };
+            let expected: Vec<u64> = (0..6).filter(can_clash).collect();
+            let mut suspects = heads.suspects().to_vec();
+            suspects.sort_unstable();
+            assert_eq!(suspects, expected);
+            found += expected.len();
+        }
+        assert!(found > 1000, "{found}");
+    }
 }

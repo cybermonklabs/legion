@@ -43,9 +43,11 @@ impl<'a> Dec<'a> {
 
     /// The next bytes, so many.
     pub fn take(&mut self, count: usize) -> Result<&'a [u8]> {
-        let part = self.at.checked_add(count).and_then(|end| self.bytes.get(self.at..end));
-        self.at += count;
-        part.ok_or_else(|| Error::new("it ends too early"))
+        let end = self.at.checked_add(count).filter(|end| *end <= self.bytes.len());
+        let end = end.ok_or_else(|| Error::new("it ends too early"))?;
+        let part = &self.bytes[self.at..end];
+        self.at = end;
+        Ok(part)
     }
 
     /// One byte.
@@ -208,6 +210,32 @@ pub fn prefixes(name: Name) -> Result<Vec<u64>> {
     Ok(all)
 }
 
+/// The same for a name as Lean prints it: with dots between its parts, a number as its digits, and a text that is no plain word
+/// between « and ».
+pub fn prefixes_of_text(text: &str) -> Result<Vec<u64>> {
+    let mut all = vec![ANONYMOUS];
+    let mut rest = if text == "[anonymous]" { None } else { Some(text) };
+    while let Some(text) = rest {
+        let before = *all.last().expect("it has the anonymous one");
+        let (part, after) = match text.strip_prefix('«') {
+            Some(text) => text.split_once('»').ok_or_else(|| Error::new("a name has no » after «"))?,
+            None => text.split_at(text.find('.').unwrap_or(text.len())),
+        };
+        let is_number = !text.starts_with('«') && part.starts_with(|first: char| first.is_ascii_digit());
+        all.push(if is_number {
+            mix(before, part.parse().or_else(|_| wrong("a part of a name is no number"))?)
+        } else {
+            with_last(before, part)
+        });
+        rest = match after.strip_prefix('.') {
+            None if after.is_empty() => None,
+            None => return wrong("a name has a part that Lean does not print so"),
+            rest => rest,
+        };
+    }
+    Ok(all)
+}
+
 /// `Name.hash`.
 pub fn hash(name: Name) -> Result<u64> {
     Ok(split(name)?.whole)
@@ -264,5 +292,35 @@ mod tests {
         assert_eq!(nat, 11_442_535_297_760_353_691);
         assert_eq!(with_last(nat, "add"), 17_073_733_886_952_259_026);
         assert_eq!(mix(nat, 5), 14_711_088_523_483_246_013);
+    }
+
+    #[test]
+    fn a_name_as_lean_prints_it() {
+        // `A.«b.c».«2».3`, and what Lean writes for it.
+        let mut bytes = Vec::new();
+        let text = |to: &mut Vec<u8>, text: &str| {
+            to.extend((text.len() as u64).to_le_bytes());
+            to.extend(text.as_bytes());
+        };
+        text(&mut bytes, "4");
+        for part in ["A", "b.c", "2"] {
+            bytes.push(1);
+            text(&mut bytes, part);
+        }
+        bytes.push(2);
+        text(&mut bytes, "3");
+        assert_eq!(prefixes_of_text("A.«b.c».«2».3").unwrap(), prefixes(&bytes).unwrap());
+        assert_eq!(prefixes_of_text("[anonymous]").unwrap(), [ANONYMOUS]);
+        assert!(["A.«b", "«a»b", "A.2b"].iter().all(|text| prefixes_of_text(text).is_err()));
+    }
+
+    #[test]
+    fn a_count_that_no_file_can_have() {
+        let mut from = Dec::open(b"KIND\x01\x05", b"KIND", 1).unwrap();
+        assert!(from.take(usize::MAX).is_err());
+        assert!(from.take(2).is_err());
+        // What could not be read is still there.
+        assert_eq!(from.byte().unwrap(), 5);
+        assert!(from.byte().is_err() && from.end().is_ok());
     }
 }
