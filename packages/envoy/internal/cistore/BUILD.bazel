@@ -9,7 +9,6 @@ go_library(
         "cached.go",
         "cistore.go",
         "combine.go",
-        "conn_life.go",
         "head_evidence.go",
         "held_notes.go",
         "legacy_apps.go",

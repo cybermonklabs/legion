@@ -3,7 +3,6 @@ package cireconcile
 import (
 	"context"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -54,15 +53,11 @@ func waitUntil(ctx context.Context, clock clock.Clock, at time.Time) bool {
 	return ctx.Err() == nil
 }
 
-type (
-	takenUpKey   struct{}
-	budgetEndKey struct{}
-)
+type takenUpKey struct{}
 
 func (r *Reconciler) requestBudget(ctx context.Context, startBy time.Time) (context.Context, func()) {
 	clock := r.deadlineClock()
-	var end atomic.Pointer[time.Time]
-	ctx, cancel := context.WithCancelCause(context.WithValue(context.WithValue(ctx, takenUpKey{}, clock.Now()), budgetEndKey{}, &end))
+	ctx, cancel := context.WithCancelCause(context.WithValue(ctx, takenUpKey{}, clock.Now()))
 	budget := clock.AfterFunc(verifyRequestTimeout, func() { cancel(errVerifyRequestTimeout) })
 	var started sync.Once
 	permitted := githubapp.WithRESTRequestPermit(ctx, func(attempt context.Context) error {
@@ -73,8 +68,6 @@ func (r *Reconciler) requestBudget(ctx context.Context, startBy time.Time) (cont
 				return
 			}
 			if budget.Stop() {
-				ends := clock.Now().Add(verifyRequestTimeout)
-				end.Store(&ends)
 				budget.Reset(verifyRequestTimeout)
 			}
 		})
@@ -85,20 +78,6 @@ func (r *Reconciler) requestBudget(ctx context.Context, startBy time.Time) (cont
 	})
 	return permitted, func() {
 		budget.Stop()
-		cancel(nil)
-	}
-}
-
-func (r *Reconciler) untilWriteReserve(ctx context.Context) (context.Context, func()) {
-	end, budgeted := ctx.Value(budgetEndKey{}).(*atomic.Pointer[time.Time])
-	if !budgeted || end.Load() == nil {
-		return ctx, func() {}
-	}
-	clock := r.deadlineClock()
-	ctx, cancel := context.WithCancelCause(ctx)
-	limit := clock.AfterFunc(end.Load().Add(-verifyWriteReserve).Sub(clock.Now()), func() { cancel(errVerifyWriteReserve) })
-	return ctx, func() {
-		limit.Stop()
 		cancel(nil)
 	}
 }

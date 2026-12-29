@@ -16,17 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// VerifyWatch is a process's one watch of the verify requests, shared by every writer it binds, and
-// the owner of its ReadWatch. A listing after a reconnect makes the watch again, once however many
-// reconnects came before it: a NATS crash that loses acknowledged writes drops the connection and
-// gives their revisions out again, and a watch that has passed them does not deliver them.
 type VerifyWatch struct {
 	logger *logging.Logger
 	reads  *ReadWatch
 
 	mu        sync.Mutex
 	watcher   *kvwatch.Watcher
-	life      connLife
 	ended     bool
 	requests  kvwatch.Copy[verifyEntry]
 	stream    time.Time
@@ -65,14 +60,10 @@ func NewVerifyWatch(logger *logging.Logger, options ...kvwatch.Option) *VerifyWa
 	return &VerifyWatch{
 		logger:   logger,
 		reads:    NewReadWatch(logger),
-		requests: newVerifyCopy(),
+		requests: kvwatch.NewCopy(kvwatch.Rows[verifyEntry]{Decode: decodeVerifyRequest}),
 		options:  slices.Clone(options),
 		holds:    map[string]verifyHold{},
 	}
-}
-
-func newVerifyCopy() kvwatch.Copy[verifyEntry] {
-	return kvwatch.NewCopy(kvwatch.Rows[verifyEntry]{Decode: decodeVerifyRequest})
 }
 
 func decodeVerifyRequest(entry kvwatch.Entry) (verifyEntry, bool, error) {
@@ -97,15 +88,17 @@ func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CI
 	if err != nil {
 		return nil, err
 	}
-	if err := v.repair(ctx, watcher, kv); err != nil {
-		return nil, err
+	if watcher.Err() != nil || watcher.NeedsRead() {
+		if err := v.repair(ctx, watcher, kv); err != nil {
+			return nil, err
+		}
 	}
 	if err := watcher.WaitFollowing(ctx); err != nil {
 		return nil, fmt.Errorf("%w yet: %w", errVerifyWatchDown, err)
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if !watcher.Following() || v.life.over(watcher) {
+	if !watcher.Following() {
 		return nil, errVerifyWatchDown
 	}
 	v.repairs, v.repairAt = 0, time.Time{}
@@ -183,10 +176,6 @@ func (v *VerifyWatch) clock() time.Time {
 
 func (v *VerifyWatch) repair(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue) error {
 	v.mu.Lock()
-	if watcher.Err() == nil && !watcher.NeedsRead() && !v.life.over(watcher) {
-		v.mu.Unlock()
-		return nil
-	}
 	now := v.clock()
 	if now.Before(v.repairAt) {
 		at := v.repairAt
@@ -196,13 +185,9 @@ func (v *VerifyWatch) repair(ctx context.Context, watcher *kvwatch.Watcher, kv b
 	v.repairAt = now.Add(verifyRereads.Wait(v.repairs))
 	v.repairs++
 	v.mu.Unlock()
-	life := lifeOf(kv.Conn())
 	if err := watcher.Rewatch(ctx, kv.Conn()); err != nil {
 		return fmt.Errorf("%w, and making it again failed: %w", errVerifyWatchDown, err)
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	v.life = life
 	return nil
 }
 
@@ -220,7 +205,6 @@ func (v *VerifyWatch) watcherOn(kv bus.KeyValue) (*kvwatch.Watcher, error) {
 			kvwatch.WithLogger(v.logger.Slog()),
 		}, v.options...)
 		v.watcher = kvwatch.New("ci verify requests", kv, verifyCache{v}, options...)
-		v.life = lifeOf(kv.Conn())
 		v.watcher.Start()
 	}
 	return v.watcher, nil
@@ -262,7 +246,6 @@ type verifyCache struct{ v *VerifyWatch }
 func (c verifyCache) BeginRead(read kvwatch.Read) {
 	c.v.mu.Lock()
 	defer c.v.mu.Unlock()
-	c.v.requests = newVerifyCopy()
 	c.v.requests.BeginRead(read)
 }
 

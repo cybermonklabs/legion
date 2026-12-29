@@ -240,14 +240,12 @@ func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held h
 
 func (r *Reconciler) readRerunJobs(ctx context.Context, head pullHead, held headRecord, lastTry bool, answer *headAnswer, c *counts) error {
 	short := held.ShortReruns(r.VerdictAppID)
-	listing, done := r.untilWriteReserve(ctx)
-	defer done()
 	for _, suite := range slices.Sorted(maps.Keys(short)) {
 		run, err := strconv.ParseInt(short[suite], 10, 64)
 		if err != nil {
 			continue
 		}
-		err = r.GitHub.ListWorkflowRunJobs(listing, head.owner, head.repo, run, runJobsPerPage, nil, func(body []byte) (int, int, error) {
+		err = r.GitHub.ListWorkflowRunJobs(ctx, head.owner, head.repo, run, runJobsPerPage, nil, func(body []byte) (int, int, error) {
 			c.restRequests++
 			jobs, total, err := delivery.DecodeJobsPage(body)
 			for _, job := range jobs {

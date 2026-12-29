@@ -394,14 +394,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 - While its verify loop runs, a Dispatch process keeps one watch of the listener's verify requests and a separate one of its read requests, and every CI writer that the process binds shares both.
   The verify watch owns the read watch's lifetime, not its copy or repair state.
-  A listing after a reconnect makes its watch again, once and from an empty copy: a NATS crash that loses acknowledged writes drops the connection and gives the lost revisions out again, and a watch that has passed them would leave out a new request at one of them without an error.
   Read listings bind their newest-acknowledged-revision barrier to the watch's captured storage incarnation and confirm live storage before waiting for that revision, so a replaced stream's repeated revisions cannot certify an old copy.
   Callers share one bounded process-owned repair across listing deadlines; shutdown cancels and joins it.
   Same-stream listings follow writes without walking the bucket again.
   A restart rebuilds these copies from NATS; they own no request or lease.
   Request cleanup preserves that identity too: verify requests carry their stream, claim, episode and revision through the storage delete and local removal; read requests carry their revision and server-created timestamp through the delete.
   Local verify cleanup evicts only from a following copy, because an unfinished replacement refill can still mix entries from two stream incarnations.
-  An answered read request whose key the leader does not find is left out of the listings and not forgotten, because the listener only creates that key: one that comes back with its storage block would refuse every later request for the head, so later listings try its delete again.
   Queue placement is refreshed from the leader under the current verify lease within one shared bound; process-local successful-refresh order preserves tail progress without treating elapsed cache age as proof that another holder wrote no hold.
   Placement refresh and fenced read listing run together with independent bounds and errors, and both join before admission or lease release.
   A process whose attempts mostly fail leaves the verify lease free for a healthy peer to take, even when the failed pass ends before its admission bound.

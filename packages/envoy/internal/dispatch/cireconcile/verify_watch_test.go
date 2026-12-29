@@ -287,7 +287,7 @@ func TestAfterTheCIBucketIsCreatedAgainTheVerifyListingIsTheNewBuckets(t *testin
 
 const restartReconnectWait = 20 * time.Millisecond
 
-func TestAfterTheNATSServerRestartsTheVerifyWatchResumesAndIsMadeAgainOnce(t *testing.T) {
+func TestAfterTheNATSServerRestartsTheVerifyWatchResumesWithNoNewWatch(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
 	h := newVerifyHarnessOn(t, verdictAppID, uri, bus.WithReconnectWait(restartReconnectWait))
@@ -305,11 +305,6 @@ func TestAfterTheNATSServerRestartsTheVerifyWatchResumesAndIsMadeAgainOnce(t *te
 	testwait.Receive(t, "the client's reconnect to the restarted server", reconnected)
 	conn.RemoveStatusListener(reconnected)
 	gap.Send(t, conn)
-	var got []testnats.ConsumerCreate
-	testwait.Eventually(t, "the verify watch's resume on the restarted server", func() bool {
-		got = append(got, verifyCreatesOf(creates.Take(t))...)
-		return len(got) > 0
-	})
 	after := verifyHead(2)
 	revision := testwait.Until(t, "a write of a verify request once the server is back", func() (uint64, bool) {
 		kv, err := h.bus.JS().KeyValue(bus.CIStateBucket)
@@ -329,19 +324,15 @@ func TestAfterTheNATSServerRestartsTheVerifyWatchResumesAndIsMadeAgainOnce(t *te
 	h.waitListed(after, revision)
 
 	first := h.ciStreamInfo().State.FirstSeq
-	got = append(got, verifyCreatesOf(creates.Take(t))...)
+	got := verifyCreatesOf(creates.Take(t))
 	t.Logf("the consumer creates of the verify requests' watch after the restart: %+v; the bucket's first sequence %d", got, first)
-	made := 0
-	for _, create := range got {
-		switch {
-		case create.DeliverPolicy == "last_per_subject":
-			made++
-		case create.DeliverPolicy != "by_start_sequence" || create.OptStartSeq <= first:
-			t.Fatalf("the creates after the restart are %+v, want each but one a resume by start sequence past the bucket's first sequence %d", got, first)
-		}
+	if len(got) == 0 {
+		t.Fatalf("no consumer create of the verify requests' watch came after the restart: the server lost the consumer, so its resume must create one, and this count saw none")
 	}
-	if made != 1 || got[0].DeliverPolicy != "by_start_sequence" {
-		t.Fatalf("the creates after the restart are %+v, want a resume and then one new watch, for the one reconnect", got)
+	for _, create := range got {
+		if create.DeliverPolicy != "by_start_sequence" || create.OptStartSeq <= first {
+			t.Fatalf("the creates after the restart are %+v, want each a resume by start sequence past the bucket's first sequence %d, and no new watch", got, first)
+		}
 	}
 }
 
