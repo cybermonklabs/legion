@@ -768,7 +768,7 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 
 // A layer that installs its commit step inside another's keeps both: the step already on the
 // context runs first, an error from it ends the commit before the later step, and
-// WithoutBeforeCommit takes every step off.
+// AsideFromRequest takes every step off.
 func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 	t.Parallel()
 	var ran []string
@@ -802,15 +802,15 @@ func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 		t.Fatalf("a refusing inner step ran %q with error %v, want both steps and its error", ran, err)
 	}
 
-	if got := stepOf(WithBeforeCommit(WithoutBeforeCommit(both), step("after", nil))); got == nil {
-		t.Fatal("a step installed after WithoutBeforeCommit is missing")
+	if got := stepOf(WithBeforeCommit(AsideFromRequest(both), step("after", nil))); got == nil {
+		t.Fatal("a step installed after AsideFromRequest is missing")
 	} else if ran = nil; got(context.Background(), nil) != nil || !slices.Equal(ran, []string{"after"}) {
-		t.Fatalf("after WithoutBeforeCommit the steps ran %q, want the later step alone", ran)
+		t.Fatalf("after AsideFromRequest the steps ran %q, want the later step alone", ran)
 	}
 }
 
 // begin composes request-write steps, in installation order, before ordinary steps.
-// WithoutRequestWriteCommit removes only the request-write steps; WithoutBeforeCommit removes both.
+// WithoutRequestWriteCommit removes only the request-write steps; AsideFromRequest removes both.
 func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	t.Parallel()
 	var ran []string
@@ -830,7 +830,7 @@ func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	if err := beforeCommitOf(WithoutRequestWriteCommit(ctx))(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"ordinary"}) {
 		t.Fatalf("steps without request-write ran %q with error %v, want ordinary alone", ran, err)
 	}
-	if beforeCommitOf(WithoutBeforeCommit(ctx)) != nil {
-		t.Fatal("WithoutBeforeCommit left a composed step")
+	if beforeCommitOf(AsideFromRequest(ctx)) != nil {
+		t.Fatal("AsideFromRequest left a composed step")
 	}
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -473,14 +474,11 @@ func TestAShutdownSettlementsCursorLockWaitHandsItsTransactionBack(t *testing.T)
 	} {
 		// Not parallel: the rows share the document's lock.
 		t.Run(row.name, func(t *testing.T) {
-			pooled, err := service.store.Pool.Acquire(ctx)
-			if err != nil {
-				t.Fatalf("acquire the settlement's connection: %v", err)
-			}
-			conn := pooled.Hijack()
-			defer conn.Close(context.Background())
+			oneConnection := storetest.Reopened(t, service.store, func(config *pgxpool.Config) {
+				config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			})
 			if row.warmed {
-				warm, err := conn.Begin(ctx)
+				warm, err := oneConnection.Pool.Begin(ctx)
 				if err != nil {
 					t.Fatalf("begin the warming transaction: %v", err)
 				}
@@ -492,17 +490,17 @@ func TestAShutdownSettlementsCursorLockWaitHandsItsTransactionBack(t *testing.T)
 				}
 			}
 			var prepared bool
-			if err := conn.QueryRow(ctx, `select exists(select 1 from pg_prepared_statements where statement = $1)`,
-				`release savepoint shutdown_settlement_lock`).Scan(&prepared); err != nil {
-				t.Fatalf("read whether the connection holds the release prepared: %v", err)
+			if err := oneConnection.Pool.QueryRow(ctx, `select exists(select 1 from pg_prepared_statements where statement = $1)`,
+				`select set_config('lock_timeout', '100ms', true)`).Scan(&prepared); err != nil {
+				t.Fatalf("read whether the connection holds the wait's statements prepared: %v", err)
 			}
 			if prepared != row.warmed {
-				t.Fatalf("the connection holds the release prepared = %v, want %v", prepared, row.warmed)
+				t.Fatalf("the connection holds the wait's statements prepared = %v, want %v", prepared, row.warmed)
 			}
 			if row.held {
 				defer holdDocumentLock(t, service.store, artifactID)()
 			}
-			tx, err := conn.Begin(ctx)
+			tx, err := oneConnection.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin the settlement's transaction: %v", err)
 			}

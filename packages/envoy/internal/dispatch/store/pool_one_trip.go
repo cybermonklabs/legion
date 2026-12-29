@@ -44,9 +44,8 @@ func (p *Pool) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.B
 }
 
 func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
-	tx, err := pooledTx(tx)
-	if err != nil {
-		return errBatchResults{err: err}
+	if _, ok := tx.(*classedTx); !ok {
+		return errBatchResults{err: fmt.Errorf("store: a %T sends no one-trip batch", tx)}
 	}
 	results, prepared := keepOwnErrors(batch)
 	results.BatchResults = tx.SendBatch(ctx, prepared)
@@ -56,9 +55,15 @@ func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pg
 // SendTxBatchUnnamed sends a batch in one exchange that prepares nothing, for texts a decorator bound
 // to a cut: none stays on its connection as a prepared statement.
 func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
-	tx, err := pooledTx(tx)
-	if err != nil {
-		return errBatchResults{err: err}
+	switch opened := tx.(type) {
+	case *classedTx:
+		if err := opened.recordBatch(batch); err != nil {
+			return errBatchResults{err: err}
+		}
+		tx = opened.inner
+	case *pgxpool.Tx:
+	default:
+		return errBatchResults{err: fmt.Errorf("store: a %T sends no one-trip batch", tx)}
 	}
 	if err := tx.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
 		return errBatchResults{err: err}
@@ -108,16 +113,6 @@ func (r *preparedResults) Close() error {
 		return r.own
 	}
 	return err
-}
-
-func pooledTx(tx pgx.Tx) (pgx.Tx, error) {
-	if tracked, ok := tx.(*trackedTx); ok {
-		tx = tracked.Tx
-	}
-	if _, plain := tx.(*pgxpool.Tx); !plain {
-		return nil, fmt.Errorf("store: a %T sends no one-trip batch", tx)
-	}
-	return tx, nil
 }
 
 func refuseOneTripOptions(batch *pgx.Batch) error {

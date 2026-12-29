@@ -36,7 +36,7 @@ const boundEvents = "public.events where created_at <="
 // however it ends; an implicit read on a tracked context, which marks what a read with no cut
 // marks; a batch, empty, bound and refused whole; a one-trip batch, in a transaction of its own and
 // in one opened at the cut; a transaction opened by Begin or BeginTx,
-// untracked, its savepoints, and one whose BeforeCommit step is given the transaction pgx opened;
+// untracked, its savepoints, and one that takes no commit step, since it wrote nothing;
 // each connection handed out and each copy refused before anything is dialled; the nested-acquire
 // guard before the decorator, naming its caller; and no prepared statement left by a bound one.
 //
@@ -112,9 +112,8 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			if n := countOf(t, what+"'s transaction", tx.QueryRow(ctx, countEvents)); n != 2 {
 				t.Errorf("a transaction %s opened with no cut counts %d events, want 2", what, n)
 			}
-			var conn *pgx.Conn
-			if recovered := panicOf(func() { conn = tx.Conn() }); recovered != nil || conn == nil {
-				t.Errorf("the Conn of a transaction %s opened with no cut: %v, panic %v; want its connection", what, conn, recovered)
+			if status := store.TxStatus(tx); status != 'T' || store.BackendPID(tx) == 0 {
+				t.Errorf("a transaction %s opened with no cut has the status %q on backend %d, want an open one", what, status, store.BackendPID(tx))
 			}
 			_ = tx.Rollback(ctx)
 		}
@@ -299,8 +298,8 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		if committed != nil {
 			t.Fatalf("commit the transaction at the cut: %v", committed)
 		}
-		if got := steps.Load(); got != 1 {
-			t.Errorf("the transaction at the cut took the BeforeCommit step %d times, want once", got)
+		if got := steps.Load(); got != 0 {
+			t.Errorf("the transaction at the cut, which only read, took the BeforeCommit step %d times, want none", got)
 		}
 	})
 
@@ -473,6 +472,13 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open a savepoint at the cut: %v", err)
 			}
+			ended, err := savepoint.Begin(ctx)
+			if err != nil {
+				t.Fatalf("open a savepoint to end at once: %v", err)
+			}
+			if err := store.RollbackAndRelease(ctx, ended); err != nil {
+				t.Fatalf("roll back and release a savepoint at the cut: %v", err)
+			}
 			nested, err := savepoint.Begin(ctx)
 			if err != nil {
 				t.Fatalf("open a savepoint of the savepoint at the cut: %v", err)
@@ -489,16 +495,9 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 				t.Errorf("the transaction after its savepoints counts %d events, want 1", n)
 			}
 		})
-		t.Run("its BeforeCommit step is given the transaction pgx opened, and its caller is not", func(t *testing.T) {
-			var steps int
-			var stepConn *pgx.Conn
-			var stepPanic any
-			hooked := store.WithBeforeCommit(poolguard.WithTransactionTracking(atCut), func(_ context.Context, tx pgx.Tx) error {
-				steps++
-				stepPanic = panicOf(func() { stepConn = tx.Conn() })
-				return nil
-			})
-			tx, err := traced.BeginTx(hooked, pgx.TxOptions{})
+		t.Run("its caller gets no Conn, and holds the pool until it ends", func(t *testing.T) {
+			held := poolguard.WithTransactionTracking(atCut)
+			tx, err := traced.BeginTx(held, pgx.TxOptions{})
 			if err != nil {
 				t.Fatalf("begin at the cut: %v", err)
 			}
@@ -509,7 +508,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			if recovered := panicOf(func() { _ = tx.Conn() }); !refusedAs(recovered, "Tx.Conn") {
 				t.Errorf("the caller's Conn of the transaction: panic %v, want it to panic with the refusal of Tx.Conn", recovered)
 			}
-			if err := traced.QueryRow(hooked, "select 1").Scan(new(int)); !errors.Is(err, poolguard.ErrNestedAcquire) {
+			if err := traced.QueryRow(held, "select 1").Scan(new(int)); !errors.Is(err, poolguard.ErrNestedAcquire) {
 				t.Errorf("a pool read inside the transaction: %v, want ErrNestedAcquire", err)
 			}
 			var committed error
@@ -519,10 +518,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			if committed != nil {
 				t.Fatalf("commit: %v", committed)
 			}
-			if steps != 1 || stepPanic != nil || stepConn == nil {
-				t.Errorf("the BeforeCommit step ran %d times and its transaction's Conn answered %v with panic %v, want once, a connection and no panic", steps, stepConn, stepPanic)
-			}
-			if err := traced.QueryRow(hooked, "select 1").Scan(new(int)); err != nil {
+			if err := traced.QueryRow(held, "select 1").Scan(new(int)); err != nil {
 				t.Errorf("a pool read once the transaction committed: %v", err)
 			}
 		})

@@ -1,0 +1,58 @@
+package store
+
+import (
+	"fmt"
+	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
+)
+
+type statementClass struct {
+	class   Class
+	control string
+}
+
+func (c statementClass) writes() bool { return c.class == Write || c.class == Copy }
+
+const (
+	classedTextKept  = 16 << 20
+	classedTextEntry = 64
+)
+
+type classCache struct {
+	mu    sync.RWMutex
+	kept  map[string]statementClass
+	bytes int
+}
+
+var statementClasses = classCache{kept: make(map[string]statementClass)}
+
+func (c *classCache) of(sql string) statementClass {
+	c.mu.RLock()
+	class, found := c.kept[sql]
+	c.mu.RUnlock()
+	if found {
+		return class
+	}
+	read := sqlclass.Inspect(sql, MigrationFunctionClass)
+	class = statementClass{class: read.SentClass(), control: sql[read.ControlStart:read.ControlEnd]}
+	size := len(sql) + classedTextEntry
+	c.mu.Lock()
+	if c.bytes+size > classedTextKept {
+		clear(c.kept)
+		c.bytes = 0
+	}
+	c.kept[sql] = class
+	c.bytes += size
+	c.mu.Unlock()
+	return class
+}
+
+// TransactionControlError is a statement that begins or ends a transaction or a savepoint, sent as
+// text on a transaction of a Pool and refused before it is sent: the transaction would not know that
+// it ended, or what a rollback undid.
+type TransactionControlError struct{ Command string }
+
+func (e *TransactionControlError) Error() string {
+	return fmt.Sprintf("store: %q is refused as text inside a transaction: use Begin, Commit, Rollback or RollbackAndRelease", e.Command)
+}

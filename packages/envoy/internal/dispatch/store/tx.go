@@ -1,0 +1,377 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/poolguard"
+)
+
+// BeforeCommit is a step that a transaction which wrote takes just before COMMIT, inside that
+// transaction. An error rolls the transaction back, and Commit returns that error.
+type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
+
+// BeforeCommitError is the failure of a transaction's BeforeCommit step: the transaction rolled
+// back and its COMMIT was never sent, so nothing it wrote is stored. Err is the step's own failure,
+// which errors.Is and errors.As reach and whose message it keeps. A caller that must tell a write
+// that may have landed from one that did not reads it: a step the caller's deadline ended is
+// still a COMMIT that never ran, though pgx reports the step's statement as sent.
+type BeforeCommitError struct {
+	Err error
+}
+
+func (e *BeforeCommitError) Error() string { return e.Err.Error() }
+
+func (e *BeforeCommitError) Unwrap() error { return e.Err }
+
+type beforeCommitKey struct{}
+type beforeRequestWriteCommitKey struct{}
+
+func beforeCommitOf(ctx context.Context) BeforeCommit {
+	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
+	return chainBeforeCommit(requestWrite, ordinary)
+}
+
+func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
+	if first == nil {
+		return then
+	}
+	if then == nil {
+		return first
+	}
+	return func(ctx context.Context, tx pgx.Tx) error {
+		if err := first(ctx, tx); err != nil {
+			return err
+		}
+		return then(ctx, tx)
+	}
+}
+
+// WithBeforeRequestWriteCommit adds a step to every transaction a Pool opens under ctx or a context
+// derived from it, but a ReadSnapshot, before the ordinary steps (WithBeforeCommit). Steps in this
+// slot run in the order of their installation. An independent side effect must use
+// WithoutRequestWriteCommit to omit them without removing ordinary steps.
+func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
+	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
+	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
+}
+
+// WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
+func WithoutRequestWriteCommit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+}
+
+// WithBeforeCommit returns ctx carrying step, which every transaction a Pool opens under ctx, or a
+// context derived from it, takes before it commits, but a ReadSnapshot, which is read-only and takes
+// none. A transaction takes its steps only where its record holds a write (Write, Copy) that no
+// rollback to a savepoint undid: one that read, locked or kept a request's own books commits with
+// none. A keyed write marks its Idempotency-Key committed this way, in the transaction of the write
+// itself (api/request_keys.go).
+//
+// A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
+// a layer that installs its step inside another's keeps both. A transaction already failed when
+// its caller commits it skips the steps: pgx answers that commit with its own rollback error, as
+// it would without one.
+func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
+	earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	return context.WithValue(ctx, beforeCommitKey{}, chainBeforeCommit(earlier, step))
+}
+
+// AsideFromRequest is ctx for a write that a request makes beside what it was asked for, such as the
+// record of a check, what GitHub answered or the settlement of a document before its issue closes.
+// Its transactions take none of the request's steps. Such a write can commit before the request's
+// own: if it marked the request's key, a crash between the two would answer the repeat KEY_COMMITTED
+// for a write nobody made. A transaction that keeps the request's own books alone needs no such
+// context, since its record holds no write.
+func AsideFromRequest(ctx context.Context) context.Context {
+	return context.WithValue(WithoutRequestWriteCommit(ctx), beforeCommitKey{}, BeforeCommit(nil))
+}
+
+// RefusedMethodError is a way to send SQL past the record of a transaction, refused before
+// anything is sent. Conn and LargeObjects return no error, so they panic with it.
+type RefusedMethodError struct{ Method string }
+
+func (e *RefusedMethodError) Error() string {
+	return "store: " + e.Method + " is refused, because the transaction would not know what it sends"
+}
+
+type classedTx struct {
+	inner     pgx.Tx
+	state     *transactionState
+	parent    *classedTx
+	savepoint string
+	wrote     bool
+	closed    bool
+}
+
+type transactionState struct {
+	root         classedTx
+	active       *classedTx
+	beforeCommit BeforeCommit
+	release      func()
+	releaseConn  func()
+	savepoints   int
+}
+
+var _ pgx.Tx = (*classedTx)(nil)
+
+var writeOracle func(ctx context.Context, conn *pgx.Conn, recorded bool) error
+
+func newClassedTx(ctx context.Context, inner pgx.Tx, options pgx.TxOptions, releaseConn func()) *classedTx {
+	state := &transactionState{beforeCommit: beforeCommitOf(ctx), release: poolguard.Hold(ctx), releaseConn: releaseConn}
+	state.root = classedTx{inner: inner, state: state, wrote: beginWrites(options.BeginQuery)}
+	state.active = &state.root
+	return &state.root
+}
+
+func beginWrites(query string) bool {
+	if query == "" {
+		return false
+	}
+	begin, rest, _ := strings.Cut(query, ";")
+	return !strings.HasPrefix(begin, "begin") || statementClasses.of(rest).writes()
+}
+
+func (s *transactionState) holdsWrite() bool {
+	for level := s.active; level != nil; level = level.parent {
+		if level.wrote {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *transactionState) end() {
+	s.root.closed = true
+	s.release()
+	if s.releaseConn != nil {
+		s.releaseConn()
+		s.releaseConn = nil
+	}
+}
+
+func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	if t.closed {
+		return nil, pgx.ErrTxClosed
+	}
+	t.state.savepoints++
+	name := "sp_" + strconv.Itoa(t.state.savepoints)
+	if _, err := t.inner.Exec(ctx, "savepoint "+name); err != nil {
+		return nil, err
+	}
+	savepoint := &classedTx{inner: t.inner, state: t.state, parent: t.state.active, savepoint: name}
+	t.state.active = savepoint
+	return savepoint, nil
+}
+
+func (t *classedTx) Commit(ctx context.Context) error {
+	if t.closed {
+		return pgx.ErrTxClosed
+	}
+	if t.parent != nil {
+		_, err := t.inner.Exec(ctx, "release savepoint "+t.savepoint)
+		t.endSavepoint(true)
+		return err
+	}
+	defer t.state.end()
+	wrote := t.state.holdsWrite()
+	if writeOracle != nil {
+		if err := writeOracle(ctx, t.inner.Conn(), wrote); err != nil {
+			_ = t.inner.Rollback(ctx)
+			return err
+		}
+	}
+	if step := t.state.beforeCommit; step != nil && wrote && t.inner.Conn().PgConn().TxStatus() == 'T' {
+		if err := step(ctx, t); err != nil {
+			_ = t.inner.Rollback(ctx)
+			return &BeforeCommitError{Err: err}
+		}
+	}
+	return t.inner.Commit(ctx)
+}
+
+func (t *classedTx) Rollback(ctx context.Context) error {
+	if t.closed {
+		return pgx.ErrTxClosed
+	}
+	if t.parent != nil {
+		_, err := t.inner.Exec(ctx, "rollback to savepoint "+t.savepoint)
+		t.endSavepoint(err != nil)
+		return err
+	}
+	defer t.state.end()
+	return t.inner.Rollback(ctx)
+}
+
+func (t *classedTx) endSavepoint(keep bool) {
+	wrote := false
+	for level := t.state.active; ; level = level.parent {
+		level.closed = true
+		wrote = wrote || level.wrote
+		if level == t {
+			break
+		}
+	}
+	t.state.active = t.parent
+	if keep && wrote {
+		t.parent.wrote = true
+	}
+}
+
+// ErrNotSavepoint is RollbackAndRelease's answer for a transaction that is no savepoint of one.
+var ErrNotSavepoint = errors.New("store: RollbackAndRelease takes a savepoint that a transaction of a Pool opened")
+
+// RollbackAndRelease ends savepoint as its Rollback does and releases it in the same round trip,
+// where Rollback alone leaves it open in Postgres until the transaction ends. Where Postgres
+// cancels it (SQLSTATE 57014) the savepoint is still open, and calling it again ends it.
+func RollbackAndRelease(ctx context.Context, savepoint pgx.Tx) error {
+	open, ok := savepoint.(interface {
+		RollbackAndRelease(ctx context.Context) error
+	})
+	if !ok {
+		return ErrNotSavepoint
+	}
+	return open.RollbackAndRelease(ctx)
+}
+
+func (t *classedTx) RollbackAndRelease(ctx context.Context) error {
+	if t.parent == nil {
+		return ErrNotSavepoint
+	}
+	if t.closed {
+		return pgx.ErrTxClosed
+	}
+	_, err := t.inner.Exec(ctx, "rollback to savepoint "+t.savepoint+"; release savepoint "+t.savepoint)
+	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.endSavepoint(err != nil)
+	}
+	return err
+}
+
+func (t *classedTx) record(sql string, args []any) error {
+	if t.closed {
+		return pgx.ErrTxClosed
+	}
+	writes, err := writesRows(sql, args)
+	if err != nil {
+		return err
+	}
+	if writes {
+		t.state.active.wrote = true
+	}
+	return nil
+}
+
+func (t *classedTx) recordBatch(batch *pgx.Batch) error {
+	if t.closed {
+		return pgx.ErrTxClosed
+	}
+	wrote := false
+	for _, item := range batch.QueuedQueries {
+		writes, err := writesRows(item.SQL, item.Arguments)
+		if err != nil {
+			return err
+		}
+		wrote = wrote || writes
+	}
+	if wrote {
+		t.state.active.wrote = true
+	}
+	return nil
+}
+
+func writesRows(sql string, args []any) (bool, error) {
+	class := statementClasses.of(sql)
+	if class.control != "" {
+		return false, &TransactionControlError{Command: class.control}
+	}
+	for _, arg := range args {
+		if _, rewrites := arg.(pgx.QueryRewriter); rewrites {
+			return false, &RefusedMethodError{Method: "a pgx.QueryRewriter"}
+		}
+	}
+	return class.writes(), nil
+}
+
+func (t *classedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if err := t.record(sql, args); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return t.inner.Exec(ctx, sql, args...)
+}
+
+func (t *classedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if err := t.record(sql, args); err != nil {
+		return failedRows(err), err
+	}
+	rows, err := t.inner.Query(ctx, sql, args...)
+	return classedRows{rows}, err
+}
+
+func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := t.record(sql, args); err != nil {
+		return errRow{err: err}
+	}
+	return t.inner.QueryRow(ctx, sql, args...)
+}
+
+func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	if err := t.recordBatch(batch); err != nil {
+		return pgx.FailedBatchResults(batch, err)
+	}
+	return t.inner.SendBatch(ctx, batch)
+}
+
+func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
+	if t.closed {
+		return 0, pgx.ErrTxClosed
+	}
+	t.state.active.wrote = true
+	return t.inner.CopyFrom(ctx, table, columns, source)
+}
+
+func (t *classedTx) Prepare(context.Context, string, string) (*pgconn.StatementDescription, error) {
+	return nil, &RefusedMethodError{Method: "Tx.Prepare"}
+}
+
+func (t *classedTx) Conn() *pgx.Conn { panic(&RefusedMethodError{Method: "Tx.Conn"}) }
+
+func (t *classedTx) LargeObjects() pgx.LargeObjects {
+	panic(&RefusedMethodError{Method: "Tx.LargeObjects"})
+}
+
+type classedRows struct{ pgx.Rows }
+
+func (classedRows) Conn() *pgx.Conn { panic(&RefusedMethodError{Method: "Rows.Conn"}) }
+
+func failedRows(err error) pgx.Rows {
+	rows, _ := pgx.FailedBatchResults(&pgx.Batch{}, err).Query()
+	return rows
+}
+
+func pgxConnOf(tx pgx.Tx) *pgx.Conn {
+	if classed, ok := tx.(*classedTx); ok {
+		tx = classed.inner
+	}
+	return tx.Conn()
+}
+
+// BackendPID is the process id of the backend that tx runs on.
+func BackendPID(tx pgx.Tx) uint32 { return pgxConnOf(tx).PgConn().PID() }
+
+// TxStatus is what tx's connection says of its transaction: 'T' while it stands, 'E' once a
+// statement of it failed, 'I' when there is none.
+func TxStatus(tx pgx.Tx) byte { return pgxConnOf(tx).PgConn().TxStatus() }
+
+// ConnClosed is whether tx's connection is gone. A stand-in that has no connection answers false.
+func ConnClosed(tx pgx.Tx) bool {
+	conn := pgxConnOf(tx)
+	return conn != nil && conn.IsClosed()
+}

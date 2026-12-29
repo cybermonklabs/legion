@@ -73,10 +73,12 @@ func IsBookkeepingTable(name string) bool { return slices.Contains(bookkeepingTa
 
 // Result is what Inspect reads from a text. SelectInto is a SELECT ... INTO, which creates a table
 // in SQL and assigns a variable in PL/pgSQL: Class leaves it out, since the text does not say which
-// of the two reads it.
+// of the two reads it. ControlStart and ControlEnd are the place of the first command that begins or
+// ends a transaction or a savepoint, and both are 0 where the text holds none.
 type Result struct {
-	Class      Class
-	SelectInto bool
+	Class                    Class
+	SelectInto               bool
+	ControlStart, ControlEnd int
 }
 
 // SentClass is the class of r's text as Postgres reads it in SQL.
@@ -98,6 +100,7 @@ func Inspect(sql string, function Function) Result {
 			r.advance()
 			continue
 		}
+		r.control()
 		r.statement(0)
 	}
 	switch {
@@ -148,6 +151,24 @@ func identifier(t pgmigrate.Token) bool {
 func (r *reader) name(t pgmigrate.Token) string {
 	name, _ := t.Name(r.sql)
 	return name
+}
+
+func (r *reader) control() {
+	if r.result.ControlEnd != 0 || r.t.Kind != pgmigrate.TokenWord {
+		return
+	}
+	end := r.t.End
+	switch strings.ToLower(r.text(r.t)) {
+	case "begin", "commit", "end", "rollback", "abort", "savepoint", "release":
+	case "start", "prepare":
+		if !r.word(r.next, "transaction") {
+			return
+		}
+		end = r.next.End
+	default:
+		return
+	}
+	r.result.ControlStart, r.result.ControlEnd = r.t.Start, end
 }
 
 func (r *reader) atEnd(depth int) bool {

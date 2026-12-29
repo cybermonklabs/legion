@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -26,3 +27,13 @@ func RetiredIndexRebuildsForTest() []string {
 }
 
 func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }
+
+// ConnForTest is the connection that tx runs on, which a transaction of a Pool refuses to hand out.
+// What a test sends there reaches no record of the transaction.
+func ConnForTest(tx pgx.Tx) *pgx.Conn { return pgxConnOf(tx) }
+
+// SetWriteOracleForTest has each transaction of a Pool ask oracle before it commits: conn is its
+// connection, and recorded is whether its record holds a write. An error rolls the transaction back.
+func SetWriteOracleForTest(oracle func(ctx context.Context, conn *pgx.Conn, recorded bool) error) {
+	writeOracle = oracle
+}

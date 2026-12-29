@@ -196,6 +196,10 @@ func (t *cutTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	return &cutTx{Tx: savepoint, cut: t.cut}, nil
 }
 
+func (t *cutTx) RollbackAndRelease(ctx context.Context) error {
+	return store.RollbackAndRelease(ctx, t.Tx)
+}
+
 func (t *cutTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	bound, err := Bind(sql, t.cut)
 	if err != nil {

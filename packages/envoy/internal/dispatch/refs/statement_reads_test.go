@@ -67,7 +67,7 @@ func copyText(t testing.TB, tx pgx.Tx, table string, columns []string, rows [][]
 		}
 		data.WriteByte('\n')
 	}
-	tag, err := tx.Conn().PgConn().CopyFrom(context.Background(), strings.NewReader(data.String()),
+	tag, err := store.ConnForTest(tx).PgConn().CopyFrom(context.Background(), strings.NewReader(data.String()),
 		"copy "+table+" ("+strings.Join(columns, ", ")+") from stdin")
 	if err != nil {
 		t.Fatalf("copy %d rows into %s: %v", len(rows), table, err)

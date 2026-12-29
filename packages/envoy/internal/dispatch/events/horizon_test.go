@@ -706,7 +706,7 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 	answered := safeInBackground(ctx, horizon)
 	awaitObservationAtGate(ctx, t, database, "inside its read of the event writers")
 	gid := fmt.Sprintf("horizon-test-%d", writerXid)
-	if _, err := writer.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
+	if _, err := store.ConnForTest(writer).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatalf("prepare the event writer's transaction: %v", err)
 	}
 	t.Cleanup(func() { _, _ = database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
@@ -2152,7 +2152,7 @@ func (r stallRig) unboundedWriter(ctx context.Context, t *testing.T) pgx.Tx {
 func (r stallRig) busyWriter(ctx context.Context, t *testing.T, statement, does string) uint32 {
 	t.Helper()
 	writer := r.unboundedWriter(ctx, t)
-	pid := writer.Conn().PgConn().PID()
+	pid := store.BackendPID(writer)
 	ended := make(chan error, 1)
 	go func() {
 		_, err := writer.Exec(context.Background(), statement)
@@ -2194,7 +2194,7 @@ func TestHorizonStallWarningNamesTheLockAndTheBackendThatBlocksTheHolder(t *test
 	if _, err := blocker.Exec(ctx, `lock table contended in access exclusive mode`); err != nil {
 		t.Fatalf("take the lock that blocks: %v", err)
 	}
-	holderPID, blockerPID := holder.Conn().PgConn().PID(), blocker.Conn().PgConn().PID()
+	holderPID, blockerPID := store.BackendPID(holder), store.BackendPID(blocker)
 	answered := make(chan error, 1)
 	go func() {
 		_, err := holder.Exec(context.Background(), `lock table contended in access share mode`)
@@ -2244,7 +2244,7 @@ func TestHorizonStallWarningSaysThatNoBackendBlocksTheHolder(t *testing.T) {
 		holder, _ := openEventWriter(ctx, t, rig.database)
 		insertHorizonEvent(ctx, t, holder)
 		rig.wantWarning(ctx, t, map[string]any{
-			"pid": holder.Conn().PgConn().PID(), "state": "idle in transaction",
+			"pid": store.BackendPID(holder), "state": "idle in transaction",
 			"wait_event_type": "Client", "wait_event": "ClientRead", "waits_for": nil, "blocked_by": "no backend",
 		})
 	})
@@ -2257,7 +2257,7 @@ func TestHorizonStallWarningSaysThatNoBackendBlocksTheHolder(t *testing.T) {
 			t.Fatalf("take the lock of an event writer: %v", err)
 		}
 		gid := fmt.Sprintf("horizon-stall-%d", xid)
-		if _, err := writer.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
+		if _, err := store.ConnForTest(writer).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 			t.Fatalf("prepare the event writer: %v", err)
 		}
 		t.Cleanup(func() { _, _ = rig.database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
@@ -2289,11 +2289,11 @@ func TestHorizonStallWarningNamesTheWriterThatBeganFirst(t *testing.T) {
 			rig := newStallRig(ctx, t)
 			write := func(dated bool) uint32 {
 				if !dated {
-					return lockEventsWithNoTransactionID(ctx, t, rig.database, "row exclusive").Conn().PgConn().PID()
+					return store.BackendPID(lockEventsWithNoTransactionID(ctx, t, rig.database, "row exclusive"))
 				}
 				writer, _ := openEventWriter(ctx, t, rig.database)
 				insertHorizonEvent(ctx, t, writer)
-				return writer.Conn().PgConn().PID()
+				return store.BackendPID(writer)
 			}
 			older := write(dated)
 			write(!dated)
@@ -3241,7 +3241,7 @@ func TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon(t *testing.T) {
 	if _, err := prepared.Exec(ctx, `create table no_event_prepared (id int)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepared.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
+	if _, err := store.ConnForTest(prepared).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })

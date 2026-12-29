@@ -116,11 +116,12 @@ type Pool struct {
 	healthClosed bool
 }
 
-// Conn is what a Pool sends its statements through. BeginTx tracks the transaction it opens
-// (trackedTx), so a decorator that wraps the transaction wraps it outside the tracking. BeginRead
-// opens a read-only transaction on the pgx pool the Pool wraps, never the delivery relay's, that
-// marks no hold and takes no BeforeCommit step. CheckContext refuses method, by which the pool is about to hand out a connection that sends
-// what its holder writes, under a context the decorator does not let such a connection serve.
+// Conn is what a Pool sends its statements through. BeginTx opens each transaction as the type that
+// records what it wrote (classedTx), so a decorator that wraps the transaction wraps it outside the
+// record. BeginRead opens a read-only transaction on the pgx pool the Pool wraps, never the delivery
+// relay's, that marks no hold, keeps no record and takes no BeforeCommit step. CheckContext refuses
+// method, by which the pool is about to hand out a connection that sends what its holder writes,
+// under a context the decorator does not let such a connection serve.
 type Conn interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -177,6 +178,9 @@ func (c baseConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResu
 }
 
 func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if options.CommitQuery != "" {
+		return nil, &RefusedMethodError{Method: "BeginTx with a CommitQuery"}
+	}
 	pool := c.p.pgxFor(ctx)
 	acquireCtx, _ := ctx.Value(acquireBoundKey{}).(context.Context)
 	var tx pgx.Tx
@@ -190,11 +194,7 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 	if err != nil {
 		return nil, err
 	}
-	beforeCommit := beforeCommitOf(ctx)
-	if !poolguard.Tracked(ctx) && beforeCommit == nil && releaseConn == nil {
-		return tx, nil
-	}
-	return &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, releaseConn: releaseConn}, nil
+	return newClassedTx(ctx, tx, options, releaseConn), nil
 }
 
 func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
@@ -2093,127 +2093,6 @@ func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool
 	}
 	release = nil
 	return tx, conn.Release, nil
-}
-
-// BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
-// An error rolls the transaction back, and Commit returns that error.
-type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
-
-// BeforeCommitError is the failure of a transaction's BeforeCommit step: the transaction rolled
-// back and its COMMIT was never sent, so nothing it wrote is stored. Err is the step's own failure,
-// which errors.Is and errors.As reach and whose message it keeps. A caller that must tell a write
-// that may have landed from one that did not reads it: a step the caller's deadline ended is
-// still a COMMIT that never ran, though pgx reports the step's statement as sent.
-type BeforeCommitError struct {
-	Err error
-}
-
-func (e *BeforeCommitError) Error() string { return e.Err.Error() }
-
-func (e *BeforeCommitError) Unwrap() error { return e.Err }
-
-type beforeCommitKey struct{}
-type beforeRequestWriteCommitKey struct{}
-
-// beforeCommitOf is the step BeginTx installs on a transaction opened under ctx: its request-write
-// steps, in installation order, then its ordinary steps, in installation order.
-func beforeCommitOf(ctx context.Context) BeforeCommit {
-	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	return chainBeforeCommit(requestWrite, ordinary)
-}
-
-func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
-	if first == nil {
-		return then
-	}
-	if then == nil {
-		return first
-	}
-	return func(ctx context.Context, tx pgx.Tx) error {
-		if err := first(ctx, tx); err != nil {
-			return err
-		}
-		return then(ctx, tx)
-	}
-}
-
-// WithBeforeRequestWriteCommit adds a step on every transaction a store.Pool opens under ctx or a
-// context derived from it, but a ReadSnapshot, before ordinary steps. Steps in this slot run in
-// installation order. An independent side effect must use WithoutRequestWriteCommit to omit them
-// without removing ordinary steps.
-func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
-	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
-}
-
-// WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
-func WithoutRequestWriteCommit(ctx context.Context) context.Context {
-	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
-}
-
-// WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
-// or a context derived from it, takes before it commits (BeforeCommit), but a ReadSnapshot, which
-// is read-only and takes none. A keyed write marks its Idempotency-Key committed this way, in the
-// transaction of the write itself (api/request_keys.go).
-// A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
-// a layer that installs its step inside another's keeps both. A transaction already failed when
-// its caller commits it skips the steps: pgx answers that commit with its own rollback error, as
-// it would without one.
-func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
-	earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	step = chainBeforeCommit(earlier, step)
-	return context.WithValue(ctx, beforeCommitKey{}, step)
-}
-
-// WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, for a
-// transaction that writes none of the request's own work: the document rooms' conditional-edit queue takes its
-// bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
-// the request's write and a crash between the two must leave the key for the repeat to run rather
-// than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
-// transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
-// of the request's write and no part of that write, so its transaction must not take the step
-// that marks the request's key committed.
-func WithoutBeforeCommit(ctx context.Context) context.Context {
-	return context.WithValue(WithoutRequestWriteCommit(ctx), beforeCommitKey{}, BeforeCommit(nil))
-}
-
-// trackedTx clears the caller's mark however the transaction ends, and takes the caller's
-// BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
-// release absorbs that second call. Either part may be absent: a context the pool does not track
-// has no mark, and one with no step commits as it is.
-type trackedTx struct {
-	pgx.Tx
-	release      func()
-	beforeCommit BeforeCommit
-	releaseConn  func()
-}
-
-func (t *trackedTx) Commit(ctx context.Context) error {
-	defer t.end()
-	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
-		if err := t.beforeCommit(ctx, t.Tx); err != nil {
-			_ = t.Tx.Rollback(ctx)
-			return &BeforeCommitError{Err: err}
-		}
-	}
-	return t.Tx.Commit(ctx)
-}
-
-func (t *trackedTx) Rollback(ctx context.Context) error {
-	defer t.end()
-	return t.Tx.Rollback(ctx)
-}
-
-// end clears the caller's mark, when the pool tracks one.
-func (t *trackedTx) end() {
-	if t.release != nil {
-		t.release()
-	}
-	if t.releaseConn != nil {
-		t.releaseConn()
-		t.releaseConn = nil
-	}
 }
 
 type errRow struct {

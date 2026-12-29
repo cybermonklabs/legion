@@ -412,6 +412,27 @@ A test holds `ClassOf` to the class and to libpg_query's parse of each one.
 Where that test and `ClassOf` disagree, change the reader and not the record.
 `cmd/classcorpus` writes the file from a list of statements and names the statements that it lacks.
 
+## What a transaction wrote
+
+Each transaction that a `Pool` gives, and each savepoint of one, is one type (`classedTx`), which keeps whether it wrote: a statement of the class `Write` or `Copy`, alone or in a batch, sets the record.
+A read, a lock and a write of a bookkeeping table leave it as it is.
+The release of a savepoint hands its record to the level outside, and a rollback to it drops the record.
+An end of a savepoint that failed keeps the record, because the server may have rolled nothing back.
+A `BEGIN` of a caller's own (`pgx.TxOptions.BeginQuery`) counts by the statements after its first one.
+
+At `COMMIT` the type takes the steps of the context (`WithBeforeCommit`) only where the record holds a write, and the mark of a request's `Idempotency-Key` is such a step.
+So a transaction of bookkeeping alone marks no key.
+A write beside the request, which must not mark its key, begins under `AsideFromRequest`.
+A key that a write left unmarked lets the repeat write a second time, and a key marked for nothing answers the repeat `409 KEY_COMMITTED`: so a statement in doubt counts as a write.
+The mark itself also asks whether Postgres gave the transaction an id, so an update that changed no row marks nothing unless a row lock or another statement took one.
+
+A statement that the type does not see would leave the record wrong, so the type refuses what goes past it: `Conn`, `LargeObjects`, `Prepare` and the `Conn` of its rows, an argument that rewrites the statement (`pgx.QueryRewriter`), a `COMMIT` of a caller's own, and a statement that begins or ends a transaction or a savepoint.
+Use `BackendPID`, `TxStatus` and `ConnClosed` for what a caller reads from the connection, and `Begin`, `Commit`, `Rollback` and `RollbackAndRelease` for a savepoint.
+The rows of a batch still give their connection.
+A statement on the pool itself, or on a connection that `Acquire` or a separate pool gives, reaches no record and marks no key.
+
+To hold the record to the database, set `DISPATCH_TEST_WRITE_ORACLE=on` for a test run: each commit whose record holds no write then asks `pg_locks` for a table that it wrote, and fails where it finds one.
+
 ## Statement bounds
 
 The role's default `statement_timeout` (`RoleStatementTimeout`) ends a statement that runs past it, so a statement known to run longer sets a bound of its own, unless its only work is to take a lock or to build an index concurrently.

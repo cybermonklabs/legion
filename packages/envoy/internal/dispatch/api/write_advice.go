@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -330,21 +329,18 @@ func (s *server) logAdviceError(route, issueKey, query string, err error) {
 
 const adviceTimeoutSetting = "set local statement_timeout = '500ms'"
 
-var readSavepoints atomic.Uint64
-
 func readOnSavepoint(ctx context.Context, tx pgx.Tx, read func(pgx.Tx) error) (readErr, lostErr error) {
-	savepoint := "read_on_savepoint_" + strconv.FormatUint(readSavepoints.Add(1), 10)
-	if _, err := tx.Exec(ctx, "savepoint "+savepoint); err != nil {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
 		return nil, err
 	}
-	readErr = read(tx)
-	end := "rollback to savepoint " + savepoint + "; release savepoint " + savepoint
-	_, err := tx.Exec(ctx, end)
+	readErr = read(savepoint)
+	err = store.RollbackAndRelease(ctx, savepoint)
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "57014" {
 		if readErr == nil {
 			readErr = fmt.Errorf("the rollback to the read's savepoint was cancelled, so it ran again: %w", err)
 		}
-		_, err = tx.Exec(ctx, end)
+		err = store.RollbackAndRelease(ctx, savepoint)
 	}
 	return readErr, err
 }

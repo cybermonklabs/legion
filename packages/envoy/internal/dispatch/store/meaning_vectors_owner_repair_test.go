@@ -112,13 +112,13 @@ func TestMeaningVectorOwnerRepairPreparedTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	gid := fmt.Sprintf("meaning_owner_repair_%d", tx.Conn().PgConn().PID())
+	gid := fmt.Sprintf("meaning_owner_repair_%d", BackendPID(tx))
 	if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 		t.Fatal(err)
 	}
 	execFixture(t, ctx, db, "enqueue repair", `insert into meaning_vectors_owner_repairs(kind,owner_id) values ('issue','missing')`)
 	repairRun(t, db, 10, 0)
-	if _, err := tx.Exec(ctx, `prepare transaction '`+gid+`'`); err != nil {
+	if _, err := ConnForTest(tx).Exec(ctx, `prepare transaction '`+gid+`'`); err != nil {
 		t.Fatal(err)
 	}
 	prepared := true

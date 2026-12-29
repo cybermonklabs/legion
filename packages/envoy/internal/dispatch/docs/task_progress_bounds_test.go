@@ -382,7 +382,7 @@ func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func
 		if publish.taken.Load() {
 			return
 		}
-		conn := tx.Conn().PgConn()
+		conn := store.ConnForTest(tx).PgConn()
 		parked := &parkedTaskProgressPublish{pid: conn.PID()}
 		var transaction, idle int64
 		err := tx.QueryRow(ctx, `

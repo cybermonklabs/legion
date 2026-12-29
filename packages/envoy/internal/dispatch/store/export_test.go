@@ -39,3 +39,17 @@ func GitHubTokenInSealedFormForTest(value string) bool {
 	_, ok := sealedGitHubTokenBody(value)
 	return ok
 }
+
+// ClassedTextKept is the bound of the texts whose class a process keeps.
+const ClassedTextKept = classedTextKept
+
+// ClassCacheForTest is a class cache of a test's own.
+type ClassCacheForTest struct{ cache classCache }
+
+func NewClassCacheForTest() *ClassCacheForTest {
+	return &ClassCacheForTest{cache: classCache{kept: make(map[string]statementClass)}}
+}
+
+func (c *ClassCacheForTest) Class(sql string) Class { return c.cache.of(sql).class }
+
+func (c *ClassCacheForTest) Bytes() int { return c.cache.bytes }

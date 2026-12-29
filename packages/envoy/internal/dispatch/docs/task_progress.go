@@ -469,7 +469,7 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 		if err := tx.QueryRow(ctx, taskProgressRemaining).Scan(&remaining); err != nil {
 			return fmt.Errorf("check for owed issue task counts left: %w", err)
 		}
-		s.taskProgressTest.written(ctx, tx.Conn().PgConn().PID())
+		s.taskProgressTest.written(ctx, store.BackendPID(tx))
 		return nil
 	})
 	if err != nil {
@@ -534,7 +534,7 @@ func (s *Service) runTaskProgressTransaction(
 	if err != nil {
 		return fmt.Errorf("begin the task progress %s: %w", phase, err)
 	}
-	record.pid = tx.Conn().PgConn().PID()
+	record.pid = store.BackendPID(tx)
 	defer func() {
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskProgressRollbackTimeout)
 		defer cancel()

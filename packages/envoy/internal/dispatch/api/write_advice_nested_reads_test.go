@@ -36,7 +36,7 @@ func TestALateCancelOnANestedAdviceReadsEndCostsThatReadAlone(t *testing.T) {
 
 			served.adviceQueryHook = func(_ context.Context, tx pgx.Tx, query string) error {
 				if query == read {
-					late.next.Store(tx.Conn())
+					late.next.Store(store.ConnForTest(tx))
 				}
 				return nil
 			}
@@ -148,16 +148,17 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 			if _, err := write.Exec(ctx, "set local statement_timeout = '"+ownBound+"'"); err != nil {
 				t.Fatalf("set the write's own statement_timeout: %v", err)
 			}
-			tx := &failingNestedEnd{Tx: write}
+			end := new(nestedEnd)
+			tx := &failingNestedEnd{Tx: write, end: end}
 			served.adviceQueryHook = func(_ context.Context, _ pgx.Tx, query string) error {
 				if query == read {
-					tx.armed = true
+					end.armed = true
 				}
 				return nil
 			}
 			advice := served.writeAdvice(ctx, tx, "POST /api/v1/issues/{key}/asks", issueKey, model.Actor{Kind: "session", ID: "session-lost"},
 				adviceAsks{}, model.IssueStatusTriage, "ask.opened", true)
-			if !tx.failed {
+			if !end.failed {
 				t.Fatalf("the %s read never sent its end", read)
 			}
 			omitted := logs.Lines(`msg="dispatch: write advice omitted"`)
@@ -171,9 +172,10 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 			if advice != nil {
 				t.Fatalf("advice = %#v, want none: a read nested in it lost its savepoint", advice)
 			}
-			_, err = write.Exec(ctx, "release savepoint "+tx.outer)
+			const adviceSavepoint = "sp_1"
+			_, err = store.ConnForTest(write).Exec(ctx, "release savepoint "+adviceSavepoint)
 			if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "3B001" {
-				t.Fatalf("release savepoint %s after the advice: %v, want 3B001: the advice left its savepoint open", tx.outer, err)
+				t.Fatalf("release savepoint %s after the advice: %v, want 3B001: the advice left its savepoint open", adviceSavepoint, err)
 			}
 		})
 	}
@@ -181,20 +183,26 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 
 const failingEnd = "select 1/0"
 
+type nestedEnd struct{ armed, failed bool }
+
 type failingNestedEnd struct {
 	pgx.Tx
-	armed  bool
-	failed bool
-	outer  string
+	end *nestedEnd
 }
 
-func (f *failingNestedEnd) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	if savepoint, opens := strings.CutPrefix(sql, "savepoint "); opens && f.outer == "" {
-		f.outer = savepoint
+func (f *failingNestedEnd) Begin(ctx context.Context) (pgx.Tx, error) {
+	savepoint, err := f.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if f.armed && strings.HasPrefix(sql, "rollback to savepoint ") {
-		f.armed, f.failed = false, true
-		sql = failingEnd
+	return &failingNestedEnd{Tx: savepoint, end: f.end}, nil
+}
+
+func (f *failingNestedEnd) RollbackAndRelease(ctx context.Context) error {
+	if f.end.armed {
+		f.end.armed, f.end.failed = false, true
+		_, err := f.Tx.Exec(ctx, failingEnd)
+		return err
 	}
-	return f.Tx.Exec(ctx, sql, arguments...)
+	return store.RollbackAndRelease(ctx, f.Tx)
 }

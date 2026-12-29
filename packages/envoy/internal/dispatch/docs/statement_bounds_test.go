@@ -449,16 +449,16 @@ func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 			defer ledger.Discard()
 			issue := "CORE-1"
 			var indexed error
-			queued := holdDocumentBlocks(t, database, "the index", tx.Conn().PgConn().PID(), bounds, func() {
+			queued := holdDocumentBlocks(t, database, "the index", store.BackendPID(tx), bounds, func() {
 				_, indexed = service.indexStoredVersion(joined, tx, artifactOwner{IssueKey: &issue}, owed, 1, time.Now(), markdown, blocks, nil)
 			})
 			if indexed != nil {
 				t.Fatalf("the index answered %v after its read waited for document_blocks, want nil", indexed)
 			}
-			if pid := tx.Conn().PgConn().PID(); !slices.Contains(queued, pid) {
+			if pid := store.BackendPID(tx); !slices.Contains(queued, pid) {
 				t.Fatalf("the backends whose reads queued behind the held document_blocks are %v, want the caller's, backend %d, among them", queued, pid)
 			}
-			bounds.requireFirst(t, "the index's read behind the held document_blocks", tx.Conn().PgConn().PID(), wholeVersionStatementTimeout)
+			bounds.requireFirst(t, "the index's read behind the held document_blocks", store.BackendPID(tx), wholeVersionStatementTimeout)
 			got := seen(tx)
 			if len(got) == 0 || slices.ContainsFunc(got, func(bound time.Duration) bool { return bound != wholeVersionStatementTimeout }) {
 				t.Fatalf("the index's inserts into document_blocks ran under statement_timeout %v, want each under %s", got, wholeVersionStatementTimeout)
@@ -604,7 +604,7 @@ func readsBehind(t *testing.T, database *store.Store, holder pgx.Tx, pid uint32,
 			  and l.database = (select oid from pg_database where datname = current_database())
 			  and l.relation = 'document_blocks'::regclass and $1::integer = any(pg_blocking_pids(l.pid))
 			  and ($2::integer = 0 or l.pid = $2::integer)
-		`, int32(holder.Conn().PgConn().PID()), int32(pid))
+		`, int32(store.BackendPID(holder)), int32(pid))
 		if err != nil {
 			return reading{Err: err}, false
 		}
