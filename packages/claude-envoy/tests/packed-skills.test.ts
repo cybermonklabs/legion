@@ -282,9 +282,17 @@ test("the build refuses a link or a staged copy of a skill whose front matter na
     "spec-statement-review",
     "using-dispatch",
   ]
-  const cases: { plugin: "claude-envoy" | "codex-envoy"; linkedNames: string[]; fronted: string[] }[] = [
+  const cases: {
+    plugin: "claude-envoy" | "codex-envoy"
+    linkedNames: string[]
+    fronted: string[]
+  }[] = [
     { plugin: "claude-envoy", linkedNames: claudeEnvoyLinked, fronted: dispatchFronted },
-    { plugin: "codex-envoy", linkedNames: codexEnvoyLinked, fronted: [...skillNames, ...dispatchFronted].sort() },
+    {
+      plugin: "codex-envoy",
+      linkedNames: codexEnvoyLinked,
+      fronted: [...skillNames, ...dispatchFronted].sort(),
+    },
   ]
   for (const { plugin, linkedNames, fronted } of cases) {
     const linked = join(scratch, `build-links-${plugin}`, "skills")
