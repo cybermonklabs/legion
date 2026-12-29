@@ -1568,7 +1568,8 @@ REQUESTS_GITHUB_FAKE=(github-fake stub-merge-window)
 REQUESTS_PASSING=(migrate-probe restore scratch-sql)
 
 # One JSON object for each Service and each workload of a rendered manifest: its replicas, and what one of
-# its pods and the claims it makes ask for. A request that is no quantity is an error.
+# its pods and the claims it makes ask for. A container that ends before the others start adds nothing, since
+# Kubernetes counts the larger of it and them. A request that is no quantity is an error.
 REQUESTS_AWK='
 function plain(v) { gsub(/"/, "", v); return v }
 function number(v, m, f) {
@@ -1581,17 +1582,21 @@ function flush() {
   if (kind == "Service") printf "{\"kind\":\"%s\",\"name\":\"%s\"}\n", kind, name
   else if (kind == "Deployment" || kind == "StatefulSet" || kind == "Job")
     printf "{\"kind\":\"%s\",\"name\":\"%s\",\"replicas\":%d,\"cpu\":%.3f,\"memory\":%.0f,\"ephemeral\":%.0f,\"storage\":%.0f,\"claims\":%d}\n", kind, name, replicas, cpu, memory, ephemeral, storage, claims
-  kind = name = ""; replicas = 1; cpu = memory = ephemeral = storage = claims = asks = 0
+  kind = name = ""; replicas = 1; cpu = memory = ephemeral = storage = claims = asks = init = ends = 0
 }
 BEGIN { flush() }
 /^---$/ { flush(); next }
 /^[[:space:]]*(#.*)?$/ { next }
 { indent = match($0, /[^ ]/) - 1 }
 asks && indent <= asks { asks = 0 }
+init && indent <= init { init = ends = 0 }
+$1 == "initContainers:" { init = indent }
+init && $1 == "-" && indent == init + 2 { ends = 1 }
+init && $1 == "restartPolicy:" && $2 == "Always" { ends = 0 }
 /^kind: / { kind = $2 }
 name == "" && /^  name: / { name = plain($2) }
 /^  replicas: / { replicas = number($2) }
-$1 == "requests:" { if (NF > 1) { print "no block of requests: " $0 >"/dev/stderr"; bad = 1 } asks = indent; next }
+$1 == "requests:" { if (NF > 1) { print "no block of requests: " $0 >"/dev/stderr"; bad = 1 } asks = ends ? 0 : indent; next }
 asks && $1 == "cpu:" { cpu += number($2) }
 asks && $1 == "memory:" { memory += number($2) }
 asks && $1 == "ephemeral-storage:" { ephemeral += number($2) }

@@ -529,7 +529,11 @@
 #       in ConfigMap stub-embed-cert; and rolls each Dispatch Deployment to the embedder
 #       (DISPATCH_EMBEDDER=azure at the host that made the copy's vectors, or
 #       https://stub-embed.<namespace>.svc where it holds none, SSL_CERT_FILE its certificate), so
-#       the window embeds in production's form. The stub embedder stops at the
+#       the window embeds in production's form. Each such pod resolves that host to the Service, and
+#       its container embedder-host ends it before Dispatch starts where the host leads elsewhere. A
+#       copy whose vectors carry more than one identity stops the run, with the count of each. The
+#       vectors are counted by identity before that roll and after the servers stop
+#       (<step>/vectors-before.json, vectors-after.json). The stub embedder stops at the
 #       run's end. A run of a copy with --github-fake holds, from before the pre-window phase to the
 #       run's end, the copy's sessions subscribed to pull request topics, whose pull requests the
 #       listener owes merge-state reads of: loadgen pr-subscribers in the runner pod, on the
@@ -2928,7 +2932,7 @@ NATS_IMAGE_LINE='^\([[:blank:]]*image: \)[^ ]*/library/nats@sha256:[0-9a-f]\{64\
 
 manifest_markers_ok() {
   awk '
-    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|graphqlcosts|nographqlcosts|sqlproxy)$/ { if (open) exit 1; open = 1; next }
+    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|graphqlcosts|nographqlcosts|sqlproxy|initcontainers)$/ { if (open) exit 1; open = 1; next }
     /^[[:space:]]*# @end$/ { if (!open) exit 1; open = 0; next }
     END { if (open) exit 1 }' "$1"
 }
@@ -2944,7 +2948,7 @@ render_manifest() {
     mapfile -t v <<<"$values"
     mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-} graphql_costs=${v[3]:-}
   fi
-  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @graphqlcosts/# @nographqlcosts/# @sqlproxy marker left unclosed or an # @end with no open block"
+  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @graphqlcosts/# @nographqlcosts/# @sqlproxy/# @initcontainers marker left unclosed or an # @end with no open block"
   if [ "$mode" = cloudsql ]; then
     script+='/^[[:space:]]*# @incluster$/,/^[[:space:]]*# @end$/d'$'\n'
   else
@@ -2953,13 +2957,14 @@ render_manifest() {
   [ -n "$fake_latency" ] && [ -z "$RENDER_WITHOUT_GITHUB_FAKE" ] || script+='/^[[:space:]]*# @githubfake$/,/^[[:space:]]*# @end$/d'$'\n'
   [ -n "$embed" ] || script+='/^[[:space:]]*# @stubembed$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" SQL_PROXY_CONNECTION="* ]] || script+='/^[[:space:]]*# @sqlproxy$/,/^[[:space:]]*# @end$/d'$'\n'
+  [ -n "$embed" ] || [[ " $* " == *" SQL_PROXY_CONNECTION="* ]] || script+='/^[[:space:]]*# @initcontainers$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" DUMP_BUCKET="* ]] || script+='/^[[:space:]]*# @dump$/,/^[[:space:]]*# @end$/d'$'\n'
   if [ -n "$graphql_costs" ]; then
     script+='/^[[:space:]]*# @nographqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   else
     script+='/^[[:space:]]*# @graphqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   fi
-  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|graphqlcosts\|nographqlcosts\|sqlproxy\|end\)$/d'$'\n'
+  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|graphqlcosts\|nographqlcosts\|sqlproxy\|initcontainers\|end\)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
     kind=${PLACEHOLDER_KIND[$key]:-}
