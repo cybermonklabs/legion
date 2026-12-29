@@ -3094,12 +3094,53 @@ var changedAfterRowTriggers = []string{
 	"meaning_vectors_issue_insert", "search_coverage_issues_rows",
 }
 
+// changedAfterCoverageInsert writes the row of search_coverage_issues that
+// search_coverage_issue_refresh leaves for each issue of $1, in the order of their keys, as the
+// statement trigger of embeddings (search_coverage_embeddings_insert) refreshes them after an insert
+// of their embeddings; the refresh's own select gives each value. Its row trigger,
+// search_coverage_issue_classes, adds the issue's search_coverage_deltas row as for the refresh's
+// update: a refresh first writes the row with no text, which counts nothing, then the values here.
+const changedAfterCoverageInsert = `
+	insert into public.search_coverage_issues (key, has_text, matched, model, dead, waited_since, inputs)
+	select c.key, c.has_text, c.matched, case when c.matched then coalesce(c.model, '') else '' end, c.dead, c.waited_since, c.inputs
+	from (
+		select i.key,
+		       (pg_catalog.ascii(i.title) between 33 and 126
+		        or public.issue_embedding_text(i.title, public.issue_embedding_spec(i.key)) ~ '[^[:space:]]') as has_text,
+		       coalesce(e.embedding is not null and e.embedded_hash = case
+		         when r.source = src.issue_source then e.content_hash
+		         else pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+		           public.issue_embedding_text(i.title, public.issue_embedding_spec(i.key)), 'UTF8')), 'hex')
+		       end, false) as matched,
+		       e.model,
+		       coalesce(e.dead, false) as dead,
+		       greatest(e.pending_since, i.created_at) as waited_since,
+		       public.search_coverage_issue_inputs(src.issue_source, i.created_at, e.id, e.xmin) as inputs
+		from unnest($1::text[]) as k(key)
+		join public.issues i on i.key = k.key
+		left join lateral (
+			select v.id, v.xmin
+			from public.artifact_versions v
+			where v.artifact_id = (select a.id from public.artifacts a where a.issue_key = i.key and a.is_primary)
+			order by v.number desc
+			limit 1
+		) spec on true
+		left join public.embeddings e on e.kind = 'issue' and e.id = i.key
+		left join public.embedding_issue_sources r on r.key = i.key
+		cross join lateral (
+			select coalesce(spec.id::text, '-') || ':' || coalesce(spec.xmin::text, '-') || ':'
+			  || coalesce(e.content_hash, '-') || ':' || i.title as issue_source
+		) src
+	) c
+	order by c.key`
+
 // writeChangedAfterIssues runs insert, which writes the issues keys names, with the triggers of
 // changedAfterRowTriggers off, and then writes what they write for all of the issues at once:
 // issue_resolved and priority_members through the functions their triggers call, as issuelistseed's
-// Scale does, and the issues' rows of embeddings in one insert, the row embeddings_enqueue writes
-// for each, whose statement trigger refreshes the issues' rows of search_coverage_issues, as
-// search_coverage_issues_rows does. Each key must be in neither issues nor embeddings before: an
+// Scale does, the issues' rows of embeddings in one insert, the row embeddings_enqueue writes for
+// each, with the statement trigger of embeddings that would refresh their search coverage one issue
+// at a time off, and then their rows of search_coverage_issues in one insert
+// (changedAfterCoverageInsert), as search_coverage_issues_rows and that trigger leave them. Each key must be in neither issues nor embeddings before: an
 // issue with no embedding yet makes meaning_vectors_issue_insert queue no owner repair, and a key
 // already in either table fails the insert on that key rather than write what embeddings_enqueue's
 // update would. The other triggers of issues run as they do for any insert.
@@ -3133,6 +3174,7 @@ func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []
 		exec(`select public.issue_resolved_recompute($1::text[], false)`, batch)
 		exec(`select public.priority_members_recompute($1::text[], null, false)`, batch)
 	}
+	exec(`alter table embeddings disable trigger search_coverage_embeddings_insert`)
 	exec(`
 		with enqueued as (
 			insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
@@ -3144,6 +3186,8 @@ func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []
 			returning 1
 		)
 		select pg_notify('dispatch_embeddings', '') where exists (select from enqueued)`, keys)
+	exec(`alter table embeddings enable trigger search_coverage_embeddings_insert`)
+	exec(changedAfterCoverageInsert, keys)
 	if err != nil {
 		return err
 	}
