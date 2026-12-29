@@ -59,7 +59,7 @@ const repositoryIds: Readonly<Record<string, number>> = {
 
 function pullIdOf(repository: string, number: string): number {
   const repositoryId = repositoryIds[repository];
-  if (repositoryId === undefined || !/^[1-9][0-9]*$/.test(number)) {
+  if (repositoryId === undefined || !/^[1-9][0-9]*$/.test(number) || Number(number) >= 100_000) {
     throw new Error(`no GitHub id for ${repository}#${number}`);
   }
   return repositoryId * 100_000 + Number(number);
@@ -72,7 +72,11 @@ function withPullIds(
   return Object.fromEntries(
     Object.entries(pulls).map(([number, pull]) => [
       number,
-      { ...pull, id: pullIdOf(repository, number) },
+      {
+        ...pull,
+        base_sha: pull.base_sha ?? baseSHAs[pull.base_ref ?? "main"],
+        id: pullIdOf(repository, number),
+      },
     ])
   );
 }
@@ -101,6 +105,12 @@ const commits = {
   ...heldCommits,
   mainHead: "7".repeat(40),
   hidden: "8".repeat(40),
+  releaseOldBase: "9".repeat(40),
+};
+
+const baseSHAs: Readonly<Record<string, string>> = {
+  main: commits.mainHead,
+  "release/old": commits.releaseOldBase,
 };
 
 const nats = await connect({ name: "verification-results", servers: natsUrl });
@@ -188,21 +198,26 @@ async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   })) as CheckResultRecorded;
 }
 
+function pullEnvelope(payload: Record<string, string>): Record<string, string> {
+  const repository = payload.repo ?? repo;
+  const base = baseSHAs[payload.base_ref ?? "main"];
+  return {
+    ...(base === undefined ? {} : { base_sha: base }),
+    ...payload,
+    pull_repository_id: String(repositoryIds[repository]),
+    pull_request_id: String(pullIdOf(repository, payload.number ?? "")),
+  };
+}
+
 async function publishPullRequest(
   payload: Record<string, string>,
   eventID?: string
 ): Promise<string> {
-  const repository = payload.repo ?? repo;
-  const number = payload.number ?? "";
+  const envelope = pullEnvelope(payload);
   return publishPullRequestEnvelope(
     nats,
-    repository,
-    {
-      ...(payload.base_ref === "main" ? { base_sha: commits.mainHead } : {}),
-      pull_repository_id: String(repositoryIds[repository]),
-      pull_request_id: String(pullIdOf(repository, number)),
-      ...payload,
-    },
+    envelope.repo ?? repo,
+    envelope,
     "verification-results-pr",
     eventID
   );
@@ -365,6 +380,7 @@ interface FakePullRequest {
   readonly state: string;
   readonly title: string;
   readonly base_ref?: string;
+  readonly base_sha?: string;
   readonly head_ref?: string;
   readonly merge_commit_sha?: string;
   readonly merged_at?: string;
@@ -1238,7 +1254,7 @@ async function deliverProof(
   action = "edited",
   repository = repo
 ): Promise<void> {
-  const envelope = proofEnvelope(number, pull, action, repository);
+  const envelope = pullEnvelope(proofEnvelope(number, pull, action, repository));
   note(`envelope ${id}: ${JSON.stringify(envelope)}`);
   await publishPullRequest(envelope, id);
   await awaitSQL(

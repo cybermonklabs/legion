@@ -50,6 +50,7 @@ interface FakePull {
   readonly head_repo?: string;
   readonly base_repo?: string;
   readonly base_ref?: string;
+  readonly base_sha?: string;
   readonly updated_at?: string;
   readonly merge_commit_sha?: string;
   readonly merged_at?: string;
@@ -104,7 +105,11 @@ function listedPulls(
       ref: `topic-${number}`,
       repo: { name: own.split("/")[1] ?? own, url: `https://api.github.com/repos/${own}` },
     },
-    id: number,
+    id: pullDatabaseIdOf(
+      baseName,
+      number,
+      repos.get(baseName)?.pulls?.[String(number)] ?? repos.get(own)?.pulls?.[String(number)]
+    ),
     number,
     url: `https://api.github.com/repos/${baseName}/pulls/${number}`,
   }));
@@ -136,6 +141,7 @@ function pullResponse(fullName: string, number: number, pull: FakePull) {
         full_name: baseName,
         id: databaseIdOf(baseName, repos.get(baseName)),
       },
+      sha: pull.base_sha,
     },
     body: pull.body ?? "",
     created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
@@ -145,7 +151,7 @@ function pullResponse(fullName: string, number: number, pull: FakePull) {
       sha: pull.head_sha,
     },
     html_url: `https://github.com/${fullName}/pull/${number}`,
-    id: pull.id ?? databaseIdOf(fullName, repos.get(fullName)) * 100_000 + number,
+    id: pullDatabaseIdOf(baseName, number, pull),
     labels: (pull.labels ?? []).map((name) => ({ name })),
     merged: pull.merged ?? false,
     merge_commit_sha: pull.merge_commit_sha ?? null,
@@ -217,6 +223,12 @@ function databaseIdOf(fullName: string, repo: FakeRepo | undefined): number {
   if (repo?.database_id !== undefined) return repo.database_id;
   const digest = createHash("sha256").update(fullName).digest();
   return 100_000_000 + (digest.readUInt32BE(0) % 900_000_000);
+}
+
+function pullDatabaseIdOf(baseName: string, number: number, pull: FakePull | undefined): number {
+  if (pull?.id !== undefined) return pull.id;
+  const digest = createHash("sha256").update(`${baseName}#${number}`).digest();
+  return 1_000_000_000 + (digest.readUInt32BE(0) % 1_000_000_000);
 }
 
 function nodeIdOf(fullName: string, repo: FakeRepo): string {
