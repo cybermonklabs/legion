@@ -30,6 +30,8 @@ go_library(
         "moved_posts_copy.go",
         "plans.go",
         "question_map_revisions.go",
+        "race_disabled.go",
+        "race_enabled.go",
         "restore.go",
         "rollback.go",
         "runs.go",

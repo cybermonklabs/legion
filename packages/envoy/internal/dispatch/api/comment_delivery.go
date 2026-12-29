@@ -789,7 +789,11 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	}
 	comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
-		writeError(w, r, apicode.CommentNotFound, "comment not found")
+		if unaddressed(err) {
+			writeError(w, r, apicode.CommentNotFound, "comment not found")
+			return
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if comment.IssueKey == nil && comment.ArtifactID == nil && actor.Kind == "session" && *comment.DirectSessionID != actor.ID {
@@ -1072,7 +1076,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	defer tx.Rollback(r.Context())
 	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if unaddressed(err) {
 			_ = tx.Rollback(r.Context())
 			if s.answerDefinitionFrame(w, r, actor, input.Body) {
 				return
@@ -1112,7 +1116,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		select `+inboxsql.CommentDeliveryColumns+`
 		from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
 	`, comment.ID, target, input.Attempt))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if unaddressed(err) {
 		writeError(w, r, apicode.CommentNotFound, "comment delivery not found")
 		return
 	}
