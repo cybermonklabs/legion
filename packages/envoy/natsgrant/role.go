@@ -82,7 +82,16 @@ func RoleSession(sessionID, contextID string) (Permissions, error) {
 // its own role send subject and the subscribe of its own reply prefix, both under the machine id of
 // its entry. A machine id that is not one subject token names no role service caller.
 func RoleDispatch(machineID string) (Permissions, error) {
-	return roleCaller(native.RoleCallerDispatch, machineID, "")
+	grant, err := roleCaller(native.RoleCallerDispatch, machineID, "")
+	if err != nil {
+		return Permissions{}, err
+	}
+	read, err := native.RoleServiceSubject(native.RoleCallVerbRead, native.RoleCallerDispatch, machineID, "")
+	if err != nil {
+		return Permissions{}, err
+	}
+	grant.Publish = append(grant.Publish, read)
+	return grant, nil
 }
 
 func roleCaller(kind, identity, contextID string) (Permissions, error) {
