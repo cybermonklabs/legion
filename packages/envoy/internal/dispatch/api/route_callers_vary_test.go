@@ -281,7 +281,7 @@ func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerRepl
 		return "a 2xx", true
 	}
 	rule := v.mount.rule()
-	code := rule.refusalCode()
+	code := callerRuleRefusalCode(rule)
 	call, resolves := v.w.callOf(t, v.mount, v.kind, v.sent.send, v.sent.target)
 	if !resolves || !check.ruleAfter || code.IsZero() {
 		return "a 2xx", false
