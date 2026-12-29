@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -981,6 +982,10 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 	}
 	failed := readErr != nil || unattributedPast(pulls, sha, issue)
 	switch {
+	case errors.Is(storeErr, errResultsHistoryDeadline):
+		c.answers.Add(pulls)
+		claims.Release(repo, sha, claimed)
+		return commitDiscovery{learned: true, failed: failed, recheck: unattributedAt(pulls, sha)}
 	case storeErr != nil:
 		slog.Warn("dispatch: store the pull requests GitHub named for a result's commit",
 			"repo", repo, "commit", sha, "error", storeErr)

@@ -290,7 +290,13 @@ func (c *Branches) commitHolds(
 	}
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err == nil {
-		holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
+		release, slotErr := TakeCallSlot(ctx)
+		if slotErr != nil {
+			err = slotErr
+		} else {
+			holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
+			release()
+		}
 	}
 	if err != nil {
 		if !cannotSeeRepository(err) {

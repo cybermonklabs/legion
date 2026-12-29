@@ -320,6 +320,12 @@ The three share one module, which pins their dependency versions, and one image;
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
 
+- Results reads share a process pool of 64 GitHub page calls, and each read holds at most 32.
+  Each page attempt takes its read's slot before the process's slot and releases both before a retry wait; branch and merge comparisons and legacy check-run pages use the same pool.
+  Token mints and installation lookups take no slot.
+  A 40-second timer bounds only the commit-message history reads reached by results and record-time read-through, without canceling other GitHub calls or database work.
+  A commit-pulls read whose history that timer cuts stores no head row, including rows attributed before the cut, and releases its claim so a healthy read can ask again.
+
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself;
   it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.

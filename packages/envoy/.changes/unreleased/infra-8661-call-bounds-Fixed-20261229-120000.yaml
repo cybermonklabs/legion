@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch results reads share a pool of 64 GitHub page calls with at most 32 per read. Each page attempt releases its slots before retry waits; branch and merge comparisons and legacy check-run pages use the same pool. A 40-second history-only deadline leaves other GitHub and database work running. A commit-pulls read whose history the timer cuts stores no head rows, so a later healthy read can learn the complete answer.
+time: 2026-12-29T12:00:00Z
+custom:
+  Issue: INFRA-8661

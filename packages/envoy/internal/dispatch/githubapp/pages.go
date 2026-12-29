@@ -49,6 +49,14 @@ func readInstallation[K comparable, V any](ctx context.Context, cache *ttlCache[
 	return result, failure
 }
 
+type pageCallSlotKey struct{}
+
+// WithPageCallSlot acquires one slot for each page without a PageRetry wrapper.
+// A PageRetry wrapper owns its attempts and must acquire their slots itself.
+func WithPageCallSlot(ctx context.Context, take func(context.Context) (func(), error)) context.Context {
+	return context.WithValue(ctx, pageCallSlotKey{}, take)
+}
+
 type pageWalk struct {
 	perPage, maxPages int
 	capped            error
@@ -151,6 +159,15 @@ func replayedPage(response *github.Response) bool {
 }
 
 func (c *Client) readListPage(ctx context.Context, token, target string, options restOptions, retry PageRetry) ([]byte, int, http.Header, *github.Response, error) {
+	if retry == nil {
+		if take, _ := ctx.Value(pageCallSlotKey{}).(func(context.Context) (func(), error)); take != nil {
+			release, err := take(ctx)
+			if err != nil {
+				return nil, 0, nil, nil, err
+			}
+			defer release()
+		}
+	}
 	var response *github.Response
 	ask := func(ctx context.Context) ([]byte, int, http.Header, error) {
 		body, status, header, last, err := c.readRESTResponse(ctx, http.MethodGet, target, token, options, nil)

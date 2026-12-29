@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -28,11 +29,46 @@ type serverResultsState struct {
 	checkStatesHooks       checkStatesHooks
 	resultsReads           chan struct{}
 	resultsReadsOnce       sync.Once
+	ownResultsCalls        chan struct{}
+	ownResultsCallsOnce    sync.Once
 }
 
 const resultsReadConcurrency = ciHeadReadConcurrency
 
 const resultsComputationConcurrency = 8
+
+const resultsReadCallCap = 32
+
+const resultsCallPoolSize = 64
+
+const resultsHistoryTimeout = 40 * time.Second
+
+var errResultsHistoryDeadline = errors.New("the results read's history deadline passed")
+
+func (s *server) resultsCalls() chan struct{} {
+	if s.deps.resultsCalls != nil {
+		return s.deps.resultsCalls
+	}
+	s.ownResultsCallsOnce.Do(func() { s.ownResultsCalls = make(chan struct{}, resultsCallPoolSize) })
+	return s.ownResultsCalls
+}
+
+func (s *server) resultsHistoryRead(ctx context.Context) (context.Context, context.CancelFunc) {
+	stop, cancel := s.clock().WithTimeoutCause(context.WithoutCancel(ctx), resultsHistoryTimeout, errResultsHistoryDeadline)
+	return delivery.WithHistoryDeadline(ctx, stop, nil), cancel
+}
+
+func (s *server) startResultsComputation(ctx context.Context) (context.Context, func(), error) {
+	read, cancel := s.resultsHistoryRead(ctx)
+	if err := s.takeResultsRead(ctx); err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	return delivery.WithCallSlots(read, s.resultsCalls(), resultsReadCallCap), func() {
+		<-s.resultsReads
+		cancel()
+	}, nil
+}
 
 func (s *server) takeResultsRead(ctx context.Context) error {
 	s.resultsReadsOnce.Do(func() {

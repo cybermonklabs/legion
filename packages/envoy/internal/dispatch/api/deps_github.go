@@ -23,7 +23,8 @@ type githubDeps struct {
 	// GitHubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth): what
 	// refreshes a linked account's expired token pair and revokes an unlinked account's token. Nil
 	// refreshes and revokes nothing.
-	GitHubOAuth *githuboauth.Client
+	GitHubOAuth  *githuboauth.Client
+	resultsCalls chan struct{}
 }
 
 type GitHubDepsInput struct {
@@ -72,7 +73,7 @@ func newGitHubDeps(input GitHubDepsInput, database *store.Store) (githubDeps, er
 	if database != nil && !input.GitHubTokenKeys.Empty() {
 		connections = store.NewGitHubConnections(database.Pool, input.GitHubTokenKeys)
 	}
-	return githubDeps{GitHub: client, ResultsGitHub: resultsGitHub, GitHubConnections: connections, GitHubOAuth: input.GitHubOAuth}, nil
+	return githubDeps{GitHub: client, ResultsGitHub: resultsGitHub, GitHubConnections: connections, GitHubOAuth: input.GitHubOAuth, resultsCalls: make(chan struct{}, resultsCallPoolSize)}, nil
 }
 
 // RefuseMixedGitHubCredentials keeps the results-only token out of the App client's jobs.
