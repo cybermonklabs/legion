@@ -113,7 +113,7 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 				continue
 			}
 			resolution := resolved[dest.role]
-			forward := eventRoleForward(item.event.Type, dest.role, item.item, resolution)
+			forward := eventRoleForward(deps, item.event, dest.role, item.item, resolution)
 			recipient := model.WriteRecipient{Kind: "role", ID: dest.role, State: "routed"}
 			if forward.holder != "" {
 				recipient.SessionID = new(forward.holder)
@@ -122,7 +122,7 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 			case resolution.err != nil:
 				recipient.State = "unknown"
 				failures = append(failures, resolution.err)
-			case forward.keptFor != "":
+			case forward.keptFor != "", forward.service != nil && !resolution.live():
 				recipient.State = "will_keep"
 			case forward.skip != "":
 				recipient.State = "skipped"
