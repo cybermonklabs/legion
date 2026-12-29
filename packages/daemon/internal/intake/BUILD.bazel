@@ -16,7 +16,6 @@ go_library(
     srcs = [
         "ackprogress.go",
         "attestation.go",
-        "check_report.go",
         "claim_generation.go",
         "consume.go",
         "copies.go",
@@ -67,7 +66,6 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelock",
         "//packages/envoy/cicase",
-        "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",

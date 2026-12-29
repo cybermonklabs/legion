@@ -27,7 +27,6 @@ const (
 	legacyReviewerRunsVersion        = 20261210084214
 	legacyStepRunsVersion            = 20261207052831
 	pullRequestMergeReadFenceVersion = 20261223125516
-	pullRequestCheckRunReportVersion = 20261228214054
 )
 
 var legacyReviewNow = time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
@@ -260,7 +259,6 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	store.ApplyVersion(t, st, store.VerifyingOverVersion)
 	store.ApplyVersion(t, st, store.CarriedTaskAttestationsVersion)
 	store.ApplyVersion(t, st, pullRequestMergeReadFenceVersion)
-	store.ApplyVersion(t, st, pullRequestCheckRunReportVersion)
 
 	keys := []string{"LEGION-301", "LEGION-303", "LEGION-305", "LEGION-307"}
 	const reviewer305 = "legion-legion-legion-305-reviewer"

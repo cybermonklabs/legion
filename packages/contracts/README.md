@@ -455,11 +455,10 @@ A subscriber hears only the name that it asks for.
 A check whose newest run has no end on record under its name, because it was replaced or goes by another name now, keeps that run in `check_runs`, with no conclusion, and stands in the group of a failed run of its name that the settlement reports, else of a cancelled one, else of the newest finished one, an unresolved pass apart, and with none in `skipped`: never in `running` or `queued`, since an earlier daemon reads a run in none of the groups `failed`, `cancelled` and `skipped` as a success.
 `fixtures/checks-settlement/replaced-run-with-no-end.json` holds a settlement with one.
 Their ordering and required-check policy do not use the run-level report, and they do not prove that every current run passed.
-The daemon persists the report separately with its accepted head, generation, and snapshot through replay into CI notices.
-An accepted newer legacy-only settlement makes that version's run-level report unknown, rather than retaining stale details or claiming all passed.
-Older settlements and another head's report cannot replace it.
+A consumer that keeps a report takes a newer settlement without details as an unknown result, rather than keeping the older details or claiming that all passed.
+An older settlement and another head's report cannot replace the one it keeps.
 Older readers ignore the added fields; older listeners omit them.
-Complete reporting requires updated listener, Dispatch writer, and daemon builds, without a coordinated rollout.
+Complete reporting requires updated listener and Dispatch writer builds, without a coordinated rollout.
 
 The payload's `check_runs` names the latest run of each check that has a run id, as `{name, id, conclusion, app_id}`, sorted by name.
 `conclusion` is GitHub's own word for that run (`success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `startup_failure` or `stale`), passed on as GitHub gave it, a word GitHub adds later included;

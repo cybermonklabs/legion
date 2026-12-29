@@ -53,7 +53,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 
 func settlementCandidate(fact intake.PullRequestChecks) classify.SettlementCandidate {
 	return classify.SettlementCandidate{Head: fact.HeadSHA, CheckRuns: fact.CheckRuns, Generation: fact.Generation, Snapshot: fact.Snapshot,
-		Failing: fact.Failing, Cancelled: fact.Cancelled, Concluded: fact.Concluded, Statuses: fact.Statuses, Report: fact.Report}
+		Failing: fact.Failing, Cancelled: fact.Cancelled, Concluded: fact.Concluded, Statuses: fact.Statuses}
 }
 
 func (e *Engine) logUnappliedSettlement(ctx context.Context, fact intake.PullRequestChecks, pr record.PullRequest, candidate classify.SettlementCandidate) {
@@ -207,7 +207,6 @@ type settledView struct {
 	shown    map[string]string
 	runs     map[string]int64
 	statuses string
-	report   *record.CheckRunReport
 }
 
 func settledViewOf(pr record.PullRequest) settledView {
@@ -236,15 +235,12 @@ func settledViewOf(pr record.PullRequest) settledView {
 		shown[run.Name] = shownAs(run, conclusions[run.Name])
 		runs[run.Name] = run.ID
 	}
-	return settledView{head: pr.CheckedHead, shown: shown, runs: runs, statuses: namedStatuses(keptStatuses(pr, pr.CheckedHead)), report: pr.CurrentReport()}
+	return settledView{head: pr.CheckedHead, shown: shown, runs: runs, statuses: namedStatuses(keptStatuses(pr, pr.CheckedHead))}
 }
 
 func (v settledView) line() string {
 	if v.head == "" {
 		return ""
-	}
-	if v.report != nil {
-		return "CI settled at " + v.head + v.statuses
 	}
 	if len(v.shown) == 0 {
 		return "CI settled at " + v.head + " reporting no check" + v.statuses
@@ -253,7 +249,7 @@ func (v settledView) line() string {
 }
 
 func (v settledView) changesOnlySkippedRuns(told settledView) bool {
-	if told.head == "" || v.head != told.head || v.statuses != told.statuses || !reportChangesOnlySkipped(v.report, told.report) {
+	if told.head == "" || v.head != told.head || v.statuses != told.statuses {
 		return false
 	}
 	for name, word := range told.shown {
@@ -278,14 +274,10 @@ func (v settledView) changesOnlySkippedRuns(told settledView) bool {
 			return false
 		}
 	}
-	return skipped || !sameReportNews(v.report, told.report)
+	return skipped
 }
 
 func headChecks(pr record.PullRequest) string {
-	if classify.Settled(pr) && pr.CurrentReport() != nil {
-		checks, statuses := detailedCIListed(pr, pr.CurrentReport(), false)
-		return "GitHub reported on head " + pr.HeadSHA + checks + reportSkippedClause(pr.CurrentReport()) + statuses
-	}
 	runs := classify.HeadRuns(pr)
 	shown := make(map[string]string, len(runs))
 	for _, run := range runs {
@@ -298,8 +290,7 @@ func headChecks(pr record.PullRequest) string {
 	if classify.Settled(pr) {
 		statuses = keptStatuses(pr, pr.HeadSHA)
 	}
-	return "GitHub reported on head " + pr.HeadSHA + ": " + namedConclusions(shown) + "; " + runResultUnknown +
-		namedStatuses(statuses) + skippedClause(shown)
+	return "GitHub reported on head " + pr.HeadSHA + ": " + namedConclusions(shown) + namedStatuses(statuses) + skippedClause(shown)
 }
 
 func shownAs(run record.AttemptRun, conclusion record.RunConclusion) string {
@@ -361,7 +352,7 @@ const settlementUnnamedLine = "workflow: a CI settlement left out a recipient wh
 func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, statusesUnread bool) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
-	if settled == "" || settled == told.line() && sameReportNews(now.report, told.report) || now.changesOnlySkippedRuns(told) {
+	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
 		return nil
 	}
 	recorded, err := e.store.Issue(ctx, tx, pr.Issue)
@@ -466,12 +457,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	}
 	bodyOf := func(pr record.PullRequest) string {
 		checks, statuses := ciListed(pr, statusesUnread)
-		view := settledViewOf(pr)
-		skipped := skippedClause(view.shown)
-		if view.report != nil {
-			skipped = reportSkippedClause(view.report)
-		}
-		return "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skipped + statuses + ciMessageEnd
+		return "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(settledViewOf(pr).shown) + statuses + ciMessageEnd
 	}
 	body := bodyOf(*pr)
 	for _, to := range addressed {

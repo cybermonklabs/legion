@@ -426,18 +426,13 @@ func (r *rig) record(call string) *toolwrap.Record {
 
 func (r *rig) file(name string) string { return filepath.Join(r.work, name) }
 
-func (r *rig) writtenPID(name string) int {
+func (r *rig) pidIn(name string) (int, uint64) {
 	r.t.Helper()
-	return testwait.Until(r.t, "a pid in "+name, func() (int, bool) {
+	pid := testwait.Until(r.t, "a pid in "+name, func() (int, bool) {
 		data, err := os.ReadFile(r.file(name))
 		pid, perr := strconv.Atoi(strings.TrimSpace(string(data)))
 		return pid, err == nil && perr == nil
 	})
-}
-
-func (r *rig) pidIn(name string) (int, uint64) {
-	r.t.Helper()
-	pid := r.writtenPID(name)
 	start, ok := toolwrap.StartTime(pid)
 	if !ok {
 		r.t.Fatalf("process %d of %s is not running", pid, name)
@@ -695,11 +690,11 @@ func TestTheResultSaysHowTheCallEnded(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
 		run := r.command("slow", shellArgs{Command: `echo $$ > pid; sleep 30 & wait`})
-		run.Deadline = 2 * time.Second
+		run.Deadline = 300 * time.Millisecond
 		if err := r.e.Run(testwait.Context(t), run); err != nil {
 			t.Fatal(err)
 		}
-		pgid := r.writtenPID("pid")
+		pgid, _ := r.pidIn("pid")
 		res := r.result("slow")
 		if res.Status != event.StatusTimeout || !toolwrap.GroupGone(pgid) {
 			t.Fatalf("result %+v, group gone %v; want timeout with the whole group gone", res, toolwrap.GroupGone(pgid))
@@ -713,7 +708,7 @@ func TestTheResultSaysHowTheCallEnded(t *testing.T) {
 		if err := r.e.Run(testwait.Context(t), run); err != nil {
 			t.Fatal(err)
 		}
-		pgid := r.writtenPID("pid")
+		pgid, _ := r.pidIn("pid")
 		if err := syscall.Kill(r.record("orphan").Supervisor, syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}

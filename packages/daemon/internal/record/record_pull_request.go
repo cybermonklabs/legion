@@ -27,7 +27,6 @@ type PullRequest struct {
 	CheckRuns          []AttemptRun
 	Generation         int64
 	Snapshot           string
-	Report             *CheckRunReport
 	Statuses           []CommitStatus
 	SettledHeads       []Settlement
 	readBy             string

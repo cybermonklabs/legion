@@ -180,9 +180,6 @@ const (
 )
 
 func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses string) {
-	if report := pr.CurrentReport(); report != nil {
-		return detailedCIListed(pr, report, statusesUnread)
-	}
 	view := settledViewOf(pr)
 	runs := make(map[string]record.AttemptRun, len(pr.CheckRuns))
 	for _, run := range pr.CheckRuns {
@@ -206,15 +203,7 @@ func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses stri
 		}
 		return 0
 	})
-	kept := keptStatuses(pr, pr.CheckedHead)
-	budget := wakeChecksBytes - len(reportUnknown) - len(listedChecksLead) - len(fmt.Sprintf(listedLeftOut, len(names))) -
-		len(skippedClause(view.shown)) - len(listedStatusesEnd)
-	if len(kept) > 0 {
-		budget -= len(listedStatusesLead) + len(fmt.Sprintf(listedLeftOut, len(kept)))
-	}
-	if statusesUnread {
-		budget -= len(listedStatusesUnread)
-	}
+	budget := wakeChecksBytes
 	fits := func(entry string) bool {
 		if len(entry)+len(", ") > budget {
 			budget = 0
@@ -252,6 +241,7 @@ func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses stri
 		}
 		listedChecks = append(listedChecks, listed)
 	}
+	kept := keptStatuses(pr, pr.CheckedHead)
 	for _, status := range kept {
 		if budget == 0 {
 			break
@@ -279,7 +269,6 @@ func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses stri
 	if left := len(names) - len(listedChecks); left > 0 {
 		checks += fmt.Sprintf(listedLeftOut, left)
 	}
-	checks = reportUnknown + checks
 	if len(kept) > 0 {
 		statuses = listedStatusesLead + strings.Join(listedStatuses, ", ")
 	}
