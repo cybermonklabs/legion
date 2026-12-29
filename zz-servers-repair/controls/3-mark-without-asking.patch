@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/docs/stored_head.go b/packages/envoy/internal/dispatch/docs/stored_head.go
+--- a/packages/envoy/internal/dispatch/docs/stored_head.go
++++ b/packages/envoy/internal/dispatch/docs/stored_head.go
+@@ -16,12 +16,5 @@
+ func (s *Service) askBeforeLock(ctx context.Context, artifactID string) (context.Context, error) {
+-	rooms, err := s.store.Pool.Rooms()
+-	if err != nil {
+-		return ctx, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+-	}
+-	if _, _, err := s.roomQueries.ask(ctx, rooms, artifactID, roomQueryFlush); err != nil {
+-		return ctx, err
+-	}
+ 	return context.WithValue(ctx, askedBeforeLockKey{}, artifactID), nil
+ }
+ 
+ func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) error {
