@@ -191,7 +191,7 @@ func (r *outbox) noticeUnread(ctx context.Context, row record.OutboxRow, payload
 			if err != nil || !first || !told {
 				return err
 			}
-			return r.returnUnread(ctx, tx, row.Issue, key, payload, true, false)
+			return r.returnUnread(ctx, tx, tree.root.Key, key, payload, true, false)
 		})
 	}
 	return nil
