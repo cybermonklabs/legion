@@ -2285,6 +2285,11 @@ describe("a Stop says only what it knows", () => {
         await settlement(at, last);
         expect(at.settled(last)).toEqual(["done"]);
         expect(reached(at)).toBe(shows);
+        await until(
+          "each person to be told",
+          rowProbe(() => at.dispatch.replies.length >= told.length)
+        );
+        await settle();
         const attempts = at.dispatch.replies.map(({ body }) => body.attempt);
         expect(attempts.toSorted()).toEqual([...told]);
         answerTake();
