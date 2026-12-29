@@ -46,6 +46,7 @@ func TestAWriteSpellsAReferenceLinkInline(t *testing.T) {
 		{"a definition only a linked image without a description uses", "[![](/i.png)][ref]\n\n[ref]: /u \"title\"\n", "[![](/i.png)](/u \"title\")\n"},
 		{"a definition only a link around two images uses", "[![a](/i.png)![b](/j.png)][ref]\n\n[ref]: /u\n", "![a](/i.png)![b](/j.png)\n\n\\[ref]: /u\n"},
 		{"a definition without an address that only a linked image uses", "[![alt](/i.png)][ref]\n\n[ref]: <>\n", "![alt](/i.png)\n\n\\[ref]: <>\n"},
+		{"a definition whose address holds a control character that only a linked image uses", "[![alt](/i.png)][ref]\n\n[ref]: a\x01b\n", "![alt](/i.png)\n\n\\[ref]: a\x01b\n"},
 		{"a definition whose label is longer than a use may be", "[" + label + "]: /u\n", "\\[" + label + "]: /u\n"},
 		{
 			"a definition in a typed block's footnote",

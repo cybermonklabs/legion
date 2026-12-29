@@ -195,7 +195,6 @@ func TestParseKeepsALinkedImagesLink(t *testing.T) {
 		{"- **[![x](i.png)](https://u.com)**\n", "- [![x](i.png)](https://u.com)\n", "https://u.com", "", ""},
 		{"[![x](i.png)](a\x01b)\n", "![x](i.png)\n", "", "", ""},
 		{"[![x](i.png)](<a\x7fb> \"t\")\n", "![x](i.png)\n", "", "", ""},
-		{"[![x](i.png)][l]\n\n[l]: a\x01b\n", "![x](i.png)\n\n\\[l]: a\x01b\n", "", "", ""},
 	} {
 		got, err := ParseForWrite(test.markdown, nil)
 		if err != nil {
