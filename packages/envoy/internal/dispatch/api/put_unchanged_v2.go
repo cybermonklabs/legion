@@ -24,7 +24,7 @@ func putChangesNothing[T any](sent, current T, setter putSetter, caller string) 
 }
 
 func sameMembers(sent, current reflect.Value) bool {
-	if sent.Type() == timeType {
+	if sent.Type() == TimeType() {
 		return sent.Interface().(time.Time).Equal(current.Interface().(time.Time))
 	}
 	switch sent.Kind() {
