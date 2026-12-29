@@ -341,7 +341,7 @@ export function waitsOnReader(
   return rowWaits(row, maySettle);
 }
 
-function wroteBy(row: TreeRow, reader: string | undefined): boolean {
+export function wroteBy(row: TreeRow, reader: string | undefined): boolean {
   return reader !== undefined && row.by?.kind === "user" && row.by.id === reader;
 }
 

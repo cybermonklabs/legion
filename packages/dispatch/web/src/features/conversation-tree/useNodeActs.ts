@@ -55,6 +55,8 @@ export interface NodeActs {
   readonly undoSteps: readonly UndoStep[];
   accept(row: TreeRow): void;
   reject(row: TreeRow): void;
+  /** What a key or a menu item could not do, said on the row the reader is on. */
+  say(row: string, words: string | undefined): void;
   save(session: EditSession, text: string): void;
   remember(step: UndoStep): void;
   undo(): void;
@@ -366,5 +368,7 @@ export function useNodeActs({
     send({ act: "undo", ops, rows: step.rows });
   }, [forget, send, takeBack, undoSteps, withRevision]);
 
-  return { accept, notes, pending, reject, remember, save, undo, undoSteps };
+  const say = useCallback((row: string, words: string | undefined) => note([row], words), [note]);
+
+  return { accept, notes, pending, reject, remember, save, say, undo, undoSteps };
 }

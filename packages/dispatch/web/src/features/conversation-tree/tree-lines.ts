@@ -191,12 +191,16 @@ export function createRequest(
 }
 
 export function editRequest(stored: StoredNode, text: string): WriteRequest | undefined {
-  if (stored.kind !== "comment") return undefined;
-  return {
-    body: { body: text.trim() },
-    method: "PATCH",
-    path: `/api/v1/comments/${encodeURIComponent(stored.id)}`,
-  };
+  const id = encodeURIComponent(stored.id);
+  if (stored.kind === "comment") {
+    return { body: { body: text.trim() }, method: "PATCH", path: `/api/v1/comments/${id}` };
+  }
+  /** A question's words are reworded while it is open; a requirement or a check goes through
+   *  node-operations, which carries the revision the writer read. */
+  if (stored.kind === "ask") {
+    return { body: { question: text.trim() }, method: "PATCH", path: `/api/v2/asks/${id}` };
+  }
+  return undefined;
 }
 
 export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefined {

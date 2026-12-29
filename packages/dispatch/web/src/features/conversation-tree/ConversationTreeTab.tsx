@@ -34,6 +34,7 @@ import {
 } from "./assemble";
 import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
+import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { ROW_ATTRIBUTE, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
@@ -52,6 +53,7 @@ import {
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
+import { crumbTrail, zoomAbove, zoomedItems } from "./tree-zoom";
 import { useConversationTree } from "./useConversationTree";
 import { type EditSession, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
@@ -137,6 +139,8 @@ export default function ConversationTreeTab({
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const [editing, setEditing] = useState<Editing | null>(null);
   const [answering, setAnswering] = useState<string | null>(null);
+  const [zoom, setZoom] = useState<string | null>(null);
+  const [menuRow, setMenuRow] = useState<string | null>(null);
   const sessions = useRef(new Map<string, EditSession>());
   const editingNow = useRef(editing);
   editingNow.current = editing;
@@ -145,7 +149,12 @@ export default function ConversationTreeTab({
   const [tab, setTab] = useState<HTMLDivElement | null>(null);
   useKeepTreePlace(tab);
 
-  const items = useMemo(() => drawnItems(tree, lines.lines, folded), [folded, lines.lines, tree]);
+  const drawn = useMemo(() => drawnItems(tree, lines.lines, folded), [folded, lines.lines, tree]);
+  const items = useMemo(() => zoomedItems(drawn, zoom), [drawn, zoom]);
+  const crumbs = useMemo(
+    () => (items === drawn ? [] : crumbTrail(tree, zoom)),
+    [drawn, items, tree, zoom]
+  );
   const itemOf = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
   const shown = useMemo(() => items.map((item) => item.id), [items]);
   const lineOf = useMemo(() => new Map(lines.lines.map((line) => [line.key, line])), [lines.lines]);
@@ -168,6 +177,19 @@ export default function ConversationTreeTab({
     },
     [focusRow]
   );
+
+  /** Zoom to one row, or back to the whole tree. The zoom is this page's, as the issue outline's
+      is: a reload or Back shows the whole tree again. */
+  const zoomTo = useCallback((id: string | null) => {
+    setZoom(id);
+    if (id === null) return;
+    setFolded((before) => {
+      if (!before.has(id)) return before;
+      const after = new Set(before);
+      after.delete(id);
+      return after;
+    });
+  }, []);
 
   const focusAfterDrop = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -451,6 +473,18 @@ export default function ConversationTreeTab({
     openUnder(row.id);
   }, [lineOf, lines, openUnder, reader, selected, tree.rows]);
 
+  const toggleFold = useCallback((id: string, open?: boolean) => {
+    setFolded((before) => {
+      const isFolded = before.has(id);
+      const fold = open === undefined ? !isFolded : !open;
+      if (fold === isFolded) return before;
+      const after = new Set(before);
+      if (fold) after.add(id);
+      else after.delete(id);
+      return after;
+    });
+  }, []);
+
   const hands = useMemo<RowHands>(
     () => ({
       act: (id: string, act: RowAct) => {
@@ -475,13 +509,41 @@ export default function ConversationTreeTab({
         save(id, now.draft);
         setEditing(null);
       },
+      closeMenu: (id: string) => {
+        setMenuRow((now) => (now === id ? null : now));
+        requestAnimationFrame(() => focusRow(id, false));
+      },
+      menuAct: (id: string, act: BulletAct) => {
+        setMenuRow(null);
+        const row = treeNow.current.rows.get(id);
+        if (row === undefined) return;
+        if (act === "fold") {
+          toggleFold(id);
+          select(id, false);
+          return;
+        }
+        if (act === "zoom") {
+          select(id, false);
+          zoomTo(id);
+          return;
+        }
+        if (act === "edit") {
+          startEdit(row);
+          return;
+        }
+        if (act === "write") {
+          select(id, false);
+          openUnder(id);
+          return;
+        }
+      },
       stopAnswer: (id: string) => {
         setAnswering((now) => (now === id ? null : now));
         setSelected(id);
         requestAnimationFrame(() => focusRow(id, false));
       },
     }),
-    [acts, focusRow, save, select, startEdit]
+    [acts, focusRow, openUnder, save, select, startEdit, toggleFold, zoomTo]
   );
 
   const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown });
@@ -590,20 +652,10 @@ export default function ConversationTreeTab({
     };
   }, [focusRow]);
 
-  const toggleFold = useCallback((id: string, open?: boolean) => {
-    setFolded((before) => {
-      const isFolded = before.has(id);
-      const fold = open === undefined ? !isFolded : !open;
-      if (fold === isFolded) return before;
-      const after = new Set(before);
-      if (fold) after.add(id);
-      else after.delete(id);
-      return after;
-    });
-  }, []);
-
   useTreeKeys({
     acts,
+    zoom,
+    zoomTo,
     editing: editing !== null,
     enter,
     folded,
@@ -658,6 +710,12 @@ export default function ConversationTreeTab({
     const rowElement = target.closest<HTMLElement>(`[${ROW_ATTRIBUTE}]`);
     const id = rowElement?.getAttribute(ROW_ATTRIBUTE);
     if (id == null) return;
+    const bullet = target.closest("[data-tree-bullet]");
+    if (bullet !== null) {
+      setSelected(id);
+      setMenuRow((now) => (now === id ? null : id));
+      return;
+    }
     const mark = target.closest("[data-fold-mark]");
     if (mark !== null) toggleFold(id);
     if (target.closest("textarea, button, a, input, label, [data-tree-answering]") !== null) {
@@ -731,6 +789,24 @@ export default function ConversationTreeTab({
     list.push(item.id);
     siblingsOf.set(item.parent, list);
   }
+  const menuItemsFor = (row: TreeRow): readonly BulletItem[] => {
+    const items: BulletItem[] = [];
+    if (mayWrite && kindsAt(row.id).length > 0) {
+      items.push({ act: "write", keys: "Enter", words: TREE_WORDS.menu.write });
+    }
+    if (mayWrite && isProposalKind(row.kind) && !isRemoved(row.state)) {
+      items.push({ act: "edit", keys: "e", words: TREE_WORDS.menu.edit });
+    }
+    if (row.children.length > 0) {
+      items.push({
+        act: "fold",
+        keys: folded.has(row.id) ? "→" : "←",
+        words: folded.has(row.id) ? TREE_WORDS.menu.unfold : TREE_WORDS.menu.fold,
+      });
+    }
+    items.push({ act: "zoom", keys: ".", words: TREE_WORDS.menu.zoom });
+    return items;
+  };
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
   return (
     <NoTooltips>
@@ -754,6 +830,39 @@ export default function ConversationTreeTab({
                   <div className="mb-2 @min-[600px]/tab:hidden">
                     <Collapsible label={TREE_WORDS.contents}>{map}</Collapsible>
                   </div>
+                )}
+                {crumbs.length === 0 ? null : (
+                  <nav
+                    aria-label={TREE_WORDS.crumbs}
+                    className="mb-1 flex min-w-0 flex-wrap items-baseline gap-x-1 text-xs text-page-quiet"
+                    data-tree-crumbs=""
+                  >
+                    {crumbs.map((crumb) => (
+                      <span className="flex min-w-0 items-baseline gap-1" key={crumb.id ?? ""}>
+                        <button
+                          className="dispatch-inline-link max-w-[14rem] min-h-0! min-w-0! truncate py-1 text-left underline"
+                          data-tree-crumb={crumb.id ?? ""}
+                          onClick={() => zoomTo(crumb.id)}
+                          onMouseDown={(event) => event.preventDefault()}
+                          tabIndex={-1}
+                          type="button"
+                        >
+                          {crumb.words}
+                        </button>
+                        <span aria-hidden>›</span>
+                      </span>
+                    ))}
+                    <span
+                      aria-current="page"
+                      className="max-w-[14rem] truncate font-semibold text-page-ink"
+                      data-tree-crumb-here=""
+                    >
+                      {zoom === null
+                        ? ""
+                        : firstLine(tree.rows.get(zoom)?.text ?? "", 40) ||
+                          TREE_WORDS.kinds[tree.rows.get(zoom)?.kind ?? "post"]}
+                    </span>
+                  </nav>
                 )}
                 {/* biome-ignore lint/a11y/useKeyWithClickEvents: the tree's keys are the keymap's tree scope (useTreeKeys) */}
                 <div
@@ -796,6 +905,9 @@ export default function ConversationTreeTab({
                       <TreeRowItem
                         answering={answering === row.id}
                         asked={askedBy(row, reader)}
+                        depth={item.depth}
+                        menuItems={menuRow === item.id ? menuItemsFor(row) : NO_MENU}
+                        menuOpen={menuRow === item.id}
                         draft={editing?.row === item.id ? editing.draft : ""}
                         editing={editing?.row === item.id}
                         folded={folded.has(item.id)}
@@ -830,3 +942,5 @@ export default function ConversationTreeTab({
 }
 
 const NO_SERVES: readonly never[] = [];
+
+const NO_MENU: readonly never[] = [];
