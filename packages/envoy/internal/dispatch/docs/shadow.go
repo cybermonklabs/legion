@@ -59,7 +59,7 @@ func (s *Service) installShadowLocked(room string, state *roomState, shadow *roo
 				return
 			}
 			shadow.cursor = s.cursorOf(live)
-		} else if loading, ok := s.roomLoads.Load(room); ok {
+		} else if loading, ok := s.roomLoads.Load(room); ok && s.roomHeld(room) {
 			shadow.load = loading.(*roomLoad)
 		}
 		if shadow.cursor == nil && shadow.load == nil {

@@ -33,9 +33,6 @@ func projectIssueSummaries(ctx context.Context, issues []displaymodel.IssueSumma
 		if issue.PriorityFrom != nil && hidden(*issue.PriorityFrom) {
 			issue.PriorityFrom = nil
 		}
-		if slices.ContainsFunc(issue.UnmetBlockers, hidden) {
-			issue.UnmetBlockers = slices.DeleteFunc(slices.Clone(issue.UnmetBlockers), hidden)
-		}
 	}
 }
 

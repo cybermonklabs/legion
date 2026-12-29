@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -422,10 +423,11 @@ func TestAColdEditJudgesItsTextAfterItsCommit(t *testing.T) {
 	t.Parallel()
 	const (
 		own      = "the head is the edit's own append"
+		closed   = "the head is the edit's own append, and a closed room's document is still held"
 		late     = "a write lands after the edit's append"
 		replaced = "a prune and a write reuse the edit's append's version"
 	)
-	for _, after := range []string{own, late, replaced} {
+	for _, after := range []string{own, closed, late, replaced} {
 		t.Run(after, func(t *testing.T) {
 			t.Parallel()
 			service, database, loads, artifactID := newPreloadService(t, preloadedText)
@@ -437,7 +439,18 @@ func TestAColdEditJudgesItsTextAfterItsCommit(t *testing.T) {
 					t.Errorf("the write after the edit's append: %v", err)
 				}
 			}
+			var closedRoom *crdt.Doc
+			var closedLoad *roomLoad
 			switch after {
+			case closed:
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("open the document's room: %v", err)
+				}
+				closedRoom, closedLoad = service.srv.GetDoc(artifactID), service.currentLoad(artifactID)
+				if closedRoom == nil || closedLoad == nil {
+					t.Fatal("the opened room holds no document or left no load record, so nothing here is tested")
+				}
+				closeDocumentRoom(t, service, artifactID)
 			case late:
 				service.beforePublish = func(*liveWrite) { removeBaker() }
 			case replaced:
@@ -460,12 +473,21 @@ func TestAColdEditJudgesItsTextAfterItsCommit(t *testing.T) {
 			}
 			afterCommit := loads.loads.Load() - committed
 			lost, verdict := ledger.LostOps(artifactID)
-			if after == own {
+			if after == own || after == closed {
+				if after == closed {
+					if service.roomHeld(artifactID) || service.currentLoad(artifactID) != closedLoad {
+						t.Fatal("a room of the document loaded, or the closed room's load record went, before the edit's check, so nothing here is tested")
+					}
+					runtime.KeepAlive(closedRoom)
+				}
 				if afterCommit != 0 {
-					t.Errorf("the check after the commit loaded the stored document %d times, want none: the stored head is the edit's own append, so the document the edit wrote is the stored one", afterCommit)
+					t.Errorf("the check after the commit loaded the stored document %d times, want none: %s, so the document the edit wrote is the stored one", afterCommit, after)
 				}
 				if !verdict || len(lost) != 0 {
 					t.Fatalf("the edit's lost operations = %v (verdict %t), want none", lost, verdict)
+				}
+				if got, want := storedMarkdown(t, database, artifactID), "Alpha paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n"; got != want {
+					t.Fatalf("the store holds %q, want %q", got, want)
 				}
 				return
 			}
