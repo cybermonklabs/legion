@@ -77,6 +77,7 @@ COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
 COPY plugins/pi-dispatch/package.json plugins/pi-dispatch/package.json
+COPY plugins/host-abi/package.json plugins/host-abi/package.json
 COPY packages/proof-editor/package.json packages/proof-editor/package.json
 COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
 COPY packages/design/package.json packages/design/package.json
