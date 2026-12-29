@@ -842,8 +842,9 @@ role's kept copies in the order they were kept. The wait ends a day after the me
 at the latest: the mention then ends `failed`. The cause of a long wait is what keeps the earlier
 event unpublished: a failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`, a wait for its role's
-holder, which logs at INFO (above), or a mention of the earlier comment that is still being sent,
-which no log line shows.
+holder, which logs at INFO (above), a mention of the earlier comment that is still being sent,
+which no log line shows, or a NATS server that refuses the outbox's inbox, while which the outbox
+sends nothing and `/healthz` names the refusal in `outbox_inbox_refused`.
 
 A server process with the role `worker` looks at its start for copies of comments that a build
 without delivery intents still owes. Where it finds any, it logs one ERROR with two counts and goes
