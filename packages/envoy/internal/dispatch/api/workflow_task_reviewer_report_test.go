@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -12,9 +14,15 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
@@ -250,4 +258,211 @@ func TestImportedSideReviewFinishesWithoutDecidingEitherPull(t *testing.T) {
 			t.Fatalf("the side report changed workflow decision for attempt %s: %+v", row.ID, row)
 		}
 	}
+}
+
+func TestASubmittedReviewsDuplicateWebhookDoesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+	seedExec(t, f.database, "complete attribution of the fixture pull",
+		`update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`, settlementRepo, settlementPull)
+	join := f.take(t, "join", f.team)
+	worker := f.worker(t, "session-joiner")
+	f.reportFor(t, join, f.confirmAt(t, join, worker, taskWorkflowHead), worker,
+		report.Facts{Summary: "Joined work", Verdict: "pass", Commit: taskWorkflowHead,
+			PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull}})
+	attempt := f.take(t, "review", f.team)
+	reviewer := f.worker(t, "session-reviewer")
+	binding := f.confirmAt(t, attempt, reviewer, taskWorkflowHead)
+
+	receipt := f.reportReview(t, attempt, binding, reviewer, "pass")
+	repositories := []string{settlementRepo}
+	if err := delivery.ConfigureTaskReadinessRepositories(ctx, f.database.Pool, repositories); err != nil {
+		t.Fatalf("configure the pull's readiness repository: %v", err)
+	}
+	seedExec(t, f.database, "hold a GitHub review reading on the reported head", `
+		insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
+		values ($1, $2, $3, jsonb_build_object('head', $3::text, 'base_ref', 'main',
+			'review', 'REVIEW_REQUIRED', 'read_at', clock_timestamp()))
+		on conflict (repo, number) do update set github_readiness = excluded.github_readiness`,
+		settlementRepo, settlementPull, taskWorkflowHead)
+
+	callers, err := f.database.Pool.Leases()
+	if err != nil {
+		t.Fatalf("open the lease pool: %v", err)
+	}
+	f.settler.leases, err = callers.For("check states")
+	if err != nil {
+		t.Fatalf("reserve the check-state settler's caller: %v", err)
+	}
+	leases, err := delivery.ReserveIntakeLeases(callers)
+	if err != nil {
+		t.Fatalf("reserve the GitHub intake's callers: %v", err)
+	}
+	_, uri := testnats.Start(t)
+	publisher, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("listener-publisher"))
+	if err != nil {
+		t.Fatalf("connect the listener's publisher: %v", err)
+	}
+	testcleanup.Add(t, publisher.Close)
+	intakeCtx, cancel := context.WithCancel(ctx)
+	stop, err := delivery.StartIntakes(intakeCtx, delivery.IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{uri}, bus.WithName(name))
+		},
+		Pool:        f.database.Pool,
+		Leases:      leases,
+		GitHub:      f.served.deps.GitHub,
+		Broker:      f.served.deps.Events,
+		Attributor:  f.served.deps.Attributor,
+		WindowRepos: repositories,
+	})
+	if err != nil {
+		cancel()
+		t.Fatalf("start the GitHub intakes: %v", err)
+	}
+	testcleanup.Add(t, func() {
+		cancel()
+		stop()
+	})
+	testwait.Until(t, "the GitHub delivery durable to bind", func() (bool, bool) {
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		bound := err == nil && info.PushBound
+		return bound, bound
+	})
+
+	settle := func() {
+		t.Helper()
+		ran, failed, owed := f.settler.settle(poolguard.WithTransactionTracking(ctx), f.issue.Key)
+		if !ran || failed || owed {
+			t.Fatalf("settle check states: ran=%t, failed=%t, owed=%t", ran, failed, owed)
+		}
+	}
+	readiness := func(wantPending bool) *time.Time {
+		t.Helper()
+		var invalidated *time.Time
+		var pending bool
+		err := f.database.Pool.QueryRow(ctx, `
+			select facts.github_readiness_invalidated_at, owed.pending
+			from pull_request_window_facts facts
+			join workflow_task_github_readiness_owed owed on owed.repository = facts.repo
+				and owed.number = facts.number and owed.head = facts.head_sha
+			where owed.issue_key = $1 and facts.repo = $2 and facts.number = $3 and facts.head_sha = $4`,
+			f.issue.Key, settlementRepo, settlementPull, taskWorkflowHead).Scan(&invalidated, &pending)
+		if err != nil || pending != wantPending {
+			t.Fatalf("readiness at %s#%d@%s: invalidated=%v pending=%t, want pending=%t: %v",
+				settlementRepo, settlementPull, taskWorkflowHead, invalidated, pending, wantPending, err)
+		}
+		return invalidated
+	}
+	settle()
+	if at := readiness(false); at != nil {
+		t.Fatalf("readiness was already invalidated before the GitHub review at %s", at)
+	}
+
+	at := time.Now().UTC()
+	payload := fmt.Sprintf(`{"kind":"review","action":"submitted","repo":%q,"number":"%d","review_id":"17","state":"changes_requested","author":"another-reviewer","commit_id":%q,"head_sha":%q,"submitted_at":%q}`,
+		settlementRepo, settlementPull, taskWorkflowHead, taskWorkflowHead, at.Format(time.RFC3339Nano))
+	owner, repo, _ := strings.Cut(settlementRepo, "/")
+	deliveryID := uuid.NewString()
+	envelope := contracts.Envelope{
+		Source: "github", SourceEventID: deliveryID, DedupeKey: "github." + deliveryID,
+		Topic:   contracts.GithubResourceSubject(owner, repo, "pr", fmt.Sprint(settlementPull)) + ".review",
+		Payload: payload, IssuedAt: at.UnixMilli(),
+	}
+	publishReview := func(after uint64) uint64 {
+		t.Helper()
+		message := envelope
+		message.EventID, message.TraceID = uuid.NewString(), uuid.NewString()
+		stored, err := publisher.PublishStoredAck(testwait.Context(t), message.Topic, message, uuid.NewString())
+		if err != nil || stored.Duplicate || stored.Sequence <= after {
+			t.Fatalf("store a new copy of GitHub delivery %s after sequence %d: %+v, %v", deliveryID, after, stored, err)
+		}
+		testwait.Until(t, fmt.Sprintf("the GitHub intake to acknowledge stream sequence %d", stored.Sequence), func() (uint64, bool) {
+			info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+			if err != nil {
+				return 0, false
+			}
+			return info.AckFloor.Stream, info.AckFloor.Stream >= stored.Sequence && info.NumAckPending == 0
+		})
+		return stored.Sequence
+	}
+	readPosition := func() int64 {
+		t.Helper()
+		var seq int64
+		if err := f.database.Pool.QueryRow(ctx, `select stream_seq from merge_window_event_positions where repo = $1`,
+			settlementRepo).Scan(&seq); err != nil {
+			t.Fatalf("read the merge window's stream position: %v", err)
+		}
+		return seq
+	}
+	var standingReceipt *report.Receipt
+	requireStandingPass := func(stage string) {
+		t.Helper()
+		workflow := f.workflow(t)
+		got := taskAttemptIn(t, workflow, attempt)
+		if got.Report == nil || got.Report.ID != receipt.ID || !got.Report.ForLaunch(f.issue.Key, attempt, 1, reviewer.Token) ||
+			!got.Report.Facts.SameAs(receipt.Facts) || got.Decision != report.TaskPass || !got.PassStands ||
+			!slices.Equal(got.Inputs, []workflowstore.AttemptInput{{Attempt: join, Attests: true}}) ||
+			len(workflow.FailureRounds) != 0 || taskSlotIn(t, workflow, "join").Attempt != join ||
+			taskSlotIn(t, workflow, "review").Attempt != attempt {
+			t.Fatalf("%s changed the standing task receipt or its input: %+v", stage, workflow)
+		}
+		if standingReceipt == nil {
+			standingReceipt = got.Report
+		} else if !reflect.DeepEqual(got.Report, standingReceipt) {
+			t.Fatalf("%s changed the persisted receipt from %+v to %+v", stage, standingReceipt, got.Report)
+		}
+	}
+	requireStandingPass("before GitHub delivery")
+	before := lastEventID(t, f.database)
+	first := publishReview(0)
+	if seq := readPosition(); seq != int64(first) {
+		t.Fatalf("the first GitHub delivery left stream position at %d, want %d", seq, first)
+	}
+	invalidated := readiness(true)
+	if invalidated == nil {
+		t.Fatal("the first GitHub review owed readiness without invalidating the prior reading")
+	}
+	var claimed bool
+	if err := f.database.Pool.QueryRow(ctx, `select exists (
+		select from applied_deliveries where delivery_id = $1 and effect = 'merge_window')`, deliveryID).Scan(&claimed); err != nil || !claimed {
+		t.Fatalf("the first GitHub review did not claim the window effect for %s: %v", deliveryID, err)
+	}
+	requireStandingPass("the first GitHub review")
+	if wakes := countRows(t, f.database, `select count(*) from events where issue_key = $1 and id > $2 and type = $3`,
+		f.issue.Key, before, report.TaskGitHubReadinessChangedEvent); wakes != 0 {
+		t.Fatalf("the first GitHub delivery published %d readiness wakes before settlement, want none", wakes)
+	}
+
+	settle()
+	settled := readiness(false)
+	if settled == nil || !settled.Equal(*invalidated) {
+		t.Fatalf("settling the first review changed its invalidation from %v to %v", invalidated, settled)
+	}
+	wantWake := report.TaskGitHubReadinessWake{Repository: settlementRepo, Number: settlementPull, Head: taskWorkflowHead}
+	var wake report.TaskGitHubReadinessWake
+	var wakes int
+	if err := f.database.Pool.QueryRow(ctx, `select count(*), (array_agg(payload order by id))[1]
+		from events where issue_key = $1 and id > $2 and type = $3`,
+		f.issue.Key, before, report.TaskGitHubReadinessChangedEvent).Scan(&wakes, &wake); err != nil || wakes != 1 || wake != wantWake {
+		t.Fatalf("settling the first review published %d readiness wakes with first payload %+v, want one %+v: %v", wakes, wake, wantWake, err)
+	}
+	requireStandingPass("settling the first GitHub review")
+
+	before = lastEventID(t, f.database)
+	publishReview(first)
+	if replayed := readiness(false); replayed == nil || !replayed.Equal(*settled) {
+		t.Fatalf("the duplicate GitHub delivery invalidated readiness again: first %v, replay %v", settled, replayed)
+	}
+	if seq := readPosition(); seq != int64(first) {
+		t.Fatalf("the duplicate GitHub delivery changed stream position from %d to %d", first, seq)
+	}
+	var events int
+	if err := f.database.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and id > $2 and type = any($3)`,
+		f.issue.Key, before, []string{report.TaskGitHubReadinessChangedEvent, report.TaskChangedEvent, report.Event}).Scan(&events); err != nil || events != 0 {
+		t.Fatalf("the duplicate GitHub delivery published %d readiness or task events, want none: %v", events, err)
+	}
+	requireStandingPass("the duplicate GitHub delivery")
 }
