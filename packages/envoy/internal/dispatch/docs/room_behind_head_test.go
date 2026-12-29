@@ -246,11 +246,10 @@ func TestAWriteOpeningWhileAReplacedRoomClosesIsRefused(t *testing.T) {
 
 // A close of a room whose stored history was replaced - a settlement's, or the catch-up's - closes
 // the instance it checked and no other, however that instance goes before the close reaches it.
-// ygo's idle sweep retires a room without the close gate, so the room can be retired, and a
-// browser's or a read's load can replace it at the head, after the close checked it and before
-// ygo looks the room up by name: ygo's CloseRoom then closed the replacement, dropping its
-// browsers, and the reservation stayed on the state the replacement loaded onto, refusing every
-// write on it as reloading. The replacement stays open and writable, and the document settles.
+// Another close can retire it after the check, and a browser's or a read's load can replace it at
+// the head before ygo looks the room up by name. Closing the replacement would drop its browsers
+// and leave the reservation on the state it loaded onto, which refuses every write as reloading.
+// The replacement stays open and writable, and the document settles.
 // If this test fails because it is brittle, delete it.
 func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 	t.Parallel()
@@ -279,7 +278,7 @@ func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 					return
 				}
 				if err := pair.taskA.srv.Server.CloseRoom(room, true); err != nil {
-					t.Errorf("retire task A's room as the idle sweep does: %v", err)
+					t.Errorf("retire task A's room as another close does: %v", err)
 					return
 				}
 				if err := pair.taskA.warmLiveDocument(context.Background(), room); err != nil {
@@ -294,7 +293,7 @@ func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 				t.Fatal("the close never reserved task A's room")
 			}
 			if replacement == nil {
-				t.Fatal("no room replaced the one the sweep retired")
+				t.Fatal("no room replaced the one that was retired")
 			}
 			if live := pair.taskA.srv.GetDoc(pair.artifactID); live != replacement {
 				t.Fatal("the close of the retired room closed the room that replaced it")
@@ -650,15 +649,11 @@ func TestARoomReservedForTheInstanceItReplacedIsTriedAgain(t *testing.T) {
 	}
 }
 
-// The close of a replaced room holds the room it checked against ygo's idle sweep until it
-// has closed it: the sweep retires a room no peer is in once it has been idle for the room idle
-// timeout, and it takes no close gate, so a check of the instance ahead of the close would not
-// hold the instance ygo then looks up by name. The close runs inside a Server.Apply, which the
-// sweep never retires. A browser keeps the room resident until the close holds it, so nothing can
-// retire it sooner; inside the hold the browser leaves, which stamps the room idle, and a second
-// document's room is loaded and left idle after it. Once the sweep has retired that sentinel, a
-// sweep pass has run with the held room idle for longer than the timeout as well, and it is still
-// the room the document holds when the close closes it.
+// The close of a replaced room holds the room it checked until it has closed it, so the idle pass
+// cannot close it first and leave its name to another room. A browser keeps the room resident
+// until the close holds it; inside the hold the browser leaves, and a second document's room is
+// loaded after it. Once the pass has closed that sentinel it has passed the held room too, which
+// was idle for longer, and it is still the room the document holds when the close closes it.
 func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -695,7 +690,7 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 		}
 		sweepIdleRoomsNow(service)
 		if !testwait.Holds(sweepBudget, testwait.Poll, func() bool { return service.srv.GetDoc(sentinel) == nil }) {
-			holdErr = fmt.Errorf("the idle sweep did not retire the sentinel room within %v", sweepBudget)
+			holdErr = fmt.Errorf("the idle pass did not close the sentinel room within %v", sweepBudget)
 			return
 		}
 		heldThrough = service.srv.GetDoc(room) == live
@@ -708,7 +703,7 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 		t.Fatal(holdErr)
 	}
 	if !heldThrough {
-		t.Fatal("the idle sweep retired the room while the close held it")
+		t.Fatal("the idle pass closed the room while the close held it")
 	}
 	if !closed {
 		t.Fatal("the close of the room it held closed nothing")
@@ -781,7 +776,8 @@ func TestAnEditInFlightOnARoomBehindTheHeadIsListedOnlyOnceItIsStored(t *testing
 	}
 }
 
-// A transaction whose own write takes the cold path because its room is behind the head lists none
+// A transaction whose own write takes the cold path, because the document was closed at its load and
+// its room, opened since, is behind the head, lists none
 // of that room's in-flight credits on the version it writes: the version is rendered from the
 // stored document and the transaction's write, neither of which holds the in-flight edit, and that
 // edit's append, admitted from the room behind the head, records its author for the next version.
@@ -793,6 +789,8 @@ func TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight(t *testing.T) {
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	closeDocumentRoom(t, pair.taskA, pair.artifactID)
+	loaded := loadBeforeLock(context.Background(), t, pair.taskA, pair.artifactID, false)
 	pair.leaveTaskABehind(t, 1, bob, "Bob's paragraph.\n")
 
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
@@ -801,7 +799,7 @@ func TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight(t *testing.T) {
 	release := holdObserver(t, pair.taskA, pair.artifactID, &pair.taskA.afterCreditUpdate, func() error {
 		return crdt.ApplyUpdateV1(room, update, "peer")
 	})
-	writeThroughLedger(t, pair.taskA, pair.artifactID, agent, "Agent's paragraph.\n", withNamedVersion)
+	writeThroughLedgerIn(loaded, t, pair.taskA, pair.artifactID, agent, "Agent's paragraph.\n", withNamedVersion)
 	release()
 	pair.taskA.removeConnection(pair.artifactID, 2)
 	markdown, cursor := latestVersionOf(t, pair.database, pair.artifactID)
@@ -1428,7 +1426,8 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 // room stands behind the head because task B, the other process, appended a browser's deletion of
 // "Second." that the room never took, so the margin write - ProjectMark in a joined transaction, as
 // a reply, a resolve, a reopen and a comment edit run it - forks the stored document (coldFork),
-// which holds that deletion, and publishes into a room that does not. The publish brings the
+// which it loaded while the document was closed and which takes that deletion in, and publishes
+// into a room that does not hold it. The publish brings the
 // margin record and nothing of the fork's text: the room keeps "Second." until the catch-up or its
 // settlement loads it again at the head. A cold fork carries no rendering of the room, so the
 // room's commit note renders the publish as it renders any other update: it records no
@@ -1440,12 +1439,14 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 func TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
+	closeDocumentRoom(t, pair.taskA, pair.artifactID)
+	loaded := loadBeforeLock(context.Background(), t, pair.taskA, pair.artifactID, false)
 	classes, room := recordClasses(t, pair.taskA, pair.artifactID)
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	pair.leaveTaskABehindWith(t, 1, bob, withoutTopLevelBlock("Second."))
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	var cold bool
-	if err := joinedWrite(pair.taskA, func(ctx context.Context) error {
+	if err := joinedWriteContext(loaded, pair.taskA, func(ctx context.Context) error {
 		if err := pair.taskA.ProjectMark(ctx, pair.artifactID, "comment-on-task-a", MarkRecord{
 			Kind: "comment", By: "user:alice-on-task-a", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), Text: "a reply",
 		}, alice); err != nil {

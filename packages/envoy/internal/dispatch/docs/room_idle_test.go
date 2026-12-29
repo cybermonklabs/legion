@@ -123,9 +123,12 @@ func TestAnUnusedDocumentThatOwesASaveStillCloses(t *testing.T) {
 	database := storetest.Open(t)
 	id := createDocuments(t, database, 1)[0]
 	service, idle := newIdleClockService(t, database)
+	server := newTestServer(t, service)
 	appendThroughAPI(t, service, id)
 	setIssueClosedHere(t, service, "DOC-1", true)
-	openByRead(t, service, id)
+	// Only a page opens a closed issue's document.
+	connectWithScope(t, server.URL, id, "alice", "readonly", "Room cap probe.\n\nRoom cap probe.\n").Close()
+	awaitIdle(t, service, id)
 	if owed, err := settlementPending(context.Background(), database.Pool, id); err != nil || !owed {
 		t.Fatalf("the closed issue's document owes a save: %t (%v), want true, or nothing here is tested", owed, err)
 	}

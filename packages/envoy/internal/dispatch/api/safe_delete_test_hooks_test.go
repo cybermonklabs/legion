@@ -399,7 +399,7 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 // Another process closes its room of the other document on the announcement the mark's
 // transaction sends (AnnounceDocumentRemoved). That process holds its room through a socket the
 // test opens; its rooms never idle out (repairRoomsNeverIdleOut), and the close must be the
-// service's own (RoomCounters.RoomCloses), so ygo's retirement of an idle room cannot pass for it.
+// service's own (RoomCounters.RoomCloses), so the close of an idle room cannot pass for it.
 // The socket's close is not held: the socket sends no frame, so ygo's own first-read deadline
 // closes it 30 s after the dial whatever the mark does. The marking process closes its own room of
 // that document before the mark (the document's create left one there), so its own close plays no

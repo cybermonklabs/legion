@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 type catchUpNotes struct {
@@ -583,8 +582,8 @@ func TestAFailedCatchUpReadIsTriedAgainWithBackoff(t *testing.T) {
 	catchUps.now = func() time.Time { return now }
 	pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob"}, "Bob's paragraph.\n")
 
-	blind, release := poolguard.HoldsConnection(context.Background())
-	defer release()
+	blind, cancel := context.WithCancel(context.Background())
+	cancel()
 	catchUps.catchUp(blind, pair.artifactID)
 	want := []time.Duration{
 		2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute,

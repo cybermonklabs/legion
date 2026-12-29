@@ -296,6 +296,12 @@ func (s *Service) HoldRoomPersistenceUntilFlush(artifactID string, duration time
 	return nil
 }
 
+// ReleaseRoomPersistence ends the hold of HoldRoomPersistenceUntilFlush. A server cannot stop while
+// one lasts.
+func (s *Service) ReleaseRoomPersistence(artifactID string) {
+	s.hooks.releaseFlushHold(artifactID)
+}
+
 func (h *testHooks) releaseFlushHold(artifactID string) {
 	if h == nil {
 		return

@@ -608,6 +608,11 @@ func TestARefusedPageFlushCannotChangeAColdEditsPublishedLossVerdict(t *testing.
 
 func refusedPageFlushLossVerdict(t *testing.T, invalidated bool) {
 	service, database, loads, artifactID := newPreloadService(t, preloadedText)
+	ctx, release, err := service.LoadBeforeLock(testwait.Context(t), artifactID, false)
+	if err != nil {
+		t.Fatalf("preload the cold edit: %v", err)
+	}
+	defer release()
 	if invalidated {
 		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 			t.Fatalf("open the page before storage advances: %v", err)
@@ -622,11 +627,6 @@ func refusedPageFlushLossVerdict(t *testing.T, invalidated bool) {
 			t.Fatal("the page is not behind the stored GC prefix")
 		}
 	}
-	ctx, release, err := service.LoadBeforeLock(testwait.Context(t), artifactID, false)
-	if err != nil {
-		t.Fatalf("preload the cold edit: %v", err)
-	}
-	defer release()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -166,12 +166,11 @@ func TestARebuildLeavesAPagesTextThatWaitsForItsSave(t *testing.T) {
 		editWithVersion(t, service, id, "An edit.")
 		page := connectWithScope(t, newTestServer(t, service).URL, id, "alice", "read-write", "Room cap probe.\n\nAn edit.\n")
 		editAsBrowser(t, service, id, page, typed)
-		page.Close()
-		awaitIdle(t, service, id)
 		fails.Store(true)
 		testcleanup.Add(t, func() { fails.Store(false) })
-		settleCurrentGeneration(t, service, id)
-		testwait.Receive(t, "the save after the page left to fail", failed)
+		page.Close()
+		testwait.Receive(t, "the save that the page's leaving starts to fail", failed)
+		awaitIdle(t, service, id)
 		requireOwes(t, service, id, owesPageText)
 		return service, idle, id, func() { fails.Store(false) }
 	}
@@ -247,12 +246,12 @@ func TestARebuildClosesADocumentWhoseAgentsEditWaitsForItsSave(t *testing.T) {
 func TestAWriteThatRebuiltPublishesNothingOfTheOldHistory(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	// The first text of an empty document has no neighbor in its history, so a document of another
-	// history would take it a second time.
-	id := createDocument(t, database, "")
+	id := createDocument(t, database, "# First")
 	service, _ := newIdleClockService(t, database)
 	server := newTestServer(t, service)
-	const want = "The only text.\n"
+	seedServiceText(t, service, id, "Text.\n")
+	closeDocumentRoom(t, service, id)
+	const want = "Text.\n\nMore text.\n"
 	var page *docstest.Peer
 	service.beforePublish = func(write *liveWrite) {
 		if write.artifactID == id && page == nil {
@@ -260,7 +259,7 @@ func TestAWriteThatRebuiltPublishesNothingOfTheOldHistory(t *testing.T) {
 		}
 	}
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		if _, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "insert", After: "end", Markdown: "The only text."}}, editingAgent, nil); err != nil {
+		if _, err := service.ApplyOps(ctx, id, []model.EditOp{{Op: "insert", After: "end", Markdown: "More text."}}, editingAgent, nil); err != nil {
 			return err
 		}
 		_, err := rebuildAtCap(ctx, service, id, capRebuildEdit, func() {})
@@ -271,8 +270,12 @@ func TestAWriteThatRebuiltPublishesNothingOfTheOldHistory(t *testing.T) {
 	if page == nil {
 		t.Fatal("no page opened between the commit and the publish, so nothing here is tested")
 	}
-	if text, err := service.Text(context.Background(), id); err != nil || text != want {
-		t.Errorf("the open document reads %q (%v), want %q as the store holds it", text, err, want)
+	// The new history has none of the items that the old write points at, so it could only wait there.
+	if live := service.srv.GetDoc(id); parksOrGuards(live) {
+		t.Errorf("the open document waits for %+v, want nothing of the old history in it", live.PendingStats())
+	}
+	if read, err := service.Text(context.Background(), id); err != nil || read != want {
+		t.Errorf("the open document reads %q (%v), want %q as the store holds it", read, err, want)
 	}
 	if err := page.AwaitText(t, peerMarkdown, want); err != nil {
 		t.Errorf("the page never read %q: %v", want, err)

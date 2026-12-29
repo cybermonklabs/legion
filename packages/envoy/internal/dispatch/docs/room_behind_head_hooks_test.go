@@ -19,7 +19,7 @@ import (
 )
 
 // A settlement whose room a close retires while the settlement holds the document's lock to catch
-// that room up to the head, a close that moves no room generation - ygo's idle sweep, the close of
+// that room up to the head, a close that moves no room generation - the idle pass, the close of
 // the room at its issue's reopen, a repeated close of a record that already reads closed; the test
 // closes the room through ygo (CloseRoom), which moves none - finds the room gone (catchUpGone),
 // and no load of the document follows to arm its settlement again: the timer that ran it was its

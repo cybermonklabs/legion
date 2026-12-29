@@ -3,11 +3,11 @@
 package api
 
 import (
-	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 )
@@ -15,20 +15,20 @@ import (
 //nolint:paralleltest // the open document and the edit's copy each hold a history of a million items.
 func TestAnEditPastTheCapClosesAKeptDocumentFirst(t *testing.T) {
 	const agent, next = "session-0123456789abcdef", "session-fedcba9876543210"
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, docsTestOptions: docsTestOptions{documentTestHooks: true}})
+	handler, database, deps := newTestServer(t, testServerOptions{
+		documentClock: clocktest.New(time.Now()), docsTestOptions: docsTestOptions{documentTestHooks: true, openDocumentsLimit: 1 << 40},
+	})
 	issue := createInteractionIssue(t, handler, "KEEP", "A document at the decode cap", "Spec paragraph.\n")
 	document := agentDocument{handler: handler, database: database, documents: deps.Docs.(*docs.Service),
 		artifactID: uploadIssueDocument(t, handler, issue.Key, "notes.md", "Seed paragraph.\n").ID}
+	awaitSettledDocuments(t, database)
 	history := docstest.HistoryBelowDecodeCap(t, "Kept paragraph.\n\nEditable paragraph.", uint64(docs.MaxUpdateItems()))
 	if _, err := docs.NewPgVersioned(database).AppendUpdate(t.Context(), document.artifactID, history); err != nil {
 		t.Fatalf("append the history just below the decode cap: %v", err)
 	}
-	if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.artifactID+"/text", nil, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("read the document: status=%d body=%.400s", response.Code, response.Body.String())
-	}
-	document.requireOpen(t, "at the cap", true, "after a read, or nothing here is tested")
 	document.mustEdit(t, agent, "Editable paragraph.", "Edited paragraph.")
-	document.requireOpen(t, "at the cap", true, "after its agent's edit")
+	awaitSettledDocuments(t, database)
+	document.requireOpen(t, "at the cap", true, "after its agent's edit and the save")
 	if figures := document.documents.RoomFigures(); figures.KeptRooms != 1 {
 		t.Fatalf("kept_rooms is %d after the agent's edit, want 1, or nothing here is tested", figures.KeptRooms)
 	}

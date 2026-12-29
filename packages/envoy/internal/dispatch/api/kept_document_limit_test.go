@@ -195,38 +195,25 @@ func updateRowCounts(t *testing.T, database *store.Store, artifactIDs []string) 
 
 func copiesOf(t *testing.T, database *store.Store, artifactID string, copies int) []string {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		with copied as (
-			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			select issue_key, project_key, 'kept-' || g, 'kept-' || g || '.md', kind, false, created_by
-			from artifacts, generate_series(1, $2::int) g where id::text = $1
-			returning id
-		), updates as (
-			insert into doc_updates (artifact_id, version, update, content_changed)
-			select copied.id, u.version, u.update, u.content_changed from copied, doc_updates u where u.artifact_id::text = $1
-		), versions as (
-			insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version)
-			select copied.id, v.number, v.markdown, v.authors, v.doc_update_version from copied, artifact_versions v where v.artifact_id::text = $1
-		)
-		select id::text from copied
-	`, artifactID, copies)
-	if err != nil {
-		t.Fatalf("copy the document: %v", err)
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			t.Fatalf("scan a copy: %v", err)
+	ids := make([]string, copies)
+	for index := range ids {
+		if err := database.Pool.QueryRow(context.Background(), `
+			with copied as (
+				insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+				select issue_key, project_key, $2, $2 || '.md', kind, false, created_by from artifacts where id = $1::uuid
+				returning id
+			), updates as (
+				insert into doc_updates (artifact_id, version, update, content_changed)
+				select copied.id, u.version, u.update, u.content_changed from copied, doc_updates u where u.artifact_id = $1::uuid
+			), versions as (
+				insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version)
+				select copied.id, v.number, v.markdown, v.authors, v.doc_update_version
+				from copied, artifact_versions v where v.artifact_id = $1::uuid
+			)
+			select id::text from copied
+		`, artifactID, fmt.Sprintf("kept-%d", index)).Scan(&ids[index]); err != nil {
+			t.Fatalf("make copy %d of the document: %v", index, err)
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("copy the document: %v", err)
-	}
-	if len(ids) != copies {
-		t.Fatalf("made %d copies, want %d", len(ids), copies)
 	}
 	return ids
 }

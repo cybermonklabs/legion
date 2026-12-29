@@ -82,7 +82,7 @@ func TestARebuildClosesAKeptDocumentFirst(t *testing.T) {
 func (d agentDocument) onAnotherServer(t *testing.T) agentDocument {
 	t.Helper()
 	handler, _, deps := newTestServer(t, testServerOptions{
-		store: storetest.SecondProcess(t, d.database), documentClock: clocktest.New(time.Now()), docsTestOptions: docsTestOptions{documentTestHooks: true},
+		store: storetest.SecondProcess(t, d.database), testHooks: true, documentClock: clocktest.New(time.Now()), docsTestOptions: docsTestOptions{documentTestHooks: true},
 	})
 	return agentDocument{handler: handler, database: d.database, documents: deps.Docs.(*docs.Service), artifactID: d.artifactID}
 }
@@ -139,7 +139,7 @@ func TestAKeptDocumentOfAnOldHistoryIsNotUsed(t *testing.T) {
 		{name: "rebuilt_and_signaled", replace: rebuild, signaled: true, want: "An older copy holds the next edit."},
 		{name: "deleted_and_restored", want: "One place holds the next edit.", replace: func(t *testing.T, here agentDocument) {
 			t.Helper()
-			markDeletedAndRestored(t, here.handler, here.database, here.artifactID, 1)
+			markDeletedAndRestored(t, here.onAnotherServer(t).handler, here.database, here.artifactID, 1)
 		}},
 		{name: "compacted_elsewhere", want: "One place holds the next edit and another server's.", replace: func(t *testing.T, here agentDocument) {
 			t.Helper()
@@ -375,7 +375,7 @@ func TestACommentAndTwoEditsOfAKeptDocumentAreAllStored(t *testing.T) {
 	second := document.startEdit(t, next, "Paragraph 1 holds", "Paragraph 1 now holds", nil)
 	commented := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		commented <- dispatchRequest(t, document.handler, http.MethodPost, "/api/v1/artifacts/"+document.artifactID+"/comments", map[string]any{
+		commented <- dispatchRequest(t, document.handler, http.MethodPost, "/api/v1/issues/"+document.issueKey(t)+"/comments", map[string]any{
 			"body": "Why does nobody edit it?", "anchor": map[string]any{"artifact": "spec", "quote": "Paragraph 2 holds the place"},
 		}, "alice")
 	}()
@@ -396,15 +396,19 @@ func TestACommentAndTwoEditsOfAKeptDocumentAreAllStored(t *testing.T) {
 	}
 }
 
-func (d agentDocument) issueIsLocked(t *testing.T) bool {
+func (d agentDocument) issueKey(t *testing.T) (issue string) {
 	t.Helper()
-	var issue string
 	if err := d.database.Pool.QueryRow(context.Background(), `select issue_key from artifacts where id = $1`, d.artifactID).Scan(&issue); err != nil {
 		t.Fatalf("read the document's issue: %v", err)
 	}
+	return issue
+}
+
+func (d agentDocument) issueIsLocked(t *testing.T) bool {
+	t.Helper()
 	var free bool
 	if err := d.database.Pool.QueryRow(context.Background(), `select pg_try_advisory_xact_lock($1, hashtext($2::text))`,
-		store.OwnerLockNamespace, store.IssueOwner(issue).LockKey()).Scan(&free); err != nil {
+		store.OwnerLockNamespace, store.IssueOwner(d.issueKey(t)).LockKey()).Scan(&free); err != nil {
 		t.Fatalf("try the issue's lock: %v", err)
 	}
 	return !free
@@ -422,6 +426,7 @@ func TestAPageAndAnAgentEditAKeptDocument(t *testing.T) {
 	if err := document.documents.HoldRoomPersistenceUntilFlush(document.artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the page's text from the store: %v", err)
 	}
+	testcleanup.Add(t, func() { document.documents.ReleaseRoomPersistence(document.artifactID) })
 	page.appendParagraph(t, typed+"\n")
 	testwait.Eventually(t, "the page's text to reach the open document", func() bool {
 		return strings.Contains(readDocumentText(t, document.handler, document.artifactID), typed)

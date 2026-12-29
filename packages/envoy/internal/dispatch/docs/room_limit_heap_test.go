@@ -202,7 +202,7 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 //nolint:paralleltest // it reads the heap of the whole process.
 func TestWhatOneKeptDocumentTakes(t *testing.T) {
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	const paragraph = "A sentence of the prose that agents and people write in a specification here.\n\n"
+	paragraph := strings.TrimSpace(strings.Repeat("A sentence of the prose that agents and people write in a specification here. ", 6)) + "\n\n"
 	for _, size := range []int{30 << 10, 100 << 10, 1 << 20} {
 		t.Run(fmt.Sprintf("%d KiB", size>>10), func(t *testing.T) {
 			database := storetest.Open(t)
