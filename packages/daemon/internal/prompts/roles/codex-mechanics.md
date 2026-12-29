@@ -11,4 +11,8 @@ Copy `--from` as `from` or the paired `--base` and `--merged-head` as `base` and
 
 Select installed skills with Codex's skill notation. If a role instruction names a skill with `skill://`, resolve the name in the installed skill directories and read the `SKILL.md` and any named reference there.
 
-Use the checkout and branch named by the assignment for ordinary work and delivery. When preparation fails or the assigned branch cannot take work you want to keep, follow “Recovery push” in the pod instructions for working in a separate checkout on a branch you create. Re-read the working copy and the current issue before continuing an interrupted turn. A delegated child thread supplies work back to the parent, which integrates the result and makes the handoff.
+Use the checkout and branch named by the assignment for ordinary work and delivery.
+If preparation fails, follow step 2 under “Before your turn's first commit” in the pod instructions.
+If the assigned branch cannot take work you want to keep, follow “Recovery push” there.
+Re-read the working copy and the current issue before continuing an interrupted turn.
+A delegated child thread supplies work back to the parent, which integrates the result and makes the handoff.

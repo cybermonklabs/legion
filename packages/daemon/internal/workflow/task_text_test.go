@@ -273,7 +273,9 @@ func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *test
 	critic := branchOfferText(t, issue, stored, stepPlace(2))
 	hasPrefix(t, "critic", critic, issueCopy)
 	holds(t, "critic", critic, "Phase: step. Task: b. Step 2 of 4: critic.")
-	holds(t, "critic", critic, "a at `"+pinned+"`.")
+	if want := " a at `" + pinned + "`."; !strings.HasSuffix(critic, want) {
+		t.Fatalf("the critic's input revisions end with an unexpected value: brief %q, want suffix %q", critic, want)
+	}
 	holds(t, "critic", critic, inputReadFetch)
 	holds(t, "critic", critic, inputReadShow)
 	lacks(t, "critic", critic, newer, "legion/LEGION-208.b", "legion working-copy", "workspace add",
@@ -395,20 +397,19 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 				t.Fatal(err)
 			}
 			queued = textEngine().WorkingCopyAtSend(queued, issue.Key, ghrepo.MustParse("acme/widgets"))
-			for _, replay := range []struct{ name, brief string }{{"held", held}, {"queued", queued}} {
-				who := tc.role + " " + replay.name
-				hasPrefix(t, who, replay.brief, issueCopy)
-				holds(t, who, replay.brief, "old title")
-				holds(t, who, replay.brief, tc.opening)
-				holds(t, who, replay.brief, inputReadFetch)
-				holds(t, who, replay.brief, inputReadShow)
-				lacks(t, who, replay.brief, "new title", "legion/LEGION-208.b", "old-head-a", "legion working-copy", "workspace add",
-					"jj git push", "git ls-remote --exit-code origin refs/heads/legion/LEGION-208")
-				beforeOwnerText, ok := strings.CutSuffix(replay.brief, kept)
-				if !ok || !strings.HasSuffix(beforeOwnerText, " a at `head-a`.") {
-					t.Fatalf("the %s brief = %q, want the new input immediately before the unchanged saved suffix %q",
-						who, replay.brief, kept)
-				}
+			if queued != held {
+				t.Fatalf("queued brief differs from the held brief: got %q, want %q", queued, held)
+			}
+			hasPrefix(t, tc.role, held, issueCopy)
+			holds(t, tc.role, held, "old title")
+			holds(t, tc.role, held, tc.opening)
+			holds(t, tc.role, held, inputReadFetch)
+			holds(t, tc.role, held, inputReadShow)
+			lacks(t, tc.role, held, "new title", "legion/LEGION-208.b", "old-head-a", "legion working-copy", "workspace add",
+				"jj git push", "git ls-remote --exit-code origin refs/heads/legion/LEGION-208")
+			beforeOwnerText, ok := strings.CutSuffix(held, kept)
+			if !ok || !strings.HasSuffix(beforeOwnerText, " a at `head-a`.") {
+				t.Fatalf("the held brief = %q, want the new input immediately before the unchanged saved suffix %q", held, kept)
 			}
 			for _, unchanged := range []string{
 				held,
