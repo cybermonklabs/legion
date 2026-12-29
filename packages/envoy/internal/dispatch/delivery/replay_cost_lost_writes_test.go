@@ -229,13 +229,13 @@ func completedWithConclusion(t *testing.T, ctx context.Context, pool *store.Pool
 	return done
 }
 
-// A deploy run's in-progress delivery that finds the run's final jobs stored reads nothing, and
-// claims no receipt: the proof holds only while the store holds it. A re-run then stores attempt
-// 2 running, and GitHub loses attempt 2's completed delivery and job events. A repeat of the
-// attempt-1 delivery reads the run, which GitHub now answers as attempt 2 completed, and its jobs,
-// once each, and stores attempt 2's jobs. Main's repeat stores them too, where the delivery's
-// first read found attempt 1 in progress and claimed only the run's receipt. Once attempt 2's
-// final jobs are stored, a further repeat asks GitHub nothing.
+// A deploy run's in-progress delivery, handled while the run's final jobs are stored, reads the run
+// once, as main's does, and writes no row (UpsertRun keeps the completed row, runNotOlder) and no
+// jobs: it claims the run's receipt (effectRun) alone. A re-run then stores attempt 2 running, and
+// GitHub loses attempt 2's completed delivery and job events. A repeat of the attempt-1 delivery
+// reads the run, which GitHub now answers as attempt 2 completed, and its jobs, once each, and
+// stores attempt 2's jobs, as main's repeat does. Once attempt 2's final jobs are stored, a further
+// repeat asks GitHub nothing.
 //
 // A release whose final-jobs check claimed the delivery's run and jobs receipts (effectRun,
 // effectRunJobs) fails it: its repeat reads nothing, and the run keeps attempt 1's jobs.
@@ -246,17 +246,17 @@ func TestARepeatedDeployDeliveryWritesTheJobsOfALaterAttemptAfterItsFinalProofWa
 	const id = lostWriteLaterAttempt
 	fake := newLostWriteRun(t, id, DeliveryRunKindDeploy)
 	storeFinalAttempt(t, ctx, pool, id, DeliveryRunKindDeploy, 1)
-	if asked := fake.deliver(t, ctx, pool, settings, "attempt-1-in-progress", "in_progress", 1); asked.all != 0 {
-		t.Fatalf("control: the in-progress delivery of attempt 1, whose final jobs are stored, made %v; want none", asked)
+	if asked := fake.deliver(t, ctx, pool, settings, "attempt-1-in-progress", "in_progress", 1); asked.run != 1 || asked.jobs != 0 {
+		t.Fatalf("control: the in-progress delivery of attempt 1, whose final jobs are stored, made %v; want one read of the run, as main's, and none of its jobs", asked)
 	}
 
 	fake.attempt.Store(2)
 	if asked := fake.deliver(t, ctx, pool, settings, "attempt-2-in-progress", "in_progress", 2); asked.run != 1 || asked.jobs != 0 {
 		t.Fatalf("control: attempt 2's in-progress delivery made %v; want one read of the run and none of its jobs", asked)
 	}
-	if stored, err := storedRunJobs(ctx, pool, deliveryRepo, id); err != nil || stored.attempt != 2 || stored.completed != nil || stored.final {
+	if stored, err := storedRunJobs(ctx, pool, deliveryRepo, id); err != nil || stored.attempt != 2 || stored.final || completedWithConclusion(t, ctx, pool, id) {
 		t.Fatalf("control: run %d holds attempt %d, completed %t, final %t (%v); want attempt 2 running with no final jobs",
-			id, stored.attempt, stored.completed != nil, stored.final, err)
+			id, stored.attempt, completedWithConclusion(t, ctx, pool, id), stored.final, err)
 	}
 
 	fake.ended.Store(true)
@@ -270,13 +270,12 @@ func TestARepeatedDeployDeliveryWritesTheJobsOfALaterAttemptAfterItsFinalProofWa
 	}
 }
 
-// A deploy run's in-progress delivery that finds the run's final jobs stored reads nothing, and
-// claims no receipt. A change of the production apply step then makes the stored jobs no longer
-// final (runJobRowUnderOtherProduction): their production job records no apply step. A repeat of
-// the delivery reads the run and its jobs, once each, and stores the production job with the new
-// apply step's result, as main's repeat does where the delivery's first read found the run in
-// progress. Once the jobs are final again under the new settings, a further repeat asks GitHub
-// nothing.
+// A deploy run's in-progress delivery, handled while the run's final jobs are stored, reads the run
+// once, as main's does, and claims the run's receipt alone. A change of the production apply step
+// then makes the stored jobs no longer final (runJobRowUnderOtherProduction): their production job
+// records no apply step. A repeat of the delivery reads the run and its jobs, once each, and
+// stores the production job with the new apply step's result, as main's repeat does. Once the jobs
+// are final again under the new settings, a further repeat asks GitHub nothing.
 //
 // A release whose final-jobs check claimed the delivery's run and jobs receipts fails it: its
 // repeat reads nothing, and the production job keeps no apply step.
@@ -287,8 +286,8 @@ func TestARepeatedDeployDeliveryWritesTheJobsUnderANewApplyStepAfterItsFinalProo
 	const id = lostWriteApplyChange
 	fake := newLostWriteRun(t, id, DeliveryRunKindDeploy)
 	storeFinalAttempt(t, ctx, pool, id, DeliveryRunKindDeploy, 1)
-	if asked := fake.deliver(t, ctx, pool, settings, "apply-in-progress", "in_progress", 1); asked.all != 0 {
-		t.Fatalf("control: the in-progress delivery, whose run's final jobs are stored, made %v; want none", asked)
+	if asked := fake.deliver(t, ctx, pool, settings, "apply-in-progress", "in_progress", 1); asked.run != 1 || asked.jobs != 0 {
+		t.Fatalf("control: the in-progress delivery, whose run's final jobs are stored, made %v; want one read of the run, as main's, and none of its jobs", asked)
 	}
 
 	settings.ProductionApplyStepName = new(lostWriteApplyStep)

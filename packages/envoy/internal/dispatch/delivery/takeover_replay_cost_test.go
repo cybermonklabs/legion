@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -134,13 +135,19 @@ const (
 	replaySentinelMsg = "dispatch delivery: job event with a malformed run_id"
 )
 
+// replayJobStarted and replayJobDone are when attempt 1 of the replay test's final runs started
+// and completed, and when their one job started and completed.
+var replayJobStarted, replayJobDone = time.Date(2026, 12, 28, 23, 0, 0, 0, time.UTC), time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+
 // replayCostGitHub is the fake GitHub of the replay test: two merged pull requests and their
 // commits, #42 labelled a task (outside the population, so its delivery deletes its row) and #44
 // with no task label (its delivery cannot classify it and is left to the reconcile), the workflow
 // runs of the deploy, the pull-request checks and the CI-results workflows, which it answers in
 // progress until completed is set, except the checks run 603, which it answers completed with a
 // jobs listing short of its total (not whole, so the jobs it stores are not final), every run's
-// jobs, and the merge queue's timeline. Any other request is answered 404 and still recorded.
+// jobs, and the merge queue's timeline. It lists each run's one job started and completed when
+// the test stores the final runs' jobs (replayJobStarted, replayJobDone), so a listing of a final
+// run's jobs writes what the store holds. Any other request is answered 404 and still recorded.
 func replayCostGitHub(t *testing.T, completed func() bool) *fakeGitHub {
 	t.Helper()
 	fake := newFakeGitHub(t)
@@ -192,7 +199,7 @@ func replayCostGitHub(t *testing.T, completed func() bool) *fakeGitHub {
 		}
 		mustEncode(t, w, map[string]any{"total_count": total, "jobs": []any{map[string]any{
 			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success",
-			"started_at": stamp, "completed_at": stamp,
+			"started_at": replayJobStarted.Format(time.RFC3339), "completed_at": replayJobDone.Format(time.RFC3339),
 		}}})
 	})
 	fake.handle("POST /graphql", func(w http.ResponseWriter, _ *http.Request) {
@@ -282,7 +289,10 @@ func sentinelsLogged(logs func() []map[string]any) int {
 
 // A take-over that replays every message from a held floor, through the production router of
 // both GitHub durables (startIntakes: the delivery durable and delivery-jobs), spends no GitHub
-// request on work the deliveries it replays already handled, for any caller or credential.
+// request on work the deliveries it replays already handled, for any caller or credential, except
+// the listings of the jobs of each tracked run whose job events it replays, one per run, as main's
+// replay makes them. No stored proof can show that GitHub holds no later attempt of a run, so a
+// job event lists the run's jobs as main's does.
 //
 // The holder before the take-over handles a mix: a merged pull request labelled a task (it costs
 // the pull request and its first commit, and its delivery deletes the row), a merged pull request
@@ -290,48 +300,47 @@ func sentinelsLogged(logs func() []map[string]any) int {
 // reconcile), a pull request entering the merge queue (the window's timeline read), a deploy run
 // and two pull-request-checks runs GitHub answers in progress, a completed pull-request-checks run
 // whose jobs listing is short of its total (its jobs are stored and not final), a CI-results run
-// whose completed event GitHub still answers in progress (its read is pending), an in-progress
-// deploy delivery and a job event of a run whose final jobs are stored, job events of a run not
-// yet tracked and of a tracked running run (whose read stores the run's jobs), and a merge group's
-// checks_requested and destroyed events, which the cancel decides failed and handed off. Then
-// GitHub answers each run completed, and the store takes what other deliveries and the reconcile
-// write between the holders: the untracked run is tracked with its end and its final jobs, and the
-// tracked running run's end and final jobs are stored as its completed delivery writes them (so
-// the replay of each run's job event finds the run's jobs final for the job; a job event of a run
-// that still runs reads the run's jobs on each replay, as main's does), the reconcile stores the
-// end of the first pull-request checks run and its final jobs, the ends and final jobs of the
-// deploy run and of the second checks run are stored as their completed deliveries write them,
-// and the second final run (whose in-progress delivery found its jobs final and read nothing) has
-// a re-run's attempt 2 stored completed with its final jobs. So each workflow delivery that wrote
-// its run's row and no jobs finds its run's jobs final at the replay.
-// Whatever receipts a release wrote for the deliveries whose replay rests on final jobs alone are
-// forgotten, and both durables are created again at the first message, a floor held below
-// everything they handled. The new holder takes both over and replays every message, and one pass
-// of the merge-group cancel runs.
+// whose completed event GitHub still answers in progress (its read is pending), the in-progress
+// deliveries of two runs whose final jobs are stored (each reads the run, GitHub answers it in
+// progress, and UpsertRun keeps the completed row), a job event of the first of them, job events
+// of a run not yet tracked and of a tracked running run (whose read stores the run's jobs), and a
+// merge group's checks_requested and destroyed events, which the cancel decides failed and handed
+// off. Then GitHub answers each run completed, and the store takes what other deliveries and the
+// reconcile write between the holders: the untracked run is tracked with its end and its final
+// jobs, the tracked running run's end and final jobs are stored as its completed delivery writes
+// them, the reconcile stores the end of the first pull-request checks run and its final jobs, the
+// ends and final jobs of the deploy run and of the second checks run are stored as their completed
+// deliveries write them, and the second final run has a re-run's attempt 2 stored completed with
+// its final jobs. So each workflow delivery that wrote its run's row and no jobs finds its run's
+// jobs final at the replay. Both durables are created again at the first message, a floor held
+// below everything they handled. The new holder takes both over and replays every message, and one
+// pass of the merge-group cancel runs.
 //
 // The original deliveries' requests are the control that the fake sees each kind's calls; a
 // fresh destroyed merge group after the replay, whose first pass reads the group's branch, is the
-// control that it sees the cancel's. The replay must make none: comparing the requests by caller
-// and credential, the replay's map is empty.
+// control that it sees the cancel's. The replay must make one listing of the jobs of each of the
+// three runs whose job events it replays, under the caller and credential of the original
+// listing, the installation lookup and token mint of the new holder's client, which the original
+// holder's client made too, and nothing else.
 //
 // Fails at main and at #15816's head (db398218), where the replay reads both merged pull requests
 // again, reads the deploy and both checks runs and then their job pages now they completed, reads
 // the completed checks run and its jobs again, reads both final runs, reads the CI-results run
-// again, reads the jobs of each of the three runs, and reopens the failed and the handed-off merge
-// group events, whose cancel then reads the destroyed group's branch again.
-func TestATakeOverReplaySpendsNoGitHubRequestOnWorkItsDeliveriesHandled(t *testing.T) {
+// again, and reopens the failed and the handed-off merge group events, whose cancel then reads the
+// destroyed group's branch again.
+func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	logs := captureIntakeLogs(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", deliveryRepo)
-	started := time.Date(2026, 12, 28, 23, 0, 0, 0, time.UTC)
+	started := replayJobStarted
 	if err := UpsertRun(ctx, pool, changeTestRun(replayRunning, DeliveryRunKindDeploy, started, started)); err != nil {
 		t.Fatalf("seed the running run %d: %v", replayRunning, err)
 	}
 	// The final runs: attempt 1 completed an hour in, its jobs listed after its end (the final
 	// proof UpsertRunJobs writes).
-	finalAttempt, finalDone := 1, started.Add(time.Hour)
+	finalAttempt, finalDone := 1, replayJobDone
 	success := DeliveryJobConclusionSuccess
 	for _, final := range []int64{replayFinal, replayFinalMoved} {
 		if err := UpsertRun(ctx, pool, DeliveryRun{
@@ -527,6 +536,9 @@ func TestATakeOverReplaySpendsNoGitHubRequestOnWorkItsDeliveriesHandled(t *testi
 		{"the pull-request checks run", http.MethodGet, "/repos/acme/widgets/actions/runs/601"},
 		{"the CI-results run", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d", ciResultsRunID)},
 		{"the running run's jobs", http.MethodGet, "/repos/acme/widgets/actions/runs/501/jobs"},
+		{"the jobs of a run whose final jobs are stored", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d/jobs", replayFinal)},
+		{"a run whose final jobs are stored", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d", replayFinal)},
+		{"the run whose final jobs a re-run replaces", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d", replayFinalMoved)},
 		{"the completed pull-request checks run", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d", replayChecksShort)},
 		{"its short jobs listing", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d/jobs", replayChecksShort)},
 	} {
@@ -549,9 +561,8 @@ func TestATakeOverReplaySpendsNoGitHubRequestOnWorkItsDeliveriesHandled(t *testi
 	stopFirst()
 	completed.Store("runs", true)
 	// The run of the job event the first holder found untracked is tracked once its workflow
-	// deliveries are handled: its completed delivery stores its end and its final jobs. The job
-	// started before the run completed, so the replay of the event finds the run's jobs final for it
-	// (trackedRun.finalBefore).
+	// deliveries are handled: its completed delivery stores its end and its final jobs. The replay
+	// of the event lists the run's jobs once, as main's does.
 	if err := UpsertRun(ctx, pool, DeliveryRun{
 		Repo: deliveryRepo, RunID: replayUntracked, RunAttempt: &finalAttempt, Kind: DeliveryRunKindDeploy,
 		HeadSHA: fmt.Sprintf("%040d", replayUntracked), HeadCommitAt: started, StartedAt: started, CreatedAt: &started,
@@ -567,9 +578,8 @@ func TestATakeOverReplaySpendsNoGitHubRequestOnWorkItsDeliveriesHandled(t *testi
 		t.Fatalf("store the final jobs of run %d: %v", replayUntracked, err)
 	}
 	// The tracked running run's completed delivery, handled between the holders, stores its end and
-	// its final jobs. Its job started before the run completed, so the replay of its job event finds
-	// the run's jobs final for the job (trackedRun.finalBefore). The run has no attempt number, as
-	// the first holder's seed stored it.
+	// its final jobs. The replay of its job event lists the run's jobs once, as main's does. The run
+	// has no attempt number, as the first holder's seed stored it.
 	runningDone := changeTestRun(replayRunning, DeliveryRunKindDeploy, started, started)
 	runningDone.CompletedAt = &finalDone
 	if err := UpsertRun(ctx, pool, runningDone); err != nil {
@@ -603,8 +613,8 @@ func TestATakeOverReplaySpendsNoGitHubRequestOnWorkItsDeliveriesHandled(t *testi
 	}
 	// A re-run of the second final run: attempt 2 is stored completed with its final jobs, as its
 	// completed delivery writes them, with no delivery id. The replay of attempt 1's in-progress
-	// delivery, which found attempt 1's jobs final and read nothing, finds the jobs final for a later
-	// attempt (trackedRun.finalFor).
+	// delivery, which read attempt 1 in progress and wrote its run receipt and no row, finds the jobs
+	// final for a later attempt (trackedRun.finalFor).
 	movedAttempt, movedStart := 2, started.Add(2*time.Hour)
 	movedDone := movedStart.Add(time.Hour)
 	if err := UpsertRun(ctx, pool, DeliveryRun{
@@ -627,13 +637,14 @@ func TestATakeOverReplaySpendsNoGitHubRequestOnWorkItsDeliveriesHandled(t *testi
 		t.Fatalf("control: run %d holds attempt %d with final jobs for attempt %d (%v); want attempt 2 with its final jobs, so its replay tests the final jobs of a later attempt",
 			replayFinalMoved, movedStored, movedFinal, err)
 	}
-	// The deliveries whose replay must rest on final jobs alone (trackedRun.finalFor and
-	// finalBefore, which claim no receipt): the in-progress deliveries of the two final runs, and
-	// the job events of the first final run and of the run tracked between the holders. Whatever
-	// receipts a release wrote for them are forgotten, so the replay's count rests on the store.
-	if _, err := pool.Exec(ctx, `delete from applied_deliveries
-		where delivery_id in ('replay-job-final', 'replay-deploy-final', 'replay-final-moved', 'replay-job-untracked')`); err != nil {
-		t.Fatalf("forget the receipts of the deliveries of runs with final jobs: %v", err)
+	// The in-progress deliveries of the two final runs wrote their runs' receipts (effectRun) and no
+	// jobs, so their replay rests on the final jobs the store holds (trackedRun.finalFor).
+	var runReceipts, jobsReceipts int
+	if err := pool.QueryRow(ctx, `select count(*) filter (where effect = $1), count(*) filter (where effect = $2)
+		from applied_deliveries where delivery_id in ('replay-deploy-final', 'replay-final-moved')`,
+		effectRun, effectRunJobs).Scan(&runReceipts, &jobsReceipts); err != nil || runReceipts != 2 || jobsReceipts != 0 {
+		t.Fatalf("control: the in-progress deliveries of the final runs hold %d run and %d jobs receipts (%v); want 2 and none, so their replay rests on the final jobs",
+			runReceipts, jobsReceipts, err)
 	}
 	// The deploy run's completed delivery, handled between the holders, stores its end and its
 	// final jobs: the replay of its in-progress delivery finds them final.
@@ -707,13 +718,52 @@ func TestATakeOverReplaySpendsNoGitHubRequestOnWorkItsDeliveriesHandled(t *testi
 			t.Fatalf("control: %s did not replay through the stream's last message %d: %+v, %v", durable, last, info, err)
 		}
 	}
-	if len(replayed) != 0 {
+	// What the replay may ask: one listing of the jobs of each run whose job event it replays, under
+	// the caller and credential of the original holder's listing of the running run's jobs, and the
+	// App's requests that make the new holder's client an installation token, each no more often
+	// than the original holder's client made it.
+	var listing replayRequest
+	for _, r := range original {
+		if r.method == http.MethodGet && r.path == "/repos/acme/widgets/actions/runs/501/jobs" {
+			listing = r
+			break
+		}
+	}
+	byApp := func(requests []replayRequest) map[string]int {
+		counts := map[string]int{}
+		for _, r := range requests {
+			if strings.HasPrefix(r.credential, "app ") {
+				counts[r.method+" "+r.path]++
+			}
+		}
+		return counts
+	}
+	originalByApp, wantListed := byApp(original), map[string]int{}
+	for _, run := range []int64{replayUntracked, replayRunning, replayFinal} {
+		wantListed[fmt.Sprintf("/repos/acme/widgets/actions/runs/%d/jobs", run)] = 1
+	}
+	listed, replayedByApp := map[string]int{}, byApp(replayed)
+	var unexpected []string
+	for _, r := range replayed {
+		switch {
+		case strings.HasPrefix(r.credential, "app "):
+			if replayedByApp[r.method+" "+r.path] > originalByApp[r.method+" "+r.path] {
+				unexpected = append(unexpected, r.String())
+			}
+		case r.method == http.MethodGet && wantListed[r.path] > 0 && r.caller == listing.caller && r.credential == listing.credential:
+			listed[r.path]++
+		default:
+			unexpected = append(unexpected, r.String())
+		}
+	}
+	if len(unexpected) != 0 || !maps.Equal(listed, wantListed) {
 		var lines []string
 		for _, r := range replayed {
 			lines = append(lines, r.String())
 		}
-		t.Errorf("the take-over's replay made %d GitHub requests, want none, since every delivery it replayed was handled: by caller / credential %v, against the original deliveries' %v:\n%s",
-			len(replayed), byCallerAndCredential(replayed), byCallerAndCredential(original), strings.Join(lines, "\n"))
+		t.Errorf("the take-over's replay made %d GitHub requests, %d of them beyond main's job listings and the client's token, and listed the jobs %v; want each run's jobs listed once %v as %s / %s, since every other delivery it replayed was handled: by caller / credential %v, against the original deliveries' %v:\n%s",
+			len(replayed), len(unexpected), listed, wantListed, listing.caller, listing.credential,
+			byCallerAndCredential(replayed), byCallerAndCredential(original), strings.Join(lines, "\n"))
 	}
 
 	freshStart := requests.mark()

@@ -115,21 +115,11 @@ func (j *JobIntake) deliver(d *intakeDelivery, message intakeMessage) {
 	j.receive(ctx, envelope.Payload)
 }
 
-// receive schedules a read of the jobs of the run a job event names, as main does, unless the read
-// can add nothing: a run Dispatch does not track costs no GitHub call, and neither does a job of a
-// run whose stored jobs are final, when the job started before the stored attempt completed
-// (trackedRun.finalBefore). A job whose start is unknown, or that started at or after that
-// completion, may be a later attempt's, so it is read. The event claims no receipt: a read lists
-// every job of the run, and no stored row of the event's own job proves the run's other jobs
-// current, so a repeat of the event (a take-over's replay of the stream, or a redelivery) checks
-// the store again and reads the jobs whenever main's repeat would. While its run is still running,
-// each repeat costs one read of the run's jobs per run per burst, as main's does.
 func (j *JobIntake) receive(ctx context.Context, payload string) {
 	var job struct {
-		Kind      string `json:"kind"`
-		Repo      string `json:"repo"`
-		RunID     string `json:"run_id"`
-		StartedAt string `json:"started_at"`
+		Kind  string `json:"kind"`
+		Repo  string `json:"repo"`
+		RunID string `json:"run_id"`
 	}
 	if err := json.Unmarshal([]byte(payload), &job); err != nil || job.Kind != "job" {
 		return
@@ -144,16 +134,12 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 		return
 	}
 	repo := settings.DeployRepo
-	run, err := storedRunJobs(ctx, j.pool, repo, runID)
+	tracked, err := RunTracked(ctx, j.pool, repo, runID)
 	if err != nil {
 		j.tuning.log.Error("dispatch delivery: read whether a job's run is tracked", "repo", repo, "run_id", runID, "error", err)
 		return
 	}
-	var started *time.Time
-	if at, err := time.Parse(time.RFC3339, job.StartedAt); err == nil {
-		started = &at
-	}
-	if !run.tracked || run.finalBefore(started) {
+	if !tracked {
 		return
 	}
 	j.schedule(runKey{repo: repo, runID: runID}, settings.Production())
