@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -558,7 +559,51 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneExceptio
 	return reportedNotice{issue: issue, notice: notice, key: exception.DedupeKey, architect: architect}, true, nil
 }
 
+type noticeAttempts struct {
+	mu   sync.Mutex
+	open map[*noticeAttempt]struct{}
+}
+
+type noticeAttempt struct{ readied []claim.Token }
+
+func (a *noticeAttempts) begin(kind record.OutboxKind) *noticeAttempt {
+	if kind != record.OutboxKindNotice {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.open == nil {
+		a.open = map[*noticeAttempt]struct{}{}
+	}
+	attempt := &noticeAttempt{}
+	a.open[attempt] = struct{}{}
+	return attempt
+}
+
+func (a *noticeAttempts) ready(architects []claim.Token) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for attempt := range a.open {
+		attempt.readied = append(attempt.readied, architects...)
+	}
+}
+
+func (a *noticeAttempts) end(attempt *noticeAttempt) []claim.Token {
+	if attempt == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.open, attempt)
+	return attempt.readied
+}
+
 func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) error {
+	r.noticeAttempts.ready(architects)
+	return r.releaseNotices(ctx, architects...)
+}
+
+func (r *outbox) releaseNotices(ctx context.Context, architects ...claim.Token) error {
 	now := r.now()
 	released := []record.OutboxRow{}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
