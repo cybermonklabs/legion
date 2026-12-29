@@ -178,11 +178,11 @@ type heldAnswerer struct {
 }
 
 func (h *heldAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
-	hits, err := request.Search(ctx, h.searches)
+	found, err := request.Search(ctx, h.searches)
 	if err != nil {
 		return emit(going.Fault(contracts.GoingErrorAnswerFailed))
 	}
-	if _, err := request.Bodies(ctx, hits); err != nil {
+	if _, err := request.Bodies(ctx, found.Hits); err != nil {
 		return emit(going.Fault(contracts.GoingErrorAnswerFailed))
 	}
 	if err := emit(h.first); err != nil {

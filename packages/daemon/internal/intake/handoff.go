@@ -149,7 +149,7 @@ func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 		FilterSubject: listenerwire.LegionHandoffSubject(token, ">"),
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       spec.AckWait,
-	}, false)
+	})
 	if err != nil {
 		names.close()
 		return nil, fmt.Errorf("open the hand-off durable consumer: %w", err)
@@ -180,9 +180,13 @@ func (h *Handoffs) Run(ctx context.Context, handle HandoffHandler) error {
 }
 
 func (h *Handoffs) consume(ctx context.Context, handle HandoffHandler) error {
-	return consumeOwn(ctx, h.consumer, h.names, h.run.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
+	reading, err := consumeOwn(h.consumer, h.names, h.run.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
 		consumeHandoff(ctx, message, metadata, h.run, h.token, handle)
 	})
+	if err != nil {
+		return err
+	}
+	return reading.wait(ctx)
 }
 
 func consumeHandoff(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, token string, handle HandoffHandler) bool {

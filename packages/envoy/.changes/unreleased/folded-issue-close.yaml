@@ -1,0 +1,5 @@
+kind: Added
+body: The proven architect of an issue's current parent can cancel the child by giving `folded_into` and `fold_reason` in an issue PATCH. Dispatch commits the cancellation with the status event and keeps the child's check results.
+time: 2026-12-26T04:16:06Z
+custom:
+    Issue: INFRA-3570

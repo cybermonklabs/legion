@@ -2,12 +2,11 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -26,7 +25,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const otherReader = "a-reader-of-its-own"
+const (
+	otherReader    = "a-reader-of-its-own"
+	captureProject = "CAPTURE"
+)
 
 type ownDeliveriesRig struct {
 	pool   *pgxpool.Pool
@@ -34,11 +36,12 @@ type ownDeliveriesRig struct {
 	stream jetstream.Stream
 	spec   ConsumerSpec
 	logs   *lockedBuffer
+	gaps   chan struct{}
 }
 
 func newOwnDeliveriesRig(t *testing.T, names consumernames.Mode) ownDeliveriesRig {
 	t.Helper()
-	r := ownDeliveriesRig{pool: migratedPool(t), logs: &lockedBuffer{}}
+	r := ownDeliveriesRig{pool: migratedPool(t), logs: &lockedBuffer{}, gaps: make(chan struct{}, 8)}
 	if names == consumernames.ModeFresh {
 		cutover(t, r.pool, consumernames.CutoverDone)
 		r.js, r.stream, _ = freshJetStream(t)
@@ -48,6 +51,11 @@ func newOwnDeliveriesRig(t *testing.T, names consumernames.Mode) ownDeliveriesRi
 		r.spec = consumerSpec(r.logs)
 	}
 	r.spec.AckWait = time.Hour
+	r.spec.HandoffIssue = func(_ context.Context, _ IssueHint, complete func(error)) bool { complete(nil); return true }
+	r.spec.DispatchGap = func() { r.gaps <- struct{}{} }
+	r.spec.ReadDispatchProjectEvent = func(_ context.Context, _ string, id int64) (json.RawMessage, bool, error) {
+		return rankEvent(id), true, nil
+	}
 	if _, err := r.stream.CreateConsumer(testwait.Context(t), jetstream.ConsumerConfig{Durable: otherReader, AckPolicy: jetstream.AckExplicitPolicy, AckWait: time.Hour}); err != nil {
 		t.Fatalf("make %s: %v", otherReader, err)
 	}
@@ -59,79 +67,60 @@ func (r ownDeliveriesRig) hand(t *testing.T, reader jetstream.Consumer, hand fun
 	return hand(t, testnats.Connect(t, r.js.Conn().ConnectedUrl()), notificationStream, reader.CachedInfo().Name, otherReader)
 }
 
-func TestTheIntakeLeavesWhatAnotherConsumerDelivered(t *testing.T) {
-	t.Parallel()
-	for _, names := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		t.Run(fmt.Sprintf("on %s names", names), func(t *testing.T) {
-			t.Parallel()
-			r := newOwnDeliveriesRig(t, names)
-			const anothers, itsOwn = 41, 42
-			publishPullRequest(t, r.js, r.stream, anothers)
-			consumers := openLagConsumers(t, r.js, r.pool, r.spec)
-			lane := laneNamed(t, consumers, githubConsumerName(consumers.spec.Project))
-			handed := r.hand(t, lane.consumer, testforeigndelivery.OnNextPull)
-			var mu sync.Mutex
-			var applied []int
-			runConsumers(t, consumers, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
-				if opened, ok := fact.(PullRequestOpened); ok {
-					mu.Lock()
-					defer mu.Unlock()
-					applied = append(applied, opened.Number)
-				}
-				return Result{}, nil
-			}))
-			handed.Await(t)
-			own := publishPullRequest(t, r.js, r.stream, itsOwn)
-			handed.RequireLeft(t)
-			held := testwait.Until(t, "the intake to let go of its own message", func() ([]uint64, bool) {
-				held := heldSequences(lane.progress)
-				return held, !slices.Contains(held, own.Sequence)
-			})
-			if len(held) != 0 {
-				t.Errorf("the intake still holds %v, want nothing: the first message is another consumer's", held)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if !slices.Equal(applied, []int{itsOwn}) {
-				t.Errorf("the intake applied the pull requests %v, want %d alone", applied, itsOwn)
-			}
-			handed.RequireOneLine(t, r.logs.String())
-		})
-	}
+func rankEvent(id int64) json.RawMessage {
+	return fmt.Appendf(nil, `{"id":%d,"type":"project.updated","project":%q,"seq":%[1]d,"payload":{}}`, id, captureProject)
 }
 
-func TestTheHandoffsLeaveWhatAnotherConsumerDelivered(t *testing.T) {
-	t.Parallel()
+func requireLeavesAnothers(t *testing.T, reader string) {
+	t.Helper()
 	for _, names := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
 		t.Run(fmt.Sprintf("on %s names", names), func(t *testing.T) {
 			t.Parallel()
 			r := newOwnDeliveriesRig(t, names)
-			const reader, anothers, itsOwn = "the hand-overs", 1, 2
+			const anothers, itsOwn = 1, 2
 			r.store(t, reader, anothers, nil)
 			started := r.start(t, reader, testforeigndelivery.OnNextPull)
 			started.handed.Await(t)
 			r.store(t, reader, itsOwn, nil)
-			if got := testwait.Receive(t, "a hand-over", started.applied); got != itsOwn {
-				t.Errorf("the first hand-over applied is %d, want %d: the other is another consumer's", got, itsOwn)
+			if got := testwait.Receive(t, "a message of the reader's own", started.applied); got != itsOwn {
+				t.Errorf("%s applied message %d first, want %d: the other is another consumer's", reader, got, itsOwn)
 			}
 			started.handed.RequireLeft(t)
+			if started.progress != nil {
+				testwait.Until(t, "the intake to hold no message: the first is another consumer's", func() ([]uint64, bool) {
+					held := heldSequences(started.progress)
+					return held, len(held) == 0
+				})
+			}
 			started.handed.RequireOneLine(t, r.logs.String())
 		})
 	}
 }
 
+func TestTheIntakeLeavesWhatAnotherConsumerDelivered(t *testing.T) {
+	t.Parallel()
+	requireLeavesAnothers(t, "the intake")
+}
+
+func TestTheHandoffsLeaveWhatAnotherConsumerDelivered(t *testing.T) {
+	t.Parallel()
+	requireLeavesAnothers(t, "the hand-overs")
+}
+
 type startedReader struct {
-	name    string
-	handed  *testforeigndelivery.Handed
-	applied chan int
-	ended   chan error
+	name     string
+	progress *consumerProgress
+	handed   *testforeigndelivery.Handed
+	applied  chan int
+	ended    chan error
 }
 
 func (r ownDeliveriesRig) store(t *testing.T, reader string, id int, header nats.Header) {
 	t.Helper()
 	message := &nats.Msg{Header: header}
 	if reader == "the intake" {
-		message.Subject, message.Data = fmt.Sprintf("notifications.github.sjawhar.legion.pr.%d", id), pullRequestOpenedEnvelope(t, id)
+		message.Subject = projectEventSubject(captureProject, "project.updated")
+		message.Data = envelopeJSON(t, DispatchEventID(int64(id)), "dispatch", string(rankEvent(int64(id))))
 	} else {
 		session := fmt.Sprintf("ses_%d", id)
 		message.Subject, message.Data = listenerwire.LegionHandoffSubject(captureToken, session), handoffJSON(t, captureToken, session)
@@ -148,16 +137,22 @@ func (r ownDeliveriesRig) start(t *testing.T, reader string, hand func(testing.T
 	t.Cleanup(cancel)
 	if reader == "the intake" {
 		consumers := openLagConsumers(t, r.js, r.pool, r.spec)
-		consumer := laneNamed(t, consumers, githubConsumerName(consumers.spec.Project)).consumer
-		started.name, started.handed = consumer.CachedInfo().Name, r.hand(t, consumer, hand)
-		go func() {
-			started.ended <- consumers.Run(ctx, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
-				if opened, ok := fact.(PullRequestOpened); ok {
-					started.applied <- opened.Number
-				}
-				return Result{}, nil
-			}))
-		}()
+		t.Cleanup(consumers.Close)
+		lane := laneNamed(t, consumers, dispatchConsumerName(r.spec.Project))
+		started.name, started.progress = lane.consumer.CachedInfo().Name, lane.progress
+		if hand != nil {
+			started.handed = r.hand(t, lane.consumer, hand)
+		}
+		handler := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+			if rank, ok := fact.(ProjectUpdated); ok {
+				started.applied <- int(rank.Seq)
+			}
+			return Result{}, nil
+		})
+		if err := consumers.StartDispatch(ctx, handler); err != nil {
+			t.Fatalf("StartDispatch: %v", err)
+		}
+		go func() { started.ended <- consumers.Run(ctx, handler) }()
 		return started
 	}
 	handoffs, err := OpenHandoffs(testwait.Context(t), r.js, testpg.ForProject(r.pool), r.spec)
@@ -264,6 +259,109 @@ func TestADeletedConsumerEndsItsReaderAndIsNotMadeAgain(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestAForeignSequenceIsNoGapAndHidesNone(t *testing.T) {
+	t.Parallel()
+	r := newOwnDeliveriesRig(t, consumernames.ModeFixed)
+	const foreign = "FOREIGN"
+	if _, err := r.js.CreateStream(testwait.Context(t), jetstream.StreamConfig{Name: foreign, Subjects: []string{"foreign"}, FirstSeq: 1000}); err != nil {
+		t.Fatalf("make %s: %v", foreign, err)
+	}
+	if _, err := r.js.CreateConsumer(testwait.Context(t), foreign, jetstream.ConsumerConfig{Durable: otherReader, AckPolicy: jetstream.AckExplicitPolicy}); err != nil {
+		t.Fatalf("make %s on %s: %v", otherReader, foreign, err)
+	}
+	publish(t, r.js, "foreign", []byte("another stream's"))
+	ignored := make(chan struct{}, 1)
+	r.spec.Logger = slog.New(lineHook{Handler: r.spec.Logger.Handler(), line: natsconn.ForeignDeliveryLine, call: func() { ignored <- struct{}{} }})
+	conn := testnats.Connect(t, r.js.Conn().ConnectedUrl())
+	pulls, err := conn.SubscribeSync("$JS.API.CONSUMER.MSG.NEXT." + notificationStream + "." + dispatchConsumerName(r.spec.Project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	loseOne := func() {
+		t.Helper()
+		lost := publish(t, r.js, "notifications.nobody.reads", nil)
+		if err := r.stream.DeleteMsg(testwait.Context(t), lost.Sequence); err != nil {
+			t.Fatalf("delete message %d: %v", lost.Sequence, err)
+		}
+	}
+	started := r.start(t, "the intake", nil)
+	pull, err := pulls.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("wait for the intake's pull: %v", err)
+	}
+	loseOne()
+	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+foreign+"."+otherReader, pull.Reply, []byte(`{"batch":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the intake to ignore the other stream's message", ignored)
+	if len(r.gaps) != 0 {
+		t.Error("the intake reported a gap for the sequence of another stream")
+	}
+	for own := 1; own <= 2; own++ {
+		if own == 2 {
+			loseOne()
+		}
+		r.store(t, "the intake", own, nil)
+		if got := testwait.Receive(t, "a message of the intake's own", started.applied); got != own {
+			t.Fatalf("the intake applied message %d, want %d", got, own)
+		}
+		testwait.Receive(t, fmt.Sprintf("the intake to report the message that is gone before its own message %d", own), r.gaps)
+	}
+}
+
+type stoppedInLookup struct {
+	consumerNaming
+	entered, stopped chan struct{}
+}
+
+func (n stoppedInLookup) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	close(n.entered)
+	<-n.stopped
+	return n.consumerNaming.again(ctx, physical)
+}
+
+func TestAReaderStoppedWhileItLooksItsConsumerUpPullsNoMore(t *testing.T) {
+	t.Parallel()
+	r := newOwnDeliveriesRig(t, consumernames.ModeFixed)
+	reader, err := r.stream.CreateConsumer(testwait.Context(t), jetstream.ConsumerConfig{Durable: "reader", AckPolicy: jetstream.AckExplicitPolicy})
+	if err != nil {
+		t.Fatalf("make the reader's consumer: %v", err)
+	}
+	conn := r.js.Conn()
+	pulls, err := conn.SubscribeSync("$JS.API.CONSUMER.MSG.NEXT." + notificationStream + ".reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := func() int {
+		t.Helper()
+		if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+		sent, _, err := pulls.Pending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sent
+	}
+	r.store(t, "the intake", 1, nats.Header{"Nats-Pin-Id": {"x"}})
+	names := stoppedInLookup{consumerNaming: &fixedNaming{stream: r.stream}, entered: make(chan struct{}), stopped: make(chan struct{})}
+	reading, err := consumeOwn(reader, names, r.spec, func(message jetstream.Msg, _ *jetstream.MsgMetadata) { _ = message.Ack() })
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	testwait.Receive(t, "the reader to look its consumer up", names.entered)
+	before := seen()
+	reading.Stop()
+	close(names.stopped)
+	testwait.Receive(t, "the stopped reader to end", reading.closed)
+	if after := seen(); after != before {
+		t.Fatalf("the reader sent %d pulls after it was stopped, want none", after-before)
 	}
 }
 
