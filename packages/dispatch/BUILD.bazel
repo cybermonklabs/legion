@@ -9,6 +9,7 @@ load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
 load(":e2e/import-closure.bzl", "e2e_import_closure")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
+load(":e2e/transform-cache.bzl", "e2e_transform_cache")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-dist.bzl", "image_web_dist")
 load(":web-test-shards.bzl", "web_test_shard", "web_test_shards")
@@ -693,6 +694,23 @@ filegroup(
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//scripts/e2e/lib:held-port.py",
+    ],
+)
+
+e2e_transform_cache(
+    name = "e2e_layout_transform_cache",
+    testonly = True,
+    srcs = [
+        ":e2e_data",
+        ":e2e_shared_inputs",
+        "//packages/contracts:dist",
+    ] + E2E_LAYOUT_SPECS,
+    env = {"DISPATCH_E2E_LAYOUT_SHARD": "1"},
+    overlays = [API_GENERATED],
+    playwright_args = [
+        "--config=e2e/playwright.config.ts",
+        "--project=chromium-layout",
+        "--reporter=./e2e/failure-reporter.ts,./e2e/shard-reporter.ts",
     ],
 )
 
@@ -1813,7 +1831,7 @@ _LAYOUT_SHARDS = 24
             "--shard=%d/%d" % (shard, _LAYOUT_SHARDS),
             "--project=chromium-layout",
         ],
-        data = _LAYOUT_DATA,
+        data = _LAYOUT_DATA + [":e2e_layout_transform_cache"],
         deadline = 59,
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,

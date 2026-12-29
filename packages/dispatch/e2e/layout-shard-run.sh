@@ -23,6 +23,16 @@ export PLAYWRIGHT_BLOB_OUTPUT_DIR="$out/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
 worker_logs="$out/dispatch-e2e-record/workers"
 mkdir -p "$worker_logs" "$DISPATCH_E2E_LEG_ROWS_DIR"
+transform_cache=$PWD/e2e_layout_transform_cache
+[[ -d $transform_cache ]] || {
+  printf '%s: no compile cache at %s\n' "$0" "$transform_cache" >&2
+  exit 2
+}
+chmod -R u+w -- "$transform_cache"
+export PWTEST_CACHE_DIR=$transform_cache
+PWTEST_CACHE_ROOT=$(cd ../.. && pwd -P)
+export PWTEST_CACHE_ROOT
+held=$(find "$transform_cache" -name '*.js' | wc -l)
 reporters=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts
 junit_env=()
 if [[ -n ${XML_OUTPUT_FILE:-} ]]; then
@@ -34,6 +44,8 @@ status=0
 env "${junit_env[@]}" node node_modules/@playwright/test/cli.js test --config=e2e/playwright.config.ts --workers=5 \
   --reporter="$reporters" --output="$out/test-results" "$@" || status=$?
 printf '%s\n' "$((SECONDS - start))" > "$DISPATCH_E2E_LEG_ROWS_DIR/$leg.seconds"
+compiled=$(($(find "$transform_cache" -name '*.js' | wc -l) - held))
+printf 'Playwright compiled %d sources that :e2e_layout_transform_cache did not hold (it held %d)\n' "$compiled" "$held" >&2
 for log in "$scratch"/dispatch-e2e-run-*/worker-*/log; do
   [[ -d "$log" ]] || continue
   worker=${log%/log}

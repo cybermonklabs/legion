@@ -1389,6 +1389,33 @@ BrowserSelect's coverage Job is kept so that the baseline on INFRA-8839 can be m
 From the historical checkout, `bash e2e/tools/browser-cover/all.sh <sha> <real shards> <out dir>` collects JavaScript and Go coverage of each row, one build Job per shard. `bash e2e/tools/browser-cover/run.sh <sha> <real|stub> <shard> <shards>` runs one shard.
 `python3 e2e/tools/browser-cover/replay.py <coverage dir> e2e/tools/replay/rows.tsv e2e/tools/replay/changes.json <out dir> e2e/tools/replay/defects.json` then finds, for each recorded change, the spec files its paths reach, and the rows and row-seconds those specs hold.
 
+## The layout parts' compile cache
+
+Before Playwright starts a test, its runner compiles the config, the reporters, the specs and every
+module they import with Babel, and keeps each result in its transform cache (`PWTEST_CACHE_DIR`).
+Each layout part runs in its own copy of the tree, so without a shared cache each part compiles
+the same sources again.
+
+`:e2e_layout_transform_cache` (`e2e/transform-cache.bzl`, `e2e/build-transform-cache.sh`) compiles
+them once, in a build action. The action copies the files it declares to their paths from the
+root, as the test runner copies a test's runfiles, publishes the declared Bun install beside them,
+and runs `playwright test --list` with the parts' config, project and custom reporters and
+`DISPATCH_E2E_LAYOUT_SHARD=1`. Listing loads every one of those modules and runs no test. The
+directory it writes is a runfile of each part. `e2e/layout-shard-run.sh` points `PWTEST_CACHE_DIR`
+at the part's writable copy of it, sets `PWTEST_CACHE_ROOT` to the root of the part's tree, and
+logs how many sources Playwright compiled that the directory did not hold.
+
+`patches/playwright@1.64.1.patch` makes the entries serve a tree at another path. With
+`PWTEST_CACHE_ROOT` set, Playwright keys the entry of a file under that directory by the file's
+path from it instead of its absolute path. The entry's name holds the whole SHA-1 hash, not its
+first 7 characters, of the source's content, its path from the root, the Playwright version, the
+Babel plugins and the Node.js version. A source that differs from the one the action compiled has
+an entry of another name, so Playwright compiles it again and never reads the old entry.
+
+The action reads the parts' declared files except the server, the web build and the PostgreSQL
+template, so a change to those runs the parts with the same cache. A change to a source the
+action reads runs the action again.
+
 ## Module-loading timing evidence
 
 `e2e/module-timing.ts`, which `e2e/playwright.config.ts` imports, and `e2e/tools/module-timing-preload.cjs`:

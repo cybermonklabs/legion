@@ -1,3 +1,48 @@
+diff --git a/lib/common/index.js b/lib/common/index.js
+index 3394ce45c2af3a70d50b5ff439a151b5d5e5d9c4..8e89203a98f7ce9030d9573291c1485069ee1aec 100644
+--- a/lib/common/index.js
++++ b/lib/common/index.js
+@@ -81,6 +81,20 @@ var cacheDir = process.env.PWTEST_CACHE_DIR || (() => {
+     return import_path.default.join(import_os.default.tmpdir(), `playwright-transform-cache`);
+   return import_path.default.join(import_os.default.tmpdir(), `playwright-transform-cache-` + process.geteuid?.());
+ })();
++// Patched for the Dispatch layout parts (packages/dispatch/e2e/README.md, "The layout parts'
++// compile cache"): with PWTEST_CACHE_ROOT set, a file under that directory is keyed by its path
++// from it rather than its absolute path, so a cache built in one copy of the tree serves a copy
++// at another path. Such an entry is named by the whole content hash, not its first 7 characters,
++// and the hash also covers the Node.js version, which picks Babel's plugins.
++var cacheRoot = process.env.PWTEST_CACHE_ROOT ? import_path.default.resolve(process.env.PWTEST_CACHE_ROOT) : void 0;
++function cacheKeyPath(filePath) {
++  if (cacheRoot === void 0)
++    return filePath;
++  const relative = import_path.default.relative(cacheRoot, filePath);
++  if (relative === "" || relative === ".." || relative.startsWith(".." + import_path.default.sep) || import_path.default.isAbsolute(relative))
++    return filePath;
++  return relative;
++}
+ var sourceMaps = /* @__PURE__ */ new Map();
+ var memoryCache = /* @__PURE__ */ new Map();
+ var fileDependencies = /* @__PURE__ */ new Map();
+@@ -140,8 +154,8 @@ function getFromCompilationCache(filename, contentHash, moduleUrl) {
+     } catch {
+     }
+   }
+-  const filePathHash = calculateFilePathHash(filename);
+-  const hashPrefix = filePathHash + "_" + contentHash.substring(0, 7);
++  const filePathHash = calculateFilePathHash(cacheKeyPath(filename));
++  const hashPrefix = filePathHash + "_" + (cacheRoot === void 0 ? contentHash.substring(0, 7) : contentHash);
+   const cacheFolderName = filePathHash.substring(0, 2);
+   const cachePath = calculateCachePath(filename, cacheFolderName, hashPrefix);
+   const codePath = cachePath + ".js";
+@@ -1081,7 +1095,7 @@ function transformHook(originalCode, filename, moduleUrl) {
+   return { code, serializedCache: added.serializedCache };
+ }
+ function calculateHash(content, filePath, isModule2, pluginsEpilogue, jsx) {
+-  const hash = import_crypto.default.createHash("sha1").update(isModule2 ? "esm" : "no_esm").update(content).update(filePath).update(version).update(pluginsEpilogue.map((p) => p[0]).join(",")).update(jsx ? JSON.stringify(jsx) : "").digest("hex");
++  const hash = import_crypto.default.createHash("sha1").update(isModule2 ? "esm" : "no_esm").update(content).update(cacheKeyPath(filePath)).update(version).update(pluginsEpilogue.map((p) => p[0]).join(",")).update(jsx ? JSON.stringify(jsx) : "").update(cacheRoot === void 0 ? "" : process.version).digest("hex");
+   return hash;
+ }
+ async function requireOrImport(file) {
 diff --git a/lib/runner/index.js b/lib/runner/index.js
 index 35b52d207c30d3888143315273c35a9bef0d1237..47e96f2b29a36ce5e674199d060bb2d5fc151992 100644
 --- a/lib/runner/index.js
@@ -72,3 +117,48 @@ index 35b52d207c30d3888143315273c35a9bef0d1237..47e96f2b29a36ce5e674199d060bb2d5
      this._checkFinished();
    }
  };
+diff --git a/lib/transform/esmLoader.js b/lib/transform/esmLoader.js
+index 1c394ab578dfe89b8e63183ae225175819380a01..4ea40710cd268496243f1825c3cbe995f228eeea 100644
+--- a/lib/transform/esmLoader.js
++++ b/lib/transform/esmLoader.js
+@@ -4196,6 +4196,20 @@ var cacheDir = process.env.PWTEST_CACHE_DIR || (() => {
+     return import_path.default.join(import_os.default.tmpdir(), `playwright-transform-cache`);
+   return import_path.default.join(import_os.default.tmpdir(), `playwright-transform-cache-` + process.geteuid?.());
+ })();
++// Patched for the Dispatch layout parts (packages/dispatch/e2e/README.md, "The layout parts'
++// compile cache"): with PWTEST_CACHE_ROOT set, a file under that directory is keyed by its path
++// from it rather than its absolute path, so a cache built in one copy of the tree serves a copy
++// at another path. Such an entry is named by the whole content hash, not its first 7 characters,
++// and the hash also covers the Node.js version, which picks Babel's plugins.
++var cacheRoot = process.env.PWTEST_CACHE_ROOT ? import_path.default.resolve(process.env.PWTEST_CACHE_ROOT) : void 0;
++function cacheKeyPath(filePath) {
++  if (cacheRoot === void 0)
++    return filePath;
++  const relative = import_path.default.relative(cacheRoot, filePath);
++  if (relative === "" || relative === ".." || relative.startsWith(".." + import_path.default.sep) || import_path.default.isAbsolute(relative))
++    return filePath;
++  return relative;
++}
+ var sourceMaps = /* @__PURE__ */ new Map();
+ var memoryCache = /* @__PURE__ */ new Map();
+ var fileDependencies = /* @__PURE__ */ new Map();
+@@ -4255,8 +4269,8 @@ function getFromCompilationCache(filename, contentHash, moduleUrl) {
+     } catch {
+     }
+   }
+-  const filePathHash = calculateFilePathHash(filename);
+-  const hashPrefix = filePathHash + "_" + contentHash.substring(0, 7);
++  const filePathHash = calculateFilePathHash(cacheKeyPath(filename));
++  const hashPrefix = filePathHash + "_" + (cacheRoot === void 0 ? contentHash.substring(0, 7) : contentHash);
+   const cacheFolderName = filePathHash.substring(0, 2);
+   const cachePath = calculateCachePath(filename, cacheFolderName, hashPrefix);
+   const codePath = cachePath + ".js";
+@@ -7850,7 +7864,7 @@ function transformHook(originalCode, filename, moduleUrl) {
+   return { code, serializedCache: added.serializedCache };
+ }
+ function calculateHash(content, filePath, isModule2, pluginsEpilogue, jsx) {
+-  const hash = import_crypto5.default.createHash("sha1").update(isModule2 ? "esm" : "no_esm").update(content).update(filePath).update(version).update(pluginsEpilogue.map((p) => p[0]).join(",")).update(jsx ? JSON.stringify(jsx) : "").digest("hex");
++  const hash = import_crypto5.default.createHash("sha1").update(isModule2 ? "esm" : "no_esm").update(content).update(cacheKeyPath(filePath)).update(version).update(pluginsEpilogue.map((p) => p[0]).join(",")).update(jsx ? JSON.stringify(jsx) : "").update(cacheRoot === void 0 ? "" : process.version).digest("hex");
+   return hash;
+ }
+ async function requireOrImport(file) {
