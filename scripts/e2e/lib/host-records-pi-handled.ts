@@ -8,11 +8,12 @@ import { killedAtTheRow, watchForRow } from "./host-records-kill-at-the-row";
 import type { PiHost } from "./host-records-pi-host";
 import { keptNotices, piRows, piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
-import { aged, type Json, jsonl, Refusal, rowText, until } from "./host-records-runtime";
+import { aged, type Json, jsonl, rowText, until, withoutMarks } from "./host-records-runtime";
 import { silentRecords } from "./host-records-unanswered-records";
 
-const STALL_MS = 20_000;
+const STALL_MS = 35_000;
 
+const RECORD_ENTRY = "envoy-host-record";
 const boundaries = [
   { name: "before-effect", rows: 0, completed: false },
   { name: "after-confirmRow", rows: 1, completed: false },
@@ -213,7 +214,22 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
   await scenarios.shown(host, words);
   const { journalId } = await scenarios.committed(host, delivery);
   await scenarios.relay.done(delivery);
+  const { event_id: oldest, source_event_id: source, dedupe_key: key } = JSON.parse(delivery.data);
+  const others = new Map<string, string>(
+    [oldest, source, key]
+      .filter((name) => name !== undefined)
+      .map((name) => [name, name.replace(/[^.]+$/, randomUUID())])
+  );
   await scenarios.restart(host, async () => {
+    let hidden = 0;
+    host.rewriteStopped((entry) => {
+      let line = JSON.stringify(entry);
+      if (entry.customType === RECORD_ENTRY || !line.includes(oldest)) return entry;
+      if (line.includes(words)) hidden += 1;
+      for (const [name, other] of others) line = line.replaceAll(name, other);
+      return JSON.parse(withoutMarks(line));
+    });
+    assert.equal(hidden, 1, "The journal does not hold the one card to hide");
     const recordedAt = Date.now();
     const load = Array.from({ length: 20_001 }, (_, index) => {
       const eventId = randomUUID();
@@ -241,12 +257,14 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
     });
     host.appendStopped(
       Array.from({ length: Math.ceil(load.length / 100) }, (_, batch) => ({
-        customType: "envoy-host-record",
+        customType: RECORD_ENTRY,
         data: { records: load.slice(batch * 100, (batch + 1) * 100) },
       }))
     );
   });
   await scenarios.again(host, delivery, words);
+  await scenarios.relay.done(await scenarios.relay.deliverDirectly(host.id, delivery.data));
+  await scenarios.shown(host, words);
   const fresh = piTag("after-load");
   const next = await scenarios.send(host, fresh);
   await scenarios.shown(host, fresh);
@@ -254,6 +272,24 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
   await scenarios.relay.done(next);
   const kept = (await scenarios.records(host, "completion")).length;
   assert(kept > 20_000, `The session kept ${kept} completions`);
+
+  await scenarios.restart(host, async () => {
+    host.rewriteStopped((entry) =>
+      entry.customType === RECORD_ENTRY && JSON.stringify(entry).includes(oldest)
+        ? {
+            ...entry,
+            data: {
+              ...entry.data,
+              records: entry.data.records.filter(
+                (row: Json) => !JSON.stringify(row).includes(oldest)
+              ),
+            },
+          }
+        : entry
+    );
+  });
+  await scenarios.relay.done(await scenarios.relay.deliverDirectly(host.id, delivery.data));
+  await scenarios.shown(host, words, 2);
 }
 
 export async function twoRoutes(scenarios: PiScenarios, dir: string): Promise<void> {
@@ -302,50 +338,6 @@ export async function twoRoutes(scenarios: PiScenarios, dir: string): Promise<vo
   }
 }
 
-export async function modelWaitsForLine(scenarios: PiScenarios, dir: string): Promise<void> {
-  const { relay, door } = scenarios;
-  if (!scenarios.rig.confirms)
-    throw new Refusal(
-      "outage/database-stall needs an Oh My Pi that confirms a saved line; run outage/database-answers-again on this one"
-    );
-  const host = scenarios.pi(dir, { storage: "sql" });
-  await host.start();
-  const release = await host.holdDatabase();
-  const messages = [piTag("held-first"), piTag("held-second")];
-  const deliveries: Json[] = [];
-  try {
-    for (const words of messages) deliveries.push(await scenarios.send(host, words));
-    const end = Date.now() + 65_000;
-    while (Date.now() < end) {
-      for (const [index, words] of messages.entries()) {
-        relay.assertHeld(deliveries[index]!);
-        assert.equal(
-          door.requests(words).length,
-          0,
-          "The provider was sent a message whose line PostgreSQL does not hold"
-        );
-      }
-      await Bun.sleep(500);
-    }
-    for (const words of messages) assert.equal((await scenarios.rows(host, words)).length, 0);
-    for (const delivery of deliveries)
-      assert(
-        relay.answers(delivery).some((answer) => answer.data === "progress"),
-        "Held work sent no relay progress"
-      );
-  } finally {
-    await release();
-  }
-  for (const [index, words] of messages.entries()) {
-    await scenarios.shown(host, words);
-    await scenarios.committed(host, deliveries[index]!);
-    await relay.done(deliveries[index]!);
-    await until("the provider to get the saved message", () =>
-      door.requests(words).length > 0 ? true : undefined
-    );
-  }
-}
-
 const hour = 3_600_000;
 function age(host: PiHost, id: string, words: string, ms: number): void {
   const older = { rows: 0, records: 0 };
@@ -381,26 +373,52 @@ export async function laterAttempts(scenarios: PiScenarios, dir: string): Promis
 }
 
 /** PostgreSQL saves nothing of the session for a while, and then answers again. */
+/** The store gives no answer from the save of a first message on. Two more come before it answers again. */
 export async function databaseAnswersAgain(scenarios: PiScenarios, dir: string): Promise<void> {
-  const { relay } = scenarios;
+  const { relay, door } = scenarios;
   const host = scenarios.pi(dir, { storage: "sql" });
   await host.start();
   const sent: { words: string; delivery: Json }[] = [];
-  const release = await host.holdDatabase();
+  const send = async (label: string, isPerson = false): Promise<string> => {
+    const words = piTag(label);
+    sent.push({ words, delivery: await scenarios.send(host, words, isPerson) });
+    return words;
+  };
+  const hold = await host.holdSave(["HOST-RECORDS-PI-read-as-the-stall-began-"]);
   try {
-    for (const from of ["session", "person"]) {
-      const words = piTag(`during-the-stall-${from}`);
-      sent.push({ words, delivery: await scenarios.send(host, words, from === "person") });
+    const read = await send("read-as-the-stall-began");
+    await until("PostgreSQL to hold the save of the first message", async () =>
+      (await hold.isHeld()) ? true : undefined
+    );
+    await until("the agent to read the first message", () =>
+      door.requests(read).length > 0 ? true : undefined
+    );
+    const waiting = [
+      await send("during-the-stall-session"),
+      await send("during-the-stall-person", true),
+    ];
+    for (const end = Date.now() + STALL_MS; Date.now() < end; await Bun.sleep(500)) {
+      for (const { delivery } of sent) relay.assertHeld(delivery);
+      for (const words of waiting)
+        assert.equal(
+          door.requests(words).length,
+          0,
+          "The agent got a message while the store gave no answer"
+        );
     }
-    await Bun.sleep(STALL_MS);
-    for (const { words } of sent)
+    for (const { words, delivery } of sent) {
       assert.equal(
         (await scenarios.rows(host, words)).length,
         0,
-        "PostgreSQL saved a message while its row was held, so nothing was stalled"
+        "PostgreSQL saved a message in the stall, so nothing was stalled"
       );
+      assert(
+        relay.answers(delivery).some(({ data }) => data === "progress"),
+        "Envoy did not hear that a message still waits"
+      );
+    }
   } finally {
-    await release();
+    await hold.release();
   }
   for (const { words, delivery } of sent) {
     await scenarios.shown(host, words);
