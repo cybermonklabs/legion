@@ -63,6 +63,7 @@ go_test(
         "commit_id_forms_test.go",
         "commits_test.go",
         "joined_delivery_test.go",
+        "people_notices_test.go",
         "plans_join_test.go",
         "plans_oracle_test.go",
         "plans_signal_test.go",
