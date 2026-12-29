@@ -318,6 +318,7 @@ test("a plan that changed since it was shown marks the changed rows and is appro
     expect(planRowElement(0).textContent).toContain("Changed since the plan");
     expect(planRowElement(0).textContent).toContain("P2");
     expect(planRowElement(2).textContent).not.toContain("Changed since the plan");
+    await tick(600, 100);
     await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
     await flush();
     expect(
@@ -541,37 +542,48 @@ test("↑ from the empty box walks into the ticks, Space ticks, and Escape retur
   }
 });
 
-test("Enter in the empty box waits 600 ms after the plan first shows before it approves, and the button works at once", async () => {
+test("every way to approve waits 600 ms after a plan or a new version of it shows: the box, Approve, a tick and a title box", async () => {
   const bar = openBar();
-  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () =>
-    changePlan(threeRows, { state: "approved" })
+  const moved = [
+    planRow(0, { before: { priority: 2, priority_from: null, resolved_priority: 2 } }),
+    ...threeRows.slice(1),
+  ];
+  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", (body) =>
+    Reflect.get(body as object, "version") === "v1"
+      ? changePlan(moved, { version: "v2" })
+      : changePlan(moved, { state: "approved", version: "v2" })
   );
+  const versions = () =>
+    writes(bar, "PUT", "/api/v2/going-runs/run-1/plan-review").map((body) =>
+      Reflect.get(body as object, "version")
+    );
+  const everyWay = async () => {
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    ticks()[0]?.focus();
+    await bar.user.keyboard("{Enter}");
+    within(runView()).getByRole("textbox", { name: "Title of the new issue in row 2" }).focus();
+    await bar.user.keyboard("{Enter}");
+    box().focus();
+    await bar.user.keyboard("{Enter}");
+    await flush();
+  };
   try {
     await startRun(bar);
     await showPlan(bar, changePlan(threeRows));
-    await bar.user.keyboard("{Enter}");
-    await flush();
-    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/plan-review")).toEqual([]);
+    await everyWay();
+    expect(versions()).toEqual([]);
     await tick(600, 100);
-    await bar.user.keyboard("{Enter}");
-    await flush();
-    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/plan-review")).toHaveLength(1);
-  } finally {
-    bar.restore();
-  }
-});
-
-test("the Approve button approves a plan the moment it shows", async () => {
-  const bar = openBar();
-  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () =>
-    changePlan(threeRows, { state: "approved" })
-  );
-  try {
-    await startRun(bar);
-    await showPlan(bar, changePlan(threeRows));
     await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
     await flush();
-    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/plan-review")).toHaveLength(1);
+    expect(versions()).toEqual(["v1"]);
+    expect(planRowElement(0).textContent).toContain("Changed since the plan");
+    await everyWay();
+    expect(versions()).toEqual(["v1"]);
+    await tick(600, 100);
+    ticks()[0]?.focus();
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(versions()).toEqual(["v1", "v2"]);
   } finally {
     bar.restore();
   }

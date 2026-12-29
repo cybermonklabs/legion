@@ -50,6 +50,7 @@ export const threeRows: readonly PlanRow[] = [
 
 export interface Sent {
   readonly body: unknown;
+  readonly key: string | undefined;
   readonly method: string;
   readonly path: string;
 }
@@ -65,6 +66,7 @@ export interface Bar {
   readonly answers: Map<string, Answer>;
   readonly onClose: Mock<() => void>;
   readonly readFault: { current: unknown };
+  readonly readHold: { current: Promise<void> | undefined };
   readonly reads: string[];
   readonly runs: Map<string, ChangeRun>;
   readonly sent: Sent[];
@@ -95,6 +97,7 @@ export function openBar({
   const runs = new Map<string, ChangeRun>();
   const sent: Sent[] = [];
   const readFault: { current: unknown } = { current: undefined };
+  const readHold: { current: Promise<void> | undefined } = { current: undefined };
   const reads: string[] = [];
   const answers = new Map<string, Answer>([
     [
@@ -141,8 +144,16 @@ export function openBar({
     spyOn(api, "search").mockResolvedValue(searchAnswer([...hits])),
     spyOn(api, "getGoingCapability").mockResolvedValue(capability),
     spyOn(api, "getNewIssueSettings").mockResolvedValue({ label: "", session: "" }),
-    spyOn(api, "send").mockImplementation((async (request: WriteRequest) => {
-      sent.push({ body: request.body, method: request.method, path: request.path });
+    spyOn(api, "send").mockImplementation((async (
+      request: WriteRequest,
+      bounds?: { readonly key?: string }
+    ) => {
+      sent.push({
+        body: request.body,
+        key: bounds?.key,
+        method: request.method,
+        path: request.path,
+      });
       return answer(request.method, request.path, request.body);
     }) as typeof api.send),
     spyOn(api, "get").mockImplementation(((
@@ -153,10 +164,13 @@ export function openBar({
       if (pattern !== RUN_ROUTE) return realGet(pattern, params, ...rest);
       reads.push(params.id ?? "");
       if (readFault.current !== undefined) return Promise.reject(readFault.current);
-      const run = runs.get(params.id ?? "");
-      return run === undefined
-        ? Promise.reject(new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" }))
-        : Promise.resolve(structuredClone(run));
+      const answerRead = () => {
+        const run = runs.get(params.id ?? "");
+        return run === undefined
+          ? Promise.reject(new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" }))
+          : Promise.resolve(structuredClone(run));
+      };
+      return readHold.current === undefined ? answerRead() : readHold.current.then(answerRead);
     }) as typeof api.get),
   ];
   const held = holdStreams();
@@ -181,6 +195,7 @@ export function openBar({
     answers,
     onClose,
     readFault,
+    readHold,
     reads,
     reopen: ({ login, path }: Reopening = {}) => {
       view.unmount();
@@ -204,8 +219,10 @@ export async function flush(): Promise<void> {
   await tick(200, 10);
 }
 
+const BOX_NAMES = /^(Search|Say what to change|Answer, or say what to change)$/u;
+
 export function box(): HTMLTextAreaElement {
-  const found = screen.getByRole("combobox", { name: "Search" });
+  const found = screen.getByRole("combobox", { name: BOX_NAMES });
   if (!(found instanceof HTMLTextAreaElement)) throw new Error("the search box is not a textarea");
   return found;
 }

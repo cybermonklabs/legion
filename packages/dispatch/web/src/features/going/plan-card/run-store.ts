@@ -9,35 +9,61 @@ export interface KeptReview {
 }
 
 export interface KeptRun {
+  readonly draft?: string;
   readonly id: string;
   readonly login: string;
-  readonly path: string;
   readonly review?: KeptReview;
   readonly typed: string;
 }
 
-let kept: KeptRun | undefined;
+const NONE: readonly KeptRun[] = [];
 
-export function keptRun(path: string, login: string | undefined): KeptRun | undefined {
-  return kept !== undefined && kept.path === path && kept.login === login ? kept : undefined;
+let kept: readonly KeptRun[] = NONE;
+
+const listeners = new Set<() => void>();
+
+function told(next: readonly KeptRun[]): void {
+  kept = next;
+  for (const listener of listeners) listener();
+}
+
+function changed(id: string, change: (run: KeptRun) => KeptRun): void {
+  kept = kept.map((run) => (run.id === id ? change(run) : run));
+}
+
+export function subscribeKeptRuns(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function keptRuns(): readonly KeptRun[] {
+  return kept;
+}
+
+export function keptRun(id: string | undefined): KeptRun | undefined {
+  return kept.find((run) => run.id === id);
 }
 
 export function keepRun(run: KeptRun): void {
-  kept = run;
+  told([run, ...kept.filter((one) => one.id !== run.id)]);
 }
 
 export function keptReview(id: string): KeptReview | undefined {
-  return kept?.id === id ? kept.review : undefined;
+  return keptRun(id)?.review;
 }
 
 export function keepReview(id: string, review: KeptReview): void {
-  if (kept?.id === id) kept = { ...kept, review };
+  changed(id, (run) => ({ ...run, review }));
+}
+
+export function keepDraft(id: string, draft: string): void {
+  changed(id, (run) => ({ ...run, draft }));
 }
 
 export function forgetRun(id: string): void {
-  if (kept?.id === id) kept = undefined;
+  if (kept.some((run) => run.id === id)) told(kept.filter((run) => run.id !== id));
 }
 
 export function resetKeptRun(): void {
-  kept = undefined;
+  told(NONE);
 }

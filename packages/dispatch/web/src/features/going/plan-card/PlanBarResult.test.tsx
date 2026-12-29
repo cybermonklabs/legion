@@ -64,6 +64,10 @@ async function undoWith(bar: Bar, answer: UndoAnswer | null, rows = twoDone): Pr
   await flush();
 }
 
+function spoken(): string {
+  return within(runView()).getByRole("status").textContent ?? "";
+}
+
 function header(): string {
   return screen.getByRole("region", { name: "Plan" }).querySelector("header")?.textContent ?? "";
 }
@@ -79,6 +83,7 @@ test("an Undo that kept every value says nothing was undone, and why each value 
       run: "run-1",
     });
     expect(planFoot().textContent).toBe("Nothing undone");
+    expect(spoken()).toBe("Nothing undone");
     expect(header()).toContain("Plan · not undone");
     expect(planRowElement(0).getAttribute("data-plan-mark")).toBe("done");
     expect(planRowElement(0).textContent).toContain(
@@ -103,6 +108,7 @@ test("an Undo that reversed some values counts them", async () => {
       run: "run-1",
     });
     expect(planFoot().textContent).toBe("Undone 1 of 2 changes");
+    expect(spoken()).toBe("Undone 1 of 2 changes");
     expect(header()).toContain("Plan · undone in part");
     expect(planRowElement(0).getAttribute("data-plan-mark")).toBe("undone");
     expect(planRowElement(1).getAttribute("data-plan-mark")).toBe("done");

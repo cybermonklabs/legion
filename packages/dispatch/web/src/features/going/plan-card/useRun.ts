@@ -1,5 +1,5 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { ApiError } from "../../../api/client";
 import { useWrites } from "../../writes/write-store";
@@ -27,7 +27,6 @@ export interface RunLocal {
   readonly approved: ChangePlan | undefined;
   readonly busy: RunBusy | undefined;
   readonly edits: RowEdits;
-  readonly end: { readonly reason: string; readonly state: string } | undefined;
   readonly id: string | undefined;
   readonly note: string | undefined;
   readonly reply: string | undefined;
@@ -42,7 +41,6 @@ function freshLocal(id: string | undefined): RunLocal {
     approved: undefined,
     busy: undefined,
     edits: {},
-    end: undefined,
     id,
     note: undefined,
     reply: undefined,
@@ -52,6 +50,10 @@ function freshLocal(id: string | undefined): RunLocal {
     undo: undefined,
   };
 }
+
+export const PLAN_READ_MS = 600;
+
+const LANDING_READ_MS = 1000;
 
 const NEEDS_SIGN_IN = "RUN_NEEDS_PERSON_CREDENTIAL";
 
@@ -104,17 +106,27 @@ export interface Phase {
   readonly phase: RunPhase;
 }
 
-export function phaseOf(run: ChangeRun | undefined, local: RunLocal, lost = false): Phase {
+const HIDDEN_PLAN: EndWords = {
+  action: "new",
+  continueInDeep: false,
+  noModel: false,
+  text: "Dispatch can no longer show this plan: an item in it was deleted, or you can no longer see it.",
+};
+
+export function phaseOf(run: ChangeRun | undefined): Phase {
   if (run === undefined) return { ended: false, failure: undefined, phase: "working" };
-  const ended = runEnded(run.state) || (local.end !== undefined && !lost);
+  const ended = runEnded(run.state);
   const plan = run.plan;
   if (!ended) {
+    if (run.state === "waiting" && plan === undefined) {
+      return { ended, failure: HIDDEN_PLAN, phase: "failure" };
+    }
     const phase =
       plan?.state === "waiting" ? "review" : plan?.state === "approved" ? "landing" : "working";
     return { ended, failure: undefined, phase };
   }
-  const state = runEnded(run.state) ? run.state : (local.end?.state ?? run.state);
-  const reason = run.stop_reason ?? local.end?.reason ?? "";
+  const state = run.state;
+  const reason = run.stop_reason ?? "";
   const code = reasonCode(reason);
   const made = (plan?.rows ?? []).some((row) => row.state === "done");
   if (plan?.state === "rejected" || (state === "stopped" && code === "PLAN_REJECTED")) {
@@ -165,8 +177,49 @@ export interface Run extends Phase {
   readonly reject: () => void;
   readonly reread: () => void;
   readonly run: ChangeRun | undefined;
+  readonly stop: () => void;
   readonly toggle: (row: number, tick: boolean) => void;
   readonly undoRun: () => void;
+}
+
+function subscribeOnline(listener: () => void): () => void {
+  return onlineManager.subscribe(listener);
+}
+
+function isOnline(): boolean {
+  return onlineManager.isOnline();
+}
+
+export interface RunRead {
+  readonly fresh: boolean;
+  readonly gone: boolean;
+  readonly lost: boolean;
+  readonly run: ChangeRun | undefined;
+}
+
+export function useRunRead(id: string | undefined): RunRead {
+  const read = useQuery({
+    enabled: id !== undefined,
+    gcTime: 0,
+    queryFn: ({ signal }) => readChangeRun(id ?? "", signal),
+    queryKey: ["going-run", id ?? ""],
+    refetchInterval: (query) => {
+      const seen = query.state.data;
+      return seen !== undefined && !runEnded(seen.state) && seen.plan?.state === "approved"
+        ? LANDING_READ_MS
+        : false;
+    },
+    retry: (_count, error) => !runGone(error),
+    retryDelay: reopenDelay,
+  });
+  const online = useSyncExternalStore(subscribeOnline, isOnline);
+  const gone = id !== undefined && read.isError && runGone(read.error);
+  return {
+    fresh: read.isFetchedAfterMount,
+    gone,
+    lost: id !== undefined && !gone && (read.failureCount > 0 || !online),
+    run: id === undefined ? undefined : read.data,
+  };
 }
 
 export function useRun(id: string | undefined, login: string | undefined): Run {
@@ -181,17 +234,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   const patchOf = (forId: string, change: (current: RunLocal) => Partial<RunLocal>) =>
     setLocal((current) => (current.id === forId ? { ...current, ...change(current) } : current));
 
-  const read = useQuery({
-    enabled: id !== undefined,
-    gcTime: 0,
-    queryFn: ({ signal }) => readChangeRun(id ?? "", signal),
-    queryKey: ["going-run", id ?? ""],
-    retry: (_count, error) => !runGone(error),
-    retryDelay: reopenDelay,
-  });
-  const run = id === undefined ? undefined : read.data;
-  const gone = id !== undefined && read.isError && runGone(read.error);
-  const lost = id !== undefined && !gone && read.failureCount > 0;
+  const { fresh, gone, lost, run } = useRunRead(id);
 
   useEffect(() => {
     if (id === undefined) return;
@@ -211,7 +254,6 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
             update(() => ({ reply: event.text }));
             return;
           case "end":
-            update(() => ({ end: { reason: event.reason, state: event.state } }));
             reread();
             return;
           default:
@@ -237,13 +279,23 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     return () => controller.abort();
   }, [id, queryClient]);
 
-  const phase = phaseOf(run, local, lost);
+  const phase = phaseOf(run);
   const plan = run?.plan;
   const rows = plan?.rows ?? [];
   const reread = () => {
     if (id !== undefined)
       void queryClient.invalidateQueries({ exact: true, queryKey: ["going-run", id] });
   };
+  const planKey =
+    id === undefined || plan?.state !== "waiting"
+      ? undefined
+      : `${id}:${plan.plan}:${plan.version}`;
+  const planShown = useRef<{ readonly at: number; readonly key: string } | undefined>(undefined);
+  useEffect(() => {
+    if (planKey !== undefined && planShown.current?.key !== planKey) {
+      planShown.current = { at: Date.now(), key: planKey };
+    }
+  }, [planKey]);
 
   const failedWith = (forId: string, refusal: Refusal) => (error: unknown) => {
     patchOf(forId, () => ({ busy: undefined, note: refusalWords(error, refusal) }));
@@ -283,19 +335,41 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
   const approve = () => {
     if (id === undefined || plan?.state !== "waiting" || local.busy !== undefined) return;
     if (approveHeld(rows, local.ticks, local.edits) !== undefined) return;
+    const shown = planShown.current;
+    if (shown === undefined || shown.key !== planKey || Date.now() - shown.at < PLAN_READ_MS) {
+      return;
+    }
     const shownPlan = plan;
     patchOf(id, () => ({ approved: shownPlan, busy: "approve", note: undefined, stuck: false }));
     reviewChangePlan(writes, id, reviewOf(plan, local.ticks, local.edits)).then(
       (next) => {
-        patchOf(id, () => ({ busy: undefined }));
-        if (next?.state === "waiting") {
+        if (next !== null) {
           queryClient.setQueryData<ChangeRun>(["going-run", id], (old) =>
             old === undefined ? old : { ...old, plan: next }
           );
         }
+        patchOf(id, () => ({ busy: undefined }));
         reread();
       },
       reviewFailed(id, shownPlan, APPROVAL)
+    );
+  };
+
+  const stop = () => {
+    if (id === undefined || phase.ended || local.busy === "stop") return;
+    patchOf(id, () => ({ busy: "stop", note: undefined }));
+    stopChangeRun(id, login).then(
+      () => {
+        patchOf(id, () => ({ busy: undefined }));
+        reread();
+      },
+      (error: unknown) => {
+        patchOf(id, () => ({
+          busy: undefined,
+          note: errorWords(error, "Dispatch did not answer the stop. Press Stop again."),
+        }));
+        reread();
+      }
     );
   };
 
@@ -357,7 +431,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
         patchOf(id, (current) => ({ edits: { ...current.edits, [at]: words } }));
     },
     endBeforeNext,
-    fresh: read.isFetchedAfterMount,
+    fresh,
     gone,
     local,
     lost,
@@ -368,6 +442,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     reject,
     reread,
     run,
+    stop,
     toggle: (at, tick) => {
       if (id !== undefined)
         patchOf(id, (current) => ({ ticks: setTick(rows, current.ticks, at, tick) }));

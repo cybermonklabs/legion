@@ -69,6 +69,7 @@ test("a row unticked and a title edited stay so after the bar closes and opens, 
     expect(
       within(runView()).getByRole<HTMLInputElement>("textbox", { name: NEW_TITLE }).value
     ).toBe("Parse all footnotes");
+    await tick(600, 100);
     await bar.user.click(screen.getByRole("button", { name: "Approve 2 changes" }));
     await flush();
     expect(reviewed(bar)).toEqual([
@@ -246,6 +247,7 @@ test("a refused approval whose plan Dispatch has made again says nothing and sho
     await flush();
     expect(runView().textContent).not.toContain("The plan changed");
     expect(screen.queryByRole("button", { name: "Leave this run" })).toBeNull();
+    await tick(600, 100);
     await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
     await flush();
     expect(reviewed(bar).map((body) => Reflect.get(body as object, "version"))).toEqual([

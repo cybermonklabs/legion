@@ -4,6 +4,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
   type Ref,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -46,7 +47,9 @@ import {
   rowView,
   type ValueChange,
 } from "./plan-rows";
-import type { ChangePlan, PlanRow, UndoAnswer } from "./run-api";
+import type { ChangePlan, ChangeRun, PlanRow, UndoAnswer } from "./run-api";
+import { forgetRun } from "./run-store";
+import { phaseOf, useRunRead } from "./useRun";
 
 export type RunPhase =
   | "working"
@@ -57,7 +60,7 @@ export type RunPhase =
   | "question"
   | "failure";
 
-export type RunBusy = "approve" | "reject" | "undo" | "follow";
+export type RunBusy = "approve" | "reject" | "undo" | "follow" | "stop";
 
 export interface RunAction {
   readonly label: string;
@@ -67,6 +70,7 @@ export interface RunAction {
 export interface RunModel {
   readonly asker: string | undefined;
   readonly busy: RunBusy | undefined;
+  readonly carried: string | undefined;
   readonly changed: ReadonlySet<number>;
   readonly edits: RowEdits;
   readonly ended: boolean;
@@ -698,7 +702,7 @@ export function resultWords(plan: ChangePlan): string {
   return madeWords(plan.rows ?? []);
 }
 
-function undoneWords(rows: readonly PlanRow[], plan: ChangePlan, undo: UndoAnswer): string {
+export function undoneWords(rows: readonly PlanRow[], plan: ChangePlan, undo: UndoAnswer): string {
   switch (undoStateOf(rows, plan, undo)) {
     case "all":
       return "Undone";
@@ -803,7 +807,7 @@ function PlanFoot({
   );
 }
 
-function PlanList({
+export function PlanList({
   model,
   plan,
 }: {
@@ -987,10 +991,24 @@ function RequestHeading({ words }: { readonly words: string }): ReactNode {
   );
 }
 
+export function TurnView({ model }: { readonly model: RunModel }): ReactNode {
+  return (
+    <div className="flex min-w-0 flex-col gap-3" data-plan-earlier="">
+      <RequestHeading words={model.words} />
+      {model.plan === undefined ? null : <PlanList model={model} plan={model.plan} />}
+      {model.note === undefined ? null : (
+        <p className={`min-w-0 text-sm ${dangerText}`}>{model.note}</p>
+      )}
+    </div>
+  );
+}
+
 export function RunView({
+  earlier,
   model,
   viewRef,
 }: {
+  readonly earlier?: ReactNode;
   readonly model: RunModel;
   readonly viewRef: Ref<HTMLDivElement>;
 }): ReactNode {
@@ -1001,8 +1019,14 @@ export function RunView({
       data-testid="plan-run"
       ref={viewRef}
     >
+      {earlier}
       <RequestHeading words={model.words} />
       <Steps model={model} />
+      {model.carried === undefined ? null : (
+        <p className={`text-sm ${inlineWarningText}`} data-plan-carried="">
+          {model.carried}
+        </p>
+      )}
       {plan === undefined ||
       phase === "working" ||
       phase === "question" ||
@@ -1060,19 +1084,45 @@ export function RunView({
 
 const LOST_WORDS = "Lost the connection to Dispatch. Trying again…";
 
-export interface KeptRun {
-  readonly lost: boolean;
-  readonly onOpen: () => void;
-  readonly status: string;
+const KEPT_SHOWN = 3;
+
+const KEPT_LEADS: Readonly<Record<Exclude<RunPhase, "result">, string>> = {
+  failure: "Stopped",
+  landing: "Making the changes",
+  question: "A question for you",
+  rejected: "Nothing changed",
+  review: "Your plan waits",
+  working: "Working on",
+};
+
+function keptLead(run: ChangeRun | undefined): string {
+  if (run === undefined) return "Your request";
+  const { ended, phase } = phaseOf(run);
+  if (phase === "failure" && !ended) return "Your plan cannot be shown";
+  if (phase !== "result") return KEPT_LEADS[phase];
+  return run.plan === undefined ? "Done" : resultWords(run.plan);
 }
 
-export function KeptRunLine({ lost, onOpen, status }: KeptRun): ReactNode {
+export interface KeptLine {
+  readonly id: string;
+  readonly onOpen: () => void;
+  readonly typed: string;
+}
+
+export interface KeptRun {
+  readonly lines: readonly KeptLine[];
+}
+
+function KeptLineItem({ line }: { readonly line: KeptLine }): ReactNode {
   const statusId = useId();
+  const { gone, lost, run } = useRunRead(line.id);
+  useEffect(() => {
+    if (gone) forgetRun(line.id);
+  }, [gone, line.id]);
+  if (gone) return null;
+  const status = `${keptLead(run)}: “${run?.words ?? line.typed}”`;
   return (
-    <div
-      className={`flex min-w-0 items-center gap-2 border-t px-3 py-2 text-sm ${borderDefault} ${surfaceMutedBg}`}
-      data-testid="kept-run"
-    >
+    <li className="flex min-w-0 items-center gap-2 px-3 py-2" data-testid="kept-run">
       <p
         className={`min-w-0 flex-1 truncate ${textSecondaryOnSurface}`}
         id={statusId}
@@ -1081,9 +1131,31 @@ export function KeptRunLine({ lost, onOpen, status }: KeptRun): ReactNode {
         {status}
         {lost ? ` · ${LOST_WORDS}` : ""}
       </p>
-      <Button aria-describedby={statusId} onClick={onOpen} variant="secondary-compact">
+      <Button aria-describedby={statusId} onClick={line.onOpen} variant="secondary-compact">
         Open
       </Button>
+    </li>
+  );
+}
+
+export function KeptRunLine({ lines }: KeptRun): ReactNode {
+  const [all, setAll] = useState(false);
+  const shown = all ? lines : lines.slice(0, KEPT_SHOWN);
+  const more = lines.length - shown.length;
+  return (
+    <div className={`border-t text-sm ${borderDefault} ${surfaceMutedBg}`} data-testid="kept-runs">
+      <ul aria-label="Your runs in this tab" className="min-w-0">
+        {shown.map((line) => (
+          <KeptLineItem key={line.id} line={line} />
+        ))}
+      </ul>
+      {more === 0 ? null : (
+        <div className="px-3 pb-2">
+          <Button onClick={() => setAll(true)} variant="link">
+            {`and ${more} more`}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

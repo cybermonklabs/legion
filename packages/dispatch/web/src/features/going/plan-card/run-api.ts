@@ -32,6 +32,7 @@ export interface RunContext {
 export interface NewRun {
   readonly context: RunContext;
   readonly continues?: string;
+  readonly key: string;
   readonly line: "ask" | "do";
   readonly words: string;
 }
@@ -50,7 +51,7 @@ export function runEnded(state: string | undefined): boolean {
 }
 
 export function startChangeRun(
-  { context, continues, line, words }: NewRun,
+  { context, continues, key, line, words }: NewRun,
   login: string | undefined
 ): Promise<{ readonly id: string }> {
   return api.send(
@@ -60,7 +61,7 @@ export function startChangeRun(
       {},
       { context, line, words, ...(continues === undefined ? {} : { continues }) }
     ),
-    goingBounds(login)
+    { ...goingBounds(login), key }
   );
 }
 
@@ -182,6 +183,7 @@ export async function followChangeRun(
   const path = `/api/v2/going-runs/${encodeURIComponent(id)}/events`;
   let after: string | undefined;
   let fruitless = 0;
+  let last = false;
   while (!signal.aborted) {
     const before = after;
     let finished = false;
@@ -197,7 +199,11 @@ export async function followChangeRun(
       signal,
       after
     );
-    if (finished || signal.aborted || (await ended())) return;
+    if (finished || signal.aborted || last) return;
+    if (await ended()) {
+      last = true;
+      continue;
+    }
     fruitless = after === before ? fruitless + 1 : 0;
     await sleep(reopenDelay(fruitless), signal).catch(() => undefined);
   }

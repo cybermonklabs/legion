@@ -134,16 +134,16 @@ test("a kept run shows only to the person who started it", async () => {
   }
 });
 
-test("a kept run is offered only on the page where it started", async () => {
+test("a kept run is offered on every page of the tab", async () => {
   const bar = openBar();
   try {
     await planSeen(bar);
     bar.reopen({ path: "/projects/DEMO/board" });
     await flush();
-    expect(keptLine()).toBeNull();
+    expect(keptLine()?.textContent).toContain(`Your plan waits: “${ASKED}”`);
     bar.reopen({ path: PAGE });
     await flush();
-    expect(keptLine()).not.toBeNull();
+    expect(keptLine()?.textContent).toContain(`Your plan waits: “${ASKED}”`);
   } finally {
     bar.restore();
   }
