@@ -127,6 +127,17 @@ func TestAPullRequestThatArrivesBeforeItsProjectsRepositoryIDGetsItsIssueOnceThe
 	}
 }
 
+func TestAPullRequestThatArrivesWithoutItsOwnRepositoryIDGetsItsIssueByOneRead(t *testing.T) {
+	t.Parallel()
+	r := newArrivingPullRig(t, deliveryRepo, creditedIssue, "the work")
+	r.recordProjectID(creditedRepository)
+	r.exec(`update project_repository_ids set recorded_at = now() - interval '1 day'`)
+	r.arrive(0)
+	r.want("after an event that carries no id", nil, attributionRuleUncredited, true)
+	r.refresh()
+	r.want("after the refresh", &creditedIssue, AttributionRuleVersion, false)
+}
+
 func TestAPullRequestThatArrivesWithoutItsOwnRepositoryIDIsReadOnce(t *testing.T) {
 	t.Parallel()
 	r := newArrivingPullRig(t, deliveryRepo, creditedIssue, "the work")
@@ -195,7 +206,7 @@ func TestAPullRequestKeepsAnIssueWhoseRepositoryChangesUntilTheNewIDIsRecorded(t
 	r.recordProjectID(creditedRepository)
 	r.exec(`update project_repository_ids set recorded_at = now() - interval '1 day'`)
 	r.arrive(creditedRepository)
-	r.want("before the change", &creditedIssue, AttributionRuleVersion, true)
+	r.want("before the change", &creditedIssue, AttributionRuleVersion, false)
 	r.exec(`update issues set repo = 'acme/gizmos' where key = $1`, creditedIssue)
 	r.branchPass()
 	r.refresh()

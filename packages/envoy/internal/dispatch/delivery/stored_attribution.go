@@ -111,6 +111,7 @@ type storedJudgement struct {
 	followed       *string
 	mover          int
 	unidentified   bool
+	outdated       bool
 }
 
 // keepsIssue answers whether the row keeps the issue it stores because a GitHub repository id was
@@ -292,6 +293,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 				j.locked = false
 				continue
 			}
+			j.outdated = !sameText(j.head.issue, head.issue)
 			j.head.issue, j.head.state, j.head.complete = head.issue, head.state, head.complete
 			if head.source == sourceTaskBinding && head.issue != nil {
 				j.picked = &attributionCandidate{key: *head.issue, source: sourceTaskBinding, rank: rankTaskBinding, held: true}
@@ -399,7 +401,7 @@ func (j storedJudgement) wants() (storedWrite, *string) {
 		if !sameText(j.issue, to) && !j.keepsIssue() {
 			return writeMoveUnheaded, nil
 		}
-	case j.isOwner() && j.head.state == "merged" && !sameText(j.head.issue, to) && !j.keepsIssue():
+	case j.isOwner() && j.head.state == "merged" && !j.outdated && !sameText(j.head.issue, to) && !j.keepsIssue():
 		return writeMoveHead, nil
 	case (j.head.complete || j.head.state == "merged") && !sameText(j.issue, j.head.issue):
 		return writeFollow, j.head.issue
