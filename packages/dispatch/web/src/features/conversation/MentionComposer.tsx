@@ -30,6 +30,7 @@ import {
   isDecisionBlockInBody,
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
+import { dsControlBox } from "../../components/design-controls";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -574,7 +575,7 @@ export function MentionComposer({
   closed = false,
   docked = false,
   finishing = false,
-  frame,
+  frame: callerFrame,
   edit: hostEdit,
   heldSend = false,
   hostDraft,
@@ -681,6 +682,7 @@ export function MentionComposer({
   const hostSeeds = useRef<readonly SeededMention[]>(initial.seeds);
   const [body, setBody] = useState(initial.body);
   const inHeldFoot = useInHeldFoot();
+  const frame = inHeldFoot ? undefined : callerFrame;
   const replySent = useReplySent(body, repliedAt, inHeldFoot);
   const reportBody = useRef(hostDraft?.onChange);
   reportBody.current = hostDraft?.onChange;
@@ -1869,6 +1871,10 @@ function renderComposerAskOptionRow(
   );
 }
 
+const HELD_FOOT_SEND = `${dsControlBox} py-0! font-semibold`;
+const HELD_FOOT_ROW =
+  "flex flex-wrap items-center justify-end gap-x-2 gap-y-1 [&>[role=status]]:order-first [&>p]:order-first [&>p]:mr-auto [&>p]:min-w-0";
+
 function ComposerControls({
   anchor,
   askFields,
@@ -1930,6 +1936,32 @@ function ComposerControls({
     writes,
   } = controls;
   const { upload } = homes;
+  const inHeldFoot = useInHeldFoot();
+  const foot = (
+    <ComposerFoot
+      compact={compact}
+      docked={docked}
+      footId={controls.footId}
+      held={controls.sending}
+      hint={
+        <ComposerSendHint
+          footId={controls.footId}
+          footTone={tones.foot}
+          submitReason={submitReason}
+        />
+      }
+      pills={pills}
+      pillsHold={pillsHold}
+      sendBusy={controls.sendBusy}
+      sendClass={inHeldFoot ? HELD_FOOT_SEND : undefined}
+      sendMark={controls.sendMark}
+      sentTone={controls.replySent ? tones.foot : undefined}
+      submitReason={submitReason}
+      title={title}
+    >
+      {controls.sendState}
+    </ComposerFoot>
+  );
   return (
     <fieldset className={composerFieldsetClass(compact, docked)} {...controls.heldFieldset}>
       {compact || anchor === undefined ? null : (
@@ -1939,7 +1971,7 @@ function ComposerControls({
         cancelReply={cancelReply}
         field={controls.field}
         footTone={tones.foot}
-        replyQuote={replyQuote}
+        replyQuote={inHeldFoot && standing ? false : replyQuote}
         sending={controls.sending}
         standing={standing}
       />
@@ -1985,6 +2017,7 @@ function ComposerControls({
         }
         onPaste={homes.paste}
         onPickerOpenChange={setPickerOpen}
+        placeholder={inHeldFoot && standing ? "Reply" : undefined}
         project={pickerProject}
         readOnly={changed !== undefined || offered !== undefined}
         writing={dispatchWritingBox(box, writes)}
@@ -2006,28 +2039,13 @@ function ComposerControls({
           )}
         </ComposerAskSettings>
       ) : null}
-      <ComposerFoot
-        compact={compact}
-        docked={docked}
-        footId={controls.footId}
-        held={controls.sending}
-        hint={
-          <ComposerSendHint
-            footId={controls.footId}
-            footTone={tones.foot}
-            submitReason={submitReason}
-          />
-        }
-        pills={pills}
-        pillsHold={pillsHold}
-        sendBusy={controls.sendBusy}
-        sendMark={controls.sendMark}
-        sentTone={controls.replySent ? tones.foot : undefined}
-        submitReason={submitReason}
-        title={title}
-      >
-        {controls.sendState}
-      </ComposerFoot>
+      {inHeldFoot ? (
+        <div className={HELD_FOOT_ROW} data-held-foot-send-row="">
+          {foot}
+        </div>
+      ) : (
+        foot
+      )}
     </fieldset>
   );
 }

@@ -373,6 +373,10 @@ for (const kind of ["approval", "decision", "question", "thread"] as const) {
   }) => {
     const card = await openItem(page, WINDOWS[0] as Config, await seedKind(kind, 3));
     await expect(line(card)).toBeVisible();
+    await expect(
+      foot(card).getByRole("textbox").first(),
+      "every kind's box names what it writes"
+    ).toHaveAttribute("placeholder", kind === "thread" ? "Reply" : /\S/);
     await page.waitForLoadState("networkidle");
     await expect(conversation(card), "the form the rule gives").toHaveAttribute(
       "data-foot-conversation",
