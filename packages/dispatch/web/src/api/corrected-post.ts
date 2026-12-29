@@ -624,8 +624,14 @@ function markedReplyBlock(
   if (post.mark.kind === "edited") {
     return { ...block, edited_at: editedAfter(block.edited_at, post.mark.at) };
   }
-  const { deleted_by: _by, text_tree: _tree, ...kept } = block;
-  return { ...kept, ...deletionMarks(post.mark.deletion), removed: true, text: "" };
+  const { deleted_by: _by, occurrence: _occurrence, quote, text_tree: _tree, ...kept } = block;
+  return {
+    ...kept,
+    ...deletionMarks(post.mark.deletion),
+    ...(quote === undefined ? {} : { quote_withheld: true }),
+    removed: true,
+    text: "",
+  };
 }
 
 function markedComment(

@@ -571,7 +571,7 @@ function appendMyAnswers(targets: RefreshTarget[], event: DispatchEvent): void {
 }
 
 function appendPersonPages(targets: RefreshTarget[], event: DispatchEvent): void {
-  if (event.type === "comment.edited" || event.type === "comment.deleted") {
+  if (POST_CORRECTIONS[event.type] === true) {
     targets.push({ queryKey: ["people"] });
   }
 }
@@ -1641,6 +1641,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     targets.push({ queryKey: ["comments", key] });
     appendMovedPostReads(targets, event);
+    appendPersonPages(targets, event);
     appendRepliedBlock(targets, event);
     return targets;
   }
