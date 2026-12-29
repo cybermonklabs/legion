@@ -195,9 +195,9 @@ var checkKinds = map[string]checkClass{
 		clauseReason: "answerMessageDelivery allows an omitted outcome, checks acceptance inline, and writes command_outcome_at with now(); no Go predicate checks stored timestamp coherence",
 	},
 	"message_deliveries.message_deliveries_write_receipt_check": {
-		kind: predicate, reason: "model.WriteReceipts, the values api.acceptDeliveryLocked and api.recordWrittenDelivery write",
+		kind: predicate, reason: "model.WriteReceipts, the values api.acceptDeliveryLocked, api.recordWrittenDelivery and api.settleUnconfirmedReceipt write",
 		rows: writeReceiptRows, unmirroredClause: "write_receipt/write_receipt_at null pairing and non-null accepted_at for a stored receipt",
-		clauseReason: "the accept writes pending, its time and accepted_at in one statement, and a receipt writes written with its time only on an accepted attempt; no Go predicate checks stored timestamp coherence",
+		clauseReason: "the accept writes pending, its time and accepted_at in one statement, and a receipt (written or not_written) or the settling pass (unconfirmed) writes its value with its time only on an accepted attempt; no Go predicate checks stored timestamp coherence",
 	},
 	"message_deliveries.message_deliveries_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"message_deliveries.message_deliveries_urgency_check":      testedIn("api.validMessageUrgency", "api.TestTheCheckRowsAgreeWithValidMessageUrgency"),
@@ -634,7 +634,10 @@ func commandOutcomeRows() []storetest.CheckRow {
 }
 
 func writeReceiptRows() []storetest.CheckRow {
-	receipts := []string{model.WriteReceiptPending, model.WriteReceiptWritten, "", "unknown", "Written", model.WriteReceiptWritten + "\n"}
+	receipts := []string{
+		model.WriteReceiptPending, model.WriteReceiptUnconfirmed, model.WriteReceiptWritten, model.WriteReceiptNotWritten,
+		"", "unknown", "Written", "not written", model.WriteReceiptWritten + "\n",
+	}
 	at := time.Unix(0, 0).UTC()
 	rows := make([]storetest.CheckRow, 0, 4*(len(receipts)+1))
 	for _, receiptAt := range []any{nil, at} {

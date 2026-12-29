@@ -16,6 +16,11 @@ type writtenDeliveryStateInput struct {
 	Actor *model.Actor `json:"actor"`
 }
 
+type notWrittenDeliveryStateInput struct {
+	State string       `json:"state"`
+	Actor *model.Actor `json:"actor"`
+}
+
 const writeReceiptRequired = "required"
 
 func writeReceiptPromise(member *string) (bool, error) {
@@ -36,17 +41,23 @@ func promisedAs(attempt model.MessageDelivery, asked *string) *string {
 }
 
 func (s *server) putWrittenDeliveryV2(w http.ResponseWriter, r *http.Request, messageID string, number int) bool {
-	written, ok := v2BodyArm(r).(writtenDeliveryStateInput)
-	if !ok {
+	var named *model.Actor
+	receipt := model.WriteReceiptWritten
+	switch arm := v2BodyArm(r).(type) {
+	case writtenDeliveryStateInput:
+		named = arm.Actor
+	case notWrittenDeliveryStateInput:
+		named, receipt = arm.Actor, model.WriteReceiptNotWritten
+	default:
 		return false
 	}
-	if actor, ok := s.requireActor(w, r, written.Actor); ok {
-		s.recordWrittenDelivery(w, r, actor, messageID, number)
+	if actor, ok := s.requireActor(w, r, named); ok {
+		s.recordWrittenDelivery(w, r, actor, messageID, number, receipt)
 	}
 	return true
 }
 
-func (s *server) recordWrittenDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, messageID string, number int) {
+func (s *server) recordWrittenDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, messageID string, number int, receipt string) {
 	ctx := r.Context()
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", messageID)
 	if err != nil {
@@ -80,14 +91,14 @@ func (s *server) recordWrittenDelivery(w http.ResponseWriter, r *http.Request, a
 			fmt.Sprintf("no session accepted attempt %d, so none has its row to report", number))
 		return
 	case !attemptIsFor(attempt.SessionID, actor.ID):
-		writeError(w, r, apicode.AcceptForbidden, "only the session that accepted the attempt reports its row written")
+		writeError(w, r, apicode.AcceptForbidden, "only the session that accepted the attempt reports whether its row is written")
 		return
 	}
 	written, err := scanMessageDelivery(tx.QueryRow(ctx, `
 		update message_deliveries set `+model.WriteReceiptStepSQL("$3")+`
 		where message_id = $1 and attempt = $2
 		returning `+messageDeliveryColumns,
-		message.ID, number, model.WriteReceiptWritten,
+		message.ID, number, receipt,
 	))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -108,7 +119,7 @@ func (s *server) recordWrittenDelivery(w http.ResponseWriter, r *http.Request, a
 	}
 	appended, err := s.appendEvent(ctx, tx, messageEvent(message, "message.written", actor, model.MessageWrittenEventPayload{
 		MessageID: message.ID, Attempt: number, SessionID: written.SessionID, Target: messageTarget(message.Target),
-		WriteReceipt: model.WriteReceiptWritten, WriteReceiptAt: *written.WriteReceiptAt,
+		WriteReceipt: receipt, WriteReceiptAt: *written.WriteReceiptAt,
 	}))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

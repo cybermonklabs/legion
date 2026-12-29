@@ -273,12 +273,14 @@ test("message rows and the written event carry a write receipt, and a row reads 
     { write_receipt: null, write_receipt_at: null },
     { write_receipt: "pending", write_receipt_at: "2026-12-01T00:00:01Z" },
     { write_receipt: "written", write_receipt_at: "2026-12-01T00:00:02Z" },
+    { write_receipt: "not_written", write_receipt_at: "2026-12-01T00:00:03Z" },
+    { write_receipt: "unconfirmed", write_receipt_at: "2026-12-01T00:00:04Z" },
   ] as const) {
     const shape = { ...delivery, ...mark };
     expect(MessageDeliverySchema.parse(shape)).toEqual(shape);
   }
   expect(
-    MessageDeliverySchema.safeParse({ ...delivery, write_receipt: "not_written" }).success
+    MessageDeliverySchema.safeParse({ ...delivery, write_receipt: "delivered" }).success
   ).toBe(false);
   const written = {
     message_id: delivery.message_id,
@@ -289,6 +291,10 @@ test("message rows and the written event carry a write receipt, and a row reads 
     write_receipt_at: "2026-12-01T00:00:02Z",
   } as const;
   expect(MessageWrittenEventPayloadSchema.parse(written)).toEqual(written);
+  for (const receipt of ["not_written", "unconfirmed"] as const) {
+    const settled = { ...written, write_receipt: receipt };
+    expect(MessageWrittenEventPayloadSchema.parse(settled)).toEqual(settled);
+  }
   expect(
     MessageWrittenEventPayloadSchema.safeParse({ ...written, body: "not carried" }).success
   ).toBe(false);

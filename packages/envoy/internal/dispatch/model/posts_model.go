@@ -473,7 +473,9 @@ type RenamedVersion struct {
 // WriteReceipt is the receiving session's own word on whether the message is saved in its
 // conversation, and WriteReceiptAt when the database stored its present value. Nil where no
 // receipt was promised, which says nothing either way: WriteReceiptPending once the accepting
-// session promised one, WriteReceiptWritten once it reported the message's row saved.
+// session promised one, WriteReceiptWritten once it reported the message's row saved,
+// WriteReceiptNotWritten once it reported the row not in its conversation, and
+// WriteReceiptUnconfirmed once Dispatch found the session gone with the promise still open.
 type MessageDelivery struct {
 	MessageID      string     `json:"message_id"`
 	Attempt        int        `json:"attempt"`
@@ -498,19 +500,23 @@ type MessageDelivery struct {
 
 // The values of MessageDelivery.WriteReceipt.
 const (
-	WriteReceiptPending = "pending"
-	WriteReceiptWritten = "written"
+	WriteReceiptPending     = "pending"
+	WriteReceiptUnconfirmed = "unconfirmed"
+	WriteReceiptWritten     = "written"
+	WriteReceiptNotWritten  = "not_written"
 )
 
 // WriteReceipts are the values message_deliveries.write_receipt holds.
-var WriteReceipts = []string{WriteReceiptPending, WriteReceiptWritten}
+var WriteReceipts = []string{WriteReceiptPending, WriteReceiptUnconfirmed, WriteReceiptWritten, WriteReceiptNotWritten}
 
 // WriteReceiptStepSQL is the one rule by which a write moves message_deliveries.write_receipt:
 // the assignments of write_receipt and write_receipt_at for an update of that table that proposes
-// the SQL value proposed, a text or null. A receipt only goes forward, from null to pending to
-// written, so a proposal at or below the stored step, null included, leaves both columns as they
-// are, and one above it stores it with the transaction's now(). Two builds that write one attempt
-// during a roll therefore never take a receipt back.
+// the SQL value proposed, a text or null. A receipt only goes forward: from null to pending, from
+// pending to unconfirmed, and from either of those to written or not_written, the session's own
+// word, which nothing replaces. So unconfirmed is the one settled value a later receipt replaces.
+// A proposal at or below the stored step, null included, leaves both columns as they are, and one
+// above it stores it with the transaction's now(). Two builds that write one attempt during a roll
+// therefore never take a receipt back.
 func WriteReceiptStepSQL(proposed string) string {
 	advances := "(" + writeReceiptStep("("+proposed+")::text") + " > " + writeReceiptStep("write_receipt") + ")"
 	return "write_receipt = case when " + advances + " then (" + proposed + ")::text else write_receipt end, " +
@@ -518,7 +524,8 @@ func WriteReceiptStepSQL(proposed string) string {
 }
 
 func writeReceiptStep(value string) string {
-	return "(case " + value + " when '" + WriteReceiptPending + "' then 1 when '" + WriteReceiptWritten + "' then 2 else 0 end)"
+	return "(case " + value + " when '" + WriteReceiptPending + "' then 1 when '" + WriteReceiptUnconfirmed +
+		"' then 2 when '" + WriteReceiptWritten + "' then 3 when '" + WriteReceiptNotWritten + "' then 3 else 0 end)"
 }
 
 const connectedOnlyMark = "connected_only"

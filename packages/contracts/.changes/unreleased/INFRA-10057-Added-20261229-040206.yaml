@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `WRITE_RECEIPTS` adds `unconfirmed` (the session is gone and its promised receipt never came;
+  never read as not delivered) and `not_written` (the session reports the message's row is not in
+  its conversation). The OpenAPI documents describe the `not_written` state of
+  `PUT /api/v2/messages/{id}/deliveries/{attempt}/state` (`NotWrittenDeliveryStateInput`).
+time: 2026-12-29T04:02:06Z
+custom:
+    Issue: INFRA-10057

@@ -36,8 +36,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"ACCEPT_ALREADY_ACCEPTED. {state: written}, from the " +
 			"session that accepted the attempt, records that the message's row is " +
 			"saved in its conversation, never only that its host took it: write_receipt written at write_receipt_at, " +
-			"whether or not the accept promised it, appends message.written, and answers as the accept does; again once " +
-			"written, 200 the same and writes nothing. A receipt for an attempt no session accepted is 409 " +
+			"whether or not the accept promised it, appends message.written, and answers as the accept does. " +
+			"{state: not_written}, from that session too, records that the session found the row not in its " +
+			"conversation, as it ends or as it starts again: write_receipt not_written, the same way. A receipt only goes " +
+			"forward: written and not_written replace pending, or unconfirmed, which Dispatch sets when it finds the " +
+			"session gone with the promise open, and nothing replaces either of them. A receipt that does not move it " +
+			"answers 200 the attempt as stored and writes nothing. A receipt for an attempt no session accepted is 409 " +
 			"WRITE_RECEIPT_UNACCEPTED, and one from another session 403 ACCEPT_FORBIDDEN; a build that predates receipts " +
 			"answers it 400 STATE_INVALID. 400 STATE_INVALID " +
 			"for any other state, 404 MESSAGE_NOT_FOUND, 404 DELIVERY_NOT_FOUND for an attempt the message does not have, " +
@@ -45,8 +49,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.putDeliveryStateV2,
 		Resource: "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
-			"accepted": acceptDeliveryStateInput{},
-			"written":  writtenDeliveryStateInput{},
+			"accepted":    acceptDeliveryStateInput{},
+			"written":     writtenDeliveryStateInput{},
+			"not_written": notWrittenDeliveryStateInput{},
 		}},
 		Shape: routeShape{Status: http.StatusOK, Response: acceptedDelivery{}},
 		Scope: scopeSession,
