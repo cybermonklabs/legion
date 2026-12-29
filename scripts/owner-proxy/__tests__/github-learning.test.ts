@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -13,13 +13,16 @@ const initial = { base, text: base, branch: null, pull: null, reviewers: [], wri
 const first = "dispatch://EX-18/comment/f581f933-7ae9-4515-99d7-bbe7d90edae9";
 const second = "dispatch://EX-21/comment/b117bd3f-1981-4fb9-b2be-218c54932ad9";
 
-const fakeGh = `#!/usr/bin/env bun
-const state = JSON.parse(await Bun.file(process.env.LEARNING_FIXTURE).text());
-const args = process.argv.slice(2);
+const fakeGh = `
+Bun.spawn = (options) => {
+if (options.cmd[0] !== 'gh') throw new Error('Unexpected local command ' + options.cmd[0]);
+const args = options.cmd.slice(1);
+const run = async () => {
+const state = await Bun.file(process.env.LEARNING_FIXTURE).json();
 const route = new URL(args.at(-1), 'https://api.github.example/');
 const path = decodeURIComponent(route.pathname);
 const method = args[args.indexOf('--method') + 1];
-const data = args.includes('--input') ? JSON.parse(await Bun.stdin.text()) : null;
+const data = args.includes('--input') ? JSON.parse(await options.stdin.text()) : null;
 const root = '/repos/example/system';
 let result;
 if (path === root && method === 'GET') result = { default_branch: 'main' };
@@ -45,26 +48,32 @@ else if (path === root + '/pulls/8/requested_reviewers') {
 else if (path === root + '/pulls/8/reviews' && method === 'GET') result = [];
 else if (path === root + '/pulls/8' && method === 'GET') result = state.pull;
 else if (path === root + '/issues/8/timeline' && method === 'GET') result = [{ event: 'closed', actor: { login: state.closer } }];
-if (!result) {
-  console.log('HTTP/2.0 404 Not Found\\n\\n{}');
-  process.exit(1);
-}
+if (!result) return { code: 1, body: 'HTTP/2.0 404 Not Found\\n\\n{}' };
 await Bun.write(process.env.LEARNING_FIXTURE, JSON.stringify(state));
-console.log('HTTP/2.0 200 OK\\n\\n' + JSON.stringify(result));
+return { code: 0, body: 'HTTP/2.0 200 OK\\n\\n' + JSON.stringify(result) };
+};
+const response = run();
+return {
+  stdout: new ReadableStream({
+    async start(controller) {
+      controller.enqueue(new TextEncoder().encode((await response).body));
+      controller.close();
+    },
+  }),
+  stderr: new Response('').body,
+  exited: response.then((value) => value.code),
+};
+};
 `;
 
 test("repeated teaching changes one existing pull request, with both source links and an owner rejection", async () => {
   const dir = await mkdtemp(join(tmpdir(), "owner-proxy-github-learning-"));
   try {
     const fixture = join(dir, "github.json");
-    const executable = join(dir, "gh");
     await writeFile(fixture, JSON.stringify(initial));
-    await writeFile(executable, fakeGh);
-    await chmod(executable, 0o700);
     const env = {
       ...process.env,
       LEARNING_FIXTURE: fixture,
-      PATH: `${dir}:${process.env.PATH ?? ""}`,
       DISPATCH_PUBLIC_URL: "https://decisions.example.test",
     };
     const run = async (code: string) => {
@@ -72,7 +81,7 @@ test("repeated teaching changes one existing pull request, with both source link
         [
           process.execPath,
           "-e",
-          `import { publishGitHub, checkGitHub } from ${JSON.stringify(modulePath)};\n${code}`,
+          `import { publishGitHub, checkGitHub } from ${JSON.stringify(modulePath)};\n${fakeGh}\n${code}`,
         ],
         { env, stdout: "pipe", stderr: "pipe" }
       );
@@ -93,20 +102,30 @@ test("repeated teaching changes one existing pull request, with both source link
       line: "Check both replicas before switching traffic.",
       answerLinks: [first],
     };
-    const publish = (value: object) =>
-      run(
-        `console.log(JSON.stringify(await publishGitHub(${JSON.stringify(destination)},${JSON.stringify(value)},async () => {})))`
-      );
-    const firstReceipt = await publish(lesson);
-    const repeated = {
-      ...lesson,
-      answerLinks: [first, second],
-      previousLine: firstReceipt.publishedLine,
-    };
-    const repeatedReceipt = await publish(repeated);
-    expect(repeatedReceipt.link).toBe(firstReceipt.link);
-    await publish(repeated);
-    const state = JSON.parse(await readFile(fixture, "utf8"));
+    const result = await run(`
+      const destination = ${JSON.stringify(destination)};
+      const lesson = ${JSON.stringify(lesson)};
+      const publish = (value) => publishGitHub(destination, value, async () => {});
+      const firstReceipt = await publish(lesson);
+      const repeated = { ...lesson, answerLinks: ${JSON.stringify([first, second])}, previousLine: firstReceipt.publishedLine };
+      const repeatedReceipt = await publish(repeated);
+      await publish(repeated);
+      const path = process.env.LEARNING_FIXTURE;
+      const state = await Bun.file(path).json();
+      const readReview = () => checkGitHub(repeatedReceipt, lesson.owner);
+      state.pull.state = "closed";
+      state.closer = "different-reviewer";
+      await Bun.write(path, JSON.stringify(state));
+      const unrelatedClosure = (await readReview()).state;
+      state.closer = lesson.owner.github;
+      await Bun.write(path, JSON.stringify(state));
+      const ownerClosure = (await readReview()).state;
+      await publish(repeated);
+      const final = await Bun.file(path).json();
+      console.log(JSON.stringify({ firstReceipt, repeatedReceipt, state, unrelatedClosure, ownerClosure, writesAfterClosure: final.writes }));
+    `);
+    expect(result.repeatedReceipt.link).toBe(result.firstReceipt.link);
+    const state = result.state;
     const learned = state.text
       .split("\n")
       .filter((line: string) => !base.split("\n").includes(line));
@@ -116,19 +135,9 @@ test("repeated teaching changes one existing pull request, with both source link
     expect(state.text.replace(`${learned[0]}\n`, "")).toBe(base);
     expect(state.reviewers).toEqual([lesson.owner.github]);
     expect(state.writes).toBe(2);
-    const readReview = () =>
-      run(
-        `console.log(JSON.stringify(await checkGitHub(${JSON.stringify(repeatedReceipt)},${JSON.stringify(lesson.owner)})))`
-      );
-    state.pull.state = "closed";
-    state.closer = "different-reviewer";
-    await writeFile(fixture, JSON.stringify(state));
-    expect((await readReview()).state).toBe("active");
-    state.closer = lesson.owner.github;
-    await writeFile(fixture, JSON.stringify(state));
-    expect((await readReview()).state).toBe("retired");
-    await publish(repeated);
-    expect(JSON.parse(await readFile(fixture, "utf8")).writes).toBe(2);
+    expect(result.unrelatedClosure).toBe("active");
+    expect(result.ownerClosure).toBe("retired");
+    expect(result.writesAfterClosure).toBe(2);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

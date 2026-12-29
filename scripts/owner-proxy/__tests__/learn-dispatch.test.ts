@@ -1,0 +1,208 @@
+import { expect, test } from "bun:test";
+import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { reportablePrinciples } from "../../../skills/owner-proxy/scripts/lib/learning-records.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+
+const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
+const owner = "owner@example.test";
+const issue = "CASE-2";
+const ask = "861ed017-ac56-4ae6-9b40-65f4da98dd6b";
+const item = `dispatch://${issue}/ask/${ask}`;
+const sourceText = "Keep the old replica until the replacement passes the restore check.";
+const lesson = "Require a restore check before removing the old replica.";
+
+const dispatchFixture = `#!/usr/bin/env bun
+const args = process.argv.slice(2);
+const path = args[args.indexOf('--path') + 1];
+const state = await Bun.file(process.env.T7_DISPATCH_FIXTURE).json();
+const request = new URL(path, 'http://dispatch.fixture.invalid');
+const route = request.pathname;
+let answer;
+if (args[0] !== 'api') throw new Error('Unexpected Dispatch command ' + args[0]);
+if (route === '/api/v1/events/log' && request.searchParams.get('after') === '10') {
+  answer = [{ id: 11, type: 'ask.answered', kind: 'question', project: 'CASE' }];
+} else if (route === '/api/v2/events/11' && request.searchParams.get('assignee') === 'me' && request.searchParams.get('kind') === 'ask') {
+  answer = state;
+} else if (route === '/api/v1/inbox' && request.searchParams.get('kind') === 'ask' && request.searchParams.get('waiting_on') === 'human') {
+  answer = [];
+} else if (route === '/api/v1/asks/' + state.payload.id) {
+  answer = { ask: state.payload };
+} else {
+  throw new Error('Unserved fixture request ' + path);
+}
+console.log(JSON.stringify(answer));
+`;
+
+async function executable(path: string, content: string) {
+  await writeFile(path, content);
+  await chmod(path, 0o700);
+}
+
+test("wake and learn teach from a native Dispatch answer only when the source actor has no token", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-dispatch-fixture-"));
+  try {
+    await symlink(process.execPath, join(dir, "bun"));
+    await Promise.all([
+      executable(join(dir, "dispatch"), dispatchFixture),
+      executable(
+        join(dir, "agent-secrets"),
+        '#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n'
+      ),
+      executable(
+        join(dir, "omp"),
+        `#!/usr/bin/env bun\nconst prompt = await Bun.stdin.text();\nif (!prompt.includes(${JSON.stringify(sourceText)})) throw new Error('Missing evidence from native answer');\nconsole.log(${JSON.stringify(JSON.stringify({ line: lesson }))});\n`
+      ),
+    ]);
+    const now = new Date();
+    const opened = new Date(now.getTime() - 500).toISOString();
+    const answered = now.toISOString();
+    const answer = {
+      id: "fd4ab8db-40b6-4653-abec-64071759f213",
+      user: owner,
+      selected: [],
+      text: sourceText,
+      at: answered,
+    };
+    const tokenAct = {
+      session: "delegated-writer",
+      session_proven: true,
+      token_id: "79b2dd96-1d0f-4a49-922d-be74efed494b",
+    };
+    const previous = {
+      ...answer,
+      id: "0955e090-c6b0-4ddb-ab63-b94a67b7118f",
+      at: opened,
+      text: "Remove the old replica as soon as traffic moves.",
+      act: tokenAct,
+    };
+    for (const variant of ["token", "browser", "correction"] as const) {
+      const delegated = variant === "token";
+      const correcting = variant === "correction";
+      const statePath = join(dir, `${variant}.json`);
+      const ledgerPath = join(dir, `${variant}.md`);
+      const config = join(dir, `${variant}.yaml`);
+      const configText = `owner:\n  email: ${owner}\n  github: example-owner\nmodel: example/model\nledger: ${ledgerPath}\ncredentials:\n  dispatch: FIXTURE_READ\nprinciples:\n  text: Keep the rollout reversible.\nkinds:\n  approvals: off\n  questions: shadow\n  code_owner_reviews: off\n  deployments: off\n`;
+      await writeFile(config, configText);
+      await writeFile(
+        statePath,
+        JSON.stringify({
+          id: 11,
+          type: "ask.answered",
+          project: "CASE",
+          issue_key: issue,
+          created_at: answered,
+          actor: { kind: "user", id: owner, proven: true, ...(delegated && { act: tokenAct }) },
+          payload: {
+            id: ask,
+            kind: "question",
+            issue_key: issue,
+            created_at: opened,
+            edited_at: null,
+            state: "answered",
+            question: "When should the rollout remove the old replica?",
+            answer,
+            ...(correcting && { previous_answer: previous }),
+          },
+        })
+      );
+      const ledger = openLedger(ledgerPath);
+      await ledger.append(
+        newEntry({
+          type: "cursor",
+          kind: "proxy",
+          cursor: 10,
+          actor: "fixture",
+          session: "fixture",
+        })
+      );
+      const confirmed = correcting
+        ? await ledger.append(
+            newEntry({
+              type: "confirmed",
+              kind: "questions",
+              item,
+              project: "CASE",
+              revision: null,
+              mode: "shadow",
+              state: "final",
+              at: opened,
+              session: tokenAct.session,
+              judge_session: tokenAct.session,
+              actor: "agent:fixture",
+              receipt: { answer: previous },
+            })
+          )
+        : undefined;
+      const invoke = async (...args: string[]) => {
+        const child = Bun.spawn([process.execPath, cli, "--config", config, ...args], {
+          stdout: "pipe",
+          stderr: "pipe",
+          env: {
+            PATH: `${dir}:/usr/bin:/bin`,
+            T7_DISPATCH_FIXTURE: statePath,
+            DISPATCH_URL: "http://dispatch.fixture.invalid",
+            OMP_SESSION_ID: "fixture",
+            XDG_STATE_HOME: dir,
+            TMPDIR: dir,
+          },
+        });
+        const [exit, stdout, stderr] = await Promise.all([
+          child.exited,
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ]);
+        if (exit !== 0) throw new Error(`${args[0]} fixture failed: ${stdout}${stderr}`);
+        return JSON.parse(stdout);
+      };
+      const wake = await invoke("wake");
+      expect(wake.cursor).toBe(11);
+      const afterWake = await ledger.readDays();
+      expect(afterWake.find((entry) => entry.type === "handled")).toMatchObject({
+        item,
+        event_id: 11,
+        state: "closed",
+      });
+      const teaching = wake.work.filter((row: { reason: string }) => row.reason === "teach");
+      if (delegated) {
+        expect(teaching).toEqual([]);
+        expect(
+          afterWake.filter(
+            (entry) => entry.type === "owner_answer" || entry.type === "principle_line"
+          )
+        ).toEqual([]);
+      } else {
+        expect(teaching).toHaveLength(1);
+        expect(afterWake.find((entry) => entry.id === teaching[0].entry_id)).toMatchObject({
+          type: "owner_answer",
+          actor: `person:${owner}`,
+          event_id: 11,
+          item,
+          trigger: correcting ? "correction" : "direct",
+          answer: sourceText,
+        });
+        if (confirmed) {
+          expect(afterWake.find((entry) => entry.id === teaching[0].entry_id)).toMatchObject({
+            corrects: confirmed.id,
+            previous_answer: previous,
+          });
+        } else {
+          const learned = await invoke("learn", "--entry", teaching[0].entry_id);
+          expect(learned.destination).toBe("report");
+          expect(reportablePrinciples(await ledger.readDays())).toMatchObject([
+            {
+              line: lesson,
+              answer_link: `${item}#b-${answer.id}`,
+              answer_id: teaching[0].entry_id,
+            },
+          ]);
+        }
+      }
+      expect(await readFile(config, "utf8")).toBe(configText);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 30_000);

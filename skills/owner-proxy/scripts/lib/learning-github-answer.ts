@@ -1,6 +1,5 @@
-import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
-import { effectiveMode, KINDS, type ProxyConfig } from "./config.ts";
+import { effectiveMode, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { stopIsCurrent } from "./judge-work.ts";
@@ -21,41 +20,42 @@ export interface GitHubOwnerDecision {
 }
 
 export function coverHadStopped(
-  contents: string,
+  records: readonly ProxyEntry[],
   decision: Pick<GitHubOwnerDecision, "kind" | "project" | "at">
 ) {
-  if (!/^[A-Z][A-Z0-9]*$/.test(decision.project)) return false;
-  const rows = new Map<string, { at: number; retained: string[] }>();
-  const instant = Date.parse(decision.at);
-  if (!Number.isFinite(instant)) return false;
-  for (const line of contents.trim().split("\n").filter(Boolean)) {
-    let value: Record<string, unknown> | null;
-    try {
-      value = asObject(JSON.parse(line));
-    } catch {
-      return false;
-    }
-    const kind = KINDS.find((candidate) => candidate === value?.kind);
-    const project = value?.project;
-    const at = typeof value?.at === "string" ? Date.parse(value.at) : NaN;
-    const retained = value?.retained_projects ?? [];
+  const projectKey = /^[A-Z][A-Z0-9]*$/;
+  if (!projectKey.test(decision.project)) return false;
+  const eventAt = Date.parse(decision.at);
+  if (!Number.isFinite(eventAt)) return false;
+  const scopes = new Set<string | undefined>();
+  let stopped = false;
+  for (const entry of records) {
+    if (entry.type !== "cover_cutoff" || entry.kind !== decision.kind) continue;
+    const { actor, project, session, retained_projects } = entry;
+    const cutoffAt = Date.parse(entry.at);
+    const retained = retained_projects === undefined ? [] : retained_projects;
     if (
-      !kind ||
-      (project !== null && (typeof project !== "string" || !/^[A-Z][A-Z0-9]*$/.test(project))) ||
-      !Number.isFinite(at) ||
+      actor !== "manual_cover" ||
+      typeof session !== "string" ||
+      !session.trim() ||
+      !Number.isFinite(cutoffAt) ||
+      new Date(cutoffAt).toISOString() !== entry.at ||
+      (project !== undefined && (!projectKey.test(project) || retained_projects !== undefined)) ||
       !Array.isArray(retained) ||
-      !retained.every((key) => typeof key === "string" && /^[A-Z][A-Z0-9]*$/.test(key))
+      !retained.every((key) => typeof key === "string" && projectKey.test(key)) ||
+      scopes.has(project)
     )
       return false;
-    const key = `${kind}:${project ?? ""}`;
-    if (rows.has(key)) return false;
-    rows.set(key, { at, retained });
+    scopes.add(project);
+    if (
+      cutoffAt < eventAt &&
+      (project === decision.project ||
+        (project === undefined && !retained.includes(decision.project)))
+    ) {
+      stopped = true;
+    }
   }
-  const specific = rows.get(`${decision.kind}:${decision.project}`);
-  const owner = rows.get(`${decision.kind}:`);
-  return specific
-    ? specific.at < instant
-    : Boolean(owner && owner.at < instant && !owner.retained.includes(decision.project));
+  return stopped;
 }
 
 export async function recordGitHubLearning(
@@ -80,8 +80,7 @@ export async function recordGitHubLearning(
     records.some((entry) => entry.type === "owner_answer" && entry.link === decision.link)
   )
     return;
-  const cutoffPath = process.env.OWNER_COVER_CUTOFFS;
-  if (!cutoffPath || !coverHadStopped(await readFile(cutoffPath, "utf8"), decision)) return;
+  if (!coverHadStopped(records, decision)) return;
   const sameItem = records.filter(
     (entry) =>
       entry.kind === decision.kind &&
@@ -138,13 +137,10 @@ export async function observeGitHubLearning(
   ledger: Ledger,
   records: ProxyEntry[]
 ) {
-  const cutoffPath = process.env.OWNER_COVER_CUTOFFS;
-  if (!cutoffPath) return;
   const found = records.filter(
     (entry) => entry.type === "decision_observed" && entry.kind === "code_owner_reviews"
   );
   if (!found.length) return;
-  const cutoffs = await readFile(cutoffPath, "utf8");
   for (const entry of found) {
     const decision = asObject(entry.decision);
     const receipt = decision?.receipt;
@@ -161,7 +157,7 @@ export async function observeGitHubLearning(
     if (
       records.some((row) => row.type === "owner_answer" && row.link === receipt) ||
       effectiveMode(config, records, "code_owner_reviews", entry.project) === "off" ||
-      !coverHadStopped(cutoffs, { kind: "code_owner_reviews", project: entry.project, at })
+      !coverHadStopped(records, { kind: "code_owner_reviews", project: entry.project, at })
     )
       continue;
     const match =
