@@ -70,6 +70,19 @@ _EXPIRY_RUNS = [
     "TestMailReadShortlyBeforeItExpiresIsNoLoss",
 ]
 
+_EXPIRY_JOIN = [
+    "TestExpiryJoinDeadWalkerIsReplacedAtItsExistingLease",
+    "TestExpiryJoinLeaseFreeReceiverJudgesItsRunningSession",
+    "TestExpiryJoinLosingTermStopsReadsThroughDeletedNumbers",
+    "TestExpiryJoinNoticeKeepsItsKeyAfterActiveDies",
+    "TestExpiryJoinReceiveTermLostBetweenWindowsStopsPositionQueries",
+    "TestExpiryJoinShutdownWaitsForItsPresenceObserver",
+    "TestExpiryJoinStandbyAsksNoPositionDuringTheActiveFirstPull",
+    "TestExpiryJoinStandbyRegistrationTellsOneLossOnce",
+    "TestExpiryJoinWalkLosesTermBetweenRecipientWindows",
+    "TestExpiryJoinWalkRegainsTermBeforeRecipientWindowReturns",
+]
+
 go_library(
     name = "listener_lib",
     srcs = [
@@ -817,6 +830,7 @@ go_test(
         "expiry_facts_test.go",
         "expiry_forms_test.go",
         "expiry_front_test.go",
+        "expiry_join_live_test.go",
         "expiry_list_test.go",
         "expiry_mark_test.go",
         "expiry_notice_test.go",
@@ -1334,7 +1348,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1844,6 +1858,23 @@ go_test_part(
         "-test.parallel=8",
         "-test.run",
         anchored(_EXPIRY_RUNS),
+    ],
+    services = [],
+    shared = True,
+    tags = [
+        "cpu:4",
+        "resources:memory:5000",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "listener_expiry_join_test",
+    of = "listener_test",
+    args = [
+        "-test.parallel=1",
+        "-test.run",
+        anchored(_EXPIRY_JOIN),
     ],
     services = [],
     shared = True,
