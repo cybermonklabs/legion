@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  NATS session sign-in can require Dispatch's signed access list from the login database on both mail paths.
+  Changed native authority is judged again on the same connection, dependent logins end within the remaining Dispatch contact, and each person's connection records its own member kind.
+time: 2026-12-29T21:15:00Z
+custom:
+  Issue: INFRA-9351

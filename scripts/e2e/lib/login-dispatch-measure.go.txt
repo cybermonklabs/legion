@@ -2,11 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	randv2 "math/rand/v2"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -62,29 +60,10 @@ func (s *followerSide) counts(t *testing.T) followerCounts {
 			if strings.Contains(labels, `read="path"`) && strings.Contains(labels, `result="no_answer"`) {
 				counts.pathNoAnswer += int64(value)
 			}
+			if strings.Contains(labels, `read="project_list"`) && strings.Contains(labels, `result="changed"`) {
+				counts.changed += int64(value)
+			}
 		}
-		if s.source == nil {
-			continue
-		}
-		address, _ := broker.AwaitRecord(t, "follower proof observer", nil)["addr"].(string)
-		if address == "" {
-			t.Fatal("the binding observer names no address")
-		}
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+address+"/counts", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		response, err := brokerHTTP.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var row map[string]int64
-		err = json.NewDecoder(response.Body).Decode(&row)
-		_ = response.Body.Close()
-		if err != nil || response.StatusCode != http.StatusOK {
-			t.Fatalf("binding counts = %d, %v", response.StatusCode, err)
-		}
-		counts.changed += row["list_changed"]
 	}
 	return counts
 }
@@ -101,10 +80,6 @@ func followerDelta(before, after followerCounts) followerCounts {
 	}
 	after.changed -= before.changed
 	after.pathNoAnswer -= before.pathNoAnswer
-	if after.changed != 0 {
-		after.causes["path_try_again"] -= after.changed
-		after.causes["list_changed"] = after.changed
-	}
 	for reason, n := range after.drops {
 		if n != 0 {
 			after.causes["dropped_"+reason] = n
@@ -433,28 +408,17 @@ func followerChanged(t *testing.T, s *followerSide) {
 	t.Helper()
 	for try := 1; try <= 10; try++ {
 		wave, observed := s.stale(t, s.sessions[0])
-		if !observed || wave.causes["list_changed"] != 1 {
+		if !observed || wave.changed != 1 {
 			followerEmit(t, map[string]any{"kind": "changed_attempt", "side": s.name, "try": try, "observed": observed, "causes": wave.causes})
 			continue
 		}
-		if wave.refused != 1 || len(wave.causes) != 1 || wave.changed != 1 {
-			t.Fatalf("a stale path verdict has causes %v, want list_changed alone", wave.causes)
+		if wave.refused != 0 || len(wave.admitted) != 1 || wave.sent != 1 || len(wave.causes) != 0 {
+			t.Fatalf("the changed-list connection admitted %d after %d attempts and %d refusals with causes %v, want admission on the same connection", len(wave.admitted), wave.sent, wave.refused, wave.causes)
 		}
-		before := s.counts(t)
-		connection, sent, err := followerSignIn(t.Context(), s.direct, s.sessions[0])
-		if err != nil {
-			t.Fatalf("the next try after list_changed = %v, want admission", err)
-		}
-		_ = connection.Close()
-		retry := followerWave{admitted: []time.Duration{1}, sent: 1, clients: map[string]int64{}, causes: map[string]int64{}}
-		if !sent {
-			t.Fatal("the next try did not send CONNECT")
-		}
-		s.finishWave(t, before, &retry)
-		followerEmit(t, map[string]any{"kind": "changed_guard", "side": s.name, "try": try, "list_changed": wave.changed, "refused": wave.refused, "causes": wave.causes, "apply_ns": wave.apply.Nanoseconds(), "retry_admitted": true})
+		followerEmit(t, map[string]any{"kind": "changed_guard", "side": s.name, "try": try, "list_changed": wave.changed, "admitted": len(wave.admitted), "attempts": wave.sent, "refused": wave.refused, "causes": wave.causes, "apply_ns": wave.apply.Nanoseconds()})
 		return
 	}
-	t.Fatal("ten controlled races produced no counted list_changed refusal")
+	t.Fatal("ten controlled races produced no counted changed-list retry")
 }
 
 func followerDatabase(t *testing.T) {
