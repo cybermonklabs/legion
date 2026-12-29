@@ -1,10 +1,11 @@
 // A CI-absent fallback is verified, stands and is superseded in the CI record its check reads at
 // the head of an installed parent's pull request whose head is a fork's commit: for a check with no
-// ci_repo, the parent's record where Dispatch's record of the parent holds a fact of the commit, and
-// else the fork's (ciRecordHead). Main named that head by the parent, so it stored such a fallback
-// under the parent; that result keeps its key where the check reads the parent's record, and stands
-// nowhere where it reads the fork's. The results route finds a supersession marked under either key
-// through the same lookup the settler reads.
+// ci_repo, the parent's record where the CI serving's record of the parent holds a fact of the
+// commit (Dispatch's own record knows the commit, or the listener holds a record of the parent's
+// pull request there), and else the fork's (ciRecordHead). Main named that head by the parent, so it
+// stored such a fallback under the parent; that result keeps its key where the check reads the
+// parent's record, and stands nowhere where it reads the fork's. The results route finds a
+// supersession marked under either key through the same lookup the settler reads.
 package api
 
 import (
@@ -46,40 +47,48 @@ func wantParentAbsenceChecks(t *testing.T, r *parentAbsenceRig, when string, wan
 // TestAFallbackOfACheckWithNoCIRepoRecordedAsTheParentsBeforeTheRollKeepsItsKeyWhereTheCheckReadsTheParentsRecord:
 // main named the head of the installed parent's pull request the issue links by the parent, so it
 // stored the tester's CI-absent pass of na, a check with no ci_repo, there with commit_repo the
-// parent. Where Dispatch's record of the parent holds a fact of the commit, na reads the parent's
-// record at the head, as main read it; the result keeps its standing there: the results route, the
-// settler and the gate count it while that record proves the job absent, though the fork's holds a
-// success. A counted failure of the job in the parent's record then supersedes it under the
-// parent's key, as main marked it, and each reader answers the failure. Dispatch's own CI serving
-// only: the listener's serving holds no fact of a parent, so na reads the fork's record there.
+// parent. Where the CI serving's record of the parent holds a fact of the commit, na reads the
+// parent's record at the head, as main read it; the result keeps its standing there: the results
+// route, the settler and the gate count it while that record proves the job absent, though the
+// fork's holds a success. A counted failure of the job in the parent's record then supersedes it
+// under the parent's key, as main marked it, and each reader answers the failure. In both CI
+// servings: Dispatch's own, whose record of the parent knows the commit, and the listener's before
+// the switch, which holds a record of the parent's pull request at the head.
 //
 // Control: nf, whose fallback names the fork, counts and is superseded alike.
 //
 // Mutants: the settler does not carry the result to the fork (M-SettlerRecordKeyNotCarried); the
 // results route carries only under a parent's ci_repo (M-RouteCarriesOnlyUnderAScope); the
-// supersession is marked under the fork's key alone (M-SupersededUnderTheForkAlone).
+// supersession is marked under the fork's key alone (M-SupersededUnderTheForkAlone); the results
+// route asks no parent's listener record for a fact (M-RouteListenerFactUnread); the settler does not
+// (M-SettlerListenerFactUnread).
 func TestAFallbackOfACheckWithNoCIRepoRecordedAsTheParentsBeforeTheRollKeepsItsKeyWhereTheCheckReadsTheParentsRecord(t *testing.T) {
 	t.Parallel()
-	r := newParentAbsenceRigOf(t, false, parentAbsenceNoRepoChecks, true, true)
-	id := storedParentAbsence(t, r.checkStatesRig, "na", eachHeadH1, matrixParent)
-	control := storedParentAbsence(t, r.checkStatesRig, "nf", eachHeadH1, matrixFork)
-	wantParentAbsenceChecks(t, r, "while the parent's record holds no run of the job",
-		map[string]matrixAnswers{"na": parentAbsenceCounted, "nf": parentAbsenceCounted})
+	for _, mode := range parentAbsenceModes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			r := newParentAbsenceRigOf(t, mode.listener, parentAbsenceNoRepoChecks, true, true)
+			id := storedParentAbsence(t, r.checkStatesRig, "na", eachHeadH1, matrixParent)
+			control := storedParentAbsence(t, r.checkStatesRig, "nf", eachHeadH1, matrixFork)
+			wantParentAbsenceChecks(t, r, "while the parent's record holds no run of the job",
+				map[string]matrixAnswers{"na": parentAbsenceCounted, "nf": parentAbsenceCounted})
 
-	r.failParent()
-	wantParentAbsenceChecks(t, r, "after the parent's counted failure",
-		map[string]matrixAnswers{"na": parentAbsenceFailed, "nf": parentAbsenceFailed})
-	wantParentAbsenceSuperseded(t, r, id)
-	wantParentAbsenceSuperseded(t, r, control)
+			r.failParent()
+			wantParentAbsenceChecks(t, r, "after the parent's counted failure",
+				map[string]matrixAnswers{"na": parentAbsenceFailed, "nf": parentAbsenceFailed})
+			wantParentAbsenceSuperseded(t, r, id)
+			wantParentAbsenceSuperseded(t, r, control)
+		})
+	}
 }
 
 // TestAFallbackOfACheckWithNoCIRepoRecordedAsTheParentsBeforeTheRollStandsNowhereWhereTheCheckReadsTheForksRecord:
-// where na, a check with no ci_repo, reads the fork's CI record at the head (Dispatch's record of the
-// parent holds no fact of the commit, or the listener's serving reads the fork's), the tester's
-// CI-absent pass main stored there under the parent stands at no reader, though the fork's record
-// proves the job absent: Dispatch never verified the absence in the record na reads, and main
-// counted a fallback only under the repository whose record it read (results_ci.go:293 and
-// check_states_ci.go:137 at ffe6ad47).
+// where na, a check with no ci_repo, reads the fork's CI record at the head (the CI serving's record
+// of the parent holds no fact of the commit: Dispatch's own record does not know it, or the listener
+// holds no record of the parent's pull request there), the tester's CI-absent pass main stored there
+// under the parent stands at no reader, though the fork's record proves the job absent: Dispatch
+// never verified the absence in the record na reads, and main counted a fallback only under the
+// repository whose record it read (results_ci.go:293 and check_states_ci.go:137 at ffe6ad47).
 //
 // Control: nf, whose fallback names the fork, counts at every reader.
 //
@@ -90,7 +99,7 @@ func TestAFallbackOfACheckWithNoCIRepoRecordedAsTheParentsBeforeTheRollStandsNow
 	for _, mode := range parentAbsenceModes {
 		t.Run(mode.name, func(t *testing.T) {
 			t.Parallel()
-			r := newParentAbsenceRigOf(t, mode.listener, parentAbsenceNoRepoChecks, mode.listener, false)
+			r := newParentAbsenceRigOf(t, mode.listener, parentAbsenceNoRepoChecks, false, false)
 			storedParentAbsence(t, r.checkStatesRig, "na", eachHeadH1, matrixParent)
 			storedParentAbsence(t, r.checkStatesRig, "nf", eachHeadH1, matrixFork)
 			wantParentAbsenceChecks(t, r, "while the fork's record proves the job absent",
@@ -101,55 +110,60 @@ func TestAFallbackOfACheckWithNoCIRepoRecordedAsTheParentsBeforeTheRollStandsNow
 
 // TestAFallbackOfACheckWithNoCIRepoAtAnInstalledParentsHeadIsVerifiedInTheRecordTheCheckReads: the
 // tester's pass of na, a check with no ci_repo, at the head of the installed parent's pull request
-// is verified in the CI record na reads there. In Dispatch's own serving, whose record of the parent
-// holds a fact of the commit, that is the parent's record: it proves the job absent, so the pass is
-// written, CI-absent under the fork, though the fork's record holds a success; every reader counts
-// it, a counted failure in the parent's record supersedes it, and a new pass is refused.
+// is verified in the CI record na reads there. Where the CI serving's record of the parent holds a
+// fact of the commit, that is the parent's record, as main read it: it proves the job absent, so
+// the pass is written, CI-absent under the fork, though the fork's record holds a success; every
+// reader counts it, a counted failure in the parent's record supersedes it, and a new pass is
+// refused. In both CI servings.
 //
-// Control: in the listener's serving na reads the fork's record, whose success refuses the pass.
+// Control: where the parent's record holds no fact of the commit, na reads the fork's record, whose
+// success refuses the pass.
 //
 // Mutants: the writer reads the commit repository's record alone (M-WriterReadsTheCommitRecord), or
-// asks no parent for a fact of the commit (M-WriterAsksNoParentForAFact).
+// asks no parent for a fact of the commit (M-WriterAsksNoParentForAFact), or asks no parent's
+// listener record for one (M-WriterListenerFactUnread).
 func TestAFallbackOfACheckWithNoCIRepoAtAnInstalledParentsHeadIsVerifiedInTheRecordTheCheckReads(t *testing.T) {
 	t.Parallel()
-	t.Run("event", func(t *testing.T) {
-		t.Parallel()
-		r := newParentAbsenceRigOf(t, false, parentAbsenceNoRepoChecks, true, true)
-		response := r.recordFallbackOf(t, "na")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("the tester's pass where the parent's record, which na reads, proves the job absent: status=%d body=%s, want 201",
-				response.Code, response.Body.String())
-		}
-		id := decodeBody[recordedResult](t, response).Result.ID
-		var repo *string
-		var absent bool
-		if err := r.database.Pool.QueryRow(t.Context(), `select commit_repo, ci_absent from check_results where id = $1::uuid`, id).
-			Scan(&repo, &absent); err != nil {
-			t.Fatalf("read result %s: %v", id, err)
-		}
-		if repo == nil || *repo != matrixFork || !absent {
-			t.Errorf("result %s is stored with commit_repo %v and ci_absent %t, want %q and true", id, repo, absent, matrixFork)
-		}
-		wantParentAbsenceChecks(t, r, "while the parent's record holds no run of the job", map[string]matrixAnswers{"na": parentAbsenceCounted})
+	for _, mode := range parentAbsenceModes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			r := newParentAbsenceRigOf(t, mode.listener, parentAbsenceNoRepoChecks, true, true)
+			response := r.recordFallbackOf(t, "na")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("the tester's pass where the parent's record, which na reads, proves the job absent: status=%d body=%s, want 201",
+					response.Code, response.Body.String())
+			}
+			id := decodeBody[recordedResult](t, response).Result.ID
+			var repo *string
+			var absent bool
+			if err := r.database.Pool.QueryRow(t.Context(), `select commit_repo, ci_absent from check_results where id = $1::uuid`, id).
+				Scan(&repo, &absent); err != nil {
+				t.Fatalf("read result %s: %v", id, err)
+			}
+			if repo == nil || *repo != matrixFork || !absent {
+				t.Errorf("result %s is stored with commit_repo %v and ci_absent %t, want %q and true", id, repo, absent, matrixFork)
+			}
+			wantParentAbsenceChecks(t, r, "while the parent's record holds no run of the job", map[string]matrixAnswers{"na": parentAbsenceCounted})
 
-		r.failParent()
-		wantParentAbsenceChecks(t, r, "after the parent's counted failure", map[string]matrixAnswers{"na": parentAbsenceFailed})
-		wantParentAbsenceSuperseded(t, r, id)
-		response = r.recordFallbackOf(t, "na")
-		if code, _ := refusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
-			t.Errorf("a new pass after the parent's counted failure: status=%d body=%s, want 409 CHECK_PROVED_BY_CI",
-				response.Code, response.Body.String())
-		}
-	})
-	t.Run("listener", func(t *testing.T) {
-		t.Parallel()
-		r := newParentAbsenceRigOf(t, true, parentAbsenceNoRepoChecks, true, true)
-		response := r.recordFallbackOf(t, "na")
-		if code, _ := refusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
-			t.Errorf("control, the tester's pass where the fork's record, which na reads, holds the job's success: status=%d body=%s, want 409 CHECK_PROVED_BY_CI",
-				response.Code, response.Body.String())
-		}
-	})
+			r.failParent()
+			wantParentAbsenceChecks(t, r, "after the parent's counted failure", map[string]matrixAnswers{"na": parentAbsenceFailed})
+			wantParentAbsenceSuperseded(t, r, id)
+			response = r.recordFallbackOf(t, "na")
+			if code, _ := refusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
+				t.Errorf("a new pass after the parent's counted failure: status=%d body=%s, want 409 CHECK_PROVED_BY_CI",
+					response.Code, response.Body.String())
+			}
+		})
+		t.Run(mode.name+", control", func(t *testing.T) {
+			t.Parallel()
+			r := newParentAbsenceRigOf(t, mode.listener, parentAbsenceNoRepoChecks, false, true)
+			response := r.recordFallbackOf(t, "na")
+			if code, _ := refusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
+				t.Errorf("control, the tester's pass where the fork's record, which na reads, holds the job's success: status=%d body=%s, want 409 CHECK_PROVED_BY_CI",
+					response.Code, response.Body.String())
+			}
+		})
+	}
 }
 
 // parentLookupChecks holds pa and pk, two checks CI proves whose ci_repo names the parent, each

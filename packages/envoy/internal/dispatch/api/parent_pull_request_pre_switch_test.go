@@ -120,7 +120,8 @@ func preSwitchRouteRead(t *testing.T, r *parentMatrixRig, github *githubtest.Cou
 	return answers, made
 }
 
-// requestsTo is how many of requests were a GET of a path that ends in path, compared without case.
+// githubRequestsTo is how many of requests were a GET of a path that ends in path, compared without
+// case.
 func githubRequestsTo(requests []githubtest.Request, path string) int {
 	count := 0
 	for _, request := range requests {
@@ -234,6 +235,69 @@ func TestEveryReaderTakesTheParentsListenerRecordForAParentScopedCheckBeforeTheS
 				t.Errorf("the parent's check reads %+v, want %+v from the parent's record at every reader", got["parent"], w)
 			}
 		})
+	}
+}
+
+// preSwitchUnscopedChecks holds the two checks of preSwitchParentChecks and un, a check CI proves
+// that names no ci_repo.
+var preSwitchUnscopedChecks = preSwitchParentChecks + "\n" +
+	checkStatesBlock("un", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "The unit job runs where GitHub runs it.")
+
+// TestEveryReaderTakesTheInstalledParentsListenerRecordForAnUnscopedCheckBeforeTheSwitch: before
+// the CI serving switch, un, a check with no ci_repo, reads at the head of an installed parent's
+// pull request whose head is the fork's commit the listener's record of the parent's pull request,
+// as main read it, at the results route, the settler and the gate, whether the issue holds the pull
+// request attributed or linked: the three answer the parent's verdict where the parent's record and
+// the fork's disagree, either way round. Its read of the parent is the listener's stored record
+// alone: the results route and the gate look up no installation of the parent and list none of its
+// check runs.
+//
+// Control: fork, whose ci_repo names the fork, answers the fork's verdict at all three readers, from
+// one page of the fork's listing at the results route.
+//
+// Mutants: the results route asks no parent's listener record for a fact (M-RouteListenerFactUnread),
+// which the gate's read takes too; the settler does not (M-SettlerListenerFactUnread).
+func TestEveryReaderTakesTheInstalledParentsListenerRecordForAnUnscopedCheckBeforeTheSwitch(t *testing.T) {
+	t.Parallel()
+	want := func(state stateAt) matrixAnswers {
+		gate := "failing"
+		if state.state == "yes" {
+			gate = "not failing"
+		}
+		return matrixAnswers{route: "subject " + stateLine(state), settler: "state " + stateLine(state), gate: gate}
+	}
+	for _, holder := range matrixHolders[:2] {
+		for _, row := range []struct{ fork, parent string }{{"failure", "success"}, {"success", "failure"}} {
+			t.Run(holder.name+", the parent's record "+row.parent, func(t *testing.T) {
+				t.Parallel()
+				r, github := newPreSwitchParentRig(t, preSwitchUnscopedChecks, true, map[string][]map[string]any{
+					matrixFork:   {completedRun(902, checkStatesJob, row.fork)},
+					matrixParent: {completedRun(901, checkStatesJob, row.parent)},
+				})
+				r.seedParentHead(t, matrixShapes[0], holder)
+				r.listener.webhook("acme", "widgets", 70, eachHeadH1, checkStatesJob, 902, "completed", row.fork, ciRunCompletedAt)
+				r.listener.webhook("acme-upstream", "widgets", 70, eachHeadH1, checkStatesJob, 901, "completed", row.parent, ciRunCompletedAt)
+				r.settle(t)
+				before := len(github.Requests())
+				got := r.readAll(t)
+				made := github.Requests()[before:]
+				if w := want(preSwitchStateOf(row.fork)); got["fork"] != w {
+					t.Errorf("control: the fork's check reads %+v, want %+v from the fork's record", got["fork"], w)
+				}
+				if listings := githubRequestsTo(made, "/repos/"+matrixFork+"/commits/"+eachHeadH1+"/check-runs"); listings != 1 {
+					t.Errorf("control: the results route and the gate listed the fork's check runs in %d requests, want one page", listings)
+				}
+				if w := want(preSwitchStateOf(row.parent)); got["un"] != w {
+					t.Errorf("un reads %+v, want %+v from the parent's record at every reader", got["un"], w)
+				}
+				if lookups := githubRequestsTo(made, "/repos/"+matrixParent+"/installation"); lookups != 0 {
+					t.Errorf("the results route and the gate looked up the parent's installation %d times, want none", lookups)
+				}
+				if listings := githubRequestsTo(made, "/repos/"+matrixParent+"/commits/"+eachHeadH1+"/check-runs"); listings != 0 {
+					t.Errorf("the results route and the gate listed the parent's check runs in %d requests, want none", listings)
+				}
+			})
+		}
 	}
 }
 
