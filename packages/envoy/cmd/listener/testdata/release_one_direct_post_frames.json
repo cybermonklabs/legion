@@ -64,7 +64,10 @@
               }
             }
           ],
-          "reply_block": null
+          "reply_block": null,
+          "reply_with": {
+            "command": "dispatch message --in-reply-to f1041f8c-ff8f-46e8-8b5f-bbe3f3febf2f --body '…'"
+          }
         }
       },
       "delivery": {
@@ -141,7 +144,10 @@
               }
             }
           ],
-          "reply_block": null
+          "reply_block": null,
+          "reply_with": {
+            "command": "dispatch message --in-reply-to 93c2fe80-77d9-49c1-bfb4-6dd6d5f199aa --body '…'"
+          }
         }
       },
       "delivery": {
@@ -217,7 +223,10 @@
               }
             }
           ],
-          "reply_block": null
+          "reply_block": null,
+          "reply_with": {
+            "command": "dispatch message --in-reply-to d28dc67f-a8ff-45a4-8708-99d51943b9b0 --body '…'"
+          }
         }
       },
       "delivery": {
@@ -286,7 +295,10 @@
               "created_at": "2026-12-24T01:36:57.351751Z"
             }
           ],
-          "reply_block": null
+          "reply_block": null,
+          "reply_with": {
+            "command": "dispatch message --in-reply-to 024d3785-2c22-4e7f-a5be-4f208739c1e4 --body '…'"
+          }
         }
       },
       "delivery": {
@@ -340,7 +352,10 @@
             }
           ],
           "deliveries": [],
-          "reply_block": null
+          "reply_block": null,
+          "reply_with": {
+            "command": "dispatch message --in-reply-to 3d0a9c0a-07c9-4246-bba9-2352a699c962 --body '…'"
+          }
         }
       },
       "delivery": {
@@ -416,7 +431,10 @@
               }
             }
           ],
-          "reply_block": null
+          "reply_block": null,
+          "reply_with": {
+            "command": "dispatch message --in-reply-to c3266a51-2fbb-4858-93b4-682639e3f16a --body '…'"
+          }
         }
       },
       "delivery": {

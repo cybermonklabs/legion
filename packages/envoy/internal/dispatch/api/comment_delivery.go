@@ -573,6 +573,18 @@ func directPostPayloadOf(comment model.Comment) directPostPayload {
 	return payload
 }
 
+// directPostFramePayload is a direct post as its session's frame carries it. A plugin that reads no
+// direct posts shows the payload as a card, and reply_with is all that tells its agent how to
+// answer. The edge listener passes the frame only where its directPostKeys hold the member.
+type directPostFramePayload struct {
+	directPostPayload
+	ReplyWith directPostReplyWith `json:"reply_with"`
+}
+
+type directPostReplyWith struct {
+	Command string `json:"command"`
+}
+
 func directPostFrame(created model.Event, stored model.Comment, deliveries []model.CommentDelivery) (model.Event, error) {
 	payload, ok := created.Payload.(directPostPayload)
 	if !ok {
@@ -581,7 +593,10 @@ func directPostFrame(created model.Event, stored model.Comment, deliveries []mod
 	payload.Body, payload.BodyTruncated = model.EventBody(stored.Body)
 	payload.EditedAt, payload.DirectSessionID, payload.ReplyBlock = stored.EditedAt, stored.DirectSessionID, stored.ReplyBlock
 	payload.Deliveries = directPostDeliveries(deliveries)
-	created.Payload = payload
+	created.Payload = directPostFramePayload{
+		directPostPayload: payload,
+		ReplyWith:         directPostReplyWith{Command: "dispatch message --in-reply-to " + stored.ID + " --body '…'"},
+	}
 	return created, nil
 }
 
