@@ -454,15 +454,14 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // locks (boardrank.TryRankKeys),
 // which a try may do, since it waits for nothing; and the priority members' lock comes after every
 // lock a transaction takes, since the deferred triggers of priority_members and issue_resolved take
-// it at the commit and each boot fill's batch takes no other. A duty lease and a deploy program's
-// lock come first: a pass holds its duty lease on its lease connection across every lock it takes
-// there and only ever tries it, as a unit of a duty that tries it for its transaction alone does
-// first (duty.TryTransactionLease), and each deploy write takes its program's lock first in a
-// transaction of its own (delivery.RecordDeploy, delivery.RecordProductionDeploys). The migration
-// runner's key comes next: the runner holds it, session-level, on the connection that applies each
-// migration (store's inMigrationLockTx), where a migration's own statements, and the triggers its
-// writes fire, take other classes, as the fill of legion_current takes the observations' lock
-// (migration 20261222194310); and it only ever tries the key, polling on a connection that holds
+// it at the commit and each boot fill's batch takes no other. A duty lease comes first: a pass
+// holds its duty lease on its lease connection across every lock it takes there and only ever
+// tries it, as a unit of a duty that tries it for its transaction alone does first
+// (duty.TryTransactionLease). The migration runner's key comes next: the runner holds it,
+// session-level, on the connection that applies each migration (store's inMigrationLockTx),
+// where a migration's own statements, and the triggers its writes fire, take other classes, as
+// the fill of legion_current takes the observations' lock (migration 20261222194310);
+// and it only ever tries the key, polling on a connection that holds
 // nothing (store's pollSessionKey). A boot raises the event ids after its migrations, in a
 // transaction that takes no other lock and only tries the raise's key (events.RaiseIDs). A GitHub
 // installation's GraphQL slot comes last: a query holds it on a connection of its lane's pool
@@ -470,24 +469,27 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal take its worker instance's
 // lock before the lock of a person's runs, which a create takes first in a transaction of its own
 // (goingrun). A run's reversal takes its reviewed writes' lock
-// (api.lockGoingWrites, through goingRouteMutation.prepareIssueWrite) before its dependency, rank
-// and owner locks; an approved call holds it in a separate guard transaction around its canonical
-// write route (api.callApprovedRow). An issue's PATCH of a status or a parent takes its project's
-// proven-sessions lock, shared, after a reversal's reviewed writes' lock, and a write of the
-// setting takes it exclusive first in its transaction (api.lockProvenSessions). An issue's create
+// (api.lockGoingWrites, through goingRouteMutation.prepareIssueWrite) before its deploy,
+// dependency, rank and owner locks; an approved call holds it in a separate guard transaction
+// around its canonical write route (api.callApprovedRow). A deploy write takes its program's
+// lock first in its own transaction (delivery.RecordDeploy, delivery.RecordProductionDeploys);
+// a close takes it after a reversal's reviewed writes' lock. An issue's PATCH of a status or a
+// parent takes its project's proven-sessions lock, shared, after a reversal's reviewed writes'
+// lock, and a write of the setting takes it exclusive first in its transaction
+// (api.lockProvenSessions). An issue's create
 // and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
 // after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks).
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
 	DutyLease.Name,
-	DeployProgram.Name,
 	Migration.Name,
 	EventIDsRaise.Name,
 	LensKind.Name,
 	GoingAgent.Name,
 	GoingRuns.Name,
 	GoingPlanWrites.Name,
+	DeployProgram.Name,
 	ProvenSessions.Name,
 	ExternalLink.Name,
 	ProjectIssueDependencies.Name,

@@ -499,16 +499,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			}
 		}()
 	}
-	var deploys closeDeployReads
-	if verifiedRead != nil {
-		deploys = verifiedRead.deploys
-	} else if call.closeRead != nil {
-		deploys = call.closeRead.deploys
-	}
-	if err := deploys.lock(ctx, tx); err != nil {
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
 		return issueWriteResult{}, err
 	}
-	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+	var deploys closeDeployReads
+	if verifiedRead != nil {
+		deploys = verifiedRead.comparisons.deploys
+	} else if call.closeRead != nil && call.closeRead.refusal == nil {
+		deploys = call.closeRead.comparisons.deploys
+	}
+	if err := deploys.lock(ctx, tx); err != nil {
 		return issueWriteResult{}, err
 	}
 	if s.deps.TestHooksEnabled {

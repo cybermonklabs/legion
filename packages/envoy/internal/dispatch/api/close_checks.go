@@ -237,10 +237,10 @@ type closeCheckRead struct {
 	basisRefused bool
 	comparisons  closeCheckComparisons
 	refusal      error
-	deploys      closeDeployReads
 }
 
 type closeCheckComparisons struct {
+	deploys    closeDeployReads
 	commits    map[[3]string]comparedBranchCommit
 	defaults   map[string]defaultBranchAnswer
 	containing map[[2]string][]workflowstore.ContainingMerge
@@ -294,10 +294,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 		read.refusal = err
 		return read, nil
 	}
-	read.comparisons = closeCheckComparisonsOf(reader)
-	if reader != nil {
-		read.deploys = checkedDeployReads(results.Checks, reader.deploys)
-	}
+	read.comparisons = closeCheckComparisonsOf(reader, results.Checks)
 	read.refusal = closeChecksRefusal(key, results)
 	return read, nil
 }
@@ -323,17 +320,16 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 	if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
 		return false, err
 	}
-	if err := read.deploys.confirm(ctx, q); err != nil {
-		return false, err
-	}
 	return recheck, read.refusal
 }
 
-func closeCheckComparisonsOf(reader *comparisonReader) closeCheckComparisons {
+func closeCheckComparisonsOf(reader *comparisonReader, checks []displaymodel.CheckBlock) closeCheckComparisons {
 	if reader == nil {
 		return closeCheckComparisons{}
 	}
-	read := closeCheckComparisons{commits: reader.commits, containing: reader.containingMerges}
+	read := closeCheckComparisons{
+		deploys: checkedDeployReads(checks, reader.deploys), commits: reader.commits, containing: reader.containingMerges,
+	}
 	if !reader.readOnly {
 		read.defaults = reader.defaults
 	}
@@ -341,6 +337,9 @@ func closeCheckComparisonsOf(reader *comparisonReader) closeCheckComparisons {
 }
 
 func (s *server) confirmCloseCheckComparisons(ctx context.Context, q queryer, read closeCheckComparisons) error {
+	if err := read.deploys.confirm(ctx, q); err != nil {
+		return err
+	}
 	for key, before := range read.containing {
 		now, err := childContainingMerges(ctx, q, key[0], key[1])
 		if err != nil {

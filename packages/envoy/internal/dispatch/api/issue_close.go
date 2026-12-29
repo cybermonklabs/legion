@@ -725,7 +725,6 @@ type verifiedCloseCheckRead struct {
 	inputs       closeCheckInputs
 	comparisons  closeCheckComparisons
 	exactCommits map[[3]string]delivery.BranchAnswer
-	deploys      closeDeployReads
 	checks       []displaymodel.CheckBlock
 }
 
@@ -798,9 +797,8 @@ func (s *server) readVerifiedCloseChecks(ctx context.Context, issueKey string) (
 		}
 	}
 	read.checks = checks
-	read.comparisons = closeCheckComparisonsOf(reader)
+	read.comparisons = closeCheckComparisonsOf(reader, checks)
 	read.exactCommits = reader.exactCommits
-	read.deploys = checkedDeployReads(checks, reader.deploys)
 	return read, nil
 }
 
@@ -921,9 +919,6 @@ func (s *server) verifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue mode
 	}
 	if !read.inputs.equal(inputs) {
 		return nil, errStaleCloseChecks
-	}
-	if err := read.deploys.confirm(ctx, q); err != nil {
-		return nil, err
 	}
 	if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
 		return nil, err

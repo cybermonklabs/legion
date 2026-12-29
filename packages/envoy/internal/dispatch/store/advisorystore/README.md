@@ -55,13 +55,14 @@ Most writers take their row locks and row writes, the owner row's among them, on
 
 A row that no recorded edge names stands where the code of its writers takes it; the comment of `Order` explains where several such rows stand.
 
-`going-plan-writes` comes before the dependency, rank and owner locks.
+`going-plan-writes` comes before the deploy, dependency, rank and owner locks.
 A reversal takes it through `goingRouteMutation.prepareIssueWrite`, before the canonical route takes those locks, and keeps its reversal receipt in that transaction.
 An approved call takes it first in a separate guard transaction (`serializeGoingWrites`), which stays open while the canonical route writes on another connection.
 The recorder, which sees one connection's holds, can see the reversal's order but not the approved call's holds across those connections.
+A reversal that waits for that lock holds no deploy key, so the call in flight can take the deploy keys of its own close and end.
 
 A close that reads live checks takes its deploy advisory keys before any owner or row lock and locks no deploy row.
-Each step of a status change closes one issue in a transaction of its own, so it takes the keys of that issue's checks and gives them back at its commit.
+Each closing step of a status change closes one issue in a transaction of its own, so it takes the keys of that issue's checks and gives them back at its commit.
 Where every live check of a repository names its program, the close takes the shared key of each, in Go string order.
 Where one names no program, the close takes the repository's program-set key exclusively, then the shared key of the sampled program if the repository has exactly one program.
 Such a check has no standing pass when the repository has no program or several programs.
@@ -83,13 +84,13 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 
 <!-- advisory lock order -->
 - `duty-lease`
-- `deploy-program`
 - `migration`
 - `event-ids-raise`
 - `lens-kind`
 - `going-agent`
 - `going-runs`
 - `going-plan-writes`
+- `deploy-program`
 - `proven-sessions`
 - `external-link`
 - `project-issue-dependencies`

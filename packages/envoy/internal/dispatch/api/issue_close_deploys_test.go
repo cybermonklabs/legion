@@ -110,14 +110,18 @@ type closeDeployRig struct {
 	issue string
 }
 
-func newCloseDeployRig(t *testing.T, program string, sampled, exact bool) closeDeployRig {
-	t.Helper()
-	rig := closeDeployRig{afterMergeRig: newAfterMergeRig(t)}
+func liveDeployCheck(program string) string {
 	attribute := ""
 	if program != "" {
 		attribute = fmt.Sprintf(" program=%q", program)
 	}
-	checks := ":::check{#live when=\"after_merge\" subject=\"production\"" + attribute + "}\nThe deployed program answers.\n:::\n"
+	return ":::check{#live when=\"after_merge\" subject=\"production\"" + attribute + "}\nThe deployed program answers.\n:::\n"
+}
+
+func newCloseDeployRig(t *testing.T, program string, sampled, exact bool) closeDeployRig {
+	t.Helper()
+	rig := closeDeployRig{afterMergeRig: newAfterMergeRig(t)}
+	checks := liveDeployCheck(program)
 	if exact {
 		checks += "\n:::check{#branch when=\"after_merge\"}\nThe repaired gateway answers.\n:::\n"
 	}
@@ -127,7 +131,7 @@ func newCloseDeployRig(t *testing.T, program string, sampled, exact bool) closeD
 	rig.github.carry("main", afterMergeM, afterMergeC1, afterMergeC2)
 	rig.github.hold(afterMergeM, afterMergeC1, afterMergeC2)
 	if sampled {
-		if err := floorRecordRun(t.Context(), rig.database, afterMergeC1, time.Now().Add(-time.Minute)); err != nil {
+		if err := floorRecordRun(t.Context(), rig.database, afterMergeC1, databaseClock(t, rig.database).Add(-time.Minute)); err != nil {
 			t.Fatalf("record the sampled deploy: %v", err)
 		}
 	}
@@ -143,9 +147,9 @@ func newCloseDeployRig(t *testing.T, program string, sampled, exact bool) closeD
 	if err != nil {
 		t.Fatal(err)
 	}
-	if deploys, held := read.deploys[closeRepo]; !held || deploys.implicit != (program == "") || (len(deploys.before) != 0) != sampled || read.readsExactBranches() != exact {
+	if deploys, held := read.comparisons.deploys[closeRepo]; !held || deploys.implicit != (program == "") || (len(deploys.before) != 0) != sampled || read.readsExactBranches() != exact {
 		t.Fatalf("the close samples the deploys %+v and the exact branches %v, want implicit %t, sampled %t and exact %t",
-			read.deploys, read.exactCommits, program == "", sampled, exact)
+			read.comparisons.deploys, read.exactCommits, program == "", sampled, exact)
 	}
 	return rig
 }
@@ -288,7 +292,8 @@ func TestTheRollbackFloorsRecorderWaitsForACloseThatSampledItsProgram(t *testing
 			testwait.Receive(t, "the close to compare its deploys and reach its commit", atCommit)
 			recorder, recorderPID := oneConnectionStoreOn(t, rig.database.Pool.Config())
 			recorded := make(chan error, 1)
-			go func() { recorded <- tc.record(context.Background(), recorder, time.Now()) }()
+			at := databaseClock(t, rig.database)
+			go func() { recorded <- tc.record(context.Background(), recorder, at) }()
 			if err, early := storetest.WaitForQueuedBehindBackend(t, rig.database, closePID, recorderPID, recorded); early {
 				t.Fatalf("the recorder wrote (%v) between the close's comparison and its commit: the current deploy is %+v, and the close compared %+v",
 					err, rig.currentDeploy(t), sampled)
@@ -393,7 +398,7 @@ func TestACloseWhoseDeployChangesAtEachTryStopsAfterThree(t *testing.T) {
 				if !locksTheProgramSet(sql) {
 					return
 				}
-				if err := floorRecordRun(context.Background(), rig.database, afterMergeC2, time.Now()); err != nil {
+				if err := floorRecordRun(context.Background(), rig.database, afterMergeC2, databaseClock(t, rig.database)); err != nil {
 					t.Errorf("record a deploy before the close holds its program: %v", err)
 				}
 			})
@@ -413,18 +418,25 @@ type deployAhead struct {
 	recorded <-chan error
 }
 
-func (rig closeDeployRig) holdDeployAhead(t *testing.T) deployAhead {
+func recordNewerDeploy(t *testing.T, database *store.Store) <-chan error {
 	t.Helper()
-	project := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: afterMergeProject + "'s owner lock"}, store.ProjectOwner(afterMergeProject))
-	recorder, pid := oneConnectionStoreOn(t, rig.database.Pool.Config())
+	at := databaseClock(t, database)
 	recorded := make(chan error, 1)
 	go func() {
-		_, _, err := delivery.RecordDeploy(context.Background(), recorder.Pool, events.NewBroker(), displaymodel.Deploy{
-			Repo: closeRepo, Program: closeDeployProgram, Commit: afterMergeC2, DeployedAt: time.Now(),
+		_, _, err := delivery.RecordDeploy(context.Background(), database.Pool, events.NewBroker(), displaymodel.Deploy{
+			Repo: closeRepo, Program: closeDeployProgram, Commit: afterMergeC2, DeployedAt: at,
 			RecordedBy: model.Actor{Kind: "system", ID: "deploy-recorder"},
 		})
 		recorded <- err
 	}()
+	return recorded
+}
+
+func (rig closeDeployRig) holdDeployAhead(t *testing.T) deployAhead {
+	t.Helper()
+	recorder, pid := oneConnectionStoreOn(t, rig.database.Pool.Config())
+	project := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: afterMergeProject + "'s owner lock"}, store.ProjectOwner(afterMergeProject))
+	recorded := recordNewerDeploy(t, recorder)
 	if err, early := storetest.WaitForQueuedBehind(t, project.Tx, pid, recorded); early {
 		t.Fatalf("the recorder ended (%v) before it waited for its project's owner", err)
 	}
@@ -474,10 +486,8 @@ func TestAStatusChangeStepDoesNotCloseOnADeployReadBeforeAnEarlierStep(t *testin
 	rig := newCloseDeployRig(t, "", true, false)
 	parent := issueOfProject(t, rig.handler, afterMergeProject, "Closed with the issues under it", "No check.\n")
 	child := issueOfProject(t, rig.handler, afterMergeProject, "Closed before the deploy", "No check.\n")
-	for key, above := range map[string]string{rig.issue: parent, child: rig.issue} {
-		requireTaken(t, "put "+key+" under "+above, dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+key,
-			map[string]any{"parent": above}, "alice"), http.StatusOK)
-	}
+	reparentFormIssue(t, rig.handler, rig.issue, parent)
+	reparentFormIssue(t, rig.handler, child, rig.issue)
 	served, handler, pid := rig.serve(t, nil)
 	stepped, resumed := make(chan struct{}), make(chan struct{})
 	resume := sync.OnceFunc(func() { close(resumed) })
@@ -511,4 +521,30 @@ func TestAStatusChangeStepDoesNotCloseOnADeployReadBeforeAnEarlierStep(t *testin
 	}
 	closeCheckStatus(t, rig.database, rig.issue, "done", true)
 	closeCheckStatus(t, rig.database, parent, "done", true)
+}
+
+func TestARefusedCloseWaitsForItsOwnerWithoutHoldingOffDeploys(t *testing.T) {
+	t.Parallel()
+	rig := newCloseDeployRig(t, "", false, false)
+	read, err := rig.served.readCloseChecks(t.Context(), rig.issue, nil, false)
+	if err != nil || read == nil || read.refusal == nil {
+		t.Fatalf("the close read %+v, %v, want a check refusal", read, err)
+	}
+	_, handler, pid := rig.serve(t, nil)
+	recorder, recorderPID := oneConnectionStoreOn(t, rig.database.Pool.Config())
+	holder := holdKeyOwner(t, rig.database, rig.issue)
+	defer holder.Release()
+	answered := startJSONRequest(t, t.Context(), handler, http.MethodPatch, "/api/v1/issues/"+rig.issue, map[string]any{"status": "done"})
+	if response, early := storetest.WaitForQueuedBehind(t, holder.Tx, pid, answered); early {
+		t.Fatalf("the close answered %d %s before it waited for its owner", response.Code, response.Body)
+	}
+	recorded := recordNewerDeploy(t, recorder)
+	if err, early := storetest.WaitForQueuedBehindBackend(t, rig.database, pid, recorderPID, recorded); !early {
+		t.Fatal("a deploy waits behind a close whose checks already refuse it")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	holder.Release()
+	closeCheckRefusal(t, testwait.Receive(t, "the refused close once its owner is free", answered), http.StatusConflict, closeCheckNotPassing, "live")
+	closeCheckStatus(t, rig.database, rig.issue, "triage", false)
 }

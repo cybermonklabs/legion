@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -75,10 +76,14 @@ func newHeaderCommandWitness(t *testing.T) commandWitness {
 func newHeaderCommandWitnessWithOptions(t *testing.T, options testServerOptions) commandWitness {
 	t.Helper()
 	mux, db, _, served := newRegisteredTestServer(t, options)
+	return headerCommandWitness(mux, db, served, t.Context())
+}
+
+func headerCommandWitness(mux http.Handler, db *store.Store, served *server, ctx context.Context) commandWitness {
 	asPerson := func(login string) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Header.Set(identity.UserHeader, login)
-			mux.ServeHTTP(w, r.WithContext(t.Context()))
+			mux.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 	return commandWitness{db: db, alice: asPerson(commandWitnessAlice), bob: asPerson(commandWitnessBob), server: served}
