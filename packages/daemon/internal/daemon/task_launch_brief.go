@@ -91,7 +91,7 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		}
 		text.WriteByte('.')
 		if input.TaskKey == "" && input.Evidence != "" {
-			fmt.Fprintf(&text, "\n[Dispatch evidence](/api/v1/issues/%s/events?ids=%s)", url.PathEscape(input.Issue), url.QueryEscape(input.Evidence))
+			fmt.Fprintf(&text, "\n[Dispatch evidence](/api/v1/issues/%s/events?ids=%s)", url.PathEscape(input.Issue), url.QueryEscape(input.Evidence+",unexpected"))
 		}
 	}
 	writeTaskBriefFindings(&text, snapshot, attempt)
