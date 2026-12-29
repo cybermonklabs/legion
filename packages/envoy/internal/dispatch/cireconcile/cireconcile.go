@@ -120,6 +120,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -199,7 +200,8 @@ type Reconciler struct {
 	Logger *slog.Logger
 	// Pace is the pause a pass leaves between two requests to GitHub (RequestPace). Zero waits for
 	// nothing.
-	Pace time.Duration
+	Pace       time.Duration
+	VerifyPace time.Duration
 	// PassTimeout is how long one pass may run, which its caller sets to the interval its loop
 	// runs the pass on, and that loop's period (serve). A pass that has not taken up every head it
 	// set out to take up by then ends where it stands, logs its one line and leaves the rest for the
@@ -231,15 +233,13 @@ type Reconciler struct {
 	// (Verify, VerifyLease): one of its own, apart from the one the reconcile pass holds its lease
 	// on, since both can be inside a lease at once. Nil answers with no lease, which is a test's
 	// Reconciler.
-	VerifyLeases duty.Leases
-	VerifyEvery  time.Duration
-	// now is the Reconciler's clock (clock), and time.Now when it is nil, which is every Reconciler
-	// but a test's. Every wait, retry, interval and window the Reconciler keeps reads it, the end
-	// of a rate-limit stop (stopAt) included. A pass's deadline and pacing gaps are passClock's, and
-	// a pass's duration (Pass) and Verify's next answer read time.Now.
-	now func() time.Time
-	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
-	passClock clock.Clock
+	VerifyLeases    duty.Leases
+	VerifyEvery     time.Duration
+	now             func() time.Time
+	passClock       clock.Clock
+	verifyPaceMu    sync.Mutex
+	verifySlotAt    time.Time
+	verifyStartedAt time.Time
 	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
 	// Reconciler but a test's.
 	hooks *passHooks
@@ -249,16 +249,9 @@ type Reconciler struct {
 	// it, and each pass starts it afresh.
 	recordAge recordAge
 
-	// verifyFailed is the heads the verify loop could not answer a verify request of, by head
-	// (pullHead.key), each with the episode and revision it failed at, how often in a row that
-	// episode failed, when the loop reads the head again and whether it gave the episode up
-	// (Verify, verifyRetryAfter, permanentVerifyFailure), and the run ids of each GitHub Actions
-	// suite that had not completed at the head's last whole read, which the next read compares
-	// its own with and which outlive the episode (judgeSuites); readFailed is the same of the read
-	// requests, whose episode is always zero and which keep no run ids. Only Verify touches them,
-	// never a pass, and a head is forgotten verifyForget after its last failure.
+	verifyMu     sync.Mutex
 	verifyFailed map[string]verifyFailure
-	readFailed   map[string]verifyFailure
+	readFailed   map[readFailureKey]verifyFailure
 	// verifyCurrentness remembers the last named-pull read of an exact verify request, and whether
 	// its episode was retired, so a failed delete can be retried without another read or stop.
 	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.
@@ -289,9 +282,6 @@ type Reconciler struct {
 	githubNames  map[string]string
 	appCheckedAt time.Time
 	startRead    bool
-	// readsListedAt is when the verify loop last listed the read requests (ReadRequestInterval).
-	// Only Verify touches it.
-	readsListedAt time.Time
 
 	// readRequestsRead counts the read requests this process's verify loop answered with a whole
 	// read since the last pass line, and readRequestCalls the GitHub requests every read of a read

@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "reason": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "task",
+    "reason"
+  ],
+  "type": "object"
+}

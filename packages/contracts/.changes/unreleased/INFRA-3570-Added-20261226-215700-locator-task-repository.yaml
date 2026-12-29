@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `src/legion-api.ts` reads `taskRepository` on a locator's sandbox member, optional and a
+  non-empty string: the repository a task pod was launched for, which the daemon writes from
+  contract entry 20261226215213 (`locator-task-repository`).
+time: 2026-12-26T21:57:00Z
+custom:
+    Issue: INFRA-3570
