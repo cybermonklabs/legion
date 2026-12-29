@@ -1,11 +1,21 @@
 package legionagents
 
 import (
+	"context"
+
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
+
+func (s *Store) Get(ctx context.Context, sessionID string) (Agent, error) {
+	entry, err := s.Entry(ctx, sessionID)
+	if err != nil {
+		return Agent{}, err
+	}
+	return s.WithReplacement(ctx, entry)
+}
 
 func (s *Store) WrapBucket(wrap func(nats.KeyValue) nats.KeyValue) {
 	s.kvMu.Lock()

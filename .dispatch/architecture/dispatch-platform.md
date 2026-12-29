@@ -10,6 +10,7 @@ paths:
   - packages/envoy/internal/dispatch/files
   - packages/envoy/internal/dispatch/config
   - packages/envoy/internal/dispatch/platform/routing
+  - packages/envoy/internal/dispatch/platform/writequeue
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/testlimits
   - packages/envoy/internal/dispatch/safedeletehooks
@@ -23,4 +24,6 @@ paths:
   - packages/envoy/internal/dispatch/routefile
   - packages/envoy/cmd/dispatch-grant
   - packages/envoy/internal/tests3
+  - packages/envoy/internal/dispatch/api/server_events_state.go
+  - packages/envoy/internal/dispatch/api/server_source_maps_state.go
 ---

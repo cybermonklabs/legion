@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -11,107 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/subjectforms"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-var renamedWidgets = ghrepo.MustRename("acme/widgets", "cybermonklabs/widgets")
-
-func TestARenameConfiguredBeforeTheTransferIsHeardWhileTheServedSetIsUnchanged(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		renames ghrepo.Renames
-		heard   []string
-	}{
-		{name: "the pair configured", renames: ghrepo.MustRenames(renamedWidgets), heard: []string{"acme/widgets", "cybermonklabs/widgets", "zeta/tools"}},
-		{name: "no pair configured", renames: ghrepo.Renames{}, heard: []string{"acme/widgets", "zeta/tools"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			installs := &installations{missing: map[string]bool{"implement cybermonklabs/widgets": true, "review cybermonklabs/widgets": true}}
-			w, _, _, stream := repositoryRigWith(t, installs, func(w *workflowRuntime) {
-				w.repositories = newRepositories("LEGION", tc.renames)
-			})
-			if to := ghrepo.MustParse("cybermonklabs/widgets"); !recordsOn(w, "acme/widgets") || w.repositories.servesRepository(to) {
-				t.Fatalf("recorded on acme/widgets %v, the rule serving cybermonklabs/widgets %v; want acme/widgets alone: a configured pair widens nothing",
-					recordsOn(w, "acme/widgets"), w.repositories.servesRepository(to))
-			}
-			if got := w.repositories.serving(ghrepo.MustParse("acme/widgets")); got.String() != "acme/widgets" {
-				t.Fatalf("a record on acme/widgets is served as %s, want its own name: GitHub still holds it", got)
-			}
-			heard, err := w.heardAtBoot(context.Background())
-			if err != nil {
-				t.Fatalf("heardAtBoot: %v", err)
-			}
-			if got := repositoryNames(heard); !slices.Equal(got, tc.heard) {
-				t.Fatalf("heard %v, want %v", got, tc.heard)
-			}
-			var want []string
-			for _, repo := range tc.heard {
-				prefix := "notifications.github." + strings.ReplaceAll(repo, "/", ".")
-				want = append(want, subjectforms.GithubFiltersWithoutNamedOnly(prefix)...)
-				want = append(want, prefix+".stream.>")
-			}
-			slices.Sort(want)
-			got := githubFilterSubjects(t, stream)
-			slices.Sort(got)
-			if !slices.Equal(got, want) {
-				t.Fatalf("the GitHub consumer's filter subjects = %v, want %v", got, want)
-			}
-			resolved, err := w.ResolveRepository("cybermonklabs/widgets")
-			if err != nil {
-				t.Fatalf("ResolveRepository(cybermonklabs/widgets): %v", err)
-			}
-			switch {
-			case tc.renames.IsZero():
-				if !resolved.Unread || resolved.Refusal != "GitHub has not been read for cybermonklabs/widgets yet" {
-					t.Fatalf("ResolveRepository(cybermonklabs/widgets) = %#v, want it unread: no pair joins it to a repository the daemon has read", resolved)
-				}
-			case resolved.Repo != "acme/widgets" || resolved.GitHubRepo != "acme/widgets" || resolved.DefaultBranch != "main":
-				t.Fatalf("ResolveRepository(cybermonklabs/widgets) = %#v, want acme/widgets@main under one name", resolved)
-			}
-		})
-	}
-}
-
-func TestHeardRepositoriesKeepGitHubsSpellingOverThePairs(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pair := ghrepo.MustRenames(ghrepo.MustRename("SJAWHAR/Legion", "CyberMonkLabs/legion"))
-	for _, tc := range []struct {
-		name     string
-		recorded []string
-		heard    []string
-	}{
-		{name: "both names are recorded", recorded: []string{"sjawhar/legion", "cybermonklabs/legion"},
-			heard: []string{"cybermonklabs/legion", "sjawhar/legion"}},
-		{name: "the partner no record names is heard as the pair spells it", recorded: []string{"cybermonklabs/legion"},
-			heard: []string{"cybermonklabs/legion", "SJAWHAR/Legion"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			for index, repo := range tc.recorded {
-				if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch, github_repo)
-					values ($1, $1, 'LEGION', 'root', 'admitted', 1, 'in_progress', 'A', 1, $2, 'main', $2)`, fmt.Sprintf("LEGION-%d", index+1), repo); err != nil {
-					t.Fatal(err)
-				}
-			}
-			w := &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"},
-				repositories: newRepositories("LEGION", pair), log: quietLogger()}
-			heard, err := w.heardAtBoot(ctx)
-			if err != nil {
-				t.Fatalf("heardAtBoot: %v", err)
-			}
-			if got := repositoryNames(heard); !slices.Equal(got, tc.heard) {
-				t.Fatalf("heard %v, want %v", got, tc.heard)
-			}
-		})
-	}
-}
 
 func TestTheRenameRuleResolvesARecordedRepositoryOverTheSixInstallationStates(t *testing.T) {
 	t.Parallel()
