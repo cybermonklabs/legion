@@ -4,13 +4,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -137,4 +141,64 @@ func TestASettlementNATSRefusesIsNotPublishedAgain(t *testing.T) {
 	if pub.count() != 1 {
 		t.Fatalf("a settlement NATS refused was attempted %d times, want once", pub.count())
 	}
+}
+
+// casWriteMargin is the most that the writes no bound holds add to a CI record. A CI write stores
+// the record within maxRecordBytes (sealRecord), or marks it overflowed (atBounds). The writes
+// through casRecord are not measured against the bound: the settlement claim (ClaimSettlement,
+// refreshClaim, TakeOverClaim); a release, a reclaim or a stopped verify, which moves the
+// generation and names the stopped snapshot (ReleaseClaim, ReclaimSettlement, stopEpisode); the
+// settled mark (MarkSettled); the overflow mark (markOverflowed); and Dispatch's held mark
+// (Writer.MarkHeld). A write through casState also stamps the record's schema, which a record an
+// older writer stored lacks. The fields they write, each at its widest, the overflow mark's 18
+// bytes among them, add at most this margin, as
+// TestARecordAtItsBoundFitsTheHubsMaxPayloadWithWhatItsUnboundedWritesAdd measures.
+const casWriteMargin = 1 << 10
+
+// The listener stores each CI record as one NATS message, which the hub refuses past its max
+// payload. The hub's configuration sets no max_payload (packages/envoy/infra renders none), so the
+// hub takes nats-server's default, which this test reads from a server started with none. A record
+// at its bound, with what the writes no bound holds add and the header of the compare-and-swap put
+// that stores it, fits under that max payload.
+func TestARecordAtItsBoundFitsTheHubsMaxPayloadWithWhatItsUnboundedWritesAdd(t *testing.T) {
+	t.Parallel()
+	hash := State{}.Hash()
+	st := State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "1234567890abcdef1234567890abcdef12345678"}
+	before, err := json.Marshal(&st)
+	if err != nil {
+		t.Fatalf("encode the record with no schema: %v", err)
+	}
+	// Each field at its widest: a number at the most digits its type can take, the claim's ID as
+	// id.New makes it, each snapshot hash as State.Hash writes it. settled_emitted stays false, its
+	// wider form, and encodeRecord stamps the schema the baseline lacks.
+	st.Claim = &SettlementClaim{ID: id.New(), Hash: hash, Generation: math.MaxUint64, ClaimedAt: math.MinInt64, Verify: true}
+	st.Generation, st.EmittedCount, st.SettledHash = math.MaxUint64, math.MaxUint64, hash
+	st.Overflowed = true
+	st.VerifyStopped, st.VerifyStops, st.VerifyRetryAt = hash, math.MinInt, math.MinInt64
+	st.VerifyHeldRev, st.VerifyHeldStream, st.VerifyHeldAt = math.MaxUint64, math.MinInt64, math.MinInt64
+	after, err := encodeRecord(&st)
+	if err != nil {
+		t.Fatalf("encode the record with the fields of every write no bound holds: %v", err)
+	}
+	added := len(after) - len(before)
+	if added <= 0 || added > casWriteMargin {
+		t.Fatalf("the writes no bound holds add %d bytes to a record, want more than 0 and at most casWriteMargin, %d", added, casWriteMargin)
+	}
+
+	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
+	conn := testnats.Connect(t, uri)
+	defer conn.Close()
+	maxPayload := conn.MaxPayload()
+	if maxPayload <= 0 {
+		t.Fatalf("UNKNOWN: the server announced a max payload of %d bytes", maxPayload)
+	}
+	put := natsgo.NewMsg("$KV.envoy_ci_state.key")
+	put.Header.Set(natsgo.ExpectedLastSubjSeqHdr, strconv.FormatUint(math.MaxUint64, 10))
+	header := bus.MessageBytes(put)
+	if size := int64(maxRecordBytes + casWriteMargin + header); size > maxPayload {
+		t.Fatalf("a record at its %d-byte bound with the %d-byte margin of the writes no bound holds and its put's %d-byte header takes %d bytes, past the hub's max payload of %d",
+			maxRecordBytes, casWriteMargin, header, size, maxPayload)
+	}
+	t.Logf("the writes no bound holds add %d bytes and the put's header %d: a record at its %d-byte bound takes at most %d of the hub's %d-byte max payload",
+		added, header, maxRecordBytes, maxRecordBytes+added+header, maxPayload)
 }
