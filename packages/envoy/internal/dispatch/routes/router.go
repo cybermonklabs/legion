@@ -366,7 +366,7 @@ type router struct {
 	retainedHeld  *semaphore.Weighted
 	assets        *assetCache
 	eventHead     func(context.Context) (int64, error)
-	pagePolicies  pagePolicies
+	pageScripts   pageScripts
 	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
 	cspReportRate *rate.Limiter
 	apiV1Ending   apiV1Ending
@@ -377,7 +377,7 @@ func newRouter(ctx *AppContext) *router {
 		ctx:           ctx,
 		retainedHeld:  semaphore.NewWeighted(maxRetainedBytesHeld),
 		assets:        newAssetCache(maxCachedAssetBytes),
-		pagePolicies:  pagePolicies{byTag: make(map[string]string)},
+		pageScripts:   pageScripts{byTag: make(map[string]string)},
 		cspReportRate: rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
 		apiV1Ending:   newAPIV1Ending(ctx.apiV1End),
 	}
@@ -541,7 +541,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	email, err := r.ctx.SignInRule.Person(session.Claims)
 	if err != nil {
 		slog.Warn("dispatch: sign-in refused", append(r.ctx.SignInRule.RefusalLogFields(session.Claims), "reason", err)...)
-		writeSignInRefusedPage(w, email, pending.Next, err)
+		writeSignInRefusedPage(w, req.Host, email, pending.Next, err)
 		return
 	}
 	subject := r.ctx.SignInRule.Subject(session.Claims)
@@ -735,6 +735,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusNotFound, "dashboard build not found", codeDashboardNotBuilt)
 		return
 	}
+	setWorkerPolicy(w.Header(), req.Host, normalized)
 	if normalized == "/" {
 		normalized = "/index.html"
 	}
@@ -927,7 +928,7 @@ func (r *router) servePage(w http.ResponseWriter, req *http.Request, path string
 		page = slices.Insert(page, at, head...)
 	}
 	tag := pageTag(page)
-	setPageHeaders(w.Header(), r.pagePolicies.policy(tag, page), pageFramePolicy(req.URL.EscapedPath(), r.ctx.conversationFrame))
+	setPageHeaders(w.Header(), req.Host, r.pageScripts.sources(tag, page), pageFramePolicy(req.URL.EscapedPath(), r.ctx.conversationFrame))
 	w.Header().Set("Content-Type", contentType(path))
 	w.Header().Set("Cache-Control", pageCacheControl)
 	w.Header().Set("ETag", `"`+tag+`"`)
@@ -1281,7 +1282,7 @@ func underAPIV1(path string) bool {
 	return strings.HasPrefix(path, "/api/v1") && isReservedPath(filepath.Clean(path), apiV1Roots)
 }
 
-func writeSignInRefusedPage(w http.ResponseWriter, email, next string, reason error) {
+func writeSignInRefusedPage(w http.ResponseWriter, host, email, next string, reason error) {
 	message := "This sign-in does not name a person by email. Sign in again, or with a different account."
 	switch {
 	case errors.Is(reason, identity.ErrNotMember):
@@ -1293,7 +1294,7 @@ func writeSignInRefusedPage(w http.ResponseWriter, email, next string, reason er
 	case errors.Is(reason, identity.ErrNoEmail):
 		message = "No email: this sign-in carries no email address Dispatch can name you by. Sign in with your Google Workspace account."
 	}
-	setPageHeaders(w.Header(), unscriptedPagePolicy, framedByNone)
+	setPageHeaders(w.Header(), host, "", framedByNone)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusForbidden)
