@@ -935,18 +935,25 @@ func (p *programs) daemonWithoutALiveHolder(t *testing.T) {
 // Two listeners of one machine run, and only one of them holds the machine's delivery lease. The hub gives each
 // send to either, so the standby answers some as it is, and all of them once the other has stopped.
 func (p *programs) standby(t *testing.T) {
+	becomes := func(listener *listenertest.Listener, role string) {
+		t.Helper()
+		testwait.Until(t, "a listener to be "+role, func() (string, bool) {
+			request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, listener.URL+"/healthz", nil)
+			require.NoError(t, err)
+			_, body, err := answerOf(p.http, request)
+			require.NoError(t, err)
+			var health listenerwire.Health
+			require.NoError(t, json.Unmarshal(body, &health), "%s", body)
+			return string(body), health.Role == role
+		})
+	}
+	p.stopListener(t)
+	p.startListener(t, "ENVOY_INSTANCE_ID=example-first-pod")
 	active := p.listener
+	becomes(active, listenerwire.RoleActive)
 	p.startListener(t, "ENVOY_INSTANCE_ID=example-second-pod")
 	second := p.listener
-	stands := func() string {
-		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, second.URL+"/healthz", nil)
-		require.NoError(t, err)
-		_, body, err := answerOf(p.http, request)
-		require.NoError(t, err)
-		var health struct{ Role string }
-		require.NoError(t, json.Unmarshal(body, &health), "%s", body)
-		return health.Role
-	}
+	becomes(second, listenerwire.RoleStandby)
 	stored := func() string {
 		item := messageOf(p.open)(t, p.role(openProject))
 		answer := p.open.send(t, item)
@@ -954,11 +961,10 @@ func (p *programs) standby(t *testing.T) {
 		require.Equal(t, answer.EventID, p.storedOnce(t, item.PayloadSummary).EventID)
 		return item.DedupeKey
 	}
-	require.Equal(t, "standby", stands())
 	testwait.Eventually(t, "the hub to give a send to the standby", func() bool {
 		return second.Output.Lines(stored()) != ""
 	})
-	require.Equal(t, "standby", stands(), "the listener that answered took the lease meanwhile")
+	becomes(second, listenerwire.RoleStandby)
 
 	active.Terminate(t)
 	active.WaitExit(t, "SIGTERM")

@@ -819,7 +819,7 @@ func TestAStopTakesNoNewHandOverAndAnswersEachThatRuns(t *testing.T) {
 		lane: roleLane{forwards: newRoleForwarder(*rig.deps.delivery), stopWatch: func() {}}}
 	past, stopped := make(chan struct{}, 1), make(chan struct{}, 1)
 	go func() {
-		stopListener(rig.harness.config.logger, parts, listenerLoops{beforeKVLoopsWait: func() { past <- struct{}{} }})
+		stopListener(rig.harness.config.logger, parts, listenerLoops{receiver: &durableReceiver{}, beforeKVLoopsWait: func() { past <- struct{}{} }})
 		stopped <- struct{}{}
 	}()
 	testwait.Eventually(t, "a new send to find no listener", func() bool {
