@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	worksession "github.com/sjawhar/legion/daemon/internal/core/workflow/session"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -83,6 +84,7 @@ type Claim struct {
 	WorkRevisionOp               string
 	WorkAdvance                  WorkAdvance
 	CompletionWrite              PhaseCompletion
+	ClearedAtEpoch               uint64 `json:"-"`
 	SessionAgent                 plan.AgentID
 	Abandoned                    AbandonedSession
 	SessionRun                   SessionRun
@@ -328,6 +330,7 @@ type Store interface {
 	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]Hold, error)
 	ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error)
 	ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error)
+	HighestRoleEpoch(ctx context.Context, role string) (uint64, error)
 	TellAnsweredFailures(ctx context.Context, token claim.Token, d Delivery, tell func(context.Context) error) (bool, error)
 }
 
@@ -425,7 +428,7 @@ type Deps struct {
 	SessionLost             func(c Claim, cause SessionLoss, detail string)
 	SessionStoreFault       func(c Claim, detail string)
 	SessionGone             func(session string)
-	RoleHolder              func(ctx context.Context, role string) (holder, state string, err error)
+	RoleHolder              func(ctx context.Context, role string) (notify.Holder, error)
 	StallBackstopped        func(c Claim, stop StallBackstopStop)
 	ProviderErrorRunReached func(c Claim, reason string)
 	PromptAnswersReached    func(ctx context.Context, c Claim, reason string) (bool, error)
@@ -567,6 +570,7 @@ type Machine struct {
 	ranTask               string
 	completedTask         string
 	workAdvance           WorkAdvance
+	leaving               *leavingSession
 	restoredDoubt         restoredDoubt
 	carryPending          bool
 	turnOutcomeFailed     bool
@@ -720,7 +724,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.restoreIssued(m.claim.Pending)
 	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
-	m.workAdvance = WorkAdvance{}
+	m.workAdvance, m.leaving = WorkAdvance{}, nil
 	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
 	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
@@ -1916,9 +1920,6 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 	m.awaitRecord(m.letGo(ctx, cause))
 	m.awaitsPod, m.credentialSince = awaits, credentialSince
 	m.refusedEarlierRelease = 0
-	if !m.replaceEndedSession(ctx) {
-		m.replaceAgedSession(ctx, exempt)
-	}
 	return m.launchTries(ctx, launchTry{intent: intent, charged: charged, exempt: exempt, requested: requested, waiting: waiting,
 		stopFirst: stopsFirst(cause), credentialWaits: credentialWaits}, nil)
 }
@@ -1927,6 +1928,7 @@ type launchTry struct {
 	intent                                                 *pluginIntent
 	charged, exempt, requested, waiting, stopFirst, review bool
 	credentialWaits                                        int
+	sessionKept                                            bool
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
@@ -1984,8 +1986,16 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if granted != nil {
 			token, hold, granted = granted.token, granted.hold, nil
 		} else {
+			if !l.sessionKept && m.leaving == nil {
+				m.leaving = m.replacedSession(starting, l.exempt)
+				l.sessionKept = m.leaving == nil
+			}
 			var err error
-			if token, err = m.writeTry(starting, l); err != nil {
+			token, err = m.writeTry(starting, l)
+			if m.owedWrite == nil {
+				m.leaving = nil
+			}
+			if err != nil {
 				return err
 			}
 			if l.charged {
@@ -2171,7 +2181,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error) error {
 	switch {
 	case writeFailureOf(err) == WriteRefused:
-		return err
+		return m.clearRefused("the replacement of the controller's session", err)
 	case errors.Is(err, errWritesWait):
 		if m.previous != nil {
 			m.stopUnconfirmed = true
@@ -3447,10 +3457,12 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	}
 	c := m.stored()
 	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.PutClaim(ctx, c) })
-	m.publishAnswered(err)
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
 		m.rowState = c.State
+	}
+	m.publishAnswered(err)
+	if err == nil {
 		m.settleOwedWrite(ctx, "PutClaim")
 	}
 	m.recorded(ctx, err)
@@ -3661,6 +3673,10 @@ func (m *Machine) stored() Claim {
 	m.claim.AnsweredModel = m.endedAnswer()
 	c := StoredClaim(m.claim)
 	c.WorkAdvance = m.workAdvance
+	if leaving := m.leaving; leaving != nil {
+		forgetStored(&c, leaving.abandoned)
+		c.ClearedAtEpoch = leaving.epoch
+	}
 	if m.deps.WakePace.Pacer != nil {
 		c.WakePlace = m.keptPlace.Save()
 	}

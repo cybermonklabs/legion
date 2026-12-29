@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -150,6 +151,29 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestDeliveryRankReaderAsksAgainWhenAHiddenAnswerExpires(t *testing.T) {
+	t.Parallel()
+	w := rankReaderAtBoot(t)
+	clock := clocktest.New(time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC))
+	w.rankClock = clock
+	w.admission.UseClock(clock.Now)
+	reads := make(chan struct{}, 8)
+	w.dispatch = rankReaderDispatch{read: func(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+		decision := fixtureRank(project, returned, starting, holding, waiting, nil)
+		decision.HiddenInputs = true
+		reads <- struct{}{}
+		return dispatch.DeliveryRankAnswer{Decision: decision}, nil
+	}}
+	startFixtureRankReader(t, w)
+	testwait.Receive(t, "the first rank read", reads)
+	clock.AwaitArmedAt(t, "the hidden answer's expiry", clock.Now().Add(record.HiddenRankTTL))
+	if len(reads) != 0 {
+		t.Fatal("the reader asked again before the answer expired")
+	}
+	clock.Advance(record.HiddenRankTTL)
+	testwait.Receive(t, "the rank read after the expiry", reads)
 }
 
 func TestDeliveryRankStampsTheDecisionBeforeSendingTheRequest(t *testing.T) {

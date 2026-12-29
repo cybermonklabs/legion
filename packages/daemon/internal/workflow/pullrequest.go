@@ -238,7 +238,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		pr.DismissedReviewIDs = carried.DismissedReviewIDs
 		pr.ReviewApplied, pr.ReviewAppliedHead, pr.ReviewFences, pr.DirectReview = carried.ReviewApplied, carried.ReviewAppliedHead, carried.ReviewFences, carried.DirectReview
 		pr.Pushes, pr.Moves, pr.Run, pr.SettledHeads = carried.Pushes, carried.Moves, carried.Run, carried.SettledHeads
-		if notice := recorded.ConflictNotice; notice != nil && notice.Delivered && notice.Head == pr.HeadSHA {
+		if notice := recorded.ConflictNotice; notice != nil && notice.Sent() && notice.Head == pr.HeadSHA {
 			pr.ConflictNotice = notice
 		}
 		pr.BaseMoved = recorded.BaseMoved

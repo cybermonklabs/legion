@@ -3,28 +3,20 @@ package api
 import (
 	"net/http"
 	"net/url"
-	"regexp"
-	"strconv"
 	"strings"
 	"testing"
-)
 
-var readShapeField = regexp.MustCompile(` read_shape=("(?:[^"\\]|\\.)*"|[^ ]*)`)
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+)
 
 func readShapeOf(t *testing.T, line string) (string, bool) {
 	t.Helper()
-	match := readShapeField.FindStringSubmatch(line)
-	if match == nil {
-		return "", false
+	for _, member := range accesslogtest.Members(line) {
+		if member[0] == "read_shape" {
+			return member[1], true
+		}
 	}
-	if !strings.HasPrefix(match[1], `"`) {
-		return match[1], true
-	}
-	shape, err := strconv.Unquote(match[1])
-	if err != nil {
-		t.Fatalf("the read_shape of access-log line %q does not unquote: %v", line, err)
-	}
-	return shape, true
+	return "", false
 }
 
 func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
@@ -34,7 +26,7 @@ func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
 		t.Fatalf("no access-log line was written for a request of %s", route)
 	}
 	line := lines[len(lines)-1]
-	if !strings.Contains(line, " route="+route+" ") {
+	if accesslogtest.Field(line, "route") != route {
 		t.Fatalf("the newest access-log line is no line of %s: %s", route, line)
 	}
 	return line
@@ -128,7 +120,7 @@ func TestTheInboxReadNotesItsShape(t *testing.T) {
 		if shape, noted := readShapeOf(t, line); shape != row.shape || noted != (row.shape != "") {
 			t.Errorf("GET %s wrote read_shape %q (named %t), want %q: %s", row.target, shape, noted, row.shape, line)
 		}
-		if strings.Contains(line, " shape=") {
+		if len(membersNamed(line, "shape")) != 0 {
 			t.Errorf("GET %s wrote a shape attribute beside read_shape: %s", row.target, line)
 		}
 	}

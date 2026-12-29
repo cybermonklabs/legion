@@ -2152,6 +2152,8 @@ func forgottenBy(by Asker) (string, error) {
 		return "an operator asked for a fresh session of this agent, or retried it in a new session, so it starts in a new session", nil
 	case AskedByController:
 		return "the project's controller asked for a fresh session of this agent, so it starts in a new session", nil
+	case AskedByDaemon:
+		return "this agent does not hold the session that its claim recorded, so the daemon starts it in a new session", nil
 	}
 	return "", fmt.Errorf("the forget names asker %q, and no sentence says why a forget it asked left the session", by)
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
+	"github.com/sjawhar/envoy/eventline"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -57,6 +58,7 @@ type durableNames struct {
 	store     *pgstore.Store
 	pool      Pool
 	project   string
+	clock     Clock
 	logger    *slog.Logger
 	connect   func(ctx context.Context, name string) (*nats.Conn, error)
 	remade    *remadeFailures
@@ -91,7 +93,7 @@ func newDurableNames(own jetstream.JetStream, pool Pool, spec ConsumerSpec, rema
 	if err != nil {
 		return nil, err
 	}
-	d := &durableNames{naming: naming, store: store, pool: pool, project: spec.Project, logger: spec.Logger, connect: spec.Connect, remade: remade,
+	d := &durableNames{naming: naming, store: store, pool: pool, project: spec.Project, clock: spec.Clock, logger: spec.Logger, connect: spec.Connect, remade: remade,
 		own: own, toldOfGap: spec.toldOfGap, githubGap: spec.GitHubGap, generations: map[string]jetstream.JetStream{}, opening: map[string]int{}}
 	d.names = consumernames.New(consumernames.Config{
 		Store:             store,
@@ -267,7 +269,7 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 		d.toldOfGap(logical)
 	}
 	if checkExistingGap && !created && d.githubGap != nil && logical == githubConsumerName(d.project) {
-		if err := recoverExistingGitHubGap(ctx, d.own, d.pool, logical, info, d.githubGap); err != nil {
+		if err := recoverExistingGitHubGap(ctx, d.clock, d.own, d.pool, logical, info, d.githubGap); err != nil {
 			return nil, d.failed(logical, sel, operationUpdate, err)
 		}
 	}
@@ -278,6 +280,7 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 	selected := d.physicalConfig(config, current)
 	selected.DeliverPolicy, selected.OptStartSeq, selected.OptStartTime = info.Config.DeliverPolicy, info.Config.OptStartSeq, info.Config.OptStartTime
 	consumer, err := js.UpdateConsumer(ctx, notificationStream, selected)
+	eventline.APIError("durableNames.open", "CONSUMER.CREATE", err)
 	if err != nil {
 		return nil, d.failed(logical, sel, operationUpdate, fmt.Errorf("update %s: %w", current, err))
 	}
@@ -412,6 +415,7 @@ func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.Cre
 			}
 		}
 		consumer, err := js.CreateConsumer(ctx, notificationStream, physical)
+		eventline.APIError("durableNames.create", "CONSUMER.CREATE", err)
 		if err != nil {
 			if fault.NATS(fault.NATSConsumerCreate, err).Class == fault.Permanent {
 				return nil, fmt.Errorf("%w: %w", consumernames.ErrConsumerLimit, err)
@@ -444,6 +448,7 @@ func (s durableServer) Info(ctx context.Context, name string) (*jetstream.Consum
 		}
 	}
 	consumer, err := js.Consumer(ctx, notificationStream, name)
+	eventline.APIError("durableServer.Info", "CONSUMER.INFO", err)
 	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
 		return nil, fmt.Errorf("%w: %s", consumernames.ErrNotFound, name)
 	}

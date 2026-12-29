@@ -60,7 +60,7 @@ Each item below names a function, then what it does.
 
 - `pane_rig_services`
 
-  takes the nats-server `LEGION_E2E_NATS_BIN` names, or else builds the one `packages/envoy` links, whatever nats-server the host has (`lib/nats-server.sh`'s `require_nats_server`, described under [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh)), starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
+  takes the nats-server `LEGION_E2E_NATS_BIN` names, or else builds the one `packages/envoy` links, the nats-server fork's release, whatever nats-server the host has (`lib/nats-server.sh`'s `require_nats_server`, described under [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh)), starts it on a port of its own and creates the run's own database on the server `LEGION_E2E_PG_DSN` names, so the run writes nothing of the database the caller named
 
 - `pane_rig_daemon [PANE_USER]`
 

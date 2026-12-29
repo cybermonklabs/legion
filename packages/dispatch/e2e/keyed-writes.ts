@@ -4,7 +4,6 @@ import type { KeptWrite } from "../web/src/features/writes/write-storage";
 
 declare global {
   interface Window {
-    __dispatchTabAtLoad?: Record<string, string>;
     __dispatchUploadAttempts?: UploadAttempt[];
   }
 }
@@ -226,25 +225,6 @@ export async function keptEntry(page: Page, name: string): Promise<unknown> {
   return JSON.parse(kept ?? "null");
 }
 
-export async function keepTabEntriesAtLoad(page: Page, prefix: string): Promise<void> {
-  await page.addInitScript((start) => {
-    if (window !== window.top) return;
-    window.__dispatchTabAtLoad = Object.fromEntries(
-      Object.entries(window.sessionStorage).filter(([name]) => name.startsWith(start))
-    );
-  }, prefix);
-}
-
-export function tabEntriesAtLoad(page: Page): Promise<Record<string, string>> {
-  return page.evaluate(() => {
-    const kept = window.__dispatchTabAtLoad;
-    if (kept === undefined) {
-      throw new Error("this document kept no entries at its start (keepTabEntriesAtLoad)");
-    }
-    return kept;
-  });
-}
-
 export async function outage(
   page: Page,
   pattern: string,
@@ -298,10 +278,7 @@ export function watchAnswers(page: Page, method: string, path: string): KeyedAns
   return answers;
 }
 
-/**
- *
- */
-export async function routedAnswers<T>(
+async function routedAnswers<T>(
   page: Page,
   method: string,
   path: string,

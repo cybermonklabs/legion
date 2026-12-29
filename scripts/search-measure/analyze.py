@@ -126,6 +126,7 @@ def main():
     if errors:
         print("  errors: " + str(Counter(row["error"][:60] for row in errors).most_common(3)))
     print(f"  degraded: {dict(Counter(row.get('degraded') for row in rows))}")
+    print(f"  rerank_fallback: {dict(Counter(row.get('rerank_fallback') for row in rows))}")
 
     print("\n== recall, MRR and absence, beside the baseline (keyword+meaning) ==")
     header = f"{'case kind':<48} {'n':>4}  {'R@1':>14} {'R@3':>14} {'R@10':>14} {'R@20':>14} {'MRR':>14} {'absent@50':>14}"
