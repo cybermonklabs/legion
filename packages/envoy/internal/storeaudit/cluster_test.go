@@ -156,6 +156,10 @@ func (c *cluster) connections(t testing.TB) []connection {
 func (c *cluster) kick(t testing.TB, user string) []string {
 	t.Helper()
 	var kicked []string
+	held := make([][]connection, len(c.Monitors))
+	for i := range c.Monitors {
+		held[i] = c.readConnections(t, i, "acc="+c.account)
+	}
 	for i := range c.Monitors {
 		var varz struct {
 			ID string `json:"server_id"`
@@ -168,7 +172,7 @@ func (c *cluster) kick(t testing.TB, user string) []string {
 			t.Fatalf("connect to %s as the system user: %v", memberName(i), err)
 		}
 		t.Cleanup(system.Close)
-		for _, conn := range c.readConnections(t, i, "acc="+c.account) {
+		for _, conn := range held[i] {
 			if conn.User != user {
 				continue
 			}
