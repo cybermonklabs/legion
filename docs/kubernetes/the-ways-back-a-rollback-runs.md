@@ -65,12 +65,16 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 **How to run them.**
 
 1. Read the header of each migration the command printed, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start.
+   Read "The SQL that belongs to no migration" below as well, and take here the steps its entries place while this release still runs, such as the Dispatch check that `attestation_record_way_back.sql` says to stop requiring before the daemon goes back.
+   The command prints none of those procedures, so this step is the only place a rollback meets them.
    Do not roll back past `20261224031757_task_workflow_imports`.
    Once a project's work is in Dispatch's task workflow, Dispatch holds its current work, and no earlier release can take it back: keep that project on the task release.
 
 2. Stop every project's daemon on that database, and keep each stopped until the last step.
 
 3. Delete the queued rows of each outbox kind that the target release does not know and that no way back takes care of, as "Queued rows of an outbox kind the target release does not know" below says.
+   Then run, with every daemon still stopped, each procedure of "The SQL that belongs to no migration" below whose entry applies to this rollback.
+   They belong to changes that carry no migration, so no header holds them and nothing prints them; run them before step 5 runs the first way back, unless their entry names another moment.
 
 4. Where the command printed the way back of `20261204000400_tree_run` and not that of `20261201223437_done_by_checks`, add block A of the way back of `20261201223437_done_by_checks` to what it printed, once for each project, at the place of `20261201223437` in that order, which `select version from schema_version order by applied_at desc, version desc` shows.
    The release the rollback goes to then holds that migration but none of the code that writes the rows its block A takes out.
@@ -207,12 +211,6 @@ sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/<name>_way_back.sql |
   It clears only kept looks on claims whose issues still run: done issues keep their looks so the old daemon can attribute their production reports, and another project's claims stay unchanged.
   Then start the previous daemon with its matching plugin and worker image.
   This step is needed only when that previous daemon lacks the explicit `checkOpenedAt` request field.
-
-- `deployment_roles_way_back.sql`, for a rollback below the release that removed the deployment's `roles` setting (daemon API contract entry 20261221104757, `deployment-roles-setting-removed`).
-  No page of this repository ever named it: it arrived on `main` with the merge that deleted `docs/rollbacks/` and has had no operator text until this entry, so what follows is its own comment lines and nothing more.
-  Its three statements take, for one project, the controller's queued notices of a pod a role of the deployment waits for (`controller_notice` of kind `pod-wait-held`), the role of the running step on each issue of the catch-ups it still has queued (`stepRole`), and the work it still has queued for a role of the deployment.
-  Run it with that project's daemon stopped and before the earlier image is pinned.
-  Its first statement is the `pod-wait-held` delete that a rollback below the release that tells the controller of a start that waits for its pod needs, so that rollback is covered here and needs no statement of its own.
 
 *The procedures below are retired: a rollback from this release meets no row they take.*
 Each is kept because a checkout of an older release still holds it, and its own release's rollback still runs it from that checkout.

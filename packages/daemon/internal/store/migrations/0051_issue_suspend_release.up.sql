@@ -23,10 +23,19 @@
 -- 6 that is not that deletion.
 --
 -- From a release that also carries the one roles container (daemon API contract 39, the move
--- 0054_issue_pod_roles_container.up.sql records), take that rollback's push, daemon stop, locator
--- rewrite with its schema_version row, and legion.yaml resources block first, since the release
--- before this one refuses a roles locator and an issue resources entry as this one does; its
--- Sandbox-template step is not needed, since every issue Sandbox is deleted here.
+-- 0054_issue_pod_roles_container.up.sql records), take that rollback's push, daemon stop and
+-- locator rewrite with its schema_version row first, which 0054's header holds as its way back;
+-- its Sandbox-template step is not needed, since every issue Sandbox is deleted here.
+--
+-- That rollback also puts legion.yaml's runtime.kubernetes.resources block back as it was before
+-- the upgrade (the copy kept then: one entry per role, or no block when the file had none). The
+-- earlier release refuses this release's issue entry as it reads the file: runtime.kubernetes
+-- .resources key "issue" must be a role (architect, planner, implementer, tester, reviewer,
+-- merger, controller) (readResources in internal/config/kubernetes.go). Leave session_store and
+-- its key as they are: both releases require a store that keeps sessions in a database. Run the
+-- earlier release's legion start --check-config on the file before re-pinning it. That edit and
+-- its check belong before the runbook's step 7, which pins the earlier image and starts the
+-- daemons: a daemon of the release before does not start on a file it refuses.
 --
 -- It carries no way back: it changes no column, and the database needs no restore to roll its
 -- release back.
