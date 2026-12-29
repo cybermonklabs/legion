@@ -99,15 +99,20 @@ func TestStoreContract(t *testing.T) {
 			for name, value := range ours {
 				header.Set(name, value)
 			}
+			if _, err := js.AddConsumer(other, &nats.ConsumerConfig{Durable: "pull", AckPolicy: nats.AckNonePolicy, DeliverPolicy: nats.DeliverNewPolicy}); err != nil {
+				t.Fatal(err)
+			}
+			next := "$JS.API.CONSUMER.MSG.NEXT." + other + ".pull"
+			testwait.Until(t, "the asker's server to know the consumer", func() (error, bool) {
+				_, err := asker.Request(next, []byte(`{"batch":1,"no_wait":true}`), time.Second)
+				return err, err == nil
+			})
 			for subject, header := range map[string]nats.Header{pulled: nil, elsewhere + "foreign": nil, elsewhere + "own": header} {
 				if _, err := js.PublishMsg(&nats.Msg{Subject: subject, Header: header, Data: []byte("a stray")}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if _, err := js.AddConsumer(other, &nats.ConsumerConfig{Durable: "pull", AckPolicy: nats.AckNonePolicy, DeliverPolicy: nats.DeliverLastPolicy}); err != nil {
-				t.Fatal(err)
-			}
-			if err := asker.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+other+".pull", ofAB.Prefix()+"a.b.pulled", []byte("1")); err != nil {
+			if err := asker.PublishRequest(next, ofAB.Prefix()+"a.b.pulled", []byte("1")); err != nil {
 				t.Fatal(err)
 			}
 			return []string{pulled, elsewhere + "foreign"}, elsewhere + "own"
