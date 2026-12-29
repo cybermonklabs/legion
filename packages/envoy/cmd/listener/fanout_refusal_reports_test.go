@@ -130,6 +130,7 @@ func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T
 			}
 			answer := proxy.WithholdPublishAck(bus.Stream, stream.State.LastSeq+1)
 
+			began := clk.Now()
 			applied := make(chan struct{})
 			go func() {
 				defer close(applied)
@@ -145,7 +146,8 @@ func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T
 				if send == 1 {
 					bound += row.late
 				}
-				clk.Advance(bound)
+				// The clock stops where one publish would have ended: a try that may outlast it never ends.
+				clk.Advance(min(bound, began.Add(bus.PublishBound).Sub(clk.Now())))
 			}
 			testwait.Receive(t, "the delivery outcome to finish applying", applied)
 			// The first bound is the one that the tries share.
