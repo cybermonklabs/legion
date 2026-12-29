@@ -123,10 +123,11 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
 	tokenFile := writeFile(t, "projected-token", comparisonPodToken("example-reader"))
+	malformedTokenFile := writeFile(t, "malformed-projected-token", "pod-hostname")
 	const contents, distinctProfile = "DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE", "EXAMPLE_GITHUB_CONTENTS"
 	for _, row := range []struct {
-		name, want string
-		settings   map[string]string
+		name, want, first string
+		settings          map[string]string
 	}{
 		{
 			name:     "merge bot on",
@@ -147,6 +148,66 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 			name:     "reader's repository and service refused",
 			settings: map[string]string{"DISPATCH_GITHUB_READ_REPOSITORY": "not-a-repository", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "bad/service"},
 			want:     "DISPATCH_GITHUB_READ_BROKER_SERVICE: invalid\nDISPATCH_GITHUB_READ_REPOSITORY: invalid\n" + contents + ": invalid\n",
+		},
+		{
+			name:     "missing broker beside equal Contents",
+			settings: map[string]string{"DISPATCH_AGENT_SECRETS_URL": ""},
+			want:     "DISPATCH_AGENT_SECRETS_URL: required\n" + contents + ": invalid\n",
+			first:    contents,
+		},
+		{
+			name:     "untrusted broker beside equal Contents",
+			settings: map[string]string{"DISPATCH_AGENT_SECRETS_URL": "http://example.invalid"},
+			want:     "DISPATCH_AGENT_SECRETS_URL: invalid\n" + contents + ": invalid\n",
+			first:    contents,
+		},
+		{
+			name:     "untrusted API beside equal Contents",
+			settings: map[string]string{"DISPATCH_GITHUB_API_BASE": "http://example.invalid"},
+			want:     "DISPATCH_GITHUB_API_BASE: invalid\n" + contents + ": invalid\n",
+			first:    contents,
+		},
+		{
+			name:     "malformed projection beside equal Contents",
+			settings: map[string]string{"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": malformedTokenFile},
+			want:     "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: invalid\n" + contents + ": invalid\n",
+			first:    contents,
+		},
+		{
+			name:     "malformed merge bot mode with distinct Contents",
+			settings: map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=bogus", contents: distinctProfile},
+			want:     "DISPATCH_MERGE_BOT_MODES: invalid\n",
+		},
+		{
+			name:     "malformed CI gate with distinct Contents",
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_CI_GATE": "widgets", contents: distinctProfile},
+			want:     "DISPATCH_MERGE_WINDOW_CI_GATE: invalid\n",
+		},
+		{
+			name:     "refused window with distinct Contents",
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", contents: distinctProfile},
+			want:     "DISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+		},
+		{
+			name:     "refused window and service with distinct Contents",
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "bad/service", contents: distinctProfile},
+			want:     "DISPATCH_GITHUB_READ_BROKER_SERVICE: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+		},
+		{
+			name:     "refused window with equal Contents",
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets"},
+			want:     contents + ": invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+		},
+		{
+			name:     "refused window with empty Contents",
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", contents: ""},
+			want:     "DISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+		},
+		{
+			name:     "absent window with distinct Contents",
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "", contents: distinctProfile},
+			want:     contents + ": invalid\n",
+			first:    contents,
 		},
 		{name: "every remedy applied", settings: map[string]string{contents: distinctProfile}},
 	} {
@@ -183,13 +244,19 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 			if boot.ResultsGitHubTokenSource != nil || boot.MergeWindowContentsTokens != nil {
 				t.Error("config collection configured a broker-backed reader from refused settings")
 			}
-			alone := maps.Clone(settings)
-			alone[contents] = distinctProfile
-			_, first := resolveBootConfig(bootEnvironment(alone))
-			if served == nil || first == nil || served.Error() != first.Error() {
-				t.Fatalf("serving boot refused with %v; want the refusal it gives with a distinct Contents profile, %v", served, first)
+			if row.first != "" {
+				if served == nil || !strings.Contains(served.Error(), row.first) {
+					t.Fatalf("serving boot refused with %v; want its first refusal to name %s", served, row.first)
+				}
+			} else {
+				alone := maps.Clone(settings)
+				alone[contents] = distinctProfile
+				_, first := resolveBootConfig(bootEnvironment(alone))
+				if served == nil || first == nil || served.Error() != first.Error() {
+					t.Fatalf("serving boot refused with %v; want the refusal it gives with a distinct Contents profile, %v", served, first)
+				}
 			}
-			for _, private := range []string{comparisonTestProfile, distinctProfile, tokenFile, strings.TrimPrefix(peer.URL, "http://")} {
+			for _, private := range []string{comparisonTestProfile, distinctProfile, tokenFile, malformedTokenFile, "pod-hostname", "example.invalid", strings.TrimPrefix(peer.URL, "http://")} {
 				if strings.Contains(out+errOut+served.Error(), private) {
 					t.Errorf("config check or serving boot printed the private value %q", private)
 				}
