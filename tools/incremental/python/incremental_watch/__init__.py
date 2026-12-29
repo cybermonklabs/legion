@@ -45,6 +45,9 @@ Nothing names these:
   `syscall(SYS_openat2, ...)`;
 - the line of a class: `Table.__firstlineno__`;
 - what a thread or a forked process does when its stage is over.
+
+One thing counts that the stage does not use: the name that it gives to `open` beside an `opener`,
+as a path from the working directory, whatever the opener takes it for.
 """
 
 from __future__ import annotations
