@@ -1508,3 +1508,89 @@ func TestAnAfterReadCarriesAMentionDeliveredAfterTheCursor(t *testing.T) {
 		t.Fatalf("the mentioned comment's relation is %q, want %q", change.Changed[0].Relation, model.SessionAnswerRelationMentionedYou)
 	}
 }
+
+func TestAnUncursoredPositionSkipsHistoryBeforeTheOldestVisiblePublication(t *testing.T) {
+	t.Parallel()
+	const lookup = `
+		from event_delivery_published d
+		cross join lateral (
+			select e.* from event_delivery e where e.id = d.id offset 0
+		) e`
+	const flattened = `
+		from event_delivery_published d
+		join event_delivery e on e.id = d.id`
+	control := strings.Replace(positionQuery, lookup, flattened, 1)
+	if strings.Count(positionQuery, lookup)+strings.Count(positionQuery, flattened) != 1 {
+		t.Fatal("the position names neither one keyed nor one flattened uncursored event lookup")
+	}
+	for _, history := range []int{512, 4096} {
+		t.Run(fmt.Sprintf("%d older events", history), func(t *testing.T) {
+			f := privateProjectFixture(t)
+			ctx := t.Context()
+			since := f.now.Add(-7 * 24 * time.Hour)
+			hiddenAt, visibleAt := f.now.Add(-20*time.Minute), f.now.Add(-10*time.Minute)
+			f.exec(`
+				insert into events (seq, type, actor, payload, notify, created_at, published_at)
+				select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+				       jsonb_build_object('id', gen_random_uuid()::text), false, at, at
+				from generate_series(1, $2::int) n
+				cross join lateral (
+					select $1::timestamptz - interval '8 days' - make_interval(mins => n) as at
+				) old
+			`, f.now, history)
+			f.writeEvent(recipientsEvent{owner: issueOwner("AN-1"), eventType: "comment.created", actor: alice,
+				payload: map[string]any{"id": "hidden-comment"}, at: hiddenAt, publishedAt: &hiddenAt})
+			f.exec(`
+				insert into events (seq, type, actor, payload, notify, created_at, published_at)
+				values (0, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"visible-comment"}', false, $1, $1),
+				       (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $2, $2)
+			`, visibleAt, f.now)
+			f.exec(`delete from event_recipients_catch_up`)
+			f.send()
+			if _, err := f.database.Pool.Exec(ctx, `analyze events, event_delivery_state, event_delivery_queue, event_delivery_publications, event_recipients_catch_up`); err != nil {
+				t.Fatalf("analyze the publication history: %v", err)
+			}
+			newest := f.newest(t)
+			position, err := PositionAt(ctx, f.database.Pool, privateProjectNonmember, newest, since)
+			if err != nil {
+				t.Fatalf("read the nonmember's position with no catch-up cursor: %v", err)
+			}
+			if !position.Unsettled.Equal(visibleAt) {
+				t.Fatalf("the nonmember's unsettled time is %s, want the visible publication at %s after the hidden one at %s",
+					position.Unsettled, visibleAt, hiddenAt)
+			}
+			connection, err := f.database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatalf("acquire a connection for the publication plans: %v", err)
+			}
+			defer connection.Release()
+			arguments := []any{newest, since, `{"person":"bob","open":true,"private":true,"sees":[],"lists":[]}`}
+			for number, text := range []struct {
+				name, statement string
+				control         bool
+			}{
+				{"the uncursored position", positionQuery, false},
+				{"the uncursored position with a flattened event lookup", control, true},
+			} {
+				for _, plan := range afterReadPlans(t, ctx, connection, f.database.Pool,
+					fmt.Sprintf("uncursored_history_%d_%d", history, number), text.name, text.statement, arguments) {
+					subject := fmt.Sprintf("%s with %d older events under %s", text.name, history, plan.name)
+					if text.control {
+						var rowsRead float64
+						explaintest.RequireControlFails(t, subject, "the control", "a historical event scan from a publication-keyed lookup",
+							plan.plan, func(t testing.TB) {
+								rowsRead = readsPublishedEventsThroughBoundedIndexes(t, plan.plan, subject, false, 64)
+							})
+						if rowsRead < float64(history) {
+							t.Errorf("%s reads only %.0f event rows, want at least the %d older events to expose its historical scan:\n%s",
+								subject, rowsRead, history, plan.plan)
+						}
+						continue
+					}
+					readsByIndexRanges(t, plan.plan, subject)
+					readsPublishedEventsThroughBoundedIndexes(t, plan.plan, subject, false, 64)
+				}
+			}
+		})
+	}
+}
