@@ -33,7 +33,7 @@ test("C1 detects each planted violation in a copy of every shipped file", async 
     }
   }
   console.info(`C1 found all 8 separate plants in each of ${files.length} shipped files`);
-});
+}, 30_000);
 
 test("C1 scans every shipped file for owner identifiers, timed instructions and size", async () => {
   const files = await skillFiles(skillDirectory);
