@@ -1,0 +1,154 @@
+package shimwire
+
+import (
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+)
+
+func agentOrder() LauncherStart {
+	return LauncherStart{ID: "start-3", Generation: 9, Argv: []string{"/bin/sh", "-c", `exec "$@"`, "legion-start", "/opt/adapter"}, Env: []string{"A=B"},
+		Agent: &LauncherAgentOrder{
+			Program: "claude-code", Issue: "ACME-945", Role: "implementer-2", RoleType: "implementer", Directory: "/legion/work/ACME-945",
+			Conversation: "7f1d2c3b-1111-4222-8333-444455556666", Executable: "/state/g9/claude", Model: "claude-opus-5-6", RoleTextFile: "/state/g9/role.md",
+			PluginDirs:     []string{"/plugins/legion"},
+			ToolServers:    []LauncherToolServer{{Name: "legion", Command: "/opt/bun", Args: []string{"channel.js"}, Env: map[string]string{"DATA": "/state/data"}}},
+			SkillInstaller: "/opt/legion/bin/activate-role", NewTries: 5,
+		}}
+}
+
+func turnEnded() LauncherTurnEnded {
+	return LauncherTurnEnded{ID: "end-1", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{
+		Turn: "turn-1", Number: 1, Reason: launcherwire.EndReasonCompleted, At: time.Date(2026, 12, 29, 7, 0, 0, 0, time.UTC)}}
+}
+
+func mayStart() LauncherStartTaskAnswer {
+	return LauncherStartTaskAnswer{ID: "task-1", State: StartTaskMayStart, Launch: &LauncherTaskLaunch{
+		TaskLaunch: claim.TaskLaunch{Issue: "ACME-945", Task: "implement", Attempt: "run-1", Launch: 3}, BindingID: "bind-1"}}
+}
+
+func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
+	launch := mayStart().Launch
+	retryable := true
+	at := time.Date(2026, 12, 29, 7, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, line string
+		frame      Frame
+	}{
+		{"a hello with programs", `{"type":"launcher_hello","token":"t","sandbox":"s","role":"r","podUid":"u","launcherId":"l","agentPrograms":["claude-code"]}`,
+			LauncherHello{Token: "t", Sandbox: "s", Role: "r", PodUID: "u", LauncherID: "l", AgentPrograms: []string{"claude-code"}}},
+		{"an acknowledgement of a daemon that takes agent runs", `{"type":"launcher_hello_ack","agentRuns":true}`, LauncherHelloAck{AgentRuns: true}},
+		{"a state with an open conversation", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17"}}}`,
+			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17"}}}},
+		{"a state with an open turn", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-1"}}}`,
+			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-1"}}}},
+		{"an order", `{"type":"launcher_start","id":"start-3","generation":9,"argv":["/bin/sh","-c","exec \"$@\"","legion-start","/opt/adapter"],"env":["A=B"],` +
+			`"agent":{"program":"claude-code","issue":"ACME-945","role":"implementer-2","roleType":"implementer","directory":"/legion/work/ACME-945",` +
+			`"conversation":"7f1d2c3b-1111-4222-8333-444455556666","executable":"/state/g9/claude","model":"claude-opus-5-6","roleTextFile":"/state/g9/role.md",` +
+			`"pluginDirs":["/plugins/legion"],"toolServers":[{"name":"legion","command":"/opt/bun","args":["channel.js"],"env":{"DATA":"/state/data"}}],` +
+			`"skillInstaller":"/opt/legion/bin/activate-role","newTries":5}}`, agentOrder()},
+		{"a question for the task", `{"type":"launcher_start_task","id":"task-1","generation":9,"session":"ses_1"}`,
+			LauncherStartTask{ID: "task-1", Generation: 9, Session: "ses_1"}},
+		{"may start", `{"type":"launcher_start_task_answer","id":"task-1","state":"may-start","launch":{"issue":"ACME-945","task":"implement","attempt":"run-1","launch":3,"bindingId":"bind-1"}}`,
+			mayStart()},
+		{"wait", `{"type":"launcher_start_task_answer","id":"task-1","state":"wait","reason":"The project is paused."}`,
+			LauncherStartTaskAnswer{ID: "task-1", State: StartTaskWait, Reason: "The project is paused."}},
+		{"none", `{"type":"launcher_start_task_answer","id":"task-1","state":"none"}`, LauncherStartTaskAnswer{ID: "task-1", State: StartTaskNone}},
+		{"the end of a turn", `{"type":"launcher_turn_ended","id":"end-1","generation":9,"session":"ses_1","end":{"turn":"turn-1","number":1,"reason":"completed","at":"2026-12-29T07:00:00Z"}}`,
+			turnEnded()},
+		{"the end of a failed turn", `{"type":"launcher_turn_ended","id":"end-2","generation":9,"session":"ses_1","end":{"turn":"turn-2","number":2,"reason":"failed","at":"2026-12-29T07:00:00Z",` +
+			`"launch":{"issue":"ACME-945","task":"implement","attempt":"run-1","launch":3,"bindingId":"bind-1"},"saved":["key-1"],"model":"claude-opus-5-6","costUsd":0.25,` +
+			`"error":{"code":"overloaded","message":"529 Overloaded","retryable":true,"retryAt":"2026-12-29T07:00:00Z"},"nextTry":"2026-12-29T07:00:00Z"}}`,
+			LauncherTurnEnded{ID: "end-2", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-2", Number: 2, Reason: launcherwire.EndReasonFailed, At: at,
+				Launch: launch, Saved: []string{"key-1"}, Model: "claude-opus-5-6", CostUSD: 0.25,
+				Error: &LauncherTurnError{Code: "overloaded", Message: "529 Overloaded", Retryable: &retryable, RetryAt: at}, NextTry: at}}},
+		{"a saved end", `{"type":"launcher_turn_ended_answer","id":"end-1"}`, LauncherTurnEndedAnswer{ID: "end-1"}},
+		{"an end that is not saved", `{"type":"launcher_turn_ended_answer","id":"end-1","error":"the store is away"}`, LauncherTurnEndedAnswer{ID: "end-1", Error: "the store is away"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decoded, err := Decode([]byte(tc.line))
+			if err != nil {
+				t.Fatalf("Decode(%s): %v", tc.line, err)
+			}
+			if !reflect.DeepEqual(decoded, tc.frame) {
+				t.Fatalf("Decode(%s) = %#v, want %#v", tc.line, decoded, tc.frame)
+			}
+			encoded, err := json.Marshal(tc.frame)
+			if err != nil {
+				t.Fatalf("Marshal(%#v): %v", tc.frame, err)
+			}
+			if string(encoded) != tc.line {
+				t.Fatalf("Marshal = %s, want %s", encoded, tc.line)
+			}
+		})
+	}
+}
+
+func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
+	order := func(change func(*LauncherStart)) error {
+		frame := agentOrder()
+		change(&frame)
+		return frame.Validate()
+	}
+	end := func(change func(*LauncherTurnEnded)) error {
+		frame := turnEnded()
+		change(&frame)
+		return frame.Validate()
+	}
+	answer := func(change func(*LauncherStartTaskAnswer)) error {
+		frame := mayStart()
+		change(&frame)
+		return frame.Validate()
+	}
+	for name, err := range map[string]error{
+		"an order":                 order(func(*LauncherStart) {}),
+		"an order without a model": order(func(f *LauncherStart) { f.Agent.Model = "" }),
+		"an order of a new conversation of the controller": order(func(f *LauncherStart) { f.Agent.Conversation, f.Agent.Issue = "", "" }),
+		"an end":                   end(func(*LauncherTurnEnded) {}),
+		"an answer with a launch":  answer(func(*LauncherStartTaskAnswer) {}),
+		"an answer without a task": (LauncherStartTaskAnswer{ID: "task-1", State: StartTaskNone}).Validate(),
+		"a question":               (LauncherStartTask{ID: "task-1", Generation: 9, Session: "ses_1"}).Validate(),
+	} {
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, tc := range []struct {
+		name, says string
+		err        error
+	}{
+		{"an order with a session file", "resumeFile", order(func(f *LauncherStart) { f.ResumeFile = "/sessions/a.jsonl" })},
+		{"an order with a session to resume", "resumeSession", order(func(f *LauncherStart) { f.ResumeSession = "ses_1"; f.Argv = append(f.Argv, "--resume=ses_1") })},
+		{"an order with a peer's executable", "agentExecutable", order(func(f *LauncherStart) { f.AgentExecutable = "/opt/omp" })},
+		{"an order without a program", "program", order(func(f *LauncherStart) { f.Agent.Program = "" })},
+		{"an order without a role", "role", order(func(f *LauncherStart) { f.Agent.Role = "" })},
+		{"an order without a role's type", "roleType", order(func(f *LauncherStart) { f.Agent.RoleType = "" })},
+		{"an order with a relative directory", "directory", order(func(f *LauncherStart) { f.Agent.Directory = "work" })},
+		{"an order with a negative limit", "newTries", order(func(f *LauncherStart) { f.Agent.NewTries = -1 })},
+		{"an end without an id", "id", end(func(f *LauncherTurnEnded) { f.ID = "" })},
+		{"an end without a generation", "generation", end(func(f *LauncherTurnEnded) { f.Generation = 0 })},
+		{"an end without a session", "session", end(func(f *LauncherTurnEnded) { f.Session = "" })},
+		{"an end without its turn", "turn", end(func(f *LauncherTurnEnded) { f.End.Turn = "" })},
+		{"an end without a number", "number", end(func(f *LauncherTurnEnded) { f.End.Number = 0 })},
+		{"an end with an unknown reason", "reason", end(func(f *LauncherTurnEnded) { f.End.Reason = "tired" })},
+		{"an end without its time", "at", end(func(f *LauncherTurnEnded) { f.End.At = time.Time{} })},
+		{"an error of a turn that did not fail", "error", end(func(f *LauncherTurnEnded) { f.End.Error = &LauncherTurnError{Message: "no"} })},
+		{"a question without a session", "session", (LauncherStartTask{ID: "task-1", Generation: 9}).Validate()},
+		{"an answer without an id", "id", answer(func(f *LauncherStartTaskAnswer) { f.ID = "" })},
+		{"an unknown answer", "state", answer(func(f *LauncherStartTaskAnswer) { f.State = "perhaps" })},
+		{"may start without a launch", "launch", answer(func(f *LauncherStartTaskAnswer) { f.Launch = nil })},
+		{"may start without a binding", "launch", answer(func(f *LauncherStartTaskAnswer) { f.Launch.BindingID = "" })},
+		{"wait with a launch", "launch", answer(func(f *LauncherStartTaskAnswer) { f.State, f.Reason = StartTaskWait, "Later." })},
+		{"wait without a reason", "reason", (LauncherStartTaskAnswer{ID: "task-1", State: StartTaskWait}).Validate()},
+	} {
+		if !errors.Is(tc.err, ErrMalformedFrame) || !strings.Contains(tc.err.Error(), tc.says) {
+			t.Errorf("%s: Validate = %v, want ErrMalformedFrame that names %s", tc.name, tc.err, tc.says)
+		}
+	}
+}
