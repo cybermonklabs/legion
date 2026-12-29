@@ -1424,6 +1424,9 @@ case $verb in
         [ -n "${FAKE_SESSIONS:-}" ] || { echo 'loadgen connection-memory-states: connect: connection refused' >&2; exit 1; }
         echo '{"states":[{"name":"drain","counts":[{"at":"2026-10-28T10:01:05Z","pools":{"dispatch-leases":[{"pid":12,"backend_start":"2026-10-28T09:20:00Z"}],"shared":[{"pid":11,"backend_start":"2026-10-28T09:20:00Z"}]}}]}]}'
         ;;
+      "sh -c # server-speed"*)
+        echo '{"at":["2026-10-28T12:00:00Z"],"seconds":[1.0114,0.998,1.25]}' | tee "$FAKE_DIR/runner/work/steps/shape/server-speed.json"
+        ;;
       # loadgen server-network on the instance's own database.
       "sh -c # server-network"*)
         [ -z "${FAKE_NETWORK_FAIL:-}" ] || { echo 'loadgen server-network: take the instance rows: connection refused' >&2; exit 1; }
@@ -9939,8 +9942,8 @@ for k in "1.2 12 1.2" "1.5 15 1.5"; do
     fail "the headroom step $f did not wait for the graphs on its stall log with no -deadline: $(cat "$fake/graph-runs" 2>/dev/null)"
   in_order "graphs-warm=$(kline "-out /work/steps/headroom-$f/graphs-warm-headroom-$f.json")" "replay=$(kline "run -source mix -allow-foreign -name headroom-$f ")"
 done
-{ grep -qE "^shape [^ ]+ verbs.json shape.json run.json related-checks.json$" "$fake/job-files-runs" && grep -qE "^shape [^ ]+ network-limit.json$" "$fake/job-files-runs"; } ||
-  fail "job-files did not ship verbs.json, shape.json, run.json and related-checks.json, and then network-limit.json: $(cat "$fake/job-files-runs")"
+{ grep -qE "^shape [^ ]+ verbs.json shape.json run.json related-checks.json$" "$fake/job-files-runs" && grep -qE "^shape [^ ]+ server-speed.json network-limit.json$" "$fake/job-files-runs"; } ||
+  fail "job-files did not ship verbs.json, shape.json, run.json and related-checks.json, and then server-speed.json and network-limit.json: $(cat "$fake/job-files-runs")"
 grep -qF 'the instance sent this pod at most 32 Gbit/s on 32 connections' "$tmp/out" || fail "shape does not say the most its instance sent: $(grep -i 'network' "$tmp/out")"
 in_order "replay=$(kline 'run -source mix -allow-foreign -name headroom-1.5 ')" "records=$(awk '/job-files -step/ && /related-checks.json/ { print NR; exit }' "$fake/kubectl.log")" "network=$(kline 'loadgen server-network -dsn-file')" \
   "job-files=$(awk '/job-files -step/ && /network-limit.json/ { print NR; exit }' "$fake/kubectl.log")" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
@@ -10583,8 +10586,8 @@ FAKE_NETWORK_FAIL=1 run_cluster_fake_clock shape "${up_args[@]}" --dispatch-comm
   --after-hour-bound 20m
 ((RC == 0)) || fail "shape whose restarted pods were never ready and whose network could not be measured exited $RC, not 0: $(cat "$tmp/out")"
 grep -qF 'the run ships no network-limit.json: loadgen server-network: take the instance rows: connection refused' "$tmp/out" &&
-  ! grep -q network-limit.json "$fake/job-files-runs" ||
-  fail "a network that could not be measured was not said with its cause, or its file was shipped: $(cat "$fake/job-files-runs")"
+  grep -qE '^shape [^ ]+ server-speed.json$' "$fake/job-files-runs" && ! grep -q network-limit.json "$fake/job-files-runs" ||
+  fail "a network that could not be measured was not said with its cause, its file was shipped, or the other reading was not: $(cat "$fake/job-files-runs")"
 jq -e '.lost | startswith("no restarted Dispatch pod was ready within the start'"'"'s own bound, 900 s from the scale-up at ")' \
   "$fake/runner/work/steps/shape/after-ready.json" >/dev/null &&
   jq -e '.bound_s == 1200 and (.lost | startswith("no restarted Dispatch pod was ready within the start'"'"'s own bound"))' "$fake/runner/work/steps/shape/after-hour.json" >/dev/null &&

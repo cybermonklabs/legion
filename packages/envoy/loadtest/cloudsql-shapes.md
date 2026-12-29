@@ -33,7 +33,8 @@ A clone keeps its source's flags, so production's `max_wal_size` and `wal_compre
 In a `run-job` Job, `prepare`, `derive`, `shape` and `calibrate` give their runner, SQL pods and restore that Job's own deadline; other runs keep 12 and 24 hours.
 There each of the four also checks every flag `up` takes before it makes its instance, so a flag `up` refuses makes none.
 Before the clone's delete, `shape` stores the related checks created in the measured hour as related-checks.json.
-Last, it measures the most bytes the instance sends, with nothing else running on it, as *network-limit.json* (`loadgen server-network`): one pod takes rows that the server makes itself on 32 connections for a minute.
+Last, with nothing else running on the instance, it times one fixed computation three times as *server-speed.json* (`loadgen server-speed`), and the campaign's result posts those times.
+Then it measures the most bytes the instance sends as *network-limit.json* (`loadgen server-network`): one pod takes rows that the server makes itself on 32 connections for a minute.
 The measured step also gives what one of Dispatch's database sessions takes of the instance's memory, and how much is left for the file cache ([below](#what-one-database-session-takes)).
 `loadgen run` and `neighbour-drive` end that warm-up at the file the issue pod creates (`-warmup-end-file`, looked for every 10 s from `-warmup-min` on, `-warmup` at the latest), and the measured hour and the neighbour hour start at that end, which summary.json's and neighbour.json's `warmup` record.
 Beside a neighbour load both windows open on the first full clock minute after it, since Cloud Monitoring reads an instance's CPU in full clock minutes: `neighbour-drive -full-minute` logs the time its warm-up counts from, and `loadgen run -warmup-from` counts from the same.

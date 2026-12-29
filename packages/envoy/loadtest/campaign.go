@@ -4911,8 +4911,24 @@ func networkText(dir string) string {
 	return s + "; the judge read no bytes of the hour"
 }
 
+// speedText gives the times of the fixed computation that the run takes on its idle instance at its end.
+func speedText(dir string) string {
+	speed, found, err := readStepFile[serverSpeed](filepath.Join(dir, serverSpeedFile), "server speed", "a "+serverSpeedFile, true)
+	switch {
+	case err != nil:
+		return "server speed lost: " + err.Error()
+	case !found || len(speed.Seconds) == 0:
+		return "server speed lost: the run shipped no " + serverSpeedFile
+	}
+	var times []string
+	for _, s := range speed.Seconds {
+		times = append(times, fmt.Sprintf("%.3f", s))
+	}
+	return "server speed: one fixed computation on one connection took " + strings.Join(times, ", ") + " s on the idle instance after the run"
+}
+
 func (c *campaign) readingsAfterHourText(j *campaignJob) []string {
-	lines := []string{networkText(j.Dir)}
+	lines := []string{networkText(j.Dir), speedText(j.Dir)}
 	count, unread := queueCountShipped(j.Dir)
 	switch {
 	case unread != "":
