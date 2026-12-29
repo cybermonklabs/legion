@@ -8,17 +8,18 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func lockProvenSessions(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`, project); err != nil {
+	if _, err := advisorystore.LockProvenSessions(project, advisorystore.Exclusive).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the proven-sessions setting of %s: %w", project, err)
 	}
 	return nil
 }
 
 func lockProvenSessionsShared(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext($1))`, project); err != nil {
+	if _, err := advisorystore.LockProvenSessions(project, advisorystore.Shared).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the proven-sessions setting of %s for share: %w", project, err)
 	}
 	return nil

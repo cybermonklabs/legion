@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 var openingPullURLPattern = regexp.MustCompile(refs.PullRequestURLPattern)
@@ -57,7 +57,8 @@ func parseIssueCreationExternal(raw string) (issueCreationExternal, error) {
 }
 
 func lockExternalIssueCreation(ctx context.Context, tx pgx.Tx, reference string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('issue-create-external:' || $1, 0))`, reference)
+	_, err := advisorystore.LockExternalIssueCreation(reference).Exec(ctx, tx)
+	return err
 }
 
 func (s *server) answerExistingExternalCreate(w http.ResponseWriter, r *http.Request, input createIssueInput, external issueCreationExternal, existingKey string, actor model.Actor) {

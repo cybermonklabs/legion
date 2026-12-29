@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -301,7 +302,7 @@ func TestAFailedTryOfThePartitionKeyLeavesNoPooledConnectionHoldingIt(t *testing
 	ctx := context.Background()
 	store := openTestStore(t)
 	pool := otherProcessPool(t, store, 1)
-	if err := holdTextTreePartitionKey(ctx, pool, textTreePartitionKeyTry, func(*pgxpool.Conn) error {
+	if err := holdTextTreePartitionKey(ctx, pool, advisorystore.TryTextTreePartition(), func(*pgxpool.Conn) error {
 		if held := partitionKeyHolders(t, store); held != 1 {
 			t.Errorf("control: while a hold runs, %d sessions hold the partition key, want 1", held)
 		}
@@ -310,7 +311,9 @@ func TestAFailedTryOfThePartitionKeyLeavesNoPooledConnectionHoldingIt(t *testing
 		t.Fatalf("control: hold the partition key: %v", err)
 	}
 
-	err := holdTextTreePartitionKey(ctx, pool, `select pg_try_advisory_lock($1), 1`, func(*pgxpool.Conn) error {
+	try := advisorystore.TryTextTreePartition()
+	sql, args := try.Fragment()
+	err := holdTextTreePartitionKey(ctx, pool, try.Embed(sql+", 1", args...), func(*pgxpool.Conn) error {
 		t.Error("the hold ran its work although its try failed")
 		return nil
 	})
@@ -333,7 +336,7 @@ func TestAHoldOfThePartitionKeyWhoseWorkPanicsGivesTheKeyBack(t *testing.T) {
 	pool := otherProcessPool(t, store, 1)
 	recovered := func() (value any) {
 		defer func() { value = recover() }()
-		_ = holdTextTreePartitionKey(ctx, pool, textTreePartitionKeyTry, func(*pgxpool.Conn) error {
+		_ = holdTextTreePartitionKey(ctx, pool, advisorystore.TryTextTreePartition(), func(*pgxpool.Conn) error {
 			if held := partitionKeyHolders(t, store); held != 1 {
 				t.Errorf("control: while the hold runs, %d sessions hold the partition key, want 1", held)
 			}
@@ -349,7 +352,7 @@ func TestAHoldOfThePartitionKeyWhoseWorkPanicsGivesTheKeyBack(t *testing.T) {
 	}
 	next, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := holdTextTreePartitionKey(next, pool, textTreePartitionKeyTry, func(*pgxpool.Conn) error { return nil }); err != nil {
+	if err := holdTextTreePartitionKey(next, pool, advisorystore.TryTextTreePartition(), func(*pgxpool.Conn) error { return nil }); err != nil {
 		t.Errorf("the next hold on the same one-connection pool answered %v, want it to take the key", err)
 	}
 }

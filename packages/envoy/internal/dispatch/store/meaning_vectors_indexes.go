@@ -10,10 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const meaningVectorsIndexLockKey int64 = 0x4d56454349445842
+const meaningVectorsIndexLockKey = advisorystore.MeaningVectorsIndexLockKey
 
 const (
 	meaningVectorsHNSWM              = 48
@@ -57,7 +58,8 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	if !ready || !pending {
 		return nil, nil
 	}
-	pooled, err := s.acquireIndexBuildSession(ctx, meaningVectorsIndexLockKey, ErrMeaningVectorIndexBuildHeld)
+	build := indexBuildKey{advisorystore.LockMeaningVectorIndexBuild(), meaningVectorsIndexLockKey, "the meaning vector index build lock"}
+	pooled, err := s.acquireIndexBuildSession(ctx, build, ErrMeaningVectorIndexBuildHeld)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +67,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	var outlived bool
 	defer func() {
 		if !outlived {
-			err = s.finishIndexBuildSession(ctx, pooled, meaningVectorsIndexLockKey, "the meaning vector index build lock", err)
+			err = s.finishIndexBuildSession(ctx, pooled, build, err)
 		}
 	}()
 	var done, paused bool

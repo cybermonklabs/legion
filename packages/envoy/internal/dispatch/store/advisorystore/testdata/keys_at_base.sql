@@ -747,4 +747,30 @@ from (values (:'repo'::text)) named(repo) \g /dev/null
 \echo '# captured at 993265ea (internal/dispatch/delivery/repository_branches.go:190)'
 select 'repository-default-branch', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
 rollback;
+
+begin;
+select pg_advisory_xact_lock(hashtext('dispatch-delivery-evidence-deployment'), 0) \g /dev/null
+\echo '# captured at e54d6530 (internal/dispatch/store/ownerlock.go:22)'
+select 'deployment-delivery-evidence', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock_shared(hashtext('dispatch-delivery-evidence-deployment'), 0) \g /dev/null
+\echo '# captured at e54d6530 (internal/dispatch/store/ownerlock.go:32)'
+select 'deployment-delivery-evidence', 'shared', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock(hashtextextended('issue-create-external:' || :'repo' || '#7', 0)) \g /dev/null
+\echo '# captured at e54d6530 (internal/dispatch/api/opening_pull_request.go:60)'
+select 'issue-create-external', 'exclusive', 'transaction', 'reference=' || :'repo' || '#7', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_try_advisory_xact_lock(hashtext('dispatch-recipients-catch-up'), 0) \g /dev/null
+\echo '# captured at e54d6530 (internal/dispatch/store/event_recipients_catch_up.go:266)'
+select 'recipients-catch-up', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_try_advisory_xact_lock_shared(hashtextextended('pull-request-link-read:' || lower(:'repo') || '#7', 0)) \g /dev/null
+\echo '# captured at e54d6530 (internal/dispatch/api/workflow_tasks.go:1061)'
+select 'pull-request-link-read', 'tried', 'transaction', 'repo=' || :'repo' || ';number=7', * from fixture_advisory_locks;
+rollback;
 \endif

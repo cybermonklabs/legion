@@ -16,20 +16,7 @@ var ErrSessionClosed = errors.New("the connection was closed before the unlock; 
 
 var errLockNotHeld = errors.New("the unlock reports this session did not hold the lock")
 
-func FreeSessionLock(conn *pgxpool.Conn, unlock string, args ...any) error {
-	return FreeSessionLockOn(clock.Real(), conn, unlock, args...)
-}
-
-func FreeSessionLockOn(c clock.Clock, conn *pgxpool.Conn, unlock string, args ...any) error {
-	return freeSessionLock(c, conn, nil, unlock, args...)
-}
-
-func FreeSessionLockThenReset(conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock string, args ...any) error {
-	return freeSessionLock(clock.Real(), conn, reset, unlock, args...)
-}
-
-// FreeSessionUnlock is FreeSessionLock for the session lock of a registry take. It frees the lock
-// through unlock, so the take's hold timer stops at the unlock's answer.
+// FreeSessionUnlock frees a registry take's session lock and returns its connection to the pool.
 func FreeSessionUnlock(conn *pgxpool.Conn, unlock advisorystore.Unlock) error {
 	return FreeSessionUnlockOn(clock.Real(), conn, unlock)
 }
@@ -38,12 +25,9 @@ func FreeSessionUnlockOn(c clock.Clock, conn *pgxpool.Conn, unlock advisorystore
 	return freeSession(c, conn, nil, unlock.Try)
 }
 
-func freeSessionLock(c clock.Clock, conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock string, args ...any) error {
-	return freeSession(c, conn, reset, func(ctx context.Context, q advisorystore.RowQuerier) (bool, error) {
-		freed := false
-		err := q.QueryRow(ctx, unlock, args...).Scan(&freed)
-		return freed, err
-	})
+// FreeSessionUnlockThenReset frees a registry take's session lock and resets its session before release.
+func FreeSessionUnlockThenReset(conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock advisorystore.Unlock) error {
+	return freeSession(clock.Real(), conn, reset, unlock.Try)
 }
 
 func freeSession(c clock.Clock, conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, free func(context.Context, advisorystore.RowQuerier) (bool, error)) error {

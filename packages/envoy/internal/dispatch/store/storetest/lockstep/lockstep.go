@@ -72,7 +72,7 @@ func HoldRow(t testing.TB, database *store.Store, hold *Hold, statement string, 
 	return hold
 }
 
-var OwnerLockStatement = strings.ToLower(store.OwnerLockStatement)
+var OwnerLockStatement = strings.ToLower(storetest.OwnerLockStatement)
 
 func HoldOwner(t testing.TB, database *store.Store, hold *Hold, owner store.Owner) *Hold {
 	t.Helper()

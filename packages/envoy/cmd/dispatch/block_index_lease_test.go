@@ -50,8 +50,7 @@ func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Le
 		return nil, fmt.Errorf("%w; the server's output ends:\n%s", err, output())
 	}
 	return func() error {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`,
-			advisorystore.LeaseNamespace, docs.BlockIndexLease); err != nil {
+		if err := duty.FreeSessionUnlock(conn, advisorystore.LockDutyLease(docs.BlockIndexLease).Unlock()); err != nil {
 			return fmt.Errorf("give the block-index lease back: %w", err)
 		}
 		return nil

@@ -884,12 +884,16 @@ func (read *verifiedCloseCheckRead) lockDeployInputs(ctx context.Context, tx pgx
 	if read == nil {
 		return nil
 	}
+	repositories := make(map[string][]string, len(read.deploys))
+	for repo, answer := range read.deploys {
+		repositories[repo] = answer.programs
+	}
+	if err := delivery.LockCheckedDeploys(ctx, tx, repositories); err != nil {
+		return err
+	}
 	var ids []int64
 	for _, repo := range slices.Sorted(maps.Keys(read.deploys)) {
 		answer := read.deploys[repo]
-		if err := delivery.LockCheckedDeploys(ctx, tx, repo, answer.programs); err != nil {
-			return err
-		}
 		for _, deploy := range answer.before {
 			ids = append(ids, deploy.ID)
 		}

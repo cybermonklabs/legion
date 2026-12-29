@@ -1,7 +1,8 @@
 # Advisory lock registry
 
-`advisorystore` holds one row for each advisory lock that Dispatch takes (`rows.go`), and a Go call on its row takes its lock through that row's take (`take.go`).
-Until every caller moves onto its row, callers in `store` and elsewhere still take the same keys through their older functions.
+`advisorystore` holds one row for each advisory lock that Dispatch takes (`rows.go`).
+Go callers, including `store` and `api`, take their locks through those rows' takes (`take.go`).
+The delivery triggers, outbox drain and SQL-only owner-lock gate take their locks inside PostgreSQL, without Go wait or hold timers.
 This file publishes the order in which a transaction takes those locks, and says how a take in a batch is timed.
 The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`, `writeclock.go`, `recorder.go` and `order.go` say how a row, a take, a wait, a timer, the write clock and a record work.
 
@@ -10,7 +11,8 @@ The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`
 The lock order is learned from what runs, by the method of the Linux kernel's lock validator, lockdep (`order.go`).
 With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, the registry records each take of a traced connection with the classes that connection holds (`recorder.go`).
 No production configuration sets the variable.
-A test binary hands its value to the registry before its tests (`RecordTo`).
+The tests' Postgres fixture hands its value to the registry (`storetest`, `RecordTo`).
+Package `store`'s `TestMain` does the same for its tests.
 
 The order tests (`order_test.go`) read the records of that directory, build the graph of "taken after" between classes, and fail on each of these:
 
@@ -82,9 +84,11 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `going-runs`
 - `going-plan-writes`
 - `proven-sessions`
+- `issue-create-external`
 - `external-link`
 - `project-issue-dependencies`
 - `deployment-issue-dependencies`
+- `deployment-delivery-evidence`
 - `person-marks`
 - `machine-login-approvals`
 - `access-group-name`
@@ -116,6 +120,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `delivery-change-log`
 - `legion-observations`
 - `search-items`
+- `recipients-catch-up`
 - `github-snippet-cache`
 - `search-index-build`
 - `meaning-vector-index-build`
@@ -150,10 +155,18 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 
 The registry times each take it sends (`timers.go`): `envoy_dispatch_advisory_lock_wait_seconds{lock}` and `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name alone.
 A take sent on its own, including a standalone try or a statement that embeds a take, is timed by the client, from its send to its answer.
-A polled try (`PollTry`) is the exception: its refused tries record nothing, and its grant records one wait from its first try's start through the grant, retry pauses included.
+A polled try (`PollTry`, used by `store.pollSessionKey`) records nothing for refused tries.
+Its grant records one wait from its first try's start through the grant, retry pauses included.
 A select that embeds a try of `backlink-counts-ask` for each of its rows (`TryBacklinkCountsMarkedAsks`, `TryBacklinkCountsAsksToFill`) times, holds and records the key of each ask it answers.
 Such a select holds only the keys of the rows it answers when it applies its try after its other conditions.
 The try is then the only condition of an outer select over a subquery that holds the other conditions, and a `limit` or an `offset 0` in the subquery keeps Postgres from pulling the subquery up or moving the try down into it.
+
+`store.LockOwnersAndRead` queues `OwnerLocks` and its guarded read in the same batch.
+`store.LockOwners`, `store.LockOwnersShared` and the guarded-read call each take all owner kinds in one SQL statement.
+PostgreSQL sorts and deduplicates the keys by `hashtext`.
+`store.TryLockOwners` sends the same set through `OwnerLocks` in try mode.
+`store.QueueLockOwner` tracks `OwnerWrite` on its write batch.
+`store.WriteBatch.Send` sends each part through `Batch.Send`, preserving the takes' order and the caller's callbacks.
 
 pgx sends a batch as one pipeline, and Postgres sends its answers only at the batch's end, so no client clock can time one statement of a batch.
 A take in a batch, including a queued try, is timed on the server's clock instead (`Batch.Send`); every take that waits and that no statement embeds goes through a batch.

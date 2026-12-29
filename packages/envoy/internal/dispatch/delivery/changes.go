@@ -44,8 +44,8 @@ const ChangesChannel = "delivery_changes"
 func queueLockChanges(batch *pgx.Batch, locks *advisorystore.Batch) {
 	take := advisorystore.LockDeliveryChangeLog()
 	sql, args := take.SQL()
-	store.QueueExec(batch, "take the delivery change log's lock", sql, args...)
-	locks.Track(batch.QueuedQueries[len(batch.QueuedQueries)-1], take)
+	queued := store.QueueExec(batch, "take the delivery change log's lock", sql, args...)
+	locks.Track(queued, take)
 }
 
 const drainBatch = 250

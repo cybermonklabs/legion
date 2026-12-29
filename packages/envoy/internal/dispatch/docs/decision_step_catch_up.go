@@ -11,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // kept for one release: catch-up
@@ -189,9 +189,9 @@ func (s *DecisionStep) catchUpAsk(ctx context.Context, askID string, unstated []
 		return 0, nil, err
 	}
 	defer tx.Rollback(ctx)
-	owners := events.OwnerRows{}
+	owners := store.OwnerRows{}
 	owners.Add(issue, document)
-	if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
+	if err := store.LockOwnerRows(ctx, tx, owners); err != nil {
 		return 0, nil, err
 	}
 	var marked bool
