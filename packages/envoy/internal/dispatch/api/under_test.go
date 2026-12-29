@@ -615,22 +615,7 @@ func TestUnderTakesANodeOfAListedKindThatNamesItsIssue(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seed := func(project, visibility, state string, parties []string, ofIssue ...bool) string {
 		t.Helper()
-		id := uuid.NewString()
-		if _, err := f.database.Pool.Exec(ctx, `
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key, parties)
-			values ($1, $2, $1, $3, $4, now(), '{"kind":"user","id":"alice"}', 0, $5, $6)
-		`, kind, id, visibility, state, project, parties); err != nil {
-			t.Fatalf("seed the %s node: %v", kind, err)
-		}
-		for _, asserted := range ofIssue {
-			if _, err := f.database.Pool.Exec(ctx, `
-				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-				values ($1, $2, 'of_issue', 'issue', $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
-			`, kind, id, f.issue, asserted); err != nil {
-				t.Fatalf("seed the of_issue of the %s node: %v", kind, err)
-			}
-		}
-		return id
+		return seedUnderNode(t, f.database, f.issue, kind, project, visibility, state, parties, ofIssue...)
 	}
 	held := seed("CORE", "project", "live", nil, true)
 	for _, refused := range []struct{ name, id string }{
@@ -656,5 +641,104 @@ func TestUnderTakesANodeOfAListedKindThatNamesItsIssue(t *testing.T) {
 	}
 	if place, err := resolveUnder(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+held, underNodeKinds); err != nil || place != nil {
 		t.Errorf("the kinds the routes pass take a %s node, which they do not list: %+v (%v)", kind, place, err)
+	}
+}
+
+func seedUnderNode(t *testing.T, database *store.Store, issue, kind, project, visibility, state string, parties []string, ofIssue ...bool) string {
+	t.Helper()
+	ctx := context.Background()
+	id := uuid.NewString()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key, parties)
+		values ($1, $2, $1, $3, $4, now(), '{"kind":"user","id":"alice"}', 0, $5, $6)
+	`, kind, id, visibility, state, project, parties); err != nil {
+		t.Fatalf("seed the %s node: %v", kind, err)
+	}
+	for _, asserted := range ofIssue {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ($1, $2, 'of_issue', 'issue', $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
+		`, kind, id, issue, asserted); err != nil {
+			t.Fatalf("seed the of_issue of the %s node: %v", kind, err)
+		}
+	}
+	return id
+}
+
+func TestAnAskAndACommentUnderARejectedRequirementOrCheckKeepTheirPlaceThroughItsRestore(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	requirement := rig.requirement("bob", rig.source())
+	check := rig.check("bob", requirement.Address)
+	goneCheck := rig.write("bob rejects the check", "bob", nodeOp("delete", check))[0]
+	goneRequirement := rig.write("bob rejects the requirement", "bob", nodeOp("delete", requirement))[0]
+	if goneCheck.State != graphstore.StateGone || goneRequirement.State != graphstore.StateGone {
+		t.Fatalf("the rejected check and requirement are %s and %s, want gone", goneCheck.State, goneRequirement.State)
+	}
+	type reason struct{ name, kind, id, under string }
+	var reasons []reason
+	for _, node := range []nodeOperationAnswer{goneRequirement, goneCheck} {
+		for _, write := range []struct {
+			kind, path string
+			body       map[string]any
+		}{
+			{graphstore.KindComment, "/api/v2/issues/" + rig.issue + "/comments", map[string]any{"body": "Why was it rejected?", "under": node.Address}},
+			{graphstore.KindAsk, "/api/v2/issues/" + rig.issue + "/asks", map[string]any{"question": "Why was it rejected?", "under": node.Address, "actor": sessionActor()}},
+		} {
+			name := "a " + write.kind + " under the rejected " + node.Address
+			var response *httptest.ResponseRecorder
+			if write.kind == graphstore.KindAsk {
+				response = sessionRequest(t, rig.handler, http.MethodPost, write.path, write.body)
+			} else {
+				response = dispatchRequest(t, rig.handler, http.MethodPost, write.path, write.body, "alice")
+			}
+			if response.Code != http.StatusCreated {
+				t.Fatalf("%s: status=%d body=%s, want 201", name, response.Code, response.Body.String())
+			}
+			written := decodeBody[writtenUnder](t, response)
+			if written.Under == nil || *written.Under != node.Address {
+				t.Errorf("%s answers under %v, want %s", name, deref(written.Under), node.Address)
+			}
+			reasons = append(reasons, reason{name: name, kind: write.kind, id: written.ID, under: node.Address})
+		}
+	}
+	rig.write("bob restores the requirement", "bob", nodeOp("restore", goneRequirement))
+	rig.write("bob restores the check", "bob", nodeOp("restore", goneCheck))
+	for _, held := range reasons {
+		kind, id, _ := strings.Cut(strings.TrimPrefix(held.under, "dispatch://"), "/")
+		if placed := currentPartOf(t, rig.database, held.kind, held.id); !slices.Equal(placed, []placedUnder{{Kind: kind, ID: id}}) {
+			t.Errorf("after the restore, %s stands by part_of under %v, want %s", held.name, placed, held.under)
+		}
+	}
+}
+
+func TestUnderARemovedLensRiskOrConstraintIsRefusedWhereARejectedRequirementOrCheckTakesIt(t *testing.T) {
+	t.Parallel()
+	f := newUnderFixture(t)
+	for _, target := range []struct {
+		kind   string
+		status int
+	}{
+		{graphstore.KindLens, http.StatusBadRequest},
+		{graphstore.KindRisk, http.StatusBadRequest},
+		{graphstore.KindConstraint, http.StatusBadRequest},
+		{graphstore.KindRequirement, http.StatusCreated},
+		{graphstore.KindCheck, http.StatusCreated},
+	} {
+		under := "dispatch://" + target.kind + "/" + seedUnderNode(t, f.database, f.issue, target.kind, "CORE", "project", graphstore.StateGone, nil, true)
+		comment := dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/comments", map[string]any{
+			"body": "Why is it gone?", "under": under,
+		}, "alice")
+		ask := sessionRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/asks", map[string]any{
+			"question": "Why is it gone?", "under": under, "actor": sessionActor(),
+		})
+		for name, response := range map[string]*httptest.ResponseRecorder{"comment": comment, "ask": ask} {
+			if response.Code != target.status {
+				t.Errorf("a %s under a gone %s: status=%d body=%s, want %d", name, target.kind, response.Code, response.Body.String(), target.status)
+			}
+			if target.status == http.StatusBadRequest && !strings.Contains(response.Body.String(), `"UNDER_INPUT"`) {
+				t.Errorf("a %s under a gone %s is refused %s, want UNDER_INPUT", name, target.kind, response.Body.String())
+			}
+		}
 	}
 }
