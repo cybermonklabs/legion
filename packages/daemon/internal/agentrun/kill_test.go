@@ -128,6 +128,7 @@ func scenario(t *testing.T, into string) []image {
 	r.turn("busy", "busy").next()
 	wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
 	wantRefused(t, r.turn("busy", "busy").next(), launcherwire.RefusalStopped)
+	pass(time.Second)
 	r.host.refuse("all", true)
 	r.daemon.set(func(d *daemon) { d.down = true })
 	give("report")
@@ -163,7 +164,7 @@ func wantOrder(t *testing.T, r *rig) {
 }
 
 func recovers(t *testing.T, picture image) {
-	time.Sleep(time.Until(picture.at))
+	time.Sleep(time.Until(picture.at) + time.Millisecond)
 	r := newRig(t)
 	for _, name := range []string{"config", "journal", "saved"} {
 		from := filepath.Join(picture.dir, name)

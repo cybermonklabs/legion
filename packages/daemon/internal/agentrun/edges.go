@@ -193,8 +193,9 @@ type Signal struct {
 
 // Sought is what the runner looks for in a conversation. With an ID, it is the prompt that the program
 // took under this ID, or for Place the row of this ID. With Blocks, it is a message with exactly this
-// content, which came at Since or later and at Until or earlier. More says that other blocks can
-// follow. A zero Until sets no limit.
+// content, which came after Since and before Until, each in another millisecond: a conversation keeps
+// no shorter time, so a message in the same millisecond can be from the other side of the limit. More
+// says that other blocks can follow. A zero Until sets no limit.
 type Sought struct {
 	ID     string
 	Blocks []acp.ContentBlock

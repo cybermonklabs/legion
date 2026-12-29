@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -221,6 +222,19 @@ func (r *runner) caughtUp(ctx context.Context) {
 		case <-changed:
 		}
 	}
+}
+
+func (r *runner) unsaved() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	turns := len(r.queue)
+	if r.turn != nil {
+		turns++
+	}
+	if turns == 0 {
+		return nil
+	}
+	return fmt.Errorf("turns whose end the journal lacks: %d", turns)
 }
 
 func (r *runner) saveNext() (more bool, err error) {

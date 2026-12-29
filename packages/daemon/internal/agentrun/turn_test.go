@@ -86,6 +86,7 @@ func TestMessageDuringAnotherTurnGetsBusyAndLaterAPointer(t *testing.T) {
 		if !ok || busy.Turn != r.running() {
 			t.Fatalf("got the answer %+v, want busy with the turn %s", busy, r.running())
 		}
+		pass(time.Second)
 		r.agent.Put(r.opened, "And this.")
 		close(finish)
 		pass(time.Second)
@@ -166,6 +167,7 @@ func TestMessageIsFoundByItsWholeContent(t *testing.T) {
 				if answer, busy := give().(launcherwire.TurnBusy); !busy {
 					t.Fatalf("got the answer %+v, want busy", answer)
 				}
+				pass(time.Second)
 				r.agent.Put(r.opened, tc.held)
 				close(finish)
 				pass(time.Second)
@@ -202,6 +204,7 @@ func TestPointerNamesItsMessage(t *testing.T) {
 		r.launch()
 		r.turn("m1", "Do it.").next()
 		r.turn("m2", "The second.").next()
+		pass(time.Second)
 		r.agent.Put(r.opened, "The second.")
 		r.turn("m3", "The third.").next()
 		r.agent.Put(r.opened, "The third.")

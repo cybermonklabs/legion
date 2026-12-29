@@ -3,6 +3,10 @@ package agentrun_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -158,7 +162,7 @@ func TestInterruptedWorkWaitsForATurnOfTheProgram(t *testing.T) {
 	})
 }
 
-func TestProgramThatStartsTooManyTurnsIsEndedAndLosesNone(t *testing.T) {
+func TestTooManyUnsavedTurnsEndTheProgramAndAreSavedLate(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
@@ -193,6 +197,64 @@ func TestProgramThatStartsTooManyTurnsIsEndedAndLosesNone(t *testing.T) {
 			t.Fatalf("the turn that ran at the end of the program ended as %s, so nobody owes its work", last.Reason)
 		}
 	})
+}
+
+func TestRunnerSaysHowManyTurnsTheJournalLacks(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		turns int
+		again bool
+	}{
+		"after an order":                            {turns: 3},
+		"after more turns than the runner keeps":    {turns: agentrun.UnsavedTurns + 1},
+		"and names none that it saved after all":    {turns: 3, again: true},
+		"and names none when it ended at its limit": {turns: agentrun.UnsavedTurns + 1, again: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := start(t)
+				r.turn("m1", "Do it.").next()
+				pass(time.Second)
+				away := r.settings.Journal + ".away"
+				if err := errors.Join(os.Rename(r.settings.Journal, away), os.WriteFile(r.settings.Journal, nil, 0o600)); err != nil {
+					t.Fatal(err)
+				}
+				back := sync.OnceFunc(func() {
+					if err := errors.Join(os.Remove(r.settings.Journal), os.Rename(away, r.settings.Journal)); err != nil {
+						t.Error(err)
+					}
+				})
+				defer back()
+				for range tc.turns {
+					r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} })
+				}
+				if tc.again {
+					back()
+				}
+				tooMany := tc.turns > agentrun.UnsavedTurns
+				if !tooMany {
+					pass(time.Minute)
+					r.stop()
+				}
+				err := r.over()
+				if errors.Is(err, agentrun.ErrProgramEnded) != tooMany {
+					t.Fatalf("the runner returned %v, want ErrProgramEnded: %t", err, tooMany)
+				}
+				saved, want := len(r.daemon.ends())-1, 0
+				if tc.again {
+					want = tc.turns
+				}
+				if saved != want {
+					t.Fatalf("the daemon got the ends of %d turns of the program, want %d", saved, want)
+				}
+				lacks := fmt.Sprintf("turns whose end the journal lacks: %d", tc.turns)
+				if says := err != nil && strings.Contains(err.Error(), lacks); says == tc.again {
+					t.Fatalf("the program worked in %d turns, the daemon got the ends of %d of them, and the runner returned %v", tc.turns, saved, err)
+				}
+			})
+		})
+	}
 }
 
 func TestTurnOfTheProgramThatNeverEndsDoesNotKeepTheRunner(t *testing.T) {

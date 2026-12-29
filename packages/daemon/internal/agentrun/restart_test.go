@@ -107,6 +107,8 @@ func diedWithAnOpenTurn(t *testing.T, r *rig, message string) (turn string) {
 
 func wrotePrompt(t *testing.T, r *rig, text string) {
 	t.Helper()
+	pass(time.Second)
+	defer pass(time.Second)
 	row, err := json.Marshal(map[string]any{
 		"type": "user", "uuid": "0d5a1f0e-3f0a-4f7e-9c0b-7a4f5b1a2c3d", "origin": map[string]any{"kind": "human"}, "timestamp": time.Now().UTC(),
 		"message": map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": text}}},
@@ -168,6 +170,36 @@ func TestMessageOfAnOpenTurnIsProvedByItsOwnContent(t *testing.T) {
 				}
 				if again := slices.Contains(r.prompts()[1:], "Do it."); again == tc.sent {
 					t.Fatalf("the message m1 was sent after the crash: %t, want %t", again, !tc.sent)
+				}
+			})
+		})
+	}
+}
+
+func TestMessageWithTheSameTextProvesNothingInTheMillisecondOfAnEnd(t *testing.T) {
+	t.Parallel()
+	for name, older := range map[string]bool{"of the turn before": true, "of its own turn": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := start(t)
+				pass(300 * time.Microsecond)
+				r.turn("m0", map[bool]string{true: "Run the tests.", false: "Earlier work."}[older]).next()
+				if err := r.end(); err != nil {
+					t.Fatal(err)
+				}
+				open := diedWithAnOpenTurn(t, r, "m1")
+				r.launch()
+				if !older {
+					r.turn("m2", "Run the tests.").next()
+				}
+				started, ok := r.turn("m1", "Run the tests.").next().(launcherwire.TurnStarted)
+				if !ok {
+					t.Fatal("the message m1 got no turn")
+				}
+				pass(time.Second)
+				if sent := len(slices.DeleteFunc(r.prompts(), func(prompt string) bool { return prompt != "Run the tests." })); started.Turn == open || sent != 2 {
+					t.Fatalf("the message m1 is lost: it was never sent, and another message with the same text counts as its proof: the program got the text %d times, want once for each of the two messages", sent)
 				}
 			})
 		})

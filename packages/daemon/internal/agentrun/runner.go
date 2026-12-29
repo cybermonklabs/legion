@@ -41,6 +41,10 @@ const (
 // from before the first call of Daemon.Changed: the agent did not start. It is journal.ErrInUse when
 // another launcher runs this agent. That one keeps its socket and its program.
 //
+// When the journal could not be saved in time, the error also says of how many turns it lacks the end,
+// and Run returns that error after the end of ctx too. The next run ends the turn whose start is in the
+// journal as interrupted, and knows nothing of the others.
+//
 // The socket listens before the program starts, and answers not-open until the conversation is open.
 func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon) error {
 	return run(ctx, settings, program, host, daemon, func() (net.Listener, error) {
@@ -89,7 +93,8 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
-	return r.run(ctx, listener)
+	err = r.run(ctx, listener)
+	return errors.Join(err, r.unsaved())
 }
 
 type runner struct {

@@ -143,7 +143,8 @@ func (r row) prompt() string {
 }
 
 func (r row) is(sought agentrun.Sought) bool {
-	if r.Timestamp.Before(sought.Since.Truncate(time.Millisecond)) || !sought.Until.IsZero() && r.Timestamp.After(sought.Until) {
+	at := r.Timestamp.Truncate(time.Millisecond)
+	if !at.After(sought.Since.Truncate(time.Millisecond)) || !sought.Until.IsZero() && !at.Before(sought.Until.Truncate(time.Millisecond)) {
 		return false
 	}
 	want, whole := written(sought.Blocks)
