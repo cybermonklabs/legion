@@ -297,6 +297,17 @@ for (const knows of [true, false]) {
   });
 }
 
+test("LO2: a handled copy of a log that is gone is told once, though the service keeps another", () => {
+  const before = { session, seq: 0n, log_id: "l0", log_seq: 20n, message_id: "m0" };
+  const rig = new Rig().start().answer("mail", page([copy(1)], 1n, { host_handled: before }));
+  rig.word("m1", "handled");
+  expect(currentReceipt(rig).handled).toMatchObject({ message_id: "m1", log_id: "l1" });
+  const places = new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]);
+  rig.answer("receipt", { mailbox_id: "m1", log_id: "l2", places });
+  rig.advance(rig.now + 60_000);
+  expect(rig.calls("receipt")).toHaveLength(1);
+});
+
 test("RC12: project_removed is automatic, not handled by the host", () => {
   const rig = new Rig().start().answer("mail", page([copy(1, { kind: "project_removed" })]));
   expect(rig.given()).toEqual([]);
