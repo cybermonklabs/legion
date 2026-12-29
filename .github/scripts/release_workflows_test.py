@@ -239,7 +239,8 @@ def oci_bytes(digest):
 
 def workflow_run(run_id, sha, status="completed", **changes):
     return {"id": run_id, "event": "push", "head_branch": "main", "path": ".github/workflows/release.yaml",
-            "head_repository": {"full_name": "example/project"}, "head_sha": sha, "status": status} | changes
+            "head_repository": {"full_name": "example/project"}, "head_sha": sha, "status": status,
+            "created_at": "2026-12-28T20:48:36Z"} | changes
 
 
 def comparison(base, status):
@@ -366,6 +367,8 @@ case $program in
     if [ "${1:-} ${2:-} ${3:-}" = 'api --method GET' ]; then
       endpoint=$4
       case $endpoint in
+        repos/"$GITHUB_REPOSITORY"/actions/runs/"$GITHUB_RUN_ID")
+          cat "$ADMISSION/own" ;;
         repos/"$GITHUB_REPOSITORY"/actions/workflows/release.yaml/runs\?*)
           printf 'list\n' >> "$ADMISSION/calls"
           [ ! -e "$ADMISSION/list-error" ]
@@ -373,12 +376,16 @@ case $program in
           query="&${endpoint#*\?}&"
           [[ $query == *'&event=push&'* && $query == *'&branch=main&'* && $query == *'&per_page=100&'* ]]
           [[ $query =~ \&page=([0-9]+)\& ]]
-          page=${BASH_REMATCH[1]} status=''
+          page=${BASH_REMATCH[1]} status='' created=''
           if [[ $query =~ \&status=([a-z_]+)\& ]]; then status=${BASH_REMATCH[1]}; fi
+          if [[ $query == *'&created=%3E%3D'* ]]; then
+            created=${query#*'&created=%3E%3D'}
+            created=${created%%&*}
+          fi
           runs=$ADMISSION/runs-$(wc -l < "$ADMISSION/calls")
           [ -f "$runs" ] || runs=$ADMISSION/runs
-          jq --arg status "$status" --argjson page "$page" '
-            [.[] | select($status == "" or .status == $status)] as $runs |
+          jq --arg status "$status" --arg created "$created" --argjson page "$page" '
+            [.[] | select(($status == "" or .status == $status) and .created_at >= $created)] as $runs |
             {total_count: ($runs | length), workflow_runs: $runs[(($page - 1) * 100):($page * 100)]}
           ' "$runs" ;;
         repos/"$GITHUB_REPOSITORY"/compare/*)
@@ -693,7 +700,9 @@ class WorkflowRun:
         self.admission = self.root / "admission"
         self.admission.mkdir()
         runs = [workflow_run(run_id, candidate, state) for run_id, candidate, state, _ in self.newer]
-        (self.admission / "runs").write_text(json.dumps([*runs, workflow_run(100, self.sha, "in_progress")]))
+        own = workflow_run(100, self.sha, "in_progress")
+        (self.admission / "own").write_text(json.dumps(own))
+        (self.admission / "runs").write_text(json.dumps([*runs, own]))
         for _, candidate, _, relation in self.newer:
             (self.admission / f"compare-{candidate}").write_text(json.dumps(comparison(self.sha, relation)))
         rows = []
@@ -1486,7 +1495,7 @@ def check_listener_smoke_source(workflows, work):
     result = subprocess.run(["bash", "-e", "-c", test["run"]], capture_output=True, text=True, check=True,
                             env=dict(os.environ, RELEASE_SHA=selected, GITHUB_SHA=event,
                                      PATH=f"{commands}:{os.environ['PATH']}"))
-    assert result.stdout.splitlines() == [selected, "test -tags smoke -v -timeout 5m ./internal/smoke/"], result
+    assert result.stdout.splitlines() == [selected, "test -tags smoke,testhooks -v -timeout 5m ./internal/smoke/"], result
 
 
 class ReleaseWorkflowTestCase(unittest.TestCase):
@@ -1623,6 +1632,8 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         for name, states, compared, files, planned in (
             ("own-only", [[own]], None, {}, "true"),
             ("active-descendant", [[queued, own]], ahead, {}, "false"),
+            ("active-descendant-after-own", [[own, queued]], ahead, {}, "false"),
+            ("descendant-with-lower-id", [[workflow_run(99, newer, "queued"), own]], ahead, {}, "false"),
             ("completed-descendant", [[queued | {"status": "completed"}, own]], None, {}, "true"),
             ("same-source", [[workflow_run(101, source, "queued"), own]], None, {}, "true"),
             *((relation, [[queued, own]], json.dumps(comparison(source, relation)), {}, "true")
@@ -1631,10 +1642,15 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             ("descendant-on-later-page", [[*completed, queued, own]], ahead, {}, "false"),
             ("status-changes-between-reads", [[latest, *completed, own], [latest | {"status": "in_progress"}, *completed, own]],
              ahead, {}, "false"),
-            ("arrival-shifts-pages", [[*completed, own], [latest, *completed, own]], ahead, {}, "true"),
+            ("arrival-shifts-pages", [[*completed, own], [latest, *completed, own]], ahead, {}, None),
+            ("duplicate-boundary-with-stable-count", [[*completed, own], [latest, *completed]], ahead, {}, None),
+            ("deletion-shifts-pages", [[*completed, queued, own], [*completed[1:], queued, own]], ahead, {}, None),
             ("other-workflow", [[queued | {"path": ".github/workflows/ci.yaml"}, own]], ahead, {}, None),
-            ("older-before-own", [[workflow_run(99, source), own]], None, {}, None),
-            ("own-missing", [[]], None, {}, None),
+            ("older-before-own", [[workflow_run(99, source), own]], None, {}, "true"),
+            ("old-active-outside-window", [[workflow_run(99, newer, "queued", created_at="2026-12-28T20:44:13Z"), own]], ahead, {}, "true"),
+            ("unlisted-own", [[]], None, {}, "true"),
+            ("wrong-own-source", [[own]], None, {"own": json.dumps(own | {"head_sha": newer})}, None),
+            ("truncated-list", [[own]], None, {"list-body": json.dumps({"total_count": 101, "workflow_runs": [own]})}, None),
             ("list-error", [[own]], None, {"list-error": ""}, None),
             ("list-malformed", [[own]], None, {"list-body": "{"}, None),
             ("compare-error", [[queued, own]], None, {}, None),
@@ -1646,6 +1662,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
                 for index, state in enumerate(states, 1):
                     (admission / f"runs-{index}").write_text(json.dumps(state))
                 (admission / "runs").write_text(json.dumps(states[-1]))
+                (admission / "own").write_text(json.dumps(own))
                 if compared is not None:
                     (admission / f"compare-{newer}").write_text(compared)
                 for filename, content in files.items():
@@ -1666,6 +1683,79 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
 
 
 class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
+    def test_locks_hold_only_reservation_and_shared_pointer_writes(self):
+        # Planning and reservation share one queue. Each signer queues its own versioned writes
+        # (npm latest, Listener latest, the release pin, the exact-tag guard before a release) in a
+        # queue of its own, and pushes content-addressed images outside every queue.
+        groups = {}
+        for filename in ("release.yaml", "release-plan-reserve.yaml", "worker-image.yaml", "release-envoy-listener.yaml", "release-envoy-infra.yaml", "aws-provider.yaml"):
+            document = load_workflow(filename)
+            for scope, item in [(filename, document), *((f"{filename}/{name}", job) for name, job in document["jobs"].items())]:
+                config = item.get("concurrency") or {}
+                if str(config.get("group", "")).startswith("release-"):
+                    groups[scope] = config["group"]
+                    self.assertEqual(config, {"group": config["group"], "cancel-in-progress": False, "queue": "max"}, scope)
+        self.assertEqual(groups, {
+            "release-plan-reserve.yaml": "release-production", "aws-provider.yaml/reserve": "release-production",
+            "worker-image.yaml/publish": "release-publish-worker", "release-envoy-listener.yaml/publish": "release-publish-listener",
+            "release-envoy-infra.yaml/publish": "release-publish-infra",
+        })
+        placed = {
+            "worker-image.yaml": {
+                "Publish Pi Envoy": "publish", "Publish Pi Legion": "publish", "Publish Claude Envoy to npm": "publish",
+                "Publish Codex Envoy to npm": "publish", "Publish the Claude and Codex Envoy release": "publish",
+                "Publish the attested worker commit tag": "publish_worker",
+                "Tag the verified worker image with the Legion version": "publish_worker", "Publish Legion": "publish_worker",
+            },
+            "release-envoy-listener.yaml": {
+                "Publish the Listener index": "publish_indexes", "Publish the merge-window index": "publish_indexes",
+                "Publish the intake-receiver index": "publish_indexes", "Tag the attested commit indexes": "publish_indexes",
+                "Tag the verified Listener image": "publish",
+                "Publish the Listener archives and Dispatch grant": "publish", "Advance the latest Listener image": "publish",
+                "Advance the previous-release test pin": "publish",
+            },
+        }
+        for filename, steps in placed.items():
+            jobs = load_workflow(filename)["jobs"]
+            found = {step["name"]: name for name, job in jobs.items() for step in job.get("steps", []) if step.get("name") in steps}
+            self.assertEqual(found, steps, filename)
+        self.assertEqual(load_workflow("worker-image.yaml")["jobs"]["publish_worker"]["needs"], "publish")
+        listener = load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]
+        self.assertEqual(listener["needs"], "publish_indexes")
+        self.assertIn("needs.publish_indexes.outputs.digest != ''", listener["if"])
+        worker = load_workflow("worker-image.yaml")["jobs"]["publish_worker"]["steps"]
+        order = [step.get("id") for step in worker]
+        self.assertLess(order.index("worker"), order.index("legion_source"))
+        self.assertLess(order.index("legion_source"), order.index("worker_version"))
+        for step in worker[order.index("worker_version"):]:
+            if step.get("id") in ("worker_version", "legion_attest") or step.get("name") == "Publish Legion":
+                self.assertIn("steps.legion_source.outputs.current == 'true'", step["if"], step)
+
+    def test_a_release_made_public_after_the_locked_worker_job_stops_the_worker_and_legion(self):
+        world = self.world("worker-after-lock")
+        newer = world.commit()
+        def cover(_run):
+            prefix, version, *_ = FAMILIES["legion"]
+            tag = prefix + version.rsplit(".", 1)[0] + ".99"
+            world.tag(tag, newer)
+            world.set_release(tag)
+        run = WorkflowRun("worker-after-lock", world, on_before_job={"publish/publish_worker": cover})
+        run.assert_published(*PLUGIN_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
+        self.assertEqual(run.job_results["publish/publish_worker"]["result"], "success")
+
+    def test_a_release_made_public_after_the_listener_indexes_stops_the_listener_version(self):
+        world = self.world("listener-after-indexes")
+        newer = world.commit()
+        def cover(_run):
+            prefix, version, *_ = FAMILIES["legion_envoy"]
+            tag = prefix + version.rsplit(".", 1)[0] + ".99"
+            world.tag(tag, newer)
+            world.set_release(tag)
+        run = WorkflowRun("listener-after-indexes", world, on_before_job={"envoy_publish/publish": cover})
+        run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, "listener", "infra", "nats", "postgres")
+        self.assertEqual(run.job_results["envoy_publish/publish_indexes"]["result"], "success")
+        self.assertEqual(run.job_results["envoy_publish/publish"]["result"], "success")
+
     def test_exact_tag_failure_and_guard_failure_precede_all_dependent_writes(self):
         for kind in ("missing", "moved", "guard-failed"):
             with self.subTest(kind=kind):
@@ -1684,7 +1774,9 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
                 else:
                     run.assert_published("nats", "postgres")
                     self.assertEqual(run.job_results["publish/publish"]["result"], "failure")
-                    self.assertEqual(run.job_results["envoy_publish/publish"]["result"], "failure")
+                    self.assertEqual(run.job_results["publish/publish_worker"]["result"], "skipped")
+                    self.assertEqual(run.job_results["envoy_publish/publish_indexes"]["result"], "failure")
+                    self.assertEqual(run.job_results["envoy_publish/publish"]["result"], "skipped")
                     self.assertEqual(run.job_results["infra_publish/publish"]["result"], "failure")
                 self.assertNotIn(("attest", WORKER_IMAGE), run.ledger("attest"))
 
@@ -1694,17 +1786,15 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
             document = load_workflow(filename)
             for scope, item in [(filename, document), *((f"{filename}/{name}", job) for name, job in document["jobs"].items())]:
                 config = item.get("concurrency", {})
-                if "release-production" in config.get("group", ""):
-                    sites.append(scope)
+                if str(config.get("group", "")).startswith("release-"):
+                    if config["group"] == "release-production":
+                        sites.append(scope)
                     self.assertFalse(config["cancel-in-progress"])
                     self.assertEqual(config["queue"], "max")
                     self.assertEqual(simulate_queue(config, ["active", "wait-1", "wait-2", "wait-3"]), (["active", "wait-1", "wait-2", "wait-3"], []))
                     for control in ({"group": config["group"]}, config | {"queue": "single"}):
                         self.assertEqual(simulate_queue(control, ["active", "wait-1", "wait-2", "wait-3"]), (["active", "wait-3"], ["wait-1", "wait-2"]))
-        self.assertEqual(set(sites), {
-            "release-plan-reserve.yaml", "worker-image.yaml/publish", "release-envoy-listener.yaml/publish",
-            "release-envoy-infra.yaml/publish", "release-envoy-infra.yaml/publish_postgres", "aws-provider.yaml/reserve",
-        })
+        self.assertEqual(set(sites), {"release-plan-reserve.yaml", "aws-provider.yaml/reserve"})
         world = self.world("race")
         world.tag("pi-envoy-v1.0.0", world.base_sha)
         world.set_release("pi-envoy-v1.0.0")
