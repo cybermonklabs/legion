@@ -373,6 +373,21 @@ for (const width of [1440, 390]) {
         "id",
         "example-notes"
       );
+      await overview.evaluate((tab) => {
+        tab.addEventListener("click", () => {
+          tab.setAttribute("data-presses", `${tab.getAttribute("data-presses") ?? ""}|`);
+        });
+      });
+      await notes.press("ArrowLeft");
+      await expect(overview).toBeFocused();
+      await page.keyboard.down("Space");
+      await expect(overview, "Space selects as it goes down").toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+      await page.keyboard.down("Space");
+      await page.keyboard.up("Space");
+      await expect(overview, "a held Space is one press").toHaveAttribute("data-presses", "|");
     });
 
     test("an open typeable combobox leaves outside controls exposed and tabbable", async ({

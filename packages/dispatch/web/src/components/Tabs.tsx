@@ -1,5 +1,5 @@
-import { Tab, TabList, type TabProps, Tabs as TabRoot } from "@legion/design/ui";
-import { type ReactNode, useRef } from "react";
+import { Tab, TabList, Tabs as TabRoot } from "@legion/design/ui";
+import { type KeyboardEvent, type ReactNode, useRef } from "react";
 
 import { Pill } from "./Pill";
 
@@ -41,11 +41,7 @@ export function Tabs<Id extends string>({
     pointerCapturedScroll.current = false;
     onSelect(tab);
   };
-  const onTabKeyDown = (event: Parameters<NonNullable<TabProps["onKeyDown"]>>[0], current: Id) => {
-    if (event.key === " " && event.repeat) {
-      event.preventBaseUIHandler();
-      return;
-    }
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: Id) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
       return;
     }
@@ -68,7 +64,6 @@ export function Tabs<Id extends string>({
     if (next === undefined) {
       return;
     }
-    event.stopPropagation();
     selectTab(next.id);
     document.getElementById(tabButtonId(idPrefix, next.id))?.focus();
   };
@@ -91,7 +86,6 @@ export function Tabs<Id extends string>({
               onBeforeTabChange?.(activeTab);
               pointerCapturedScroll.current = true;
             }}
-            tabIndex={activeTab === tab.id ? 0 : -1}
             value={tab.id}
           >
             {tab.label}
