@@ -1272,7 +1272,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	if err != nil {
 		if limited, secondary := c.cutOffGraphQLLimit(status, header, body); limited != nil {
 			notes.Drop()
-			limited.Incomplete = true
+			limited.Incomplete = false
 			c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
 			noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
 			return nil, status, header, times, limited
