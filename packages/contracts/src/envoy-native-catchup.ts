@@ -44,7 +44,6 @@ export type PendingCatchupRequest =
 
 export interface FrameAcceptanceContext {
   readonly session: string;
-  readonly roleMailboxes: readonly string[];
   readonly pending?: PendingCatchupRequest;
 }
 
@@ -226,8 +225,6 @@ export function buildInheritedReadAnswer(
 }
 
 export function acceptFrameMailbox(frame: NativeFrame, context: FrameAcceptanceContext): boolean {
-  if (frame.mailbox === "role") return context.roleMailboxes.includes(frame.subject);
-  if (frame.mailbox_session === undefined) return false;
   if (frame.mailbox_session === context.session) return true;
   const pending = context.pending;
   return (

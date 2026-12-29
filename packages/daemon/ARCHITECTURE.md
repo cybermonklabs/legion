@@ -88,6 +88,13 @@ A fact passes through one pipeline:
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
+- Durable notice and status-reason rows keep raw intent, their original row marker and their existing HTTP key.
+  One function normalizes the complete marker-bearing text for both canonical measurement and transport; the durable payload keeps its raw line endings.
+  Dispatch's notice receiver owns escaping party addresses and appending bounded artifact-refusal data before the ordinary comment transaction.
+  The public `dispatchbody` package exposes that same interpretation for new-reason acceptance; queued rows are not re-admitted by a newer daemon.
+  A receiver that does not serve the notice route leaves the row pending, and a pending status reason holds only that issue's later status rows.
+  The fixed intake fence and generic comment callers keep the ordinary comment route.
+
 - The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`), the changes read (`ArtifactChanges`) and the results read (`IssueResults`), never by parsing the document's Markdown.
   The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
 
@@ -357,6 +364,11 @@ A fact passes through one pipeline:
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
   A failed forward or receipt timeout queues the notice again at most three times.
+  `settleStoredNotice` in `internal/daemon/stored_notices.go` ends a notice that nobody read in its keep window, or that its reader refused, once Envoy stores word of it.
+  Only Envoy's services write `notifications.envoy.kept.daemon.>`, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
+  A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that it named, even where the daemon had already recorded them as told.
+  A decision stays away while the approval that replaced it stands in its gate.
+  The approval comes back only in the run of the tree that sent the catch-up: a new admission keeps the approval that stands by itself, and clears the gates that could say what replaced this one.
 
 - Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes through `notify.Roles` to the one side that serves the roles.
   The daemon builds it on the Envoy listener, for the outbox and for the clear of a session alike, in one place (`roles` in `internal/daemon/daemon_credentials.go`), and only that place chooses the side.
@@ -416,8 +428,10 @@ A fact passes through one pipeline:
 
 - The daemon joins whole files without reading headings.
   Issue roles get their own parts plus `pod.md` and `common.md`.
+  A role defined in a plan or repository file also gets the built-in instructions for its type of work, where those instructions exist.
+  The role's claim and recorded step set the scope of its workflow operations.
   The controller gets its own part plus `common.md` and its headless or terminal launch part.
-  A repository's `.legion/roles/<role>.md` overlays the role prompt, or under `mode: replace` takes the place of the role's own parts and keeps the issue guidance or the controller's `common.md` and launch part.
+  A repository's `.legion/roles/<role>.md` for a built-in role overlays the role prompt, or under `mode: replace` takes the place of the role's own parts and keeps the issue guidance or the controller's `common.md` and launch part.
   Both architects keep the root goal-check instructions in `architect-operations.md`, even under `mode: replace`.
   A role's text can be replaced, so what the daemon reads from a role's work travels in its task or a refusal, never only in its role text: the reviewer's round rules, and a merger's completion before a merge.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.

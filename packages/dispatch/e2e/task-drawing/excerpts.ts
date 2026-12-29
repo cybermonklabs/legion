@@ -70,7 +70,7 @@ export async function expectCalloutProvenance(
        'proven', b.text_sha256 = encode(sha256(convert_to(t.text, 'UTF8')), 'hex'),
        'text', t.text, 'version', t.version)
      from document_blocks b
-     cross join lateral (select text, version from document_block_texts
+     cross join lateral (select text, version from document_block_history
        where artifact_id = b.artifact_id and block_id = b.block_id
        order by version desc limit 1) t
      where b.artifact_id = ${sqlLiteral(mention.artifactId)}

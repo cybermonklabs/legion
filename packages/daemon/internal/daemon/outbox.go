@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -75,6 +76,8 @@ type outbox struct {
 	owedMu                  sync.Mutex
 	owed                    map[int64]roleNotice
 	catchUps                *catchUpPacing
+	readiedMu               sync.Mutex
+	readied                 map[int64][]claim.Token
 	supervisor              *supervisor
 	trees                   outboxTrees
 	tokens                  appauth.Tokens
@@ -671,8 +674,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			return err
 		}
 		told = func() {
-			r.log.Warn("outbox hook prompt finished undelivered; the issue's message names it", "row", row.ID, "issue", row.Issue,
-				"hook", value.Hook, "role", value.Role, "message_posts_at", posts, "error", kept)
+			r.log.Warn("outbox hook prompt finished undelivered; the issue's comment names it", "row", row.ID, "issue", row.Issue,
+				"hook", value.Hook, "role", value.Role, "comment_posts_at", posts, "error", kept)
 		}
 	case record.ControllerNotice:
 		told = func() {
@@ -1940,17 +1943,25 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 			return nil
 		}
 	}
+	var artifactRefusal *dispatchbody.ArtifactRefusal
 	if payload.Artifact != nil {
 		refusal, err := r.messageArtifact(ctx, row, *payload.Artifact)
 		if err != nil {
 			return err
 		}
 		if refusal != nil {
-			payload.Body += fmt.Sprintf("\n\nDispatch refused the full list that this comment links, with status %d and code %s.", refusal.Status, refusal.Code)
+			artifactRefusal = &dispatchbody.ArtifactRefusal{Status: refusal.Status, Code: refusal.Code}
+			if err := artifactRefusal.Validate(); err != nil {
+				return wait.Errorf("outbox notice %d waits for valid artifact refusal metadata: %v", row.ID, err)
+			}
 		}
 	}
 	key := messageKey(r.dispatchProject, row.ID)
-	err = r.dispatch.PostComment(ctx, row.Issue, payload.Posted(row.ID), key)
+	err = r.dispatch.PostNoticeComment(ctx, row.Issue, payload.RawPost(row.ID), key, artifactRefusal)
+	var noticeRefusal *dispatch.Error
+	if dispatch.NoRoute(err) || (errors.As(err, &noticeRefusal) && noticeRefusal.Code == "NOTICE_ARTIFACT_REFUSAL_INVALID") {
+		return wait.Errorf("outbox notice %d waits for Dispatch's notice route: %v", row.ID, err)
+	}
 	switch dispatch.VerdictOf(err) {
 	case dispatch.Landed, dispatch.Committed:
 		return nil
@@ -2163,11 +2174,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return r.parkedWait(estimate, fmt.Sprintf("%s's notice row %d waits behind its catch-up, row %d, which the wake pacing holds",
 				architect, row.ID, earlier))
 		}
-		if now := r.now().UTC(); due.After(now) {
-			return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
-				architect, row.ID, earlier, due.Format(time.RFC3339)))
+		if soon := r.now().UTC().Add(noticeBehindRecheck); due.Before(soon) {
+			return wait.Routine(wait.Until(soon, fmt.Sprintf("%s's notice row %d waits behind its row %d, which is due now",
+				architect, row.ID, earlier)))
 		}
-		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
+		return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
+			architect, row.ID, earlier, due.Format(time.RFC3339)))
 	}
 	var withholding *record.Withholding
 	if withheld != nil {

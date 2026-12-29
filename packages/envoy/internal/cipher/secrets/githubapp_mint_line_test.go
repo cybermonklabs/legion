@@ -160,7 +160,7 @@ func TestGitHubAppTokenLiveWritesALineForEachAnswerOfGitHub(t *testing.T) {
 			defer server.Close()
 			var log lockedLog
 			app := secrets.GitHubApp{Base: server.URL, HTTP: server.Client(), Log: slog.New(slog.NewJSONHandler(&log, nil))}
-			live, err := app.TokenLive(t.Context(), "installation-token")
+			live, err := app.TokenLive(t.Context(), "installation-token", 7)
 			if live != c.live || (err == nil) != c.live {
 				t.Fatalf("TokenLive = %v, %v; want live %v", live, err, c.live)
 			}
