@@ -286,6 +286,7 @@ func TestAMergedParentPullRequestWhoseReadFailsIsJudgedOnALaterPass(t *testing.T
 		commit               string
 		credited             *string
 		rule                 int
+		unread               bool
 		projectID            int64
 		want                 *string
 	}{
@@ -297,6 +298,8 @@ func TestAMergedParentPullRequestWhoseReadFailsIsJudgedOnALaterPass(t *testing.T
 			rule: attributionRuleUncredited, projectID: testRepositoryID(forkRepo), want: &issue},
 		{name: "it is credited to nobody, the commit list fails", fails: pull + "/commits", headRef: "topic", commit: issue,
 			rule: attributionRuleUncredited, projectID: testRepositoryID(forkRepo), want: &issue},
+		{name: "no read had its commit list, the pull request fails", fails: pull, headRef: "topic", commit: issue,
+			rule: AttributionRuleVersion, unread: true, projectID: testRepositoryID(forkRepo), want: &issue},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -308,6 +311,11 @@ func TestAMergedParentPullRequestWhoseReadFailsIsJudgedOnALaterPass(t *testing.T
 				pull_request_id = $4, held_repository_id = $5 where number = $1`, 85, tc.rule, testRepositoryID(parentRepo), testPullRequestID(parentRepo, 85),
 				testRepositoryID(forkRepo), tc.credited); err != nil {
 				t.Fatal(err)
+			}
+			if tc.unread {
+				if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = null, facts_at = null, attribution_complete = false where number = 85`); err != nil {
+					t.Fatal(err)
+				}
 			}
 			seedProjectRepositoryID(t, ctx, pool, deliveryProject, forkRepo, tc.projectID)
 			if _, err := pool.Exec(ctx, `update project_repository_ids set recorded_at = $1`, now.Add(-30*time.Minute)); err != nil {

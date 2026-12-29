@@ -121,6 +121,17 @@ func (r *creditedPullRig) event(updated string, facts map[string]string) {
 	}
 }
 
+func (r *creditedPullRig) ownEvent(state, title string) {
+	r.t.Helper()
+	facts := map[string]string{"title": title, "head_ref": "topic", "head_sha": "7171717171717171717171717171717171717171",
+		"pull_repository_id": strconv.Itoa(creditedRepository), "pull_request_id": "772772"}
+	if state == "merged" {
+		facts["merged"], facts["state"], facts["merge_commit_sha"] = "true", "closed", "7272727272727272727272727272727272727272"
+		facts["merged_at"] = r.updated
+	}
+	r.event(r.updated, facts)
+}
+
 func (r *creditedPullRig) refresh() {
 	r.t.Helper()
 	if err := r.attributor.RefreshPullRequestHead(r.ctx, r.pool, r.fake.newTestClient(), r.broker, nil, r.repo, creditedPull, time.Now()); err != nil {
@@ -228,7 +239,7 @@ func TestACreditedPullRequestIsJudgedOnceItsRepositoryIDsAreKnown(t *testing.T) 
 
 // GitHub refuses some commit lists for good. The row then keeps its issue, so the rule it stores is
 // that of a row with an issue, whatever a pull request without one would wait for.
-func TestACreditedPullRequestWhoseCommitListIsRefusedIsReadOnce(t *testing.T) {
+func TestARefusedCommitListLeavesACreditedPullRequestTheRuleOfItsIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, title string
@@ -425,13 +436,7 @@ func TestAPullRequestWithOnlyADeliveryRowKeepsItsIssue(t *testing.T) {
 			if err != nil || len(answer.Heads) != 1 || !sameText(answer.Heads[0].IssueKey, &creditedIssue) {
 				t.Errorf("a read that stores nothing answers %+v, %v, want one head of %s", answer.Heads, err, creditedIssue)
 			}
-			first := map[string]string{"title": creditedIssue + ": the work", "head_ref": "topic", "head_sha": "7171717171717171717171717171717171717171",
-				"pull_repository_id": strconv.Itoa(creditedRepository), "pull_request_id": "772772"}
-			if state == "merged" {
-				first["merged"], first["state"], first["merge_commit_sha"] = "true", "closed", "7272727272727272727272727272727272727272"
-				first["merged_at"] = r.updated
-			}
-			r.event(r.updated, first)
+			r.ownEvent(state, creditedIssue+": the work")
 			r.want("after its first event", &creditedIssue, attributionRuleUnidentified, false)
 			r.refresh()
 			r.want("after a refresh", &creditedIssue, attributionRuleUnidentified, false)
@@ -439,6 +444,64 @@ func TestAPullRequestWithOnlyADeliveryRowKeepsItsIssue(t *testing.T) {
 				t.Errorf("%s has the attribution moves %+v, want none", creditedIssue, moves)
 			}
 		})
+	}
+}
+
+// An event of the row's own second keeps the row's read time and still decides its issue. The rule
+// must follow, or a pull request that waits for an id is never read again.
+func TestAnEventOfTheRowsOwnSecondLeavesThePullRequestWaitingForAnID(t *testing.T) {
+	t.Parallel()
+	const other = creditedRepository + 1
+	title := creditedIssue + ": the work"
+	first := func(r *creditedPullRig, state, title string, issue *string) {
+		r.t.Helper()
+		r.exec(`update pull_request_heads set event_at = event_at - interval '1 hour' where number = $1`, creditedPull)
+		r.ownEvent(state, title)
+		r.want("after the first event", issue, AttributionRuleVersion, false)
+	}
+	for _, tc := range []struct {
+		name   string
+		before func(r *creditedPullRig, state string)
+		want   *string
+		rule   int
+	}{
+		{name: "the first event takes the delivery row's issue", rule: attributionRuleUncredited, before: func(r *creditedPullRig, _ string) {
+			r.recordProjectID(other)
+			r.exec(`delete from pull_request_heads where number = $1`, creditedPull)
+		}},
+		{name: "a second event takes the issue", rule: attributionRuleUncredited, before: func(r *creditedPullRig, state string) {
+			r.recordProjectID(creditedRepository)
+			first(r, state, title, &creditedIssue)
+			r.recordProjectID(other)
+		}},
+		{name: "a second event keeps the issue", want: &creditedIssue, rule: attributionRuleUnidentified, before: func(r *creditedPullRig, state string) {
+			r.recordProjectID(creditedRepository)
+			first(r, state, title, &creditedIssue)
+			r.exec(`update project_repository_ids set repository_id = null`)
+		}},
+		{name: "a second event names an issue", rule: attributionRuleUncredited, before: func(r *creditedPullRig, state string) {
+			seedProjectRepositoryID(r.t, r.ctx, r.pool, "OTHR", deliveryRepo, creditedRepository)
+			r.exec(`update pull_request_heads set issue_key = null, attribution_source = 'none' where number = $1`, creditedPull)
+			r.exec(`update delivery_pull_requests set issue_key = null where number = $1`, creditedPull)
+			r.exec(`update project_repository_ids set recorded_at = now() - interval '1 day'`)
+			first(r, state, "the work", nil)
+		}},
+	} {
+		for _, state := range []string{"open", "merged"} {
+			t.Run(tc.name+"/"+state, func(t *testing.T) {
+				t.Parallel()
+				r := newCreditedPullRig(t, state, &creditedIssue, title, true)
+				tc.before(r, state)
+				r.exec(`update project_repository_ids set recorded_at = now() - interval '1 day'`)
+				r.ownEvent(state, title)
+				r.want("after the event of the row's own second", tc.want, tc.rule, false)
+				r.recordProjectID(creditedRepository)
+				r.exec(`update project_repository_ids set recorded_at = now()`)
+				r.want("once its project's id is recorded", tc.want, tc.rule, true)
+				r.refresh()
+				r.want("after its refresh", &creditedIssue, AttributionRuleVersion, false)
+			})
+		}
 	}
 }
 

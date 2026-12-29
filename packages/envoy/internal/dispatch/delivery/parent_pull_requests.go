@@ -21,8 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ParentPullRequestReadEvery is how long the reconcile leaves an open parent's pull request (a row
-// with a read_via) after its last read before it reads it again.
+// ParentPullRequestReadEvery is how long the reconcile leaves a parent's pull request (a row with a
+// read_via) after its last read before it reads it again: an open one always, and a merged one that
+// is due another read (dueParentPullRequestsQuery).
 const ParentPullRequestReadEvery = time.Hour
 
 // ParentPullRequestBatch is the most parent pull requests one pass reads.

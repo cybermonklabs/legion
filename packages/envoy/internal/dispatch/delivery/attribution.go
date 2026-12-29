@@ -90,6 +90,17 @@ import (
 // issue key, or no project had recorded its repository's id, so its commits were not read. The
 // reconcile judges each again once the id is recorded (ListStalePullRequestHeads).
 // attributionRuleUnidentified on a row with no issue waits for nothing: the row owes a read.
+//
+// An id counts as recorded after the row's last read by facts_at and not by checked_at, which a read
+// that GitHub did not answer moves too, and with a minute to spare (headAwaitsRepositoryID): an id's
+// record can commit while a read is judged without it, and the database's clock stamps the id while
+// the server's stamps the read.
+//
+// A stored issue is kept only for the pull request it was given to (anotherPullRequest): a
+// repository that takes the name of another gives its pull requests the other's numbers. The write
+// compares the id that it names, also where the row stores none, as for a merge without its commit.
+// The issue is read before the ids that judge it (headAttribution), so an id recorded between the two
+// leaves it kept and the row due, where the other order would miss it.
 const AttributionRuleVersion = 20
 
 const (
@@ -383,10 +394,6 @@ var issuesAwaitingRepositoryID = `subjects as (
 		where ` + issueNamesRepository + ` and ` + issueRepositoryIDUnrecorded + `
 	)`
 
-// A read that GitHub did not answer moves checked_at and leaves facts_at, so facts_at tells whether
-// an answered read came after the id. The minute covers an id whose record commits while a read is
-// judged without it, and the difference between the database's clock, which stamps recorded_at, and
-// the server's, which stamps facts_at.
 var headAwaitsRepositoryID = `(attribution_rule = ` + strconv.Itoa(attributionRuleUnidentified) + ` and issue_key is not null and issue_key in (select key from awaiting)
 	or attribution_rule = ` + strconv.Itoa(attributionRuleUncredited) + ` and issue_key is null and pull_repository_id is not null and not exists (
 		select from project_repository_ids b
@@ -561,8 +568,6 @@ func followedHeadJoin(alias string) string {
 
 const headRowIDs = `(h.pull_request_id, h.pull_repository_id, h.held_repository_id)::text`
 
-// anotherPullRequest answers whether GitHub's id named shows another pull request than the id
-// stored: a repository that takes the name of another gives its pull requests the other's numbers.
 func anotherPullRequest(stored, named string) string {
 	return `coalesce(` + stored + ` > 0 and ` + named + ` > 0 and ` + stored + ` <> ` + named + `, false)`
 }
@@ -571,8 +576,6 @@ func ownerRowJoin(alias string) string {
 	return deliveryRowJoin(alias, `and d.attribution_title_keys is not null`, spellingOrder("d.repo", "h.repo"))
 }
 
-// recordRowJoin is ownerRowJoin that also takes a row whose inputs were never read, where no other
-// stands: such a row holds the issue its pull request is credited to.
 func recordRowJoin(alias string) string {
 	return deliveryRowJoin(alias, ``, `d.attribution_title_keys is null, `+spellingOrder("d.repo", "h.repo"))
 }

@@ -249,6 +249,9 @@ func foldHistories() []foldHistory {
 			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
 			answered(creditableByID(timed(incomplete(head(5, sha("2"))), at(2), read(20)))),
 		}},
+		{"an answer that an id could credit, of a merged pull request with no stored row", []foldStep{
+			answered(creditableByID(timed(merged(head(5, sha("1")), "release", sha("m")), at(1), read(20)))),
+		}},
 		{"two incomplete answers equal but for their read times, the second carrying none", []foldStep{
 			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
 			answered(timed(incomplete(head(5, sha("2"))), at(2), read(20))),
