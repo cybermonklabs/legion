@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -537,6 +538,7 @@ func main() {
 			}
 		},
 		NATSHold:     holdRoutes(cfg, login, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
+		NATSEnds:     endRoutes(cfg.NATS, login),
 		SessionPaths: paths.routes(cfg, natsTokens),
 	}
 	if airlockCA != nil {
@@ -627,20 +629,32 @@ func main() {
 			defer holdPool.Close()
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
+		var cut *connectionCut
+		if cfg.NATS.ServerNames != nil {
+			endsPool, err := login.OpenPool("the ended pods and accounts", endsPoolSize, ends.Store{Schema: login.Schema}.PrepareIsEnded)
+			fatal(err)
+			defer endsPool.Close()
+			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEnded
+			cut, err = newConnectionCut(cfg.NATS, login, endsPool, registry)
+			fatal(err)
+			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(cfg.NATS.ServerNames, ","))
+		} else {
+			slog.Info("NATS connection cut", "state", "off",
+				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
+		}
 		service, err := natscallout.Start(ctx, natscallout.Settings{
 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
 			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
 			Protected: cfg.NATS.Protected,
 		}, deps)
 		fatal(err)
-		if cfg.NATS.ServerNames == nil {
-			slog.Info("NATS connection cut", "state", "off",
-				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
-		}
 		callout.Store(service)
 		go func() {
 			if err := service.Ready(ctx); err == nil {
 				slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services))
+				if cut != nil {
+					cut.run(ctx)
+				}
 			}
 		}()
 	} else {
