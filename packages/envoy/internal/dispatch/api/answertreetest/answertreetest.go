@@ -219,7 +219,7 @@ func (w *walker) record(path string, s shape, names []string) {
 	}
 	_, object.QuestionDocument = s.members[QuestionDocument]
 	_, object.AskQuestionDocument = s.members[AskQuestionDocument]
-	key := strings.Join(append([]string{path, s.name}, names...), "\x00")
+	key := strings.Join(slices.Concat([]string{path, s.name}, names, []string{"\x01"}, object.Trees), "\x00")
 	w.found[key] = object
 }
 

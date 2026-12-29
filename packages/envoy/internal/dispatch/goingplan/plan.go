@@ -84,8 +84,10 @@ func (e *refusalContext) Error() string { return e.prefix + e.err.Error() }
 
 func (e *refusalContext) Unwrap() error { return e.err }
 
-// RefusalText trusts no arbitrary wrapper, which can add upstream text even
-// when its cause is a Refusal.
+// RefusalText is err's whole text and true where err is a Refusal wrapped only by this package's
+// own prefixes (refusalContext), each of which Dispatch writes itself, from a change's index and
+// tool or a read's kind and reference. For any other err, nil included, and for a Refusal under any
+// other wrapper, which can add upstream text, it is "" and false.
 func RefusalText(err error) (string, bool) {
 	for cause := err; ; {
 		switch causeError := cause.(type) {

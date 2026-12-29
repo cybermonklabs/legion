@@ -319,9 +319,10 @@ func (e callWindowError) Error() string {
 func (e callWindowError) Unwrap() []error { return []error{e.err, ErrCallWindow} }
 
 // EndedWindow is the window err's call ended at, its duration or the end WithCallDeadline set,
-// where err is a call its window ended (ErrCallWindow), as the client answers it or as a
-// transport worded it (windowNamed). It is Dispatch's own bound, so a refusal may name it, where
-// the call's error may carry the listener's text.
+// where err is a call its window ended, as the client answers it or as a transport error worded
+// it: windowNamed carries the window where that wording dropped ErrCallWindow from err's chain, as
+// a read's and an unsubscribe's do. It is Dispatch's own bound, so a refusal may name it, where the
+// call's error may carry the listener's text.
 func EndedWindow(err error) (string, bool) {
 	var named windowNamed
 	if errors.As(err, &named) {
@@ -348,7 +349,7 @@ func (e callWindowError) Timeout() bool { return true }
 func (e callWindowError) Temporary() bool { return true }
 
 func (c *Client) windowEnded(err error, ctx, parent context.Context) error {
-	if err == nil || err == io.EOF || parent.Err() != nil || !c.windowPassed(ctx, parent) {
+	if err == nil || err == io.EOF || !c.windowPassed(ctx, parent) || parent.Err() != nil {
 		return err
 	}
 	window := c.window.String()

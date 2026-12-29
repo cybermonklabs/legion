@@ -31,8 +31,7 @@ func (r GroupRule) Person(claims oidc.Claims) (string, error) {
 }
 
 func (r GroupRule) RefusalLogFields(claims oidc.Claims) []any {
-	email, _ := providerEmail(claims)
-	return []any{"username", claims.Username, "email", email}
+	return []any{"username", claims.Username}
 }
 
 func (r GroupRule) Subject(claims oidc.Claims) string {

@@ -44,6 +44,16 @@ const synthetic = `{
           }}
         }
       }
+    },
+    "/api/v2/typed-trees/{id}": {
+      "get": {
+        "responses": {
+          "409": {"content": {
+            "application/json": {"schema": {"type": "object", "properties": {"trees": {"type": "object"}}}},
+            "application/problem+json": {"schema": {"type": "object", "properties": {"trees": {"type": "array"}}}}
+          }}
+        }
+      }
     }
   },
   "components": {
@@ -284,6 +294,14 @@ func TestAnswersWalksProblemOnly409AndBothMedia(t *testing.T) {
 				{Path: "legacy_candidates[].legacy_tree", Schema: "Tree"},
 				{Path: "problem_candidates[]", Schema: "ProblemCandidate", Trees: []string{"problem_tree"}, AskQuestionDocument: true},
 				{Path: "problem_candidates[].problem_tree", Schema: "Tree"},
+			},
+		},
+		{
+			name: "both media with a differently typed trees member",
+			path: "/api/v2/typed-trees/{id}",
+			want: []Object{
+				{Path: "", Schema: ""},
+				{Path: "", Schema: "", Trees: []string{"trees"}},
 			},
 		},
 	} {
