@@ -207,3 +207,21 @@ func TestOutboxPreservesUnknownPayloadMembersAndEventTypes(t *testing.T) {
 	}
 	if found[declared.ID]!=2 || found[unknown.ID]!=2 { t.Fatalf("published copies = %v, want two of each",found) }
 }
+
+func TestUndecodedControllerEventsKeepTheirOwnerWithholding(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct { kind, raw string; destinations int } {
+		{model.ControllerFeedEventType, `{"changes":7}`, 1},
+		{model.RoleUndeliveredEventType, `{"event_type":"controller.feed","event_id":"invalid"}`, 0},
+	} {
+		event := model.Event{ID:42, Type:tc.kind, Project:"TEST", Payload:model.UndecodedEventPayload(tc.raw)}
+		frame, err := envelope(event,"",nil)
+		if err != nil { t.Fatal(err) }
+		item := &batchEvent{pendingEvent:pendingEvent{event:event},item:frame}
+		to, err := eventDestinations(item,&lookups{})
+		if err != nil || len(to.list)!=tc.destinations { t.Fatalf("%s destinations=%+v (%v), want %d",tc.kind,to,err,tc.destinations) }
+		for _, dest := range to.list {
+			if dest.role != contracts.ControllerRoleToken("test") { t.Errorf("controller event exposed on %s",dest.subject) }
+		}
+	}
+}

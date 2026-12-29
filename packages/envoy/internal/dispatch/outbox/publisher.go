@@ -1653,17 +1653,23 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}}
+	if event.Type == model.ControllerFeedEventType {
+		role := contracts.ControllerRoleToken(strings.ToLower(event.Project))
+		d.addRole(role, "controller feed", role)
+		return d, nil
+	}
 	if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded {
+		if event.Type == model.RoleUndeliveredEventType {
+			var source struct { EventType string `json:"event_type"` }
+			if json.Unmarshal(event.Payload.(model.UndecodedEventPayload), &source) == nil && source.EventType == model.ControllerFeedEventType {
+				return d, nil
+			}
+		}
 		if _, collecting := look.(*wanted); !collecting {
 			for _, subject := range ownerSubjects(event, item.item) {
 				d.add(subject, "publish owner topic", subject)
 			}
 		}
-		return d, nil
-	}
-	if event.Type == model.ControllerFeedEventType {
-		role := contracts.ControllerRoleToken(strings.ToLower(event.Project))
-		d.addRole(role, "controller feed", role)
 		return d, nil
 	}
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
