@@ -1,11 +1,12 @@
 /** @stack real with ?conversation=tree the Spec and Verification tabs draw the views of the
- *  conversation tree; a node's link opens its row in the outline, selected, Back returns to the
- *  same place in the view by the page's own restore, with the browser's restore off, and a tab
+ *  conversation tree where the tree holds a requirement or the issue has no spec document, and the
+ *  spec document otherwise; a node's link opens its row in the outline, selected, Back returns to
+ *  the same place in the view by the page's own restore, with the browser's restore off, and a tab
  *  press keeps the switch to the tree */
 
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
-import { expect, type Locator, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 
 const SESSION = { id: sessionIds.planner, kind: "session" as const };
 
@@ -103,4 +104,63 @@ test("a view's link opens its row in the outline, Back returns to the same place
   await page.locator("#issue-conversation-tab").click();
   await soft(page).toHaveURL(at(key, "conversation"));
   await soft(page.getByRole("tree", { name: "Conversation tree" })).toBeVisible();
+});
+
+const SPEC = "The log keeps each write in the place it was written.";
+
+async function specTab(page: Page, key: string): Promise<void> {
+  await page.setViewportSize({ height: 800, width: 1280 });
+  await page.goto(`/issues/${key}/spec?conversation=tree`);
+  await expect(page).toHaveURL(at(key, "spec"));
+}
+
+async function expectTodaysSpec(page: Page): Promise<void> {
+  await expect(page.locator("#issue-spec-panel")).toContainText(SPEC);
+  await expect(page.locator('[data-tree-view="spec"]')).toHaveCount(0);
+}
+
+// SLOW(>=2s): one issue and a page load.
+test("tree-views-switch: with the switch on, an issue with a spec document and an empty tree shows its document under Spec", async ({
+  page,
+}) => {
+  await createProject({ key: "VWSA", name: "A spec and no tree" });
+  const { key } = await createIssue({ project: "VWSA", spec: SPEC, title: "Keep the log" });
+  await specTab(page, key);
+  await expectTodaysSpec(page);
+});
+
+// SLOW(>=2s): one issue, one post and a page load.
+test("tree-views-switch: with the switch on, a post alone in the tree of an issue with a spec document leaves its document under Spec", async ({
+  page,
+}) => {
+  await createProject({ key: "VWSB", name: "A spec and one post" });
+  const { key } = await createIssue({ project: "VWSB", spec: SPEC, title: "Keep the log" });
+  await personPost(key, "Does the log keep a write that fails?");
+  await specTab(page, key);
+  await expectTodaysSpec(page);
+});
+
+// SLOW(>=2s): one issue, one post, one proposal and a page load.
+test("tree-views-switch: with the switch on, a requirement in the tree shows the tree's view under Spec, though the issue has a spec document", async ({
+  page,
+}) => {
+  await createProject({ key: "VWSC", name: "A spec and a requirement" });
+  const { key } = await createIssue({ project: "VWSC", spec: SPEC, title: "Keep the log" });
+  const post = await personPost(key, "Does the log keep a write that fails?");
+  await propose(key, `dispatch://${key}/comment/${post}`, "A failed write stays in the log.");
+  await specTab(page, key);
+  const view = page.locator('[data-tree-view="spec"]');
+  await expect(view.locator("[data-view-requirement]")).toHaveCount(1);
+  await expect(page.locator("#issue-spec-panel")).not.toContainText(SPEC);
+});
+
+// SLOW(>=2s): two issues and a page load.
+test("tree-views-switch: with the switch on, a child issue with no spec document and an empty tree shows the tree's view under Spec", async ({
+  page,
+}) => {
+  await createProject({ key: "VWSD", name: "No spec and no tree" });
+  const parent = await createIssue({ project: "VWSD", spec: SPEC, title: "Keep the log" });
+  const { key } = await createIssue({ parent: parent.key, project: "VWSD", title: "Read it back" });
+  await specTab(page, key);
+  await expect(page.locator('[data-tree-view="spec"]')).toBeVisible();
 });

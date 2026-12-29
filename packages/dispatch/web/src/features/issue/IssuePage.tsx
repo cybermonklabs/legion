@@ -43,7 +43,6 @@ import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { PlanTab } from "../plan/PlanTab";
 import {
   buildIssuePath,
-  conversationIsTree,
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
@@ -60,7 +59,11 @@ import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
-import { keptConversationSwitch, useConversationTreeShown } from "./conversation-switch";
+import {
+  keptConversationSwitch,
+  useConversationTreeShown,
+  useTreeViewsDrawn,
+} from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
@@ -301,6 +304,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const { pathname } = usePageAddress();
   const { search } = useLocation();
   const conversationTree = useConversationTreeShown(route.key, issue.data?.parent, search);
+  const treeViews = useTreeViewsDrawn(route.key, drawn.spec, search);
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
@@ -533,7 +537,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       id={`issue-${view}-panel`}
       role="tabpanel"
     >
-      {activatedTabs[view] ? (
+      {activatedTabs[view] && treeViews === "tree" ? (
         <React.Suspense fallback={null}>
           <TreeViewTab
             hrefOf={treeRowHref}
@@ -601,7 +605,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           </React.Suspense>
         ) : null}
       </div>
-      {conversationTree ? (
+      {treeViews !== "today" ? (
         treeViewPanel("spec")
       ) : (
         <div
@@ -631,7 +635,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           ) : null}
         </div>
       )}
-      {conversationTree ? (
+      {treeViews !== "today" ? (
         treeViewPanel("verification")
       ) : (
         <RoleDocumentPanel
@@ -741,7 +745,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       >
         {activatedTabs.activity ? <ActivityTab issueKey={issueKey} state={state.data} /> : null}
       </div>
-      {conversationTree ? (
+      {treeViews !== "today" ? (
         treeViewPanel("decisions")
       ) : (
         <div

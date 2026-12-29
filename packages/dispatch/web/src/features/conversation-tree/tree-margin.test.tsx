@@ -9,7 +9,7 @@ import { MarginSlotProvider } from "../issue-page/margin-slot";
 import { DESKTOP_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { useMarginLayout } from "../margin/useMarginLayout";
 import { conversationTreeKey } from "./conversation-wire";
-import { conversationPage, KEY, sampleNodes } from "./tree-fixtures";
+import { conversationPage, IDS, KEY, sampleNodes, treeNode } from "./tree-fixtures";
 
 function draws(viewport: number, path: string, client = new QueryClient()): boolean {
   const restoreViewport = stubViewport(viewport);
@@ -82,4 +82,34 @@ test("on a child issue whose tree is empty, or whose read is in flight, the swit
     draws(DESKTOP_WIDTH, path, known(null, [])),
     draws(390, path, known("CORE-0", [])),
   ]).toEqual([true, false, true, false, true]);
+});
+
+test("on the Spec, Verification and Decisions tabs the switch keeps today's margin unless the tree holds a requirement or the issue has no spec document", () => {
+  const known = (specSize: number, nodes: ReturnType<typeof sampleNodes> | undefined) => {
+    const client = new QueryClient();
+    client.setQueryData(issueQuery(KEY).queryKey, {
+      artifacts: [{ id: "spec-1", versions: [{ number: 1, size: specSize }] }],
+      key: KEY,
+      parent: null,
+      primary_artifact_id: "spec-1",
+    } as never);
+    if (nodes !== undefined) {
+      client.setQueryData(conversationTreeKey(KEY), {
+        pageParams: [null],
+        pages: [conversationPage(nodes)],
+      });
+    }
+    return client;
+  };
+  const post = treeNode({ id: IDS.post, kind: "comment", text: "An invented post." });
+  for (const tab of ["spec", "verification", "decisions"]) {
+    const path = `/issues/${KEY}/${tab}?conversation=tree`;
+    expect([
+      draws(DESKTOP_WIDTH, path, known(40, [])),
+      draws(DESKTOP_WIDTH, path, known(40, [post])),
+      draws(DESKTOP_WIDTH, path, known(40, undefined)),
+      draws(DESKTOP_WIDTH, path, known(40, sampleNodes())),
+      draws(DESKTOP_WIDTH, path, known(0, [])),
+    ]).toEqual([true, true, true, false, false]);
+  }
 });
