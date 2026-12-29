@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const channelServerProofFile = "channel-server-proof"
@@ -105,6 +106,46 @@ func parseChannelEntry(path string) (channelEntry, string) {
 	return channelEntry{pid: pid, pd: pd == "true", cat: cat, ptype: ptype, nonce: nonce}, "ok"
 }
 
+type channelCheckResult struct {
+	owner   *channelEntry
+	standby *channelEntry
+	errors  []string
+}
+
+func checkChannelEntries(proofDir, nonce string) channelCheckResult {
+	var r channelCheckResult
+	entryFiles, _ := filepath.Glob(filepath.Join(proofDir, channelEntryPrefix+"*"))
+	for _, ef := range entryFiles {
+		if strings.HasSuffix(ef, ".tmp") {
+			continue
+		}
+		e, st := parseChannelEntry(ef)
+		if st != "ok" {
+			r.errors = append(r.errors, fmt.Sprintf("invalid entry (%s): %s", st, filepath.Base(ef)))
+			continue
+		}
+		if e.nonce != nonce {
+			r.errors = append(r.errors, fmt.Sprintf("nonce mismatch: got %s want %s in %s", e.nonce, nonce, filepath.Base(ef)))
+			continue
+		}
+		switch e.ptype {
+		case "owner":
+			if r.owner != nil {
+				r.errors = append(r.errors, "duplicate owner entry")
+			}
+			r.owner = &e
+		case "standby-hook", "standby":
+			if r.standby != nil {
+				r.errors = append(r.errors, "duplicate standby entry")
+			}
+			r.standby = &e
+		default:
+			r.errors = append(r.errors, fmt.Sprintf("unexpected type %s", e.ptype))
+		}
+	}
+	return r
+}
+
 func instrumentChannelEntrypoint(t *testing.T, pluginDir, proofDir, nonce string) {
 	t.Helper()
 	if err := os.MkdirAll(proofDir, 0o700); err != nil {
@@ -134,8 +175,10 @@ func instrumentChannelEntrypoint(t *testing.T, pluginDir, proofDir, nonce string
 		`else{_cat="missing-data"}` +
 		`process.stderr.write("` + channelSentinelToken +
 		`pd="+!!_pd+" w="+_cat+"\n")}` +
-		`try{require("fs").writeFileSync("` + jsDir + `/` + channelEntryPrefix + `"+_type,` +
-		`_pid+"\n"+!!_pd+"\n"+_cat+"\n"+_type+"\n"+"` + jsNonce + `")}catch(_){}`
+		`var _f="` + jsDir + `/` + channelEntryPrefix + `"+_type,_t=_f+"."+_pid+".tmp";` +
+		`try{require("fs").writeFileSync(_t,` +
+		`_pid+"\n"+!!_pd+"\n"+_cat+"\n"+_type+"\n"+"` + jsNonce + `");` +
+		`require("fs").renameSync(_t,_f)}catch(_){}`
 	if err := os.WriteFile(entrypoint, prependMarker(original, marker), 0o700); err != nil {
 		t.Fatalf("write instrumented envoy-channel.js: %v", err)
 	}
@@ -643,95 +686,121 @@ func TestMultiLeadDelivery(t *testing.T) {
 		rig.start("tools", "tv-tools generation 1")
 		rig.end("tools", "completed")
 
-		var pluginData string
-		for tries := 0; tries < 30; tries++ {
+		pluginData := testwait.Until(t, name+" PostToolUse to write plugin-data probe", func() (string, bool) {
 			data, err := os.ReadFile(dataProbe)
-			if err == nil {
-				pluginData = strings.TrimSpace(string(data))
-				if pluginData != "" {
-					break
+			if err != nil {
+				if !os.IsNotExist(err) {
+					t.Fatalf("probe: %v", err)
 				}
+				return "", false
+			}
+			pd := strings.TrimSpace(string(data))
+			if pd == "" {
 				t.Fatal("PostToolUse ran but PLUGIN_DATA was empty")
 			}
-			if !os.IsNotExist(err) {
-				t.Fatalf("probe: %v", err)
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
-		if pluginData == "" {
-			t.Fatal("PostToolUse did not write probe file")
-		}
+			return pd, true
+		})
 		sl := diagChannelServerEvidence(t, name, pluginData, home)
 
 		sessionStartProof := filepath.Join(pluginData, sessionStartProofFile)
-		hookStarted := false
-		for tries := 0; tries < 20; tries++ {
-			if info, err := os.Stat(sessionStartProof); err == nil && info.Size() > 0 {
-				hookStarted = true
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		if !hookStarted {
-			t.Errorf("%s: missing proof: session-start hook (proof=%s)", name, fileProbe(sessionStartProof))
-		}
+		testwait.Eventually(t, name+" session-start hook to write proof", func() bool {
+			info, err := os.Stat(sessionStartProof)
+			return err == nil && info.Size() > 0
+		})
+		hookStarted := true
 
 		channelServerStarted := false
-		entryFiles, _ := filepath.Glob(filepath.Join(proofDir, channelEntryPrefix+"*"))
-		var validEntry *channelEntry
-		for _, ef := range entryFiles {
-			e, st := parseChannelEntry(ef)
-			t.Logf("%s: channel-entry file=%s parse=%s type=%s pid=%d pd=%t cat=%s nonce=%s",
-				name, filepath.Base(ef), st, e.ptype, e.pid, e.pd, e.cat, e.nonce)
-			if st != "ok" {
-				t.Errorf("%s: channel entry invalid (%s): %s", name, st, filepath.Base(ef))
-				continue
-			}
-			if e.nonce != channelNonce {
-				t.Errorf("%s: channel entry nonce mismatch: got %s want %s", name, e.nonce, channelNonce)
-				continue
-			}
-			validEntry = &e
+		chk := testwait.Until(t, name+" channel entries for owner and standby-hook", func() (channelCheckResult, bool) {
+			r := checkChannelEntries(proofDir, channelNonce)
+			return r, r.owner != nil && r.standby != nil
+		})
+		for _, e := range chk.errors {
+			t.Errorf("%s: channel entry: %s", name, e)
 		}
-		if validEntry == nil {
-			t.Errorf("%s: no valid channel entry with correct nonce in %s", name, proofDir)
-		} else {
-			t.Logf("%s: accepted channel entry type=%s pid=%d pd=%t cat=%s",
-				name, validEntry.ptype, validEntry.pid, validEntry.pd, validEntry.cat)
+		if chk.owner != nil {
+			t.Logf("%s: channel owner type=%s pid=%d pd=%t cat=%s nonce=%s",
+				name, chk.owner.ptype, chk.owner.pid, chk.owner.pd, chk.owner.cat, chk.owner.nonce)
+		}
+		if chk.standby != nil {
+			t.Logf("%s: channel standby type=%s pid=%d pd=%t cat=%s nonce=%s",
+				name, chk.standby.ptype, chk.standby.pid, chk.standby.pd, chk.standby.cat, chk.standby.nonce)
+			if chk.standby.ptype == "standby" && !chk.standby.pd {
+				t.Logf("%s: standby lacks PLUGIN_DATA (expected for detached bun standby)", name)
+			}
+		}
+		if chk.owner != nil && chk.standby != nil && chk.owner.pid == chk.standby.pid {
+			t.Errorf("%s: owner and standby have the same pid=%d (must be distinct processes)", name, chk.owner.pid)
 		}
 
-		controlDir := filepath.Join(root, "channel-controls")
-		if err := os.MkdirAll(controlDir, 0o700); err != nil {
+		controlNonce := randomHex(8)
+
+		emptyDir := filepath.Join(root, "ctrl-empty")
+		if err := os.MkdirAll(emptyDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		controlNonce := randomHex(8)
-		hookOnlyEntries, _ := filepath.Glob(filepath.Join(controlDir, channelEntryPrefix+"*"))
-		if len(hookOnlyEntries) > 0 {
-			t.Error("control/hook-only: empty control dir has channel entries")
+		if ec := checkChannelEntries(emptyDir, controlNonce); ec.owner != nil || ec.standby != nil {
+			t.Error("control/empty: empty dir matched owner or standby")
 		}
-		corruptFile := filepath.Join(controlDir, channelEntryPrefix+"standby-hook")
-		if err := os.WriteFile(corruptFile, []byte(""), 0o600); err == nil {
-			_, cst := parseChannelEntry(corruptFile)
-			if cst == "ok" {
-				t.Error("control/corrupt: empty entry accepted")
-			}
-			os.Remove(corruptFile)
+
+		corruptDir := filepath.Join(root, "ctrl-corrupt")
+		if err := os.MkdirAll(corruptDir, 0o700); err != nil {
+			t.Fatal(err)
 		}
-		swapFile := filepath.Join(controlDir, channelEntryPrefix+"standby-hook")
-		if err := os.WriteFile(swapFile, []byte("123\ntrue\nok\nstandby-hook\nwrong-nonce-abc"), 0o600); err == nil {
-			se, sst := parseChannelEntry(swapFile)
-			if sst == "ok" && se.nonce == controlNonce {
-				t.Error("control/swapped: wrong nonce accepted as matching")
-			}
-			os.Remove(swapFile)
+		if err := os.WriteFile(filepath.Join(corruptDir, channelEntryPrefix+"standby-hook"), []byte(""), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		otherFile := filepath.Join(controlDir, channelEntryPrefix+"other")
-		if err := os.WriteFile(otherFile, []byte("123\ntrue\nnone\nother\n"+controlNonce), 0o600); err == nil {
-			_, ost := parseChannelEntry(otherFile)
-			if ost == "ok" {
-				t.Error("control/wrong-startup: type=other accepted")
-			}
-			os.Remove(otherFile)
+		if cr := checkChannelEntries(corruptDir, controlNonce); cr.standby != nil {
+			t.Error("control/corrupt: empty entry accepted as standby")
+		} else if len(cr.errors) == 0 {
+			t.Error("control/corrupt: no error reported for empty entry")
+		}
+
+		nonceDir := filepath.Join(root, "ctrl-nonce")
+		if err := os.MkdirAll(nonceDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nonceDir, channelEntryPrefix+"standby-hook"), []byte("123\ntrue\nok\nstandby-hook\nwrong-nonce-abc"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if nr := checkChannelEntries(nonceDir, controlNonce); nr.standby != nil {
+			t.Error("control/nonce: wrong-nonce entry accepted as standby")
+		}
+
+		typeDir := filepath.Join(root, "ctrl-type")
+		if err := os.MkdirAll(typeDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(typeDir, channelEntryPrefix+"other"), []byte("123\ntrue\nnone\nother\n"+controlNonce), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if tr := checkChannelEntries(typeDir, controlNonce); tr.owner != nil || tr.standby != nil {
+			t.Error("control/wrong-type: type=other accepted as owner or standby")
+		}
+
+		missingOwnerDir := filepath.Join(root, "ctrl-no-owner")
+		if err := os.MkdirAll(missingOwnerDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(missingOwnerDir, channelEntryPrefix+"standby-hook"), []byte("123\ntrue\nok\nstandby-hook\n"+controlNonce), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if mor := checkChannelEntries(missingOwnerDir, controlNonce); mor.standby == nil {
+			t.Error("control/missing-owner: valid standby-hook entry rejected")
+		} else if mor.owner != nil {
+			t.Error("control/missing-owner: owner found where none written")
+		}
+
+		missingStandbyDir := filepath.Join(root, "ctrl-no-standby")
+		if err := os.MkdirAll(missingStandbyDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(missingStandbyDir, channelEntryPrefix+"owner"), []byte("456\nfalse\nnone\nowner\n"+controlNonce), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if msr := checkChannelEntries(missingStandbyDir, controlNonce); msr.owner == nil {
+			t.Error("control/missing-standby: valid owner entry rejected")
+		} else if msr.standby != nil {
+			t.Error("control/missing-standby: standby found where none written")
 		}
 
 		inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
@@ -809,18 +878,14 @@ func TestMultiLeadDelivery(t *testing.T) {
 		helperDeliveries, helperReason := validateDelivery(gotHelperSeq)
 
 		canaryTaken, canaryQueued := false, false
-		if entries, err := os.ReadDir(takenDir); err == nil {
-			for _, e := range entries {
-				if e.Name() == gotCanaryName {
-					canaryTaken = true
-				}
+		for _, e := range readInboxDir(t, takenDir) {
+			if e.Name() == gotCanaryName {
+				canaryTaken = true
 			}
 		}
-		if entries, err := os.ReadDir(queuedDir); err == nil {
-			for _, e := range entries {
-				if e.Name() == gotCanaryName {
-					canaryQueued = true
-				}
+		for _, e := range readInboxDir(t, queuedDir) {
+			if e.Name() == gotCanaryName {
+				canaryQueued = true
 			}
 		}
 
@@ -841,6 +906,10 @@ func TestMultiLeadDelivery(t *testing.T) {
 		if !canaryTaken && !canaryQueued {
 			t.Errorf("%s: canary not in taken/ or queued/ (silent loss)", name)
 		}
+		if canaryTaken && canaryQueued {
+			t.Errorf("%s: canary in both taken/ and queued/ (double delivery)", name)
+		}
+		assertWaitingEmpty(t, waitingDir)
 		if gotCrossRoot > 0 {
 			t.Errorf("%s: other lead's payload appeared in root input %d times", name, gotCrossRoot)
 		}
@@ -860,12 +929,12 @@ func TestMultiLeadDelivery(t *testing.T) {
 			t.Errorf("%s: postchild tool output did not contain probe token", name)
 		}
 
-		if validEntry != nil && rootDeliveries == 1 && (canaryTaken || canaryQueued) {
+		if chk.owner != nil && chk.standby != nil && rootDeliveries == 1 && (canaryTaken || canaryQueued) {
 			channelServerStarted = true
 		}
-		if validEntry != nil && !channelServerStarted {
-			t.Errorf("%s: channel launched (type=%s pid=%d) but delivery exchange not observed (rootDel=%d taken=%t queued=%t class=%s)",
-				name, validEntry.ptype, validEntry.pid, rootDeliveries, canaryTaken, canaryQueued, sl.class)
+		if chk.owner != nil && chk.standby != nil && !channelServerStarted {
+			t.Errorf("%s: channel launched (owner pid=%d, standby pid=%d) but delivery exchange not observed (rootDel=%d taken=%t queued=%t class=%s)",
+				name, chk.owner.pid, chk.standby.pid, rootDeliveries, canaryTaken, canaryQueued, sl.class)
 		}
 
 		resultMu.Lock()

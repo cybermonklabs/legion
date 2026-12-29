@@ -132,3 +132,26 @@ func codexFixtureCall(body fixtureModelRequest, id, toolName, symbol string, arg
 	}
 	return nil
 }
+
+func readInboxDir(t *testing.T, dir string) []os.DirEntry {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		t.Fatalf("read inbox dir %s: %v", dir, err)
+	}
+	return entries
+}
+
+func assertWaitingEmpty(t *testing.T, waitingDir string) {
+	t.Helper()
+	entries, err := os.ReadDir(waitingDir)
+	if err != nil {
+		t.Fatalf("read waiting dir %s: %v", waitingDir, err)
+	}
+	for _, e := range entries {
+		t.Errorf("waiting/ not empty after final prompt: %s", e.Name())
+	}
+}

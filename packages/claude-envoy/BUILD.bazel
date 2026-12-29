@@ -68,7 +68,10 @@ bun_output(
         "bash",
         "packages/claude-envoy/tests/built.sh",
     ],
-    visibility = ["//packages/daemon/cmd/legion:__pkg__", "//scripts:__pkg__"],
+    visibility = [
+        "//packages/daemon/cmd/legion:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 bun_build(

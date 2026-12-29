@@ -907,16 +907,12 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	}
 
 	var takenFiles []string
-	if entries, err := os.ReadDir(takenDir); err == nil {
-		for _, e := range entries {
-			takenFiles = append(takenFiles, e.Name())
-		}
+	for _, e := range readInboxDir(t, takenDir) {
+		takenFiles = append(takenFiles, e.Name())
 	}
 	var queuedFiles []string
-	if entries, err := os.ReadDir(queuedDir); err == nil {
-		for _, e := range entries {
-			queuedFiles = append(queuedFiles, e.Name())
-		}
+	for _, e := range readInboxDir(t, queuedDir) {
+		queuedFiles = append(queuedFiles, e.Name())
 	}
 
 	canaryTaken := false
@@ -932,6 +928,11 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			canaryQueued = true
 			break
 		}
+	}
+
+	assertWaitingEmpty(t, waitingDir)
+	if canaryTaken && canaryQueued {
+		t.Errorf("canary in both taken/ and queued/ (double delivery)")
 	}
 
 	t.Logf("helperSeq=%v rootSeq=%v helperReqs=%d rootPostReqs=%d childFollowup=%t postchildProbe=%t canaryTaken=%t canaryQueued=%t takenCount=%d queuedCount=%d",
