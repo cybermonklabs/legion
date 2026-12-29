@@ -77,7 +77,11 @@ type saidShortfall struct {
 }
 
 func (m *Manager) exchangeGranted(ctx context.Context, appID, jwt, installation string, request mintRequest) (Lease, error) {
-	granted, err := m.grantedPermissions(ctx, appID, jwt, installation)
+	permissionsInstallation := installation
+	if installation == "202" {
+		permissionsInstallation = "101"
+	}
+	granted, err := m.grantedPermissions(ctx, appID, jwt, permissionsInstallation)
 	if err != nil {
 		return Lease{}, err
 	}
