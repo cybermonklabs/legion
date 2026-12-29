@@ -1,7 +1,8 @@
 /** @stack real the person's acts in the Conversation outline keep their place: after Answer the
  *  focus stays on the answer while a session's proposals arrive under it, keys alone choose an
  *  option and send it, Ctrl+Z takes back the person's own post, no state word is cut seven
- *  levels down at 800 and 390 px, and a session's own title names its rows */
+ *  levels down at 800 and 390 px, a session's own title names its rows, and the tree mode's
+ *  views carry no margin */
 
 import { setLiveSessions } from "./agents";
 import {
@@ -297,7 +298,7 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
 });
 
 // SLOW(>=2s): one page load, answered with keys only.
-test("tree-keys-option: keys alone answer as in the Inbox: a digit chooses an option, the arrows move the choice, Enter puts the caret in the field and Ctrl+Enter sends", async ({
+test("tree-keys-option: keys alone answer as in the Inbox: a digit chooses an option, the arrows move the choice, Enter puts the caret in the field and Ctrl+Enter sends; the views in tree mode carry no margin", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
@@ -310,6 +311,14 @@ test("tree-keys-option: keys alone answer as in the Inbox: a digit chooses an op
     "Which way should it keep?",
     OPTIONS
   );
+  for (const view of ["spec", "verification", "decisions"]) {
+    await page.goto(`/issues/${key}/${view}?conversation=tree`);
+    await expect(page.locator(`#issue-${view}-panel`)).toBeVisible();
+    await expect(
+      page.getByText(/^Review \(\d+\)$/),
+      `the ${view} view in tree mode has no margin drawer`
+    ).toHaveCount(0);
+  }
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const question = rowOf(page, `ask/${id}`);
   await expect(question).toBeFocused();
