@@ -2604,3 +2604,24 @@ go_test(
     ],
     embed = [":loadtest_lib"],
 )
+
+# keep
+tool_harness_test(
+    name = "loadtest_fill_fixture_generate",
+    size = "large",
+    src = "testdata/fillcompat/regenerate.sh",
+    checkout = True,
+    data = glob(["testdata/fillcompat/*"]),
+    deadline = 1800,
+    services = ["postgres"],
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "git",
+        "go",
+        "postgresql",
+    ],
+)
