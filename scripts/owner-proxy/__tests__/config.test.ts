@@ -47,6 +47,7 @@ function round(fields: Partial<ProxyEntry> = {}) {
     at: roundAt,
     state: "met",
     owner_answers: 20,
+    report: "dispatch://EXAMPLE/artifact/live-shadow-report@v1",
     session: "eval-session",
     actor: "eval-agent",
     ...fields,
@@ -64,6 +65,7 @@ function report(measured: ProxyEntry, fields: Partial<ProxyEntry> = {}) {
     project: measured.project,
     at: answeredAt,
     round_id: measured.id,
+    report: measured.report,
     answered_at: answeredAt,
     session: "eval-session",
     actor: "eval-agent",
@@ -384,6 +386,31 @@ test("rejects a report about another round, project or kind", () => {
   ]) {
     expect(effectiveMode(loaded, [history, measured, receipt], "approvals")).toBe("shadow");
   }
+});
+
+test("an acknowledgement for a different report cannot qualify the mode key's round", () => {
+  const read = "dispatch://LOCAL/artifact/live-deployment-report@v1";
+  const loaded = config(base + "projects: { LOCAL: { kinds: { deployments: decide } } }\n");
+  const measured = round({
+    kind: "deployments",
+    project: "LOCAL",
+    owner_answers: 10,
+    report: read,
+  });
+  const wrongReport = report(measured, {
+    report: "dispatch://LOCAL/artifact/previous-deployment-report@v1",
+  });
+  expect(effectiveMode(loaded, [measured, wrongReport], "deployments", "LOCAL")).toBe("shadow");
+  expect(
+    effectiveMode(loaded, [measured, report(measured, { report: read })], "deployments", "LOCAL")
+  ).toBe("decide");
+});
+
+test("a shadow round and its acknowledgement must identify the report", () => {
+  const measured = round({ report: undefined });
+  expect(
+    effectiveMode(config(), [historicalRound(), measured, report(measured)], "approvals")
+  ).toBe("shadow");
 });
 
 test("an explicit decide override requires a project shadow round", () => {

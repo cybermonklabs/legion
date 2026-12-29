@@ -71,10 +71,13 @@ export async function judgeInStages(stages: Stages) {
     );
   const verification = candidate
     ? asObject(
-        await stages.verifyNewFact({ fact, span, firstReads, before, after: revised.verdict })
+        await stages
+          .verifyNewFact({ fact, span, firstReads, before, after: revised.verdict })
+          .catch(() => null)
       )
     : null;
   const changed =
+    verification?.span === span &&
     verification?.supported === true &&
     verification.novel === true &&
     verification.explains_revision === true;

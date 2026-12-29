@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { asObject, field, stringField } from "./json.ts";
-import type { JudgeVerdict } from "./judge-stages.ts";
+import type { Evidence, JudgeVerdict } from "./judge-stages.ts";
 
 export const ATTRIBUTION = "The owner's proxy wrote this.";
 
@@ -20,20 +20,34 @@ type ConfirmedCannotJudge =
   | { unreadableFact: string; deploymentRuleHasNoClause?: never }
   | { deploymentRuleHasNoClause: true; unreadableFact?: never };
 
+function readEvidence(value: unknown): Evidence[] {
+  if (!Array.isArray(value)) throw new Error("A verdict must carry its evidence list");
+  return value.map((point: unknown) => {
+    const link = stringField(point, "link");
+    const quote = stringField(point, "quote");
+    if (!link || !quote) throw new Error("Evidence requires a link and a quotation");
+    return { link, quote };
+  });
+}
+
+export function routeDeploymentRule(
+  value: unknown,
+  apply: (evidence: Evidence[]) => JudgeVerdict
+): JudgeVerdict | undefined {
+  const raw = asObject(value);
+  if (raw?.verdict === "cannot_judge" && raw.cannot_judge_reason === "apply deployment rule") {
+    return apply(readEvidence(raw.evidence));
+  }
+}
+
 export function parseVerdict(
   value: unknown,
   alwaysAsk: readonly string[],
   limitation?: ConfirmedCannotJudge
 ): JudgeVerdict {
   const raw = asObject(value);
-  if (!raw || !Array.isArray(raw.evidence))
-    throw new Error("A verdict must carry its evidence list");
-  const evidence = raw.evidence.map((point: unknown) => {
-    const link = stringField(point, "link");
-    const quote = stringField(point, "quote");
-    if (!link || !quote) throw new Error("Evidence requires a link and a quotation");
-    return { link, quote };
-  });
+  if (!raw) throw new Error("A verdict must carry its evidence list");
+  const evidence = readEvidence(raw.evidence);
   switch (raw.verdict) {
     case "act": {
       const text = stringField(raw, "act_text").trim();

@@ -5,7 +5,7 @@ import { captureCommand } from "./commands.ts";
 import { field, stringField } from "./json.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import { judgeModel } from "./judge-model.ts";
-import { dispatchGet, type JudgeFacts } from "./judge-packet.ts";
+import { type DispatchItem, dispatchGet, type JudgeFacts } from "./judge-packet.ts";
 import { type DecisionEvidence, evidenceList } from "./judge-reader-tools.ts";
 
 interface ReaderOptions {
@@ -14,17 +14,18 @@ interface ReaderOptions {
   timeoutMs: number;
 }
 
-const readerInstructions = `Start with decision_read_skill for skill://dispatch-decision-support and skill://using-dispatch. Use that tool for their references too. Follow the installed Decision Support fresh-reader procedure. Use decision_identity to identify the owner and caller and obtain the fixed evidence cutoff. Use decision_dispatch_read for Dispatch reads and search, and decision_architecture for dated repository principles. Follow artifact:// continuations with read. Where the question has a repository and project but no Dispatch issue, use those for scope. Validate the list as the skill directs for a reader without command execution. Return only the JSON list.`;
+const readerInstructions = `Use decision_read_skill to read skill://dispatch-decision-support, skill://using-dispatch and their references. Follow the fresh-reader procedure. Get the owner, caller and cutoff from decision_identity. Read Dispatch through decision_dispatch_read and dated principles through decision_architecture. Follow artifact:// continuations with read. Use repository and project scope when there is no issue. Return only the validated JSON list.`;
 
 async function exactDecisions(
   work: JudgedItem,
-  subject: string,
+  topic: string,
   owner: string
 ): Promise<DecisionEvidence[]> {
-  const query = subject
-    .match(/[a-z][\w-]{3,}/gi)
-    ?.slice(0, 6)
-    .join(" ");
+  const query =
+    topic
+      .match(/[a-z][\w-]{3,}/gi)
+      ?.slice(0, 6)
+      .join(" ") ?? topic;
   if (!query) return [];
   const params = new URLSearchParams({ q: query, project: work.project, kind: "ask", limit: "20" });
   const answer = await dispatchGet(`/api/v1/search?${params}`, work.evidence_at);
@@ -102,6 +103,26 @@ async function architecture(
   return records;
 }
 
+async function questionLookup(work: DispatchItem, cut: string) {
+  if (work.issue) {
+    const issue = await dispatchGet(`/api/v1/issues/${work.issue}`, cut).catch(() => null);
+    return { question: stringField(issue, "title").trim() || work.issue, issue: work.issue };
+  }
+  const { artifact, project } = work;
+  const byId = artifact && /^[0-9a-f-]{36}$/.test(artifact);
+  const path = byId
+    ? `/api/v1/artifacts/${artifact}`
+    : `/api/v1/projects/${project}/artifacts/${artifact}`;
+  const metadata = artifact ? await dispatchGet(path, cut).catch(() => null) : null;
+  const id = stringField(metadata, "id");
+  const bound =
+    field(metadata, "project") === project &&
+    field(metadata, "issue_key") === null &&
+    (byId ? id === artifact : stringField(metadata, "slug") === artifact);
+  const name = bound ? stringField(metadata, "name").trim() : "";
+  return { question: name || project, project, artifact: bound ? id : undefined };
+}
+
 export async function decisionContext(
   work: JudgedItem,
   facts: JudgeFacts,
@@ -115,6 +136,17 @@ export async function decisionContext(
   const cut = new Date(
     Math.min(Date.parse(work.arrived) - 1, Date.parse(work.evidence_at ?? work.arrived))
   ).toISOString();
+  const request =
+    work.kind === "questions"
+      ? await questionLookup(work, cut)
+      : work.issue
+        ? { question: facts.subject, issue: work.issue }
+        : {
+            question: facts.subject,
+            project: work.project,
+            item: work.item,
+            repository: "repository" in work ? work.repository : undefined,
+          };
   const reader = judgeModel({
     ...options,
     directory,
@@ -131,16 +163,7 @@ export async function decisionContext(
   const limits: string[] = [];
   let records: DecisionEvidence[];
   try {
-    const scope = work.issue
-      ? { issue: work.issue }
-      : {
-          project: work.project,
-          item: work.item,
-          repository: "repository" in work ? work.repository : undefined,
-        };
-    records = evidenceList(
-      await reader.prompt(JSON.stringify({ question: facts.subject, ...scope }))
-    );
+    records = evidenceList(await reader.prompt(JSON.stringify(request)));
     const skills = (await readFile(join(directory, "skills.jsonl"), "utf8"))
       .trimEnd()
       .split("\n")
@@ -171,7 +194,7 @@ export async function decisionContext(
     limits.push(`Architecture could not be read: ${String(error)}`);
   }
   try {
-    records.push(...(await exactDecisions(historical, facts.subject, owner)));
+    records.push(...(await exactDecisions(historical, request.question, owner)));
   } catch (error) {
     limits.push(`Decision search could not be read: ${String(error)}`);
   }

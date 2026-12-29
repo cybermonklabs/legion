@@ -50,6 +50,9 @@ export function effectiveModeResult(
       reason: `Latest shadow round is ${round.state === "unmet" ? "unmet" : "unmeasured"}`,
     };
   }
+  if (typeof round.report !== "string" || !round.report.trim()) {
+    return { mode: "shadow", reason: "The shadow round does not identify its report" };
+  }
   const minimum = config.shadow_minimum_answers[kind];
   if (
     typeof round.owner_answers !== "number" ||
@@ -66,6 +69,7 @@ export function effectiveModeResult(
       record.kind !== kind ||
       record.project !== round.project ||
       record.round_id !== round.id ||
+      record.report !== round.report ||
       typeof record.answered_at !== "string"
     )
       return false;

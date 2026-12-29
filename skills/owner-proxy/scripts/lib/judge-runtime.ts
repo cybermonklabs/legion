@@ -6,7 +6,14 @@ import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { prepareJudgePacket } from "./judge-files.ts";
 import { dispatchAskTarget } from "./judge-packet.ts";
-import { type JudgeJob, judgeFields, matchesWork, readWork, stopIsCurrent } from "./judge-work.ts";
+import {
+  JUDGE_TIMEOUT_MS,
+  type JudgeJob,
+  judgeFields,
+  matchesWork,
+  readWork,
+  stopIsCurrent,
+} from "./judge-work.ts";
 import { LedgerConflictError, normalizeLedgerRef, openLedger } from "./ledger.ts";
 
 export interface RunningJudge {
@@ -193,7 +200,10 @@ export async function resumeJudge(
   job.configPath = current.path;
   job.ledger = ledger;
   delete job.standaloneLedgerBase;
+  const expiredAfterFirstVerdict =
+    latest.type === "verdict_before" && Date.parse(job.started) + JUDGE_TIMEOUT_MS <= Date.now();
   if (
+    !expiredAfterFirstVerdict &&
     !stopIsCurrent(records) &&
     effectiveMode(current, records, work.kind, work.project) !== "off"
   ) {
@@ -203,8 +213,13 @@ export async function resumeJudge(
       !(await Bun.file(join(path, "facts.json")).exists()) ||
       !(await Bun.file(join(path, "argument.json")).exists())
     ) {
-      work.packetDir = await preparePackets?.();
-      await prepareJudgePacket(job, current.owner.email, judgeDirectory(session));
+      try {
+        work.packetDir = await preparePackets?.();
+        await prepareJudgePacket(job, current.owner.email, judgeDirectory(session));
+      } catch (error) {
+        if (latest.type !== "verdict_before") throw error;
+        delete work.packetDir;
+      }
     }
   }
   await storeJob(job);

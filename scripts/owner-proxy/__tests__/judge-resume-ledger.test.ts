@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  hashVerdict,
   newEntry,
   type ProxyEntry,
   renderEntry,
@@ -32,7 +33,7 @@ interface SavedJudgeFixture {
   activeConfig: string;
   activeLedger: string;
   runCli(configPath: string): Promise<CommandResult>;
-  runResume(configPath?: string): Promise<CommandResult>;
+  runResume(configPath?: string, cwd?: string): Promise<CommandResult>;
 }
 
 function writeConfig(path: string, ledger: string) {
@@ -109,10 +110,15 @@ async function savedJudge(directory: string): Promise<SavedJudgeFixture> {
     writeFile(join(packetDir, "argument.json"), "{}"),
   ]);
 
-  async function run(args: string[], stdin?: Blob) {
+  async function run(args: string[], stdin?: Blob, cwd = directory) {
     const child = Bun.spawn([process.execPath, ...args], {
-      cwd: directory,
-      env: { ...process.env, XDG_STATE_HOME: state, XDG_CONFIG_HOME: directory },
+      cwd,
+      env: {
+        ...process.env,
+        XDG_STATE_HOME: state,
+        XDG_CONFIG_HOME: directory,
+        OWNER_PROXY_OMP: "/bin/true",
+      },
       stdin: stdin ?? "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -142,13 +148,17 @@ async function savedJudge(directory: string): Promise<SavedJudgeFixture> {
       ),
     // The public CLI finds a session by claim. Call the exported resume command in
     // a subprocess when the test needs to name a session independently of the ledger.
-    runResume: (configPath?: string) =>
-      run([
-        "--eval",
-        `import { loadConfig } from ${JSON.stringify(configModule)};
+    runResume: (configPath?: string, cwd?: string) =>
+      run(
+        [
+          "--eval",
+          `import { loadConfig } from ${JSON.stringify(configModule)};
 import { resumeJudge } from ${JSON.stringify(runtime)};
 await resumeJudge(${JSON.stringify(session)}${configPath === undefined ? "" : `, loadConfig(${JSON.stringify(configPath)})`});`,
-      ]),
+        ],
+        undefined,
+        cwd
+      ),
   };
 }
 
@@ -217,6 +227,70 @@ test("resume without a supplied config uses the ledger in the saved config file 
       fixture.claim,
       expect.objectContaining({ type: "retry", judge_session: fixture.job.session }),
     ]);
+  });
+});
+
+test.each([
+  { expired: true, cold: false, packet: "a saved packet past its deadline" },
+  { expired: true, cold: true, packet: "missing packets past its deadline" },
+  { expired: false, cold: true, packet: "missing packets before its deadline" },
+  { expired: false, cold: false, packet: "a malformed argument" },
+])("a worker keeps the sealed verdict with $packet", async ({ cold, expired }) => {
+  await withSavedJudge(async (fixture) => {
+    const verdict = { verdict: "hold", hold_reason: "owner-only-setting", evidence: [] };
+    const hash = hashVerdict(verdict);
+    const started = expired ? fixture.job.started : new Date().toISOString();
+    const before = newEntry({
+      ...fixture.claim,
+      started,
+      type: "verdict_before",
+      verdict_before: verdict,
+      verdict_before_hash: hash,
+      verdict_before_at: fixture.claim.at,
+    });
+    await writeFile(
+      fixture.activeLedger,
+      insertInDay("", before.at.slice(0, 10), before.kind, renderEntry(before))
+    );
+    if (cold) {
+      await rm(fixture.jobPath);
+      await rm(join(fixture.jobDir, "packet"), { recursive: true });
+    } else if (!expired) {
+      await writeFile(fixture.jobPath, JSON.stringify({ ...fixture.job, started }));
+      await writeFile(
+        join(fixture.jobDir, "packet", "facts.json"),
+        JSON.stringify({
+          item: fixture.job.work,
+          facts: { subject: "Code review", evidence: [] },
+          withheld: [],
+        })
+      );
+    }
+
+    const result = await fixture.runResume(fixture.activeConfig);
+    expect(result.status, result.stderr).toBe(0);
+    const rows = await openLedger(fixture.activeLedger).readDays();
+    expect(rows.map((row) => row.type)).toEqual(["verdict_before", "verdict"]);
+    expect(rows.at(-1)).toMatchObject({
+      ...verdict,
+      verdict_before_hash: hash,
+      judge_session: fixture.job.session,
+    });
+    expect(await Bun.file(join(fixture.jobDir, "reads.jsonl")).exists()).toBe(false);
+    if (cold || expired)
+      expect(await Bun.file(join(fixture.jobDir, "omp.stderr")).exists()).toBe(false);
+  });
+});
+
+test("a worker resumed from a different directory uses the config-relative ledger", async () => {
+  await withSavedJudge(async (fixture) => {
+    await writeConfig(fixture.job.configPath, "./previous.md");
+    const result = await fixture.runResume(undefined, fixture.jobDir);
+
+    expect(result.status, result.stderr).toBe(0);
+    const rows = await openLedger(fixture.job.ledger).readDays();
+    expect(rows.at(-1)).toMatchObject({ type: "cancelled", judge_session: fixture.job.session });
+    expect(await Bun.file(join(fixture.jobDir, "previous.md")).exists()).toBe(false);
   });
 });
 
