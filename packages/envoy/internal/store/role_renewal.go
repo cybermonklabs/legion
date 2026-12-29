@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 )
 
 type RoleRenewal struct {
@@ -87,8 +88,8 @@ type claimRenewal struct {
 // The roles it weighs (RoleRenewal.Set) are the role topics of record and the roles the role
 // claim copy names for sessionID (RolesHeldBy), sorted and without repeats, and each is renewed
 // only as its own claim record, read here, says (renewRoleClaim). A registration that an outage
-// refuses before its write renews twice: with record the listener's copy of the session's row, and
-// then with the roles the copy may lack (cmd/listener's registrationInOutage). For any other, record
+// refuses before its write renews twice: with record the roles of the listener's own copies, and
+// then with the roles the copies may lack (cmd/listener's registrationInOutage). For any other, record
 // is the interest row the registration's own write returned (UpsertPlanned), which that write read from
 // the bucket and merged with the registration's plan, so this call makes no interest-record read
 // of its own and its set does not wait on a cache that has not yet followed the bucket. The
@@ -129,10 +130,8 @@ type claimRenewal struct {
 // Every failure is returned, not raised: a claim read or write that did not answer or failed, a
 // record this build cannot read, a key the bus refuses. Each role is attempted whatever the roles
 // before it did, and the errors are joined, one per role and each naming its role, so one
-// unreadable claim does not cost the session its other renewals. Each failure is also recorded
-// against its role and sessionID (RenewalFailedWithin), until a renewal of that role for that
-// session writes. The caller is a heartbeat and must not fail over any of them (subscribeHandler
-// logs and goes on).
+// unreadable claim does not cost the session its other renewals. The caller is a heartbeat and must
+// not fail over any of them (subscribeHandler logs and goes on).
 //
 // Each bucket call waits no longer than ctx (bus.BoundedOn): the route passes its request's own
 // context. A write ctx abandoned may still land after this answer, which is safe - it is
@@ -353,6 +352,18 @@ func (r *Registry) releaseHeldRoleClaim(ctx context.Context, sessionID, role str
 	return !stands, nil
 }
 
+// CopiedRoles are the roles that this registry's own copies name for sessionID, sorted and without
+// repeats: the role topics of its interest row, and the claims that name it (RolesHeldBy) where that
+// copy can be served.
+func (r *Registry) CopiedRoles(sessionID string) []string {
+	row, _ := r.Cached(sessionID)
+	roles, _ := r.weighedRoles(sessionID, row.Topics)
+	return roles
+}
+
+// Roles are the roles that i's topics name, sorted and without repeats.
+func (i Interest) Roles() []string { return rolesOfTopics(i.Topics) }
+
 func (r *Registry) weighedRoles(sessionID string, topics []string) ([]string, error) {
 	roles := rolesOfTopics(topics)
 	held, err := r.RolesHeldBy(sessionID)
@@ -454,11 +465,10 @@ func roleOfTopic(topic string) (string, bool) {
 //
 // A read of the claim that did not answer or failed - ErrMalformedRoleClaim and a key the bus
 // refuses included - and a write that did not answer or failed are this renewal's failures: each
-// is returned naming role and recorded against role and sessionID (recordRenewalFailure),
-// since such a claim may be sessionID's and is then not renewed. A lost compare-and-swap, a claim
-// of another session or process, a handed-back claim and a role with no claim record are none:
-// the record said what stands, and nothing of sessionID's went unrenewed. A write that landed
-// clears the record of role for sessionID (renewalFailures.clear).
+// is returned naming role, since such a claim may be sessionID's and is then not renewed. A lost
+// compare-and-swap, a claim of another session or process, a handed-back claim and a role with no
+// claim record are none: the record said what stands, and nothing of sessionID's went unrenewed. A
+// write that landed clears the record of role for sessionID (renewalFailures.clear).
 func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientInstanceID string, registeredAt int64, stated roleEpochStatement) (claimRenewal, error) {
 	key := renewalFailureKey{role: role, sessionID: sessionID}
 	claim, err := stated.readClaim(ctx, r, role)
@@ -550,40 +560,35 @@ type renewalFailures struct {
 	statedByAge list.List
 }
 
+type statedFailure struct {
+	key renewalFailureKey
+	RenewalFailure
+}
+
 func (f *renewalFailures) record(now time.Time, key renewalFailureKey, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.drop(key)
-	f.put(now, key, err)
+	if f.entries == nil {
+		f.entries = map[renewalFailureKey]RenewalFailure{}
+	}
+	f.entries[key] = RenewalFailure{At: now, Err: err}
+	f.dropStated(key)
 }
 
 func (f *renewalFailures) recordStated(now time.Time, key renewalFailureKey, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, held := f.entries[key]; held && f.stated[key] == nil {
-		f.put(now, key, err)
-		return
-	}
-	f.drop(key)
+	f.dropStated(key)
 	if f.statedByAge.Len() == statedFailuresKept {
-		f.drop(f.statedByAge.Front().Value.(renewalFailureKey))
+		f.dropStated(f.statedByAge.Front().Value.(statedFailure).key)
 	}
 	if f.stated == nil {
 		f.stated = map[renewalFailureKey]*list.Element{}
 	}
-	f.stated[key] = f.statedByAge.PushBack(key)
-	f.put(now, key, err)
+	f.stated[key] = f.statedByAge.PushBack(statedFailure{key, RenewalFailure{At: now, Err: err}})
 }
 
-func (f *renewalFailures) put(now time.Time, key renewalFailureKey, err error) {
-	if f.entries == nil {
-		f.entries = map[renewalFailureKey]RenewalFailure{}
-	}
-	f.entries[key] = RenewalFailure{At: now, Err: err}
-}
-
-func (f *renewalFailures) drop(key renewalFailureKey) {
-	delete(f.entries, key)
+func (f *renewalFailures) dropStated(key renewalFailureKey) {
 	if place := f.stated[key]; place != nil {
 		f.statedByAge.Remove(place)
 		delete(f.stated, key)
@@ -593,49 +598,56 @@ func (f *renewalFailures) drop(key renewalFailureKey) {
 func (f *renewalFailures) clear(key renewalFailureKey) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.drop(key)
+	delete(f.entries, key)
+	f.dropStated(key)
 }
 
 func (f *renewalFailures) get(key renewalFailureKey) (RenewalFailure, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	failure, ok := f.entries[key]
+	if place := f.stated[key]; place != nil {
+		if stated := place.Value.(statedFailure).RenewalFailure; !ok || stated.At.After(failure.At) {
+			return stated, true
+		}
+	}
 	return failure, ok
 }
 
 func (f *renewalFailures) prune(now time.Time, window time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for key, failure := range f.entries {
-		if now.Sub(failure.At) >= window {
-			f.drop(key)
+	maps.DeleteFunc(f.entries, func(_ renewalFailureKey, failure RenewalFailure) bool {
+		return now.Sub(failure.At) >= window
+	})
+	for key, place := range f.stated {
+		if now.Sub(place.Value.(statedFailure).At) >= window {
+			f.dropStated(key)
 		}
 	}
 }
 
-// RecordRenewalFailures records cause against each role a renewal of sessionID would weigh, for a
-// registration that failed before its own renewal (RenewalFailedWithin). Those are the roles of this
-// registry's own copies and of topics, where the caller found more than the copies hold. A renewal
-// records its own failures (RenewRoleClaims). When the failure is an outage of a read the
-// registration needs, the listener still renews the roles after this record. A role renewed then
-// loses the record, and any other keeps it, one refused as superseded included: the 503 does not
+// RecordRenewalFailures records cause against each role of known, for a registration of sessionID that
+// failed before its own renewal (RenewalFailedWithin). Those are the roles of this registry's own
+// copies (CopiedRoles) and any that the caller found beside them. This call reads no copy: one that
+// took a role in since the caller chose would have it recorded, and the caller's renewal would not
+// weigh it. A renewal records its own failures (RenewRoleClaims). When the failure is an outage of a
+// read the registration needs, the listener still renews the roles after this record. A role renewed
+// then loses the record, and any other keeps it, one refused as superseded included: the 503 does not
 // tell the process of that refusal.
 //
-// It records cause against the roles of stated too, and answers those that neither the copies nor
-// topics name, for the caller to renew (HolderStatement.OnRecord). A request can state any name, so
-// these are 64 at most, only names that a claim can be stored under, and none where no interest
-// record can be stored under sessionID, which no caller limits either. The registry keeps 4,096 of
-// their records in all: a further one replaces the oldest.
-func (r *Registry) RecordRenewalFailures(sessionID string, cause error, stated HolderEpochs, topics ...string) []string {
-	if row, ok := r.Cached(sessionID); ok {
-		topics = slices.Concat(topics, row.Topics)
-	}
-	roles, _ := r.weighedRoles(sessionID, topics)
-	for _, role := range roles {
+// It records cause against the roles of stated too, and answers those that known does not name, for
+// the caller to renew (HolderStatement.OnRecord). A request can state any name, so these are 64 at
+// most, only names that a claim can be stored under, and none where no interest record can be stored
+// under sessionID, which no caller limits either. The registry keeps 4,096 of their records in all: a
+// further one replaces the oldest. Such a record stands beside one that known or a renewal left, and
+// does not prolong it, since the session may have lost the role.
+func (r *Registry) RecordRenewalFailures(sessionID string, cause error, known []string, stated HolderEpochs) []string {
+	for _, role := range known {
 		r.renewalFailures.record(r.now(), renewalFailureKey{role: role, sessionID: sessionID},
 			registrationRenewalFailure{role: role, sessionID: sessionID, cause: cause})
 	}
-	if r.interests().RefusesWrite(sessionID) != nil {
+	if kvchunk.IsChunkKey(sessionID) || r.interests().RefusesWrite(sessionID) != nil {
 		return nil
 	}
 	var onlyStated []string
@@ -644,7 +656,7 @@ func (r *Registry) RecordRenewalFailures(sessionID string, cause error, stated H
 		if len(onlyStated) == statedFailuresOfARequest {
 			break
 		}
-		if _, known := slices.BinarySearch(roles, role); known || bucket.RefusesWrite(role) != nil {
+		if slices.Contains(known, role) || bucket.RefusesWrite(role) != nil {
 			continue
 		}
 		role = strings.Clone(role)
@@ -681,16 +693,12 @@ func (failure registrationRenewalFailure) Unwrap() error { return failure.cause 
 // POST /v1/roles/set's grant guard reads it (cmd/listener's roleOwnSessionVerdict), and refuses a
 // second process of the session the role for as long as it answers true.
 //
-// This is the one place that says how long the record stands, and every reader points here. The
-// record is kept by role and session, not by process, so only a renewal that writes the claim
-// clears it. A failure of the process the claim names is cleared by that process's next
-// registration that renews the claim. A failure another process of the session recorded is under
-// the same key, though: a restarted process whose registration or claim read failed while the
-// claim still names the process before it, which has stopped. No renewal of that claim can land -
-// its own process no longer registers, and no other process's renewal writes it - so nothing
-// clears that record, and it answers until window has passed since the last failure, whatever
-// the session's later registrations do. A window of zero answers false, as ClaimRenewedWithin
-// keeps nothing at a zero window.
+// The record is kept by role and session, not by process. A failure of the process the claim names is
+// cleared by that process's next registration that renews the claim. A failure another process of the
+// session recorded is under the same key, though: a restarted process whose registration or claim read
+// failed while the claim still names the process before it, which has stopped. No renewal of that claim
+// can land: its own process no longer registers, and no other process's renewal writes it. A window of
+// zero answers false, as ClaimRenewedWithin keeps nothing at a zero window.
 func (r *Registry) RenewalFailedWithin(role, sessionID string, window time.Duration) (RenewalFailure, bool) {
 	failure, ok := r.renewalFailures.get(renewalFailureKey{role: role, sessionID: sessionID})
 	if !ok || r.now().Sub(failure.At) >= window {

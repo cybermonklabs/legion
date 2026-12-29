@@ -618,8 +618,7 @@ func (s HolderStatement) AdoptingNone() HolderStatement {
 }
 
 // OnRecord is s for the renewal that follows Registry.RecordRenewalFailures, and roles are those
-// that it answered. Each has its record already, so a renewal of one that fails adds none, and one
-// that writes clears it.
+// that it answered. A renewal of one that fails adds no record, and one that writes clears it.
 func (s HolderStatement) OnRecord(roles []string) HolderStatement {
 	s.onRecord = roles
 	return s

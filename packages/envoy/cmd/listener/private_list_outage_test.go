@@ -559,10 +559,12 @@ func TestAReadThatNobodyAnswersCostsAnOutageNoKnownRenewal(t *testing.T) {
 	for _, row := range []struct {
 		name, key string
 		laned     bool
+		arrives   bool
 		share     time.Duration
 		swap      func(*testing.T, *store.Registry, func(bus.KeyValue) bus.KeyValue)
 	}{
 		{name: "of the session's stored registration", key: privIntruder, laned: true, share: outageReadShare, swap: swapRegistryInterestHandle},
+		{name: "of the session's stored registration, which reaches the listener's copy meanwhile", key: privIntruder, laned: true, arrives: true, share: outageReadShare, swap: swapRegistryInterestHandle},
 		{name: "of the claim of a role that only the heartbeat names", key: missedRole, share: 1, swap: swapRegistryRoleHandle},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -570,7 +572,7 @@ func TestAReadThatNobodyAnswersCostsAnOutageNoKnownRenewal(t *testing.T) {
 			holder, _, blind, _ := newLoadingOutageHolder(t, row.laned)
 			registry := holder.deps.registry
 			var epochs map[string]uint64
-			if !row.laned {
+			if !row.laned || row.arrives {
 				epochs = map[string]uint64{missedRole: epochLeaderClaim(t, registry, missedRole).HolderEpoch()}
 			}
 			stored := func() map[string]uint64 {
@@ -581,11 +583,15 @@ func TestAReadThatNobodyAnswersCostsAnOutageNoKnownRenewal(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return map[string]uint64{
+				revisions := map[string]uint64{
 					"the session's entry":       entry,
 					holder.own + "'s claim":     epochLeaderClaim(t, registry, holder.own).Revision,
 					holder.unnamed + "'s claim": epochLeaderClaim(t, registry, holder.unnamed).Revision,
 				}
+				if row.arrives {
+					revisions[missedRole+"'s claim"] = epochLeaderClaim(t, registry, missedRole).Revision
+				}
+				return revisions
 			}
 			before := stored()
 			reads := make(chan context.Context, 8)
@@ -600,6 +606,11 @@ func TestAReadThatNobodyAnswersCostsAnOutageNoKnownRenewal(t *testing.T) {
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answered <- holder.register(t, holdingProcess, epochs, nil) }()
 			read := testwait.Receive(t, "the read of "+row.key+" at the leader to start", reads)
+			if row.arrives {
+				if copied, _, err := registry.RefreshAt(testwait.Context(t), privIntruder); err != nil || !slices.Contains(copied.Topics, epochLane(missedRole)) || registry.RoleViewErr() == nil {
+					t.Fatalf("UNKNOWN: the copy has %v (%v) and the claims (%v), so the row tests nothing", copied.Topics, err, registry.RoleViewErr())
+				}
+			}
 			fake.Advance(budget / row.share)
 			if read.Err() == nil {
 				t.Errorf("the read of %s still runs after %s, want it ended by then", row.key, budget/row.share)
@@ -640,6 +651,7 @@ func TestAListOutageKeepsFewRecordsOfRolesThatOnlyRequestsName(t *testing.T) {
 		{"of a session with nothing stored", "ses_outage_nothing_stored", 64, 4096},
 		{"of a session whose entry is renewed, where no claim that a request states can be read", privIntruder, 64, 4096},
 		{"of a session whose id is too long to store anything under", "ses_outage_" + strings.Repeat("x", 4096), 0, 0},
+		{"of a session whose id is a key of the stored chunks", "=chunk.example", 0, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -659,7 +671,7 @@ func TestAListOutageKeepsFewRecordsOfRolesThatOnlyRequestsName(t *testing.T) {
 				}
 				return count
 			}
-			noKeys := []string{"a claim's key holds no space", "a" + strings.Repeat("x", 4096)}
+			noKeys := []string{"a claim's key holds no space", "a" + strings.Repeat("-", 4096)}
 			needsTheList := []string{"notifications.dispatch.issue.PUB.PUB-1"}
 			for request := range requests {
 				epochs := madeUpRoles(request, stated)

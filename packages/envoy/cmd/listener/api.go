@@ -3067,21 +3067,27 @@ func (d *listenerDeps) registerPass(
 
 const outageReadShare = 4
 
-func (d *listenerDeps) registrationInOutage(ctx context.Context, logger *logging.Logger, sessionID string, budgetEnds time.Time) (known, found store.Interest) {
-	complete := d.registry.Servable() == nil
-	known, _ = d.registry.Cached(sessionID)
-	if !complete {
+func (d *listenerDeps) registrationInOutage(ctx context.Context, logger *logging.Logger, sessionID string, budgetEnds time.Time) (copied, stored []string) {
+	if d.registry.Servable() != nil {
 		clk := d.clk()
 		readCtx, cancel := clock.WithShownTimeout(clk, ctx, budgetEnds.Sub(clk.Now())/outageReadShare)
 		defer cancel()
-		stored, err := d.registry.ReadInterestFromLeader(readCtx, sessionID)
+		registration, err := d.registry.ReadInterestFromLeader(readCtx, sessionID)
 		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 			logger.Warn("listener could not read a session's stored registration for the roles to renew through an outage, and its copy of the registrations is not complete",
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		}
-		found.Topics = slices.Clone(stored.Topics)
+		stored = registration.Roles()
 	}
-	return known, found
+	return d.registry.CopiedRoles(sessionID), stored
+}
+
+func rowNaming(roles []string) store.Interest {
+	var row store.Interest
+	for _, role := range roles {
+		row.Topics = append(row.Topics, contracts.RoleTopicPrefix+role)
+	}
+	return row
 }
 
 func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger) http.HandlerFunc {
@@ -3253,15 +3259,13 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		answerOutage := func(err error) {
 			var renewHeldRoles func(renewedAt int64)
 			if !rolesRenewed {
-				known, found := d.registrationInOutage(ctx, logger, body.SessionID, budgetEnds)
-				onlyStated := d.registry.RecordRenewalFailures(body.SessionID, err, epochs, found.Topics...)
-				for _, role := range onlyStated {
-					found.Topics = append(found.Topics, contracts.RoleTopicPrefix+role)
-				}
+				copied, stored := d.registrationInOutage(ctx, logger, body.SessionID, budgetEnds)
+				onlyStated := d.registry.RecordRenewalFailures(body.SessionID, err, slices.Concat(copied, stored), epochs)
+				beside := slices.Concat(stored, onlyStated)
 				renewHeldRoles = func(renewedAt int64) {
 					holds := hold.roleRule()
-					first := renewRoles(ctx, body, holds, known, renewedAt, slog.LevelInfo, stated.AdoptingNone()).Set
-					if len(found.Topics) == 0 {
+					first := renewRoles(ctx, body, holds, rowNaming(copied), renewedAt, slog.LevelInfo, stated.AdoptingNone()).Set
+					if len(beside) == 0 {
 						return
 					}
 					others := func(role string) (bool, error) {
@@ -3270,7 +3274,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 						}
 						return holds(role)
 					}
-					renewRoles(ctx, body, others, found, renewedAt, slog.LevelInfo, stated.AdoptingNone().OnRecord(onlyStated))
+					renewRoles(ctx, body, others, rowNaming(beside), renewedAt, slog.LevelInfo, stated.AdoptingNone().OnRecord(onlyStated))
 				}
 			}
 			hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, present, renewHeldRoles, err)
@@ -3309,7 +3313,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if d.consumers != nil {
 			unlock, err := d.consumers.registrationLocks.lockWithin(ctx, body.SessionID)
 			if err != nil {
-				d.registry.RecordRenewalFailures(body.SessionID, err, nil)
+				d.registry.RecordRenewalFailures(body.SessionID, err, d.registry.CopiedRoles(body.SessionID), nil)
 				refusals.writeStoreError(ctx, w, r, refusedStoreUnavailable, err, http.StatusServiceUnavailable)
 				return
 			}
@@ -3366,7 +3370,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				return
 			}
 			if !rolesRenewed {
-				d.registry.RecordRenewalFailures(body.SessionID, err, nil)
+				d.registry.RecordRenewalFailures(body.SessionID, err, d.registry.CopiedRoles(body.SessionID), nil)
 			}
 			var entryErr *sessionEntryWriteError
 			if errors.As(err, &entryErr) {
