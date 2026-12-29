@@ -495,6 +495,11 @@ func (*backlogStopEvent) ListChildren(context.Context, string) ([]dispatch.Issue
 	return nil, nil
 }
 
+func (e *backlogStopEvent) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
+	page, err := storedEventsPage(key, after, []json.RawMessage{e.raw})
+	return page.Events, err
+}
+
 // Cause 3: with a session's backlog a stop, the stop keeps its actor, and a todo clears it only where
 // R35 and R36 allow: a session clears only its own stop of a child; a person's, the controller's, a
 // read's, another session's, an ancestor's stop and a stopped root stay stopped.

@@ -31,15 +31,6 @@ var stopReachedCauses = map[string]record.StopCause{
 
 // decodeStopReached builds the fact the cross-project stop handler takes. Every refusal here is an
 // error rather than a silent skip: a dropped stop leaves an issue running that a person stopped.
-// `cause` has no safe default, so a missing one is refused.
-//
-// `by` and `by_seq` come together or not at all. Dispatch leaves both out where the stopped ancestor
-// is in a project hidden from the reader, and the stop then stands under the recipient's own key at
-// the notice's own sequence: a source that is never empty, and a sequence that is one event's alone
-// in the recipient's log. One without the other names no stop, so it is refused. A missing `by_seq`
-// beside a `by` most needs saying so: it decodes as 0, and the recipient's fence keys on `by_seq`
-// being newer than the one it holds, so a zero would read as "already seen" against a second zero
-// and drop the stop.
 func decodeStopReached(event dispatchEvent) (Fact, error) {
 	var payload struct {
 		By    string `json:"by"`

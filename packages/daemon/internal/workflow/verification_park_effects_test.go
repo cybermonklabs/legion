@@ -246,7 +246,7 @@ func TestNeitherAParentsStopNorAStaleWakeReachesTheParkedCheckerAgain(t *testing
 		starts := len(rig.lookStarts(waitChild))
 
 		onStored(t, rig.pool, rig.engine, waitRoot, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			_, err := rig.engine.ApplyStop(ctx, tx, issue, record.StopInput{Issue: issue.Key, By: "a person", Cause: record.StopBacklog})
+			_, err := rig.engine.ApplyStop(ctx, tx, issue, record.StopInput{Issue: issue.Key, By: "a person", Source: "a person", Cause: record.StopBacklog})
 			return err
 		})
 
