@@ -58,9 +58,9 @@ Give `--revision` as your last read or write printed it; on 409 `NODE_CHANGED`, 
 
 7. **Follow the person.** When the person writes at another place in the tree, go on from that place.
 
-8. **Keep the person's words.** When the person's edit holds two outcomes, leave their words as they are.
+8. **Keep the person's words.** Change them only to words they then give you; an edit that holds two outcomes stays as it is.
    A check is no source of a requirement: when the person writes in a check an outcome that no requirement states, ask one question under that check, and propose the requirement under the answer.
-   When the person's edit repeats a proposal of yours that still waits, narrow that proposal to what the edit leaves out, or take it back.
+   When the person's edit repeats a waiting proposal of yours, narrow it to what the edit leaves out, or take it back.
    When the person's later words contradict earlier ones, follow the later words, and say so in one line under them, with the address of the earlier words.
 
 ## When the conversation is done
