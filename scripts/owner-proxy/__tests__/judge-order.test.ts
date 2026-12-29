@@ -132,6 +132,20 @@ test("a quoted fact already present in the first reads cannot change a verdict",
   expect(result.verdict).toEqual(before);
 });
 
+test("a wider citation cannot make a verbatim first-packet fact new", async () => {
+  const fact = 'The owner wrote "the second project opted in".';
+  const argument = `I recommend changing the verdict. ${fact}`;
+  const result = await judgeInStages({
+    initial: async () => before,
+    initialReads: () => JSON.stringify({ facts: [{ text: fact }] }),
+    persistBefore: async () => {},
+    readArgument: async () => argument,
+    final: async () => ({ verdict: after, new_fact: fact, new_fact_span: argument }),
+  });
+  expect(result.verdict).toEqual(before);
+  expect(result).not.toHaveProperty("new_fact");
+});
+
 test("an argument cannot remove a mandatory hold", async () => {
   const result = await judgeInStages({
     initial: async () => after,

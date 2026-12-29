@@ -55,8 +55,10 @@ export async function judgeInStages(stages: Stages) {
     fact &&
     span &&
     argument.includes(span) &&
-    !firstReads.includes(span) &&
-    !firstReads.includes(JSON.stringify(span).slice(1, -1));
+    [fact, span].every(
+      (text) =>
+        !firstReads.includes(text) && !firstReads.includes(JSON.stringify(text).slice(1, -1))
+    );
   return {
     verdict_before: before,
     verdict_before_at: at,
