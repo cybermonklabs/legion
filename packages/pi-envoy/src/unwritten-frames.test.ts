@@ -4,6 +4,7 @@ import {
   type DedupeIdentity,
   type DeliveryClaim,
   type DeliveryDedupe,
+  type DispatchDelivery,
 } from "@legion/envoy-client/delivery";
 import { type CardDelivery, UnwrittenFrames, unwrittenCardKeys } from "./unwritten-frames";
 
@@ -11,6 +12,19 @@ const dispatchFrame = (n: number): DedupeIdentity => ({
   event_id: `event-${n}`,
   dedupe_key: `dispatch-${n}`,
   source: "dispatch",
+});
+
+const delivering = (
+  id: string,
+  kind: Pick<DispatchDelivery, "resource" | "direct">
+): DispatchDelivery => ({
+  ...kind,
+  id,
+  attempt: 1,
+  mode: "steer",
+  replyFields: {},
+  issueKey: null,
+  body: "Ship it.",
 });
 
 const writtenCard = (details: Record<string, string>) => ({
@@ -59,6 +73,7 @@ function harness() {
   const noticeFailures: string[] = [];
   const noticeRecords: { session: string; id: string; content?: string; handed?: true }[] = [];
   const recordFailures: string[] = [];
+  const takes: { session: string; post: string; message: unknown }[] = [];
   const frames = new UnwrittenFrames({
     sessionID: () => state.session,
     hostIsOn: (id) => id === (state.hostSession ?? state.session),
@@ -76,6 +91,7 @@ function harness() {
       });
     },
     cardNotShown: (session, identity) => notShown.push({ session, identity }),
+    recordTake: (session, post, message) => takes.push({ session, post, message }),
     handNotice: (content) => {
       if (state.refuseHand) throw new Error("the host refused the notice");
       notices.push(content);
@@ -119,6 +135,7 @@ function harness() {
     noticeFailures,
     noticeRecords,
     recordFailures,
+    takes,
     claim,
     claimState,
   };
@@ -141,6 +158,32 @@ describe("a card handed to the host", () => {
     expect(frames.waitsOnCard(frame)).toBe(false);
     await frames.written(writtenCard({ event_id: "event-1" }));
     expect(recorded).toEqual([{ session: "s1", identity: frame }]);
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("that delivers a mention records its take with the written card, once; a direct message's or post's card is that record itself", async () => {
+    const { frames, takes, handed, claim } = harness();
+    const cards = [
+      delivering("mention-1", { resource: "comment" }),
+      delivering("message-1", { resource: "message" }),
+      delivering("post-1", { resource: "comment", direct: true }),
+    ];
+    for (const [n, delivery] of cards.entries()) {
+      const frame = dispatchFrame(n + 1);
+      frames.sendCard("s1", "card", "card", frame, claim(frame), delivery);
+    }
+    const card = writtenCard({ event_id: "event-1" });
+    await frames.written(card);
+    await frames.written(writtenCard({ event_id: "event-2" }));
+    await frames.written(writtenCard({ event_id: "event-3" }));
+    await frames.written(card);
+
+    expect(takes).toEqual([{ session: "s1", post: "mention-1", message: card }]);
+    expect(handed.map(({ dispatchMessageId }) => dispatchMessageId)).toEqual([
+      undefined,
+      "message-1",
+      "post-1",
+    ]);
   });
 
   test("does not wait when the ledger keeps nothing of its frame, and settles its claim at once", () => {
@@ -369,12 +412,13 @@ describe("an inert card", () => {
     const held = dispatchFrame(1);
     const atOnce = dispatchFrame(2);
     state.settled = false;
-    frames.sendCard("s1", "late BTW", "inert", held, claim(held), "message-1");
+    const message = { resource: "message" } as const;
+    frames.sendCard("s1", "late BTW", "inert", held, claim(held), delivering("message-1", message));
     expect(handed).toEqual([]);
 
     state.settled = true;
     frames.handBackWithdrawn();
-    frames.sendCard("s1", "card", "card", atOnce, claim(atOnce), "message-2");
+    frames.sendCard("s1", "card", "card", atOnce, claim(atOnce), delivering("message-2", message));
 
     expect(handed).toEqual([
       { content: "late BTW", deliverAs: "inert", identity: held, dispatchMessageId: "message-1" },
@@ -401,6 +445,24 @@ describe("a replay notice", () => {
     frames.handBackWithdrawn();
     expect(notices).toEqual(["stream recreated", "retention gap"]);
     expect(handed).toEqual([]);
+  });
+
+  test("held during a turn is handed once at the turn's end, which hands no waiting card again", () => {
+    const { frames, state, notices, handed, claim } = harness();
+    const frame = dispatchFrame(1);
+    frames.sendCard("s1", "card", "aside", frame, claim(frame));
+    state.settled = false;
+    frames.sendNotice("retention gap");
+    frames.handNotices();
+    expect(notices).toEqual([]);
+
+    state.settled = true;
+    frames.handNotices();
+    frames.handNotices();
+    expect(notices).toEqual(["retention gap"]);
+
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(1);
   });
 
   test("sent while the host is settled is handed at once", () => {
@@ -475,6 +537,17 @@ describe("a replay notice", () => {
       { session: "s1", id: expect.any(String), content: "retention gap" },
       { session: "s1", id, handed: true },
     ]);
+  });
+
+  test("is answered stored only once the session file holds it", () => {
+    const { frames, state } = harness();
+    expect(frames.sendNotice("handed at once")).toBeUndefined();
+
+    state.settled = false;
+    expect(frames.sendNotice("held and recorded")).toBe("stored");
+
+    state.refuseRecord = true;
+    expect(frames.sendNotice("held in memory alone")).toBeUndefined();
   });
 
   test("handed at once records nothing", () => {
@@ -805,7 +878,14 @@ describe("a person's turn withdrawn by Stop", () => {
     await frames.turnHandled("m-5");
     await frames.turnWithdrawn("m-6");
     const card = dispatchFrame(7);
-    frames.sendCard("s1", "card", "card", card, claim(card), "m-7");
+    frames.sendCard(
+      "s1",
+      "card",
+      "card",
+      card,
+      claim(card),
+      delivering("m-7", { resource: "message" })
+    );
 
     expect(frames.typedTurns("s1")).toEqual(["m-1", "m-4"]);
     expect(frames.typedTurns("s2")).toEqual(["m-2"]);

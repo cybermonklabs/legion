@@ -61,8 +61,7 @@ type intakeMessage struct {
 	work     func(context.Context)
 }
 
-func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, error) {
-	handling, abandon := context.WithCancel(context.Background())
+func (d *heldDurable) subscribeWith(handling context.Context, abandon context.CancelFunc, deliverSubject string) (*natsgo.Subscription, error) {
 	delivery := &intakeDelivery{
 		nats: d.nats, key: d.key, hold: d.hold, holdClock: d.holdClock, settled: d.settled, subject: deliverSubject,
 		handling: handling, abandon: abandon, clock: d.clock, sealedSignal: make(chan struct{}), tuning: d.tuning, missed: d.missed,
@@ -107,13 +106,8 @@ func (d *intakeDelivery) settledBeforeRelease() bool {
 }
 
 func subscribeDurable(client *bus.Client, wanted natsgo.ConsumerConfig, deliverSubject string, deliver natsgo.MsgHandler) (*natsgo.Subscription, error) {
-	options := []natsgo.SubOpt{
-		natsgo.Bind(bus.Stream, wanted.Durable),
-		natsgo.ManualAck(),
-		natsgo.DeliverSubject(deliverSubject),
-		natsgo.SkipConsumerLookup(),
-	}
-	return client.Subscribe(wanted.FilterSubject, deliver, options...)
+	return client.Subscribe(wanted.FilterSubject, bus.Stream, wanted.Durable, deliver,
+		natsgo.ManualAck(), natsgo.DeliverSubject(deliverSubject), natsgo.SkipConsumerLookup())
 }
 
 const intakeStopBudget = 15 * time.Second
@@ -418,7 +412,7 @@ func (d *intakeDelivery) checkMissed(msg *natsgo.Msg) {
 }
 
 func (d *intakeDelivery) holdCovers() bool {
-	return d.hold == nil || d.holdClock.Now().Before(d.hold.Deadline())
+	return (d.hold == nil || d.holdClock.Now().Before(d.hold.Deadline())) && !fencedOut(d.handling)
 }
 
 func (d *intakeDelivery) mayAnswer() bool {

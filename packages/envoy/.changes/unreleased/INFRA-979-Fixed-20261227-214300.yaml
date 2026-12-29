@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Code-survival tests now read request counts and commit history under the same lock as the test HTTP server. This prevents a race when a separate command sends a request while the test checks for extra calls.
+time: 2026-12-27T21:43:00Z
+custom:
+    Issue: INFRA-979

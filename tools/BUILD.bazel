@@ -52,20 +52,21 @@ filegroup(
 )
 
 # keep
-exports_files(
-    [
-        "pinned/gopls/go.mod",
-        "pinned/gopls/go.sum",
-    ],
-    visibility = ["//packages/daemon:__pkg__"],
-)
-
-# keep
 filegroup(
     name = "pinned_nats_server_config_reloader",
     srcs = [
         "pinned/nats-server-config-reloader/go.mod",
         "pinned/nats-server-config-reloader/go.sum",
+    ],
+    visibility = ["//bazel/tools:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "pinned_go_jsonschema",
+    srcs = [
+        "pinned/go-jsonschema/go.mod",
+        "pinned/go-jsonschema/go.sum",
     ],
     visibility = ["//bazel/tools:__pkg__"],
 )

@@ -65,7 +65,7 @@ func TestASweptResolutionMadeWhileTheConnectionIsDownIsMadeAgainOnceItIsBack(t *
 	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
-	resolving := &heldResolutionClock{Clock: clock.Real(), armed: make(chan struct{}), resume: make(chan struct{})}
+	resolving := &heldResolutionClock{Clock: heldBoundsToTheGiveUp(t), armed: make(chan struct{}), resume: make(chan struct{})}
 	cfg := harness.config
 	cfg.clock = resolving
 	ctx := testwait.Context(t)

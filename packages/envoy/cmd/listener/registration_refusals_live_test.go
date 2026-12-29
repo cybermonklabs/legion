@@ -1077,13 +1077,12 @@ func TestAConsumerMadeAgainAfterItWasLostIsCountedAsALostRestart(t *testing.T) {
 // A relay whose session answers no frame pauses and sends that frame again as its probe, under the
 // frame's own reply token and with no restart. The session's received to the probe takes the relay
 // to the full restart at its consumer's ack floor with the frame awaiting its acknowledgement:
-// RestartAtFloor deletes and creates the consumer, a restart of reason redeliver, and the frame is
-// sent again under a new token. Once the session answers that copy done, nothing restarts any more,
-// and the count is the stand-in's own count of the copies it took after the probe.
-func TestARelayRestartWithUnacknowledgedFramesIsCountedRedeliver(t *testing.T) {
+// RestartAtFloor keeps the consumer and has the server put the frame back, which is sent again under
+// a new token and counts as no recreation.
+func TestARelayRestartThatPutsUnacknowledgedFramesBackIsNoRestart(t *testing.T) {
 	t.Parallel()
 	var answerCopies atomic.Bool
-	s := startRelayedSession(t, "consumer-redeliver", "ses_consumer_redeliver", func(frame listenertest.Frame) []string {
+	s := startRelayedSession(t, "consumer-put-back", "ses_consumer_put_back", func(frame listenertest.Frame) []string {
 		if answerCopies.Load() {
 			return listenertest.Done(frame)
 		}
@@ -1108,9 +1107,8 @@ func TestARelayRestartWithUnacknowledgedFramesIsCountedRedeliver(t *testing.T) {
 		return fmt.Sprintf("pending=%d ack_pending=%d waiting=%d", info.NumPending, info.NumAckPending, info.NumWaiting),
 			info.NumPending == 0 && info.NumAckPending == 0 && info.NumWaiting > 0
 	})
-	copies := s.standIn.Frames()
 	series := readConsumerSeries(t, s.listener.port)
-	requireRestarts(t, "after the copy sent again", series, map[string]float64{consumerRestartRedeliver: float64(copies - 2)})
+	requireRestarts(t, "after the copy sent again", series, nil)
 	if series.missing != 0 || series.without != 0 {
 		t.Fatalf("the paused session's restarts counted %g finds of no consumer and %g sessions without one, want none", series.missing, series.without)
 	}

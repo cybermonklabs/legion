@@ -22,6 +22,7 @@ type roomState struct {
 	mu                sync.Mutex
 	connected         map[uint64]model.Actor
 	writers           map[uint64]struct{}
+	issueAdmissions   map[uint64]connectionIssueAdmission
 	inflight          map[uint64]*inflightCredit
 	creditSeq         atomic.Uint64
 	askBlocks         map[string]struct{}
@@ -62,6 +63,11 @@ type roomState struct {
 	released          bool
 }
 
+type connectionIssueAdmission struct {
+	open   bool
+	cancel context.CancelCauseFunc
+}
+
 type documentUpdateClass struct {
 	update         []byte
 	seq            uint64
@@ -99,6 +105,7 @@ func newRoomState() *roomState {
 	return &roomState{
 		connected:         make(map[uint64]model.Actor),
 		writers:           make(map[uint64]struct{}),
+		issueAdmissions:   make(map[uint64]connectionIssueAdmission),
 		inflight:          make(map[uint64]*inflightCredit),
 		askBlocks:         make(map[string]struct{}),
 		askAuthors:        make(map[string]model.Actor),
@@ -193,6 +200,8 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 	successor := newRoomState()
 	maps.Copy(successor.connected, state.connected)
 	maps.Copy(successor.writers, state.writers)
+	maps.Copy(successor.issueAdmissions, state.issueAdmissions)
+	successor.closed, successor.closedRead = state.closed, state.closedRead
 	successor.updateClasses = carried
 	successor.pendingUpdates = state.pendingUpdates
 	successor.queuedBytes = carriedBytes
@@ -432,22 +441,25 @@ func (state *roomState) recordIssueLocked(read issueRead) {
 	state.closed, state.closedRead = !read.open, read.at
 }
 
-func (s *Service) admittedIssueRead(room string) (issueRead, bool) {
+func (s *Service) admittedIssueRead(ctx context.Context, room string) (issueRead, bool) {
+	connection, _ := ctx.Value(connectionContextKey{}).(*connectionState)
+	if connection == nil {
+		return issueRead{}, false
+	}
 	state := s.lockExistingState(room)
 	if state == nil {
 		return issueRead{}, false
 	}
 	defer s.unlockState(room, state)
-	if state.admitting == 0 || state.closedRead.IsZero() {
+	if state != connection.held {
 		return issueRead{}, false
 	}
 	return issueRead{open: !state.closed, at: state.closedRead}, true
 }
 
-func (s *Service) holdForAdmission(room string, read issueRead) *roomState {
+func (s *Service) holdForAdmission(room string) *roomState {
 	state := s.lockState(room)
 	state.admitting++
-	state.recordIssueLocked(read)
 	s.unlockState(room, state)
 	return state
 }

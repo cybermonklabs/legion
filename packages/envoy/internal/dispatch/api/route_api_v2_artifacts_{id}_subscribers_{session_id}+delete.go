@@ -6,23 +6,30 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/artifacts/{id}/subscribers/{session_id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodDelete, Pattern: "/artifacts/{id}/subscribers/{session_id}", Caller: callerRule{Kind: callerSubscriptionRemover}, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "Unsubscribe a session from a project document's topics: a session removes its own subscription " +
-			"with no scope, a bearer that proves no session naming itself in actor, and removing another session's " +
-			"needs the person scope, 403 OAUTH_SCOPE_REQUIRED. The topics scoped to this " +
-			"document alone are removed from the session's Envoy interests, and subscription.remove_requested and then " +
-			"subscription.removed are appended on the document. 204. 409 NOT_REMOVABLE where only a broader topic matches, " +
-			"404 SUBSCRIBER_NOT_FOUND for a session that is not subscribed, 502 ENVOY_UNSUBSCRIBE_FAILED, 503 " +
-			"ENVOY_UNAVAILABLE, 400 ARTIFACT_LINKED or ARTIFACT_AGENT_OWNED, 404 ARTIFACT_NOT_FOUND for a document that " +
+		Description: "Ask a session's own program to end the session's subscription to a project document. A person asks it " +
+			"for any session, at a browser or with a credential that holds the person scope; a session asks it for itself " +
+			"alone, with a credential that proves the session and needs no scope. Every other credential is " +
+			"refused with 403, before the Envoy listener is asked: ACTOR_SESSION_MISMATCH where it proves the session and " +
+			"actor names another, else OAUTH_SCOPE_REQUIRED. A credential that holds the person scope, unlike a browser's sign-in, is also refused a session a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH). It is a request: one " +
+			"subscription.remove_requested without pending: true is appended on the document, the topics scoped to this " +
+			"document alone are then removed from the session's Envoy interests, and the answer is 202 with the write's " +
+			"recipients in write_recipients, also " +
+			"where Envoy does not take that change. The request stays open until the program reports it, which appends " +
+			"subscription.removed with reported: true. Each call is a request of its own, also while another is open. " +
+			"For a session with no open request on the document: 409 NOT_REMOVABLE where only a broader topic matches, 404 " +
+			"SUBSCRIBER_NOT_FOUND for a session that is not subscribed, 503 ENVOY_UNAVAILABLE. 409 EARLIER_PAGE_REFUSED " +
+			"for a page that names its build and not the capability unsubscribe-request. Each refusal writes nothing. " +
+			"400 ARTIFACT_LINKED or ARTIFACT_AGENT_OWNED, 404 ARTIFACT_NOT_FOUND for a document that " +
 			"does not exist. A document of a project the caller does not see, whatever scopes its credential holds, is " +
 			"answered exactly as one that does not exist, and the Envoy listener is not asked.",
 		Handler:  s.unsubscribeArtifactSessionV2,
 		Resource: "subscribers", Kind: kindItem, Key: "{session_id}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
-		Shape: routeShape{Status: http.StatusNoContent},
+		Shape: routeShape{Status: http.StatusAccepted, Response: unsubscribeAnswer{}},
 		Scope: scopeProject, ProjectOf: projectPathArtifact, SessionPath: "session_id",
 		IDs:      v2DocumentIDs(),
-		Refusals: unsubscribeRefusals(projectDocumentRefusals(undeclaredKeyRefusal, unsubscribeOfAnotherSessionRefusal, documentDeletedRefusal)...),
+		Refusals: unsubscribeRefusals(projectDocumentRefusals(undeclaredKeyRefusal, unsubscribeUnprovenRefusal, documentDeletedRefusal)...),
 	}
 })

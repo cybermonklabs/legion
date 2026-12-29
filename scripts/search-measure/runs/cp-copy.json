@@ -4,6 +4,8 @@
   "rates_issue": "${env.COPY_RUN_RATES_ISSUE}",
   "set": { "issue": "INFRA-4896", "version": null },
   "models_under_test": ["none"],
+  "judge_model": "claude-opus-5-5",
+  "second_judge": "kimi-k3.1-pro",
   "dry_run": { "aim": ["short"] },
   "builds": [
     {

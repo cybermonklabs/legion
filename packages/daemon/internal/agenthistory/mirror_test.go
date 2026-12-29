@@ -511,7 +511,7 @@ func TestTheBootWritesTheHistoryInBatchesWithinTheMirrorsBounds(t *testing.T) {
 	var written []string
 	for i, batch := range batches {
 		if len(batch) > batchEntries {
-			t.Errorf("batch %d holds %d entries, over 256", i, len(batch))
+			t.Errorf("batch %d holds %d entries, over %d", i, len(batch), batchEntries)
 		}
 		for _, entry := range batch {
 			written = append(written, entry.SessionID)
@@ -522,7 +522,7 @@ func TestTheBootWritesTheHistoryInBatchesWithinTheMirrorsBounds(t *testing.T) {
 		for _, batch := range batches {
 			sizes = append(sizes, len(batch))
 		}
-		t.Errorf("batch sizes %v, want 256, 256, then batches the 1 MiB bound cuts", sizes)
+		t.Errorf("batch sizes %v, want %d twice, then batches the 1 MiB bound cuts", sizes, batchEntries)
 	}
 	var want []string
 	for _, row := range st.rows {

@@ -20,10 +20,11 @@ router=$tree/$router_rel
 [ ! -e "$tree/$overlay_rel" ] || { printf 'exported tree already has %s\n' "$overlay_rel" >&2; exit 2; }
 [ ! -e "$evidence" ] || { printf 'evidence directory already exists: %s\n' "$evidence" >&2; exit 2; }
 source=$(<"$router")
-anchor=$'\tbackground := api.Register(mux, r.ctx.lifetime, deps)'
-[[ $source == *"$anchor"* ]] || { printf 'router has no api.Register mount anchor\n' >&2; exit 2; }
+mount=$'\tbackground := (api\\.Register|mount)\\(mux, (r\\.)?ctx\\.lifetime, deps\\)'
+[[ $source =~ $mount ]] || { printf 'router has no API mount anchor\n' >&2; exit 2; }
+anchor=${BASH_REMATCH[0]}
 after=${source#*"$anchor"}
-[[ $after != *"$anchor"* ]] || { printf 'router has more than one api.Register mount anchor\n' >&2; exit 2; }
+[[ ! $after =~ $mount ]] || { printf 'router has more than one API mount anchor\n' >&2; exit 2; }
 mkdir -p -- "$evidence"
 cp -- "${BASH_SOURCE[0]}" "$evidence/v1-evidence-build.sh"
 cp -- "$router" "$evidence/router.original.go"
@@ -68,7 +69,7 @@ git diff --no-index -- "$evidence/router.original.go" "$router" >"$evidence/rout
 
 build() {
   local at=$1 target=$2 label=$3
-  local -a command=(env GOWORK=off go -C "$tree/packages/envoy" build -mod=readonly
+  local -a command=(env GOWORK=off go -C "$tree/packages/envoy" build -mod=readonly -tags testhooks
     -ldflags "-X github.com/sjawhar/envoy/internal/dispatch/routes.v1EvidenceNow=$at" -o "$target" ./cmd/dispatch)
   printf '%q ' "${command[@]}" >>"$evidence/commands.sh"
   printf '\n' >>"$evidence/commands.sh"

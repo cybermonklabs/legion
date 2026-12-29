@@ -404,6 +404,7 @@ go_test(
         "redact_core_test.go",
         "refusal_line_test.go",
         "register_draining_test.go",
+        "register_no_credential_test.go",
         "release_command_test.go",
         "relogin_linux_test.go",
         "relogin_refused_linux_test.go",
@@ -461,6 +462,7 @@ go_test(
         "session_projects_linux_test.go",
         "session_projects_test.go",
         "signin_renewer_linux_test.go",
+        "signin_renewer_reaper_linux_test.go",
         "signin_renewer_rig_linux_test.go",
         "signin_renewer_unix_test.go",
         "slack_login_test.go",
@@ -492,6 +494,10 @@ go_test(
     services = ["postgres"],  # keep
     shard_count = 4,  # keep
     shared_inner = True,  # keep
+    tools = [
+        "git",
+        "jq",
+    ],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
@@ -534,6 +540,7 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/shellword",
+        "//packages/envoy/internal/testgrpc",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",

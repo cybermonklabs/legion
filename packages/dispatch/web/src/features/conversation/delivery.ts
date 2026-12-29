@@ -5,9 +5,11 @@ import {
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   DELIVERY_DUPLICATE_WINDOW_MS,
   type DeliveryAttemptState,
+  failedSendText,
   POSSIBLY_DELIVERED_CAUSES,
 } from "@legion/contracts/dispatch-api-constants";
 
+import { exactTimeLabel } from "../../components/list/age";
 import type { AgentPart } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 
@@ -101,6 +103,15 @@ export interface DeliveryOutcome {
   readonly createdAt: string;
   readonly duplicate?: boolean;
   readonly answeredWithError?: boolean;
+  readonly neverTried?: boolean;
+  readonly takenLater?: boolean;
+}
+
+export function failedSendWords(
+  reason: string,
+  attempt: Parameters<typeof failedSendText>[1]
+): string {
+  return failedSendText(reason, attempt, (at) => exactTimeLabel(new Date(at)));
 }
 
 export function rowAnsweredWithError(row: {
@@ -108,6 +119,23 @@ export function rowAnsweredWithError(row: {
   readonly envelope_id: string | null;
 }): boolean {
   return row.state === "failed" && row.envelope_id !== null;
+}
+
+interface TargetAttempt {
+  readonly attempt: number;
+  readonly state: string;
+  readonly target?: string;
+}
+
+/** Whether the listener took a later attempt to the same target, which leaves this one nothing to
+ *  retry. */
+export function takenLater(row: TargetAttempt, rows: readonly TargetAttempt[]): boolean {
+  return rows.some(
+    (later) =>
+      later.target === row.target &&
+      later.attempt > row.attempt &&
+      (later.state === "sent" || later.state === "queued")
+  );
 }
 
 const unlessRestarted = "unless the session restarted since it was sent";
@@ -122,6 +150,7 @@ export function isSafeRetry(attempt: DeliveryOutcome, now: number = Date.now()):
     attempt.state === "failed" &&
     attempt.duplicate !== true &&
     attempt.answeredWithError !== true &&
+    attempt.takenLater !== true &&
     insideDuplicateWindow(attempt.createdAt, now)
   );
 }
@@ -178,6 +207,7 @@ export function failureGuidance(
   surface: "card" | "mention",
   now: number = Date.now()
 ): string | undefined {
+  if (attempt.neverTried === true || attempt.takenLater === true) return undefined;
   if (isSafeRetry(attempt, now)) return safeRetryGuidance(surface, attempt.error);
   if (attempt.answeredWithError === true) return answeredWithErrorGuidance(surface);
   return undefined;

@@ -176,9 +176,14 @@ func (r *roomQueries) askRead(ctx context.Context, read roomMembersRead, room, k
 		r.mu.Unlock()
 	}()
 	started := r.service.clock.Now()
-	if err := r.service.roomSyncSender.Notify(ctx, documentQueryChannel, string(payload)); err != nil {
+	if err := store.Within(ctx, r.service.log(), roomSyncSendTimeout, "the send that asks the other processes for their edits", func(ctx context.Context) error {
+		return r.service.roomSyncSender.Notify(ctx, documentQueryChannel, string(payload))
+	}); err != nil {
 		if ctx.Err() != nil {
 			return nil, members, others, ctx.Err()
+		}
+		if kind == roomQueryHolds && errors.Is(err, store.ErrLimitReached) {
+			return nil, members, others, err
 		}
 		r.service.log().Warn("dispatch: send a document room query to the other processes; going on without their answers",
 			"room", room, "kind", kind, "error", err)
@@ -328,7 +333,7 @@ func (r *roomQueries) send(ctx context.Context, query roomQuery, answer roomAnsw
 		r.service.log().Error("dispatch: encode a document room answer", "room", query.Room, "error", err)
 		return
 	}
-	sending, cancel := r.service.clock.WithTimeout(ctx, roomSyncSendTimeout)
+	sending, cancel := r.service.clock.WithTimeout(ctx, max(roomSyncSendTimeout, r.answerWait()))
 	defer cancel()
 	for _, payload := range payloads {
 		if err := r.service.roomSyncSender.Notify(sending, documentAnswerChannel, payload); err != nil {

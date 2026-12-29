@@ -4,12 +4,12 @@
 # must fail: TestTheVerifierRefuses/map-wildcard-function
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
-@@ -280,7 +280,7 @@
- 	if _, err := server.NewSubjectTransformStrict(i.Subject, numbered); err != nil {
- 		return "", fmt.Errorf("the mapping of %s onto %s: %w", i.Subject, to, err)
+@@ -419,7 +419,7 @@
+ 			return "", fmt.Errorf("the mapping of %s onto %s: nats-server reads %s in one way in the import's subject and in another as a message arrives", i.Subject, to, token)
+ 		}
  	}
--	return transformUntokenize(numbered), nil
+-	return strings.Join(tokens, "."), nil
 +	return to, nil
  }
  
- // transformTokenize numbers each * token of subject, $1 first, as the server's own does.
+ func transformTokenize(subject string) string {

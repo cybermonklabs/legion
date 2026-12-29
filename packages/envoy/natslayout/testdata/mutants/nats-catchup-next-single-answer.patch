@@ -6,8 +6,8 @@
 # must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
-@@ -171,7 +171,7 @@
- // shares keeps one response.
+@@ -146,7 +146,7 @@
+ 
  func catchupResponse(c CatchupStorageCall) Response {
  	if c.Response == topology.ResponseStream {
 -		return streamedResponse

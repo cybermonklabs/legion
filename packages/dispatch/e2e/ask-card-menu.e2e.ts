@@ -23,6 +23,7 @@ import {
   TESTER,
 } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
+import { handOnPerson } from "./hand-on";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxRow } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
@@ -112,6 +113,11 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
     await expect(hand.frame).toContainText("High");
   } else if (ISSUE_PAGE_SURFACES.includes(surface)) {
     await expect(card.getByText("High", { exact: true })).toHaveCount(1);
+  } else if (surface === "margin") {
+    const high = card.getByText("High", { exact: true });
+    await expect(high).toHaveCount(1);
+    await expect(high).toBeVisible();
+    await expect(card).toHaveAttribute("aria-label", "Urgency: High");
   } else {
     await expect(card.getByText("High", { exact: true })).toHaveCount(0);
     await expect(card).toHaveAttribute("aria-label", "Urgency: High");
@@ -239,7 +245,7 @@ async function paneSeed(
 }
 
 // SLOW(>=2s): a page, and nine keys each read on the options.
-test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks none", async ({
+test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks Other", async ({
   browser,
 }) => {
   const labels = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"];
@@ -256,8 +262,8 @@ test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks
     }
     await hand.grab();
     await page.keyboard.press("9");
-    await expect(options.nth(labels.length - 1)).toBeChecked();
-    await expect(hand.card.locator("[data-ask-option]:checked")).toHaveCount(1);
+    await expect(hand.card.getByRole("radio", { exact: true, name: "Other" })).toBeChecked();
+    await expect(hand.card.locator("[data-ask-option]:checked")).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -506,7 +512,7 @@ test("a question handed on names who handed it on and when, and whose turn it is
     await hand.grab();
     await page.keyboard.press("a");
     const picker = page.getByRole("dialog", { name: "Hand this question to" });
-    await picker.locator('[data-ask-hand-on-person="bob"]').click();
+    await handOnPerson(picker, "bob").click();
     const handedOn = hand.card.locator("[data-ask-handed-on]");
     await expect(handedOn).toContainText("handed on by alice");
     await expect(hand.card.getByTestId(`turn-${seeded.askId}`)).toContainText("Waiting on bob");
@@ -521,7 +527,7 @@ test("a question handed on names who handed it on and when, and whose turn it is
 });
 
 // SLOW(>=2s): two removals confirmed and read back, from the popover the asker's chevron opens.
-test("the chevron beside the asking agent's name opens the Reaches list, whose Unfollow and Unsubscribe take a session off", async ({
+test("the chevron beside the asking agent's name opens the Reaches list, whose Unfollow takes a session off and whose Unsubscribe marks one", async ({
   browser,
 }) => {
   await seedProject();
@@ -576,8 +582,9 @@ test("the chevron beside the asking agent's name opens the Reaches list, whose U
       .getByRole("dialog", { name: "Unsubscribe" })
       .getByRole("button", { name: "Confirm" })
       .click();
-    await expect(recipients.locator(`[title='${watcher}']`)).toHaveCount(0);
-    await expect(recipients).toContainText("Reaches 1");
+    await expect(viaIssue.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
+    await expect(viaIssue.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
+    await expect(recipients).toContainText("Reaches 2");
   } finally {
     await alice.close();
   }

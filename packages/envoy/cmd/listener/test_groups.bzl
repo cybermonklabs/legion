@@ -6,7 +6,7 @@ except the cases that BUILD.bazel reserves for other targets.
 
 The groups were dealt by measured run time. The parts subdivide each group by
 position, without maintaining another per-part list. The property walks take
-one part each so that their independent JetStream accounts can run in separate
+one part each so that their independent NATS servers can run in separate
 CI jobs.
 """
 
@@ -84,6 +84,7 @@ GROUPS = [
         "TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt",
         "TestAHandoverRetriesALaneHeadReadThatFailedOnlyForAClaimedRole",
         "TestAHandoverRetriesMoreFailedWalksThanItsIdleWalksAllow",
+        "TestAHostListenerStoresEachWakeOnTheSharedSubjectAloneWhereItMayPublishTheProjectCopy",
         "TestAHungRepositoryReadStillRenewsTheEdgeSession",
         "TestAJoinedStoreErrorIsTheStoresAnswerOnlyWhenEveryPartIs",
         "TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess",
@@ -137,7 +138,7 @@ GROUPS = [
         "TestAPublishToALapsedClaimIsKeptAndTheClaimStands",
         "TestAPublishToAnUnheldRoleIsKeptAndAnsweredWithItsReason",
         "TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing",
-        "TestAPublishWhoseKeepFailedIsAnsweredAsAtMain",
+        "TestAPublishWhoseKeepFailedSaysWhetherItMayBeStored",
         "TestAPublishWithASourceSessionToARoleWithNoLiveHolderIsStillKept",
         "TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing",
         "TestAPublishWithNoSourceSessionToAHeldRoleIsDelivered",
@@ -382,6 +383,7 @@ GROUPS = [
         "TestHealthzReportsARoleClaimViewThatCompletesNoScanDegraded",
         "TestHealthzReportsTheRoleClaimRescanAndIsDegradedPastItsBound",
         "TestHealthzStillReportsALostDurableWhileTheRoleClaimViewIsIncomplete",
+        "TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny",
         "TestIdempotencyKey_BackwardsCompat",
         "TestInterestSubscribeLeavesAControllerEveryPrivateSubjectButItsOwnLane",
         "TestInterestSubscribeStoresOnlyTopicsThatCannotReachAnotherSessionsInbox",
@@ -521,10 +523,10 @@ GROUPS = [
         "TestTheAgentPathReadsTheSessionOfEitherForm",
         "TestTheConsumerDeleteReadsTheSessionBucketsLeader",
         "TestTheConsumerDeleteWaitSaysNothingWhenNoDeleteRan",
+        "TestTheDeadLetterOfALongSenderGoesToItsWholeSubject",
         "TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption",
         "TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt",
         "TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt",
-        "TestTheEdgeAndTheRelayReadAFramesFieldsAlike",
         "TestTheEdgeRefusesToStartWithoutTheStream",
         "TestTheFanoutRecordsARecipientItCannotReachBeforeItsException",
         "TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt",
@@ -827,6 +829,8 @@ GROUPS = [
         "TestALateTakeoverRecordWriteIsRefusedOverAWriteOrARemovalMadeAfterItsRead",
         "TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential",
         "TestALegionRegistryRecordThatDoesNotDecodeIsAServerError",
+        "TestAListenerStartedWithTheHostRoleAcknowledgesAnAgentWakeUnderAProjectPublishDeny",
+        "TestAListenerStartedWithTheHostRoleStoresARouteWakeOnTheSharedSubjectAlone",
         "TestAListenerStartsAndServesWithTheKnownSessionBucketMissing",
         "TestAListenerThatCannotOpenItsSessionConsumersEndsItsStart",
         "TestAListenerThatNeverHeldTheConsumerGrantKeepsNoObservedDelete",
@@ -1379,6 +1383,7 @@ GROUPS = [
         "TestTheListenerServesWithoutTheTaskBucketsReads",
         "TestTheListenerStartEndsAtTheCredentialBound",
         "TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects",
+        "TestTheListenerSweepSkipsTheKeptDaemonLane",
         "TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat",
         "TestTheListenersStoredDurableNeedsNoCorrection",
         "TestTheListsMakeNoNATSReadWhileNATSStalls",

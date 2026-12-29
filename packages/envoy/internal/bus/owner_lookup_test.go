@@ -12,9 +12,9 @@ import (
 
 func TestAClientsOwnerIsFoundWhileAnotherClientHoldsItsLock(t *testing.T) {
 	t.Parallel()
-	first := sharedServerClient(t)
+	first := testServerClient(t)
 	secondClock := clocktest.Held()
-	second := sharedServerClient(t, WithClock(secondClock), WithWindowClock(secondClock))
+	second := testServerClient(t, WithClock(secondClock), WithWindowClock(secondClock))
 	firstConn, secondConn := first.Connection(), second.Connection()
 
 	first.mu.Lock()
@@ -52,7 +52,7 @@ func TestAClientsOwnerIsFoundWhileAnotherClientHoldsItsLock(t *testing.T) {
 
 func TestTheOwnerOfAReplacedConnectionIsTheClientThatDialledIt(t *testing.T) {
 	t.Parallel()
-	client := sharedServerClient(t)
+	client := testServerClient(t)
 	first := client.Connection()
 	if owner := clientOwning(first); owner != client {
 		t.Fatalf("control: clientOwning of the client's first connection = %p, want the client %p", owner, client)

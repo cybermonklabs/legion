@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "reviewer",
     srcs = [
@@ -44,6 +46,7 @@ go_test(
         "define_test.go",
         "delegation_test.go",
         "helpers_test.go",
+        "input_hooks_test.go",
         "input_test.go",
         "instructions_test.go",
         "model_test.go",
@@ -54,9 +57,10 @@ go_test(
         "session_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/reviewer/reviewer_test.tsv",
+    data = ["preserve.go"],  # keep
     embed = [":reviewer"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
