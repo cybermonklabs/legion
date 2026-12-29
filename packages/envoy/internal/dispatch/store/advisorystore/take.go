@@ -408,6 +408,11 @@ func LockGoingPlanWrites(run string) Take {
 	return take(&GoingPlanWrites, Exclusive, Transaction, run, run)
 }
 
+// TryGoingPlanWrites tries the lock of run's reviewed command calls and reversals.
+func TryGoingPlanWrites(run string) Take {
+	return take(&GoingPlanWrites, Tried, Transaction, run, run)
+}
+
 // LockExternalLink takes the link lock of one GitHub issue, named by link: its repository in
 // lower case, then '#' and its number.
 func LockExternalLink(link string) Take {
