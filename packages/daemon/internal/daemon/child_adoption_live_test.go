@@ -259,7 +259,30 @@ func (r *childAdoptionLive) inLiveTree(key string) record.Issue {
 
 func (r *childAdoptionLive) state() api.State {
 	r.t.Helper()
-	return r.d.state()
+	var state api.State
+	testwait.WithinPolling(r.t, childAdoptionWait, 100*time.Millisecond, "a state snapshot without concurrent changes", func() bool {
+		var read bool
+		state, read = r.readState()
+		return read
+	})
+	return state
+}
+
+func (r *childAdoptionLive) readState() (api.State, bool) {
+	r.t.Helper()
+	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
+	if status == http.StatusServiceUnavailable && strings.TrimSpace(string(body)) == stateChangedWhileReading {
+		r.note("the state changed during a read; retrying the snapshot")
+		return api.State{}, false
+	}
+	if status != http.StatusOK {
+		r.t.Fatalf("GET the state = %d; body %s", status, body)
+	}
+	var state api.State
+	if err := json.Unmarshal(body, &state); err != nil {
+		r.t.Fatalf("decode the state %s: %v", body, err)
+	}
+	return state, true
 }
 
 func (r *childAdoptionLive) waiting(key string) bool {
@@ -316,7 +339,11 @@ func (r *childAdoptionLive) waitFor(what, key string, want func(api.Issue) bool)
 		}
 	}()
 	testwait.WithinPolling(r.t, childAdoptionWait, 100*time.Millisecond, what, func() bool {
-		last = r.state()
+		state, read := r.readState()
+		if !read {
+			return false
+		}
+		last = state
 		issue, ok := last.Issues[key]
 		return ok && want(issue)
 	})
@@ -593,9 +620,13 @@ func (r *childAdoptionLive) aRootThatRanKeepsQueueing() {
 	r.note("seeded: a tree lifecycle under %s, opened by the workflow as a promotion opens one; the daemon records no %s", root, root)
 	r.board.place(p, "backlog", r.tree, false)
 	r.note("the Dispatch stand-in shows %s backlog under %s; the daemon has no event of it", p, r.tree)
-	r.publishIssue(root, "todo", p, true)
+	eventID := r.publishIssue(root, "todo", p, true)
 	r.note("drove %s labelled todo under %s: an issue.updated envelope", root, p)
 	r.takesTheFreeSlot(root)
+	if reads := r.board.idReadsOf(eventID); !slices.Equal(reads, []liveDispatchIDRead{{Issue: root, ID: eventID}}) {
+		r.t.Fatalf("the worker read status-and-parent event %d of %s as %v, want one read of the stored event", eventID, root, reads)
+	}
+	r.note("read back: the worker fetched the status-and-parent event %d once", eventID)
 }
 
 func (r *childAdoptionLive) ancestryHeldRootQueuesOnceARecordedAncestorLeaves() {
