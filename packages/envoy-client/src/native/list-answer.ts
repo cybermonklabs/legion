@@ -76,7 +76,10 @@ function takeChanged(
   call: ListCall,
   answer: Exclude<Taken, Stored>
 ): Follows {
-  if (isRestore(call) && answer.list.log_id !== call.base?.log_id) {
+  const isOtherLog = answer.list.log_id !== call.base?.log_id;
+  const isBaseRefused =
+    call.base !== null && !isOtherLog && answer.list.list_seq < call.base.list_seq;
+  if ((isRestore(call) && isOtherLog) || isBaseRefused) {
     const { base, firstList, list, ...rest } = state;
     return { ...rest, due: "whole", whole: "wanted" };
   }

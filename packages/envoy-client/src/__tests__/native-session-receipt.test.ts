@@ -146,14 +146,28 @@ test("RC4: a receipt answered below its sent place retries the newest place with
   }
 });
 
-test("RC5: a pending receipt never precedes the reconnect's first page", () => {
-  const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
-  rig.word("m1", "handled");
-  reconnect(rig).word("m2", "not-now");
-  expect(rig.calls("receipt")).toHaveLength(1);
-  rig.answer("mail", page([copy(2)]));
-  expect(rig.calls("receipt")).toHaveLength(1);
-});
+for (const recorded of [false, true]) {
+  test(`RC5: a pending receipt never precedes the reconnect's first page, which ${recorded ? "already records" : "does not record"} its handled id`, () => {
+    const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
+    rig.word("m1", "handled");
+    reconnect(rig).word("m2", "not-now");
+    expect(rig.calls("receipt")).toHaveLength(1);
+    rig.answer(
+      "mail",
+      page(
+        [copy(2)],
+        2n,
+        recorded
+          ? {
+              host_handled: { message_id: "m1", log_seq: 10n, log_id: "l1" },
+            }
+          : {}
+      )
+    );
+    expect(rig.calls("receipt")).toHaveLength(recorded ? 1 : 2);
+    if (!recorded) expect(currentReceipt(rig).handled?.message_id).toBe("m1");
+  });
+}
 
 test("RC5: a copy put off before the new first page does not let the owed receipt go", () => {
   const rig = new Rig().start().answer("mail", page([copy(5), copy(6)]));
@@ -350,3 +364,49 @@ for (const hole of [false, true]) {
     }
   });
 }
+
+for (const recorded of ["lower", "absent"] as const) {
+  test(`RC12: records restored to ${recorded} host_handled are repaired by the highest handled id after the first page`, () => {
+    const rig = new Rig().start().answer("mail", page([copy(1), copy(2)]));
+    rig.word("m1", "handled");
+    ack(rig);
+    rig.word("m2", "handled");
+    ack(rig);
+    const before = rig.calls("receipt").length;
+    reconnect(rig).answer(
+      "mail",
+      page(
+        [],
+        2n,
+        recorded === "lower"
+          ? {
+              host_handled: { message_id: "m1", log_seq: 10n, log_id: "l1" },
+            }
+          : {}
+      )
+    );
+    expect(rig.calls("receipt")).toHaveLength(before + 1);
+    expect(currentReceipt(rig).handled).toMatchObject({
+      message_id: "m2",
+      log_seq: 20n,
+      log_id: "l1",
+    });
+  });
+}
+
+test("RC12: a numbered page does not replace the service's recorded handled id", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1)]));
+  rig.word("m1", "handled");
+  ack(rig);
+  const before = rig.calls("receipt").length;
+  rig
+    .event({
+      kind: "heartbeat",
+      fence: heartbeatFence(rig.state),
+      mail: { ...known(1n), gaps: true },
+    })
+    .run();
+  rig.answer("mail", page([], 1n));
+  expect(rig.calls("receipt")).toHaveLength(before);
+  expect(rig.state.handledAnswered?.message_id).toBe("m1");
+});

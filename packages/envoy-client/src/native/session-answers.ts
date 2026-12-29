@@ -211,6 +211,7 @@ function pageAnswered(
     hostPause: undefined,
   });
   if (old !== next.state.store) movedStore(turn);
+  if (attempt.read.after.size === 0) update(turn, { handledAnswered: page.host_handled ?? null });
   const brought = new Set(page.copies.map(({ message_id }) => message_id));
   const through = page.through.get(turn.state.name)?.seq;
   update(turn, {

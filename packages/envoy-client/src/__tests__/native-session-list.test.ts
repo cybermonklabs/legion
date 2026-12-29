@@ -386,3 +386,49 @@ test("FO18: late heartbeat, rights and changes cannot revive an ended session", 
     .run();
   expect(rig.calls("list")).toHaveLength(count);
 });
+
+test("FO4: a changed list below its own base asks the host for the whole list without telling it a topic is gone", () => {
+  const high = { ...list, list_seq: 9_000_000n, topics: ["T", "U"] };
+  const rig = withOptions({
+    isNew: false,
+    changes: [],
+    savedList: {
+      at: { logId: "l1", listSeq: 9_000_000n },
+      topics: ["T", "U"],
+    },
+  })
+    .event({ kind: "up" })
+    .run();
+  rig.answer("list", { ...STORED, list: high }).answer("mail", page());
+  saveAll(rig);
+  rig.event({ kind: "changes", changes: [{ id: "end-U", topic: "U", kind: "unfollow" }] }).run();
+  expect(rig.last("list").request).toMatchObject({
+    request: {
+      start: false,
+      base: { log_id: "l1", list_seq: 9_000_000n },
+    },
+  });
+  const before = rig.acts.length;
+  rig.answer("list", { status: "changed", list: { ...list, list_seq: 12n, topics: ["U"] } });
+  expect(rig.acts.slice(before).filter((act) => act.kind === "whole")).toHaveLength(1);
+  expect(
+    rig.acts.slice(before).flatMap((act) => (act.kind === "save" ? act.news.takenOff : []))
+  ).toEqual([]);
+  rig
+    .event({
+      kind: "whole",
+      words: [
+        { id: "t", topic: "T", kind: "follow" },
+        { id: "u", topic: "U", kind: "follow" },
+      ],
+    })
+    .run();
+  expect(rig.last("list").request).toMatchObject({
+    request: {
+      start: true,
+      whole: true,
+      base: null,
+      add: ["T"],
+    },
+  });
+});

@@ -251,6 +251,7 @@ export function takePage(
     const { answered: _, ...unanswered } = current;
     current = unanswered;
   }
+  const lastHandled = handled(current);
   const number = from === undefined || through.seq > current.number.seq ? through : current.number;
   const copies =
     from === undefined
@@ -272,7 +273,6 @@ export function takePage(
   }
   copies.sort((a, b) => (a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0));
   const { otherStore, ...reading } = current;
-  const lastHandled = handled(current, page.log_id);
   const next = {
     ...reading,
     ...(otherStore !== undefined && after.otherStore !== otherStore ? { otherStore } : {}),
@@ -281,9 +281,9 @@ export function takePage(
     reading: "stands" as const,
     reach: number.seq >= current.reach ? 0n : current.reach,
     copies,
-    ...(lastHandled === null ? {} : { lastHandled }),
     done,
     confirmedInRead: [],
+    ...(lastHandled === null ? {} : { lastHandled }),
     rest: until !== undefined ? { until } : page.more ? ("more" as const) : ("none" as const),
   };
   return {
@@ -339,15 +339,14 @@ export function place(state: Mailbox): Spot | undefined {
     : undefined;
 }
 
-export function handled(state: Mailbox, log: string): SessionCopyId | null {
+export function handled(state: Mailbox): SessionCopyId | null {
   let highest = state.lastHandled ?? null;
   for (const copy of state.copies) {
     if (!state.done.get(copy.message_id)?.byHost) continue;
-    if (
+    const isHigher =
       highest === null ||
-      (copy.log_id === highest.log_id ? copy.log_seq > highest.log_seq : copy.log_id === log)
-    )
-      highest = copy;
+      (copy.log_id === highest.log_id ? copy.log_seq > highest.log_seq : copy.seq > highest.seq);
+    if (isHigher) highest = copy;
   }
   return highest;
 }
@@ -403,12 +402,14 @@ export function acknowledge(
 
 function retire(state: Mailbox): Mailbox {
   if (state.answered === undefined) return state;
+  const lastHandled = handled(state);
   const done = new Map(state.done);
   for (const [id, entry] of done)
     if (entry.highest > 0n && entry.highest <= state.answered.seq) done.delete(id);
   return {
     ...state,
     done,
+    ...(lastHandled === null ? {} : { lastHandled }),
     copies: state.copies.filter((copy) => copy.seq > (state.answered?.seq ?? 0n)),
   };
 }

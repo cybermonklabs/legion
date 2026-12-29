@@ -97,7 +97,7 @@ export function callRead(turn: Turn): void {
 
 function receiptOf(state: Session) {
   const spot = place(state.mailbox);
-  const host = handled(state.mailbox, state.follows.base?.log_id ?? "");
+  const host = handled(state.mailbox);
   const newest =
     host === null
       ? null

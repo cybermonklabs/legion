@@ -211,6 +211,9 @@ test("RD9: a gap beside seventy-three-hour open calls does not cancel them", () 
     })
     .run();
   rig.answer("mail", page([], 7n, { gaps: [gap()] }));
+  expect(
+    rig.state.row.entries.filter(({ item, place }) => place.kind === "open" && "mail" in item)
+  ).toHaveLength(3);
   expect(rig.given().filter((act) => act.kind === "give" && act.item.kind === "gap")).toHaveLength(
     1
   );
