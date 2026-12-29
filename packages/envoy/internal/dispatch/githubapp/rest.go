@@ -273,7 +273,7 @@ func (c *Client) buildREST() error {
 					call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
 					permitCtx = call.bounded
 				}
-				sendCtx, cancel := context.WithTimeout(permitCtx, InstallationPermitSpan)
+				sendCtx, cancel := context.WithCancel(permitCtx)
 				if call != nil {
 					call.bounded = sendCtx
 					call.onClose(cancel)
