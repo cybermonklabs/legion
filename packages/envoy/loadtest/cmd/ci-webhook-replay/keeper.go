@@ -8,7 +8,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topicmatch"
 )
 
 func keeper(args []string, out io.Writer) error {
@@ -31,7 +32,7 @@ func keeper(args []string, out io.Writer) error {
 	if len(filters) == 0 {
 		return fmt.Errorf("%w: the keeper has no filter, so it keeps every subject", errKeeperUnknown)
 	}
-	if missing := keeperMissingSubjects(filters, bus.StreamConfig().Subjects); len(missing) != 0 {
+	if missing := keeperMissingSubjects(filters, testnatsstream.Subjects()); len(missing) != 0 {
 		return fmt.Errorf("keeper: notification subjects not retained: %q", missing)
 	}
 	fmt.Fprintf(out, "keeper: %d filters retain every notification subject\n", len(filters))
@@ -74,7 +75,7 @@ func keeperMissingSubjects(filters, subjects []string) []string {
 	for _, subject := range subjects {
 		covered := false
 		for _, filter := range filters {
-			if bus.SubjectContains(filter, subject) {
+			if topicmatch.SubjectContains(filter, subject) {
 				covered = true
 				break
 			}

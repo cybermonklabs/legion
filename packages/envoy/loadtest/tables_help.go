@@ -795,7 +795,8 @@ check read are:
   durable ms p50 / p99 / max (found / markers): Durable latency, then the markers found and the
       markers sent. "-" when the probe could not connect, found track_commit_timestamp off or
       commit-trigger.sql missing, or could not read the documents' heads; a note names why. A
-      lookup that fails counts as a marker not found, with no note. The max is "-" too where no
+      lookup error leaves the marker pending without a note. It counts as missing only if no lookup
+      succeeds before the probe stops trying. The max is "-" too where no
       marker was measured. [ms, then count; editors.durable_ms,
       editors.markers_found, editors.markers, editors.durable_note]
   connects / connect failures: The connections opened, then the connection attempts that failed,

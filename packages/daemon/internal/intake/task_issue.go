@@ -1116,10 +1116,11 @@ func (c *Consumers) taskStreamSequenceMissing(ctx context.Context, first, last u
 	if state.FirstSeq > first {
 		return true, nil
 	}
+	// A subject filter skips stored messages. Only missing stream sequences require a roster read.
 	if state.NumDeleted == 0 {
 		return false, nil
 	}
-	info, err := readNotificationStreamInfo(ctx, stream, jetstream.WithDeletedDetails(true))
+	info, err := stream.Info(ctx, jetstream.WithDeletedDetails(true))
 	if err != nil {
 		return false, err
 	}
