@@ -1368,11 +1368,21 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 		return took
 	}
 	const added = 1000
+	newest := 1
 	requireNoMoreWork(t, slices.Sorted(maps.Keys(want)), 0, read, func() {
 		t.Helper()
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			exec(unaskedOwners, "OTHER", added, from)
-			exec(askedOnEachIssue, "OTHER", from)
+			first, last := newest+1, newest+added
+			newest = last
+			keys := fmt.Sprintf(`array(select 'OTHER-' || n from generate_series(%d, %d) n)`, first, last)
+			runCutBulk(t, database, fmt.Sprintf("write the issues OTHER-%d to OTHER-%d, their documents and asks", first, last), slices.Concat(
+				[]cutBulkStatement{{`alter table artifacts disable trigger artifacts_scope_marks`, nil}},
+				cutBulkInsert(cutBulkStatement{unaskedOwners, []any{"OTHER", first, last, from}}, keys),
+				[]cutBulkStatement{
+					{`alter table artifacts enable trigger artifacts_scope_marks`, nil},
+					{`select issue_resolved_recompute(` + keys + `, false)`, nil},
+					{askedOnEachIssue, []any{"OTHER", from}},
+				}))
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
