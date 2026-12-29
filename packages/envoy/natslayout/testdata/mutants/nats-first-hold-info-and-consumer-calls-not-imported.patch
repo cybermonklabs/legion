@@ -3,7 +3,7 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/service-topology
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -222,7 +222,10 @@
+@@ -252,7 +252,10 @@
  	deliveries, bodies, routes := intakeStores()
  
  	if step == StepFirstHold {
