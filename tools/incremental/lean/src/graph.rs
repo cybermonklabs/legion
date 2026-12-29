@@ -5,6 +5,7 @@ use incremental::{Error, Result};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// The option with which Lean reports each read of a clock.
 const STRICT: &str = "usage.strict";
@@ -53,6 +54,8 @@ pub struct Graph {
     /// The places of all, each after those that it imports.
     pub order: Vec<usize>,
     names: HashMap<String, usize>,
+    /// What the compile of each loads, once somebody asked.
+    pub(crate) loads: OnceLock<crate::native::Loads>,
 }
 
 /// What the starts of sources say, by the SHA-256 of the source, kept in a file.
@@ -133,7 +136,7 @@ impl Graph {
         };
         let looks = side_by_side(project.modules.len(), look);
         let mut headers = Headers::open(cache, project);
-        let mut graph = Self { nodes: Vec::new(), order: Vec::new(), names: HashMap::new() };
+        let mut graph = Self { nodes: Vec::new(), order: Vec::new(), names: HashMap::new(), loads: OnceLock::new() };
         let mut is_met = vec![false; project.modules.len()];
         let mut open: Vec<usize> = Vec::new();
         for target in &project.targets {
@@ -252,6 +255,15 @@ impl Graph {
     /// The place of the module with this name.
     pub fn node(&self, name: &str) -> Option<usize> {
         self.names.get(name).copied()
+    }
+
+    /// The graph of these modules, for a test.
+    #[cfg(test)]
+    pub(crate) fn of(nodes: Vec<Node>) -> Self {
+        let names = nodes.iter().enumerate().map(|(at, node)| (node.name.clone(), at)).collect();
+        let mut graph = Self { nodes, order: Vec::new(), names, loads: OnceLock::new() };
+        graph.order = graph.in_order().expect("no module imports itself");
+        graph
     }
 
     fn in_order(&self) -> Result<Vec<usize>> {

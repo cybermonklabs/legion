@@ -1,6 +1,7 @@
 //! What Lake knows of a project. `lakeside`, a small program in Lean, loads the project as `lake` does and says it once for each
 //! run (`programs/lakeside.lean`). It also reads the imports of a source, by Lean's own reader.
 
+use crate::toolchain::Files;
 use incremental::{Error, On, Result};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -45,7 +46,7 @@ pub struct Header {
 }
 
 /// A library, with what all its modules share.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[allow(missing_docs)]
 pub struct Lib {
     pub package: String,
@@ -77,7 +78,7 @@ pub struct Lib {
 }
 
 /// A module that a build could reach.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[allow(missing_docs)]
 pub struct Module {
     pub name: String,
@@ -145,6 +146,7 @@ struct Loaded {
     runtime_digest: Option<String>,
     runtime_stamps: Option<PathBuf>,
     toolchain_digest: String,
+    toolchain_files: String,
     toolchain_graph: PathBuf,
     toolchain_graph_sha256: String,
     places: Vec<(String, String)>,
@@ -175,6 +177,8 @@ pub struct Project {
     pub runtime_stamps: Option<PathBuf>,
     /// The digest of all that the toolchain has.
     pub toolchain_digest: String,
+    /// Its files.
+    pub toolchain_files: Files,
     /// The toolchain's modules.
     pub toolchain: Vec<OfToolchain>,
     /// Directories of outputs by a name, from the root.
@@ -292,6 +296,7 @@ impl Project {
         let names = of.modules.iter().enumerate().map(|(at, module)| (module.name.clone(), at)).collect();
         Ok(Self {
             toolchain: toolchain(&of.toolchain_graph, &of.toolchain_graph_sha256)?,
+            toolchain_files: Files::read(&of.sysroot, &of.toolchain_files)?,
             root: of.root,
             lean: of.lean,
             sysroot: of.sysroot,

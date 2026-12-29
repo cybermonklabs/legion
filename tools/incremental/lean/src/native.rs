@@ -9,7 +9,7 @@
 mod cc;
 
 use crate::graph::{Graph, Node};
-use crate::project::{Header, Project, sha256};
+use crate::project::{self, Header, Module, Project, sha256};
 use incremental::message::{Asked, Output, Question};
 use incremental::place::Below;
 use incremental::{Error, Result};
@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -122,19 +123,27 @@ enum Kind {
     Library(usize),
 }
 
+/// What the compile of each node loads, in Lake's order, or why that is not known. Those that load the same share it.
+pub(crate) type Loads = Vec<std::result::Result<Arc<[Load]>, String>>;
+
 /// The project and its graph, as the steps see them.
 struct View<'a> {
-    project: &'a Project,
+    libs: &'a [project::Lib],
+    modules: &'a [Module],
     graph: &'a Graph,
 }
 
 impl<'a> View<'a> {
+    fn of(project: &'a Project, graph: &'a Graph) -> Self {
+        Self { libs: &project.libs, modules: &project.modules, graph }
+    }
+
     fn lib(&self, node: usize) -> Option<usize> {
-        self.graph.nodes[node].module.map(|module| self.project.modules[module].lib)
+        self.graph.nodes[node].module.map(|module| self.modules[module].lib)
     }
 
     fn native(&self, lib: usize) -> &'a Lib {
-        &self.project.libs[lib].native
+        &self.libs[lib].native
     }
 
     /// The imports of a module that are modules of the project, each once, in the order of its header (`Module.imports`).
@@ -164,7 +173,7 @@ impl<'a> View<'a> {
 
     /// The modules of a library (`LeanLib.recCollectLocalModules`, `localModules`): from each root, its imports in the
     /// library, each after its own.
-    fn modules(&self, lib: usize) -> std::result::Result<Vec<usize>, String> {
+    fn modules_of(&self, lib: usize) -> std::result::Result<Vec<usize>, String> {
         fn go(view: &View, lib: usize, at: usize, seen: &mut HashSet<usize>, out: &mut Vec<usize>) {
             if !seen.insert(at) {
                 return;
@@ -187,7 +196,7 @@ impl<'a> View<'a> {
 
     /// Through which libraries a module of `own` loads the code of `imports` (`Lake.importLibs`).
     fn import_libs(&self, own: Option<usize>, imports: &[usize], modules: bool, all: bool) -> Vec<Kind> {
-        let name = |lib: usize| self.project.libs[lib].name.as_str();
+        let name = |lib: usize| self.libs[lib].name.as_str();
         let mut seen: HashSet<&str> = HashSet::new();
         let mut out = Vec::new();
         for &import in imports {
@@ -215,10 +224,10 @@ impl<'a> View<'a> {
             Kind::Library(lib) => {
                 let mut seen: HashSet<usize> = HashSet::new();
                 let mut reached = Vec::new();
-                for module in self.modules(lib)? {
+                for module in self.modules_of(lib)? {
                     reached.extend(self.closure(module, &|_| true).into_iter().filter(|node| seen.insert(*node)));
                 }
-                let name = |lib: usize| self.project.libs[lib].name.clone();
+                let name = |lib: usize| self.libs[lib].name.clone();
                 let mut libs: HashSet<String> = HashSet::from([name(lib)]);
                 Ok(reached
                     .into_iter()
@@ -233,7 +242,7 @@ impl<'a> View<'a> {
     fn name(&self, kind: Kind) -> String {
         match kind {
             Kind::Module(node) => format!("{}:dynlib", self.graph.nodes[node].name),
-            Kind::Library(lib) => format!("{}:shared", self.project.libs[lib].name),
+            Kind::Library(lib) => format!("{}:shared", self.libs[lib].name),
         }
     }
 
@@ -241,8 +250,8 @@ impl<'a> View<'a> {
     fn file(&self, kind: Kind) -> (String, PathBuf, bool) {
         match kind {
             Kind::Module(node) => {
-                let module = &self.project.modules[self.graph.nodes[node].module.expect("a module of the project")];
-                let file = self.project.lib(module).lib_dir.join(format!("{}.so", module.dynlib));
+                let module = &self.modules[self.graph.nodes[node].module.expect("a module of the project")];
+                let file = self.libs[module.lib].lib_dir.join(format!("{}.so", module.dynlib));
                 (module.dynlib.clone(), file, true)
             }
             Kind::Library(lib) => {
@@ -261,7 +270,58 @@ impl<'a> View<'a> {
         } else {
             self.closure(node, &|other| self.lib(other).is_some_and(|lib| self.native(lib).should_precompile))
         };
-        let libs = self.import_libs(Some(lib), &imports, native.precompile_modules, native.precompile_imports);
+        self.loads(self.import_libs(Some(lib), &imports, native.precompile_modules, native.precompile_imports))
+    }
+
+    /// [`View::plan`] for each node, without a walk through all that it imports. The libraries that a module reaches are those
+    /// that its imports reach, in their order: all that a module imports is met with it, so what a later import adds is in the
+    /// order in which that one meets it.
+    fn plans(&self) -> Loads {
+        let nodes = &self.graph.nodes;
+        let is_any = |is: fn(&Lib) -> bool| self.libs.iter().any(|lib| is(&lib.native));
+        let nothing: Loads = vec![Ok(Arc::from([])); nodes.len()];
+        let (of_all, of_some) = (is_any(|lib| lib.precompile_imports), is_any(|lib| lib.should_precompile));
+        if !of_all && !of_some {
+            return nothing;
+        }
+        let all = if of_all { self.reached(&|_| true) } else { vec![Vec::new(); nodes.len()] };
+        let some = self.reached(&|lib| self.native(lib).should_precompile);
+        let mut known: HashMap<Vec<usize>, std::result::Result<Arc<[Load]>, String>> = HashMap::new();
+        let of = |(node, nothing)| {
+            let Some(own) = self.lib(node) else { return nothing };
+            let native = self.native(own);
+            let reached = if native.precompile_imports { &all[node] } else { &some[node] };
+            let is_own = |lib: &usize| self.libs[*lib].name == self.libs[own].name;
+            if native.precompile_modules && reached.iter().any(is_own) {
+                return self.plan(node).map(Arc::from);
+            }
+            let others: Vec<usize> = reached.iter().copied().filter(|lib| !is_own(lib)).collect();
+            let load = |libs: &Vec<usize>| self.loads(libs.iter().copied().map(Kind::Library).collect()).map(Arc::from);
+            known.entry(others).or_insert_with_key(load).clone()
+        };
+        nothing.into_iter().enumerate().map(of).collect()
+    }
+
+    /// The libraries for which `only` holds of all that each node imports, one for each name, in the order in which Lake first
+    /// meets a module of each ([`View::closure`]).
+    fn reached(&self, only: &dyn Fn(usize) -> bool) -> Vec<Vec<usize>> {
+        let mut reached: Vec<Vec<usize>> = vec![Vec::new(); self.graph.nodes.len()];
+        for node in self.graph.order.iter().copied().filter(|node| self.lib(*node).is_some()) {
+            let mut libs: Vec<usize> = Vec::new();
+            for import in self.imports(node) {
+                for lib in reached[import].iter().copied().chain(self.lib(import).filter(|lib| only(*lib))) {
+                    if !libs.iter().any(|other| self.libs[*other].name == self.libs[lib].name) {
+                        libs.push(lib);
+                    }
+                }
+            }
+            reached[node] = libs;
+        }
+        reached
+    }
+
+    /// What is loaded for these, in Lake's order: each library after those that it loads with it.
+    fn loads(&self, libs: Vec<Kind>) -> std::result::Result<Vec<Load>, String> {
         let mut seen: HashSet<String> = HashSet::new();
         let mut order = Vec::new();
         for kind in libs {
@@ -274,7 +334,7 @@ impl<'a> View<'a> {
                 Kind::Module(node) => self.lib(node).expect("a module of the project"),
             };
             if let Some(why) = &self.native(lib).unsupported {
-                let name = &self.project.libs[lib].name;
+                let name = &self.libs[lib].name;
                 return Err(format!("it loads the native code of {name}, which is not made here: {why}"));
             }
             let (_, file, plugin) = self.file(kind);
@@ -309,14 +369,14 @@ impl<'a> View<'a> {
 }
 
 /// What the compile of a module loads, in Lake's order, or why it is not known here.
-pub(crate) fn plan(project: &Project, graph: &Graph, node: usize) -> std::result::Result<Vec<Load>, String> {
-    View { project, graph }.plan(node)
+pub(crate) fn plan(project: &Project, graph: &Graph, node: usize) -> std::result::Result<Arc<[Load]>, String> {
+    graph.loads.get_or_init(|| View::of(project, graph).plans())[node].clone()
 }
 
 /// What the compile of the module `node` loads, in Lake's order. The compile of the module needs these steps. Where that
 /// is not known, it is nothing, and the compile fails with the reason ([`crate::compile`]).
-pub fn loads(project: &Project, graph: &Graph, node: usize) -> Vec<Load> {
-    plan(project, graph, node).unwrap_or_default()
+pub fn loads(project: &Project, graph: &Graph, node: usize) -> Arc<[Load]> {
+    plan(project, graph, node).unwrap_or_else(|_| Arc::from([]))
 }
 
 /// The files of a module's object: its `.c`, and the object.
@@ -328,18 +388,16 @@ fn object_files(project: &Project, module: usize) -> (PathBuf, PathBuf) {
 
 /// Every native step that a build of the graph has, each after those it needs.
 pub fn steps(project: &Project, graph: &Graph) -> Result<Vec<Step>> {
-    let view = View { project, graph };
+    let view = View::of(project, graph);
     let mut open: Vec<Kind> = Vec::new();
-    for node in (0..graph.nodes.len()).filter(|node| graph.nodes[*node].module.is_some()) {
-        if let Ok(loads) = view.plan(node) {
-            let kinds = loads.iter().filter_map(|load| {
-                let (name, kind) = load.step.rsplit_once(':')?;
-                match kind {
-                    "dynlib" => graph.node(name).map(Kind::Module),
-                    _ => project.libs.iter().position(|lib| lib.name == name).map(Kind::Library),
-                }
-            });
-            open.extend(kinds);
+    let mut is_met: HashSet<String> = HashSet::new();
+    for node in 0..graph.nodes.len() {
+        for load in loads(project, graph, node).iter().filter(|load| !is_met.contains(&load.step)).collect::<Vec<_>>() {
+            is_met.insert(load.step.clone());
+            open.extend(load.step.rsplit_once(':').and_then(|(name, kind)| match kind {
+                "dynlib" => graph.node(name).map(Kind::Module),
+                _ => project.libs.iter().position(|lib| lib.name == name).map(Kind::Library),
+            }));
         }
     }
     let mut seen: HashSet<Kind> = HashSet::new();
@@ -355,7 +413,7 @@ pub fn steps(project: &Project, graph: &Graph) -> Result<Vec<Step>> {
             Kind::Module(node) => {
                 (view.lib(node).expect("a module"), graph.nodes[node].module, Made::ModuleLib, vec![node])
             }
-            Kind::Library(lib) => (lib, None, Made::LibraryLib, view.modules(lib).map_err(Error::new)?),
+            Kind::Library(lib) => (lib, None, Made::LibraryLib, view.modules_of(lib).map_err(Error::new)?),
         };
         if view.native(lib).unsupported.is_some() {
             continue;
@@ -629,6 +687,9 @@ pub fn run(project: &Project, step: &Step) -> Result<Linked> {
     }
     std::fs::rename(&tmp, &step.output).map_err(|error| on(&step.output, error))?;
     incremental::clock::settle(std::slice::from_ref(&step.output));
+    if let Some(why) = project.toolchain_files.written() {
+        return Ok(Linked { failed: Some(why), took_ms: took(start), ..Linked::default() });
+    }
     let pkg = |name: &str| format!("{name} ");
     let (part, kind) = match step.made {
         Made::Object => ("c.o.export", pkg("ir")),
@@ -646,4 +707,65 @@ pub fn run(project: &Project, step: &Step) -> Result<Linked> {
         .map(Asked::Alone)
         .collect();
     Ok(Linked { failed: None, outputs, asked, took_ms: took(start) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::Edge;
+
+    /// Numbers that look like chance and are the same in each run.
+    struct Chance(u64);
+
+    impl Chance {
+        fn below(&mut self, count: usize) -> usize {
+            self.0 = self.0.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+            (self.0 >> 33) as usize % count
+        }
+    }
+
+    fn some_lib(chance: &mut Chance, at: usize) -> project::Lib {
+        let (precompile_modules, is_plugin) = (chance.below(3) == 0, chance.below(4) == 0);
+        let native = Lib {
+            precompile_modules,
+            is_plugin,
+            precompile_imports: chance.below(4) == 0,
+            should_precompile: precompile_modules || is_plugin,
+            lib_name: format!("lib{at}"),
+            shared_file: format!("lib{at}.so").into(),
+            unsupported: (chance.below(12) == 0).then(|| "a reason".to_owned()),
+            ..Lib::default()
+        };
+        // Two packages can have a library of one name.
+        project::Lib { name: format!("L{}", at % 4), native, ..project::Lib::default() }
+    }
+
+    fn some_node(chance: &mut Chance, at: usize) -> Node {
+        let edge = |node| Edge { node, all: false, public: true, meta: false };
+        let imports = (0..chance.below(4).min(at)).map(|_| edge(chance.below(at))).collect();
+        Node { name: format!("M{at}"), module: Some(at), imports, ..Node::default() }
+    }
+
+    /// For each node what [`View::plans`] says is what the walk through all its imports finds.
+    #[test]
+    fn what_each_loads_is_found_without_the_walk() {
+        let mut chance = Chance(1);
+        let (mut several, mut own, mut refused) = (0, 0, 0);
+        for _ in 0..3000 {
+            let libs: Vec<project::Lib> = (0..5).map(|at| some_lib(&mut chance, at)).collect();
+            let count = 2 + chance.below(12);
+            let module = |at| Module { lib: chance.below(5), dynlib: format!("M{at}"), ..Module::default() };
+            let modules: Vec<Module> = (0..count).map(module).collect();
+            let graph = Graph::of((0..count).map(|at| some_node(&mut chance, at)).collect());
+            let view = View { libs: &libs, modules: &modules, graph: &graph };
+            for (node, plan) in view.plans().into_iter().enumerate() {
+                let walked = view.plan(node);
+                several += usize::from(walked.as_ref().is_ok_and(|loads| loads.len() > 1));
+                own += usize::from(walked.iter().flatten().any(|load| load.step.ends_with(":dynlib")));
+                refused += usize::from(walked.is_err());
+                assert_eq!(plan.map(|loads| loads.to_vec()), walked, "M{node}");
+            }
+        }
+        assert!(several > 1000 && own > 1000 && refused > 1000, "{several}, {own}, {refused}");
+    }
 }

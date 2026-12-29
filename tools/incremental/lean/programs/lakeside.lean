@@ -229,6 +229,28 @@ def modulesOf (ws : Workspace) (named : Array Lake.Module) : IO (Array Lake.Modu
         out := out.push m
   return out
 
+/-- The manifest of the toolchain at `root`, and the stamp of each of its files (`Toolchain.verifiedLines`). It fails where a
+file is not the one that the manifest lists.
+
+As with Lake, a file is that one while it has the stamp that it had when all files were compared with the manifest. Lake stops
+to reuse results where another file with the same bytes took the place of one, until somebody runs `lean --verify-toolchain`.
+This compares all files again then, and keeps their new stamps below `dir`, so that it does so once. -/
+def admitted (root dir : FilePath) : IO (Toolchain.Manifest × String) := do
+  let run (args : IO.Process.SpawnArgs) : IO IO.Process.Output := IO.Process.output {args with stdin := .null}
+  if let .ok pin ← Toolchain.admitPinned root dir run then return (pin.manifest, pin.text)
+  let real := (← (IO.FS.realPath root).toBaseIO).toOption.getD root
+  let stamps := dir / s!"{hash real.toString}.again"
+  if let .ok text ← (IO.FS.readFile stamps).toBaseIO then
+    if let .ok man ← Toolchain.admitText root stamps text then return (man, text)
+  let orStop {α : Type} : Except (FilePath × String) α → IO α
+    | .ok a => return a
+    | .error (file, why) => throw <| IO.userError s!"the toolchain is not the one that its manifest lists: {file}: {why}"
+  let lines ← orStop (← Toolchain.verifiedLines root run)
+  IO.FS.createDirAll dir
+  Toolchain.writeVerified lines stamps
+  let text := "\n".intercalate lines.toList ++ "\n"
+  return (← orStop (← Toolchain.admitText root stamps text), text)
+
 /-- The reply to `load`. -/
 def load (cache : FilePath) : IO Json := do
   let dir ← IO.currentDir
@@ -248,8 +270,8 @@ def load (cache : FilePath) : IO Json := do
   let stamps := ws.root.buildDir / "leanplug" / "runtime.stamps"
   IO.FS.createDirAll (ws.root.buildDir / "leanplug")
   let runtime ← BaseIO.asTask (prio := .dedicated) (measureRuntime lean.lean env stamps)
-  let man ← ofExcept "the toolchain's manifest" <| ← Toolchain.readManifest lean.sysroot
-  let some compilerDigest := Sha256.ofHex? (← ofExcept "the compiler's digest" <| ← Toolchain.readCompilerDigest lean.sysroot)
+  let (man, files) ← admitted lean.sysroot (cache / "toolchain-verified")
+  let some compilerDigest := Sha256.ofHex? man.digest
     | throw <| IO.userError "the compiler's digest is no SHA-256"
   let runtimeDigest := (← IO.wait runtime).bind Sha256.ofHex?
   let facts : Facts := {
@@ -322,7 +344,7 @@ def load (cache : FilePath) : IO Json := do
     ("compiler_digest", toJson compilerDigest.hex), ("core_contrib_digest", toJson facts.coreContribDigest.hex),
     ("runtime_digest", toJson (runtimeDigest.map (·.hex))),
     ("runtime_stamps", toJson (if ← stamps.pathExists then some stamps.toString else none)),
-    ("toolchain_digest", toJson toolchain.hex), ("toolchain_graph", toJson graph.toString),
+    ("toolchain_digest", toJson toolchain.hex), ("toolchain_files", toJson files), ("toolchain_graph", toJson graph.toString),
     ("toolchain_graph_sha256", toJson graphSha), ("places", Json.arr places),
     ("targets", toJson (named.map (·.name.toString))), ("others", toJson others), ("programs", Json.arr programs),
     ("claims", Json.arr claims), ("libs", Json.arr libs), ("modules", Json.arr mods), ("native", ← toolsOf lean)]

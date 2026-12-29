@@ -162,6 +162,9 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, more: &[&str]) -> 
         }
     }
     incremental::clock::settle(&placed);
+    if let Some(why) = project.toolchain_files.written() {
+        return Ok(Compiled::failed(why, start));
+    }
     Ok(Compiled { failed: None, outputs, asked, keys, missing, took_ms: millis(start) })
 }
 
@@ -177,10 +180,10 @@ fn loaded(
     node: usize,
 ) -> std::result::Result<Vec<(crate::native::Load, String)>, String> {
     let mut libs = Vec::new();
-    for load in crate::native::plan(project, graph, node)? {
+    for load in crate::native::plan(project, graph, node)?.iter() {
         let bytes =
             std::fs::read(&load.file).map_err(|_| format!("it loads {}, which is not there", load.file.display()))?;
-        libs.push((load, sha256(&bytes)));
+        libs.push((load.clone(), sha256(&bytes)));
     }
     Ok(libs)
 }

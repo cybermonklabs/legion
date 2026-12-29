@@ -78,7 +78,7 @@ struct Shared {
     steps: Vec<Step>,
     step_of: HashMap<String, usize>,
     /// What the compile of a module loads, where it loads something.
-    loads: HashMap<usize, Vec<Load>>,
+    loads: HashMap<usize, Arc<[Load]>>,
     /// See [`lists::led_by_meta`].
     is_led: Vec<bool>,
     heads: Mutex<Heads>,
@@ -124,7 +124,7 @@ impl Shared {
         for (at, node) in nodes.iter().enumerate().filter(|(_, node)| node.module.is_some()) {
             let needs = node.imports.iter().filter(|edge| nodes[edge.node].module.is_some());
             let mut needs: Vec<String> = needs.map(|edge| nodes[edge.node].name.clone()).collect();
-            needs.extend(self.loads.get(&at).into_iter().flatten().map(|load| load.step.clone()));
+            needs.extend(self.loads.get(&at).into_iter().flat_map(|loads| loads.iter()).map(|load| load.step.clone()));
             needs.sort_unstable();
             needs.dedup();
             let list = self.list_of(at);
@@ -288,7 +288,7 @@ impl Shared {
         ran.ended = Ended::Done;
         ran.outputs = compiled.outputs;
         ran.asked = compiled.asked;
-        let loads = self.loads.get(&node).into_iter().flatten();
+        let loads = self.loads.get(&node).into_iter().flat_map(|loads| loads.iter());
         ran.asked.extend(loads.map(|load| Asked::Alone(Question::Output(load.step.clone(), "so".to_owned()))));
         ran.asked.push(Asked::Got(own("inputs", name), self.inputs(node).map_or(Answer::Unknown, Answer::Found)));
         ran.asked.push(Asked::Got(own("below", name), Self::below_text(&below[0])));
