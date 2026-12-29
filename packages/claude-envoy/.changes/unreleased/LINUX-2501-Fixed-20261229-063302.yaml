@@ -6,7 +6,9 @@ body: |-
   command wakes, one that reads a message after its run ended, and one that a person resumes from
   its transcript view. Before, it kept showing its old end, and could leave the list while it
   worked. A host that starts while such a subagent works shows it as incomplete until it works
-  again.
+  again. A task that a Claude Code subagent creates or updates now shows in the to-do list at
+  once, in the order in which the task calls of the main agent and its subagents happened; before,
+  it showed only when the main agent read the list again with TaskList.
 time: 2026-12-29T06:33:02Z
 custom:
   Issue: LINUX-2501

@@ -9,9 +9,8 @@ body: |-
   `[tools.update_plan] enabled = true`, which Legion does not set, and in Code Mode a plan leaves no
   structured record in the rollout; Claude Code offers its task tools only on Opus 4.7, Sonnet 4.6,
   Haiku 4.5 and earlier models, unless the session opts in. Where a list shows, a Claude Code
-  session's comes from its task tools or TodoWrite, and a task that a Claude Code subagent creates
-  or closes does not show until the main agent reads the list again with TaskList; a Codex session's
-  comes from `update_plan`. A subagent that started before the host started and has no recorded end
+  session's comes from its task tools or TodoWrite; a Codex session's comes from `update_plan`. A
+  subagent that started before the host started and has no recorded end
   shows as incomplete. Except as the limit below says, an interrupted, stopped or denied subagent,
   and one still running when the host stops, shows as incomplete, a Codex subagent whose turn errors
   shows as failed, and a subagent that SendMessage resumes after its end, or that followup_task or

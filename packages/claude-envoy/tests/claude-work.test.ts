@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { AgentStreamPlanEntry, AgentStreamSubagent } from "@legion/contracts"
+import { WORK_ROWS_MAX } from "../src/agent-work"
 import { ClaudeWork } from "../src/claude-work"
 
 type Row = Record<string, unknown>
@@ -29,6 +30,9 @@ const stopAllOneEnded = rows("work-2.1.311-stop-all-one-ended.jsonl")
 const woken = rows("work-2.1.311-child-woken.jsonl")
 const WOKEN_AGENT = "af439b32268b713ea"
 const wokenChild = rows(`work-2.1.311-child-woken/subagents/agent-${WOKEN_AGENT}.jsonl`)
+const childTasks = rows("work-2.1.311-child-tasks.jsonl")
+const TASKS_AGENT = "a4f1b70b257f4214a"
+const childTasksChild = rows(`work-2.1.311-child-tasks/subagents/agent-${TASKS_AGENT}.jsonl`)
 
 const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
 const BEFORE_ROWS = at("21:00:00.000")
@@ -41,6 +45,7 @@ interface Shown {
 
 interface View {
   readonly shown: Shown[]
+  readonly warnings: string[]
   readonly work: ClaudeWork
   feed(fed: readonly Row[]): void
   last(): Shown
@@ -48,12 +53,15 @@ interface View {
 
 function watching(startedAt: number): View {
   const shown: Shown[] = []
+  const warnings: string[] = []
   const work = new ClaudeWork({
     publish: (plan, subagents) => void shown.push({ plan, subagents }),
     startedAt,
+    warn: (text) => void warnings.push(text),
   })
   return {
     shown,
+    warnings,
     work,
     feed(fed: readonly Row[]): void {
       for (const row of fed) work.row(row)
@@ -207,6 +215,13 @@ test("a prompt after a finished task list clears it, and later tasks start a new
   expect(view.last().plan).toEqual([])
   view.feed(created("4", "Plan the next step", "21:25:01.000"))
   expect(view.last().plan).toEqual([{ content: "Plan the next step", status: "pending" }])
+})
+
+test("a prompt that the main transcript stamps earlier than the row before it still follows that row", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(tasks)
+  view.work.row(prompt("next", "21:24:18.400"))
+  expect(view.last().plan).toEqual([])
 })
 
 test("a prompt while a task is open keeps the whole list", () => {
@@ -772,14 +787,24 @@ test("a queued notice that Claude Code removes counts as delivered, so its row l
   expect(view.last().subagents).toEqual([])
 })
 
-function wokenRows(): { readonly child: boolean; readonly row: Row; readonly time: number }[] {
+interface Fed {
+  readonly child: boolean
+  readonly row: Row
+  readonly time: number
+}
+
+function merged(main: readonly Row[], child: readonly Row[]): Fed[] {
   const time = (row: Row): number => Date.parse(String(row["timestamp"] ?? ""))
   return [
-    ...woken.map((row) => ({ child: false, row, time: time(row) })),
-    ...wokenChild.map((row) => ({ child: true, row, time: time(row) })),
+    ...main.map((row) => ({ child: false, row, time: time(row) })),
+    ...child.map((row) => ({ child: true, row, time: time(row) })),
   ]
     .filter(({ time }) => Number.isFinite(time))
     .sort((one, other) => one.time - other.time)
+}
+
+function wokenRows(): Fed[] {
+  return merged(woken, wokenChild)
 }
 
 function feedWoken(
@@ -941,4 +966,221 @@ test("a local command such as /context or /model runs no turn, so an ended subag
   older.work.row(untagged)
   expect(older.last().plan).toEqual([])
   expect(older.last().subagents).toEqual([])
+})
+
+const LINES = "Count the lines"
+const PLANNED: readonly AgentStreamPlanEntry[] = [
+  { content: READ, status: "in_progress" },
+  { content: LINES, status: "pending" },
+]
+const SUBAGENT_DONE: readonly AgentStreamPlanEntry[] = [
+  { content: READ, status: "completed" },
+  { content: LINES, status: "pending" },
+  { content: WRITE, status: "pending" },
+]
+const SUMMARY_STARTED: readonly AgentStreamPlanEntry[] = [
+  { content: READ, status: "completed" },
+  { content: LINES, status: "pending" },
+  { content: WRITE, status: "in_progress" },
+]
+
+function statusSet(id: string, status: string, time: string): Row[] {
+  const call = childTasks.find((row) => row["type"] === "assistant" && says(row, '"TaskUpdate"'))
+  const result = childTasks.find(
+    (row) => fields(row["toolUseResult"])?.["statusChange"] !== undefined,
+  )
+  const toolUseId = `toolu_status_${id}`
+  return [
+    {
+      ...call,
+      message: {
+        content: [
+          { id: toolUseId, input: { status, taskId: id }, name: "TaskUpdate", type: "tool_use" },
+        ],
+        id: `msg_status_${id}`,
+        role: "assistant",
+      },
+      timestamp: `2026-12-28T${time}Z`,
+    },
+    {
+      ...result,
+      message: {
+        content: [
+          { content: `Updated task #${id} status`, tool_use_id: toolUseId, type: "tool_result" },
+        ],
+        role: "user",
+      },
+      timestamp: `2026-12-28T${time}Z`,
+      toolUseResult: { success: true, taskId: id, updatedFields: ["status"] },
+    },
+  ]
+}
+
+function answeredAs(toolUseId: string, answer: string): Row[] {
+  return childTasksChild.map((row) =>
+    says(row, `"tool_use_id":"${toolUseId}"`)
+      ? {
+          ...row,
+          message: {
+            content: [{ content: answer, tool_use_id: toolUseId, type: "tool_result" }],
+            role: "user",
+          },
+        }
+      : row,
+  )
+}
+
+test("a task that a Claude Code subagent creates or updates shows in the to-do list in the order its result rows were written", () => {
+  const view = watching(BEFORE_ROWS)
+  for (const { child, row } of merged(childTasks, childTasksChild)) {
+    if (child) view.work.child(TASKS_AGENT, row)
+    else view.work.row(row)
+  }
+  expect(plans(view.shown)).toEqual([
+    [{ content: READ, status: "pending" }],
+    [
+      { content: READ, status: "pending" },
+      { content: LINES, status: "pending" },
+    ],
+    PLANNED,
+    [
+      { content: READ, status: "completed" },
+      { content: LINES, status: "pending" },
+    ],
+    SUBAGENT_DONE,
+  ])
+  expect(view.warnings).toEqual([])
+})
+
+test("a Claude Code host shows the tasks a subagent created or closed before the main agent's next TaskList", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(resultOf(childTasks, "toolu_msg_005_0"))
+  expect(view.work.followed()).toEqual([TASKS_AGENT])
+  expect(view.last().plan).toEqual(PLANNED)
+  const { subagents } = view.last()
+  for (const row of childTasksChild) view.work.child(TASKS_AGENT, row)
+  expect(view.last().plan).toEqual(SUBAGENT_DONE)
+  expect(view.last().subagents).toEqual(subagents)
+})
+
+test("a subagent's own Agent and TodoWrite calls change neither list", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(resultOf(childTasks, "toolu_msg_005_0"))
+  for (const row of childTasksChild) view.work.child(TASKS_AGENT, row)
+  const before = view.last()
+  const call = childTasksChild.find((row) => row["type"] === "assistant" && says(row, "TaskCreate"))
+  const result = resultOf(childTasksChild, "toolu_msg_008_0").at(-1)
+  view.work.child(TASKS_AGENT, {
+    ...call,
+    message: {
+      content: [
+        {
+          id: "toolu_child_agent",
+          input: { description: "Grandchild", prompt: "go", subagent_type: "general-purpose" },
+          name: "Agent",
+          type: "tool_use",
+        },
+        { id: "toolu_child_todos", input: { todos: [] }, name: "TodoWrite", type: "tool_use" },
+      ],
+      id: "msg_child_calls",
+      role: "assistant",
+    },
+    timestamp: "2026-12-28T23:35:51.300Z",
+  })
+  view.work.child(TASKS_AGENT, {
+    ...result,
+    message: {
+      content: [
+        { content: "Todos changed", tool_use_id: "toolu_child_todos", type: "tool_result" },
+      ],
+      role: "user",
+    },
+    timestamp: "2026-12-28T23:35:51.310Z",
+    toolUseResult: { newTodos: [{ content: "Own step", status: "in_progress" }], oldTodos: [] },
+  })
+  expect(view.last()).toEqual(before)
+})
+
+test("a subagent's task call that the host reads after later calls of the main agent applies at the time of its result", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed([...childTasks, ...statusSet("3", "in_progress", "23:35:51.420")])
+  expect(view.last().plan).toEqual(SUMMARY_STARTED)
+  for (const row of childTasksChild) view.work.child(TASKS_AGENT, row)
+  expect(view.last().plan).toEqual(SUMMARY_STARTED)
+})
+
+test("a task a subagent created comes before one the main agent created after it, also when the host reads the subagent late, with or without a TaskList before both", () => {
+  const listCall = childTasks.find((row) => row["type"] === "assistant" && says(row, '"TaskList"'))
+  const listAnswer = resultOf(childTasks, "toolu_msg_010_0").at(-1)
+  const listed: Row[] = [
+    { ...listCall, timestamp: "2026-12-28T23:35:51.000Z" },
+    {
+      ...listAnswer,
+      timestamp: "2026-12-28T23:35:51.001Z",
+      toolUseResult: {
+        tasks: [
+          { blockedBy: [], id: "1", status: "in_progress", subject: READ },
+          { blockedBy: [], id: "2", status: "pending", subject: LINES },
+        ],
+      },
+    },
+  ]
+  for (const between of [[], listed]) {
+    const view = watching(BEFORE_ROWS)
+    view.feed([
+      ...resultOf(childTasks, "toolu_msg_004_0"),
+      ...between,
+      ...created("4", "Check the count", "23:35:51.300"),
+    ])
+    for (const row of childTasksChild) view.work.child(TASKS_AGENT, row)
+    expect(view.last().plan).toEqual([
+      ...SUBAGENT_DONE,
+      { content: "Check the count", status: "pending" },
+    ])
+  }
+})
+
+test("a subagent's task call older than the steps the to-do list keeps changes nothing", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed([...childTasks, ...statusSet("3", "in_progress", "23:35:51.420")])
+  for (let index = 0; index < WORK_ROWS_MAX; index += 1) {
+    view.work.row(prompt(`next ${index}`, `23:36:00.${String(index).padStart(3, "0")}`))
+  }
+  expect(view.last().plan).toEqual(SUMMARY_STARTED)
+  for (const row of childTasksChild) view.work.child(TASKS_AGENT, row)
+  expect(view.last().plan).toEqual(SUMMARY_STARTED)
+})
+
+test("a TaskCreate answer in a subagent's transcript that does not read `Task #N created successfully: <subject>` adds nothing and warns once", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(resultOf(childTasks, "toolu_msg_005_0"))
+  for (const answer of [
+    "Task #three created successfully: Write the summary",
+    "Not saved. Task #3 created successfully: Write the summary",
+    "Task #3 created successfully: Write the summary\nTask #4 created successfully: Again",
+    "Task #3 created: Write the summary",
+  ]) {
+    for (const row of answeredAs("toolu_msg_008_0", answer)) view.work.child(TASKS_AGENT, row)
+  }
+  expect(view.last().plan).toEqual([
+    { content: READ, status: "completed" },
+    { content: LINES, status: "pending" },
+  ])
+  expect(view.warnings).toHaveLength(1)
+  expect(view.warnings[0]).toContain("TaskCreate")
+})
+
+test("a TaskUpdate answer in a subagent's transcript that does not read `Updated task #N <fields>` changes nothing and warns once", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(resultOf(childTasks, "toolu_msg_005_0"))
+  for (const answer of [
+    "Updated task #one status",
+    "Not saved. Updated task #1 status",
+    "Updated task #1",
+  ]) {
+    for (const row of answeredAs("toolu_msg_007_0", answer)) view.work.child(TASKS_AGENT, row)
+  }
+  expect(view.last().plan).toEqual([...PLANNED, { content: WRITE, status: "pending" }])
+  expect(view.warnings).toHaveLength(1)
+  expect(view.warnings[0]).toContain("TaskUpdate")
 })

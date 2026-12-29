@@ -154,7 +154,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     publisher.setPlan(framesSubject(), plan)
     publisher.setSubagents(framesSubject(), subagents)
   })
-  const work = new ClaudeWork({ publish: hold.publish, startedAt: now() })
+  const work = new ClaudeWork({ publish: hold.publish, startedAt: now(), warn })
   work.publish()
   let children: ChildFollowers | undefined
   const followChildren = (): void => {
