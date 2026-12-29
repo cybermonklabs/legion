@@ -400,3 +400,28 @@ func TestAFoldAnswersAHiddenTargetLikeAnAbsentOne(t *testing.T) {
 		})
 	}
 }
+
+func TestAFoldRefusesATargetCreatedAfterItsFirstRead(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	parent := newFoldParentAtTesting(t, rig, childStatusArchitect)
+	child := rig.issue(t, nil, parent, "testing")
+	unborn := nextIssueKey(t, rig.database, brokerTestProject)
+	served, handler, _ := oneConnectionServerOn(t, rig.served.deps, rig.database.Pool.Config())
+	served.afterIssueLoad = func(context.Context, string) {
+		created := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": brokerTestProject, "title": "Receiving work", "force": true})
+		if key := decodeBody[model.Issue](t, created).Key; key != unborn {
+			t.Errorf("the project's next issue is %q (%d %s), want %s", key, created.Code, created.Body, unborn)
+		}
+	}
+	caller := newBrokerCaller(t)
+	answer := liveNamedToken(caller.jkt)
+	answer.Session = childStatusArchitect
+	token := "token." + caller.jkt
+	rig.broker.Says(token, answer)
+	fold := caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, token, map[string]any{
+		"status": "done", "folded_into": unborn, "fold_reason": "The other issue holds the work.",
+		"expected_sequence": issueLastSeq(t, rig.database, child),
+	})
+	requireRefused(t, <-startResultRequest(handler, fold), http.StatusBadRequest, "INVALID_ISSUE")
+}

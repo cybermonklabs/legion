@@ -47,6 +47,15 @@ func (rig taskWorkflowRig) cancelThroughParent(t *testing.T, status string) (can
 	return cancel, reopen
 }
 
+// firstLaunch confirms the attempt's launch 1, with the attempt's id as the binding.
+func (rig taskWorkflowRig) firstLaunch(t *testing.T, attempt, team string, daemon, worker tourCaller) *httptest.ResponseRecorder {
+	t.Helper()
+	return rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, daemon, map[string]any{
+		"team_run": team, "session": worker.Token, "binding_id": attempt, "agent_key": worker.Token,
+		"readiness_revision": rig.launchRevision(t, attempt),
+	})
+}
+
 func TestAReopenAfterACancelLaunchesOnlyAnAttemptGrantedSince(t *testing.T) {
 	t.Parallel()
 	rig := newTaskWorkflowRig(t)
@@ -54,18 +63,11 @@ func TestAReopenAfterACancelLaunchesOnlyAnAttemptGrantedSince(t *testing.T) {
 	wantStatus(t, "move the work to testing", rig.call(t, http.MethodPatch, "", tourPerson("alice"), map[string]any{"status": "testing"}), http.StatusOK)
 	cancel, reopen := rig.cancelThroughParent(t, "testing")
 	team := uuid.NewString()
-	launch := func(attempt, session string) *httptest.ResponseRecorder {
-		t.Helper()
-		return rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, rig.daemon, map[string]any{
-			"team_run": team, "session": rig.worker(t, session).Token, "binding_id": uuid.NewString(),
-			"readiness_revision": rig.launchRevision(t, attempt),
-		})
-	}
 	before := rig.take(t, "work", team)
 	cancel()
 	reopen()
 
-	requireRefused(t, launch(before, "session-granted-before-the-cancel"), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	requireRefused(t, rig.firstLaunch(t, before, team, rig.daemon, rig.worker(t, "session-granted-before-the-cancel")), http.StatusConflict, "RUN_REPORT_CONFLICT")
 
 	release := uuid.NewString()
 	wantStatus(t, "release the attempt granted before the cancel", rig.call(t, http.MethodPost, "/tasks/work/release/close", rig.daemon,
@@ -74,7 +76,7 @@ func TestAReopenAfterACancelLaunchesOnlyAnAttemptGrantedSince(t *testing.T) {
 		"team_run": team, "release_id": release, "ended": []workflowstore.LaunchEnd{},
 	}), http.StatusOK)
 	wantStatus(t, "launch the attempt granted after the reopen",
-		launch(rig.take(t, "work", team), "session-granted-after-the-reopen"), http.StatusOK)
+		rig.firstLaunch(t, rig.take(t, "work", team), team, rig.daemon, rig.worker(t, "session-granted-after-the-reopen")), http.StatusOK)
 }
 
 func TestARetryGrantedToACancelledTeamDoesNotLaunchAfterTheReopen(t *testing.T) {
@@ -84,21 +86,14 @@ func TestARetryGrantedToACancelledTeamDoesNotLaunchAfterTheReopen(t *testing.T) 
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 	taker, team := activeTaskTeam(t, source.routeTour)
 	cancel, reopen := taker.cancelThroughParent(t, "in_progress")
-	confirm := func(attempt, team string, daemon, worker tourCaller) *httptest.ResponseRecorder {
-		t.Helper()
-		return source.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, daemon, map[string]any{
-			"team_run": team, "session": worker.Token, "binding_id": attempt, "agent_key": worker.Token,
-			"readiness_revision": source.launchRevision(t, attempt),
-		})
-	}
 	work := decodeBody[taskTakeResult](t, wantStatus(t, "take the work for the outside team", source.call(t, http.MethodPost, "/tasks/work/take",
 		taker.daemon, outsideTaskTakeBody(taker.issue.Key, team, source.revision(t, "work"), settlementRepo, "implementer")), http.StatusOK)).Attempt
 	worker := taker.worker(t, "session-cancelled-team-worker")
-	wantStatus(t, "launch the work", confirm(work, team, taker.daemon, worker), http.StatusOK)
+	wantStatus(t, "launch the work", source.firstLaunch(t, work, team, taker.daemon, worker), http.StatusOK)
 	source.reportFor(t, work, work, worker, report.Facts{Summary: "Produced the input", Commit: taskWorkflowHead, Body: "{}"})
 	review := source.take(t, "review", source.team)
 	reviewer := source.worker(t, "session-source-reviewer")
-	wantStatus(t, "launch the source team's review", confirm(review, source.team, source.daemon, reviewer), http.StatusOK)
+	wantStatus(t, "launch the source team's review", source.firstLaunch(t, review, source.team, source.daemon, reviewer), http.StatusOK)
 
 	cancel()
 	source.reportFor(t, review, review, reviewer,
@@ -109,5 +104,5 @@ func TestARetryGrantedToACancelledTeamDoesNotLaunchAfterTheReopen(t *testing.T) 
 		t.Fatalf("the failed review left %+v, want a retry for the cancelled team", retry)
 	}
 	reopen()
-	requireRefused(t, confirm(retry.ID, team, taker.daemon, taker.worker(t, "session-late-retry")), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	requireRefused(t, source.firstLaunch(t, retry.ID, team, taker.daemon, taker.worker(t, "session-late-retry")), http.StatusConflict, "RUN_REPORT_CONFLICT")
 }
