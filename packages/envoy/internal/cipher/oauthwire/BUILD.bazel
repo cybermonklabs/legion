@@ -28,6 +28,7 @@ go_test(
         "oauthwire_test.go",
         "principal_test.go",
         "projects_test.go",
+        "session_path_test.go",
         "sha256_test.go",
         "valid_for_test.go",
     ],
