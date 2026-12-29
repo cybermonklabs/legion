@@ -543,7 +543,10 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 	}
 	if evidence {
 		// As the bot judges the run (mergebot.StagingConfig.JudgeRun), a job beside the single job
-		// that is not exempt and failed or was cancelled makes the run red.
+		// that is not exempt and failed or was cancelled makes the run red. The bot also reads the
+		// run's own conclusion, whichever job set it, the exempt job too
+		// (mergebot.Bot.tryStagingTransition): a completed run that failed is red, and a run that
+		// did not pass is never green.
 		var besideRed, besideFailed *job
 		for i := range r.Jobs {
 			j := &r.Jobs[i]
@@ -560,12 +563,17 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		}
 		concluded := cmp.Or(ci.Conclusion, ci.Status)
 		class := cievidence.Conclusion(ci.Conclusion).Class()
+		run := cmp.Or(r.Run.Conclusion, r.Run.Status)
+		runClass := cievidence.Conclusion(r.Run.Conclusion).Class()
+		runFailed := ended && runClass == cievidence.ClassFail
 		switch {
 		case mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed && class != cievidence.ClassPass:
 			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not success", s.ID, s.Verdict, id, ci.Name, concluded)
 		case mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed && besideRed != nil:
 			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, which makes the run red", s.ID, s.Verdict, id, besideRed.Name, cmp.Or(besideRed.Conclusion, besideRed.Status))
-		case mergebot.StagingVerdict(s.Verdict) != mergebot.StagingPassed && class != cievidence.ClassFail && besideFailed == nil:
+		case mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed && ended && runClass != cievidence.ClassPass:
+			out.fail("the journal records staging %s's verdict %s, but run %d concluded %s, not success", s.ID, s.Verdict, id, run)
+		case mergebot.StagingVerdict(s.Verdict) != mergebot.StagingPassed && class != cievidence.ClassFail && besideFailed == nil && !runFailed:
 			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not a failure", s.ID, s.Verdict, id, ci.Name, concluded)
 		}
 	}

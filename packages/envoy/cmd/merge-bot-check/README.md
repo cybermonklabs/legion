@@ -190,9 +190,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `--until`: a verdict and an `ended_at` no later than `--until`, and no push after it, as a
   window that ends at the cutover needs while a GitHub staging or its restart is in flight.
   The run of a staging's last push is its evidence when the verdict is one a run gives: `passed`
-  needs the configured single job's success and no failed or cancelled job beside it that is not
-  exempt, and `lands`, `leaves`, `splits` and `unknown` (a failed run whose evidence names no
-  member, or is incomplete) need a failure of the single job or of a job beside it. The other verdicts,
+  needs the configured single job's success, no failed or cancelled job beside it that is not
+  exempt, and a completed run that concluded `success`. `lands`, `leaves`, `splits`
+  and `unknown` (a failed run whose evidence names no member, or is incomplete) need a failure of
+  the single job, of a job beside it, or of the completed run (`failure`, `timed_out`,
+  `startup_failure`, `action_required`, `stale` or an unknown conclusion). The other verdicts,
   `cancelled_three_times`, `conflict`, `build_changed`, `not_ready`, `stalled` and
   `retry_unproven`, end a staging on a cause, and the check compares no run with them. An evidence
   run with no `bazel-bep` artifact of that run and commit fails. So does any ended run whose

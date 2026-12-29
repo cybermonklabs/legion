@@ -568,8 +568,9 @@ func singleJobOf(jobs []job, name string) job {
 }
 
 // knownFailedCI reports whether e is a completed one-job run that the bot reads as red: its single
-// job failed exactly, or a job beside it failed, timed out or was cancelled
-// (mergebot.StagingConfig.JudgeRun).
+// job failed exactly, or a job beside it failed, timed out or was cancelled. The exempt job counts
+// too: the bot reads a completed run that did not pass as red or restarts it, whichever job ended
+// it (mergebot.Bot.tryStagingTransition).
 func knownFailedCI(e runEvidence, actions mergebot.StagingConfig) bool {
 	name, single, err := goalRunVerdict(e, actions)
 	run := cievidence.Conclusion(e.Run.Conclusion)
@@ -586,7 +587,7 @@ func knownFailedCI(e runEvidence, actions mergebot.StagingConfig) bool {
 	return slices.ContainsFunc(e.Jobs, func(j job) bool {
 		class := cievidence.Conclusion(j.Conclusion).Class()
 		return j.Name != name && j.ID > 0 && j.Status == "completed" && j.Conclusion != "" &&
-			(actions.ExemptJob == "" || j.Name != actions.ExemptJob) && class != cievidence.ClassPass && class != cievidence.ClassNoResult
+			class != cievidence.ClassPass && class != cievidence.ClassNoResult
 	})
 }
 

@@ -505,7 +505,7 @@ func oneJobFailedTestServerListing(t *testing.T, jobs string) *httptest.Server {
 // TestGoalReadsTheSingleJobBesideOtherJobs: a run of the one-job workflow can list other jobs beside
 // its configured single job. The goal check reads the single job by name: its failed test is the
 // run's evidence beside a passed or skipped job, and a landing on a run whose single job passed
-// beside a failed job is a landing despite a failed run.
+// beside a failed job, the exempt job too, is a landing despite a failed run.
 func TestGoalReadsTheSingleJobBesideOtherJobs(t *testing.T) {
 	const label = "//tools/tagged-tests:ci_acceptance_failure"
 	const failedCI = `{"id":157289092452,"name":"ci","status":"completed","conclusion":"failure","steps":[{"name":"Build and test","number":6,"status":"completed","conclusion":"failure"}]}`
@@ -513,6 +513,7 @@ func TestGoalReadsTheSingleJobBesideOtherJobs(t *testing.T) {
 	report := func(conclusion string) string {
 		return fmt.Sprintf(`{"id":157289092453,"name":"report","status":"completed","conclusion":%q,"steps":[]}`, conclusion)
 	}
+	const exemptFailed = `{"id":157289092453,"name":"private-names","status":"completed","conclusion":"failure","steps":[]}`
 	listing := func(jobs ...string) string {
 		return fmt.Sprintf(`{"total_count":%d,"jobs":[%s]}`, len(jobs), strings.Join(jobs, ","))
 	}
@@ -527,6 +528,7 @@ func TestGoalReadsTheSingleJobBesideOtherJobs(t *testing.T) {
 		{name: "a failed test beside a passed job", jobs: listing(report("success"), failedCI), target: true},
 		{name: "a failed test beside a skipped job", jobs: listing(failedCI, report("skipped")), target: true},
 		{name: "a passed single job beside a failed job", jobs: listing(passedCI, report("failure"))},
+		{name: "a passed single job beside the failed exempt job", jobs: listing(passedCI, exemptFailed)},
 		{name: "a passed single job beside a cancelled job", jobs: listing(passedCI, report("failure")), ended: "cancelled"},
 		{name: "a passed single job beside a timed-out job", jobs: listing(passedCI, report("failure")), ended: "timed_out"},
 		{name: "a passed single job beside a passed job", jobs: listing(passedCI, report("failure")), ended: "success", clean: true},

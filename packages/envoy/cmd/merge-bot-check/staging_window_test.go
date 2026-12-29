@@ -197,12 +197,39 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal = new(2)
 		}, 0, "splits 1"},
+		{"split-run-with-ci-passed-beside-a-failed-job-in-a-passed-run", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion = "success"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
+			r.JobsTotal, r.Run.Conclusion = new(2), "success"
+		}, 0, "splits 1"},
+		{"split-run-with-the-exempt-job-failed-beside-a-passed-ci", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion = "success"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "private-names", Status: "completed", Conclusion: "failure"})
+			r.JobsTotal = new(2)
+		}, 0, "splits 1"},
 		{"split-run-with-ci-passed-beside-a-passed-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "success"})
-			r.JobsTotal = new(2)
+			r.JobsTotal, r.Run.Conclusion = new(2), "success"
 		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003's ci job concluded success, not a failure"},
+		{"passed-run-with-the-exempt-job-failed-beside-ci", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "failure"})
+			r.JobsTotal, r.Run.Conclusion = new(2), "failure"
+		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001 concluded failure, not success"},
+		{"passed-run-with-the-exempt-job-cancelled-beside-ci", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
+			r.JobsTotal, r.Run.Conclusion = new(2), "cancelled"
+		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001 concluded cancelled, not success"},
+		{"passed-run-whose-exempt-job-failed-and-the-run-passed", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "failure"})
+			r.JobsTotal = new(2)
+		}, 0, "PASS: staging"},
 		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "passed" }, 1,
 			"the journal records staging " + windowS2 + "'s verdict passed, but run 9003's ci job concluded failure, not success"},
 		{"passed-run-recorded-as-splits", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS1).Verdict = "splits" }, 1,
