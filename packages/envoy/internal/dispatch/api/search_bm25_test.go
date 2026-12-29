@@ -914,6 +914,38 @@ func TestTheRankedReadsTextIsWhatPgxWritesForItsArguments(t *testing.T) {
 	}
 }
 
+func TestASearchSendsItsRankedReadWithoutAPrepare(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	sent := new(storetest.SentStatements)
+	tx, err := storetest.SentStore(t, storetest.Open(t), sent).Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	const viewer = `o''hara@d.example`
+	parameters := searchParameters{who: model.Actor{Kind: "user", ID: "o'hara"}, viewer: model.Viewer{Person: "o'hara@d.example", Open: true}}
+	engine := searchEngine{ranked: `'plain'`, conditions: `'plain'`}
+	before := sent.RoundTripCount()
+	_, ran, err := readBM25As(ctx, tx, parameters, engine)
+	reads := 0
+	for _, trip := range sent.RoundTripsSince(before) {
+		for _, text := range trip.Prepared {
+			if strings.Contains(text, viewer) {
+				t.Errorf("the search prepared a text that no other search sends: %.200s", text)
+			}
+		}
+		for _, statement := range trip.Statements {
+			if strings.Contains(statement.SQL, viewer) {
+				reads++
+			}
+		}
+	}
+	if !ran || reads != 1 {
+		t.Errorf("the search sent its ranked read %d times (ran %t, %v), want once", reads, ran, err)
+	}
+}
+
 func readBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
 	for _, setting := range parameters.readScan(nil) {
 		if _, err := tx.Exec(ctx, setting); err != nil {

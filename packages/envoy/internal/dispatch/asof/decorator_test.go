@@ -609,6 +609,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			{"Begin", func() error { _, err := traced.Begin(held); return err }},
 			{"BeginTx", func() error { _, err := traced.BeginTx(held, pgx.TxOptions{BeginQuery: "begin"}); return err }},
 			{"Acquire", func() error { _, err := traced.Acquire(held); return err }},
+			{"AcquireJudged", func() error { _, err := traced.AcquireJudged(held); return err }},
 			{"AcquireFunc", func() error { return traced.AcquireFunc(held, func(*pgxpool.Conn) error { return nil }) }},
 			{"ReadSnapshot", func() error { _, err := traced.ReadSnapshot(held, &pgx.Batch{}); return err }},
 			{"CopyFrom", func() error {

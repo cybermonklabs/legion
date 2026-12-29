@@ -165,25 +165,6 @@ func (c baseConn) hold(ctx context.Context) (*pgxpool.Conn, error) {
 	return checkedConn(ctx, c.p.pgxFor(ctx))
 }
 
-// checkedConn is a connection of pool on which each text runs as ClassOf reads it. It replaces one that an
-// earlier borrower left otherwise, and gives up once a whole pool of connections was refused.
-func checkedConn(ctx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
-	for discarded := int32(0); ; discarded++ {
-		conn, err := pool.Acquire(ctx)
-		if err != nil {
-			return nil, err
-		}
-		refused := refuseConn(conn.Conn())
-		if refused == nil {
-			return conn, nil
-		}
-		discard(ctx, conn)
-		if discarded >= pool.Stat().MaxConns() {
-			return nil, refused
-		}
-	}
-}
-
 func (c baseConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	conn, err := c.hold(ctx)
 	if err != nil {
@@ -202,6 +183,12 @@ func (c baseConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows,
 }
 
 type heldRows struct{ trackedRows }
+
+func (*heldRows) Conn() *pgx.Conn { panic(&RefusedMethodError{Method: "Rows.Conn"}) }
+
+func (r *heldRows) Scan(dest ...any) error {
+	return r.trackedRows.Scan(scanOver(dest, refusingRows)...)
+}
 
 func (c baseConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	conn, err := c.hold(ctx)
@@ -236,7 +223,7 @@ func (c baseConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResu
 		conn.Release()
 		return pgx.FailedBatchResults(&pgx.Batch{}, err)
 	}
-	return heldResults{BatchResults: conn.SendBatch(ctx, batch), release: conn.Release}
+	return heldResults{BatchResults: refusingResults(conn.SendBatch(ctx, batch)), release: conn.Release}
 }
 
 type heldRow struct {
@@ -246,7 +233,7 @@ type heldRow struct {
 
 func (r heldRow) Scan(dest ...any) error {
 	defer r.release()
-	return r.row.Scan(dest...)
+	return r.row.Scan(scanOver(dest, refusingRows)...)
 }
 
 type heldResults struct {
@@ -291,15 +278,7 @@ func (c baseConn) acquireToBegin(ctx context.Context) (*pgxpool.Conn, error) {
 	if acquireCtx == nil {
 		return checkedConn(ctx, pool)
 	}
-	conn, err := acquireAtOnce(acquireCtx, pool)
-	if err != nil {
-		return nil, err
-	}
-	if refuseConn(conn.Conn()) != nil {
-		discard(ctx, conn)
-		return nil, ErrAcquireWait
-	}
-	return conn, nil
+	return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return acquireAtOnce(acquireCtx, pool) })
 }
 
 func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
@@ -2101,7 +2080,9 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 	return p.conn.Exec(ctx, sql, args...)
 }
 
-// Acquire takes a pooled connection the caller holds until it releases it.
+// Acquire takes a pooled connection the caller holds until it releases it. No transaction and no statement
+// of the pool runs on that connection afterwards: the pool closes it and opens another. So on the path of a
+// request, take AcquireJudged or ReadSnapshot.
 func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
@@ -2109,10 +2090,14 @@ func (p *Pool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	if err := p.conn.CheckContext(ctx, "Acquire"); err != nil {
 		return nil, err
 	}
-	return p.pgxFor(ctx).Acquire(ctx)
+	conn, err := p.pgxFor(ctx).Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return lend(conn), nil
 }
 
-// AcquireFunc runs fn with a pooled connection.
+// AcquireFunc runs fn with a pooled connection, lent as Acquire lends one.
 func (p *Pool) AcquireFunc(ctx context.Context, fn func(*pgxpool.Conn) error) error {
 	if err := p.guard(ctx); err != nil {
 		return err
@@ -2120,10 +2105,11 @@ func (p *Pool) AcquireFunc(ctx context.Context, fn func(*pgxpool.Conn) error) er
 	if err := p.conn.CheckContext(ctx, "AcquireFunc"); err != nil {
 		return err
 	}
-	return p.pgxFor(ctx).AcquireFunc(ctx, fn)
+	return p.pgxFor(ctx).AcquireFunc(ctx, func(conn *pgxpool.Conn) error { return fn(lend(conn)) })
 }
 
 // AcquireAllIdle takes every idle connection the pool holds, and none where Acquire refuses one.
+// Each is lent as Acquire lends one.
 func (p *Pool) AcquireAllIdle(ctx context.Context) []*pgxpool.Conn {
 	if err := p.guard(ctx); err != nil {
 		return nil
@@ -2131,7 +2117,11 @@ func (p *Pool) AcquireAllIdle(ctx context.Context) []*pgxpool.Conn {
 	if err := p.conn.CheckContext(ctx, "AcquireAllIdle"); err != nil {
 		return nil
 	}
-	return p.pool.AcquireAllIdle(ctx)
+	idle := p.pool.AcquireAllIdle(ctx)
+	for _, conn := range idle {
+		lend(conn)
+	}
+	return idle
 }
 
 // CopyFrom streams rows into a table on a pooled connection.
@@ -2165,7 +2155,7 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	if err := refuseBareBatch(batch); err != nil {
 		return errBatchResults{err: err}
 	}
-	return p.conn.SendBatch(ctx, batchOver(batch, func(results pgx.BatchResults) pgx.BatchResults { return results }))
+	return p.conn.SendBatch(ctx, batchOver(batch, refusingResults))
 }
 
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone
