@@ -91,11 +91,11 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
     await statement(
       `INSERT INTO ${table} FORMAT JSONEachRow\n${fixtures.map((row) => JSON.stringify(row)).join("\n")}`
     );
-  }, 30_000);
+  });
 
   afterAll(async () => {
     if (created) await statement(`DROP DATABASE ${database}`);
-  }, 15_000);
+  });
 
   test("binds the same four parameters, decodes a real listing and separates the prior push", async () => {
     const model = openModel(":memory:", migrations);
@@ -148,5 +148,5 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
     } finally {
       model.close();
     }
-  }, 20_000);
+  });
 });

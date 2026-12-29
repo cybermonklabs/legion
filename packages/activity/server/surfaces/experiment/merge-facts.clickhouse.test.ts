@@ -222,12 +222,12 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
     });
     setups.push(creation);
     await creation;
-  }, 120_000);
+  });
 
   afterAll(async () => {
     await Promise.allSettled(setups);
     if (created) await statement(`DROP DATABASE ${run}`);
-  }, 60_000);
+  });
 
   test("of several committed publications, the latest whole one gives the merge's files, not an earlier one", async () => {
     const standin = await published([

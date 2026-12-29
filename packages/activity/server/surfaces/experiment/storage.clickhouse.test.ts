@@ -109,10 +109,10 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
       ('box-1', 'measured', 'midnight', 0, '2026-12-27 00:00:00.000', '2026-12-27 00:00:00.004'),
       ('box-1', 'measured', 'upper edge', 1, '2026-12-27 01:09:00.450', '2026-12-27 01:09:00.460'),
       ('box-1', 'measured', 'starts at end', 1, '2026-12-27 01:09:00.456', '2026-12-27 01:09:00.458')`);
-  }, 30_000);
+  });
   afterAll(async () => {
     if (created) await statement(`DROP DATABASE ${database}`);
-  }, 20_000);
+  });
 
   test("an open load on a selected host withholds the item cost and tool time", async () => {
     using model = experimentModel(span);
@@ -140,7 +140,7 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
     expect(duringReason).not.toBe(unreadReason);
     expect(after.cost).toEqual(before.cost);
     expect(after.tools).toEqual(before.tools);
-  }, 30_000);
+  });
 
   test("the store writer clips both edges and counts a start only within the window", async () => {
     const rows = await Array.fromAsync(
@@ -223,5 +223,5 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
     const includesUnpriced = await item(model, { ...window, to: "2026-12-27T01:09:00.457Z" });
     expect(includesUnpriced.cost).toMatchObject({ usd: null, unpriced: 1, uncosted: 0 });
     expect(includesUnpriced.perProof.usdReason).toBe(includesUnpriced.cost?.usdReason ?? null);
-  }, 30_000);
+  });
 });
