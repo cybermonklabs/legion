@@ -117,11 +117,21 @@ type batchEvent struct {
 	// from every session key its list neither names nor it already reached or had refused
 	// (planChains).
 	incomplete bool
+	unread     bool
+	intents    []eventIntent
 	sends      []*chainSend
 	// held are the earlier events of the owner that held a destination of this one back without a
 	// send of this batch: one that is not due, or one whose list is incomplete (planChains).
 	held    []blocker
 	outcome outcome
+}
+
+func newBatchEvent(pending pendingEvent) *batchEvent {
+	delivered := recordedSetOf(pending.destinations)
+	for subject := range pending.refused {
+		delivered.add(subject)
+	}
+	return &batchEvent{pendingEvent: pending, delivered: delivered}
 }
 
 // skippedSubject reports whether the batch made no send at all to subject for this event

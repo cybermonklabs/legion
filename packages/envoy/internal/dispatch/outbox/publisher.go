@@ -234,6 +234,10 @@ type Deps struct {
 	// frees for the pass). A batch run with none - one by itself, as this package's tests run
 	// it - wakes nothing.
 	wakeIntents func()
+
+	snapshot        store.Queryer
+	mentionAttempts mentionAttempts
+	roleHolder      func(ctx context.Context, role string) (roles.Resolution, error)
 }
 
 // intentStore is the store the intent pass and the claim renewal run on: IntentStore, or Store
@@ -243,6 +247,13 @@ func (d Deps) intentStore() *store.Store {
 		return d.IntentStore
 	}
 	return d.Store
+}
+
+func (d Deps) queryer() store.Queryer {
+	if d.snapshot != nil {
+		return d.snapshot
+	}
+	return d.Store.Pool
 }
 
 // now reads the role-forward clock, or time.Now unless a test set one.
@@ -443,13 +454,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	result := batchResult{}
 	events := make([]*batchEvent, len(pending))
 	for index := range pending {
-		// What the event sends nothing to again: each subject it reached, and each NATS refused
-		// for good, so a retry of an event that also has a failed destination sends neither.
-		delivered := recordedSetOf(pending[index].destinations)
-		for subject := range pending[index].refused {
-			delivered.add(subject)
-		}
-		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
+		events[index] = newBatchEvent(pending[index])
 		if pending[index].due {
 			result.sendable++
 		}
@@ -858,31 +863,38 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		owed = append(owed, model.OwedAnySession)
 	}
 	for _, dest := range event.destinationsOf {
-		if event.delivered.has(dest.subject) || slices.Contains(reached, dest.subject) {
+		if !event.owes(dest, reached, refused) {
 			continue
 		}
-		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
-			continue
-		}
-		if (dest.forward != nil && dest.forward.skip != "") || event.skippedSubject(dest.subject) {
-			continue
-		}
-		key := dest.key()
-		switch {
-		case dest.intent != nil:
-			if role := intentRole(*dest.intent); role != "" {
-				key = contracts.RoleTopicPrefix + role
-			}
-		case dest.role != "":
-			key = subjectnames.OldForm(dest.subject)
-		case key == ownerTopicKey:
-			key = model.OwedTopicFamily
-		}
-		if !slices.Contains(owed, key) {
+		if key := dest.owedKey(); !slices.Contains(owed, key) {
 			owed = append(owed, key)
 		}
 	}
 	return owed
+}
+
+func (e *batchEvent) owes(dest destination, reached []string, refused []refusedDestination) bool {
+	if e.delivered.has(dest.subject) || slices.Contains(reached, dest.subject) {
+		return false
+	}
+	if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
+		return false
+	}
+	return (dest.forward == nil || dest.forward.skip == "") && !e.skippedSubject(dest.subject)
+}
+
+func (d destination) owedKey() string {
+	key := d.key()
+	switch {
+	case d.intent != nil:
+		return intentKey(*d.intent, "")
+	case d.role != "":
+		return subjectnames.OldForm(d.subject)
+	case key == ownerTopicKey:
+		return model.OwedTopicFamily
+	default:
+		return key
+	}
 }
 
 func (o outcome) marks(holds bool) bool {
@@ -1441,21 +1453,22 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	var grantTargets map[int64]taskDependentIssue
 	var joinedTargets map[int64][]taskDependentIssue
 	var dependencyErr error
+	db := deps.queryer()
 	if err := deps.lanes.statement(func() error {
 		var err error
-		found, err = loadLookups(ctx, deps.Store.Pool, want)
+		found, err = loadLookups(ctx, db, want)
 		if err != nil {
 			return err
 		}
 		if len(dependencySources) != 0 {
-			dependentIssues, dependencyErr = readTaskDependentIssues(ctx, deps.Store.Pool, slices.Sorted(maps.Keys(dependencySources)),
+			dependentIssues, dependencyErr = readTaskDependentIssues(ctx, db, slices.Sorted(maps.Keys(dependencySources)),
 				slices.Sorted(maps.Keys(ownSources)), deps.TaskPlanDependents)
 		}
 		if dependencyErr == nil && len(taskChanges) != 0 {
-			grantTargets, dependencyErr = readTaskGrantWakeTargets(ctx, deps.Store.Pool, taskChanges)
+			grantTargets, dependencyErr = readTaskGrantWakeTargets(ctx, db, taskChanges)
 		}
 		if dependencyErr == nil && len(finalized) != 0 {
-			joinedTargets, dependencyErr = readTaskJoinedWakeTargets(ctx, deps.Store.Pool, finalized)
+			joinedTargets, dependencyErr = readTaskJoinedWakeTargets(ctx, db, finalized)
 		}
 		return nil
 	}); err != nil {
@@ -1463,7 +1476,8 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	}
 	for _, event := range resolvable {
 		to, err := eventDestinations(event, found)
-		if source, wakes, own := taskDependencySource(event.event, event.record); wakes {
+		source, wakes, own := taskDependencySource(event.event, event.record)
+		if wakes {
 			if dependencyErr != nil {
 				err = errors.Join(err, dependencyErr)
 			} else {
@@ -1503,6 +1517,8 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
+		event.unread = event.incomplete || wakes && dependencyErr != nil
+		event.intents = found.intentsOfEvent(event.event.ID)
 	}
 	return nil
 }

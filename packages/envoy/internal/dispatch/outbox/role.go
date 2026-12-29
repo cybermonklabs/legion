@@ -131,10 +131,10 @@ func eventRoleForward(eventType, role string, item contracts.Envelope, result ro
 // a batch's open (resolveRoleHolders) and the handover behind a keep (handOverKept) share, so the
 // liveness rule and those lines are written once.
 func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution, error) {
-	if deps.RoleClaims == nil || deps.Sessions == nil {
-		return roles.Resolution{}, errNoRoleReaders
+	if deps.roleHolder != nil {
+		return deps.roleHolder(ctx, role)
 	}
-	resolution, err := roles.ResolveHolder(ctx, deps.RoleClaims, deps.Sessions, role)
+	resolution, err := readRoleHolder(ctx, deps, role)
 	switch {
 	case errors.Is(err, bus.ErrStreamNotMade), errors.Is(err, bus.ErrBucketMissing):
 		slog.Error("dispatch outbox: a role's holder cannot be read while a store it needs is missing", "role", role, "error", err)
@@ -144,6 +144,48 @@ func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution,
 			"last_seen", resolution.LastSeen, "claim_released", false)
 	}
 	return resolution, err
+}
+
+func readRoleHolder(ctx context.Context, deps Deps, role string) (roles.Resolution, error) {
+	if deps.RoleClaims == nil || deps.Sessions == nil {
+		return roles.Resolution{}, errNoRoleReaders
+	}
+	return roles.ResolveHolder(ctx, deps.RoleClaims, deps.Sessions, role)
+}
+
+const holderReadsAtOnce = 16
+
+// holderReads answers each role's holder from one read of it, so what one reader counts of many
+// events agrees about a role, and logs none of them: the batch that sends to the role logs its own.
+type holderReads struct {
+	deps  Deps
+	slots chan struct{}
+	mu    sync.Mutex
+	read  map[string]roleResolution
+}
+
+func newHolderReads(deps Deps) *holderReads {
+	return &holderReads{deps: deps, slots: make(chan struct{}, holderReadsAtOnce), read: map[string]roleResolution{}}
+}
+
+func (h *holderReads) holder(ctx context.Context, role string) (roles.Resolution, error) {
+	h.mu.Lock()
+	found, ok := h.read[role]
+	h.mu.Unlock()
+	if ok {
+		return found.resolution, found.err
+	}
+	select {
+	case h.slots <- struct{}{}:
+	case <-ctx.Done():
+		return roles.Resolution{}, ctx.Err()
+	}
+	defer func() { <-h.slots }()
+	found.resolution, found.err = readRoleHolder(ctx, h.deps, role)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.read[role] = found
+	return found.resolution, found.err
 }
 
 // resolveRoleHolders resolves the holder of every role a batch's events route to and have not
