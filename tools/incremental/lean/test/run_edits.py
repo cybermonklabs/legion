@@ -53,7 +53,9 @@ PARTS = (".olean", ".olean.server", ".olean.private", ".ilean", ".ir", ".ir.sig"
 UNIT = re.compile(r"(kept|restored|ran|failed|no run)\s+([\w.«»-]+)(.*)")
 ERROR = re.compile(r"(?:\./)?((?:Garden|Losses)\S*\.lean:\d+:\d+: .*)")
 # a module that is not there, as the engine and Lake each say it
-NO_MODULE = re.compile(r"there is no file ((?:Garden|Losses|Lean/)\S*)\.lean|no such file or directory \(error code: 2\)\s+file: \S*?((?:Garden|Losses|Lean/)\S*)\.lean|unknown module prefix or module: ((?:Garden|Losses)[\w.]*)")
+NO_MODULE = re.compile(r"there is no file ((?:Garden|Losses|Lean/)\S*)\.lean|no such file or directory \(error code: 2\)\s+file: \S*?((?:Garden|Losses|Lean/)\S*)\.lean")
+# an import that belongs to no library, or that has no file: the engine says one thing of both, Lake and Lean one of each
+NOBODYS = re.compile(r"failed\s+([\w.«»-]+): unknown module prefix or module: ((?:Garden|Losses)[\w.«»-]*)")
 FAILED = re.compile(r"(?:✖ \[\d+/\d+\] \w+|failed) ((?:Garden|Losses)[\w.«»-]*)")
 ENDED = re.compile(r"Lean exited with code \d+")
 MESSAGE = re.compile(r"\S*\.lean:\d+:\d+: ")
@@ -209,13 +211,16 @@ HEADED = re.compile(r"\s*(?:/-.*?-/\s*|--[^\n]*\n\s*)*module\b", re.DOTALL)
 WHOLE = re.compile(r'"qcontrib"\]\} was \S+ and is \S+ and gives something else$')
 # what the engine's Lean program refuses to build, and says so
 REFUSED = {"run-precompiled": "its library is compiled to native code that Lean loads"}
+# where r27's Lake is wrong itself: it leaves the files of a module that is no longer one of the project where Lean looks for
+# imports, so a compile finds them there
+LAKE_IS_WRONG = {"no-module-of-the-project", "import-by-hand-gone"}
 TOGETHER = " (together)"
 
 
 INDEX = pathlib.Path("usage/v1/tci")
 
 
-def errors(done):
+def errors(done, tree):
     """None for a build that ended well, else the first line of each error, as Lake and the engine each say it, and each module
     that is not there. A Lean that crashed names no place, so its module and its exit code stand for it. The engine has all
     errors of a module in one line, and also says why the module ran. It ends with 2 where it stops, which no build is the
@@ -236,7 +241,10 @@ def errors(done):
         placed |= bool(ERROR.search(line))
         if module and not placed and (found := ENDED.search(line)):
             crashed.add(f"{module.replace('.', '/')}.lean:0:0: {found[0]}")
-    absent = {f"there is no {(found[1] or found[2] or found[3]).replace('/', '.')}" for found in NO_MODULE.finditer(said)}
+    absent = {f"there is no {(found[1] or found[2]).replace('/', '.')}" for found in NO_MODULE.finditer(said)}
+    for module, wanted in NOBODYS.findall(said):
+        there = (pathlib.Path(tree) / (wanted.replace(".", "/") + ".lean")).exists()
+        absent.add(f"{module.replace('.', '/')}.lean:1:0: unknown module prefix '{wanted.split('.')[0]}'" if there else f"there is no {wanted}")
     return sorted({found[1].strip() for part in each if (found := ERROR.search(part))} | crashed | absent)
 
 
@@ -342,7 +350,7 @@ class Program:
         lines = [found for line in done.stdout.splitlines() if (found := UNIT.match(line))]
         ran = {found[2].replace("«", "").replace("»", ""): f"{found[1]}: {found[3]}" for found in lines if found[1] in ("ran", "failed")}
         restored = {found[2].replace("«", "").replace("»", "") for found in lines if found[1] == "restored"}
-        raw = {"built": built(self.tree), "errors": errors(done)}
+        raw = {"built": built(self.tree), "errors": errors(done, self.tree)}
         if self.is_lake:
             ran, restored = decided(log), set()
         return Build(ran, None if self.is_lake else has(done), by_module(self.tree, raw), done.returncode, took, done.stdout + done.stderr, restored, raw)
@@ -665,12 +673,15 @@ def summary(rows, options):
         unknown = [edit for edit, one in mine.items() if one["not judged"]]
         wrong = {edit: one["kept wrongly"] for edit, one in mine.items() if one["kept wrongly"] and edit not in unknown}
         other = {edit: list(one["differs"]) for edit, one in mine.items() if one["differs"] and edit not in unknown and edit not in wrong}
+        known = {edit: found.pop(edit) for found in (wrong, other) for edit in list(found) if name in LAKE and edit.removesuffix(TOGETHER) in LAKE_IS_WRONG}
         needless = {edit: one["needless"] for edit, one in mine.items() if one["needless"]}
         print(f"{name}: {len(mine)} edits, {sum(one['compared'] for one in mine.values())} compared, {sum(len(one['ran']) for one in mine.values())} compiled, not judged {unknown}")
         if name in controls:
             print(f"    a control; it left something wrong after {len(wrong) + len(other)} edits: {sorted({**wrong, **other})}")
             continue
         print(f"    kept wrongly: {wrong}\n    compiled to something else: {other}\n    compiled needlessly: {needless}")
+        if name in LAKE:
+            print(f"    known to be wrong: {known}")
         good &= not (unknown or wrong or other) and bool(mine)
         if name not in LAKE and lakes:
             more, whole = {}, {}

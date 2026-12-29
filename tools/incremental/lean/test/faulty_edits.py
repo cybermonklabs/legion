@@ -55,7 +55,7 @@ def one(options, nothing, fault):
             replace_tree(work / "base" / part.name, part)
         edits.apply(edits.EDITS[name][1] if name != "none" else [], tree)
         ran, done, _ = builds.with_engine(tree)
-        came_to = verdict(built(tree), errors(done), fresh["built"], fresh["errors"], has(done))
+        came_to = verdict(built(tree), errors(done, tree), fresh["built"], fresh["errors"], has(done))
         if came_to not in ("equal", "fails the same"):
             found[name] = {"ran": sorted(ran), "is": came_to}
     shutil.rmtree(work)

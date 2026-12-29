@@ -1446,6 +1446,27 @@ import Give
 def beside : Nat := other
 """, [GONE], {"Used": "loads `Give` once more", "Data": "prints all names of `Give`"})
 
+case("import-by-hand-gone", "deleted", "a module is gone that compile-time code of another one looks for by itself", """
+== Give
+def give : Nat := 1
+== Mid
+import Give
+def mid : Nat := 2
+== Used
+import Lean.Elab.Command
+import Mid
+open Lean Elab Command
+run_cmd do
+  try
+    discard <| importModules #[{ module := `Losses.ImportByHandGone.Give }] {}
+    logInfo "it is there"
+  catch _ => logInfo "it is gone"
+def used : Nat := mid
+== Beside
+import Mid
+def beside : Nat := mid
+""", [("Mid", "import Give\n", ""), ("Give", "", None)], {"Used": "says whether `Give` is there"})
+
 case("option", "attribute", "an option is gone", """
 == Give
 import Lean.Data.Options
@@ -2836,6 +2857,29 @@ def used : Nat → Nat := fun n => n
 def beside : Nat := 1
 """, [("lakefile", "[leanOptions]\npp.unicode.fun = true\n", "")], {"Used": "prints `fun` in another way"},
      lakefile="\n[leanOptions]\npp.unicode.fun = true\n")
+
+case("project-arguments", "import", "the project gives Lean an argument no longer", """
+== Used
+def used : Nat → Nat := fun n => n
+#check fun n : Nat => n
+== Beside
+def beside : Nat := 1
+""", [("lakefile", 'moreLeanArgs = ["-Dpp.unicode.fun=true"]\n', "")], {"Used": "prints `fun` in another way"},
+     lakefile='moreLeanArgs = ["-Dpp.unicode.fun=true"]\n')
+
+case("no-module-of-the-project", "import", "the library of the project counts a module as its own no longer, whose files are still there", """
+== Give
+def give : Nat := 1
+== Used
+import Give
+def used : Nat := give
+== Above
+import Used
+def above : Nat := used
+== Beside
+def beside : Nat := 1
+""", [("lakefile", '"Losses.NoModuleOfTheProject.Give", ', "")],
+     {"Used": "nobody makes what it imports", "Above": "what it imports fails", "Give": "is no module of the project"}, "Used", lakefile="\n")
 
 # ---- lost and back again
 
