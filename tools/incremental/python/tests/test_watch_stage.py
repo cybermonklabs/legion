@@ -831,6 +831,13 @@ def test_the_words_of_a_record() -> None:
     ]
 
 
+def test_a_record_that_lacks_something_is_explained_with_what_it_has():
+    assert watch.explain({"files": ["config.txt"]}) == [
+        "config.txt: it read; pipeline.input('config.txt') declares it"
+    ]
+    assert watch.explain({"earlier": ["config.txt"], "dirs": []}) == []
+
+
 def test_the_hooks_leave_what_they_stand_before_as_it_is(root: pathlib.Path) -> None:
     (root / "x").write_text("x")
     program = """
