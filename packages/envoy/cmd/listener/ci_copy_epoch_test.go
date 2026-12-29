@@ -2,10 +2,12 @@ package main
 
 import (
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -168,5 +170,85 @@ func TestCICopyEpochStartKeepsStaleAnswerReporting(t *testing.T) {
 		"level": "WARN", "stale_epoch": float64(old), "newer_epoch": float64(newer),
 	}); len(found) != 1 {
 		t.Fatalf("the epoch opened at startup did not log the replaced stream's epochs:\n%s", logs.String())
+	}
+}
+
+func TestCICopyEpochStartWaitsForTheLeadersAnswer(t *testing.T) {
+	t.Parallel()
+	const (
+		notLeader = "test.ci-copies.not-the-leader"
+		leader    = "test.ci-copies.leader"
+		current   = int64(1798493818123456)
+	)
+	info := func(created, cluster string) string {
+		return `{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"` + created + `","cluster":` + cluster + `}`
+	}
+	for _, row := range []struct{ name, cluster string }{
+		{name: "the first answer names no leader",
+			cluster: `{"name":"envoy-nats","replicas":[{"name":"n1","current":true},{"name":"n2","current":true},{"name":"n3","current":true}]}`},
+		{name: "the first answer names another peer as the leader",
+			cluster: `{"name":"envoy-nats","leader":"n1","replicas":[{"name":"n1","current":true},{"name":"n3","current":true}]}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			member := testnats.Connect(t, uri)
+			t.Cleanup(member.Close)
+			testnats.RespondOn(t, member, notLeader, info("2026-12-28T21:36:48.123456Z", row.cluster))
+			testnats.RespondOn(t, member, leader, info("2026-12-28T21:36:58.123456Z",
+				`{"name":"envoy-nats","leader":"n1","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`))
+			relay := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.STREAM.INFO.ENVOY_CI_COPIES")
+			relay.Misdirect(0, 1<<10, notLeader)
+
+			logs := &cmdtest.LockedBuffer{}
+			logger := logging.NewWithWriter("test", logs)
+			client := connectForAStart(t, relay.URL(), logger)
+			identity := &ciCopyEpoch{logger: logger}
+			began := time.Date(2026, 12, 28, 21, 37, 0, 0, time.UTC)
+			fake := clocktest.New(began)
+			done := make(chan error, 1)
+			step := ciCopyEpochStep(logger)
+			step.ends = func(err error) {
+				done <- err
+				runtime.Goexit()
+			}
+			var refused error
+			go func() {
+				runStartStepOn(fake, step, func() (struct{}, error) {
+					err := identity.bind(t.Context(), client.Connection())
+					if err != nil {
+						refused = err
+					}
+					return struct{}{}, err
+				})
+				done <- nil
+			}()
+
+			next := began.Add(2 * time.Second)
+			testwait.UntilBeforeAnswer(t, "its wait for the next read", "the start", done, func() ([]time.Time, bool) {
+				armed := fake.Armed()
+				return armed, len(armed) == 1 && armed[0].Equal(next)
+			})
+			fake.Set(next.Add(-time.Nanosecond))
+			if epoch, reads := identity.Load(), relay.Sent(); epoch != 0 || reads != 1 || len(done) != 0 {
+				t.Fatalf("before its next read the start holds epoch %d after %d reads, ended %t; want no epoch, one read and a start that waits", epoch, reads, len(done) != 0)
+			}
+			waits := linesIn(logs.String(), "CI copies stream read failed; retrying", nil)
+			if len(waits) != 1 || waits[0]["level"] != "WARN" || waits[0]["stream"] != "ENVOY_CI_COPIES" || waits[0]["retry_in"] != "2s" {
+				t.Fatalf("the start logged %v for the refused answer, want one WARN that names ENVOY_CI_COPIES and retry_in 2s:\n%s", waits, logs.String())
+			}
+			if !errors.Is(refused, bus.ErrNotFromLeader) {
+				t.Fatalf("the start waits on %v, want the refusal of an answer that is not the leader's", refused)
+			}
+
+			relay.Misdirect(0, 1<<10, leader)
+			fake.MoveAtEachArm(t)
+			if err := testwait.Receive(t, "the start to go on after the leader's answer", done); err != nil {
+				t.Fatalf("the start ended on %v, want it to go on after the leader's answer", err)
+			}
+			if epoch := identity.Load(); epoch != current {
+				t.Fatalf("the start read epoch %d, want the leader's %d", epoch, current)
+			}
+		})
 	}
 }

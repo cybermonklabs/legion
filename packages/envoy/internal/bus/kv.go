@@ -1317,13 +1317,17 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 	}, nil
 }
 
+// ErrNotFromLeader is wrapped by the error of a read that takes only the answer of the stream's
+// leader, where the copy that answered names no leader or names another peer.
+var ErrNotFromLeader = errors.New("the copy that answered is not the stream's leader")
+
 func answeredByLeader(cluster *jetstream.ClusterInfo) error {
 	if cluster == nil || cluster.Leader == "" {
-		return errors.New("the copy that answered names no leader of the stream")
+		return fmt.Errorf("%w: it names no leader", ErrNotFromLeader)
 	}
 	for _, peer := range cluster.Replicas {
 		if peer != nil && peer.Name == cluster.Leader {
-			return fmt.Errorf("the copy that answered names %s, another peer, the stream's leader", peer.Name)
+			return fmt.Errorf("%w: it names %s, another peer", ErrNotFromLeader, peer.Name)
 		}
 	}
 	return nil
