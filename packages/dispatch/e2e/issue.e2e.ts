@@ -26,7 +26,7 @@ import { watchWrites } from "./keyed-writes";
 import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
 import { clearIssueCreator } from "./seed";
-import { expect, type Locator, test } from "./test";
+import { type Browser, expect, type Locator, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -733,16 +733,29 @@ test("a later-started document read keeps the pending question that an earlier r
 test("an externally answered anchored question stays out after an overlapping issue read", async ({
   browser,
 }) => {
+  await expectExternalAnswerStaysOut(browser, { artifact: "spec", quote: "ready for review" });
+});
+
+test("an externally answered unanchored question stays out after an overlapping issue read", async ({
+  browser,
+}) => {
+  await expectExternalAnswerStaysOut(browser);
+});
+
+async function expectExternalAnswerStaysOut(
+  browser: Browser,
+  anchor?: { artifact: string; quote: string }
+) {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
     spec: "The release is ready for review.",
     title: "Release",
   });
-  const anchored = await createAsk(
+  const question = await createAsk(
     issue.key,
     {
-      anchor: { artifact: "spec", quote: "ready for review" },
+      anchor,
       options: [{ label: "Ship" }, { label: "Hold" }],
       question: "Ship the reviewed release?",
     },
@@ -769,13 +782,13 @@ test("an externally answered anchored question stays out after an overlapping is
   const readSpec = Promise.withResolvers<void>();
   const wholeSnapshot = Promise.withResolvers<unknown>();
   const releaseWhole = Promise.withResolvers<void>();
-  const staleCard = needsYouCards(page).getByTestId(`ask-${anchored.id}`);
+  const staleCard = needsYouCards(page).getByTestId(`ask-${question.id}`);
   const pendingCard = needsYouCards(page).getByTestId(`ask-${driver.id}`);
   const answeredCard = page.locator(
-    `[data-margin-item="${anchored.id}"][data-margin-section="decided"]`
+    `[data-margin-item="${question.id}"][data-margin-section="decided"]`
   );
-  const openRow = expect.objectContaining({ id: anchored.id, state: "open" });
-  const answeredRow = expect.objectContaining({ id: anchored.id, state: "answered" });
+  const openRow = expect.objectContaining({ id: question.id, state: "open" });
+  const answeredRow = expect.objectContaining({ id: question.id, state: "answered" });
   try {
     await page.goto(`/issues/${issue.key}/spec`);
     await expectQueriesSettled(page, traffic, () => expect(staleCard).toBeVisible());
@@ -811,8 +824,8 @@ test("an externally answered anchored question stays out after an overlapping is
     expect(staleRows).not.toEqual(expect.arrayContaining([answeredRow]));
 
     const answer = await answerAsk(
-      anchored.id,
-      { expected_edited_at: anchored.edited_at, selected: ["Ship"] },
+      question.id,
+      { expected_edited_at: question.edited_at, selected: ["Ship"] },
       { login: "bob" }
     );
     expect(answer.state).toBe("answered");
@@ -822,8 +835,17 @@ test("an externally answered anchored question stays out after an overlapping is
     );
     readSpec.resolve();
     const fresh = await freshResponse;
-    expect(await fresh.json()).toEqual(expect.arrayContaining([answeredRow]));
-    await expect(answeredCard).toContainText("Ship");
+    expect(fresh.status()).toBe(200);
+    const freshRows: { id: string; state: string }[] = await fresh.json();
+    expect(freshRows).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: driver.id, state: "open" })])
+    );
+    if (anchor === undefined) {
+      expect(freshRows.some((row) => row.id === question.id)).toBe(false);
+    } else {
+      expect(freshRows).toEqual(expect.arrayContaining([answeredRow]));
+      await expect(answeredCard).toContainText("Ship");
+    }
     await expect(staleCard).toHaveCount(0);
 
     const staleResponse = page.waitForResponse(
@@ -835,13 +857,13 @@ test("an externally answered anchored question stays out after an overlapping is
     expect(await stale.json()).toEqual(staleRows);
     await expectQueriesSettled(page, traffic, () => expect(pendingCard).toBeVisible());
     await expect(staleCard).toHaveCount(0, { timeout: 2000 });
-    await expect(answeredCard).toContainText("Ship");
+    if (anchor !== undefined) await expect(answeredCard).toContainText("Ship");
   } finally {
     readSpec.resolve();
     releaseWhole.resolve();
     await alice.close();
   }
-});
+}
 
 test("a quote-anchored ask identifies its document in the margin and Conversation", async ({
   browser,
