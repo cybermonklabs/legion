@@ -1,0 +1,74 @@
+﻿2026-12-28T10:00:00.0001013Z ##[group]Run suite_token="$SPEND_GHA_CHECK_SUITE_TOKEN"
+2026-12-28T10:00:00.0002026Z suite_token="$SPEND_GHA_CHECK_SUITE_TOKEN"
+2026-12-28T10:00:00.0003039Z unset SPEND_GHA_CHECK_SUITE_TOKEN
+2026-12-28T10:00:00.0004052Z # Masked line by line by .github/scripts/mask.sh, whose header says why.
+2026-12-28T10:00:00.0005065Z . "$GITHUB_WORKSPACE/.github/scripts/mask.sh"
+2026-12-28T10:00:00.0006078Z mask "$GH_TOKEN"
+2026-12-28T10:00:00.0007091Z if [ "$REPLAY" = true ]; then
+2026-12-28T10:00:00.0008104Z   if [[ ! "$SPEND_GHA_DAYS" =~ ^[1-9]$ || -z "$SPEND_GHA_REPOS" ]]; then
+2026-12-28T10:00:00.0009117Z     echo "::error::Set replay-days to 1–9 UTC days through today and replay-repos to the repositories to read."
+2026-12-28T10:00:00.0010130Z     exit 2
+2026-12-28T10:00:00.0011143Z   fi
+2026-12-28T10:00:00.0012156Z   core=$(gh api rate_limit --jq '.resources.core | "\(.remaining) \(try (.reset | todateiso8601) catch "unknown")"')
+2026-12-28T10:00:00.0013169Z   read -r SPEND_GHA_REMAINING reset <<< "$core"
+2026-12-28T10:00:00.0014182Z   echo "Replay core quota starts at $SPEND_GHA_REMAINING remaining, reset at $reset"
+2026-12-28T10:00:00.0015195Z   export SPEND_GHA_PRICE=0 SPEND_GHA_REPLAY=1 SPEND_GHA_STOP_BELOW="$REPLAY_RESERVE" SPEND_GHA_REMAINING
+2026-12-28T10:00:00.0016208Z   unset SPEND_GHA_RECORDS
+2026-12-28T10:00:00.0017221Z fi
+2026-12-28T10:00:00.0018234Z args=()
+2026-12-28T10:00:00.0019247Z if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
+2026-12-28T10:00:00.0020260Z # The loader's stderr goes to the log and to a file the Latch step reads. The fifo and the
+2026-12-28T10:00:00.0021273Z # wait, rather than a process substitution, so this shell waits for tee and the file is
+2026-12-28T10:00:00.0022286Z # whole by the time the next step reads it.
+2026-12-28T10:00:00.0023299Z err="$RUNNER_TEMP/spend-github-actions-load.err"
+2026-12-28T10:00:00.0024312Z pipe="$RUNNER_TEMP/spend-github-actions-load.pipe"
+2026-12-28T10:00:00.0025325Z rm -f "$err" "$pipe"
+2026-12-28T10:00:00.0026338Z mkfifo "$pipe"
+2026-12-28T10:00:00.0027351Z tee "$err" < "$pipe" >&2 &
+2026-12-28T10:00:00.0028364Z tee_pid=$!
+2026-12-28T10:00:00.0029377Z status=0
+2026-12-28T10:00:00.0030390Z SPEND_GHA_CHECK_SUITE_TOKEN="$suite_token" \
+2026-12-28T10:00:00.0031403Z   python3 spend/github-actions/load.py "${args[@]}" 2> "$pipe" || status=$?
+2026-12-28T10:00:00.0032416Z wait "$tee_pid"
+2026-12-28T10:00:00.0033429Z rm -f "$pipe"
+2026-12-28T10:00:00.0034442Z echo "status=${status}" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:00.0035455Z echo "load.py exited ${status}"
+2026-12-28T10:00:00.0036468Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:00.0037481Z env:
+2026-12-28T10:00:00.0038494Z   GH_TOKEN: ***
+2026-12-28T10:00:00.0039507Z   SPEND_GHA_CHECK_SUITE_TOKEN: ***
+2026-12-28T10:00:00.0040520Z   REPLAY: ***
+2026-12-28T10:00:00.0041533Z   DRY_RUN: ***
+2026-12-28T10:00:00.0042546Z   SPEND_GHA_ORG: ***
+2026-12-28T10:00:00.0043559Z   SPEND_GHA_CACHE: ***
+2026-12-28T10:00:00.0044572Z   SPEND_GHA_TODAY: ***
+2026-12-28T10:00:00.0045585Z   SPEND_GHA_BACKOFF: ***
+2026-12-28T10:00:00.0046598Z   SPEND_GHA_RATE_FLOOR: ***
+2026-12-28T10:00:00.0047611Z ##[endgroup]
+2026-12-28T10:00:00.0048624Z github-rate-refusal class=primary credential=github-read-spend-loaders answer=1 words=gh: API rate limit exceeded for installation ID 4242. (HTTP 403)
+2026-12-28T10:00:00.0049637Z load.py: listing acme's repositories failed: GitHub refused the call by a rate limit (primary; its mark holds gh's words)
+2026-12-28T10:00:00.0050650Z load.py exited 1
+2026-12-28T10:00:00.0051663Z ##[group]Run marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0052676Z marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0053689Z if [ -e "$marks" ]; then
+2026-12-28T10:00:00.0054702Z   cat -- "$marks" || state=lost
+2026-12-28T10:00:00.0055715Z   count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+2026-12-28T10:00:00.0056728Z fi
+2026-12-28T10:00:00.0057741Z if [ -e "$marks.lost" ]; then
+2026-12-28T10:00:00.0058754Z   state=lost
+2026-12-28T10:00:00.0059767Z   cat -- "$marks.lost" || :
+2026-12-28T10:00:01.0000000Z fi
+2026-12-28T10:00:01.0001013Z if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+2026-12-28T10:00:01.0002026Z   state=lost
+2026-12-28T10:00:01.0003039Z   echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
+2026-12-28T10:00:01.0004052Z fi
+2026-12-28T10:00:01.0005065Z { : >> "$marks" && (printf x > "$marks.probe") && ! grep -qszx "github-rate-refusal-lo[s]t $marks" /proc/[0-9]*/cmdline; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
+2026-12-28T10:00:01.0006078Z rm -f -- "$marks.probe"
+2026-12-28T10:00:01.0007091Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:01.0008104Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:01.0009117Z ##[endgroup]
+2026-12-28T10:00:01.0010130Z github-rate-refusal class=primary credential=github-read-spend-loaders answer=1 words=gh: API rate limit exceeded for installation ID 4242. (HTTP 403)
+2026-12-28T10:00:01.0011143Z ##[group]Run true
+2026-12-28T10:00:01.0012156Z true
+2026-12-28T10:00:01.0013169Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:01.0014182Z ##[endgroup]

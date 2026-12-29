@@ -1,0 +1,18 @@
+log	path	case	records	classes	receipt	finding
+ci-lane-state-read.crossed_403_limit_with_nested_permission.txt	ci-lane-state-read	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+sessions-renovate-alert.crossed_403_limit_with_nested_permission.txt	sessions-renovate-alert	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+renovate-debian-snapshot.crossed_403_limit_with_nested_permission.txt	renovate-debian-snapshot	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+renovate-pin-metadata-net.crossed_403_limit_with_nested_permission.txt	renovate-pin-metadata-net	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+renovate-pin-metadata-attestation.crossed_403_limit_with_nested_permission.txt	renovate-pin-metadata-attestation	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+researcher-manual-release.crossed_403_limit_with_nested_permission.txt	researcher-manual-release	crossed_403_limit_with_nested_permission	1	primary	-	5
+ctx-applied.crossed_403_limit_with_nested_permission.txt	ctx-applied	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+fenced-receipt.crossed_403_limit_with_nested_permission.txt	fenced-receipt	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+candidate-pass.crossed_403_limit_with_nested_permission.txt	candidate-pass	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+billing-load.crossed_403_limit_with_nested_permission.txt	billing-load	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+billing-token-scope.crossed_403_limit_with_nested_permission.txt	billing-token-scope	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+app-token.crossed_403_limit_with_nested_permission.txt	app-token	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+staging-app-token.crossed_403_limit_with_nested_permission.txt	staging-app-token	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+deploy-app-token.crossed_403_limit_with_nested_permission.txt	deploy-app-token	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+envoy-infra-attested.crossed_403_limit_with_nested_permission.txt	envoy-infra-attested	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+spend-actions-load.crossed_403_limit_with_nested_permission.txt	spend-actions-load	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+spend-actions-records.crossed_403_limit_with_nested_permission.txt	spend-actions-records	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
