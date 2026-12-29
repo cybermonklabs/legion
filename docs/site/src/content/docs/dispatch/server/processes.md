@@ -194,8 +194,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A rollback starts the earlier build and runs no down script.
   While the two serve, or after a rollback, each sees the other's posts with these costs:
 
-  - A page of the earlier build lists each moved issue post twice, once from its message list and once from its comment list, until it reloads.
-    Where a process of this build answers it, the page lists each issue comment on no text twice, since this build's message list holds them all (`listIssueMessageRootsQuery`).
+  - A page of the earlier build lists an issue post twice, once from its message list and once from its comment list, until it reloads: each moved post, and each post to a recipient that came through a message route.
+    It lists every other comment once, since this build's message list leaves those out (`messageListedSQL`).
     The earlier build's agents' answers view can list a moved post twice while a carried attempt is sent or queued.
 
   - On a page of the earlier build, Retry on the comment card of a carried issue post opens a new attempt, which waits until a process of this build holds the relay.

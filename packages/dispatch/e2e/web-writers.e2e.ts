@@ -609,6 +609,11 @@ test("Retry from the broadcast page makes a new attempt of the copy in the mode 
   });
   const copy = (broadcast.recipients ?? [])[0]?.message.id;
   if (copy === undefined) throw new Error("the broadcast made no copy for the agent");
+  await expect
+    .poll(async () => JSON.stringify(await getSentMessages()), {
+      message: "the copy's first try did not reach the listener",
+    })
+    .toContain(copy);
   await setLiveSessions([{ ...AGENT, capabilities: ["btw"] }]);
   await expect
     .poll(async () => (await attemptsOf(copy)).map(({ state }) => state), {

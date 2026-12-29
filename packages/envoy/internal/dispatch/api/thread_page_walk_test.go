@@ -358,11 +358,11 @@ func walkMessagePages(t *testing.T, h http.Handler, db *store.Store, key string)
 	t.Helper()
 	target := "/api/v1/issues/" + key + "/messages"
 	write := func(parent *string, n int) expectedThread {
-		input := map[string]any{"body": fmt.Sprintf("Message %d", n)}
-		if parent != nil {
-			input["in_reply_to"] = *parent
+		if parent == nil {
+			id := seedPageMessage(t, db, key, model.Actor{Kind: "user", ID: "alice"}, nil, nil, n)
+			return expectedThread{id, fixtureTime(n).Format(walkTimeLayout)}
 		}
-		row := createIssueMessage(t, h, key, input, "alice")
+		row := createIssueMessage(t, h, key, map[string]any{"body": fmt.Sprintf("Message %d", n), "in_reply_to": *parent}, "alice")
 		return expectedThread{row.ID, timeFixtureEntry(t, db, "comments", row.ID, n)}
 	}
 	want := make([]expectedThread, 45)

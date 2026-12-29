@@ -19,7 +19,7 @@ const beforeVersionFormKey = "this tree's runner without the version form's migr
 func OpenBeforeVersionForm(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, beforeVersionFormKey, func(databaseURL string) error {
-		set, err := beforeVersionFormSet()
+		set, err := beforeVersionFormSet(func(string) bool { return true })
 		if err != nil {
 			return err
 		}
@@ -27,7 +27,23 @@ func OpenBeforeVersionForm(t testing.TB) *store.Store {
 	})
 }
 
-func beforeVersionFormSet() (fs.FS, error) {
+// OpenWithoutVersionForm is OpenBeforeVersionForm with this tree's later migrations too, but for
+// those that grant the read role its columns, which name the version form's: a reader of the later
+// tables runs there on a document version with no form.
+func OpenWithoutVersionForm(t testing.TB) *store.Store {
+	t.Helper()
+	return OpenFrom(t, "every migration of this tree but the version form's (storetest.OpenWithoutVersionForm)", func(databaseURL string) error {
+		set, err := beforeVersionFormSet(func(name string) bool { return strings.Contains(name, "_dispatch_reader_") })
+		if err != nil {
+			return err
+		}
+		return migrateWith(databaseURL, set)
+	})
+}
+
+// beforeVersionFormSet is the embedded migrations but for the version form's and, from
+// readRoleColumnsVersion on, those that leaveOut names.
+func beforeVersionFormSet(leaveOut func(name string) bool) (fs.FS, error) {
 	embedded := store.Migrations()
 	entries, err := fs.ReadDir(embedded, "migrations")
 	if err != nil {
@@ -46,7 +62,7 @@ func beforeVersionFormSet() (fs.FS, error) {
 			leftOut[version] = true
 			continue
 		}
-		if digits >= readRoleColumnsVersion {
+		if digits >= readRoleColumnsVersion && leaveOut(name) {
 			readRoleLeftOut = readRoleLeftOut || digits == readRoleColumnsVersion
 			continue
 		}
