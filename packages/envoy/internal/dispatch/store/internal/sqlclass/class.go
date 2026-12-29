@@ -78,7 +78,8 @@ func IsBookkeepingTable(name string) bool { return slices.Contains(bookkeepingTa
 // a SET of the text names the modes of a transaction (pgmigrate.LeavesReadOnly), which can make a
 // read-only one writable, or the reader could not read the text whole; SET TRANSACTION SNAPSHOT names
 // none. PreparesForPgx is whether a PREPARE of the text takes a name that pgx gives its own statements
-// (stmtcache_ and stmt_), so that pgx would run it for another text.
+// (stmtcache_ and stmt_), so that pgx would run it for another text. RunsBlock is whether the text runs a DO
+// block, whose own statements Inspect does not read.
 type Result struct {
 	Class                    Class
 	SelectInto               bool
@@ -86,6 +87,7 @@ type Result struct {
 	SetsModes                bool
 	SetsUnbound              bool
 	PreparesForPgx           bool
+	RunsBlock                bool
 }
 
 // SentClass is the class of r's text as Postgres reads it in SQL.
@@ -263,6 +265,9 @@ func (r *reader) statement(depth int) {
 		if !read || strings.HasPrefix(name, "stmtcache_") || strings.HasPrefix(name, "stmt_") {
 			r.result.PreparesForPgx = true
 		}
+	case r.word(head, "do"):
+		r.wrote = true
+		r.result.RunsBlock = true
 	case r.word(head, "lock"):
 		r.locked = true
 	case r.word(head, "declare"):

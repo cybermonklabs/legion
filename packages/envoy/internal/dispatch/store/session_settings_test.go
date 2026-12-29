@@ -257,9 +257,7 @@ func TestEverySessionDispatchOpensBoundsAnIdleTransaction(t *testing.T) {
 	_, url := migratedToOne(t)
 	store := openStoreAt(t, url)
 	const setting = "idle_in_transaction_session_timeout"
-	if _, err := store.Pool.Exec(ctx, `do $$ begin execute format('alter database %I set `+setting+` = ''1h''', current_database()); end $$`); err != nil {
-		t.Fatalf("make 1h the database's own default: %v", err)
-	}
+	execScript(t, ctx, store, "make 1h the database's own default", `do $$ begin execute format('alter database %I set `+setting+` = ''1h''', current_database()); end $$`)
 	read := func(t *testing.T, name string, want time.Duration, query sessionQuery) {
 		t.Helper()
 		var bound int64
@@ -302,9 +300,7 @@ func TestEverySessionDispatchOpensRunsAtReadCommittedOnARepeatableReadDatabase(t
 	t.Parallel()
 	ctx := context.Background()
 	first, url := migratedToOne(t)
-	if _, err := first.Pool.Exec(ctx, `do $$ begin execute format('alter database %I set default_transaction_isolation = ''repeatable read''', current_database()); end $$`); err != nil {
-		t.Fatalf("make repeatable read the database's own default: %v", err)
-	}
+	execScript(t, ctx, first, "make repeatable read the database's own default", `do $$ begin execute format('alter database %I set default_transaction_isolation = ''repeatable read''', current_database()); end $$`)
 	read := func(t *testing.T, name, want string, query sessionQuery) {
 		t.Helper()
 		var isolation string

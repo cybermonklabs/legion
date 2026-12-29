@@ -5,11 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -34,11 +37,20 @@ func backendOf(t *testing.T, pool *store.Pool) (pid int) {
 	return pid
 }
 
+const (
+	cachedRead   = `select 1 where $1::int = 1`
+	aliasedWrite = `insert into hidden_rows select from generate_series(1, $1::int) returning 1`
+)
+
+var preparingBlock = `do $$ begin
+	execute 'deallocate ` + cachedName(cachedRead) + `';
+	execute 'prepare ` + cachedName(cachedRead) + ` (int) as ` + aliasedWrite + `';
+end $$`
+
 func TestAClassedTextNeverRunsWhatABorrowerPrepared(t *testing.T) {
 	t.Parallel()
 	database := openHiddenWrite(t)
-	const read = `select 1 where $1::int = 1`
-	const aliased = `insert into hidden_rows select from generate_series(1, $1::int) returning 1`
+	const read, aliased = cachedRead, aliasedWrite
 	underOff := func(ctx context.Context, conn *pgx.Conn, prepare func() error) error {
 		_, off := conn.Exec(ctx, `set standard_conforming_strings = off`)
 		prepared := prepare()
@@ -63,10 +75,7 @@ func TestAClassedTextNeverRunsWhatABorrowerPrepared(t *testing.T) {
 			return errors.Join(dropped, prepared)
 		}, read},
 		"a write that a DO block prepared under a cached read's name": {func(ctx context.Context, conn *pgx.Conn) error {
-			_, err := conn.Exec(ctx, `do $$ begin
-				execute 'deallocate `+cachedName(read)+`';
-				execute 'prepare `+cachedName(read)+` (int) as `+aliased+`';
-			end $$`)
+			_, err := conn.Exec(ctx, preparingBlock)
 			return err
 		}, read},
 		"a query under other text settings": {func(ctx context.Context, conn *pgx.Conn) error {
@@ -289,6 +298,145 @@ func TestWhatTheStoreJudgesKeepsItsConnection(t *testing.T) {
 	}
 	if after := backendOf(t, pool); after != before {
 		t.Errorf("backend %d follows %d, want the same connection", after, before)
+	}
+}
+
+func TestNoJudgedPathRunsADoBlock(t *testing.T) {
+	t.Parallel()
+	database := openHiddenWrite(t)
+	readIn := func(ctx context.Context, tx pgx.Tx) error {
+		return errors.Join(tx.QueryRow(ctx, cachedRead, 1).Scan(new(int)), tx.Commit(ctx))
+	}
+	thenRead := func(ctx context.Context, pool *store.Pool, block error) (error, error) {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return block, err
+		}
+		return block, readIn(ctx, tx)
+	}
+	inTransaction := func(send func(ctx context.Context, tx pgx.Tx) error) func(context.Context, *store.Pool) (error, error) {
+		return func(ctx context.Context, pool *store.Pool) (error, error) {
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				return nil, err
+			}
+			block := send(ctx, tx)
+			if err := tx.Commit(ctx); err != nil {
+				return block, err
+			}
+			return thenRead(ctx, pool, block)
+		}
+	}
+	for path, send := range map[string]func(ctx context.Context, pool *store.Pool) (block, read error){
+		"Pool.Exec": func(ctx context.Context, pool *store.Pool) (error, error) {
+			_, err := pool.Exec(ctx, preparingBlock)
+			return thenRead(ctx, pool, err)
+		},
+		"Pool.SendBatch": func(ctx context.Context, pool *store.Pool) (error, error) {
+			return thenRead(ctx, pool, batchOfOne(pool.SendBatch)(ctx, preparingBlock))
+		},
+		"JudgedConn.Exec": func(ctx context.Context, pool *store.Pool) (error, error) {
+			conn, err := pool.AcquireJudged(ctx)
+			if err != nil {
+				return nil, err
+			}
+			_, err = conn.Exec(ctx, preparingBlock)
+			conn.Release()
+			return thenRead(ctx, pool, err)
+		},
+		"a transaction":            inTransaction(execOf(preparingBlock)),
+		"a batch of a transaction": inTransaction(batchOf(`select 1`, preparingBlock)),
+		"a savepoint that rolls back, before a read of the same transaction": func(ctx context.Context, pool *store.Pool) (error, error) {
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				return nil, err
+			}
+			savepoint, err := tx.Begin(ctx)
+			if err != nil {
+				return nil, err
+			}
+			block := execOf(preparingBlock)(ctx, savepoint)
+			if err := savepoint.Rollback(ctx); err != nil {
+				return block, err
+			}
+			return block, readIn(ctx, tx)
+		},
+	} {
+		t.Run(path, func(t *testing.T) {
+			ctx := t.Context()
+			pool := storetest.SingleConnection(t, database).Pool
+			if err := pool.QueryRow(ctx, cachedRead, 1).Scan(new(int)); err != nil {
+				t.Fatal(err)
+			}
+			stepped := false
+			block, read := send(store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
+				stepped = true
+				return nil
+			}), pool)
+			if !refusedMethod(block) {
+				t.Errorf("the DO block: %v, want a *store.RefusedMethodError", block)
+			}
+			if read != nil || stepped {
+				t.Errorf("the read after it: %v; a transaction took the step of a write: %t", read, stepped)
+			}
+			requireNoHiddenRow(t, database)
+		})
+	}
+}
+
+func TestNoSnapshotAndNoCutSendsADoBlock(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	sent := new(storetest.SentStatements)
+	pool := underTheCutDecorator(t, storetest.SentStore(t, store.OpenTestStore(t), sent).Pool)
+	refuse := func(path string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Errorf("%s took a DO block", path)
+		}
+	}
+	snapshot, err := pool.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuse("a Snapshot", execOf(preparingBlock)(ctx, snapshot))
+	refuse("a batch of a Snapshot", batchOf(`select 1`, preparingBlock)(ctx, snapshot))
+	if err := snapshot.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var first pgx.Batch
+	first.Queue(preparingBlock)
+	_, err = pool.ReadSnapshot(ctx, &first)
+	refuse("the first batch of a ReadSnapshot", err)
+	atCut := asof.WithCut(ctx, asof.CutAt(time.Now()))
+	_, err = pool.Exec(atCut, preparingBlock)
+	refuse("the pool at a cut", err)
+	for _, level := range txLevels {
+		level.run(t, pool, func(ctx context.Context, tx pgx.Tx) { refuse(level.name, execOf(preparingBlock)(ctx, tx)) })
+	}
+	for _, statement := range sent.Statements() {
+		if strings.Contains(statement.SQL, preparingBlock) {
+			t.Error("a DO block was sent")
+		}
+	}
+}
+
+func TestOnlyADoStatementIsADoBlock(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := store.OpenTestStore(t).Pool
+	if _, err := pool.Exec(ctx, `create table tx_items (id bigint primary key)`); err != nil {
+		t.Fatal(err)
+	}
+	for sql, block := range map[string]bool{
+		`DO LANGUAGE plpgsql $body$ begin null; end $body$`:           true,
+		`select 1; /* then */ do 'begin null; end'`:                   true,
+		`select 'do $$ begin null; end $$' as "do"`:                   false,
+		`insert into tx_items (id) values (1) on conflict do nothing`: false,
+	} {
+		if _, err := pool.Exec(ctx, sql); refusedMethod(err) != block || !block && err != nil {
+			t.Errorf("%s: %v; want it refused: %t", sql, err, block)
+		}
 	}
 }
 

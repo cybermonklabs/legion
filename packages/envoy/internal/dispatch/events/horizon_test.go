@@ -2155,7 +2155,7 @@ func (r stallRig) busyWriter(ctx context.Context, t *testing.T, statement, does 
 	pid := store.BackendPID(writer)
 	ended := make(chan error, 1)
 	go func() {
-		_, err := writer.Exec(context.Background(), statement)
+		_, err := store.ConnForTest(writer).Exec(context.Background(), statement)
 		ended <- err
 	}()
 	t.Cleanup(func() {

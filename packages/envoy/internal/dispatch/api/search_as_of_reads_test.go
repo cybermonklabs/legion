@@ -554,7 +554,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	if retiredGraphPresent {
 		t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
 	}
-	if _, err := database.Pool.Exec(ctx, `do $$
+	if err := storetest.RunScript(ctx, database.Pool, `do $$
 		declare
 			r record;
 		begin

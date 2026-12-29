@@ -2643,7 +2643,7 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	for _, statement := range []string{"set local statement_timeout = 0", searchWithoutApproximateIndexes, searchWithoutUnkeptWindows(keep)} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
+		if _, err := store.ConnForTest(tx).Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}

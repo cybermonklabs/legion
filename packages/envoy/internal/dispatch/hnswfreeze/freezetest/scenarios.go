@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
@@ -213,7 +214,11 @@ func (h Harness) makeTable(ctx context.Context, name string, indexed bool, rows 
 }
 
 func (h Harness) age(ctx context.Context, count int64) error {
-	return h.exec(ctx, fmt.Sprintf(`do $$ begin for i in 1..%d loop begin insert into freeze_proof.xids values (i); raise exception 'age fixture'; exception when raise_exception then null; end; end loop; end $$`, count))
+	block := fmt.Sprintf(`do $$ begin for i in 1..%d loop begin insert into freeze_proof.xids values (i); raise exception 'age fixture'; exception when raise_exception then null; end; end loop; end $$`, count)
+	return h.DB.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		_, err := conn.Exec(ctx, block)
+		return err
+	})
 }
 func (h Harness) xid(ctx context.Context, name string) (string, error) {
 	var value string

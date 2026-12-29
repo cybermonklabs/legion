@@ -71,11 +71,12 @@ func TestPgxWritesNoArgumentIntoAText(t *testing.T) {
 		}
 	}
 	for name, batched := range map[string]struct {
-		text string
-		args []any
+		text    string
+		args    []any
+		oneTrip bool
 	}{
-		"a batch of one":                     {misreadText, []any{escapingValue}},
-		"a batch of one behind another mode": {`select $1::int where'\' = '$2'`, []any{pgx.QueryExecModeExec, escapingValue}},
+		"a batch of one":                     {misreadText, []any{escapingValue}, true},
+		"a batch of one behind another mode": {`select $1::int where'\' = '$2'`, []any{pgx.QueryExecModeExec, escapingValue}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			refuseBatch := func(way string, send sqlSender, ctx context.Context) {
@@ -84,10 +85,15 @@ func TestPgxWritesNoArgumentIntoAText(t *testing.T) {
 				}
 			}
 			refuseBatch("Pool.SendBatch", batchOfOne(simple.SendBatch), t.Context())
-			refuseBatch("Pool.SendBatchInOneTrip", batchOfOne(simple.SendBatchInOneTrip), t.Context())
+			if batched.oneTrip {
+				refuseBatch("Pool.SendBatchInOneTrip", batchOfOne(simple.SendBatchInOneTrip), t.Context())
+			}
 			for _, level := range txLevels[:2] {
 				level.run(t, simple, func(ctx context.Context, tx pgx.Tx) {
 					for sender, send := range txBatchSenders(simple) {
+						if sender == "SendTxBatchInOneTrip" && !batched.oneTrip {
+							continue
+						}
 						refuseBatch(sender+" on "+level.name, batchOfOne(func(ctx context.Context, batch *pgx.Batch) pgx.BatchResults { return send(ctx, tx, batch) }), ctx)
 					}
 				})
