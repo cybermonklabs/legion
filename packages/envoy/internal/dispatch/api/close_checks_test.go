@@ -1131,6 +1131,28 @@ func TestACloseSnapshotThatLacksAFactAnswersItNotKnown(t *testing.T) {
 	})
 }
 
+// A closing read whose live refusal is dropped, as done-reads-checks' failing-check control drops
+// it, still does not close: the confirmation requires every stored answer to be yes, so the stored
+// decision, which still refuses, sends the close to read again.
+func TestTheStoredDecisionRefusesAClosingReadWhoseLiveRefusalIsDropped(t *testing.T) {
+	t.Parallel()
+	options, _ := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeRequestDiverged)
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Merged with a failing check whose live refusal is dropped").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	closeCheckResult(t, handler, issue, "k1", "fail", closeCheckStoredMerge(t, database, issue))
+	ctx := withCloseRequest(t.Context())
+	read, err := served.readCloseChecks(ctx, issue, nil, false)
+	if err != nil || read == nil || read.run == nil || read.refusal == nil {
+		t.Fatalf("the close's read = %+v, %v; want a refusal with a stored run", read, err)
+	}
+	read.refusal = nil
+	if _, err := served.confirmCloseCheckRead(ctx, database.Pool, issue, read); !errors.Is(err, errStaleCloseChecks) {
+		t.Fatalf("the confirmation of a read whose live answers %v do not pass, with its refusal dropped, answered %v; want the close to read again",
+			read.run.answers, err)
+	}
+}
+
 type closeCheckBeforeSettlementDocs struct {
 	docs.API
 	before func(string)
