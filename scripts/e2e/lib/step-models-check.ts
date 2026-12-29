@@ -189,6 +189,14 @@ function agentTranscript(agent: Agent): Transcript {
   return { responses, held };
 }
 
+function sessionTranscript(agent: Agent, session: string): Transcript | undefined {
+  const files = agent.transcripts ?? [agent.transcript];
+  const sessions = agent.sessions ?? [];
+  const at = sessions.indexOf(session);
+  if (session === "" || at < 0 || at >= files.length) return undefined;
+  return transcriptOf(files[at], agent.harness);
+}
+
 export function transcriptResponses(path: string, harness: Harness): Response[] {
   return transcriptOf(path, harness).responses;
 }
@@ -477,6 +485,11 @@ function agentsOf(path: string): Map<string, Agent> {
       Array.isArray(agent.sessions) && agent.sessions.every((value) => typeof value === "string")
         ? (agent.sessions as string[])
         : undefined;
+    if (sessions !== undefined && sessions.length !== (transcripts ?? [agent.transcript]).length) {
+      throw new Unknown([
+        `the agents file ${path} gives ${claim} ${sessions.length} sessions and ${(transcripts ?? [agent.transcript]).length} transcripts`,
+      ]);
+    }
     agents.set(claim, {
       harness: agent.harness,
       transcript: located(agent.transcript),
@@ -944,12 +957,13 @@ function judgeNativeStop(
       `FAIL: ${head}: its two live observations name session ${first.session} of launch ${first.launch} and session ${last.session} of launch ${last.launch}`,
     ];
   }
-  if (agent.sessions !== undefined && !agent.sessions.includes(first.session)) {
+  const ofSession = sessionTranscript(agent, first.session);
+  if (ofSession === undefined) {
     return [
       `live-at-both-reads: UNKNOWN: ${stepName(step)} ran in session ${first.session}, and no transcript of ${step.agent} is of it`,
     ];
   }
-  const between = taken.transcript.responses.filter(
+  const between = ofSession.responses.filter(
     (response) => response.counts && response.at > first.at && response.at < last.at
   );
   const observed = receipts.filter(
@@ -987,7 +1001,13 @@ function judgeNativeStop(
     faults.push("no stop of its task was answered after its second live observation");
   } else {
     const retired = observations.find(
-      (seen) => ofLaunch(seen) && seen.retired && seen.launch === last.launch && seen.at > stop.at
+      (seen) =>
+        ofLaunch(seen) &&
+        seen.retired &&
+        seen.attempt === last.attempt &&
+        seen.launch === last.launch &&
+        seen.session === last.session &&
+        seen.at > stop.at
     );
     if (retired === undefined) faults.push("its launch was not observed retired after the stop");
     if (step.endedAt === null || step.endedAt < stop.asked) {

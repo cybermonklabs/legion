@@ -717,6 +717,7 @@ func TestStepModelsLive(t *testing.T) {
 	r.run("c-real-verdict", r.cRealVerdict)
 	r.run("control-lower-one", r.controlLowerOne)
 	r.run("control-wrong-settings", r.controlWrongSettings)
+	r.run("control-wrong-session", r.controlWrongSession)
 	r.run("claude-capture", r.claudeCapture)
 	r.run("set-model-held", r.setModelHeld)
 	if !t.Failed() {
@@ -2147,12 +2148,56 @@ func (r *stepModelsLive) controlWrongSettings() {
 	compared := r.compare(r.evidenceFileAt("agents-wrong-settings.json"))
 	r.writeEvidence("compare-wrong-settings.txt", []byte(compared.out))
 	r.note("with %s's setModel %s in a copy of agents.json the comparator exited %d", implementer, wrong, compared.code)
-	namesBoth := slices.ContainsFunc(stepModelsOutputLines(compared.out), func(line string) bool {
-		return strings.HasPrefix(line, "FAIL: ") && strings.Contains(line, recorded) && strings.Contains(line, wrong)
-	})
-	if compared.code != 1 || !namesBoth {
-		r.fails("the second control", "with %s's setModel %s the comparator exited %d, want 1 with a FAIL line naming %s and %s:\n%s",
+	lines := stepModelsOutputLines(compared.out)
+	namesBoth := func(prefix string) bool {
+		return slices.ContainsFunc(lines, func(line string) bool {
+			return strings.HasPrefix(line, prefix) && strings.Contains(line, recorded) && strings.Contains(line, wrong)
+		})
+	}
+	if compared.code != 1 || !slices.Contains(lines, "c-real: FAIL") || !slices.Contains(lines, "live-at-both-reads: FAIL") ||
+		!namesBoth("FAIL: c-real: ") || !namesBoth("FAIL: live-at-both-reads: ") {
+		r.fails("the second control", "with %s's setModel %s the comparator exited %d, want 1 with both verdicts FAIL and a FAIL line of each comparison naming %s and %s:\n%s",
 			implementer, wrong, compared.code, recorded, wrong, compared.out)
+	}
+}
+
+func (r *stepModelsLive) controlWrongSession() {
+	issue := r.issueNamed("B")
+	token := issue.tester
+	kept := r.sessions[token]
+	if len(kept) < 2 {
+		r.fails("the other session", "%s registered %d sessions, so the control cannot name another session of the same claim", token, len(kept))
+	}
+	stop, found := r.stopOf(issue, token)
+	if !found {
+		r.fails("the stop", "the chain stopped no task of %s, so the control has no stopped launch to relabel", token)
+	}
+	other := kept[0].Session
+	relabelled := append([]stepModelsObservation(nil), r.observations...)
+	changed := 0
+	for i := range relabelled {
+		seen := &relabelled[i]
+		if seen.Kind != "launch" || seen.Claim != string(token) || seen.Attempt != stop.attempt || seen.Ended || seen.Retired || seen.Session == other {
+			continue
+		}
+		seen.Session = other
+		changed++
+	}
+	if changed < 2 {
+		r.fails("the relabelled reads", "the control relabelled %d live reads of %s's stopped attempt %s to session %s, want its two live reads", changed, token, stop.attempt, other)
+	}
+	r.writeEvidenceJSON("observations-wrong-session.json", relabelled)
+	compared := r.compare(r.evidenceFileAt("agents.json"), "--observations", r.evidenceFileAt("observations-wrong-session.json"))
+	r.writeEvidence("compare-wrong-session.txt", []byte(compared.out))
+	lines := stepModelsOutputLines(compared.out)
+	r.note("with both live reads of %s's stopped attempt relabelled to its earlier session %s the comparator exited %d, printing %q", token, other, compared.code,
+		stepModelsLineWith(lines, "live-at-both-reads: "))
+	failsStep := slices.ContainsFunc(lines, func(line string) bool {
+		return strings.HasPrefix(line, "FAIL: live-at-both-reads: harness claude: "+issue.key+" "+stepModelsCheckTask+" ")
+	})
+	if !slices.Contains(lines, "live-at-both-reads: FAIL") || !failsStep {
+		r.fails("the third control", "with both live reads of %s's stopped attempt in session %s the comparator exited %d, want `live-at-both-reads: FAIL` with a FAIL line of %s's task %s:\n%s",
+			token, other, compared.code, issue.key, stepModelsCheckTask, compared.out)
 	}
 }
 
