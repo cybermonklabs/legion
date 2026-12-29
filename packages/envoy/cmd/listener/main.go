@@ -1585,10 +1585,11 @@ func main() {
 		legionKeyPolicy:              legionKeys,
 	}
 	kvLoopsCtx, kvLoopsCancel := context.WithCancel(context.Background())
-	// The routes serve claims while the durable bind still waits for the former listener, and a claim
-	// has the sweep's walk search for it only where the sweep runs.
-	kvLoopsDone := []<-chan struct{}{startKeptRoleSweep(kvLoopsCtx, deliveryConfig, roleWakeInterval,
-		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval))}
+	kvLoopsDone := []<-chan struct{}{
+		startKeptRoleWalks(kvLoopsCtx, deliveryConfig, roleWakeInterval,
+			sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)),
+		startKeptRoleSweep(kvLoopsCtx, deliveryConfig),
+	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 
 	observeBeforeBind(stopping)
@@ -1788,24 +1789,25 @@ func openSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, cl
 }
 
 func startSweep(ctx context.Context, clk clock.Clock, interval, phase time.Duration, pass func(context.Context)) <-chan struct{} {
-	return startWokenSweep(ctx, clk, interval, phase, nil, pass)
+	return startWokenSweep(ctx, clk, interval, phase, nil, func(ctx context.Context, _ bool) { pass(ctx) })
 }
 
-func startWokenSweep(ctx context.Context, clk clock.Clock, interval, phase time.Duration, woken <-chan struct{}, pass func(context.Context)) <-chan struct{} {
+func startWokenSweep(ctx context.Context, clk clock.Clock, interval, phase time.Duration, wakes <-chan struct{}, pass func(ctx context.Context, woken bool)) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
-			wait := clk.NewTimer(untilPhase(clk.Now(), interval, phase))
+			wait, woken := clk.NewTimer(untilPhase(clk.Now(), interval, phase)), false
 			select {
 			case <-ctx.Done():
 				wait.Stop()
 				return
 			case <-wait.C():
-			case <-woken:
+			case <-wakes:
 				wait.Stop()
+				woken = true
 			}
-			pass(ctx)
+			pass(ctx, woken)
 		}
 	}()
 	return done

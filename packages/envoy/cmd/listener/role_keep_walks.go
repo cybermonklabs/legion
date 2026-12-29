@@ -51,24 +51,69 @@ type keptWalks struct {
 	running  bool
 	failed   bool
 	news     map[string]chan struct{}
+	unbegun  bus.StreamLeader
+	rests    time.Time
+	term     *keptSweepTerm
 }
 
-func (w *keptWalks) sweepStarts() chan struct{} {
+type keptSweepTerm struct {
+	ctx      context.Context
+	sweep    *keptRoleSweep
+	sweeping sync.WaitGroup
+}
+
+func (w *keptWalks) startTerm(ctx context.Context) *keptSweepTerm {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.asked = make(chan struct{}, 1)
-	w.endLocked(false)
+	w.term = &keptSweepTerm{ctx: ctx, sweep: newKeptRoleSweep()}
+	return w.term
+}
+
+func (w *keptWalks) endTerm(term *keptSweepTerm) {
+	w.mu.Lock()
+	if w.term == term {
+		w.term = nil
+	}
+	w.mu.Unlock()
+	term.sweeping.Wait()
+}
+
+func (w *keptWalks) currentTerm() *keptSweepTerm {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.term
+}
+
+func (w *keptWalks) sweepIn(term *keptSweepTerm) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if term == nil || term.ctx.Err() != nil {
+		return false
+	}
+	term.sweeping.Add(1)
+	return true
+}
+
+func (w *keptWalks) wakes() <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.asked == nil {
+		w.asked = make(chan struct{}, 1)
+	}
 	return w.asked
 }
 
-func (w *keptWalks) sweepEnds(asked chan struct{}) {
+func (w *keptWalks) rest(clk clock.Clock, pause time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.asked != asked {
-		return
-	}
-	w.asked = nil
-	w.endLocked(false)
+	w.rests = clk.Now().Add(pause)
+}
+
+func (w *keptWalks) rested(ctx context.Context, clk clock.Clock) bool {
+	w.mu.Lock()
+	wait := w.rests.Sub(clk.Now())
+	w.mu.Unlock()
+	return wait <= 0 || clk.Sleep(ctx, wait) == nil
 }
 
 func (w *keptWalks) ask(news <-chan struct{}) {
@@ -135,6 +180,7 @@ func (w *keptWalks) found(walk *keptCopyWalk, stored bus.StoredMessage) {
 func (w *keptWalks) finish(walk *keptCopyWalk) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.unbegun = bus.StreamLeader{}
 	if walk.leader.Name == "" {
 		w.endLocked(true)
 		return
@@ -151,6 +197,21 @@ func (w *keptWalks) fail(followed bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.endLocked(!followed)
+}
+
+func (w *keptWalks) walksAgain(ctx context.Context, cfg listenerDeliveryHandlerConfig, under bus.StreamLeader) bool {
+	leader, err := streamLeaderNow(ctx, cfg)
+	if err != nil {
+		return true
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if under.Name == "" {
+		under, w.unbegun = w.unbegun, leader
+	} else {
+		w.unbegun = bus.StreamLeader{}
+	}
+	return leader.Name != "" && !leader.Is(under)
 }
 
 func (w *keptWalks) endLocked(failed bool) {
@@ -214,7 +275,7 @@ func (v keptWalkView) reach(cfg listenerDeliveryHandlerConfig, start uint64) uin
 type keptWalkAwaited struct{ news <-chan struct{} }
 
 func (e *keptWalkAwaited) Error() string {
-	return "the lane's next copy can lie far past its cursor, and a walk of the listener's sweep has yet to find it"
+	return "the lane's next copy can lie far past its cursor, and the listener's walk has yet to find it"
 }
 
 func (p keptWalkPart) goesPast(ctx context.Context, client *bus.Client, after uint64, searched bus.KeptSearch) bool {

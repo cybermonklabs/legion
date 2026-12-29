@@ -25,26 +25,46 @@ func keptCopySweepWarnAge(window time.Duration) time.Duration {
 
 const roleKeepWakeMargin = 20 * time.Minute
 
-func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig, interval, phase time.Duration) <-chan struct{} {
+func startKeptRoleWalks(ctx context.Context, cfg listenerDeliveryHandlerConfig, interval, phase time.Duration) <-chan struct{} {
 	if cfg.edge != nil {
-		done := make(chan struct{})
-		close(done)
-		return done
+		return endedKeptRoleLoop()
 	}
-	sweep, walks := newKeptRoleSweep(), &cfg.roleKeepDrains.walks
-	asked := walks.sweepStarts()
-	swept := startWokenSweep(ctx, cfg.clk(), interval, phase, asked, func(ctx context.Context) {
-		if wait := sweep.rests.Sub(cfg.clk().Now()); wait > 0 && cfg.clk().Sleep(ctx, wait) != nil {
+	walks := &cfg.roleKeepDrains.walks
+	return startWokenSweep(ctx, cfg.clk(), interval, phase, walks.wakes(), func(ctx context.Context, woken bool) {
+		if !woken && walks.currentTerm() == nil || !walks.rested(ctx, cfg.clk()) {
 			return
 		}
-		sweepKeptRoleLanes(ctx, cfg, sweep)
+		term, sweep := walks.currentTerm(), newKeptRoleSweep()
+		if term != nil {
+			sweep = term.sweep
+		}
+		walk, walked := walkKeptRoles(ctx, cfg, sweep)
+		if walk == nil || !walks.sweepIn(term) {
+			return
+		}
+		defer term.sweeping.Done()
+		sweepWalkedRoles(term.ctx, cfg, sweep, walk, walked)
 	})
+}
+
+func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig) <-chan struct{} {
+	if cfg.edge != nil {
+		return endedKeptRoleLoop()
+	}
+	walks := &cfg.roleKeepDrains.walks
+	term := walks.startTerm(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		<-swept
-		walks.sweepEnds(asked)
+		<-ctx.Done()
+		walks.endTerm(term)
 	}()
+	return done
+}
+
+func endedKeptRoleLoop() <-chan struct{} {
+	done := make(chan struct{})
+	close(done)
 	return done
 }
 
@@ -54,29 +74,26 @@ type keptRoleSweep struct {
 	mark   bus.KeptPosition
 	stream string
 	leader bus.StreamLeader
-	failed bus.StreamLeader
-	rests  time.Time
 }
 
 func newKeptRoleSweep() *keptRoleSweep {
 	return &keptRoleSweep{slots: make(chan struct{}, roleKeepSweepHandovers)}
 }
 
-func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
-	cfg.sweeping = true
+func walkKeptRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) (walk *keptCopyWalk, walked bool) {
 	walks := &cfg.roleKeepDrains.walks
 	pause := keptWalkRestartPause
-	defer func() { sweep.rests = cfg.clk().Now().Add(pause) }()
+	defer func() { walks.rest(cfg.clk(), pause) }()
 	end, leader, endErr := cfg.client.NewestKeptPosition(ctx)
 	began := leader
 	if endErr != nil {
 		began = sweep.leader
 	}
 	if err := sweep.begin(ctx, cfg, began); err != nil {
-		walks.fail(sweep.walksAgain(ctx, cfg, bus.StreamLeader{}))
-		return
+		walks.fail(walks.walksAgain(ctx, cfg, bus.StreamLeader{}))
+		return nil, false
 	}
-	walk := &keptCopyWalk{leader: leader}
+	walk = &keptCopyWalk{leader: leader}
 	err := endErr
 	if err != nil {
 		err = fmt.Errorf("read the newest kept message: %w", err)
@@ -90,27 +107,31 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		}
 	}
 	cfg.roleKeptSweepWalked.Add(int64(walk.copies))
-	walked := err == nil
-	if err != nil && ctx.Err() == nil {
+	if err == nil {
+		walks.finish(walk)
+		return walk, true
+	}
+	if ctx.Err() == nil {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the kept copies",
 			slog.Uint64("from", sweep.from),
 			slog.Int("read", walk.copies),
 			slog.String("error", err.Error()))
 	}
-	if walked {
-		walks.finish(walk)
-		sweep.failed = bus.StreamLeader{}
-	} else {
-		again := sweep.walksAgain(ctx, cfg, leader)
-		walks.fail(again)
-		if again && walk.end.Sequence != 0 {
-			if walk.through >= max(sweep.from, 1) {
-				pause = 0
-			}
-			walks.ask(nil)
-			return
+	again := walks.walksAgain(ctx, cfg, leader)
+	walks.fail(again)
+	if again && walk.end.Sequence != 0 {
+		if walk.through >= max(sweep.from, 1) {
+			pause = 0
 		}
+		walks.ask(nil)
+		return nil, false
 	}
+	return walk, false
+}
+
+func sweepWalkedRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep, walk *keptCopyWalk, walked bool) {
+	cfg.sweeping = true
+	defer cfg.roleKeepDrains.walks.rest(cfg.clk(), keptWalkRestartPause)
 	taken := takenRoles(ctx, cfg)
 	if len(taken) != 0 {
 		mail, err := listFormMail(ctx, cfg.client)
@@ -345,23 +366,6 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 		s.reset()
 	}
 	return nil
-}
-
-// walksAgain reports whether another pass can do what this one failed at, where its walk began under
-// the leader under, or under none where the pass failed before that. One under a new leader can, and what
-// the walk found under the former one counts for no drain. A pass that began no walk is followed by one
-// more under the leader that answers now, and by no third.
-func (s *keptRoleSweep) walksAgain(ctx context.Context, cfg listenerDeliveryHandlerConfig, under bus.StreamLeader) bool {
-	leader, err := streamLeaderNow(ctx, cfg)
-	if err != nil {
-		return true
-	}
-	if under.Name == "" {
-		under, s.failed = s.failed, leader
-	} else {
-		s.failed = bus.StreamLeader{}
-	}
-	return leader.Name != "" && !leader.Is(under)
 }
 
 func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk *keptCopyWalk, hold keptSweepHold) {

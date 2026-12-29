@@ -1804,7 +1804,8 @@ below it holds the walk, whatever its lane's cursor says, since it left at its a
 end it, and a walk held at it would start again at the stream's oldest kept copies. If no copy
 holds the walk, the next pass starts after the last copy it walked. A copy waiting inside
 its keep window keeps the walk about that window and one interval behind the stream's end. The
-first pass of a listener process walks every kept copy the stream holds. So does a pass that reads
+first pass after each start of the sweep walks every kept copy the stream holds, and so does each
+walk that a claim has made while no sweep runs. So does a pass that reads
 a stream identity other than the last
 (`envoy_stream_id`), since a stream created again numbers its messages from 1; a pass that reads no
 identity; a pass that finds another leader of the stream than the last pass did, or the same server
@@ -1829,7 +1830,8 @@ old, names the role whose lane holds it at WARN (`listener kept role sweep's wal
 copy two hours old or older`, with the copy's `keep_window`).
 `envoy_role_kept_sweep_passes_total` counts the passes that completed, each one whose walk came to
 its end, whose messages the start rests on the stream still held after the lane heads, and whose
-context did not end, so copies walked with no pass counted are passes that failed or were cut off. A walk that
+context did not end, so copies walked with no pass counted are passes that failed or were cut off, or
+walks made while no sweep ran. A walk that
 finds no live holder ends each copy whose keep ended and stops at the first copy inside its keep,
 which waits for the role's next live holder. The walk and the handover, the sweep's included, read
 who holds the role from its claim record in the role bucket, never from the listener's copy of the
@@ -2078,7 +2080,7 @@ under the role's guard, each past its own cursor under its own claims, in turns
 read or a walk that failed, on its own widening pauses, or the default lane under another walk's
 claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
 lanes are walked, so no lane holds another back. A walk reads its lane's head again and starts
-after the cursor. It takes the next copy that a walk of the listener's sweep found on the lane
+after the cursor. It takes the next copy that the listener's walk found on the lane
 (`nextKeptCopyOn`), while the leader that the walk read from still leads and the stream still holds
 that copy and the message the walk runs to, each with its stored time, and searches for it, or waits for
 a walk that does, where there is none (below). A walked copy of the lane that
@@ -2122,12 +2124,21 @@ to. A sweep that read nothing, or whose walk failed, leaves the finished walk be
 After the listener's start and after each change of the stream's leader no walk stands, and each claimed
 or returning role that has more than one copy left on its lane has the same stretch before it. So a
 drain whose lane's newest copy lies `keptSearchReach` messages or more past where its search would begin
-does not search. It wakes the sweep, which starts a pass at once, or waits for the pass that runs. The
-first drain wakes it and all others take the same walk. The sweep starts before the listener serves
-claims, since it serves them while its durable bind still waits for the former listener. The lane is set
+does not search. It wakes the loop of the walks, which starts a pass at once, or waits for the pass that
+runs. The first drain wakes it and all others take the same walk. The lane is set
 aside until the walk finds a copy of its role or ends. The role's other lanes are walked meanwhile, and
 the wait counts in none of the walks' own sixty seconds. It ends with the handover's window, at ERROR,
 and the sweep hands over what is left.
+
+One loop of the process makes every walk (`startKeptRoleWalks`), so a listener never has two under way.
+It starts before the listener serves claims, since it serves them while its durable bind still waits for
+the former listener, and it runs as long as the process. The sweep joins it for a time of its own
+(`startKeptRoleSweep`). What follows a walk belongs to the sweep: it alone hands copies over for roles
+that no claim asked about, raises their wakes and moves the next walk's start. While no sweep has joined,
+the loop makes a walk only for a drain that asks, and does nothing after it but serve the drains. The end
+of a sweep ends what its pass does after the walk, and waits for that. It neither ends nor waits for a
+walk under way, which goes on for the drains. A sweep that starts during a walk takes its first pass at
+the loop's next one.
 
 A drain searches for itself in these cases:
 
@@ -2137,7 +2148,6 @@ A drain searches for itself in these cases:
 - The walk failed under a leader that still leads, or two passes in a row could not begin one. The drains go
   on from where the walk stopped, until the next pass begins.
 - The leader gives no name, so no walk can be told from one of another leader.
-- No sweep runs beside it: none was started, or the one that ran has ended.
 
 A handover of the sweep's own waits for no walk, since the sweep can be waiting for one of them to end. It
 leaves a lane with a long stretch to the next pass.

@@ -551,7 +551,7 @@ func TestANewListenersFirstSweepPassEndsACopyWhoseHourEndedHoursBefore(t *testin
 	}
 	rig.moveClock(3 * time.Hour)
 	ctx, cancel := context.WithCancel(context.Background())
-	done := startKeptRoleSweep(ctx, rig.listeners[0].cfg, hourSweepInterval, 0)
+	done := startSweepingWalks(ctx, rig.listeners[0].cfg, hourSweepInterval, 0)
 	t.Cleanup(func() {
 		cancel()
 		<-done
