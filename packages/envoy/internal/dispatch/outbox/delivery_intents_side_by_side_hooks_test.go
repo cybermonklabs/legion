@@ -23,16 +23,15 @@ import (
 
 // TestASessionsIntentsRelaySideBySideAndReachItInOrder: the intents bound for one session relay
 // side by side, up to four at once, and their listener sends still go one after another, in the
-// order of their writes (dispatch://INFRA-7343, spec v8 R5's burst; the owner's order, R2). Six
-// posts to s-side are written before the outbox runs, so one read holds them all, and the
-// stand-in holds the listener's send of the first. While it is held, intents 2, 3 and 4 are
-// claimed for their sends (the claim stamps first_tried_at), intents 5 and 6 are not, and the
-// listener has taken no send but the first. The hold is released inside the listener's call
-// window (dispatchenvoy.CallWindow), past which the relay gives the send up and backs its intent
-// off; a relay that waits for the whole relay before it reaches that window first. Once the hold
-// is released every intent settles sent, and s-side's subject holds the six sends in the order
-// of their writes, each once. A direct message has no owner, so its intent is relayed by the
-// intent pass, on the session's lane (relayIntentLane); a comment's mention is relayed by its
+// order of their writes. Six posts to s-side are written before the outbox runs, so one read holds
+// them all, and the stand-in holds the listener's send of the first. While it is held, intents 2, 3
+// and 4 are claimed for their sends (claimed_at moves past the claim the write made), intents 5 and
+// 6 are not, and the listener has taken no send but the first. The hold is released inside the
+// listener's call window (dispatchenvoy.CallWindow), past which the relay gives the send up and
+// backs its intent off; a relay that waits for the whole relay before it reaches that window first.
+// Once the hold is released every intent settles sent, and s-side's subject holds the six sends in
+// the order of their writes, each once. A direct message has no owner, so its intent is relayed by
+// the intent pass, on the session's lane (relayIntentLane); a comment's mention is relayed by its
 // event's batch, on the session's chain (sendChains). Both relay the session's intents this way.
 func TestASessionsIntentsRelaySideBySideAndReachItInOrder(t *testing.T) {
 	t.Parallel()
@@ -70,12 +69,16 @@ func TestASessionsIntentsRelaySideBySideAndReachItInOrder(t *testing.T) {
 				sends := listener.sendsUnder(intents[0].DedupeID)
 				return len(sends) == 1 && sends[0].answered == sendHeld
 			})
+			claimed := func(intent model.DeliveryIntent) bool {
+				held := intentByID(t, rig.database, intent.ID)
+				return held.ClaimedAt != nil && held.ClaimedAt.After(*intent.ClaimedAt)
+			}
 			waitFor(t, "intents 2, 3 and 4 claimed for their sends while the first send is held, or the first send given up", func() bool {
 				if intentByID(t, rig.database, intents[0].ID).AttemptCount > 0 {
 					return true
 				}
 				for _, intent := range intents[1:4] {
-					if intentByID(t, rig.database, intent.ID).FirstTriedAt == nil {
+					if !claimed(intent) {
 						return false
 					}
 				}
@@ -86,9 +89,9 @@ func TestASessionsIntentsRelaySideBySideAndReachItInOrder(t *testing.T) {
 					"were claimed: they waited for its whole relay rather than relaying beside it", dispatchenvoy.CallWindow, first)
 			}
 			for index, intent := range intents[4:] {
-				if tried := intentByID(t, rig.database, intent.ID); tried.FirstTriedAt != nil {
+				if claimed(intent) {
 					t.Fatalf("intent %d (%+v) was claimed while four intents of %s were relaying, want at most four at once",
-						index+5, tried, session)
+						index+5, intentByID(t, rig.database, intent.ID), session)
 				}
 			}
 			if sends := listener.allSends(); len(sends) != 1 || sends[0].key != intents[0].DedupeID {
