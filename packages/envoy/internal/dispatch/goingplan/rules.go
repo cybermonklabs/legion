@@ -2,9 +2,11 @@ package goingplan
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,14 +55,8 @@ func checkArguments(tool goingtools.Tool, args map[string]any) error {
 		}
 		return nil
 	}
-	// E1 has one route shape for each of these actions, except the guarded
-	// claim/release pair. Every bound path argument names an existing item.
-	for _, route := range tool.Routes {
-		for _, name := range route.Path {
-			if name != goingtools.CallerSession && !hasText(args[name]) {
-				return refusal("argument %q must name the target", name)
-			}
-		}
+	if _, missing, found := routeOf(tool, args); !found {
+		return refusal("argument %q must name the target", missing)
 	}
 	switch tool.Spec.Name {
 	case issueCreate:
@@ -245,6 +241,28 @@ func issueRefArguments(tool string) []string {
 	default:
 		return nil
 	}
+}
+
+// routeOf is the route a tool's arguments take: the first whose condition they meet and whose
+// path arguments they all name, such as the claim or the release of an issue, or a message on an
+// issue or straight to the agent. Without one, it names the first path argument left out.
+func routeOf(tool goingtools.Tool, args map[string]any) (route goingtools.Route, missing string, found bool) {
+	for _, route := range tool.Routes {
+		if route.WhenArgument != "" && args[route.WhenArgument] != route.WhenValue {
+			continue
+		}
+		named := true
+		for _, name := range slices.Sorted(maps.Values(route.Path)) {
+			if name != goingtools.CallerSession && !hasText(args[name]) {
+				missing, named = cmp.Or(missing, name), false
+				break
+			}
+		}
+		if named {
+			return route, "", true
+		}
+	}
+	return goingtools.Route{}, missing, false
 }
 
 func issueRef(value any) (int, bool) {

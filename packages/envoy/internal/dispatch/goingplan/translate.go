@@ -216,15 +216,11 @@ type fieldChange struct {
 
 func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goingtools.Tool, args map[string]any, preview bool) (fieldChange, error) {
 	var change fieldChange
-	for _, route := range tool.Routes {
-		if route.WhenArgument == "" || args[route.WhenArgument] == route.WhenValue {
-			change.route = route
-			break
-		}
-	}
-	if change.route.Method == "" {
+	route, _, found := routeOf(tool, args)
+	if !found {
 		return change, refusal("%q has no matching route", row.Tool)
 	}
+	change.route = route
 	var err error
 	switch tool.Class {
 	case goingtools.CreatePlain:
