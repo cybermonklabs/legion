@@ -10889,8 +10889,8 @@ FAKE_GRAPH_HOLD=prewarm-restart FAKE_YIELD_AT_CURRENT=prewarm-restart run_cluste
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 [ "$(paste -sd' ' "$fake/steps-current")" = "shape prewarm-restart" ] ||
   fail "a step ran after the step past 60 minutes ended at its yield, or a step did not write /work/steps/current: $(cat "$fake/steps-current")"
-grep -qF "each hub claim is" "$tmp/out" && grep -qF "its window of 1800 + 3960 s" "$tmp/out" ||
-  fail "the hub's claims are not sized for the step past 60 minutes' --prewarm-past-60-size (2 min, 2 prewarm steps of 30 min and 1 min, 2 min more): $(grep -F 'each hub claim is' "$tmp/out")"
+grep -qF "each hub claim is" "$tmp/out" && grep -qF "its window of 1800 + 9360 s" "$tmp/out" ||
+  fail "the hub's claims are not sized for the step past 60 minutes' --prewarm-past-60-size (90 min more of the longest warm-up, 2 min, 2 prewarm steps of 30 min and 1 min, 2 min more): $(grep -F 'each hub claim is' "$tmp/out")"
 p60_start=$(grep '^replay-mix-prewarm-restart ' "$fake/runner-starts")
 [[ $p60_start =~ \ -duration\ ([0-9]+)s\ -window-end-file\ /work/steps/prewarm-restart/window-end\ -warmup\ 30m\  ]] &&
   ((BASH_REMATCH[1] > 17000 && BASH_REMATCH[1] <= 18000)) ||
