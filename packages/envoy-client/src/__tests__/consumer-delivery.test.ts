@@ -4265,6 +4265,7 @@ describe("gaps", () => {
 
   test("gap:false while async write is pending preserves gap_pending for restart", async () => {
     const resolvers: Array<Deferred<void>> = [];
+    const persisted: ConsumerDeliverySnapshot[] = [];
 
     const delivery = createConsumerDelivery({
       sessionID: SESSION,
@@ -4279,7 +4280,10 @@ describe("gaps", () => {
       },
       publish: () => undefined,
       ledger: { delivered: () => false, liveFailed: async () => true },
-      persist: () => true,
+      persist: (snapshot) => {
+        persisted.push(snapshot);
+        return true;
+      },
       now: () => T0,
     });
 
@@ -4295,6 +4299,7 @@ describe("gaps", () => {
     });
     expect(delivery.snapshot().gap_pending).toBe(true);
 
+    // First gap:false heartbeat — pending write in flight.
     delivery.registration();
     delivery.answered({
       mode: "consumer",
@@ -4302,10 +4307,105 @@ describe("gaps", () => {
       stream_id: STREAM,
       gap: false,
     });
-    // Pending write still in flight — gap_pending preserved so a crash
-    // before the callback fires does not lose the warning.
     expect(delivery.snapshot().gap_pending).toBe(true);
     expect(delivery.snapshot().gap_floor).toBeUndefined();
+
+    // Second gap:false heartbeat — still preserved.
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: false,
+    });
+    expect(delivery.snapshot().gap_pending).toBe(true);
+    expect(delivery.snapshot().gap_floor).toBeUndefined();
+
+    // Persisted value at this point must retain gap_pending for safe restart.
+    expect(persisted.at(-1)!.gap_pending).toBe(true);
+
+    // The write succeeds — pending display preserved until gapDisplayed.
+    resolvers[0]!.resolve();
+    await Promise.resolve();
+    expect(delivery.snapshot().gap_pending).toBe(true);
+    // Floor is NOT set (gap:false cleared pendingFloor, guard rejects).
+    expect(delivery.snapshot().gap_floor).toBeUndefined();
+
+    // Real display ends the obligation.
+    delivery.gapDisplayed();
+    expect(delivery.snapshot().gap_pending).toBeUndefined();
+  });
+
+  test("restored gap_pending with no floor: retell in flight survives gap:false", async () => {
+    const resolvers: Array<Deferred<void>> = [];
+    const persisted: ConsumerDeliverySnapshot[] = [];
+    const gaps: ConsumerGapNotice[] = [];
+
+    const restoreSnap: ConsumerDeliverySnapshot = {
+      resume: { stream_id: STREAM, seq: 150 },
+      gap_pending: true,
+      follows: {},
+    };
+    persisted.push(restoreSnap);
+
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: (notice) => {
+          gaps.push(notice);
+          const r = deferred();
+          resolvers.push(r);
+          return r.promise;
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: (snapshot) => {
+        persisted.push(snapshot);
+        return true;
+      },
+      now: () => T0,
+    });
+    delivery.restore(restoreSnap);
+
+    // First gap:false triggers retell (gapRestored && gapPending).
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: false,
+      consumer_start: 151,
+    });
+    expect(gaps).toHaveLength(1);
+
+    // Retell is in flight (pending). No pendingFloor was set.
+    // Second gap:false must NOT clear gap_pending.
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: false,
+      consumer_start: 151,
+    });
+    expect(gaps).toHaveLength(1);
+    expect(delivery.snapshot().gap_pending).toBe(true);
+
+    // Retell succeeds — display preserved until gapDisplayed.
+    resolvers[0]!.resolve();
+    await Promise.resolve();
+    expect(delivery.snapshot().gap_pending).toBe(true);
+
+    // Real display ends the obligation.
+    delivery.gapDisplayed();
+    expect(delivery.snapshot().gap_pending).toBeUndefined();
+
+    // Restart from last durable value sees gap_pending cleared.
+    const durable = persisted.at(-1)!;
+    expect(durable.gap_pending).toBeUndefined();
   });
 
   test("repeated crash before host ack retells every restart", async () => {

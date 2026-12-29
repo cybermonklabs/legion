@@ -2636,13 +2636,83 @@ test("retention gap: stream recreation at same floor produces different eventId"
     await waitFor(async () => registrations.length > before, "new stream registration completed")
 
     await waitFor(async () => held.written.length >= 3, "new stream gap status written")
-    // stream-2 with floor 150: eventId includes the new stream name and floor.
-    expect(held.written[2]?.eventId).toBe("retention-gap:stream-2:150")
+    // After switchStream, resumePoint() is undefined (written=undefined for the new stream).
+    // sameStream=false, canSetFloor=false, so the eventId carries no floor component.
+    // It still differs from stream-1's eventId.
+    expect(held.written[2]?.eventId).toBe("retention-gap:stream-2")
     expect(held.written[2]?.eventId).not.toBe(held.written[0]?.eventId)
 
     held.pending[2]?.resolve()
     await settled()
     session.observe({ kind: "turn-start", turnId: "turn-after-recreation" })
+  } finally {
+    for (const write of held.pending) write.resolve()
+    await session.shutdown()
+  }
+})
+
+test("retention gap: gap:true on recreation with all subsequent gap:false is known loss", async () => {
+  // When the stream switch response itself carries gap:true, replacedTold blocks
+  // retention_gap in that answered() call. If every later registration reports gap:false,
+  // the gap is never told — known loss. Only stream_recreated is shown.
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    consumer: { resume: { stream_id: STREAM, seq: 100 }, follows: {} },
+  })
+
+  let currentStream = STREAM
+  let gapAnswer: { gap: boolean; consumer_start?: number } = { gap: true, consumer_start: 151 }
+  const nats = new FakeNats()
+  const held = heldNotifier()
+
+  const { client, registrations } = listener(() => ({
+    ...noInterest(),
+    delivery: {
+      ...consumerDelivery(SESSION, { streamID: currentStream }),
+      ...gapAnswer,
+    },
+  }))
+
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier: held.notifier,
+      client,
+    }),
+  )
+  try {
+    // Gap told on stream-1 at floor 150.
+    await waitFor(async () => held.written.length >= 1, "first gap status written")
+    held.pending[0]?.resolve()
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_floor === 150
+    }, "gap_floor settled")
+
+    // Stream switch with gap:true — stream_recreated is told, retention_gap blocked.
+    currentStream = "stream-2"
+    gapAnswer = { gap: true, consumer_start: 151 }
+    session.capabilitiesChanged()
+
+    await waitFor(async () => held.written.length >= 2, "stream_recreated written")
+    held.pending[1]?.resolve()
+
+    // All subsequent registrations report gap:false — the gap is lost.
+    gapAnswer = { gap: false }
+    const before = registrations.length
+    session.capabilitiesChanged()
+    await waitFor(async () => registrations.length > before, "gap:false registration completed")
+
+    // No third write: the gap from the switch response was never told.
+    expect(held.written).toHaveLength(2)
+
+    await settled()
+    session.observe({ kind: "turn-start", turnId: "turn-after-known-loss" })
+    await waitFor(async () => {
+      const s = await readReplayState(replayStateFile(directory, SESSION))
+      return s.consumer?.gap_pending === undefined
+    }, "gap_pending cleared")
   } finally {
     for (const write of held.pending) write.resolve()
     await session.shutdown()

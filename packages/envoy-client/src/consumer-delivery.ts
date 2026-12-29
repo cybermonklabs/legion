@@ -257,6 +257,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let gapGeneration = 0;
   let gapPending = false;
   let gapRestored = false;
+  let gapDisplayQueued = false;
   const keyedGaps = new Set<string>();
   const confirmedGaps: EnvoyGapKey[] = [];
   let registeredGap: EnvoyGapKey | undefined;
@@ -394,6 +395,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     pendingFloor = undefined;
     gapPending = false;
     gapRestored = false;
+    gapDisplayQueued = false;
     ++gapGeneration;
     troubled.clear();
   };
@@ -822,6 +824,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
                 pendingFloor = undefined;
                 gapPending = true;
                 gapRestored = true;
+                gapDisplayQueued = false;
                 persist();
               }
             },
@@ -835,13 +838,16 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
               pendingFloor = undefined;
             }
             gapPending = false;
+            gapDisplayQueued = false;
           } else if (acceptance === "pending") {
             gapPending = true;
+            gapDisplayQueued = true;
             persist();
           } else if (acceptance === "rejected") {
             pendingFloor = undefined;
             gapPending = true;
             gapRestored = true;
+            gapDisplayQueued = false;
           }
         } else if (!replacedTold && repeated && gapRestored) {
           const epoch = ++gapGeneration;
@@ -856,6 +862,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             () => {
               if (gapGeneration === epoch) {
                 gapRestored = true;
+                gapDisplayQueued = false;
               }
             },
             undefined,
@@ -865,23 +872,29 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
           if (retell === "accepted") {
             gapPending = false;
             gapRestored = false;
+            gapDisplayQueued = false;
             persist();
           } else if (retell === "pending") {
             gapRestored = false;
+            gapDisplayQueued = true;
           }
         }
         gapTold = true;
       } else {
-        const hadPending = pendingFloor !== undefined;
         pendingFloor = undefined;
         if (gapRestored && gapPending) {
           const epoch = gapGeneration;
           const retell = tellGap(
             "retention_gap",
-            undefined,
+            () => {
+              if (gapGeneration === epoch) {
+                persist();
+              }
+            },
             () => {
               if (gapGeneration === epoch) {
                 gapRestored = true;
+                gapDisplayQueued = false;
                 persist();
               }
             },
@@ -892,10 +905,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
           if (retell === "accepted") {
             gapPending = false;
             gapRestored = false;
+            gapDisplayQueued = false;
           } else if (retell === "pending") {
             gapRestored = false;
+            gapDisplayQueued = true;
           }
-        } else if (!hadPending && !(gapPending && gapFloor !== undefined)) {
+        } else if (!gapDisplayQueued && !(gapPending && gapFloor !== undefined)) {
           gapPending = false;
           gapFloor = undefined;
         }
@@ -979,6 +994,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       gapFloor = restored.gap_floor;
       gapPending = restored.gap_pending ?? false;
       gapRestored = gapPending;
+      gapDisplayQueued = false;
       pendingFloor = undefined;
       ++gapGeneration;
       persisted = JSON.stringify(snapshot());
@@ -986,6 +1002,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     gapDisplayed() {
       if (gapPending) {
         gapPending = false;
+        gapDisplayQueued = false;
         persist();
       }
     },
@@ -994,6 +1011,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       ++gapGeneration;
       gapPending = false;
       gapRestored = false;
+      gapDisplayQueued = false;
       pendingFloor = undefined;
       confirmedGaps.length = 0;
       queue.length = 0;
