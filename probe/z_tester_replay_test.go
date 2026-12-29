@@ -624,15 +624,17 @@ func zFit(t *testing.T, conn *pgx.Conn, one *zReplayed, project string, random *
 	if one.FoundNear < most || need != most {
 		return
 	}
-	twice := both()
+	fitted, twice := chosen, both()
 	first := twice
 	draws := 0
 	for ; twice > 0 && draws < 500; draws++ {
+		// At a share of 1 the vector is the direction that all texts have in common, whatever the side.
+		chosen = []float64{0.98, 0.95, 0.9, 0.8}[draws%4]
 		asOfSyntheticUnit(random, side)
 		if one.FoundNear = near(chosen); one.FoundNear == most {
 			twice = both()
 		}
 	}
 	one.Vector = lean(chosen)
-	fmt.Printf("ZZDRAWN row %s: %d of its %d texts by meaning were found by its words too; after %d more directions %d are\n", one.N, first, most, draws, twice)
+	fmt.Printf("ZZDRAWN row %s: %d of its %d texts by meaning were found by its words too; after %d more directions %d are, and %d are found by meaning | share %.2f, then %.2f\n", one.N, first, most, draws, twice, one.FoundNear, fitted, chosen)
 }
