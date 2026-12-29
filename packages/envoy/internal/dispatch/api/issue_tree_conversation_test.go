@@ -1178,6 +1178,19 @@ func TestConversationMarksWhatAPersonRejectedAndWhatItsWriterWithdrew(t *testing
 	ids["unproven"] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(9),
 		text: "A run writes each file once.", rank: "a2"})
 	person := model.BrowserActor("alice")
+	for _, own := range []struct{ name, text, rank string }{
+		{"own", "A run names its files by date.", "a3"},
+		{"own-bare", "A run names its files by number.", "a4"},
+		{"acted", "A run keeps its files for a week.", "a5"},
+		{"tokened", "A run keeps its files for a month.", "a6"},
+	} {
+		ids[own.name] = c.node(cvNode{kind: "requirement", parentKind: graphstore.KindComment, parentID: ids["post"], at: cvAt(9),
+			by: person, text: own.text, rank: own.rank})
+	}
+	ids["own-ch"] = c.node(cvNode{kind: "check", parentKind: "requirement", parentID: ids["own"], at: cvAt(9),
+		by: cvProvenAgent, text: "Each file's name parses as a date.", rank: "a0", serves: []string{ids["own"]}})
+	acting := model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Session: "conversation-agent", SessionProven: true}}
+	token := model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{TokenID: "token-of-alice"}}
 	c.restate("check", ids["rejected-ch"], graphstore.StateGone, person, cvAt(10))
 	c.restate("requirement", ids["rejected"], graphstore.StateGone, person, cvAt(11))
 	c.restate("requirement", ids["withdrawn"], graphstore.StateGone, cvProvenAgent, cvAt(12))
@@ -1187,9 +1200,13 @@ func TestConversationMarksWhatAPersonRejectedAndWhatItsWriterWithdrew(t *testing
 		with gone as (update graph_nodes set state = 'gone' where kind = 'requirement' and id = $1 returning id)
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'requirement', gone.id, 'state', 'value', 'gone', $2, $3::jsonb, 0, true from gone`, ids["unproven"], cvAt(13), cvAgent)
+	c.restate("requirement", ids["own"], graphstore.StateGone, person, cvAt(14))
+	c.restate("requirement", ids["own-bare"], graphstore.StateGone, person, cvAt(14))
+	c.restate("requirement", ids["acted"], graphstore.StateGone, acting, cvAt(15))
+	c.restate("requirement", ids["tokened"], graphstore.StateGone, token, cvAt(16))
 
 	page := c.read("alice", "", false)
-	order := []string{"post", "kept", "rejected", "rejected-ch", "withdrawn", "withdrawn-ch", "unproven"}
+	order := []string{"post", "kept", "rejected", "rejected-ch", "withdrawn", "withdrawn-ch", "unproven", "own", "own-ch", "acted", "tokened"}
 	if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, order...)) {
 		t.Fatalf("nodes = %v, want %v: a withdrawn requirement with its withdrawn check and nothing else under it is not in the read",
 			cvNames(ids, got), order)
@@ -1206,6 +1223,8 @@ func TestConversationMarksWhatAPersonRejectedAndWhatItsWriterWithdrew(t *testing
 		{"rejected", "post", person, cvAt(11)},
 		{"rejected-ch", "rejected", person, cvAt(10)},
 		{"unproven", "post", cvAgentActor, cvAt(13)},
+		{"acted", "post", acting, cvAt(15)},
+		{"tokened", "post", token, cvAt(16)},
 	} {
 		node := byName[row.name]
 		if node.State != "rejected" || node.RejectedBy == nil || node.RejectedBy.Kind != row.by.Kind || node.RejectedBy.ID != row.by.ID ||
@@ -1217,20 +1236,28 @@ func TestConversationMarksWhatAPersonRejectedAndWhatItsWriterWithdrew(t *testing
 			t.Errorf("%s stands under %+v, want %s", row.name, node.Parent, row.parent)
 		}
 	}
-	if node := byName["withdrawn"]; node.State != "withdrawn" || node.WithdrawnBy == nil || node.WithdrawnBy.Kind != cvProvenAgent.Kind ||
-		node.WithdrawnBy.ID != cvProvenAgent.ID || node.WithdrawnAt == nil || !node.WithdrawnAt.Equal(cvAt(12)) ||
-		node.RejectedBy != nil || node.RejectedAt != nil || node.Parent == nil || node.Parent.ID != ids["post"] || node.ChildCount != 1 {
-		t.Errorf("the withdrawn requirement with a check under it reads as %s (withdrawn by %+v at %v, rejected by %+v) under %+v with %d children; "+
-			"want withdrawn by its session at %v under the post with its check", node.State, node.WithdrawnBy, node.WithdrawnAt, node.RejectedBy,
-			node.Parent, node.ChildCount, cvAt(12))
+	for _, row := range []struct {
+		name string
+		by   model.Actor
+		at   time.Time
+	}{{"withdrawn", cvProvenAgent, cvAt(12)}, {"own", person, cvAt(14)}} {
+		node := byName[row.name]
+		if node.State != "withdrawn" || node.WithdrawnBy == nil || node.WithdrawnBy.Kind != row.by.Kind || node.WithdrawnBy.ID != row.by.ID ||
+			node.WithdrawnAt == nil || !node.WithdrawnAt.Equal(row.at) || node.RejectedBy != nil || node.RejectedAt != nil ||
+			node.Parent == nil || node.Parent.ID != ids["post"] || node.ChildCount != 1 {
+			t.Errorf("%s, withdrawn with a check under it, reads as %s (withdrawn by %+v at %v, rejected by %+v) under %+v with %d children; "+
+				"want withdrawn by its writer %s/%s at %v under the post with its check", row.name, node.State, node.WithdrawnBy, node.WithdrawnAt,
+				node.RejectedBy, node.Parent, node.ChildCount, row.by.Kind, row.by.ID, row.at)
+		}
 	}
 	if node := byName["withdrawn-ch"]; node.State != graphstore.StateProposed || node.RejectedBy != nil || node.WithdrawnBy != nil ||
 		node.Parent == nil || node.Parent.ID != ids["withdrawn"] {
 		t.Errorf("the check of the withdrawn requirement reads as %s (rejected by %+v, withdrawn by %+v) under %+v, want proposed under it",
 			node.State, node.RejectedBy, node.WithdrawnBy, node.Parent)
 	}
-	if got := byName["post"].ChildCount; got != 4 {
-		t.Errorf("the post has %d children, want 4: the kept requirement, the rejected one, the withdrawn one with its check and the unproven one", got)
+	if got := byName["post"].ChildCount; got != 7 {
+		t.Errorf("the post has %d children, want 7: the kept requirement, the rejected one, the withdrawn one with its check, the unproven one, "+
+			"the person's own with its check, and the two that a session and a token deleted for her", got)
 	}
 }
 

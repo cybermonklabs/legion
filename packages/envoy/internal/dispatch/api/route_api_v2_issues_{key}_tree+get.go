@@ -39,7 +39,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"A thread nothing places in the tree, such as an agent's status post or a person's thread with no requirement, is not in it. " +
 			"An ask or comment written under a node carries under, that node's dispatch:// address. " +
 			"A requirement or check that is gone carries state rejected, rejected_by and rejected_at, and keeps what stands under it; " +
-			"one its own session or token withdrew carries state withdrawn, withdrawn_by and withdrawn_at while something listed stands under it, " +
+			"one its own writer withdrew (the same session or token, or the same person acting through neither) " +
+			"carries state withdrawn, withdrawn_by and withdrawn_at while something listed stands under it, " +
 			"and is not listed with nothing under it. " +
 			"So does an ask that was retracted, with its question and withdrawn_by and withdrawn_at from its resolution. " +
 			"A comment or message that was deleted carries state deleted, no text, deleted_by and deleted_at while something listed stands under it, " +

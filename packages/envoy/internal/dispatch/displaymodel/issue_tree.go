@@ -127,14 +127,15 @@ type IssueTreeDocumentNode struct {
 // `dispatch://requirement/<id>` or `dispatch://check/<id>`), absent on a reply and where the reader
 // may not see that node. A requirement or a check that is gone has State rejected, with RejectedBy
 // and RejectedAt from the write that made it gone, and keeps its place and what stands under it;
-// one that the session or personal token that wrote it made gone itself, a withdrawal, has State
-// withdrawn, with WithdrawnBy and WithdrawnAt, while a listed node stands under it, and is not in
-// the read with nothing under it. An ask that was retracted reads the same way, with its question
-// and with WithdrawnBy and WithdrawnAt from its resolution. A comment or a message that was
-// deleted has State deleted, no text, DeletedBy and DeletedAt while a listed node stands under it,
-// and is not in the read with nothing under it. A requirement's or a check's Attributes are its
-// current values but its text, its rank and its node's state, visibility, project and parties: a
-// check's are its check fields.
+// one that its writer made gone itself, a withdrawal, has State withdrawn, with WithdrawnBy and
+// WithdrawnAt, while a listed node stands under it, and is not in the read with nothing under it.
+// Its writer is the same session or personal token that wrote it, or the same person acting
+// through neither (graphstore.SameWriterSQL). An ask that was retracted reads the same way, with
+// its question and with WithdrawnBy and WithdrawnAt from its resolution. A comment or a message
+// that was deleted has State deleted, no text, DeletedBy and DeletedAt while a listed node stands
+// under it, and is not in the read with nothing under it. A requirement's or a check's Attributes
+// are its current values but its text, its rank and its node's state, visibility, project and
+// parties: a check's are its check fields.
 type IssueTreeNode struct {
 	ChildCount     int                 `json:"child_count"`
 	ChildrenCursor *string             `json:"children_cursor,omitempty"`
