@@ -89,6 +89,7 @@ import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { assigneeTrigger } from "./issue-page-p";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
+import { expectPageColours } from "./page-colours";
 import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
 import { settledValue } from "./settled";
@@ -802,6 +803,21 @@ test("a press in the composer while Add's menu is open shuts the menu and leaves
     await expect(openMenu(page)).toHaveCount(0);
     await nextFrames(page);
     await expect(words, "Add's menu took the focus from the pressed composer").toBeFocused();
+  });
+});
+
+// SLOW(>=2s): `seedDetailsIssue`'s issues and documents, then one load of TWO's Conversation.
+test("Add's open menu draws only the page's colours, in light and in dark", async ({ browser }) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    await addControl(page).press("Enter");
+    const entries = openMenu(page).getByRole("menuitem");
+    await expect(entries.nth(0)).toBeFocused();
+    await expectPageColours(openMenu(page), "Add's menu, opened by key,");
+    await entries.nth(1).hover();
+    await expect(entries.nth(1)).toBeFocused();
+    await expectPageColours(openMenu(page), "Add's menu with the pointer on an entry");
   });
 });
 
