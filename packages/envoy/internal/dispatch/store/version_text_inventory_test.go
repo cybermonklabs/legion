@@ -65,6 +65,7 @@ var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 // new.markdown alone, so a delta row's write moves them as a whole row's does). No trigger is on
 // artifact_version_forms.
 var versionTextPinnedTriggers = map[string]string{
+	"artifact_versions_authors_shape":              `CREATE TRIGGER artifact_versions_authors_shape BEFORE INSERT OR UPDATE OF authors ON public.artifact_versions FOR EACH ROW EXECUTE FUNCTION artifact_versions_authors_shape()`,
 	"artifact_versions_block_index_owed":           `CREATE TRIGGER artifact_versions_block_index_owed AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION document_block_versions_owe()`,
 	"artifact_versions_document_search":            `CREATE TRIGGER artifact_versions_document_search AFTER INSERT OR UPDATE OF markdown, search ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION artifact_versions_document_search()`,
 	"artifact_versions_file_text":                  `CREATE TRIGGER artifact_versions_file_text AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NULL)) EXECUTE FUNCTION artifact_versions_file_text()`,
