@@ -53,6 +53,7 @@ func TestCIReceiptRepairGitHubRefusals(t *testing.T) {
 	}{
 		{"whole_403_header", outageReply{httpStatus: 403, body: `{"message":"Forbidden"}`, remaining: "0", holdScope: "installation:101", logText: "rate_limited"}},
 		{"whole_403_message", outageReply{httpStatus: 403, body: `{"message":"You have exceeded a secondary rate limit."}`, holdScope: "installation:101", logText: "rate_limited"}},
+		{"whole_403_escaped_message", outageReply{httpStatus: 403, body: `{"message":"You have exceeded a secondary rate\u0020limit."}`, holdScope: "installation:101", logText: "rate_limited"}},
 		{"whole_429_retry_after", outageReply{httpStatus: 429, body: `{"message":"Try again"}`, retryAfter: "93", holdScope: "installation:101", logText: "rate_limited"}},
 		{"whole_429_no_retry_after", outageReply{httpStatus: 429, body: `{"message":"Try again"}`, holdScope: "installation:101", logText: "rate_limited"}},
 		{"cut_403", outageReply{httpStatus: 403, body: `{"detail":"` + outagePartialMarker, remaining: "0", cut: true, holdScope: "installation:101", logText: "rate_limited"}},
