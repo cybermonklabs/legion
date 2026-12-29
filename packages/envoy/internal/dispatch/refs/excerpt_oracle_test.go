@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -268,7 +269,7 @@ type oracleText struct {
 	outside string
 }
 
-func (o oracleText) rendered() (string, []model.ArtifactBlock) {
+func (o oracleText) rendered() (string, []pmdoc.BlockOffset) {
 	markdown, blocks := documentOf(o.parts)
 	if o.outside != "" {
 		markdown += "\n\n" + o.outside
