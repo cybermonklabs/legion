@@ -61,6 +61,9 @@ const admissionRead = "select p.grant_id, g.enrollment_id, g.request_id, g.expir
 // at each broker, and each grant has carried a call before its change. A combination that fails leaves the
 // other use of its change to run, and the test ends after that change.
 //
+// Before the two uses, the broker whose page took the change serves a call of the grant that the change leaves
+// alone. That call brings the broker to the change, which the confirmation by itself need not do.
+//
 // The use at the broker that is behind comes first, and its subtest is named stale. Its call is held in the
 // read that admits it (holdAdmission), and while it waits there the grant is live, that broker still serves
 // the revision before the change, and the other serves the change. Once the call is refused, the broker
@@ -186,12 +189,24 @@ func TestAWithdrawalAtOneBrokerEndsTheUseAtAnother(t *testing.T) {
 		refused(t, what, at, answer, len(upstream.Requests())-sent)
 	}
 	const servedRevision = "broker_policy_revision"
-	serves := func(t *testing.T, at int, revision int64) {
+	// serves waits for a broker to serve revision, and when is the step of the test that waits. A wait that
+	// ends the test logs the step, the broker, how many of its reads the broker answered and what the last one
+	// said, since the wait can end inside a read, whose own failure says none of that.
+	serves := func(t *testing.T, when string, at int, revision int64) {
 		t.Helper()
-		testwait.Until(t, brokers[at].name+" to serve revision "+strconv.FormatInt(revision, 10), func() (float64, bool) {
+		reads, done := 0, false
+		var last any = "none"
+		defer func() {
+			if !done {
+				t.Logf("%s, %s did not serve revision %d: it answered %d reads of %s, the last with %v", when, brokers[at].name, revision, reads, servedRevision, last)
+			}
+		}()
+		testwait.Until(t, brokers[at].name+" to serve revision "+strconv.FormatInt(revision, 10)+" "+when, func() (float64, bool) {
 			served := gauge(t, brokers[at].fleetProcess, servedRevision)
+			reads, last = reads+1, served
 			return served, served == float64(revision)
 		})
+		done = true
 	}
 	login, sessions := f.login(t, second, ada), 0
 	hold := func(at int, name string) *held {
@@ -234,6 +249,13 @@ func TestAWithdrawalAtOneBrokerEndsTheUseAtAnother(t *testing.T) {
 		if head <= before {
 			t.Fatalf("the owner's change at %s left the head at revision %d; want one past %d", brokers[change.at].name, head, before)
 		}
+		// The confirmation commits the change, and the broker that took it can go on serving the revision before
+		// until something there needs the committed one. A proxied call does (requests.admitted). This one is of
+		// the grant that the change leaves alone, so it uses neither measured grant, and the other broker has no
+		// part in it.
+		t.Logf("%s served revision %v once its page had taken the change from revision %d to %d",
+			brokers[change.at].name, gauge(t, brokers[change.at].fleetProcess, servedRevision), before, head)
+		carried(t, "the call that brings the broker to the change, of the grant the change leaves alone,", change.at, kept[change.at], change.open, "/v1/changed")
 		passed := true
 		for _, at := range []int{1 - change.at, change.at} {
 			broker, grant, state := brokers[at], measured[at], "current"
@@ -248,7 +270,7 @@ func TestAWithdrawalAtOneBrokerEndsTheUseAtAnother(t *testing.T) {
 					}
 				}
 				what := "the first call after the change at " + brokers[change.at].name + ", on " + change.on + ","
-				serves(t, change.at, head)
+				serves(t, "before the "+state+" call", change.at, head)
 				var during func(answered <-chan struct{})
 				if at == change.at {
 					requireLive()
@@ -266,7 +288,7 @@ func TestAWithdrawalAtOneBrokerEndsTheUseAtAnother(t *testing.T) {
 				}
 				answer, _, reached := call(t, what, at, grant, change.open, "/v1/after", during)
 				refused(t, what, at, answer, reached)
-				serves(t, at, head)
+				serves(t, "after the refused "+state+" call", at, head)
 				if by := f.count(t, `select count(*) from grants where id=$1 and revoked_at is not null and revoked_by=$2`, grant.grantID, requests.GrantEndedActor); by != 1 {
 					t.Fatalf("the refused call at %s did not end the grant as %s", broker.name, requests.GrantEndedActor)
 				}
