@@ -763,6 +763,7 @@ type shapeRun struct {
 	Reasons            []string                `json:"reasons,omitempty"`
 	Lines              []shapeLine             `json:"lines"`
 	IndexUpkeep        *shapeUpkeepHour        `json:"index_upkeep,omitempty"`
+	ProductionFlags    *shapeProductionFlags   `json:"production_flags,omitempty"`
 	Readings           map[string]float64      `json:"readings"`
 	Neighbour          []shapeNeighbourReached `json:"neighbour,omitempty"`
 	DiskReads          *shapeDiskReads         `json:"disk_reads,omitempty"`
@@ -1018,6 +1019,9 @@ type shapeSettings struct {
 	StartBy            *time.Time        `json:"start_by"`
 	Late               json.RawMessage   `json:"late"`
 	IndexUpkeep        *shapeIndexUpkeep `json:"index_upkeep"`
+	Settings           struct {
+		ProductionFlags *shapeProductionFlags `json:"production_flags"`
+	} `json:"settings"`
 }
 
 // shapeSQLProxy is run.json's record of the Auth Proxy that Dispatch's servers and the driver's
@@ -1164,6 +1168,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	if err != nil {
 		return run, price, where(err)
 	}
+	run.ProductionFlags = settings.Settings.ProductionFlags
 	run.CopyBuildStartedAt, run.CopyReadyAt, run.RunStartedAt, run.StartBy = settings.CopyBuildStartedAt, settings.CopyReadyAt, settings.RunStartedAt, settings.StartBy
 	if run.CopySourceKind = settings.CopySourceKind; run.CopySourceKind == copySourceSeed {
 		run.WindowFrom = shapeSeedCopyBound
@@ -3066,6 +3071,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	for _, c := range sum.Controls {
 		upkeepRow(c.Name, c.shapeRun)
 	}
+	renderProductionFlags(&b, sum)
 	b.WriteString("\n## Readings\n\n| Shape | Run | Reading | Value |\n| --- | --- | --- | ---: |\n")
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {
@@ -3316,12 +3322,14 @@ price_record, its first run's price.json as written, its cpu_p95, the highest of
 runs, its state (pending, late, passed, failed, stopped or held), and each run's counted, its
 neighbour load reached against its targets, its disk's reads by minute with those the neighbours
 left out (disk_reads) and its database sessions' memory (connection_memory), which change no verdict, its prewarm steps, its schedule, summary.json's
-mix.schedule as written (null where the replay wrote none), its mix_sha256, and its index_upkeep)
+mix.schedule as written (null where the replay wrote none), its mix_sha256, its index_upkeep and its
+production_flags, shape.json's reading of production's database flags and the admitted differences)
 and SHAPES.md,
 which a rehearsal's report opens with a line saying so, whose row for
 each shape also posts each counted run's verdict and CPU p95, its state and its stop's posted
 resolution, with the prices, the CPU p95s and the lines as stored and each run's index upkeep
-beside its lines, and for every run when its warm-up ended, settled or at its limit, with the
+beside its lines, and for every run the database flags its instance was held to, with each admitted
+difference, and when its warm-up ended, settled or at its limit, with the
 disk-read and CPU minute readings, their means and the highest disk-read minute (run.warmup in
 shapes.json), and exits 0
 when a shape is named and 1 when

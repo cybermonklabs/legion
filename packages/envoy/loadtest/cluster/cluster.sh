@@ -899,6 +899,7 @@
 #                  --mark-sql FILE --guard-sql FILE --neighbour-prefix P
 #                  --private-projects KEYS|none [copy's --multiple, --baseline-*]
 #                  [--before-multiply-sql FILE]... [--neighbour-profile FILE --neighbour-schema FILE]
+#                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
 #                  [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
 #       The prepared copy at ten times on a new scratch instance, as one Job (run-job), each step
 #       timed in prepare.json: the tool's create from PART with the SHAPE flags (instance.json, its
@@ -1044,6 +1045,15 @@
 #       to person-seed, and the older id map moved under the names loadgen reads; then the head's
 #       migrate step and the copy as above. state.json's restore and prepare.json's seed ({manifest,
 #       dump_sha256, issue, fixture_preparation}) name the seed; prepare.json's snapshot is null.
+#       --production-flags FILE is loadgen production-flags' reading of production's database flags, at
+#       most 24 hours old when the command starts. With the settings, before any load, each of its
+#       flags that the database runs without or with another value (16384 and 16GB are one value, and
+#       so are on and true), and each flag of the instance that production does not have, stops
+#       prepare, which names each with both values. --flag-differs NAME=REASON admits one flag's
+#       difference; a flag named there that does not differ is refused. prepare.json's
+#       settings.production_flags holds the reading and the admitted differences ({reading,
+#       not_compared, differences: [{name, production, instance, reason}]}). A dry run that compares
+#       none gives --production-flags-no-record WHY in its place (not_compared).
 #   cluster.sh seed-fetch --namespace NS --manifest FILE --issue KEY --dir DIR
 #       In the issue pod: the manifest's seed's parts, file artifacts of KEY, fetched one at a time
 #       into DIR, each kept where its SHA-256 matches, else downloaded (through the dispatch CLI,
@@ -1060,6 +1070,7 @@
 #   cluster.sh derive --namespace NS --prepared NAME --instance-part PART --delete-after TIME [set's SHAPE flags]
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP --shapes NAME[,NAME...] [--prepare-record prepare.json [--search-index-fix REF]]
+#                  [--production-flags FILE [--flag-differs NAME=REASON]...]
 #                  <up's flags but the database's>
 #       A derived copy, made once for shape runs to clone, as one Job (run-job): the tool's clone of
 #       the prepared (or derived) instance --prepared, its full name, from PART (its name and login
@@ -1080,10 +1091,13 @@
 #       naming the copy and why: search_index_build failed, search_items_search not ending with
 #       USING gin (project_key, kind, search) WITH (fastupdate=off), or search_items_search_next or
 #       search_items_search_old left; given --search-index-fix REF too, INFRA-7302's fix that the
-#       campaign's resume carries, it clones it all the same, saying so.
+#       campaign's resume carries, it clones it all the same, saying so. Given --production-flags, the
+#       clone is held to production's flags as prepare's instance is, before the VACUUM (derive.json's
+#       settings, null without it).
 #   cluster.sh shape --namespace NS --prepared NAME --instance-part PART --delete-after TIME [set's SHAPE flags]
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP --reuse-copy copy.json [--prepare-record prepare.json [--search-index-fix REF]]
+#                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
 #                  (--neighbour-profile FILE
 #                  [--neighbour-conns N] [--neighbour-start-minute S] | --drop-neighbours)
 #                  --wave N --run-kind first|second|control|control-delay|rerun|ladder
@@ -1439,6 +1453,7 @@
 #                  --prod-address IP --neighbour-profile FILE --neighbour-schema FILE (--profile-wait D | --no-trial)
 #                  [--warmup D] [--neighbour-conns N] [--flag NAME=VALUE]... [--keep-instance]
 #                  [shape's --sql-proxy-* and --driver-sql-proxy-* flags]
+#                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
 #                  <up's flags but the database's and --mix>
 #       The neighbour load's calibration alone on a scratch instance of its own, as one Job (run-job),
 #       each step timed in calibrate.json: the tool's create from PART at --tier, one of production's
@@ -1446,7 +1461,8 @@
 #       32, 48, 64 or 96 vCPUs at 6,656 MiB each), Enterprise, zonal, on PD_SSD that holds the
 #       profile's relation sizes with 30% free in whole GiB, with --flag track_io_timing=on (the flag
 #       read from its answer, and set on through the tool where it is not, as prepare does) and each
-#       --flag, held to the database's own settings as prepare's are (calibrate.json's flags); up
+#       --flag, held to the database's own settings and to production's flags as prepare's are, before
+#       the seed (calibrate.json's flags and production_flags); up
 #       --database cloudsql on it with --db-empty, which opens nothing there; the target guard on the
 #       instance's postgres in the runner (loadgen copy -check-target -restore-create: the instance
 #       holds no dispatch); create extension pg_stat_statements on postgres in the SQL pod, from
@@ -1499,6 +1515,7 @@
 #                  --sql-proxy-image REF:<version>@sha256:DIGEST --sql-proxy-service-account SA --sql-proxy-admin-address IP
 #                  [--make-regional] [--drop-neighbours] [--keep-earlier]
 #                  [--failover-lead 3m] [--failover-wait 15m] [--failover-tail 2m]
+#                  [--production-flags FILE [--flag-differs NAME=REASON]...]
 #                  <up's flags but the database's> <replay-mix's flags>
 #       A failover of the scratch Cloud SQL instance NAME, which holds the finished copy of copy.json,
 #       under the replay of a saved mix; the README's "Failover run" gives the steps. It starts NAME, which
@@ -1510,7 +1527,9 @@
 #       window and looks for the row of each write. --duration holds the three together or more. The
 #       servers and the replay connect through the Cloud SQL Auth Proxy, as in shape. NAME must hold
 #       the database dispatch and the system's alone; --drop-neighbours drops the neighbour databases of a
-#       shape first. The layout is --layout split --api-replicas 3 --worker-replicas 2.
+#       shape first. The layout is --layout split --api-replicas 3 --worker-replicas 2. Given
+#       --production-flags, NAME is held to production's flags before the load, as prepare's instance
+#       is, and the run's output names each admitted difference.
 #       steps/failover/failover holds the result (failover.md), its record (failover.json), what
 #       the failover's command printed (failover.log), the tool's line of the operation
 #       (operation.txt), both journals and the run's log; those that the run left also go to the
@@ -1625,7 +1644,7 @@
 #       --file-store-sample), --github-fake-graphql-costs,
 #       --webhook-rates, --background-base, --hot-set-relations, --graph-kinds, --embed-query-delays,
 #       --neighbour-profile, prepare's and calibrate's --neighbour-schema, derive's and shape's
-#       --prepare-record, --mark-sql, --guard-sql and --before-multiply-sql
+#       --prepare-record, --production-flags, --mark-sql, --guard-sql and --before-multiply-sql
 #       (each of them, under keys
 #       before-multiply-sql, before-multiply-sql-2, ...) or recall's --instance-file, --command-file
 #       and --check-input (the last two each under its own name in a directory of its key), one
@@ -9726,7 +9745,7 @@ cmd_run_job() {
         ;;
       --mix | --schedule | --mix-top-up | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
         --hot-set-relations | --graph-kinds | --embed-query-delays | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
-        --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --ci-backfill-check)
+        --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --production-flags | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]}
