@@ -42,14 +42,13 @@ const eventFrom = `
 const eventSelect = eventColumns + eventFrom
 
 const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
-const workflowRecordProjectSQL = `(select project_key from issues where key = coalesce(e.issue_key, e.payload->>'issue'))`
 
 func workflowRecordVisibilitySQL(parameter string) string {
 	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
 }
 
 var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
-	access.ProjectClause(workflowRecordProjectSQL, `(select arg from record_visibility)`) + `)`
+	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, `(select arg from record_visibility)`) + `)`
 
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)

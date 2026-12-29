@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -261,7 +262,7 @@ func TestEventLogReadsOnlyItsPage(t *testing.T) {
 	t.Parallel()
 	const newer, hiddenEach = 40_000, 40
 	recorder := &storetest.StatementArgsRecorder{}
-	rig, readers := newEventLogRig(t, testServerOptions{store: tracePublicSocketStore(t, storetest.Open(t), recorder)})
+	rig, readers := newEventLogRig(t, testServerOptions{tracer: recorder})
 	private := rig.issue(t, privateTestProject, "A hidden issue", nil)
 	seedExec(t, rig.database, "no work of the triggers for 2,000 issues", `alter table issues disable trigger user`)
 	seedExec(t, rig.database, "2,000 issues", `
@@ -287,7 +288,7 @@ func TestEventLogReadsOnlyItsPage(t *testing.T) {
 		t.Fatalf("the log holds %d events after event %d, want %d", head-after, after, newer)
 	}
 
-	requireRead := func(what string, most float64, read func() error) {
+	requireRead := func(what string, most, mostIssues float64, read func() error) {
 		t.Helper()
 		before := len(recorder.Matching(eventFrom))
 		err := read()
@@ -306,6 +307,9 @@ func TestEventLogReadsOnlyItsPage(t *testing.T) {
 			if rows["events"] == 0 || rows["events"] > most {
 				t.Errorf("%s under %s reads %.0f rows of events, want 1 to %.0f:\n%s", what, mode, rows["events"], most, explaintest.Outline(t, plan))
 			}
+			if rows["issues"] > mostIssues {
+				t.Errorf("%s under %s reads %.0f rows of issues, want at most %.0f:\n%s", what, mode, rows["issues"], mostIssues, explaintest.Outline(t, plan))
+			}
 		}
 	}
 	for _, statistics := range []string{"aged", "fresh"} {
@@ -313,21 +317,21 @@ func TestEventLogReadsOnlyItsPage(t *testing.T) {
 			seedExec(t, rig.database, "fresh statistics", `analyze events, issues, artifacts`)
 		}
 		for _, page := range []struct {
-			name  string
-			after int64
-			most  float64
+			name             string
+			after            int64
+			most, mostIssues float64
 		}{
-			{"a whole page", after, 2*maxEventReplay + 2*maxEventReplay/hiddenEach},
-			{"one event", head - 1, 5},
+			{"a whole page", after, 2*maxEventReplay + 2*maxEventReplay/hiddenEach, maxEventReplay + 2*maxEventReplay/hiddenEach},
+			{"one event", head - 1, 5, 2},
 		} {
 			what := fmt.Sprintf("%s of %d newer events with %s statistics", page.name, newer, statistics)
 			for _, reader := range readers {
-				requireRead(reader.name+" at "+what, page.most, func() error {
+				requireRead(reader.name+" at "+what, page.most, page.mostIssues, func() error {
 					_, err := rig.served.readEventsAfterID(reader.ctx, reader.who, page.after, head, maxEventReplay)
 					return err
 				})
 			}
-			requireRead("the relay at "+what, page.most, func() error {
+			requireRead("the relay at "+what, page.most, page.mostIssues, func() error {
 				_, err := rig.served.readEventsAfterIDOnLog(t.Context(), model.Actor{}, page.after, eventMoment(t, rig.database, page.after), head, maxEventReplay)
 				return err
 			})
@@ -393,9 +397,12 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read what the reader may see: %v", err)
 		}
-		return joined(ctx, who, prefix, strings.Replace(visible, workflowRecordProjectSQL, `(case when e.issue_key is null then
-			(select project_key from issues where key = e.payload->>'issue')
-			else i.project_key end)`, 1), arguments...)
+		if visible != "" {
+			visible = ` and (e.type not in ` + workflowRecordTypesSQL + ` or ` + access.ProjectClause(`(case when e.issue_key is null then
+				(select project_key from issues where key = e.payload->>'issue')
+				else i.project_key end)`, `(select arg from record_visibility)`) + `)`
+		}
+		return joined(ctx, who, prefix, visible, arguments...)
 	}
 	pages := func(check func(after, through int64, limit int)) {
 		for _, after := range []int64{0, first - 1, first, first + 7, head - 1, head, head + 1} {
