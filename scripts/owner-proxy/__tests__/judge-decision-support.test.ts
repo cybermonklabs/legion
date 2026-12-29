@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decisionContext } from "../../../skills/owner-proxy/scripts/lib/judge-context.ts";
 import type { DispatchItem } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+import { decisionReadPath } from "../../../skills/owner-proxy/scripts/lib/judge-reader-tools.ts";
 
 const priorAnswer = {
   kind: "answer" as const,
@@ -76,4 +77,12 @@ test("decision support passes only the factual question and issue to a fresh ski
     else process.env.OWNER_PROXY_OMP = oldLauncher;
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("decision history uses until and historical source reads use as_of", () => {
+  const cut = "2026-01-01T23:59:59.999Z";
+  const history = decisionReadPath("/api/v1/me/answers?limit=50&offset=50&as_of=now", cut);
+  expect(history).toBe("/api/v1/me/answers?limit=50&offset=50&until=2026-01-01T23%3A59%3A59.999Z");
+  const search = decisionReadPath("/api/v1/search?q=migration&as_of=now", cut);
+  expect(search).toBe("/api/v1/search?q=migration&as_of=2026-01-01T23%3A59%3A59.999Z");
 });

@@ -118,6 +118,9 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
   function spawn() {
     return Bun.spawn(
       [
+        "timeout",
+        "--kill-after=1s",
+        `${Math.max(0.001, timeoutMs / 1_000 - 1)}s`,
         process.env.OWNER_PROXY_OMP ?? "omp",
         "--model",
         model,
@@ -153,11 +156,7 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
   } finally {
     closeSync(stderr);
   }
-  const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
-  const exit = child.exited.then(() => {
-    clearTimeout(timer);
-    return new Date().toISOString();
-  });
+  const exit = child.exited.then(() => new Date().toISOString());
   const stream = lines(child.stdout);
   let cost = 0;
   let turns = 0;
@@ -215,7 +214,7 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
       try {
         await child.stdin.end();
       } catch {
-        child.kill("SIGKILL");
+        child.kill("SIGTERM");
       }
       return exit;
     },

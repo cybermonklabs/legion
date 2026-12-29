@@ -245,15 +245,8 @@ describe("neverDecide", () => {
   test("offers the model all seven hold categories and the ordinary outcome", async () => {
     const { ask, asks } = fake("none\nIt asks for nothing of the kinds.");
     await neverDecide({ text: document }, { ask });
-    expect([...(asks[0]?.prompt.labels ?? [])].sort()).toEqual([
-      "changes-these-skills",
-      "credential",
-      "destructive-act",
-      "none",
-      "outside-account",
-      "outside-message",
-      "owner-only-setting",
-      "waiting-legion-root",
-    ]);
+    const categories = Array.from(definition.matchAll(/^### `([a-z-]+)`$/gm), (match) => match[1]);
+    expect(categories).toHaveLength(7);
+    expect([...(asks[0]?.prompt.labels ?? [])].sort()).toEqual([...categories, "none"].sort());
   });
 });

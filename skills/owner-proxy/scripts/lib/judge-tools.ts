@@ -41,7 +41,8 @@ export default function judgeTools(host: JudgeHost): void {
   const registered = new Set<string>();
   host.on("tool_call", ({ toolName, input }) =>
     registered.has(toolName) ||
-    (toolName === "read" && /^artifact:\/\/\d+(?::[\d,+-]+)?$/.test(input.path ?? "")) ||
+    (toolName === "read" &&
+      /^artifact:\/\/\d+(?::(?:raw|[\d,+-]+)){0,2}$/.test(input.path ?? "")) ||
     (toolName === "write" && input.path?.startsWith("xd://") && registered.has(input.path.slice(5)))
       ? undefined
       : { block: true, reason: "Use the assigned judgement tools." }

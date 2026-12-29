@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const cli = join(import.meta.dir, "../../../skills/owner-proxy/scripts/owner-proxy.ts");
 
@@ -30,4 +35,49 @@ test("two config paths are rejected before dispatch", async () => {
   const result = await run("--config", "one.yaml", "record", "--config", "two.yaml");
   expect(result.status).toBe(1);
   expect(JSON.parse(result.out)).toEqual({ error: expect.stringContaining("--config") });
+});
+
+test("record only appends a final verdict against a persisted first verdict", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-record-"));
+  const path = join(directory, "ledger.md");
+  const ledger = openLedger(path);
+  const first = { verdict: "hold", hold_reason: "credential", evidence: [] };
+  const fields = {
+    kind: "questions",
+    item: "dispatch://TEST-42/ask/example",
+    revision: null,
+    mode: "shadow",
+    actor: "judge",
+    session: "judge",
+    verdict_before: first,
+    verdict_before_hash: createHash("sha256").update(JSON.stringify(first)).digest("hex"),
+    verdict_before_at: "2026-01-01T00:00:00Z",
+  };
+  const verdict = newEntry({
+    ...fields,
+    type: "verdict",
+    verdict: "hold",
+    at: "2026-01-01T00:00:01Z",
+  });
+  async function record() {
+    const child = Bun.spawn(
+      [process.execPath, cli, "record", "--ledger", path, "--entry-json", "-"],
+      {
+        stdin: new Blob([JSON.stringify(verdict)]),
+        stdout: "ignore",
+        stderr: "ignore",
+      }
+    );
+    return child.exited;
+  }
+  try {
+    expect(await record()).toBe(1);
+    expect(await ledger.readDays()).toEqual([]);
+    const fixed = newEntry({ ...fields, type: "verdict_before", at: "2026-01-01T00:00:00Z" });
+    await ledger.append(fixed);
+    expect(await record()).toBe(0);
+    expect(await ledger.readDays()).toEqual([fixed, verdict]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

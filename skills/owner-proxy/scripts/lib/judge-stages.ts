@@ -54,7 +54,8 @@ export async function judgeInStages(stages: Stages) {
     before.verdict !== "hold" &&
     fact &&
     argument.includes(fact) &&
-    !firstReads.includes(fact);
+    !firstReads.includes(fact) &&
+    !firstReads.includes(JSON.stringify(fact).slice(1, -1));
   return {
     verdict_before: before,
     verdict_before_at: at,
