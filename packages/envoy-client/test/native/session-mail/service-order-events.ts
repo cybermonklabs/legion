@@ -22,7 +22,7 @@ export interface ServiceOrderOptions {
   mode: Mode;
 }
 export interface ServiceOrderFinding {
-  check: "write-floor" | "confirmed-loss" | "execution";
+  check: "write-floor" | "confirmed-loss" | "message-loss" | "execution";
   detail: string;
 }
 export interface ServiceOrderResult {
@@ -47,6 +47,18 @@ export interface ServiceAnswer {
   readonly gives: boolean;
   readonly absent: boolean;
   readonly confirmed?: bigint;
+}
+
+export function checked(options: ServiceOrderOptions): ServiceOrderOptions {
+  const { seed, count, steps } = options;
+  if (
+    ![seed, count, steps].every(Number.isSafeInteger) ||
+    seed < 0 ||
+    seed > 0xffff_ffff ||
+    Math.min(count, steps) < 1
+  )
+    throw new RangeError("seed must be uint32; count and steps must be positive safe integers");
+  return options;
 }
 
 /** @internal Each order begins with a list that a heartbeat has confirmed. */
