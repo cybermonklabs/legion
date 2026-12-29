@@ -517,7 +517,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A leader that cannot open the block that holds a message still lists its key and finds no message there, so a head's record that it lists and does not read is an error (`bus.KeyValue.GetListedFromLeader`) and no absent record.
   A named-record write and a pending job entry check a first missing read against that leader listing before creating, since a server that cannot load its subject index can accept a create over unread data.
   Before creating a CI record, its writer also refuses a listed but unread pending-job entry for that commit, so a retry can still take the pending attempts.
-  This check and the existing post-create application are not atomic: a note or fault arriving between them remains subject to that application's error logging and delivery or read recovery, not a guarantee of recovery.
+  The read of that entry after the create takes in a note that arrives in between.
+  Where that read or its write fails, the record stays without those attempts, an ERROR names the entry's key, and the delivery is not retried for it.
+  A later read of the re-run's jobs from GitHub can place them, but not for a job that the verdict rule leaves out.
   A webhook for several pull requests at one commit continues past an unread record and writes the healthy records, then returns the unread error for retry rather than a size refusal.
   The scan of the webhook marks goes on past such a message and reports its revisions (`kvwatch.ScanWritesSince`).
   A record that is written again during the scan moves behind the scan's place, so the scan goes on until the leader holds nothing newer; three watches past the newest write at its start it ends all the same, so writes that never pause do not keep it going, and the next read starts after its last one.

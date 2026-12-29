@@ -85,8 +85,7 @@ The browser event is `github_repository.invalidated`.
 
 A webhook that would create a CI record returns `503` without creating it while the stream's leader lists but cannot read that commit's pending job attempts.
 After storage recovers, replay can create the record with those attempts; updates to existing records do not take this creation-time read.
-The check and the post-create application are not atomic.
-A new fault or note between them still follows the existing delivery or read recovery path; an ERROR saying that a record lacks pending attempts is evidence of failed application, not proof that recovery occurred.
+The [CI-record invariants](ARCHITECTURE.md#invariants) describe the separate post-create application and its failure behavior.
 
 
 ## Development
