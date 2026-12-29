@@ -1123,7 +1123,7 @@ shape_warmup_plan() {
   [ -n "$SHAPE_CACHE_PLANNED" ] ||
     die "shape: the clone $(state .cloudsql.instance) has its data cache on (instance.json's dataCacheEnabled), which no --data-cache of the shape turned on, so the hub's claims hold no warm-up of $SHAPE_CACHE_WARMUP_SECONDS s; give the shape --data-cache"
   SHAPE_CACHE_ON=1
-  note "shape: the clone's data cache is on, so the measured replay and its neighbour load warm up for at least $SHAPE_WARMUP_S s and at most $SHAPE_CACHE_WARMUP_SECONDS s, until $SHAPE_WARMUP_END_FILE is in the runner pod $RUNNER_POD; touch it once the cache grows by under 1% in 10 minutes: kubectl -n $NS exec $RUNNER_POD -c runner -- touch $SHAPE_WARMUP_END_FILE"
+  note "shape: the clone's data cache is on, so the measured replay and its neighbour load warm up for at least $SHAPE_WARMUP_S s and at most $SHAPE_CACHE_WARMUP_SECONDS s, until $SHAPE_WARMUP_END_FILE is in the runner pod $RUNNER_POD. The campaign touches it once the cache settled: Cloud Monitoring's data_cache/bytes_used of $(state .cloudsql.instance), which moves in steps of 15 GiB, took no step for 15,000 minutes over its size in GiB (27 minutes at 600 GB). For a run without a campaign, touch it then by hand: kubectl -n $NS exec $RUNNER_POD -c runner -- touch $SHAPE_WARMUP_END_FILE"
 }
 
 # Cloud SQL's agent, a superuser whose sessions no login of ours may end, opens sessions on every

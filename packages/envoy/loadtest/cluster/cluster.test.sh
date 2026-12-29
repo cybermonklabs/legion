@@ -10590,8 +10590,9 @@ grep -qE '^replay-mix-shape .* -duration 2m -warmup 7200s -warmup-min 1800s -war
   fail "the measured replay and the neighbour load do not warm up for at least --warmup and at most 2 hours, ending at the runner's warmup-done: $(grep -E '^(replay-mix|neighbour)-shape ' "$fake/runner-starts")"
 grep -qE '^replay-mix-headroom-1.2 .* -warmup 30m ' "$fake/runner-starts" && [ "$(grep -c -- '-warmup-end-file' "$fake/runner-starts")" = 2 ] ||
   fail "a headroom step's warm-up ends at the cache's file: $(grep -- '-warmup' "$fake/runner-starts")"
-grep -qF '/work/steps/shape/warmup-done' "$tmp/out" && grep -qF "$runner_pod" "$tmp/out" ||
-  fail "shape did not name the runner pod and the file that ends the cache's warm-up: $(cat "$tmp/out")"
+grep -qF "The campaign touches it once the cache settled: Cloud Monitoring's data_cache/bytes_used of $inst, which moves in steps of 15 GiB, took no step for 15,000 minutes over its size in GiB" "$tmp/out" &&
+  grep -qF "For a run without a campaign, touch it then by hand: kubectl -n $ns exec $runner_pod -c runner -- touch /work/steps/shape/warmup-done" "$tmp/out" ||
+  fail "shape did not say when the campaign ends the cache's warm-up, or how to end it by hand in the runner pod: $(cat "$tmp/out")"
 jq -e '.prewarm == ["restart", "restart:DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PREWARM_SESSIONS=3", "stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank"] and .search_request_line_p95_s == 1.6 and .prewarm_skipped == true and .void_step == "headroom-1.5"
   and .neighbour_conns == 96
   and .warmup == {data_cache: true, end_file: "/work/steps/shape/warmup-done", min_s: 1800, max_s: 7200,
