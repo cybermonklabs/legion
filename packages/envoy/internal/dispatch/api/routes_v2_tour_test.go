@@ -2,9 +2,11 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"mime"
 	"net/http"
@@ -21,10 +23,26 @@ import (
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type tourStep struct {
+	Method            string
+	Pattern           string
+	Name              string
+	Setup             func(t *testing.T, tour *routeTour) tourRequest
+	SetupIsolated     func(t *testing.T) (*routeTour, tourRequest)
+	Status            int
+	Missing           []tourMissing
+	NoCredential      apicode.Code
+	ReplayMoves       []string
+	RefusesUndeclared bool
+	UndeclaredCode    apicode.Code
+}
 
 type tourRequest struct {
 	Path   map[string]string
@@ -35,22 +53,20 @@ type tourRequest struct {
 	Header http.Header
 }
 
-type tourUpload struct {
-	Fields      map[string]string
-	Filename    string
-	ContentType string
-	Content     []byte
-}
-
 type tourMissing struct {
 	Param string
 	Value string
 	Code  apicode.Code
+	As    func(*testing.T, *routeTour, string) tourCaller
 }
 
-func (missing tourMissing) naming(route apiRoute, request tourRequest) tourRequest {
+func (missing tourMissing) naming(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) tourRequest {
+	t.Helper()
 	request.Path = maps.Clone(request.Path)
 	request.Path[missing.Param] = missing.Value
+	if missing.As != nil {
+		request.As = missing.As(t, tour, missing.Value)
+	}
 	if body, ok := request.Body.(map[string]any); ok && judgesItsWriterByBody(route.Caller.Kind) && missing.Param == "key" {
 		body = maps.Clone(body)
 		body["actor"] = map[string]any{"kind": "session", "id": legionDaemonSessionOf(missing.Value)}
@@ -61,7 +77,7 @@ func (missing tourMissing) naming(route apiRoute, request tourRequest) tourReque
 
 func judgesItsWriterByBody(kind callerKind) bool {
 	switch kind {
-	case callerLegionDaemon, callerRoleHolderDaemon, callerStepWriter:
+	case callerLegionDaemon, callerRoleHolderDaemon, callerStepWriter, callerIssuePlan:
 		return true
 	}
 	return false
@@ -74,9 +90,90 @@ type tourCaller struct {
 	Cookie *http.Cookie
 }
 
+type tourUpload struct {
+	Fields      map[string]string
+	Filename    string
+	ContentType string
+	Content     []byte
+}
+
 func tourPerson(login string) tourCaller { return tourCaller{Login: login} }
 
 func tourBearer(token string) tourCaller { return tourCaller{Token: token} }
+
+func (tour *routeTour) send(t *testing.T, route apiRoute, request tourRequest, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	return tour.serve(tour.request(t, route, request, key))
+}
+
+func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest, key string) *http.Request {
+	t.Helper()
+	target := route.Pattern
+	for _, name := range PatternWildcards(route.Pattern) {
+		value, named := request.Path[name]
+		if !named {
+			t.Fatalf("the request names no {%s} of %s", name, route.Pattern)
+		}
+		target = strings.Replace(target, "{"+name+"}", url.PathEscape(value), 1)
+		target = strings.Replace(target, "{"+name+"...}", value, 1)
+	}
+	if len(request.Query) > 0 {
+		target += "?" + request.Query.Encode()
+	}
+	var body io.Reader
+	contentType := "application/json"
+	switch sent := request.Body.(type) {
+	case nil:
+	case tourUpload:
+		upload, uploadType, err := apitest.MultipartUpload(sent.Fields, sent.Filename, sent.ContentType, sent.Content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, contentType = upload, uploadType
+	default:
+		encoded, err := json.Marshal(sent)
+		if err != nil {
+			t.Fatalf("encode the request's body: %v", err)
+		}
+		body = bytes.NewBuffer(encoded)
+	}
+	sending := httptest.NewRequest(route.Method, target, body)
+	sending.Header.Set("Content-Type", contentType)
+	for name, values := range request.Header {
+		for _, value := range values {
+			sending.Header.Add(name, value)
+		}
+	}
+	if request.As.Login != "" {
+		sending.Header.Set("X-Dispatch-User", request.As.Login)
+	}
+	if request.As.Cookie != nil {
+		sending.AddCookie(request.As.Cookie)
+	}
+	switch {
+	case request.As.Token != "" && request.As.Broker != nil:
+		signed := request.As.Broker.caller.Signed(t, route.Method, testServerURL+target, request.As.Token)
+		sending.Header.Set("Authorization", signed.Header.Get("Authorization"))
+		sending.Header.Set("DPoP", signed.Header.Get("DPoP"))
+	case request.As.Token != "":
+		sending.Header.Set("Authorization", "Bearer "+request.As.Token)
+	}
+	if key := cmp.Or(key, request.Key); key != "" {
+		sending.Header.Set(contracts.IdempotencyKeyHeader, key)
+	}
+	return sending
+}
+
+func (tour *routeTour) serve(sending *http.Request) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	tour.handler.ServeHTTP(response, sending)
+	return response
+}
+
+func (tour *routeTour) stepRoute(t *testing.T, step tourStep) apiRoute {
+	t.Helper()
+	return tour.requireMounted(t, step.Method, step.Pattern)
+}
 
 func v2BoundRoutes(table []apiRoute) map[string]apiRoute {
 	routes := map[string]apiRoute{}
