@@ -172,7 +172,7 @@ func TestAVersionsTaskRunStartsAreThoseOfTheTreeItsWriteStored(t *testing.T) {
 			return err
 		}
 		ledger := ledgerFrom(ctx)
-		if err := ledger.wroteWholeText(ctx, ledger.writer, artifactID, markdown, tree, false); err != nil {
+		if err := ledger.wroteWholeText(ctx, ledger.writes.Tx(), artifactID, markdown, tree, false); err != nil {
 			return err
 		}
 		_, err := ledger.QueueVersion(ctx, artifactID, Stored{Markdown: markdown, Tree: tree}, []model.Actor{alice}, nil)
