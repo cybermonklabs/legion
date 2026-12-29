@@ -7,6 +7,8 @@ delete from public.artifact_versions v using public.artifacts a where a.id = v.a
 delete from public.artifacts where project_key = 'PADDOC';
 delete from public.projects where key = 'PADDOC';
 drop table if exists corpus.adds, corpus.branches, corpus.papers, corpus.spans, corpus.owed;
+update public.issues set tasks_done = null, tasks_total = null, tasks_version = null where tasks_version is not null;
+delete from public.issue_task_progress_rules;
 commit;
 vacuum full analyze public.search_text_versions;
 vacuum full analyze public.document_search;
