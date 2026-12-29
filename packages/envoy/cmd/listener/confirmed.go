@@ -273,8 +273,10 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		s.refuse(nil, func() { s.unresolved(s.missUnread) })
 		return
 	}
+	retention := s.retention
 	if keeps {
-		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
+		retention = keepForDirectController(s.role, s.item, s.sender, retention)
+		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, retention.For); refusal != nil {
 			s.keepFailed(refusal)
 			return
 		}
@@ -287,7 +289,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		refuseRole = s.record.refuseRoleNoSourceSession
 	}
 	if keeps {
-		kept, err := s.keepForNextHolder()
+		kept, err := s.keepForNextHolder(bus.ForwardKeep(s.item.Topic, retention))
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		if err == nil {
 			if s.vouched != nil && !s.settleKeptCopy() {
@@ -549,7 +551,7 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 	return true
 }
 
-func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, vouched *vouchedSend) {
+func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string, vouched *vouchedSend) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, private: private, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		retention: retention, connectedOnly: request.ConnectedOnly,
@@ -623,7 +625,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
 			keep.OriginDropped = originDropped
 			if past.msgID == "" && send.keep {
-				keep.Receipt = owedReceipt(role, msgID, sendersKey(item.DedupeKey), send.item, retention)
+				key := sendersKey(item.DedupeKey)
+				keep.Receipt = owedReceipt(role, msgID, key, send.item, retention)
+				if receiptProject != "" {
+					keep.Receipt = bus.KeptReceipt{ID: receiptKeyPrefix + role + "." + msgID, Key: key, Role: role, Project: receiptProject}
+				}
 			}
 			if err := d.client.RelayFrameTooLarge(subject, attempt, msgID, keep); err != nil {
 				send.refused(err)

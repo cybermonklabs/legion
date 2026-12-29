@@ -160,13 +160,19 @@ import {
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
-import type {
-  ArtifactV2,
-  IssueTreeRead,
-  MeInbox,
-  MergeBotShadowV2,
-  MergeBotStagingsV2,
-  PageOfArtifactV2,
+import {
+  type ArtifactV2,
+  type IssueTreeRead,
+  type MeInbox,
+  type MergeBotShadowV2,
+  type MergeBotStagingsV2,
+  type PageOfArtifactV2,
+  type WorkflowRunReportInput,
+  type WorkflowRunReportReceipt,
+  WorkflowRunReportReceiptSchema,
+  type WorkflowWait,
+  type WorkflowWaitAcknowledgement,
+  type WorkflowWaitRequest,
 } from "@legion/contracts/dispatch-api-v2";
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
@@ -177,16 +183,32 @@ import {
 } from "@legion/contracts/http-status";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import type { ZodType } from "zod";
+import { z, type ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
-import { fetchFailed, LoggableError, reachedNothing } from "./errors";
+import { fetchFailed, LoggableError, messageFor, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
 import { type Ask, firstWholeAnswer, READ_SILENCE_MS } from "./second-ask";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
+
+const legacyWorkflowMerges = z.object({
+  issue: z.string(),
+  legacy_merged_pulls: z
+    .array(
+      z.object({
+        claim: z.string(),
+        launch: z.number().int().positive(),
+        repository: z.string(),
+        number: z.number().int().positive(),
+        branch: z.string(),
+        head: z.string(),
+      })
+    )
+    .optional(),
+});
 
 const DISPATCH_URL_SETTING = "the configured Dispatch URL";
 
@@ -1104,8 +1126,14 @@ function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
   );
 }
 
+export const RUN_REPORT_PULL_IDENTITY_UNAVAILABLE = "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE";
+
 function storedNothing(status: number, code: string | undefined): boolean {
-  return isStoredKeyAnswer(status, code) || (status === 503 && code === TRANSACTION_TIMEOUT);
+  return (
+    isStoredKeyAnswer(status, code) ||
+    (status === 503 &&
+      (code === TRANSACTION_TIMEOUT || code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE))
+  );
 }
 
 function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent {
@@ -2835,6 +2863,166 @@ export class DispatchClient {
       undefined,
       read
     );
+  }
+
+  /** Read the assigned pull and check its recorded merge against the local head. */
+  async mergedWorkflowPull(
+    issue: string,
+    subject: { claim: string; launch: number; repository: string; branch: string; head: string }
+  ): Promise<
+    | { repo: string; number: number; state: "merged"; head: string }
+    | { state: "unverified" }
+    | undefined
+  > {
+    const answer = await this.#json("GET", ["api", "v2", "issues", issue, "workflow"]);
+    const records = legacyWorkflowMerges.parse(answer);
+    if (records.issue !== issue) return { state: "unverified" };
+    const [pull, ...duplicates] =
+      records.legacy_merged_pulls?.filter(
+        (pull) =>
+          pull.claim === subject.claim &&
+          pull.launch === subject.launch &&
+          pull.branch === subject.branch &&
+          pull.repository.toLowerCase() === subject.repository.toLowerCase()
+      ) ?? [];
+    if (pull === undefined) return undefined;
+    if (duplicates.length > 0 || pull.head === "" || pull.head !== subject.head) {
+      return { state: "unverified" };
+    }
+    return { repo: pull.repository, number: pull.number, state: "merged", head: pull.head };
+  }
+
+  async writePersonWait(
+    issue: string,
+    id: string,
+    input:
+      | Required<Pick<WorkflowWaitRequest, "ask_id" | "ask_revision" | "deadline">>
+      | (WorkflowWaitAcknowledgement & { disposition: "received" }),
+    signal?: AbortSignal
+  ): Promise<WorkflowWait> {
+    const path = ["api", "v2", "issues", issue, "workflow", "waits", id];
+    if ("disposition" in input) path.push("acknowledgement");
+    const wait = await this.#json<WorkflowWait>("PUT", path, input, undefined, signal);
+    if (
+      wait?.id !== id ||
+      !wait.declared?.event_id ||
+      ("disposition" in input
+        ? !wait.acknowledged_event_id ||
+          wait.disposition !== input.disposition ||
+          (input.answer_event_id !== undefined
+            ? wait.answered?.event_id !== input.answer_event_id
+            : wait.declared.event_id !== input.deadline_event_id || wait.answered != null)
+        : wait.ask_id !== input.ask_id ||
+          wait.ask_revision !== input.ask_revision ||
+          !wait.deadline ||
+          Date.parse(wait.deadline) !== Date.parse(input.deadline))
+    ) {
+      throw new Error("Dispatch did not confirm the requested wait. Retry with the same wait_id.");
+    }
+    return wait;
+  }
+
+  async reportWorkflowRun(
+    issue: string,
+    run: string,
+    input: WorkflowRunReportInput,
+    signal: AbortSignal | undefined,
+    requestKey: string
+  ): Promise<WorkflowRunReportReceipt> {
+    return this.#workflowRunReport(issue, run, input, { requestKey }, signal);
+  }
+
+  async readWorkflowRunReportReceipt(
+    issue: string,
+    run: string,
+    input: Pick<WorkflowRunReportInput, "launch" | "binding_id"> & { readonly receiptId: string },
+    signal?: AbortSignal
+  ): Promise<WorkflowRunReportReceipt> {
+    const { receiptId, ...report } = input;
+    return this.#workflowRunReport(issue, run, report, { receiptId }, signal);
+  }
+
+  async #workflowRunReport(
+    issue: string,
+    run: string,
+    input: Pick<WorkflowRunReportInput, "launch" | "binding_id">,
+    request: { readonly requestKey: string } | { readonly receiptId: string },
+    signal: AbortSignal | undefined
+  ): Promise<WorkflowRunReportReceipt> {
+    const runId = run.toLowerCase();
+    const path = ["api", "v2", "issues", issue, "runs", runId, "reports"];
+    const receiptId = "receiptId" in request ? request.receiptId.toLowerCase() : undefined;
+    const retryWords =
+      receiptId === undefined
+        ? "Send the same handoff_complete call again to get its receipt."
+        : "Read the same report receipt again.";
+    const redact = (text: string): string => text.replaceAll(input.binding_id, "[redacted]");
+    let answer: unknown;
+    try {
+      answer =
+        "requestKey" in request
+          ? await this.#json("PUT", path, input, undefined, signal, {}, {
+              [IDEMPOTENCY_KEY_HEADER]: request.requestKey,
+            })
+          : await this.#json(
+              "GET",
+              [...path, request.receiptId.toLowerCase()],
+              undefined,
+              undefined,
+              signal
+            );
+    } catch (error) {
+      if (
+        receiptId === undefined &&
+        (error instanceof DispatchNoRouteError ||
+          isNoRoute(error) ||
+          (error instanceof DispatchServiceError &&
+            error.fromDispatch &&
+            error.status === 404 &&
+            error.code === "NO_ROUTE" &&
+            error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)))
+      ) {
+        throw new Error(
+          "Dispatch did not confirm its durable report capability. Send the same handoff_complete call again."
+        );
+      }
+      if (
+        error instanceof DispatchServiceError &&
+        error.fromDispatch &&
+        (error.status < 500 ||
+          (error.status === 503 && error.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE))
+      ) {
+        throw scrubError(
+          new DispatchServiceError(redact(error.code), error.status, redact(messageFor(error)))
+        );
+      }
+      throw new Error(`Dispatch did not confirm the task report. ${retryWords}`);
+    }
+    const parsed = WorkflowRunReportReceiptSchema.safeParse(answer);
+    if (
+      !parsed.success ||
+      parsed.data.issue !== issue ||
+      parsed.data.run !== runId ||
+      parsed.data.launch !== input.launch ||
+      (receiptId === undefined
+        ? parsed.data.status !== "accepted" && parsed.data.status !== "historical"
+        : parsed.data.id !== receiptId)
+    ) {
+      throw new Error(`Dispatch did not return a receipt for this task report. ${retryWords}`);
+    }
+    const redactValues = (fields: Record<string, unknown>): void => {
+      for (const field in fields) {
+        if (!Object.hasOwn(fields, field)) continue;
+        const value = fields[field];
+        if (typeof value === "string") {
+          fields[field] = redact(value);
+        } else if (value !== null && typeof value === "object") {
+          redactValues(value as Record<string, unknown>);
+        }
+      }
+    };
+    redactValues(parsed.data);
+    return parsed.data;
   }
 
   async writeHandoff(

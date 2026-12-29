@@ -260,12 +260,18 @@ func (r *passRig) claimed(t *testing.T, sessionID, role, project string) {
 	requireStatus(t, r.claimAs(t, token, sessionID, role), http.StatusOK, sessionID+"'s claim of "+role)
 }
 
-func (r *passRig) copies(t *testing.T, subject string) []contracts.Envelope {
+func (r *passRig) stored(t *testing.T, subject string) []bus.StoredMessage {
 	t.Helper()
 	stored, err := readStored(testwait.Context(t), r.harness.client, subject)
 	if err != nil {
 		t.Fatalf("read what the stream holds on %s: %v", subject, err)
 	}
+	return stored
+}
+
+func (r *passRig) copies(t *testing.T, subject string) []contracts.Envelope {
+	t.Helper()
+	stored := r.stored(t, subject)
 	items := make([]contracts.Envelope, len(stored))
 	for i, message := range stored {
 		if err := json.Unmarshal(message.Data, &items[i]); err != nil {

@@ -108,3 +108,19 @@ The service-account token is the projected token `pod.yml` already mounts at
 `${MODEL_TOKEN_AUDIENCE}`; `legion config check` refuses that placeholder unfilled, and the
 pods' `${POD_SERVICE_ACCOUNT}` the same way. Set each provider's `apiKey`, and anthropic's
 `X-Api-Key`, to the same command.
+
+## How the pieces compose
+
+`runtime.kubernetes.pod` delivers files and environment variables.
+`provider_keys` delivers environment variables from the providers Secret.
+
+- On the gateway route, each provider's key command in `models.yml` reads the mounted credential
+  file. On the key-file route, `provider_keys` supplies the provider keys.
+- `provider_keys` names variables Oh My Pi or the extension reads that must come from the providers
+  Secret. The shim exports each into the Oh My Pi child's environment only, after the pod's own
+  variables, so a `provider_keys` name that collides with one of `pod.env` is refused at config load.
+- `pod.env`'s `PI_CONFIG_FILES` names the operator's overlay. The role's own files and its
+  experiment or memory overlays follow it and take precedence. For each Oh My Pi issue role,
+  including a launch in a kept pod, the launcher stages the worker overlay with the generation's
+  files and lists it last. That overlay sets `bash.autoBackground.enabled` and
+  `eval.autoBackground.enabled` to `true`. Every overlay outranks the repository's `.omp/config.yml`.

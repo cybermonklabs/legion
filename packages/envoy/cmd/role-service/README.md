@@ -169,6 +169,8 @@ No answer in that time is `unavailable`, `maybe_stored`: the caller repeats the 
 With no listener, or with 32 sends already running, the answer is `unavailable` at once and nothing was handed over.
 
 A message of Dispatch does not overtake an older one that is kept for the role without a keep time of its own.
+A session's message to a project's controller has such a time: the listener keeps it for 3 hours where that session is proven and named as its source.
+So a later message of Dispatch can reach a controller that comes back before it.
 A stack whose Legion daemon says that it answers for its stopped agents is an exception, and no daemon says so today.
 There the daemon takes a comment or a message for a stopped agent at once, so the agent can have it before an older event.
 Everywhere else it is kept behind the older one, and the listener reports a wake for the role.

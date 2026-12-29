@@ -8,21 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (k *controllerKeeper) mind(ctx context.Context, m *supervise.Machine) error {
-	if err := k.compareProfile(ctx, m); err != nil {
-		return err
-	}
-	c := m.Claim()
-	if c.State != supervise.StateWorking || k.turnBound <= 0 {
-		return nil
-	}
-	start, open := c.OpenTurn()
-	if !open || !start.Add(k.turnBound).Before(k.now()) {
-		return nil
-	}
-	return m.Handle(ctx, supervise.TurnPastBound{Claim: c.Token, Bound: k.turnBound, TurnStart: start})
-}
-
 func (k *controllerKeeper) compareProfile(ctx context.Context, m *supervise.Machine) error {
 	if k.launchProfile == nil {
 		return nil
