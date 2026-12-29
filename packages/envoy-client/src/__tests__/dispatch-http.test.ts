@@ -21,7 +21,6 @@ import { routeAnswer } from "../../test/route-answers";
 import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import {
-  AirlockTunnelRefusedError,
   CREDENTIAL_ECHOED,
   DISPATCH_TOOL_DEADLINE_MS,
   DISPATCH_WRITE_RETRY,
@@ -2403,7 +2402,7 @@ describe("syncArchitectureSources against a server older than the every-source s
     components: 2,
   };
 
-  test("returns the singular sync's row as that one source", async () => {
+  test("retries only the same keyed plural sync and leaves the singular route available to raw callers", async () => {
     const { fetchImpl, requests } = fakeFetch([...noRoutes(noRoute), jsonResponse(source)]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -2412,31 +2411,43 @@ describe("syncArchitectureSources against a server older than the every-source s
       { sleep: noWait }
     );
 
-    expect(await client.syncArchitectureSources("CORE")).toEqual([source]);
-    expect(
-      requests.map((request) => `${request.init.method} ${new URL(request.url).pathname}`)
-    ).toEqual([
-      ...Array.from({ length: 4 }, () => "POST /api/v1/projects/CORE/architecture-sources/sync"),
-      "POST /api/v1/projects/CORE/architecture-source/sync",
-    ]);
+    await expect(client.syncArchitectureSources("CORE")).rejects.toMatchObject({
+      status: 404,
+      code: "NOT_FOUND",
+    });
+    expect(requests.map(({ init, url }) => `${init.method} ${new URL(url).pathname}`)).toEqual(
+      Array(4).fill("POST /api/v1/projects/CORE/architecture-sources/sync")
+    );
+    const keys = requests.map(({ init }) => new Headers(init.headers).get("Idempotency-Key"));
+    expect(keys[0]).toBeTruthy();
+    expect(keys).toEqual(Array(4).fill(keys[0]));
+    const singular = "/api/v1/projects/CORE/architecture-source/sync";
+    expect(await client.sendRoute("POST", singular)).toEqual({ status: 200, payload: source });
+    expect(requests).toHaveLength(5);
+    const raw = requests[4];
+    if (raw === undefined) throw new Error("no raw sync request");
+    expect(new URL(raw.url).pathname).toBe(singular);
+    expect(new Headers(raw.init.headers).get("Idempotency-Key")).toBeNull();
   });
 
-  test("throws the singular sync's 404 SOURCE_NOT_FOUND for a project with no source", async () => {
-    const { fetchImpl } = fakeFetch([
-      ...noRoutes(noRoute),
+  test("keeps the plural route's 404 after one attempt when retrying no-route is disabled", async () => {
+    const { fetchImpl, requests } = fakeFetch([
+      noRoute.clone(),
       jsonResponse({ code: "SOURCE_NOT_FOUND", error: "no architecture source configured" }, 404),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
       fetchImpl,
-      { sleep: noWait }
+      { retryNoRoute: false }
     );
 
-    await expect(client.syncArchitectureSources("CORE")).rejects.toMatchObject({
-      code: "SOURCE_NOT_FOUND",
-      status: 404,
-    });
+    const error = await client.syncArchitectureSources("CORE").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ code: "NOT_FOUND", status: 404 });
+    expect(requests.map(({ init, url }) => `${init.method} ${new URL(url).pathname}`)).toEqual([
+      "POST /api/v1/projects/CORE/architecture-sources/sync",
+    ]);
   });
 
   test("throws a current server's 404 for a project it does not know without the singular sync", async () => {
@@ -4324,9 +4335,9 @@ describe("a read that gets no answer is asked once more", () => {
   });
 
   test.each([
-    ["no connection reaches a server", "ECONNREFUSED", DispatchUnreachableError],
-    ["the airlock refuses the tunnel", "ERR_PROXY_TUNNEL", AirlockTunnelRefusedError],
-  ])("but not where %s", async (_when, code, failure) => {
+    ["a refusal to connect", "ECONNREFUSED"],
+    ["a tunnel refusal reported by the fetch override", "ERR_PROXY_TUNNEL"],
+  ])("but not after %s", async (_when, code) => {
     let sent = 0;
     const refused = async () => {
       sent += 1;
@@ -4338,7 +4349,9 @@ describe("a read that gets no answer is asked once more", () => {
       refused as unknown as typeof fetch
     );
     const read = client.listProjects().catch((error: unknown) => error);
-    expect(await settled("the read", read)).toBeInstanceOf(failure);
+    const error = await settled("the read", read);
+    expect(error).toBeInstanceOf(DispatchUnreachableError);
+    expect(error).toMatchObject({ code, reachedNothing: true });
     expect(sent).toBe(1);
   });
 
@@ -4405,10 +4418,11 @@ describe("a read that gets no answer is asked once more", () => {
     await dispatch.asked(1);
     expect(dispatch.armed()).toEqual([]);
     deadlines.end();
-    expect(await settled("the move", move)).toHaveProperty(
-      "message",
-      "Dispatch session move reservation got no HTTP response; it may have taken effect"
-    );
+    const error = await settled("the move", move);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ attempts: 1, key: undefined, status: undefined });
+    expect(messageFor(error)).toContain("Dispatch session move reservation got no HTTP response");
+    expect(messageFor(error)).toContain("check whether it did before retrying it");
     expect(dispatch.asks).toHaveLength(1);
   });
 

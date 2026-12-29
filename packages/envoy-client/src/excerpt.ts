@@ -37,20 +37,21 @@ function redactTokens(text: string, tokens: readonly string[]): string {
   return `${redacted}${scanned.slice(kept, EXCERPT_SCAN_LIMIT)}`.slice(0, EXCERPT_SCAN_LIMIT);
 }
 
-export function excerpt(text: string, tokens: Tokens): string {
+export function redactServerText(text: string, tokens: Tokens): string {
   const trimmed = (typeof tokens === "string" ? [tokens] : tokens).map((token) => token.trim());
-  const plain = redactTokens(text, trimmed)
+  return redactTokens(text, trimmed)
     .replace(/<(script|style)\b[^<>]*>(?:[\s\S]*?<\/\1\s*>|[\s\S]*$)/gi, " ")
-    .replace(/<[^<>]*>/g, " ");
-  return textHead(
-    plain
-      .replace(
-        /(\b(?:authorization|dpop)["']?\s*[:=]\s*(?:\[\s*)?["']?(?:(?:bearer|basic|digest|token|dpop)\s+)?)[^\s"'<>,;\]]+/gi,
-        `$1${REDACTED}`
-      )
-      .replace(/(\b(?:bearer|dpop)\s+)[^\s"'<>,;]+/gi, `$1${REDACTED}`)
-      .replace(/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, REDACTED)
-  );
+    .replace(/<[^<>]*>/g, " ")
+    .replace(
+      /(\b(?:authorization|dpop)["']?\s*[:=]\s*(?:\[\s*)?["']?(?:(?:bearer|basic|digest|token|dpop)\s+)?)[^\s"'<>,;\]]+/gi,
+      `$1${REDACTED}`
+    )
+    .replace(/(\b(?:bearer|dpop)\s+)[^\s"'<>,;]+/gi, `$1${REDACTED}`)
+    .replace(/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, REDACTED);
+}
+
+export function excerpt(text: string, tokens: Tokens): string {
+  return textHead(redactServerText(text, tokens));
 }
 
 export function bodyForText(text: string, tokens: Tokens, notWhat: string): string {

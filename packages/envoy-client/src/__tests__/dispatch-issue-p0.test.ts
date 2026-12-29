@@ -162,7 +162,10 @@ describe("a priority of 0 needs the p0 scope", () => {
       const result = await run(argv);
 
       expect(result.code, what).toBe(1);
-      expect(result.stdout, what).toBe(`OAUTH_SCOPE_REQUIRED: ${P0_REFUSAL}\n`);
+      expect(result.stdout, what).toStartWith(`HTTP 403 OAUTH_SCOPE_REQUIRED: ${P0_REFUSAL}`);
+      expect(result.stdout, what).toContain("may have taken effect");
+      const readPath = sent.method === "PATCH" ? sent.path : "/api/v1/issues?project=DSP";
+      expect(result.stdout, what).toContain(`dispatch api --path "${readPath}"`);
       expect(
         requests.filter((recorded) => recorded.method !== "GET"),
         what
@@ -208,7 +211,10 @@ describe("a move, a clear or a new child that makes work P0 needs the p0 scope",
       const result = await run(argv);
 
       expect(result.code, what).toBe(1);
-      expect(result.stdout, what).toBe(`OAUTH_SCOPE_REQUIRED: ${words}\n`);
+      expect(result.stdout, what).toStartWith(`HTTP 403 OAUTH_SCOPE_REQUIRED: ${words}`);
+      expect(result.stdout, what).toContain("may have taken effect");
+      const readPath = sent.method === "PATCH" ? sent.path : "/api/v1/issues?project=DSP";
+      expect(result.stdout, what).toContain(`dispatch api --path "${readPath}"`);
       expect(
         requests.filter((recorded) => recorded.method !== "GET"),
         what

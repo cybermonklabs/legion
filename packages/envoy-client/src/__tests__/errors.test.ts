@@ -204,21 +204,32 @@ describe("reachedNothing", () => {
     }
   });
 
-  test("a session move reservation whose tunnel the proxy refused says it was not made, not that it may have taken effect", async () => {
+  test("a session move reservation stays unsettled when a fetch override reports a tunnel refusal", async () => {
+    const token = fixtureSecret("dsp");
     const tunnelRefused = Object.assign(
-      new Error("Proxy refused to open a tunnel: 407 Proxy Authentication Required"),
+      new Error(`Proxy refused to open a tunnel: 407 Proxy Authentication Required (${token})`),
       { code: "ERR_PROXY_TUNNEL" }
     );
-    const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), (() =>
-      Promise.reject(tunnelRefused)) as unknown as typeof fetch);
+    const requests: string[] = [];
+    const fetchImpl = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      requests.push(`${init?.method} ${new URL(String(input)).pathname}`);
+      throw tunnelRefused;
+    }) as unknown as typeof fetch;
+    const client = new DispatchClient("http://dispatch.test", bearerCredential(token), fetchImpl);
     const error = await client
       .sendRoute("POST", "/api/v2/session-moves", '{"sandbox_uid":"sandbox-1"}')
       .catch((caught: unknown) => caught);
+    expect(requests).toEqual(["POST /api/v2/session-moves"]);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ attempts: 1, status: undefined });
+    expect(writeOutcomeUnknown(error)).toBe(true);
     const message = (error as Error).message;
-    expect(message).toMatch(/\breservation\b.*\bnot made\b/i);
-    expect(message).toContain("407 Proxy Authentication Required");
-    expect(message).not.toContain("may have taken effect");
+    expect(message).toMatch(/\breservation\b/i);
+    expect(message).toMatch(/\bmay (?:or may not )?have taken effect\b/i);
+    expect(message).toMatch(/\b(?:check|read)\b.*\bbefore retrying\b/i);
+    expect(message).not.toMatch(/\b(?:not made|nothing reached Dispatch|nothing was sent)\b/i);
     expect(message).not.toContain("sandbox-1");
+    expect(message).not.toContain(token);
   });
 });
 
@@ -345,12 +356,11 @@ test.each([
         expect(message).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
         expect(message).not.toMatch(/did not (?:reach|forward the write to) Dispatch/i);
       }
-      expect(error).toBeInstanceOf(DispatchGatewayError);
-      expect((error as DispatchGatewayError).status).toBe(429);
-      if (format !== "plain-text" && format !== "JSON") {
-        expect((error as DispatchGatewayError).code).toBe(format);
-        expect(stdout).toContain(`${format}:`);
-      }
+      const code = format === "plain-text" || format === "JSON" ? "HTTP_429" : format;
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(error).toMatchObject({ status: 429, code });
+      expect(stdout).toContain(`${code}:`);
+      expect(stdout).toContain('dispatch api --path "/api/v1/issues?project=EXAMPLE"');
       expect(writeOutcomeUnknown(error)).toBe(true);
     } finally {
       gateway.stop(true);
@@ -398,37 +408,29 @@ test("a guarded edit retains the first 429 if the caller changes before retry", 
 });
 
 test.each([
-  { name: "protected before storage", guarded: true, forwardFirst: false, sends: 2, status: 200 },
-  { name: "protected after storage", guarded: true, forwardFirst: true, sends: 2, status: 429 },
+  { name: "guarded before storage", guarded: true, forwardFirst: false },
+  { name: "guarded after storage", guarded: true, forwardFirst: true },
   {
-    name: "protected after storage with a failed credential refresh",
+    name: "guarded after storage even with a credential refresh available",
     guarded: true,
     forwardFirst: true,
     refreshFailure: true,
-    sends: 2,
-    status: 429,
   },
   {
     name: "unconditional after storage",
     guarded: false,
     forwardFirst: true,
-    sends: 1,
-    status: 429,
   },
   ...["text/html", "application/json"].map((substitute) => ({
-    name: `protected with a later substituted ${substitute} response`,
+    name: `guarded with a substituted ${substitute} response`,
     guarded: true,
     forwardFirst: true,
-    sends: 2,
-    status: 429,
     substitute,
   })),
   ...["lost_ops", "version"].map((missing) => ({
-    name: `protected with a later response missing ${missing}`,
+    name: `guarded with a response missing ${missing}`,
     guarded: true,
-    forwardFirst: false,
-    sends: 2,
-    status: 429,
+    forwardFirst: true,
     missing,
   })),
   ...[
@@ -459,10 +461,8 @@ test.each([
     condition,
     guarded: false,
     forwardFirst: true,
-    sends: 1,
-    status: 429,
   })),
-])("raw document edit retries an ordinary 429 only when $name", async (row) => {
+])("raw document edit sends once when $name", async (row) => {
   const path = "/api/v1/artifacts/example-doc/edits";
   const operations = JSON.stringify([
     { op: "insert", into: "last", markdown: "A fixture paragraph." },
@@ -514,14 +514,11 @@ test.each([
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
+      expect(request.method).toBe("POST");
+      expect(request.headers.get("Idempotency-Key")).toBeNull();
       sent.push(await request.text());
       if ("refreshFailure" in row && row.refreshFailure && sent.length === 2) {
         return Response.json({ code: "BROKER_TOKEN_NOT_ACTIVE" }, { status: 401 });
-      }
-      if ("substitute" in row && sent.length === 2) {
-        return new Response(row.substitute === "text/html" ? "<p>OK</p>" : "{}", {
-          headers: { "Content-Type": row.substitute },
-        });
       }
       if (sent.length === 1 && !row.forwardFirst) return new Response("slow down", { status: 429 });
       const response = await fetch(new URL(path, origin.url), {
@@ -529,6 +526,12 @@ test.each([
         body: sent.at(-1),
       });
       replies.push(response.status);
+      if ("substitute" in row) {
+        await response.body?.cancel();
+        return new Response(row.substitute === "text/html" ? "<p>OK</p>" : "{}", {
+          headers: { "Content-Type": row.substitute },
+        });
+      }
       if ("missing" in row) {
         const captured = (await response.json()) as Record<string, unknown>;
         return Response.json({ ...captured, [row.missing]: undefined });
@@ -562,13 +565,13 @@ test.each([
         { writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => {} } }
       );
       const error = await client.sendRoute("POST", path, body).catch((caught: unknown) => caught);
-      expect(refreshes).toBe(1);
+      expect(refreshes).toBe(0);
       const readBack = await fetch(new URL(path, origin.url));
       expect(readBack.status).toBe(200);
       expect(await readBack.json()).toEqual([body]);
-      expect(sent).toEqual([body, body]);
+      expect(sent).toEqual([body]);
       expect(replies).toEqual([200]);
-      expect(error).toBeInstanceOf(DispatchGatewayError);
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
       expect(error).toMatchObject({ status: 429, code: "HTTP_429" });
       expect(writeOutcomeUnknown(error)).toBe(true);
       return;
@@ -576,19 +579,14 @@ test.each([
     const result = await runRawPost(gateway.url.origin, path, body);
     const readBack = await fetch(new URL(path, origin.url));
     expect(readBack.status).toBe(200);
-    expect(await readBack.json()).toEqual([body]);
-    expect(sent).toEqual(Array(row.sends).fill(body));
-    expect(replies).toEqual(
-      row.guarded && row.forwardFirst && !("substitute" in row) ? [200, 409] : [200]
-    );
-    if (row.status === 200) {
-      expect(result.exit).toBe(0);
-      expect(JSON.parse(result.stdout)).toEqual(edited);
-    } else {
-      expect(result.exit).toBe(1);
-      expect(result.stderr.trim().split("\n")).toContain("dispatch: status: 429");
-      expect(result.stdout).toMatch(/may .*have reached Dispatch.*before retrying/i);
-    }
+    expect(await readBack.json()).toEqual(row.forwardFirst ? [body] : []);
+    expect(sent).toEqual([body]);
+    expect(replies).toEqual(row.forwardFirst ? [200] : []);
+    const status = "substitute" in row || "missing" in row ? 200 : 429;
+    expect(result.exit).toBe(1);
+    expect(result.stderr.trim().split("\n")).toContain(`dispatch: status: ${status}`);
+    expect(result.stdout).toMatch(/may .*have reached Dispatch.*before retrying/i);
+    expect(result.stdout).toContain('dispatch api --path "/api/v1/artifacts/example-doc/text"');
   } finally {
     gateway.stop(true);
     origin.stop(true);
@@ -766,11 +764,12 @@ test.each([
       const error: unknown = await client
         .comment("EXAMPLE-1", { body: "A fixture comment." })
         .catch((caught: unknown) => caught);
-      expect(requests).toHaveLength(5);
+      const sends = code === "BROKER_TOKEN_RATE_LIMITED" ? 1 : 5;
+      expect(requests).toHaveLength(sends);
       const first = requests[0];
       if (!first?.key) throw new Error("first request was received without a key");
       expect(JSON.parse(first.body)).toEqual({ body: "A fixture comment." });
-      expect(requests).toEqual(Array(5).fill(first));
+      expect(requests).toEqual(Array(sends).fill(first));
       expect(originStatuses).toEqual([201]);
       const read = await fetch(new URL(path, origin.url));
       expect(read.status).toBe(200);
@@ -778,7 +777,6 @@ test.each([
       expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
       const unsettled = error as DispatchWriteUnsettledError;
       expect(unsettled.key).toBe(first.key);
-      expect(unsettled.last).toBeInstanceOf(DispatchGatewayError);
       expect(unsettled.last).toMatchObject({ status: 429, code: code ?? "HTTP_429" });
       expect(unsettled.message).toMatch(/\bread the write back before you send it again\b/i);
       expect(writeOutcomeUnknown(error)).toBe(true);
@@ -820,6 +818,13 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
   const refusalAnswer = (status: string, code: string, error: string): string =>
     rawAnswer(status, { "Content-Type": "application/json" }, JSON.stringify({ code, error }));
 
+  function expectUnsettledResend(error: unknown, code: string, status: number): void {
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ attempts: 1, last: { code, status } });
+    expect(writeOutcomeUnknown(error)).toBe(true);
+    expect((error as Error).message).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
+  }
+
   test("a plain-text 429 to a delete leaves it unsettled, never that it did not reach Dispatch", async () => {
     const { read, error } = await afterResend(
       rawAnswer("429 Too Many Requests", { "Content-Type": "text/plain" }, "slow down")
@@ -858,20 +863,14 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
       (client: DispatchClient) => client.deleteMessage("message-1", actor),
     ],
   ] as const)(
-    "Dispatch's 404 NOT_FOUND to the delete of a %s is its refusal, since a delete keeps the post's row",
+    "a 404 NOT_FOUND answering the resent %s delete leaves the earlier copy unsettled",
     async (kind, line, send) => {
       const { read, error } = await afterResend(
         refusalAnswer("404 Not Found", "NOT_FOUND", `${kind} not found`),
         send
       );
       expect(read).toEqual(["GET /write HTTP/1.1", line, line]);
-      expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
-      expect(error).toBeInstanceOf(DispatchServiceError);
-      expect([
-        (error as DispatchServiceError).code,
-        (error as DispatchServiceError).status,
-      ]).toEqual(["NOT_FOUND", 404]);
-      expect(writeOutcomeUnknown(error)).toBe(false);
+      expectUnsettledResend(error, "NOT_FOUND", 404);
     }
   );
 
@@ -892,18 +891,12 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
     expect(writeOutcomeUnknown(error)).toBe(true);
   });
 
-  test("Dispatch's 400 to a delete judges the request as sent, so it is the delete's refusal", async () => {
+  test("a 400 ACTOR_KIND answering a resent delete leaves the earlier copy unsettled", async () => {
     const { read, error } = await afterResend(
       refusalAnswer("400 Bad Request", "ACTOR_KIND", "bearer callers require actor.kind session")
     );
     expect(read).toEqual(["GET /write HTTP/1.1", DELETE, DELETE]);
-    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(error).toBeInstanceOf(DispatchServiceError);
-    expect([(error as DispatchServiceError).code, (error as DispatchServiceError).status]).toEqual([
-      "ACTOR_KIND",
-      400,
-    ]);
-    expect(writeOutcomeUnknown(error)).toBe(false);
+    expectUnsettledResend(error, "ACTOR_KIND", 400);
   });
 
   test.each([
@@ -962,20 +955,14 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
         client.sendRoute("DELETE", "/api/v2/messages/message-1", JSON.stringify({ actor })),
     ],
   ] as const)(
-    "Dispatch's %s, which no earlier copy's effect can cause, is its refusal",
+    "a %s answer on the new socket leaves the earlier copy unsettled",
     async (code, status, line, send) => {
       const { read, error } = await afterResend(
         refusalAnswer(status, code, "refused for every copy"),
         send
       );
       expect(read).toEqual(["GET /write HTTP/1.1", line, line]);
-      expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
-      expect(error).toBeInstanceOf(DispatchServiceError);
-      expect([
-        (error as DispatchServiceError).code,
-        (error as DispatchServiceError).status,
-      ]).toEqual([code, Number(status.slice(0, 3))]);
-      expect(writeOutcomeUnknown(error)).toBe(false);
+      expectUnsettledResend(error, code, Number(status.slice(0, 3)));
     }
   );
 
@@ -1105,7 +1092,7 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
     }
   });
 
-  test("a conditional edit missing If-Match is a refusal for every copy", async () => {
+  test("a 400 PRECONDITION_REQUIRED on the new socket leaves the earlier edit unsettled", async () => {
     const path = "/api/v2/comments/comment-1/body";
     const edit = `PUT ${path} HTTP/1.1`;
     const { read, error } = await afterResend(
@@ -1113,9 +1100,7 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
       (client) => client.sendRoute("PUT", path, '{"body":"Replacement"}')
     );
     expect(read).toEqual(["GET /write HTTP/1.1", edit, edit]);
-    expect(error).toBeInstanceOf(DispatchServiceError);
-    expect(error).toMatchObject({ code: "PRECONDITION_REQUIRED", status: 400 });
-    expect(writeOutcomeUnknown(error)).toBe(false);
+    expectUnsettledResend(error, "PRECONDITION_REQUIRED", 400);
   });
 
   test("a keyed write retries the downlevel route with its original key and leaves the outcome uncertain", async () => {

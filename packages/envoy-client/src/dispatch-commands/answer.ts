@@ -13,7 +13,12 @@ import {
   optionalStringArray,
   stringArg,
 } from "./context";
-import { dispatchAnswered, refusalWithCode } from "./failures";
+import {
+  dispatchAnswered,
+  refusalWithCode,
+  unsettledWithAccount,
+  unsettledWrite,
+} from "./failures";
 import { askId, normalizeUUID } from "./refs";
 import { askOwnerDetails, withWriteRecipients } from "./results";
 
@@ -69,12 +74,22 @@ export async function answerCommand(context: CommandContext): Promise<DispatchTo
       actor,
     });
   } catch (error) {
-    if (dispatchAnswered(error, 409) && error.code === "ASK_EDITED") {
+    const unsettled = unsettledWrite(error);
+    const answer = unsettled?.last ?? error;
+    if (dispatchAnswered(answer, 409) && answer.code === "ASK_EDITED") {
       const ref = given.startsWith("dispatch://") ? given : dispatchChildRef(owner.ref, "ask", id);
+      const readAgain = commandLine("dispatch_read", { ref });
+      const edited = read ?? "null (never edited)";
+      if (unsettled !== undefined) {
+        throw unsettledWithAccount(
+          unsettled,
+          `The outcome of the answer to ask ${id} submitted with edited_at ${edited} is unknown. Read the ask with ${readAgain} before sending another answer.`
+        );
+      }
       throw refusalWithCode(
         error,
-        `ask ${id} changed after you read it at edited_at ${read ?? "null (never edited)"}, so nothing was recorded`,
-        `read it again with ${commandLine("dispatch_read", { ref })} and answer what it asks now`
+        `ask ${id} changed after you read it at edited_at ${edited}, so nothing was recorded`,
+        `read it again with ${readAgain} and answer what it asks now`
       );
     }
     throw refusalWithCode(error);

@@ -590,8 +590,12 @@ function echoed(kind: string, method: "GET" | "POST", bearer: boolean): AnswerKi
     argv: method === "GET" ? ["--path", path] : ["--method", method, "--path", path],
     code: 1,
     stdout:
-      "CREDENTIAL_ECHOED: The answer had HTTP status 200 (2xx), so a write may have been made. The body held a credential this command presented. It is not printed. Something in Dispatch's place appears to have echoed the request. Check whether any write took effect before sending it again.\n",
+      "CREDENTIAL_ECHOED: The answer had HTTP status 200 (2xx), so a write may have been made. The body held a credential this command presented. It is not printed. Something in Dispatch's place appears to have echoed the request. Check whether any write took effect before sending it again." +
+      (method === "POST"
+        ? `\nRead the resource affected by POST ${path} before retrying.\n`
+        : "\n"),
     ledger: "refusal",
+    ...(method === "POST" ? { status: 200 } : {}),
     bearer,
   };
 }

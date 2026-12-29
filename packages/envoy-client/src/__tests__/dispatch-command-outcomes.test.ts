@@ -221,15 +221,21 @@ describe("Dispatch command outcomes on a real connection", () => {
     }
   });
 
-  test("a refused upload is not retried", async () => {
+  test("a refused upload stays unsettled after one send", async () => {
     const dispatch = await dispatchOn(true, () => closed);
 
     const error = await upload(dispatch.url);
 
     expect(dispatch.requests).toEqual([UPLOAD]);
-    expect(error).toBeInstanceOf(DispatchServiceError);
-    expect(error).toMatchObject({ code: "ISSUE_CLOSED", status: 409 });
-    expect(writeOutcomeUnknown(error)).toBe(false);
+    expect(dispatch.keys[0]).not.toBe("");
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({
+      attempts: 1,
+      key: dispatch.keys[0],
+      last: { code: "ISSUE_CLOSED", status: 409, message: "DSP-1 is closed" },
+    });
+    expect(writeOutcomeUnknown(error)).toBe(true);
+    expect(error.message).toMatch(/\bread the write back before you send it again\b/i);
   });
 
   test.each([
@@ -297,15 +303,21 @@ describe("Dispatch command outcomes on a real connection", () => {
     });
   }
 
-  test("dispatch api's refused write is not retried", async () => {
+  test("dispatch api's refused write stays unsettled after one send", async () => {
     const dispatch = await dispatchOn(false, () => closed);
 
     const error = await api(dispatch.url, "POST");
 
     expect(dispatch.requests).toEqual([`POST ${API_ROUTE}`]);
-    expect(error).toBeInstanceOf(DispatchServiceError);
-    expect(error).toMatchObject({ code: "ISSUE_CLOSED", status: 409 });
-    expect(writeOutcomeUnknown(error)).toBe(false);
+    expect(dispatch.keys).toEqual([""]);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({
+      attempts: 1,
+      key: undefined,
+      last: { code: "ISSUE_CLOSED", status: 409, message: "DSP-1 is closed" },
+    });
+    expect(writeOutcomeUnknown(error)).toBe(true);
+    expect(error.message).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
   });
 
   test("dispatch api's failed GET is not an uncertain write", async () => {

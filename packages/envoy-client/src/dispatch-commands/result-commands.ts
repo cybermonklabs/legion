@@ -1,6 +1,6 @@
 import type { CheckResultRecorded } from "@legion/contracts";
 import { actorText } from "../actor-text";
-import { DispatchWriteUnsettledError } from "../dispatch-http";
+import { commandLine } from "../dispatch-command";
 import { printableJson, printableLine, printableStrings } from "../runner-log";
 import { printsJson } from "./as-of";
 import { formatCheckResults, recorderPhrase } from "./check-results";
@@ -15,7 +15,12 @@ import {
   type ReadingContext,
   stringArg,
 } from "./context";
-import { dispatchAnswered, refusalWithCode } from "./failures";
+import {
+  dispatchAnswered,
+  refusalWithCode,
+  unsettledWithAccount,
+  unsettledWrite,
+} from "./failures";
 import { withWriteRecipients } from "./results";
 import { specCheckResultCommand, specCheckResultsCommand } from "./spec-check-results";
 
@@ -82,7 +87,7 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
           kind: "carry" as const,
           input: { ...target, carried_from: carriedFrom, reason: stringArg(args, "reason") },
         };
-  const unconfirmed = `Dispatch did not confirm the requested carry. Read the results with \`dispatch results --issue ${issue}\` before retrying.`;
+  const unconfirmed = `Dispatch did not confirm the requested carry. Read the results with \`${commandLine("dispatch_results", { issue })}\` before retrying.`;
   let recorded: CheckResultRecorded;
   try {
     if (context.input.dryRun === true) {
@@ -106,8 +111,9 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
         ? await client.carryResult(issue, request.input)
         : await client.recordResult(issue, request.input);
   } catch (error) {
-    if (request.kind === "carry" && error instanceof DispatchWriteUnsettledError) {
-      throw new Error(unconfirmed, { cause: error });
+    if (request.kind === "carry" && context.input.dryRun !== true) {
+      const unsettled = unsettledWrite(error);
+      if (unsettled !== undefined) throw unsettledWithAccount(unsettled, unconfirmed);
     }
     if (dispatchAnswered(error, 409)) {
       if (error.code === "CHECK_CONTENDED" && context.input.dryRun !== true) {

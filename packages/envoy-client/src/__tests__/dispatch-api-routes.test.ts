@@ -19,6 +19,7 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
 };
 
 const SOURCES_SYNC = "/api/v1/projects/DSP/architecture-sources/sync";
+const RAW_LEGACY_SYNC = "/api/v1/projects/{key}/architecture-source/sync";
 
 // If this test fails because it is brittle, delete it.
 test("every write DispatchClient sends has a row in dispatch api's table", async () => {
@@ -66,10 +67,19 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
   }
   expect(rowless).toEqual([]);
   expect([...reached].sort()).toEqual(
-    WRITE_ROUTES.filter((row) => !row.commands.includes("config"))
+    WRITE_ROUTES.filter(
+      (row) => !row.commands.includes("config") && row.pattern !== RAW_LEGACY_SYNC
+    )
       .map((row) => `${row.method} ${row.pattern}`)
       .sort()
   );
+});
+
+test("raw dispatch api still recognizes the singular architecture sync route", () => {
+  expect(writeRoute("POST", "/api/v1/projects/DSP/architecture-source/sync")).toMatchObject({
+    pattern: RAW_LEGACY_SYNC,
+    commands: ["architecture-sync"],
+  });
 });
 
 test("settings write routes name dispatch config", () => {

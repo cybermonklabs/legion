@@ -156,6 +156,8 @@ import {
   type Sleep,
   sleep,
   TEXT_REFUSAL_HEADER,
+  TRANSACTION_OUTCOME_UNKNOWN,
+  TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import {
   type ArtifactV2,
@@ -199,10 +201,9 @@ import {
   fetchFailed,
   LoggableError,
   messageFor,
-  reachedNothing,
   sentAgainByBun,
 } from "./errors";
-import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
+import { bodyForText, excerpt, redactServerText, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import {
   checkRawWriteReceipt,
@@ -292,7 +293,7 @@ type RefusalMembers = { readonly [Member in RefusalMember]: DispatchServiceError
 
 export class DispatchServiceError extends Error {
   override readonly name = "DispatchServiceError";
-  readonly fromDispatch: boolean = true;
+  readonly fromDispatch: boolean;
   readonly candidates: DispatchServiceErrorShape["candidates"] | undefined;
   readonly current: DispatchServiceErrorShape["current"] | undefined;
   readonly mismatches: DispatchServiceErrorShape["mismatches"] | undefined;
@@ -311,11 +312,13 @@ export class DispatchServiceError extends Error {
     details: {
       readonly [Member in keyof RefusalMembers]?: RefusalMembers[Member] | undefined;
     } & {
+      readonly fromDispatch?: boolean;
       readonly textRefusal?: boolean | undefined;
     } = {},
     readonly retryAfterMs: number | null = null
   ) {
     super(message);
+    this.fromDispatch = details.fromDispatch ?? true;
     this.candidates = details.candidates;
     this.current = details.current;
     this.mismatches = details.mismatches;
@@ -763,10 +766,8 @@ function reviewNoRouteRefusal(
   return new DispatchServiceError(
     "NOT_FOUND",
     404,
-    `Dispatch at ${shown} answered no route for ${route} each time the review was sent, and an ` +
-      "answer of no route records no review. This build is older than that route. No other review " +
-      "route was asked: the review route an older build serves takes no version, and it " +
-      `would record the review at a version that build chooses, which may not be version ${version}. ` +
+    `Dispatch at ${shown} gave a no-route answer for ${route}. No other review route was asked. ` +
+      `The unversioned route would let the server choose a version, which may differ from ${version}. ` +
       `The no-route answer does not name the build; GET ${health} names the commit of the ` +
       "build that answers it, when that build was stamped with one."
   );
@@ -786,10 +787,8 @@ function statusChangeNoRouteRefusal(baseUrl: string, route: string): DispatchSer
   return new DispatchServiceError(
     "NOT_FOUND",
     404,
-    `Dispatch at ${urlForText(baseUrl, DISPATCH_URL_SETTING)} answered no route for ${route} each ` +
-      "time the status change was sent. This build is older than that route, so it takes no " +
-      "include_children or unlink_children, and nothing changed. No PATCH was sent in its " +
-      "place, since a PATCH would write the status without the option."
+    `Dispatch at ${urlForText(baseUrl, DISPATCH_URL_SETTING)} gave a no-route answer for ${route}. ` +
+      "No PATCH was sent, since it would change the status without the requested child options."
   );
 }
 
@@ -1739,9 +1738,7 @@ export class DispatchClient {
           if (fetchFailed(error)) {
             throw new DispatchUnreachableError(
               `Dispatch at ${shown} is unreachable: ${errorClass(error)}. If the Dispatch URL changed, restart this agent process so it picks up the new configuration.`,
-              native
-                ? connectionSentNothing(error)
-                : init?.method === "GET" && reachedNothing(error, "GET"),
+              (native || init?.method === "GET") && connectionSentNothing(error),
               errorClass(error)
             );
           }
@@ -3836,8 +3833,13 @@ export class DispatchClient {
     path: readonly string[],
     refuse: (route: string) => DispatchServiceError
   ): unknown {
+    const route = `POST /${path.map((segment) => encodeURIComponent(segment)).join("/")}`;
+    if (error instanceof DispatchWriteUnsettledError && isNoRoute(error.last)) {
+      error.message += ` ${refuse(route).message}`;
+      return error;
+    }
     if (!(error instanceof DispatchNoRouteError) && !isNoRoute(error)) return error;
-    return refuse(`POST /${path.map((segment) => encodeURIComponent(segment)).join("/")}`);
+    return refuse(route);
   }
 
   #writeCall(
@@ -3934,8 +3936,10 @@ export class DispatchClient {
         if (error instanceof AirlockTunnelRefusedError) {
           throw new Error(`Dispatch session move reservation was not made: ${error.message}.`);
         }
-        throw new Error(
-          "Dispatch session move reservation got no HTTP response; it may have taken effect"
+        throw new DispatchWriteUnsettledError(
+          new Error("Dispatch session move reservation got no HTTP response"),
+          1,
+          undefined
         );
       }
       void response.body?.cancel().catch(() => undefined);
@@ -4916,13 +4920,32 @@ export class DispatchClient {
       terminalMarker(answer) ||
       tokenNotCheckedAnswer(response.status, answer.code) ||
       (response.status === 401 && answer.code === BROKER_TOKEN_NOT_ACTIVE);
+    let detail = "The response did not confirm the write.";
+    if (refusal !== undefined && !neutral) {
+      const scrubbed = redactServerText(refusal.error, tokens);
+      if (
+        response.status === 503 &&
+        (safe === TRANSACTION_TIMEOUT || safe === TRANSACTION_OUTCOME_UNKNOWN)
+      ) {
+        const bound =
+          /\b([0-9]{1,9}(?:\.[0-9]{1,9})?(?:ms|s|m|h)) (?:bound|and was stopped)\b/.exec(
+            scrubbed
+          )?.[1];
+        detail =
+          bound === undefined
+            ? "Dispatch reported a transaction time limit."
+            : `Dispatch reported a transaction bound of ${bound}.`;
+      } else {
+        detail = printable(scrubbed);
+      }
+    }
+    const target = redirectOrigin(response, this.#baseUrl, tokens);
+    if (target !== undefined) detail = `A redirect to ${target}. The client did not follow it.`;
     return new DispatchServiceError(
       safe,
       response.status,
-      neutral || refusal === undefined
-        ? "The response did not confirm the write."
-        : printable(excerpt(refusal.error, tokens)),
-      refusal === undefined ? {} : { ...refusal },
+      detail,
+      { ...refusal, fromDispatch: response.status >= 400 && refusal !== undefined },
       retryAfterMs(response.headers) || null
     );
   }

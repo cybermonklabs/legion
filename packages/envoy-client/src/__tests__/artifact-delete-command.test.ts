@@ -398,7 +398,7 @@ describe("dispatch artifact-delete", () => {
     ]);
   });
 
-  test("a delete Dispatch refuses exits non-zero with its code", async () => {
+  test("a DELETE answered with ARTIFACT_NOT_UNTOUCHED stays unsettled after one send", async () => {
     const { code, stdout } = await run([
       "artifact-delete",
       "--issue",
@@ -408,11 +408,19 @@ describe("dispatch artifact-delete", () => {
     ]);
 
     expect(code).not.toBe(0);
+    expect(stdout).toContain("HTTP 409");
     expect(stdout).toContain("ARTIFACT_NOT_UNTOUCHED: artifact spec (spec.md) is not untouched");
-    expect(stdout).not.toContain("may or may not have taken effect");
+    expect(stdout).toContain("may or may not have taken effect");
+    expect(stdout).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
+    expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
+      "DELETE /api/v1/artifacts/spec-1",
+    ]);
+    expect(
+      documents.find(({ id, deleted }) => id === "spec-1" && deleted === undefined)
+    ).toMatchObject({ primary: true });
   });
 
-  test("a delete stopped before its commit prints Dispatch's refusal, says it may have taken effect, and is sent once", async () => {
+  test("a DELETE answered with TRANSACTION_TIMEOUT preserves the bound and asks for read-back", async () => {
     const stopped =
       "the request ran past the 5s bound of one server transaction and was stopped before its commit, so nothing was written, and sending it again is safe";
     deleteAnswer = () =>
@@ -427,14 +435,21 @@ describe("dispatch artifact-delete", () => {
     ]);
 
     expect(code).not.toBe(0);
-    expect(stdout).toContain(`TRANSACTION_TIMEOUT: ${stopped}`);
+    expect(stdout).toContain("HTTP 503 TRANSACTION_TIMEOUT:");
+    expect(stdout).toContain("Dispatch reported a transaction bound of 5s");
     expect(stdout).toContain("may or may not have taken effect");
+    expect(stdout).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
+    expect(stdout).not.toMatch(/\b(?:nothing was written|sending it again is safe)\b/i);
+    expect(stdout).not.toContain("stopped before its commit");
     expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
       "DELETE /api/v1/artifacts/design-2",
     ]);
+    expect(
+      documents.find(({ id, deleted }) => id === "design-2" && deleted === undefined)
+    ).toMatchObject({ name: "design.md" });
   });
 
-  test("a delete whose commit's answer was lost says it may or may not have taken effect, and is sent once", async () => {
+  test("a DELETE answered with TRANSACTION_OUTCOME_UNKNOWN preserves the bound and asks for read-back", async () => {
     deleteAnswer = () =>
       Response.json(
         {
@@ -453,12 +468,18 @@ describe("dispatch artifact-delete", () => {
     ]);
 
     expect(code).not.toBe(0);
-    expect(stdout).toContain("TRANSACTION_OUTCOME_UNKNOWN: ");
+    expect(stdout).toContain("HTTP 503 TRANSACTION_OUTCOME_UNKNOWN:");
+    expect(stdout).toContain("Dispatch reported a transaction bound of 5s");
     expect(stdout).toContain("may or may not have taken effect");
-    expect(stdout).not.toContain("sending it again is safe");
+    expect(stdout).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
+    expect(stdout).not.toMatch(/\b(?:nothing was written|sending it again is safe)\b/i);
+    expect(stdout).not.toContain("while the request's commit ran");
     expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
       "DELETE /api/v1/artifacts/design-2",
     ]);
+    expect(
+      documents.find(({ id, deleted }) => id === "design-2" && deleted === undefined)
+    ).toMatchObject({ name: "design.md" });
   });
 });
 

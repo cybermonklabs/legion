@@ -143,8 +143,8 @@ let readFields: Record<string, unknown> = {};
 const SET_WITH_NO_REVISION_REFUSED =
   "this write changes 2 of the issue's advances relations and carries no revision: a write with no revision asserts or retracts one relation at a time, and a whole-set write carries the revision the read it is answering returned, which is 8 here";
 
-const READ_THEN_SEND_8 =
-  "read the issue with dispatch read --issue DSP-1, then send the whole set you mean with --advances-revision 8";
+const READ_CURRENT_ADVANCES =
+  "Read the issue with dispatch read --issue DSP-1 to check the current advances and their revision before another write.";
 
 function issueBody() {
   return {
@@ -302,7 +302,7 @@ describe("the priorities an issue advances", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a refused set says to read the issue and send the set with the revision named", async () => {
+  test("a 409 ADVANCES_REVISION on a set says to read the current advances and revision", async () => {
     patchRefusal = { code: "ADVANCES_REVISION", error: SET_WITH_NO_REVISION_REFUSED };
 
     const { code, stdout } = await run([
@@ -316,13 +316,21 @@ describe("the priorities an issue advances", () => {
     ]);
 
     expect(code, stdout).toBe(1);
-    expect(stdout).toContain(
-      `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}`
-    );
+    expect(stdout).toContain(`HTTP 409 ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}`);
+    expect(stdout).toContain("The advances update may have taken effect.");
+    expect(stdout).toContain(READ_CURRENT_ADVANCES);
+    expect(stdout).not.toContain("--advances-revision 8");
+    expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "GET /api/v1/issues/DSP-1",
+      "PATCH /api/v1/issues/DSP-1",
+    ]);
+    const patch = sent("PATCH", "/api/v1/issues/DSP-1").body as Record<string, unknown>;
+    expect(Object.keys(patch).sort()).toEqual(["actor", "advances"]);
+    expect(patch).toMatchObject({ advances: ["ship-the-daemon", "cut-the-latency"] });
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a refused set after the closing reason names the reason's message too", async () => {
+  test("a 409 ADVANCES_REVISION after the closing reason keeps the message link and close read-back", async () => {
     patchRefusal = { code: "ADVANCES_REVISION", error: SET_WITH_NO_REVISION_REFUSED };
 
     const { code, stdout } = await run([
@@ -340,9 +348,38 @@ describe("the priorities an issue advances", () => {
     ]);
 
     expect(code, stdout).toBe(1);
+    expect(stdout).toContain(`HTTP 409 ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}`);
+    expect(stdout).toContain(READ_CURRENT_ADVANCES);
+    expect(stdout).not.toContain("--advances-revision 8");
     expect(stdout).toContain(
-      `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason already landed as message message-1 `
+      "the reason already landed as message message-1 (dispatch://DSP-1/message/message-1)."
     );
+    expect(stdout).toContain("The close may have taken effect.");
+    expect(stdout).toContain(
+      "Read the issue's current status with `dispatch api --path /api/v1/issues/DSP-1` before making another write."
+    );
+    expect(stdout).toContain("If the issue is done or the read confirms closure, stop.");
+    expect(stdout).toContain(
+      "If the read confirms the issue is open and gives a positive integer `last_seq`"
+    );
+    expect(stdout).toContain(
+      `dispatch api --path /api/v1/issues/DSP-1 --method PATCH --body '{"status":"done","expected_sequence":<last_seq>}'`
+    );
+    expect(stdout).toContain(
+      "If the read fails or neither branch applies, leave the close unresolved."
+    );
+    expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "GET /api/v1/issues/DSP-1",
+      "POST /api/v1/issues/DSP-1/messages",
+      "PATCH /api/v1/issues/DSP-1",
+    ]);
+    expect(sent("POST", "/api/v1/issues/DSP-1/messages").body).toMatchObject({ body: "Shipped." });
+    const patch = sent("PATCH", "/api/v1/issues/DSP-1").body as Record<string, unknown>;
+    expect(Object.keys(patch).sort()).toEqual(["actor", "advances", "status"]);
+    expect(patch).toMatchObject({
+      status: "done",
+      advances: ["ship-the-daemon", "cut-the-latency"],
+    });
   });
 
   test("another refusal of the update reads as Dispatch wrote it", async () => {
@@ -359,7 +396,10 @@ describe("the priorities an issue advances", () => {
     ]);
 
     expect(code, stdout).toBe(1);
-    expect(stdout).toBe("ISSUE_CLOSED: issue is closed\n");
+    expect(stdout).toStartWith("HTTP 409 ISSUE_CLOSED: issue is closed");
+    expect(stdout).toContain(
+      'Read DSP-1 with dispatch api --path "/api/v1/issues/DSP-1" before another write'
+    );
   });
 
   test("dispatch issue-update sends the revision the caller named", async () => {

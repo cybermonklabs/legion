@@ -3,7 +3,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { bearerCredential } from "../bearer";
 import { configCommand } from "../dispatch-commands/config";
 import type { CommandContext } from "../dispatch-commands/context";
-import { DispatchClient, DispatchGatewayError, writeOutcomeUnknown } from "../dispatch-http";
+import { DispatchClient, DispatchWriteUnsettledError, writeOutcomeUnknown } from "../dispatch-http";
 import { messageFor } from "../errors";
 
 test("config list reads each real path once concurrently and preserves order and refusals", async () => {
@@ -77,18 +77,17 @@ test.each(["plain", "control characters"] as const)(
       } as unknown as CommandContext).catch((caught: unknown) => caught);
 
       expect(requests).toEqual(["PUT /api/v1/projects/CORE/default-repository"]);
-      expect(error).toBeInstanceOf(DispatchGatewayError);
-      expect(error).toMatchObject({
-        status: 429,
-        code: kind === "plain" ? "UPSTREAM_QUOTA" : "QUOTA_\\x1b[31m\\u202e_[redacted]",
-      });
+      const safeCode = kind === "plain" ? "UPSTREAM_QUOTA" : "HTTP_429";
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(error).toMatchObject({ attempts: 1, last: { status: 429, code: safeCode } });
       expect(writeOutcomeUnknown(error)).toBe(true);
       const diagnostic = messageFor(error);
       expect(diagnostic).not.toContain("\u001b");
       expect(diagnostic).not.toContain("\u202e");
       expect(diagnostic).not.toContain(token);
-      expect(diagnostic).not.toContain("HTTP_429");
-      expect(diagnostic).toMatch(kind === "plain" ? /^UPSTREAM_QUOTA: PUT\b/ : /^QUOTA_.*: PUT\b/);
+      expect(diagnostic).toStartWith(`HTTP 429 ${safeCode}:`);
+      if (kind === "plain") expect(diagnostic).not.toContain("HTTP_429");
+      expect(diagnostic).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
     } finally {
       server.stop(true);
     }

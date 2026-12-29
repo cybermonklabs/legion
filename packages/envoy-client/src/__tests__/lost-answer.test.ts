@@ -174,12 +174,21 @@ describe("lostAnswerNotice", () => {
     );
   });
 
-  test("a broker outage stored nothing, and the notice says so", () => {
+  test("a broker outage leaves an answer unconfirmed and the notice gives the conversation read first", () => {
     const outage = new DispatchServiceError("BROKER_UNAVAILABLE", 503, "no token was checked");
     const notice = lostAnswerNotice(post(), { body: ANSWER }, outage);
 
-    expect(notice).toStartWith("Dispatch did not store your answer");
-    expect(notice).toEndWith(`\nTo send it again: ${SEND}`);
+    expect(notice).toBe(
+      [
+        `Dispatch may have stored your answer to this side question (comment ${POST}): ${QUESTION}`,
+        "Your answer was:",
+        "```",
+        ANSWER,
+        "```",
+        `Read the conversation first: ${READ}`,
+        `If it is not there, send it again: ${SEND}`,
+      ].join("\n")
+    );
   });
 
   const silent: readonly (readonly [string, DispatchDelivery, DeliveryReplyArgs, unknown])[] = [

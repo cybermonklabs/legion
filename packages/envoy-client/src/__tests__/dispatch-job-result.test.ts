@@ -1577,7 +1577,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }, 30_000);
 
-  test("a CONNECT the proxy refuses with 503 is asked again within the bound, and ends naming 503, its code and nothing sent", async () => {
+  test("an overridden fetch reports repeated 503 CONNECT refusals as unknown within the bound", async () => {
     useRowGuard(30_000);
     const proxy = startStubProxy(() => ({
       status: 503,
@@ -1600,11 +1600,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
         withinTheBound: ran.ms !== undefined && ran.ms < 5_000,
       }).toEqual({
         code: 1,
-        stdout: airlockLine(
-          503,
-          "GRANT_UNREADABLE",
-          "AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused the connection (503 Service Unavailable); nothing was sent to Dispatch"
-        ),
+        stdout: unknown("ERR_PROXY_TUNNEL"),
         stderr: "",
         askedAgain: true,
         withinTheBound: true,
@@ -1615,7 +1611,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }
   }, 30_000);
 
-  test("a CONNECT refused after an attempt that may have reached Dispatch prints write_outcome_unknown", async () => {
+  test("a CONNECT refusal reported by an override cannot settle an earlier attempt", async () => {
     useRowGuard(30_000);
     const proxy = startStubProxy((connect) =>
       connect === 1
@@ -1637,10 +1633,12 @@ describe("dispatch result --project, as a CI job writes it", () => {
         connects: proxy.connects.length,
       }).toEqual({
         code: 1,
-        stdout: unknown("AIRLOCK_TUNNEL_REFUSED", 407),
+        stdout: unknown("ERR_PROXY_TUNNEL"),
         stderr: "",
-        connects: 2,
+        connects: 3,
       });
+      expect(proxy.connects).toEqual(Array(3).fill("dispatch.ci-results.test:443"));
+      expect(written).toEqual([]);
     } finally {
       proxy.stop();
     }

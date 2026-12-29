@@ -7,6 +7,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
+import { unsettledWrite } from "../dispatch-commands/failures";
 import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
 import { DispatchServiceError } from "../dispatch-http";
 import { messageFor } from "../errors";
@@ -616,7 +617,7 @@ describe("dispatch issue-update with an option of the status change", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("--include-children on a Dispatch without the route is refused after its retries and sends no PATCH", async () => {
+  test("--include-children on a Dispatch without the route stays unconfirmed after its retries and sends no PATCH", async () => {
     statusChange = "no route";
     const base = `http://127.0.0.1:${server.port}`;
     const waits: number[] = [];
@@ -633,11 +634,11 @@ describe("dispatch issue-update with an option of the status change", () => {
       },
     }).catch((thrown: unknown) => thrown);
 
-    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(unsettledWrite(error)).toMatchObject({ status: 404, code: "NOT_FOUND" });
     expect(error).not.toBeInstanceOf(ToolInputError);
-    expect(messageFor(error)).toBe(
-      `NOT_FOUND: Dispatch at ${base} answered no route for POST /api/v1/issues/ACME-4/status-change each time the status change was sent. This build is older than that route, so it takes no include_children or unlink_children, and nothing changed. No PATCH was sent in its place, since a PATCH would write the status without the option.`
-    );
+    expect(messageFor(error)).toContain("no route for POST /api/v1/issues/ACME-4/status-change");
+    expect(messageFor(error)).toContain("The status change may have taken effect.");
+    expect(messageFor(error)).toContain('dispatch api --path "/api/v1/issues/ACME-4"');
     expect(waits).toHaveLength(3);
     expect(made()).toEqual([
       "GET /api/v1/issues/ACME-4",
@@ -663,7 +664,7 @@ describe("dispatch issue-update with an option of the status change", () => {
 
     expect(error).toBeInstanceOf(DispatchServiceError);
     expect(messageFor(error)).toBe(
-      `NOT_FOUND: Dispatch at ${base} answered no route for POST /api/v1/issues/ACME-4/status-change each time the status change was sent. This build is older than that route, so it takes no include_children or unlink_children, and nothing changed. No PATCH was sent in its place, since a PATCH would write the status without the option. The status change's dry run did not pass, so the reason was not posted and the close was not sent`
+      `NOT_FOUND: Dispatch at ${base} gave a no-route answer for POST /api/v1/issues/ACME-4/status-change. No PATCH was sent, since it would change the status without the requested child options. The status change's dry run did not pass, so the reason was not posted and the close was not sent`
     );
     expect(made()).toEqual([
       "GET /api/v1/issues/ACME-4",
@@ -674,10 +675,14 @@ describe("dispatch issue-update with an option of the status change", () => {
 });
 
 describe("a PARENT_STATUS_CONFLICT", () => {
-  const childFlags = expect.stringMatching(/--unlink-children\b.*--include-children\b/);
-  const reopenParent = expect.stringMatching(
-    /\bdispatch issue-update --issue ACME-4 --status in_progress\b.*\bdispatch issue\b.*--parent\b/
-  );
+  function expectConflict(output: string, response: Answer, issue: string, affected: string): void {
+    expect(output).toStartWith(`HTTP 409 PARENT_STATUS_CONFLICT: ${errorOf(response)}`);
+    expect(output).toContain("may have taken effect");
+    expect(output).toMatch(
+      new RegExp(`dispatch api --path "?/api/v1/issues/${issue}"?(?: |\\x60)`)
+    );
+    expect(output).toContain(`dispatch api --path "/api/v1/issues/${affected}"`);
+  }
 
   function closedParentRefusal(
     of: string,
@@ -728,11 +733,9 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       "Shipped.",
     ]);
     expect(patch.code).toBe(1);
-    const patchLines = patch.stdout.split("\n");
-    expect(patchLines[0]).toStartWith(
-      `PARENT_STATUS_CONFLICT: ${errorOf(conflict)} The reason already landed as message ${MESSAGE_ID}`
-    );
-    expect(patchLines.slice(1)).toEqual(["ACME-5 [todo] Child in work", childFlags, ""]);
+    expectConflict(patch.stdout, conflict, "ACME-4", "ACME-5");
+    expect(patch.stdout).toContain(`dispatch://ACME-4/message/${MESSAGE_ID}`);
+    expect(patch.stdout).toContain("ACME-5 [todo] Child in work");
 
     statusChange = conflictMidway;
     const midway = await run([
@@ -746,15 +749,11 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       "--unlink-children",
     ]);
     expect(midway.code).toBe(1);
-    const midwayLines = midway.stdout.split("\n");
-    expect(midwayLines[0]).toStartWith(
-      `PARENT_STATUS_CONFLICT: ${errorOf(conflictMidway)} The steps before the refusal changed ACME-8 (status todo -> done); the reason already landed as message ${MESSAGE_ID}`
-    );
-    expect(midwayLines.slice(1)).toEqual([
-      "ACME-10 [triage] Filed between two steps",
-      childFlags,
-      "",
-    ]);
+    expectConflict(midway.stdout, conflictMidway, "ACME-7", "ACME-10");
+    expect(midway.stdout).toContain(`dispatch://ACME-7/message/${MESSAGE_ID}`);
+    expect(midway.stdout).toContain("the response reports changes to ACME-8");
+    expect(midway.stdout).toContain("ACME-10 [triage] Filed between two steps");
+    expect(midway.stdout).toContain('dispatch api --path "/api/v1/issues/ACME-8"');
 
     const createRefusal = closedParentRefusal("the new issue");
     createAnswer = createRefusal;
@@ -768,16 +767,15 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       "ACME-4",
     ]);
     expect(create.code).toBe(1);
-    expect(create.stdout.split("\n")).toEqual([
-      `PARENT_STATUS_CONFLICT: ${errorOf(createRefusal)}`,
-      "ACME-4 [done] Parent closed with its tree",
-      reopenParent,
-      "",
-    ]);
+    expect(create.stdout).toStartWith(`HTTP 409 PARENT_STATUS_CONFLICT: ${errorOf(createRefusal)}`);
+    expect(create.stdout).toContain("The issue creation may have taken effect.");
+    expect(create.stdout).toContain('dispatch api --path "/api/v1/issues?project=ACME"');
+    expect(create.stdout).toContain("ACME-4 [done] Parent closed with its tree");
+    expect(create.stdout).toContain('dispatch api --path "/api/v1/issues/ACME-4"');
     expect(create.stdout).not.toContain("--include-parent");
   });
 
-  test("a close refused for an issue below a closed child names --include-children and says --unlink-children leaves it", async () => {
+  test("an unconfirmed close names a descendant below a closed child for read-back", async () => {
     const refusal = openBelowRefusal(
       { key: "ACME-10", title: "Filed between two steps", status: "triage" },
       "descendant",
@@ -794,30 +792,18 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       "Closing the tree.",
     ]);
     expect(close.code).toBe(1);
-    const lines = close.stdout.split("\n");
-    expect(lines[0]).toStartWith(
-      `PARENT_STATUS_CONFLICT: ${errorOf(refusal)} The reason already landed as message ${MESSAGE_ID}`
-    );
-    expect(lines.slice(1)).toEqual([
-      "ACME-10 [triage] Filed between two steps",
-      expect.stringMatching(/--include-children\b.*--unlink-children\b.*\bbelow a closed child\b/),
-      "",
-    ]);
+    expectConflict(close.stdout, refusal, "ACME-7", "ACME-10");
+    expect(close.stdout).toContain(`dispatch://ACME-7/message/${MESSAGE_ID}`);
+    expect(close.stdout).toContain("ACME-10 [triage] Filed between two steps");
   });
 
-  test("a refused reparent says to reopen the parent it names first, then to send the reparent again", async () => {
+  test("an unconfirmed reparent names both the issue and its intended parent for read-back", async () => {
     const refusal = closedParentRefusal("ACME-8");
     patchAnswer = refusal;
     const underClosed = await run(["issue-update", "--issue", "ACME-8", "--parent", "ACME-4"]);
     expect(underClosed.code).toBe(1);
-    expect(underClosed.stdout.split("\n")).toEqual([
-      `PARENT_STATUS_CONFLICT: ${errorOf(refusal)}`,
-      "ACME-4 [done] Parent closed with its tree",
-      expect.stringMatching(
-        /\bdispatch issue-update --issue ACME-4 --status in_progress\b.*\bdispatch issue-update --issue ACME-8 --parent ACME-4\b.*--clear-parent\b/
-      ),
-      "",
-    ]);
+    expectConflict(underClosed.stdout, refusal, "ACME-8", "ACME-4");
+    expect(underClosed.stdout).toContain("ACME-4 [done] Parent closed with its tree");
     expect(underClosed.stdout).not.toContain("--include-parent");
 
     const fenced = await run([
@@ -830,12 +816,14 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       "7",
     ]);
     expect(fenced.code).toBe(1);
-    expect(fenced.stdout.split("\n")[2]).toMatch(
-      /\bdispatch issue-update --issue ACME-8 --parent ACME-4, with the call's other flags\b/
-    );
+    expectConflict(fenced.stdout, refusal, "ACME-8", "ACME-4");
+    expect(requests.filter(({ method }) => method === "PATCH").at(-1)?.body).toMatchObject({
+      parent: "ACME-4",
+      expected_sequence: 7,
+    });
   });
 
-  test("a reparent beside a close refused for a child says to run the reparent first, then the close", async () => {
+  test("an unconfirmed close with a reparent keeps the reason and reads the affected issues", async () => {
     const refusal = openBelowRefusal(openChild, "child");
     patchAnswer = refusal;
     const reparent = await run([
@@ -850,20 +838,13 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       "Shipped.",
     ]);
     expect(reparent.code).toBe(1);
-    const lines = reparent.stdout.split("\n");
-    expect(lines[0]).toStartWith(
-      `PARENT_STATUS_CONFLICT: ${errorOf(refusal)} The reason already landed as message ${MESSAGE_ID}`
-    );
-    expect(lines.slice(1)).toEqual([
-      "ACME-5 [todo] Child in work",
-      expect.stringMatching(
-        /--unlink-children\b.*--include-children\b.*--status and --reason alone\b.*\bclosed issue takes no --parent\b.*\bdispatch issue-update --issue ACME-4 --parent ACME-7\b(?! --status)/
-      ),
-      "",
-    ]);
+    expectConflict(reparent.stdout, refusal, "ACME-4", "ACME-5");
+    expect(reparent.stdout).toContain(`dispatch://ACME-4/message/${MESSAGE_ID}`);
+    expect(reparent.stdout).toContain("ACME-5 [todo] Child in work");
+    expect(requests.filter(({ method }) => method === "PATCH")).toHaveLength(1);
   });
 
-  test("a close beside --title refused for a child says the flags go with --status and --reason alone", async () => {
+  test("an unconfirmed close with a title change keeps the reason and reads the affected issues", async () => {
     const refusal = openBelowRefusal(openChild, "child");
     patchAnswer = refusal;
     const retitle = await run([
@@ -878,15 +859,9 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       "Renamed",
     ]);
     expect(retitle.code).toBe(1);
-    const lines = retitle.stdout.split("\n");
-    expect(lines[0]).toStartWith(`PARENT_STATUS_CONFLICT: ${errorOf(refusal)}`);
-    expect(lines.slice(1)).toEqual([
-      "ACME-5 [todo] Child in work",
-      expect.stringMatching(
-        /--unlink-children\b.*--include-children\b.*--status and --reason alone\b.*\bcall of their own\b/
-      ),
-      "",
-    ]);
+    expectConflict(retitle.stdout, refusal, "ACME-4", "ACME-5");
+    expect(retitle.stdout).toContain("ACME-5 [todo] Child in work");
+    expect(requests.filter(({ method }) => method === "PATCH")).toHaveLength(1);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -909,18 +884,12 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     ] as const) {
       const ownRefusal = closedParentRefusal("ACME-8");
       const own = await printed(ownRefusal, [...named, "--parent", "ACME-4"], host);
-      expect(own).toEqual([
-        `PARENT_STATUS_CONFLICT: ${errorOf(ownRefusal)}`,
-        "ACME-4 [done] Parent closed with its tree",
-        expect.stringMatching(/\bdispatch issue-update --issue ACME-4 --status in_progress\b/),
-        "",
-      ]);
+      expectConflict(own.join("\n"), ownRefusal, "ACME-8", "ACME-4");
+      expect(own).toContain("ACME-4 [done] Parent closed with its tree");
       const otherRefusal = closedParentRefusal("ACME-8", otherParent);
-      expect(await printed(otherRefusal, [...named, "--parent", "BETA-1"], host)).toEqual([
-        `PARENT_STATUS_CONFLICT: ${errorOf(otherRefusal)}`,
-        "BETA-1 [done] Epic of another project",
-        ...own.slice(2).map((line) => line.replaceAll("ACME-4", "BETA-1")),
-      ]);
+      const other = await printed(otherRefusal, [...named, "--parent", "BETA-1"], host);
+      expectConflict(other.join("\n"), otherRefusal, "ACME-8", "BETA-1");
+      expect(other).toContain("BETA-1 [done] Epic of another project");
     }
 
     const ownChild = openBelowRefusal(
@@ -946,14 +915,11 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       ],
     ]) {
       const own = await printed(ownChild, argv);
-      expect(own[0]).toStartWith(`PARENT_STATUS_CONFLICT: ${errorOf(ownChild)}`);
-      expect(own.slice(1)).toEqual(["ACME-5 [in_progress] Child in work", childFlags, ""]);
+      expectConflict(own.join("\n"), ownChild, "ACME-4", "ACME-5");
+      expect(own).toContain("ACME-5 [in_progress] Child in work");
       const other = await printed(otherChild, argv);
-      expect(other[0]).toStartWith(`PARENT_STATUS_CONFLICT: ${errorOf(otherChild)}`);
-      expect(other.slice(1)).toEqual([
-        "BETA-7 [in_progress] Child of another project",
-        ...own.slice(2),
-      ]);
+      expectConflict(other.join("\n"), otherChild, "ACME-4", "BETA-7");
+      expect(other).toContain("BETA-7 [in_progress] Child of another project");
     }
   });
 });

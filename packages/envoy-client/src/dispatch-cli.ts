@@ -304,10 +304,10 @@ async function runProxyCommand(
  * on an error of another kind, such as a body that did not parse, is not what a reader of a
  * refusal needs.
  */
-function answeredStatus(error: unknown): number | undefined {
+function answeredStatus(error: unknown, rawWrite: boolean): number | undefined {
   const write = unsettledWrite(error);
   if (write !== undefined) return write.status;
-  if (error instanceof DispatchCredentialEchoError) return error.status;
+  if (rawWrite && error instanceof DispatchCredentialEchoError) return error.status;
   const held = (value: unknown): unknown =>
     typeof value === "object" && value !== null
       ? (value as { status?: unknown }).status
@@ -322,6 +322,15 @@ function answeredStatus(error: unknown): number | undefined {
     }
   }
   return undefined;
+}
+
+function rawResponseReadBack(error: unknown, args: Readonly<Record<string, unknown>>): string {
+  if (!writeOutcomeUnknown(error)) return "";
+  const last = unsettledWrite(error)?.last ?? error;
+  return rawWriteReadBack(
+    args,
+    last instanceof DispatchRawReceiptError ? last.artifact : undefined
+  );
 }
 
 export async function runDispatchCli(
@@ -468,7 +477,7 @@ export async function runDispatchCli(
    */
   const stateStatus = (error: unknown): void => {
     if (parsed.tool !== "dispatch_api") return;
-    const answered = answeredStatus(error);
+    const answered = answeredStatus(error, parsed.args.method !== undefined);
     if (answered !== undefined) io.stderr(`${DISPATCH_STATUS_PREFIX}${answered}\n`);
   };
   const hostless = command?.hostless !== undefined && ledgerHost() === undefined;
@@ -509,7 +518,8 @@ export async function runDispatchCli(
       // The hostless call returns here, not through the tail below, so the status is stated here
       // too: a reader of this command needs the number from every path it refuses by.
       stateStatus(error);
-      print(messageFor(error));
+      const readBack = rawResponseReadBack(error, args);
+      print(readBack === "" ? messageFor(error) : `${messageFor(error)}\n${readBack}`);
       return REFUSED;
     }
   }
@@ -728,12 +738,8 @@ export async function runDispatchCli(
     code = result.refused === true ? REFUSED : OK;
   } catch (error) {
     const lines = parentStatusConflictLines(error, tool, args) ?? [messageFor(error)];
-    if (tool === "dispatch_api" && writeOutcomeUnknown(error)) {
-      const last = unsettledWrite(error)?.last ?? error;
-      const readBack = rawWriteReadBack(
-        args,
-        last instanceof DispatchRawReceiptError ? last.artifact : undefined
-      );
+    if (tool === "dispatch_api") {
+      const readBack = rawResponseReadBack(error, args);
       if (readBack !== "") lines.push(readBack);
     }
     text = lines.join("\n");

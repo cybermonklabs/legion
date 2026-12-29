@@ -9,7 +9,6 @@ import { requestLine } from "../../test/request-line";
 import { startStubProxy } from "../../test/stub-proxy";
 import { type ApproveRoute, bearerCredential, type RequestCredential } from "../bearer";
 import {
-  AirlockTunnelRefusedError,
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   DispatchUnreachableError,
@@ -140,7 +139,7 @@ async function review(
   }
 }
 
-test("a review through Cipher's proxy whose TLS handshake refused Dispatch's certificate on every attempt sent nothing, so it is not unsettled, and names the proxy", async () => {
+test("a review stays unsettled after TLS failures through a fetch override, and names the proxy", async () => {
   const certificate = certificates();
   const dispatch = resettingDispatch(certificate.dispatch);
   const proxy = startStubProxy(() => ({ tunnelTo: dispatch.port }));
@@ -151,15 +150,18 @@ test("a review through Cipher's proxy whose TLS handshake refused Dispatch's cer
     });
     expect(proxy.connects).toEqual(Array(ATTEMPTS).fill(`localhost:${dispatch.port}`));
     expect(dispatch.received()).toBe(0);
-    expect(ended).not.toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(ended).toBeInstanceOf(DispatchUnreachableError);
-    expect(ended).toMatchObject({ reachedNothing: true, failure: "DEPTH_ZERO_SELF_SIGNED_CERT" });
-    expect(writeOutcomeUnknown(ended)).toBe(false);
+    expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(ended).toMatchObject({ attempts: ATTEMPTS, status: undefined });
+    const last = (ended as DispatchWriteUnsettledError).last;
+    expect(last).toBeInstanceOf(DispatchUnreachableError);
+    expect(last).toMatchObject({ reachedNothing: false, failure: "DEPTH_ZERO_SELF_SIGNED_CERT" });
+    expect(writeOutcomeUnknown(ended)).toBe(true);
     const message = (ended as Error).message;
     expect(message).toContain(`through Cipher's proxy at ${proxy.url}`);
     expect(message).toContain("unreachable: DEPTH_ZERO_SELF_SIGNED_CERT");
-    expect(message).toMatch(/\bnothing\b[^.!?]*\breached Dispatch\b/i);
-    expect(message).not.toContain("may have reached Dispatch");
+    expect(message).toContain("may have reached Dispatch");
+    expect(message).toMatch(/\bread the write back before you send it again\b/i);
+    expect(message).not.toMatch(/\bnothing\b[^.!?]*\breached Dispatch\b/i);
     expect(message).not.toContain("once the broker answers");
   } finally {
     proxy.stop();
@@ -266,18 +268,12 @@ test.each([
       const message = (ended as Error).message;
       expect(message).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
       expect(message).not.toContain("nothing was sent");
-      if (drop === "reset") {
-        expect((ended as DispatchWriteUnsettledError).last).toBeInstanceOf(
-          AirlockTunnelRefusedError
-        );
-        expect(ended).toMatchObject({ last: { status: 407 } });
-        expect(message).toContain("407 Proxy Authentication Required");
-      } else {
-        expect((ended as DispatchWriteUnsettledError).last).toBeInstanceOf(
-          DispatchUnreachableError
-        );
-        expect(message).toContain("ECONNRESET");
-      }
+      const last = (ended as DispatchWriteUnsettledError).last;
+      const failure = drop === "reset" ? "ERR_PROXY_TUNNEL" : "ECONNRESET";
+      expect(last).toBeInstanceOf(DispatchUnreachableError);
+      expect(last).toMatchObject({ reachedNothing: false, failure });
+      expect(ended).toMatchObject({ attempts: 1, status: undefined });
+      expect(message).toContain(failure);
     } finally {
       restore();
       proxy.stop();

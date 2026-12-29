@@ -125,7 +125,7 @@ export async function statusChangeCommand(
           : []),
       ]);
       keys.delete(before.key);
-      const read = `Read the issue with ${dispatchReadBack(path)} and its affected children before another write.`;
+      const read = `The status change may have taken effect. Read the issue with ${dispatchReadBack(path)} and its affected children before another write.`;
       const children = [...keys].map((key) =>
         dispatchReadBack(`/api/v1/issues/${encodeURIComponent(key)}`)
       );

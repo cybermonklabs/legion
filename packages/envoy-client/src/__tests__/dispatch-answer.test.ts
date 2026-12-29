@@ -206,7 +206,7 @@ describe("dispatch answer", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a 409 ASK_EDITED records nothing and names the read that shows the new wording", async () => {
+  test("a 409 ASK_EDITED keeps the answer unconfirmed and names the read that shows the new wording", async () => {
     refusal = {
       status: 409,
       code: "ASK_EDITED",
@@ -218,32 +218,51 @@ describe("dispatch answer", () => {
 
     expect(code).toBe(1);
     expect(stdout).toStartWith(
-      "ASK_EDITED: the question changed after you reviewed it; review the latest version and confirm your answer"
+      "HTTP 409 ASK_EDITED: the question changed after you reviewed it; review the latest version and confirm your answer"
     );
     expect(stdout).toContain(
-      `ask ${ASK_ID} changed after you read it at edited_at null (never edited), so nothing was recorded`
+      `The outcome of the answer to ask ${ASK_ID} submitted with edited_at null (never edited) is unknown.`
     );
     expect(stdout).toContain(
-      `read it again with dispatch read --ref dispatch://DSP-1/ask/${ASK_ID} and answer what it asks now`
+      `Read the ask with dispatch read --ref dispatch://DSP-1/ask/${ASK_ID} before sending another answer.`
     );
-    expect(posted()).toHaveLength(1);
+    expect(stdout).not.toContain("nothing was recorded");
+    expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `GET /api/v1/asks/${ASK_ID}`,
+      `POST /api/v1/asks/${ASK_ID}/answer`,
+    ]);
+    expect(posted()[0]?.body).toMatchObject({ selected: ["Ship"], expected_edited_at: null });
   });
 
   test("a 409 ASK_EDITED on a project document's ask names the read of it on that document", async () => {
     ask = question({ issue_key: null, artifact_id: "artifact-notes" });
     refusal = { status: 409, code: "ASK_EDITED", error: "the question changed" };
 
-    const { code, stdout } = await run(ANSWER);
+    const { code, stdout } = await run([
+      "answer",
+      "--ask",
+      ASK_ID,
+      "--option",
+      "Ship",
+      "--edited-at",
+      EDITED,
+    ]);
 
     expect(code).toBe(1);
+    expect(stdout).toStartWith("HTTP 409 ASK_EDITED: the question changed");
     expect(stdout).toContain(
-      `read it again with dispatch read --ref dispatch://DSP/artifact/notes-md/ask/${ASK_ID} and answer what it asks now`
+      `The outcome of the answer to ask ${ASK_ID} submitted with edited_at ${EDITED} is unknown.`
     );
+    expect(stdout).toContain(
+      `Read the ask with dispatch read --ref dispatch://DSP/artifact/notes-md/ask/${ASK_ID} before sending another answer.`
+    );
+    expect(stdout).not.toContain("nothing was recorded");
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       `GET /api/v1/asks/${ASK_ID}`,
       "GET /api/v1/artifacts/artifact-notes",
       `POST /api/v1/asks/${ASK_ID}/answer`,
     ]);
+    expect(posted()[0]?.body).toMatchObject({ selected: ["Ship"], expected_edited_at: EDITED });
   });
 
   test.each([
@@ -264,7 +283,8 @@ describe("dispatch answer", () => {
       const result = await run(ANSWER);
 
       expect(result.code).toBe(1);
-      expect(result.stdout).toBe(`${code}: ${error}\n`);
+      expect(result.stdout).toStartWith(`HTTP ${status} ${code}: ${error}`);
+      expect(result.stdout).toContain("may or may not have taken effect");
       expect(posted()).toHaveLength(1);
     }
   );

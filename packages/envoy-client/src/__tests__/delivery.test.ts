@@ -860,16 +860,20 @@ describe("renderInbound dispatch events", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test.each([false, true])(
-    "a delivery reply ends at its named minute, after silence alone: %j",
-    async (silent) => {
+  test.each(["echoed advisory", "missing echo", "silence"] as const)(
+    "a delivery reply keeps the outcome unknown after %s",
+    async (scenario) => {
       jest.useFakeTimers();
       const otherFetch = globalThis.fetch;
       const keys: string[] = [];
       globalThis.fetch = Object.assign(
         keyedLayer(async (_input: RequestInfo | URL, init?: RequestInit) => {
-          keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
-          return silent ? hang(init?.signal) : keyInFlight();
+          const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+          keys.push(key);
+          if (scenario === "silence") return hang(init?.signal);
+          const answer = keyInFlight();
+          if (scenario === "echoed advisory") answer.headers.set("Idempotency-Key", key);
+          return answer;
         }),
         { preconnect: otherFetch.preconnect }
       ) as typeof fetch;
@@ -902,11 +906,21 @@ describe("renderInbound dispatch events", () => {
         });
         await reply;
 
-        expect(ended?.at).toBe(DISPATCH_IN_PROCESS_DEADLINE_MS);
+        expect(keys[0]).toBeTruthy();
         expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
         expect(ended?.error).toBeInstanceOf(DispatchWriteUnsettledError);
-        expect(writeStillRunning(ended?.error)).toBe(true);
-        expect(ended?.error).toMatchObject({ key: keys[0], running: { told: !silent } });
+        expect(writeStillRunning(ended?.error)).toBe(scenario === "silence");
+        expect(ended?.error).toMatchObject({
+          key: keys[0],
+          running: scenario === "silence" ? { told: false } : undefined,
+        });
+        if (scenario === "missing echo") {
+          expect(keys).toHaveLength(1);
+          expect(ended?.at).toBeLessThan(DISPATCH_IN_PROCESS_DEADLINE_MS);
+        } else {
+          expect(keys.length).toBeGreaterThan(1);
+          expect(ended?.at).toBe(DISPATCH_IN_PROCESS_DEADLINE_MS);
+        }
       } finally {
         globalThis.fetch = otherFetch;
         jest.useRealTimers();

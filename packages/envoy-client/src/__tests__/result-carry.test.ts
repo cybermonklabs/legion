@@ -21,6 +21,7 @@ let refusal: "conflict" | "not offered" | undefined;
 let acknowledgedSource: string | null | undefined;
 const conflictCode = "CARRY_SOURCE_HAS_NO_PASS";
 const conflictMessage = `Check k1 has no standing pass at ${source}.`;
+const carryRead = "Read the results with `dispatch results --issue DSP-1` before retrying.";
 
 const server = Bun.serve({
   port: 0,
@@ -201,8 +202,16 @@ for (const dryRun of [false, true]) {
   test(`dispatch result prints the code and message of a carry refusal${dryRun ? " in a dry run" : ""}`, async () => {
     refusal = "conflict";
     const { code, stdout, stderr } = await run(dryRun ? [...argv, "--dry-run"] : argv);
-    expect(code, stdout).toBe(1);
-    expect(`${stdout}${stderr}`).toContain(`${conflictCode}: ${conflictMessage}`);
+    const output = stdout + stderr;
+    expect(code, output).toBe(1);
+    if (dryRun) {
+      expect(output).toContain(`${conflictCode}: ${conflictMessage}`);
+      expect(output).not.toContain(carryRead);
+    } else {
+      expect(output).toContain(`HTTP 409 ${conflictCode}: ${conflictMessage}`);
+      expect(output).toContain("Dispatch did not confirm the requested carry.");
+      expect(output).toContain(carryRead);
+    }
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       `POST ${dryRun ? `${route}/dry-run` : route}`,
     ]);
@@ -217,8 +226,16 @@ for (const dryRun of [false, true]) {
       (fetchImpl) => run(dryRun ? [...argv, "--dry-run"] : argv, fetchImpl),
       (waits) => moveNoRouteWaits(waits, () => requests.length)
     );
-    expect(code, stdout + stderr).toBe(1);
-    expect(stdout + stderr).toContain("does not offer");
+    const output = stdout + stderr;
+    expect(code, output).toBe(1);
+    if (dryRun) {
+      expect(output).toContain("does not offer");
+      expect(output).not.toContain(carryRead);
+    } else {
+      expect(output).toContain(`HTTP 404 NOT_FOUND: ${NO_ROUTE_MESSAGE_PREFIX}POST ${route}`);
+      expect(output).toContain("Dispatch did not confirm the requested carry.");
+      expect(output).toContain(carryRead);
+    }
     expect(stdout).not.toContain("Result line:");
     expect(requests.length).toBeGreaterThan(0);
     expect(new Set(requests.map(({ method, path }) => `${method} ${path}`))).toEqual(
@@ -237,6 +254,7 @@ for (const [problem, ack] of [
     const { code, stdout, stderr } = await run(argv);
     expect(code, stdout + stderr).toBe(1);
     expect(stdout + stderr).toContain("did not confirm");
+    expect(stdout + stderr).toContain(carryRead);
     expect(stdout + stderr).not.toMatch(/nothing was (recorded|written)/i);
     expect(stdout).not.toContain("Result line:");
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([`POST ${route}`]);

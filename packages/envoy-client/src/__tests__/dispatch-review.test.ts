@@ -6,7 +6,7 @@ import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
-import { DispatchServiceError } from "../dispatch-http";
+import { DispatchWriteUnsettledError } from "../dispatch-http";
 import { messageFor } from "../errors";
 import { ToolInputError } from "../tool-input-errors";
 
@@ -269,7 +269,9 @@ describe("dispatch review", () => {
       const result = await run(["review", "DSP-1", "--version", "3", "--verdict", "approved"]);
 
       expect(result.code).toBe(1);
-      expect(result.stdout).toBe(`${code}: ${error}\n`);
+      expect(result.stdout).toStartWith(`HTTP ${status} ${code}: ${error}`);
+      expect(result.stdout).toContain("may or may not have taken effect");
+      expect(result.stdout).toContain("read the write back before you send it again");
       expect(posted()).toEqual([
         {
           path: "/api/v1/artifacts/artifact-spec/versions/3/reviews",
@@ -304,7 +306,7 @@ describe("dispatch review", () => {
     ]);
   });
 
-  test("a Dispatch without the versioned route records nothing, and the refusal names the route and /healthz, never a release in progress, after asking no other review route", async () => {
+  test("an unconfirmed review on a missing route names the requested route and /healthz and never asks another review route", async () => {
     noRoute = true;
     const base = `http://127.0.0.1:${server.port}`;
     const waits: number[] = [];
@@ -322,13 +324,13 @@ describe("dispatch review", () => {
       },
     }).catch((thrown: unknown) => thrown);
 
-    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
     expect(error).not.toBeInstanceOf(ToolInputError);
     expect(error).toMatchObject({ code: "NOT_FOUND", status: 404 });
     const printed = messageFor(error);
-    expect(printed).toBe(
-      `NOT_FOUND: Dispatch at ${base} answered no route for POST /api/v1/artifacts/artifact-spec/versions/3/reviews each time the review was sent, and an answer of no route records no review. This build is older than that route. No other review route was asked: the review route an older build serves takes no version, and it would record the review at a version that build chooses, which may not be version 3. The no-route answer does not name the build; GET ${base}/healthz names the commit of the build that answers it, when that build was stamped with one.`
-    );
+    expect(printed).toContain("may or may not have taken effect");
+    expect(printed).toContain("POST /api/v1/artifacts/artifact-spec/versions/3/reviews");
+    expect(printed).toContain(`GET ${base}/healthz`);
     expect(printed).not.toContain(NO_ROUTE_ROLLING_RELEASE_MESSAGE);
     expect(waits).toHaveLength(3);
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([

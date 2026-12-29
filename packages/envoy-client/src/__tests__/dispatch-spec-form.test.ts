@@ -6,7 +6,8 @@ import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
-import { DispatchServiceError } from "../dispatch-http";
+import { DispatchWriteUnsettledError } from "../dispatch-http";
+import { printable } from "../runner-log";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-spec-form");
@@ -894,10 +895,12 @@ describe("dispatch request-approval and the form of The Spec", () => {
     ]);
 
     expect(code).toBe(1);
-    expect(stdout).toBe(`SPEC_FORM: ${REFUSAL.error}\n`);
+    expect(stdout).toContain(`HTTP 409 SPEC_FORM: ${printable(REFUSAL.error)}`);
+    expect(stdout).toContain("may or may not have taken effect");
+    expect(stdout).toContain("read the write back before you send it again");
   });
 
-  test("the refusal it throws starts with SPEC_FORM", async () => {
+  test("the unconfirmed request carries the typed SPEC_FORM response", async () => {
     approval = { kind: "refused", body: REFUSAL };
 
     const error: unknown = await executeDispatchTool({
@@ -913,10 +916,12 @@ describe("dispatch request-approval and the form of The Spec", () => {
       env: {},
     }).catch((thrown: unknown) => thrown);
 
-    expect(error).toBeInstanceOf(DispatchServiceError);
-    const refusal = error as DispatchServiceError;
-    expect(refusal.code).toBe("SPEC_FORM");
-    expect(refusal.message).toStartWith("SPEC_FORM: Dispatch refused this approval request");
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({
+      status: 409,
+      code: "SPEC_FORM",
+      last: { message: printable(REFUSAL.error) },
+    });
   });
 
   test("a request Dispatch recorded prints the line on the form that its answer carries", async () => {

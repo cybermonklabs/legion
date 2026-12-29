@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
+import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
@@ -64,6 +65,8 @@ afterAll(() => {
 });
 
 const config = { url: "http://dispatch.test", credential: bearerCredential("secret") };
+const projectResult = storedSpecResult(43, "pass", "", 1);
+const projectResultRun = { repository: "example-org/example-repo", checkRunId: "7001" };
 
 const exec: ExecFn = async (file, args) => {
   if (file === "jj" && args.join(" ") === "git remote list") {
@@ -414,11 +417,24 @@ function answerFor(
         { artifact: projectDocumentBody(segments[3], "new-guide.md"), version: versionBody() },
         201
       );
-    if (rest === "results" && method === "POST")
+    if (rest === "results" && method === "POST") {
+      const { attestation } = projectResult;
       return response(
-        { id: UUID, seq: 1, attestation: { predicate: { check: "ci/one", verdict: "pass" } } },
+        {
+          ...projectResult,
+          attestation: {
+            ...attestation,
+            predicate: {
+              ...attestation.predicate,
+              project: "DSP",
+              check: "ci/one",
+              observed: "",
+            },
+          },
+        },
         201
       );
+    }
     if (rest === "related") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
     }
@@ -612,7 +628,7 @@ const writeVariants = [
   { tool: "dispatch_result", args: { retract: UUID, reason: "Superseded." } },
   {
     tool: "dispatch_result",
-    args: { project: "DSP", check: "ci/one", verdict: "pass", commit: "a".repeat(40) },
+    args: { project: "DSP", check: "ci/one", verdict: "pass", commit: SPEC_COMMIT },
   },
   {
     tool: "dispatch_issue_update",
@@ -669,11 +685,18 @@ test("every write reports recipients", async () => {
         cwd: "/workspace",
         host: "omp",
         sessionId: SESSION,
-        config,
+        config: {
+          ...config,
+          credential: { ...config.credential, resultRun: projectResultRun },
+        },
         env: {},
         exec,
         fetchImpl: fetchImpl as typeof fetch,
         writeRetry: writeRetry(),
+      }).catch((error: unknown) => {
+        throw new Error(`${call.tool} with known=${String(known)} did not return a write`, {
+          cause: error,
+        });
       });
       if (!storesWork) continue;
       expect(result.refused, call.tool).not.toBe(true);

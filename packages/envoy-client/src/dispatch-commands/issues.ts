@@ -48,6 +48,7 @@ import {
   refusalWithCode,
   searchNotRun,
   unsettledWithAccount,
+  unsettledWrite,
   withAccount,
   writeMayHaveLanded,
 } from "./failures";
@@ -149,10 +150,14 @@ function duplicateCandidates(error: DispatchServiceError): DuplicateCandidate[] 
   return error.candidates;
 }
 
-function advancesRevisionAnswer(issueKey: string, error: unknown): string {
-  if (!dispatchAnswered(error, 409) || error.code !== "ADVANCES_REVISION") return "";
-  const held = /(\d+)\D*$/.exec(error.message)?.[1] ?? "<the revision named above>";
-  return `read the issue with ${commandLine("dispatch_read", { issue: issueKey })}, then send the whole set you mean with ${fieldFlag("dispatch_issue_update", "advances_revision")} ${held}`;
+function advancesRevisionAnswer(issueKey: string, answer: unknown, unsettled: boolean): string {
+  if (!dispatchAnswered(answer, 409) || answer.code !== "ADVANCES_REVISION") return "";
+  const read = commandLine("dispatch_read", { issue: issueKey });
+  if (unsettled) {
+    return `The advances update may have taken effect. Read the issue with ${read} to check the current advances and their revision before another write.`;
+  }
+  const held = /(\d+)\D*$/.exec(answer.message)?.[1] ?? "<the revision named above>";
+  return `read the issue with ${read}, then send the whole set you mean with ${fieldFlag("dispatch_issue_update", "advances_revision")} ${held}`;
 }
 
 export async function issueCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -245,6 +250,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
       const candidates = duplicateCandidates(error.last);
       throw unsettledWithAccount(
         error,
+        "The issue creation may have taken effect.",
         ...candidates.map(({ key, status, title }) => `${key} [${status}] ${title}`),
         rawWriteReadBack({
           method: "POST",
@@ -256,6 +262,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
     if (error instanceof DispatchWriteUnsettledError) {
       throw unsettledWithAccount(
         error,
+        "The issue creation may have taken effect.",
         rawWriteReadBack({
           method: "POST",
           path: "/api/v1/issues",
@@ -399,16 +406,17 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       actor,
     });
   } catch (error) {
-    const read = `Read ${issueKey} with ${dispatchReadBack(`/api/v1/issues/${encodeURIComponent(issueKey)}`)} before another write`;
-    const answered = error instanceof DispatchWriteUnsettledError ? error.last : error;
+    const read = `The issue update may have taken effect. Read ${issueKey} with ${dispatchReadBack(`/api/v1/issues/${encodeURIComponent(issueKey)}`)} before another write`;
+    const unsettled = unsettledWrite(error);
+    const answered = unsettled?.last ?? error;
     const taken =
       dispatchAnswered(answered, 500) && newLinks.length > 0
         ? `one of ${newLinks.join(", ")} may already be linked from another issue (a URL links exactly one issue)`
         : "";
-    const revisionClause = advancesRevisionAnswer(issueKey, error);
+    const revisionClause = advancesRevisionAnswer(issueKey, answered, unsettled !== undefined);
     if (closingNote === undefined) {
-      if (error instanceof DispatchWriteUnsettledError) {
-        throw unsettledWithAccount(error, taken, revisionClause, read);
+      if (unsettled !== undefined) {
+        throw unsettledWithAccount(unsettled, taken, revisionClause || read);
       }
       throw refusalWithCode(error, taken, revisionClause);
     }
@@ -416,8 +424,8 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     if (error instanceof DispatchServiceError) {
       throw refusalWithCode(error, taken, revisionClause, landed);
     }
-    if (error instanceof DispatchWriteUnsettledError) {
-      throw unsettledWithAccount(error, taken, landed);
+    if (unsettled !== undefined) {
+      throw unsettledWithAccount(unsettled, taken, revisionClause, landed);
     }
     throw withAccount(error, [taken, landed].filter((clause) => clause !== "").join("; "));
   }

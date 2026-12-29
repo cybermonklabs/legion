@@ -27,10 +27,27 @@ func TestGatewayClaudeReplyOrigin(t *testing.T) {
 			name := branch + "/" + strconv.FormatBool(quota)
 			t.Run(name, func(t *testing.T) {
 				const recipient = "ses_claude"
-				handler, database := newTargetedMessageHandler(t, failingSendListener(t, recipient))
-				created := postAgentMessage(t, handler, recipient, map[string]any{"body": "The original message", "delivery": "aside"}, "alice")
+				body := "The original message"
+				var listenerURL string
+				if branch == "queued-command" {
+					body = "/compact"
+					listener, _ := newBroadcastListener(t, `[{"session_id":"`+recipient+`","title":"Claude","capabilities":["aside","steer"]}]`)
+					listenerURL = listener.URL
+				} else {
+					listenerURL = failingSendListener(t, recipient)
+				}
+				handler, database := newTargetedMessageHandler(t, listenerURL)
+				created := postAgentMessage(t, handler, recipient, map[string]any{"body": body, "delivery": "aside"}, "alice")
 				root := decodeBody[model.Message](t, wantStatus(t, "create the delivered message", created, http.StatusCreated))
 				awaitIntentsSettled(t, database, root.ID)
+				if branch == "queued-command" {
+					accepted := wantStatus(t, "accept the queued command as its original session",
+						acceptDelivery(t, handler, root.ID, 1, recipient), http.StatusOK)
+					attempt := decodeBody[acceptedAttempt](t, accepted)
+					if attempt.AcceptedAt == nil || attempt.Attempt != 1 || attempt.SessionID != recipient || attempt.Body != body {
+						t.Fatalf("command acceptance = %+v, want %q accepted by %s under attempt 1", attempt, body, recipient)
+					}
+				}
 				readPath := "/api/v1/messages/" + root.ID
 				path := readPath + "/reply"
 				thread := func() *httptest.ResponseRecorder {
