@@ -476,8 +476,15 @@ class BunTimeoutTest(TestCase):
             ("optional literal element", "obj.install = {}", 'obj?.["install"]()', True),
             ("optional computed element", "obj.install = {}", "obj?.[key]?.()", True),
             ("immutable member alias", "obj.install = {}; const run = obj.install", "run()", True),
+            ("destructured member", "obj.install = {}; const {{ install: run }} = obj", "run()", True),
             ("receiver alias write", "const alias = obj; alias.install = {}", "obj.install()", True),
             ("receiver alias read", "const alias = obj; obj.install = {}", "alias.install()", True),
+            ("receiver returned by helper",
+             "function getObj() {{ return obj; }} const alias = getObj(); alias.install = {}",
+             "obj.install()", True),
+            ("sibling of receiver returned by helper",
+             "function getObj() {{ return obj; }} const alias = getObj(); obj.install = fast; alias.other = {}",
+             "obj.install()", False),
             ("mutable callable alias", "let run = fast; run = {}", "run()", True),
             ("dynamic plus static write", "obj.install = fast; obj[key] = {}", "obj.install()", True),
             ("runtime key plus static write",
@@ -548,10 +555,13 @@ class BunTimeoutTest(TestCase):
         prior = imports + 'describe("same suite", () => { test("case", () => {}, 1_000); });'
         importer = imports + 'import { run } from "./gate";\ndescribe("same suite", () => { run(); });'
         declarations = dedent("""\
-            import { test } from "bun:test";
+            import { beforeEach, test } from "bun:test";
             export function slow() { test("case", () => {}, 20_000); }
             export function fast() { test("case", () => {}, 1_000); }
             export function other() { test("another case", () => {}); }
+            export function once() { slow(); }
+            export function twice() { slow(); slow(); }
+            export function withHook() { beforeEach(() => {}, 30_000); slow(); }
         """)
         revisions = {
             "prior": {path: prior},
@@ -567,6 +577,10 @@ class BunTimeoutTest(TestCase):
                 path: imports + 'const helpers = await import("./provider");\ndescribe("same suite", () => { helpers.slow(); });',
                 provider: declarations,
             },
+            "destructured dynamic": {
+                path: imports + 'const { slow } = await import("./provider");\ndescribe("same suite", () => { slow(); });',
+                provider: declarations,
+            },
             "computed dynamic": {
                 path: imports + dedent("""\
                     const modulePath = Bun.env.PROVIDER ?? "./provider";
@@ -575,6 +589,10 @@ class BunTimeoutTest(TestCase):
                 """),
                 provider: declarations,
             },
+            "one call": {path: importer, gate: 'export { once as run } from "./provider";', provider: declarations},
+            "two calls": {path: importer, gate: 'export { twice as run } from "./provider";', provider: declarations},
+            "missing provider": {path: importer, gate: 'export { once as run } from "./missing";', provider: declarations},
+            "new hook": {path: importer, gate: 'export { withHook as run } from "./provider";', provider: declarations},
         }
         ids = {
             (file, text): str(index)
@@ -602,6 +620,7 @@ class BunTimeoutTest(TestCase):
             ("different row", None),
             ("unbounded", "UNKNOWN"),
             ("literal dynamic", "1000 to 20000 ms"),
+            ("destructured dynamic", "1000 to 20000 ms"),
             ("computed dynamic", "UNKNOWN"),
         ):
             with self.subTest(revision=label):
@@ -612,6 +631,17 @@ class BunTimeoutTest(TestCase):
                     self.assertIn(pattern, findings[0])
                 else:
                     self.assertEqual(findings, [])
+
+        before = revision(revisions["one call"])
+        for label, pattern in (
+            ("two calls", "5000 to 20000 ms"), ("missing provider", "UNKNOWN"),
+            ("new hook", "5000 to 30000 ms"),
+        ):
+            with self.subTest(revision=label):
+                findings = []
+                compare_imported_rows(path, target, (before, revision(revisions[label])), findings)
+                self.assertEqual(len(findings), 1)
+                self.assertIn(pattern, findings[0])
 
     def test_changed_opaque_binding_requires_a_budget_proof(self):
         path = "test/opaque.test.ts"

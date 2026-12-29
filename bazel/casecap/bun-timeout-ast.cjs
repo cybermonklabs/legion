@@ -261,10 +261,19 @@ function scan(file, text) {
     }
     return node;
   }
+  function memberReceiver(node) {
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) return node.expression;
+    if (!ts.isBindingElement(node) || node.dotDotDotToken || !ts.isObjectBindingPattern(node.parent)) return;
+    const owner = node.parent.parent;
+    if (ts.isBindingElement(owner)) return owner;
+    if (ts.isVariableDeclaration(owner) && owner.parent.flags & ts.NodeFlags.Const) return owner.initializer;
+  }
   function memberName(node) {
     if (ts.isPropertyAccessExpression(node)) return node.name.text;
-    if (!ts.isElementAccessExpression(node)) return null;
-    let key = runtimeTarget(node.argumentExpression);
+    let key = ts.isBindingElement(node) ? (node.propertyName ?? node.name) : node.argumentExpression;
+    if (ts.isBindingElement(node) && ts.isIdentifier(key)) return key.text;
+    if (key && ts.isComputedPropertyName(key)) key = key.expression;
+    key = runtimeTarget(key);
     const seen = new Set();
     while (key && !seen.has(key)) {
       seen.add(key);
@@ -275,20 +284,39 @@ function scan(file, text) {
     }
     return null;
   }
+  function returnedReceiver(call) {
+    const callee = runtimeTarget(call.expression);
+    if (!ts.isIdentifier(callee) || call.arguments.length) return;
+    const binding = symbol(callee);
+    if (!binding || identifierWrites.has(binding)) return;
+    const declaration = binding.valueDeclaration;
+    const fn = declaration && ts.isFunctionDeclaration(declaration) ? declaration : initializer(callee);
+    if (!fn || !ts.isFunctionLike(fn) || !fn.body || fn.parameters.length || fn.asteriskToken ||
+        ts.getCombinedModifierFlags(fn) & ts.ModifierFlags.Async) return;
+    const body = fn.body;
+    const value = ts.isBlock(body)
+      ? (body.statements.length === 1 && ts.isReturnStatement(body.statements[0]) ? body.statements[0].expression : undefined)
+      : body;
+    const target = runtimeTarget(value);
+    if (target && ts.isIdentifier(target)) return target;
+  }
   function memberPath(node, seen = new Set()) {
     node = runtimeTarget(node);
     if (!node) return;
-    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      const receiver = memberPath(node.expression, seen);
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isBindingElement(node)) {
+      const receiver = memberPath(memberReceiver(node), seen);
       if (receiver) return [receiver[0], [...receiver[1], memberName(node)]];
+    } else if (ts.isCallExpression(node)) {
+      return memberPath(returnedReceiver(node), seen);
     } else if (ts.isIdentifier(node)) {
       const binding = symbol(node);
       if (!binding || seen.has(binding)) return;
       seen.add(binding);
-      const value = runtimeTarget(initializer(node));
-      if (value && (ts.isIdentifier(value) || ts.isPropertyAccessExpression(value) ||
-          ts.isElementAccessExpression(value))) {
-        return memberPath(value, seen);
+      const declaration = binding.valueDeclaration;
+      const value = declaration && ts.isBindingElement(declaration) ? declaration : initializer(node);
+      if (value) {
+        const receiver = memberPath(value, seen);
+        if (receiver) return receiver;
       }
       return [binding, []];
     }
@@ -304,7 +332,11 @@ function scan(file, text) {
         values.push(write);
         identifierWrites.set(binding, values);
       }
-    } else if (ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) {
+    }
+  }
+  for (const write of writes) {
+    const left = runtimeTarget(write.left);
+    if (ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) {
       const receiver = memberPath(left);
       if (!receiver) continue;
       const [binding, path] = receiver;
@@ -364,9 +396,11 @@ function scan(file, text) {
       }
       if (references.has(node)) return;
       references.add(node);
-      if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isBindingElement(node)) {
+        const base = memberReceiver(node);
+        if (!base) return;
         const name = memberName(node);
-        const receiver = types.getTypeAtLocation(node.expression);
+        const receiver = types.getTypeAtLocation(base);
         const properties = name === null
           ? types.getPropertiesOfType(receiver)
           : [types.getPropertyOfType(receiver, name)];
@@ -385,6 +419,10 @@ function scan(file, text) {
             yield* resolveCallbacks(declaration.initializer, evidence, memberReferences, true);
           else if (ts.isShorthandPropertyAssignment(declaration))
             yield* resolveCallbacks(declaration.name, evidence, new Set(references), true);
+        }
+        if (ts.isBindingElement(node) && node.initializer) {
+          evidence.possible = true;
+          yield* resolveCallbacks(node.initializer, evidence, new Set(references), true);
         }
         for (const value of scopedWrites(node, evidence)) {
           yield* resolveCallbacks(value, evidence, new Set(references), true);
@@ -415,7 +453,7 @@ function scan(file, text) {
         }
         return;
       }
-      node = initializer(node);
+      node = ts.isBindingElement(declaration) ? declaration : initializer(node);
     }
   }
   const registrations = new Map();
@@ -519,6 +557,7 @@ function scan(file, text) {
         const binding = symbol(node);
         const declaration = binding?.valueDeclaration;
         if (declaration && ts.isVariableDeclaration(declaration)) include(declaration.initializer);
+        if (declaration && ts.isBindingElement(declaration)) include(memberReceiver(declaration));
         if (declaration && ts.isFunctionDeclaration(declaration) && !registrationOwners.has(declaration)) {
           include(declaration);
         }
@@ -584,17 +623,18 @@ function scan(file, text) {
     const owner = enclosingFunction(node);
     if (!owner || seen.has(owner)) return [];
     seen.add(owner);
-    const names = new Set();
+    const names = [];
     if (ts.isFunctionDeclaration(owner) && owner.parent === source) {
-      names.add(owner.name?.text ?? "default");
+      names.push(owner.name?.text ?? "default");
     } else if (ts.isVariableDeclaration(owner.parent) && owner.parent.parent.parent.parent === source) {
       const name = simple(owner.parent.name);
-      if (name !== null) names.add(name);
+      if (name !== null) names.push(name);
     }
     for (const { node: caller } of callers.get(owner) ?? []) {
-      for (const name of routeOwners(caller, seen)) names.add(name);
+      names.push(...routeOwners(caller, seen));
     }
-    return [...names];
+    seen.delete(owner);
+    return names;
   }
   function* importedTargets(expression, seen = new Set()) {
     const node = runtimeTarget(expression);
@@ -605,8 +645,8 @@ function scan(file, text) {
       module.expression.kind === ts.SyntaxKind.ImportKeyword || simple(module.expression) === "require"
     )) {
       yield [literalTitle(module.arguments[0]) ?? "", "*"];
-    } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      for (const receiver of importedTargets(node.expression, seen)) {
+    } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isBindingElement(node)) {
+      for (const receiver of importedTargets(memberReceiver(node), seen)) {
         if (receiver[1] === "*") yield [receiver[0], memberName(node) ?? "*"];
       }
     } else if (ts.isConditionalExpression(node)) {
@@ -630,6 +670,8 @@ function scan(file, text) {
         for (const write of identifierWrites.get(binding) ?? []) {
           yield* importedTargets(write.right, seen);
         }
+      } else if (ts.isBindingElement(declaration)) {
+        yield* importedTargets(declaration, seen);
       }
     }
   }
@@ -822,7 +864,7 @@ function scan(file, text) {
       registrationName: kind === "hook" ? root : kind === "row" && !table ? titleText : null,
       callerScopes: scope.scopes.map((suite) => suite.map(([title]) => title)),
       callerSites: scope.scopes,
-      routeOwners: kind === "row" ? routeOwners(node) : [],
+      routeOwners: kind === "row" || kind === "hook" ? routeOwners(node) : [],
       suitePlacement: JSON.stringify(placement),
       unknownCaller: scope.unknown,
       registrationContext,

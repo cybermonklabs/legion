@@ -285,7 +285,11 @@ class RuntimeModules:
             for path, imports in self.edges.items()
         }
         self.registration_paths = graph_closure(
-            (path for path, imports in self.edges.items() if "bun:test" in imports or self.facts[path]["dynamic"]),
+            (path for path, imports in self.edges.items()
+             if "bun:test" in imports or self.facts[path]["dynamic"]
+             or any(provider is None and self.local_specifier(name)
+                    and (SOURCE.search(name) or not posixpath.splitext(name)[1])
+                    for name, provider in imports.items())),
             self.parents,
         )
 
@@ -364,16 +368,26 @@ def compare_imported_rows(path, target, revisions, problems):
         source, owner = binding
         data = parsed.get(source, {})
         rows = defaultdict(list)
-        for call, value in effective(data.get("calls", ()), default, target, previous=previous):
-            if call["kind"] == "row" and owner in call["routeOwners"]:
-                identity = tuple(json.loads(call["key"])[:-1])
-                rows[identity].append(value if call["resolved"] is None else call["resolved"])
+        registration_calls = data.get("calls", ())
+        family_counts = Counter(fixture_family(source, call) for call in registration_calls)
+        for call, value in effective(registration_calls, default, target, previous=previous):
+            occurrences = call["routeOwners"].count(owner)
+            if not occurrences:
+                continue
+            family = fixture_family(source, call)
+            grant = fixture_site_bound(call, family, _FIXTURE_HOOK_BOUNDS.get(family), family_counts)
+            if grant is not None and call["literal"] is not None and 0 < call["literal"] <= grant:
+                continue
+            identity = call["kind"], tuple(json.loads(call["key"])[:-1])
+            limit = value if call["resolved"] is None else call["resolved"]
+            rows[identity].extend([limit] * occurrences)
         for call in data.get("importedCalls", ()):
-            if owner in call["owners"]:
+            occurrences = call["owners"].count(owner)
+            if occurrences:
                 nested, route = collect(source, call["targets"], revision, seen)
                 evidence.extend(route)
                 for identity, values in nested.items():
-                    rows[identity].extend(values)
+                    rows[identity].extend(values * occurrences)
         return rows
 
     def sites(revision):
@@ -383,7 +397,7 @@ def compare_imported_rows(path, target, revisions, problems):
             if not rows and None not in evidence:
                 continue
             scopes = [suite_keys(tuple(map(tuple, scope)))[1] for scope in call["scopes"]]
-            locator = tuple(scopes) or tuple(call["owners"])
+            locator = tuple(scopes) or tuple(dict.fromkeys(call["owners"]))
             yield (locator, call["name"] or call["expression"]), ({
                 identity: sorted(values) for identity, values in rows.items()
             }, evidence, call)
@@ -392,14 +406,14 @@ def compare_imported_rows(path, target, revisions, problems):
         _, parsed, default = revision
         direct = defaultdict(list)
         for row, value in effective(parsed.get(path, {}).get("calls", ()), default, target, previous=previous):
-            if row["kind"] != "row" or row["table"] or row["registrationContext"] is not None:
+            if row["kind"] not in ("row", "hook") or row["table"] or row["registrationContext"] is not None:
                 continue
             for scope in caller_occurrences(row):
-                direct[suite_keys(scope)[1], row["registrationName"]].append(value)
+                direct[row["kind"], suite_keys(scope)[1], row["registrationName"]].append(value)
         return direct
 
-    def limits_at(direct, scopes, names):
-        return [value for scope in scopes for name in names for value in direct.get((scope, name), ())]
+    def limits_at(direct, kind, scopes, names):
+        return [value for scope in scopes for name in names for value in direct.get((kind, scope, name), ())]
 
     before, after = revisions
     prior = defaultdict(list)
@@ -410,13 +424,13 @@ def compare_imported_rows(path, target, revisions, problems):
         possibilities = prior.get(key, ())
         scopes = tuple(suite_keys(tuple(map(tuple, scope)))[1] for scope in call["scopes"])
         direct_limits = {
-            identity: limits_at(prior_direct, scopes, {None, identity[-1], call["name"]})
-            for identity in rows
+            (kind, identity): limits_at(prior_direct, kind, scopes, {None, identity[-1], call["name"]})
+            for kind, identity in rows
         }
         displaced_row = any(
             scope in scopes and (call["name"] is None or name in (None, call["name"]))
-            and len(limits) > len(current_direct.get((scope, name), ()))
-            for (scope, name), limits in prior_direct.items()
+            and len(limits) > len(current_direct.get((kind, scope, name), ()))
+            for (kind, scope, name), limits in prior_direct.items()
         )
         if not possibilities and not any(direct_limits.values()) and not (None in evidence and displaced_row):
             continue
@@ -433,15 +447,21 @@ def compare_imported_rows(path, target, revisions, problems):
         if None in evidence or any(None in old_route for _, old_route, _ in possibilities):
             problems.append(f"{where}: UNKNOWN: cannot bound the changed imported callback")
             continue
-        for identity, limits in rows.items():
-            allowed = direct_limits[identity] + [
-                min(old_rows.get(identity, [before[2]])) for old_rows, _, _ in possibilities
-            ]
+        for (kind, identity), limits in rows.items():
+            matched_direct = direct_limits[kind, identity]
+            matched_imports = [old_rows.get((kind, identity), ()) for old_rows, _, _ in possibilities]
+            allowed = matched_direct + [min(values or [before[2]]) for values in matched_imports]
             if not allowed:
                 continue
+            matched_count = len(matched_direct) + min(map(len, matched_imports), default=0)
+            new_occurrences = len(limits) - matched_count
             ceiling = min(allowed)
-            if max(limits) > ceiling:
-                problems.append(f"{where}: row {json.dumps(identity, ensure_ascii=False)} timeout rose from {ceiling} to {max(limits)} ms")
+            value = max(limits)
+            if new_occurrences > 0 and limits[new_occurrences - 1] > before[2]:
+                ceiling, value = before[2], limits[new_occurrences - 1]
+            if value > ceiling:
+                label = json.dumps(identity, ensure_ascii=False)
+                problems.append(f"{where}: {kind} {label} timeout rose from {ceiling} to {value} ms")
 
 
 def prepare_runtime_modules(base, compiler, file_commands, before, after, changed):
@@ -727,6 +747,14 @@ def fixture_family(path, call):
     return path, call.get("registrationContext"), tuple(json.loads(call["key"])[:-1])
 
 
+def fixture_site_bound(call, family, fixture_limit, family_counts):
+    if fixture_limit is not None and family_counts[family] == 1:
+        expected = json.dumps([[title, 1] for title in family[2][:-1]], separators=(",", ":"))
+        if call.get("suitePlacement") == expected and json.loads(call["key"])[-1] == 1:
+            return fixture_limit
+    return None
+
+
 def compare_sources(
     path, prior, current, commands, caps, problems, *, table_bounds=None, unresolved_sites=((), ()),
 ):
@@ -785,11 +813,7 @@ def compare_sources(
         new_unknown = call.get("unknownCaller") and not (old and old.get("unknownCaller"))
         name = call.get("registrationName")
         bound = call["literal"]
-        fixture_bound = None
-        if fixture_limit is not None and family_counts[family] == 1:
-            expected = json.dumps([[title, 1] for title in family[2][:-1]], separators=(",", ":"))
-            if call.get("suitePlacement") == expected and json.loads(call["key"])[-1] == 1:
-                fixture_bound = fixture_limit
+        fixture_bound = fixture_site_bound(call, family, fixture_limit, family_counts)
         if fixture_bound is not None and (bound is None or not 0 < bound < 2**32):
             operand = call["raw"] if call["raw"] is not None else "no timeout"
             problems.append(f"{where}: fixture timeout must be a positive integer literal, got {operand}")
