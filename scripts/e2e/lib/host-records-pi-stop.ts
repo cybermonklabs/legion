@@ -146,7 +146,7 @@ async function late(scenarios: PiScenarios, dir: string): Promise<void> {
         .interrupt(host.id, turnId)
         .catch((error: unknown) => ({ unanswered: String(error) }));
       await Bun.sleep(3_000);
-      if (scenarios.rig.confirms) relay.assertHeld(delivery);
+      relay.assertHeld(delivery);
     } finally {
       await release();
     }
@@ -155,13 +155,12 @@ async function late(scenarios: PiScenarios, dir: string): Promise<void> {
     const outcome = (await scenarios.outcome(host, id))?.payload.outcome.kind;
     const rows = (await scenarios.rows(host, words)).length;
     scenarios.note(host, "late-stop", { id, stopped, outcome, rows });
-    const withdrawn = stopped.withdrawn?.includes(id) === true;
-    if (stopped.unanswered === undefined)
-      assert.equal(
-        withdrawn,
-        outcome === "withdrawn",
-        "The Stop's answer and the record disagree about a withdrawal"
-      );
+    assert.equal(stopped.unanswered, undefined, "The late Stop got no answer");
+    assert.equal(
+      stopped.withdrawn?.includes(id) === true,
+      outcome === "withdrawn",
+      "The Stop's answer and the record disagree about a withdrawal"
+    );
     assert.equal(
       rows,
       outcome === "conversation" ? 1 : 0,
