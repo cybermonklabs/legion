@@ -170,7 +170,7 @@ def _is_import(depth: int = 2) -> bool:
 
 def _hear(event: str, given: tuple[Any, ...]) -> None:
     told = listener
-    if told is None or event not in _HEARD:
+    if told is None or _asks or event not in _HEARD:
         return
     if event == "open":
         path, _, flags = given
@@ -214,7 +214,7 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
     elif event == "socket.connect":
         told.network(given[1])
     elif event == "sys._getframe":
-        if not _asks and _is_for_a_line():
+        if _is_for_a_line():
             told.line_number()
     elif event in _STARTS:
         program = _program(given[0]) if given else "a process that it forked"
