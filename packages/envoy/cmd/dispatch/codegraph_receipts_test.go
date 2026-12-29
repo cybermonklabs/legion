@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -388,6 +389,43 @@ func TestCodegraphSeedReceiptInventoryRequiresBothRegions(t *testing.T) {
 	}
 }
 
+func TestCodegraphTestBucketMarkerPrecedesInventoryReads(t *testing.T) {
+	for _, surface := range []string{"indexes", "seed_receipts", "terminal_receipts"} {
+		t.Run(surface, func(t *testing.T) {
+			f := newReceiptStorage(t)
+			request := receiptRequest()
+			request.Source.Test = true
+			chain := codegraphsched.Chain{Source: request.Source, Engine: request.Engine}
+			read := func() (bool, error) {
+				switch surface {
+				case "indexes":
+					states, err := f.backend.ReadState(t.Context(), chain)
+					return states[0].Readable && states[1].Readable, err
+				case "seed_receipts":
+					receipts, err := f.backend.ReadSeedReceipts(t.Context(), chain)
+					return len(receipts) == 2, err
+				default:
+					result, err := f.backend.RunResult(t.Context(), request)
+					return result != nil && len(result.Buckets) == 2, err
+				}
+			}
+
+			f.centralProductionMarker.Store(true)
+			complete, err := read()
+			if complete || err == nil || !strings.Contains(err.Error(), `has role "production"`) ||
+				f.observationReads.Load() != 0 {
+				t.Fatalf("wrong marker allowed %s inventory: complete=%t requests=%d error=%v", surface, complete, f.observationReads.Load(), err)
+			}
+
+			f.centralProductionMarker.Store(false)
+			complete, err = read()
+			if !complete || err != nil || f.observationReads.Load() == 0 {
+				t.Fatalf("test markers did not admit %s inventory: complete=%t requests=%d error=%v", surface, complete, f.observationReads.Load(), err)
+			}
+		})
+	}
+}
+
 func TestCodegraphHeadRequiresTheEnrolledRepositoryIdentity(t *testing.T) {
 	for _, row := range []struct {
 		name, fullName string
@@ -451,6 +489,8 @@ type receiptStorage struct {
 	centralIndexEntriesField                               string
 	centralRetired                                         []codegraphbases.RetiredEntry
 	refuseCentralSeedPage                                  bool
+	centralProductionMarker                                atomic.Bool
+	observationReads                                       atomic.Int32
 }
 
 func newReceiptStorage(t *testing.T) *receiptStorage {
@@ -483,6 +523,15 @@ func newReceiptStorage(t *testing.T) *receiptStorage {
 				t.Error(err)
 			}
 		}
+		if path == "/v1/bucket-role.json" && r.URL.Query().Get("alt") == "media" {
+			role := "test"
+			if central && f.centralProductionMarker.Load() {
+				role = "production"
+			}
+			write(map[string]string{"role": role})
+			return
+		}
+		f.observationReads.Add(1)
 		seedPrefix := receiptIndexRoot + "seed-receipts/"
 		seedObject := seedPrefix + generation + ".json"
 		if path == "" && r.URL.Query().Get("prefix") == seedPrefix {

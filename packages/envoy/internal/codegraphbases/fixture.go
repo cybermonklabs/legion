@@ -64,6 +64,7 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	var sequenceFloor int64
 	regions := c.Buckets.Regions()
 	published := make(map[string]bool, len(regions))
+	listed := make(map[string][]Entry, len(regions))
 	var existingSequence int64
 	recordPublished := func(region string, sequence int64) error {
 		if existingSequence != 0 && existingSequence != sequence {
@@ -95,6 +96,7 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 				if err := recordPublished(region, earlier.RunSequence); err != nil {
 					return FixturePublication{}, err
 				}
+				listed[region] = append(listed[region], earlier)
 			}
 		}
 		for _, retired := range index.Retired {
@@ -128,6 +130,14 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 		return publication, err
 	}
 	defer archive.Close()
+	for _, region := range regions {
+		bucket := c.Buckets[region]
+		for _, earlier := range listed[region] {
+			if err := c.Objects.verifyIndexedFixture(ctx, bucket, earlier, archive); err != nil {
+				return publication, fmt.Errorf("verify indexed fixture %s in %s: %w", generation, bucket, err)
+			}
+		}
+	}
 	var failures []error
 	for _, region := range regions {
 		bucket := c.Buckets[region]
@@ -142,9 +152,12 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 				result = "upload"
 			}
 		} else {
-			result, _, err = c.Objects.publishGeneration(ctx, bucket, repo, engine, entry, recordSeed, func() (Entry, error) {
+			result, _, err = c.Objects.publishGeneration(ctx, bucket, repo, engine, entry, true, recordSeed, func() (Entry, error) {
 				return c.Objects.uploadPrepared(ctx, bucket, repo, engine, entry, archive, true)
 			})
+			if err == nil && result != "ok" {
+				err = fmt.Errorf("publication %s without indexing the requested seed generation %s", result, generation)
+			}
 		}
 		publication.Buckets[region] = result
 		if err != nil {
@@ -154,7 +167,7 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	return publication, errors.Join(failures...)
 }
 
-func (s Store) readMatchingFixtureObject(ctx context.Context, bucket, name string, expected Digest) (_ ObjectRef, err error) {
+func (s Store) readMatchingFixtureObject(ctx context.Context, bucket, name string, expected Digest) (ObjectRef, error) {
 	object, err := s.bucketObject(bucket, name)
 	if err != nil {
 		return ObjectRef{}, err
@@ -170,20 +183,45 @@ func (s Store) readMatchingFixtureObject(ctx context.Context, bucket, name strin
 	if err := validateObjectRef(ref, name); err != nil {
 		return ObjectRef{}, err
 	}
-	reader, err := s.exactReader(ctx, bucket, ref)
-	if err != nil {
-		return ObjectRef{}, err
-	}
-	defer func() { err = errors.Join(err, reader.Close()) }()
-	hash := sha256.New()
-	size, err := io.Copy(hash, io.LimitReader(reader, expected.Size+1))
-	if err != nil {
-		return ObjectRef{}, fmt.Errorf("read fixture gs://%s/%s generation %d: %w", bucket, name, ref.ObjectGeneration, err)
-	}
-	if err := compareDigest(ref.Object, expected, Digest{Size: size, SHA256: hex.EncodeToString(hash.Sum(nil))}); err != nil {
+	if err := s.verifyFixtureObject(ctx, bucket, ref); err != nil {
 		return ObjectRef{}, err
 	}
 	return ref, nil
+}
+
+func (s Store) verifyIndexedFixture(ctx context.Context, bucket string, entry Entry, prepared *PreparedGeneration) error {
+	if err := compareDigest("sealed database", entry.Raw, prepared.raw); err != nil {
+		return err
+	}
+	for _, object := range []struct {
+		ref    ObjectRef
+		digest Digest
+	}{
+		{entry.Manifest, prepared.manifestFile.digest},
+		{entry.Database, prepared.compressed.digest},
+	} {
+		if err := compareDigest(object.ref.Object, object.ref.digest(), object.digest); err != nil {
+			return err
+		}
+		if err := s.verifyFixtureObject(ctx, bucket, object.ref); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s Store) verifyFixtureObject(ctx context.Context, bucket string, ref ObjectRef) (err error) {
+	reader, err := s.exactReader(ctx, bucket, ref)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, reader.Close()) }()
+	hash := sha256.New()
+	size, err := io.Copy(hash, io.LimitReader(reader, ref.Size+1))
+	if err != nil {
+		return fmt.Errorf("read fixture gs://%s/%s generation %d: %w", bucket, ref.Object, ref.ObjectGeneration, err)
+	}
+	return compareDigest(ref.Object, ref.digest(), Digest{Size: size, SHA256: hex.EncodeToString(hash.Sum(nil))})
 }
 
 type seedReceipt struct {

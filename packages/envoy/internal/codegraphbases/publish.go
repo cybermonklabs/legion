@@ -243,7 +243,7 @@ func (s Store) uploadObject(ctx context.Context, bucket, name string, condition 
 
 // PublishGeneration compresses a sealed generation if eligible and publishes it to one bucket.
 func (s Store) PublishGeneration(ctx context.Context, bucket, repo string, engine Engine, entry Entry, sealedDir string) (string, Entry, error) {
-	return s.publishGeneration(ctx, bucket, repo, engine, entry, nil, func() (published Entry, err error) {
+	return s.publishGeneration(ctx, bucket, repo, engine, entry, false, nil, func() (published Entry, err error) {
 		prepared, err := PrepareGeneration(ctx, sealedDir)
 		if err != nil {
 			return Entry{}, err
@@ -256,12 +256,12 @@ func (s Store) PublishGeneration(ctx context.Context, bucket, repo string, engin
 // PublishPreparedGeneration uses previously compressed bytes. BeforeAppend runs once after
 // both objects are uploaded and before the first index append attempt, if the entry qualifies.
 func (s Store) PublishPreparedGeneration(ctx context.Context, bucket, repo string, engine Engine, entry Entry, prepared *PreparedGeneration, beforeAppend func(context.Context) error) (string, Entry, error) {
-	return s.publishGeneration(ctx, bucket, repo, engine, entry, beforeAppend, func() (Entry, error) {
+	return s.publishGeneration(ctx, bucket, repo, engine, entry, false, beforeAppend, func() (Entry, error) {
 		return s.uploadPrepared(ctx, bucket, repo, engine, entry, prepared, false)
 	})
 }
 
-func (s Store) publishGeneration(ctx context.Context, bucket, repo string, engine Engine, entry Entry, beforeAppend func(context.Context) error, upload func() (Entry, error)) (string, Entry, error) {
+func (s Store) publishGeneration(ctx context.Context, bucket, repo string, engine Engine, entry Entry, exactFixture bool, beforeAppend func(context.Context) error, upload func() (Entry, error)) (string, Entry, error) {
 	if _, err := GenerationPrefix(repo, entry.RepositoryID, engine.Hash, entry.Generation); err != nil {
 		return "upload", Entry{}, err
 	}
@@ -276,7 +276,7 @@ func (s Store) publishGeneration(ctx context.Context, bucket, repo string, engin
 	var published Entry
 	err := s.UpdateIndex(ctx, bucket, repo, entry.RepositoryID, engine, func(index *Index) (bool, error) {
 		var err error
-		result, err = s.publicationDecision(ctx, bucket, repo, *index, entry)
+		result, err = s.publicationDecision(ctx, bucket, repo, *index, entry, exactFixture)
 		if err != nil || result != "ok" {
 			return false, err
 		}
@@ -310,7 +310,7 @@ func (s Store) publishGeneration(ctx context.Context, bucket, repo string, engin
 	return result, published, nil
 }
 
-func (s Store) publicationDecision(ctx context.Context, bucket, repo string, index Index, entry Entry) (string, error) {
+func (s Store) publicationDecision(ctx context.Context, bucket, repo string, index Index, entry Entry, exactFixture bool) (string, error) {
 	last := len(index.Entries) - 1
 	for i := last; i >= 0; i-- {
 		prior := index.Entries[i]
@@ -324,7 +324,7 @@ func (s Store) publicationDecision(ctx context.Context, bucket, repo string, ind
 		if err != nil {
 			return "", err
 		}
-		if prior.Commit == entry.Commit {
+		if prior.Commit == entry.Commit && (!exactFixture || prior.Generation == entry.Generation) {
 			return "skipped", nil
 		}
 		if prior.RunSequence > entry.RunSequence {

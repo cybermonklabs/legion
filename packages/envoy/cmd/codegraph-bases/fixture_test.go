@@ -360,6 +360,53 @@ func TestPublishFixtureResumesOneRegionAtTheOriginalSequence(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("same_commit_different_generation", func(t *testing.T) {
+		fake := newCommandStorage(t)
+		indexName := prefix + "index.json"
+		fake.mu.Lock()
+		fake.refuseUpload = indexName
+		fake.mu.Unlock()
+		if out, err := fake.run(t, "publish", seed...); err == nil || !strings.Contains(err.Error(), "injected fixture upload refusal") {
+			t.Fatalf("first publication = %s, %v; want index write refusals", out, err)
+		}
+		fake.mu.Lock()
+		for _, bucket := range []string{fixtureWest, fixtureCentral} {
+			if fake.objects[bucket+"/"+indexName].version != "" ||
+				fake.objects[bucket+"/"+prefix+"seed-receipts/"+generation+".json"].version == "" {
+				fake.mu.Unlock()
+				t.Fatalf("%s did not retain just the requested generation's intent", bucket)
+			}
+		}
+		fake.refuseUpload = ""
+		fake.mu.Unlock()
+
+		const otherGeneration = "00000000-0000-4000-8000-000000000002"
+		otherDir := filepath.Join(store, repo, "bases", otherGeneration)
+		if err := os.MkdirAll(otherDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		otherManifest := manifest
+		otherManifest.Generation = otherGeneration
+		writeJSON(filepath.Join(otherDir, "manifest.json"), otherManifest)
+		if err := os.WriteFile(filepath.Join(otherDir, "codegraph.db"), []byte("another fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := fake.run(t, "publish", "--repo", repo, "--engine-store", store, "--generation", otherGeneration, "--engine-row", engineRow); err != nil {
+			t.Fatalf("same-commit fixture could not publish first: %s, %v", out, err)
+		}
+		if out, err := fake.run(t, "publish", seed...); err != nil {
+			t.Fatalf("interrupted append did not complete after a different same-commit generation: %s, %v", out, err)
+		}
+		for _, bucket := range []string{fixtureWest, fixtureCentral} {
+			var index codegraphbases.Index
+			fake.read(t, bucket, indexName, &index)
+			if len(index.Entries) != 2 || index.Entries[0].Generation != otherGeneration ||
+				index.Entries[1].Generation != generation || index.Entries[1].RunSequence != 2 {
+				t.Fatalf("%s reported success without indexing the requested seed generation: %+v", bucket, index.Entries)
+			}
+		}
+	})
 }
 
 func TestPublishListRejectsUnmarkedFixtures(t *testing.T) {
@@ -530,7 +577,7 @@ func (f *commandStorage) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if f.refuseUpload == bucket+"/"+name {
+		if f.refuseUpload == bucket+"/"+name || f.refuseUpload == name {
 			http.Error(w, "injected fixture upload refusal", http.StatusForbidden)
 			return
 		}

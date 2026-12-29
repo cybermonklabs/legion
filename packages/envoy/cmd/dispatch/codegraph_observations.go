@@ -12,6 +12,7 @@ import (
 
 	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"google.golang.org/api/iterator"
@@ -61,9 +62,22 @@ func codegraphRepository(repo string) (string, string, error) {
 	return owner, name, nil
 }
 
+func (b *codegraphBackend) observationBuckets(ctx context.Context, test bool) (codegraphbases.BucketPair, error) {
+	buckets, err := b.buckets(test)
+	if err != nil || !test {
+		return buckets, err
+	}
+	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
+	defer cancel()
+	if err := testguard.VerifyMarkers(read, b.store.Client, buckets); err != nil {
+		return nil, fmt.Errorf("verify test bucket markers before inventory: %w", err)
+	}
+	return buckets, nil
+}
+
 func (b *codegraphBackend) ReadState(ctx context.Context, chain codegraphsched.Chain) ([2]codegraphsched.BucketState, error) {
 	var states [2]codegraphsched.BucketState
-	buckets, err := b.buckets(chain.Source.Test)
+	buckets, err := b.observationBuckets(ctx, chain.Source.Test)
 	if err != nil {
 		return states, err
 	}
@@ -79,7 +93,7 @@ func (b *codegraphBackend) ReadState(ctx context.Context, chain codegraphsched.C
 }
 
 func (b *codegraphBackend) ReadSeedReceipts(ctx context.Context, chain codegraphsched.Chain) (map[string]string, error) {
-	buckets, err := b.buckets(chain.Source.Test)
+	buckets, err := b.observationBuckets(ctx, chain.Source.Test)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +186,7 @@ type codegraphReceiptScan struct {
 }
 
 func (b *codegraphBackend) RunResult(ctx context.Context, request codegraphsched.JobRequest) (*codegraphsched.Result, error) {
-	buckets, err := b.buckets(request.Test)
+	buckets, err := b.observationBuckets(ctx, request.Test)
 	if err != nil {
 		return nil, err
 	}

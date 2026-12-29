@@ -47,6 +47,7 @@ type fakePorts struct {
 	created           []JobRequest
 	blockingResult    bool
 	blind             [2]bool
+	indexMissing      [2]bool
 	failWrites        [2]bool
 	stop              string
 	failures          []string
@@ -86,6 +87,9 @@ func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, e
 			continue
 		}
 		state[i].Readable = true
+		if f.indexMissing[i] {
+			continue
+		}
 		state[i].RunSequences = make(map[string]int64)
 		if marks != nil {
 			state[i].Withdrawn = marks[i]
@@ -981,10 +985,10 @@ func TestNoResultReadErrorPreservesAttempt(t *testing.T) {
 	f.add(false, engineA)
 	f.tick()
 	job := f.latest()
-	delete(f.ports.jobs, job.Name)
+	f.ports.finish(t, job, nil)
 	f.ports.blockingResult = true
-	if err := f.scheduler().Tick(f.ctx); err == nil {
-		t.Fatal("read failure was swallowed")
+	if err := f.scheduler().Tick(f.ctx); err == nil || !strings.Contains(err.Error(), "bucket result read did not finish") {
+		t.Fatalf("finished owned Job did not surface the receipt read failure: %v", err)
 	}
 	if name, _ := f.openBuild(); name != job.Name {
 		t.Fatal("unknown result settled the attempt")
@@ -1148,6 +1152,56 @@ func TestSeededChainWaitsForBothBucketsBeforeAllocatingASequence(t *testing.T) {
 	}
 }
 
+func TestNewChainInitializesIndexesBeforeAllocating(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.ports.indexMissing[1] = true
+	f.tick()
+	initKind := JobKind("initialize-index")
+	jobs := jobsOf(f.ports, initKind, engineA)
+	if len(jobs) != 1 || jobs[0].RunSequence != 0 || len(f.ports.builds()) != 0 {
+		t.Fatalf("new chain did not queue only an unsequenced initialization Job: init=%+v builds=%+v", jobs, f.ports.builds())
+	}
+	job := jobs[0]
+	f.ports.indexMissing[1] = false
+	f.restart()
+	f.tick()
+	if len(f.ports.builds()) != 0 || len(jobsOf(f.ports, initKind, engineA)) != 1 {
+		t.Fatal("the scheduler allocated a sequence or submitted a duplicate initializer while the owned Job was still running")
+	}
+	f.ports.finish(t, job, regionalSuccess())
+	f.tick()
+	if got := f.latest(); got.Kind != KindFull || got.RunSequence != 1 {
+		t.Fatalf("after initialization, first build = %+v; want full at sequence 1", got)
+	}
+	var initialized string
+	requireOK(t, f.db.QueryRow(f.ctx, `select coalesce(to_jsonb(c)->>'indexes_initialized_at', '') from codegraph_chains c where test`).Scan(&initialized))
+	if initialized == "" {
+		t.Fatal("first allocation left no durable index initialization fact")
+	}
+}
+
+func TestInitializedChainRefusesAMissingIndex(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.tick()
+	first := f.latest()
+	f.ports.publish(t, first)
+	f.tick()
+	f.ports.indexMissing[1] = true
+	f.push(commitB)
+	err := f.scheduler().Tick(f.ctx)
+	if buildCount := len(f.ports.builds()); buildCount != 1 {
+		t.Fatalf("initialized chain allocated another build with an absent index: %d builds", buildCount)
+	}
+	if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), "us-central1") {
+		t.Fatalf("missing initialized Central index did not report UNKNOWN: %v", err)
+	}
+	if jobs := jobsOf(f.ports, JobKind("initialize-index"), engineA); len(jobs) != 0 {
+		t.Fatalf("initialized chain queued a replacement empty index: %+v", jobs)
+	}
+}
+
 func TestSeededChainWaitsForAnUnjoinedReceipt(t *testing.T) {
 	f := setup(t)
 	f.add(true, engineA)
@@ -1194,6 +1248,14 @@ func TestSeededChainWaitsForAnUnjoinedReceipt(t *testing.T) {
 	}
 
 	f.ports.retired[0] = nil
+	err = f.scheduler().Tick(f.ctx)
+	if got := f.ports.builds(); len(got) != 0 {
+		t.Fatalf("restored West index without its seed witness allocated %d build Jobs", len(got))
+	}
+	if err == nil || !strings.Contains(err.Error(), "seed-receipt-unjoined") || !strings.Contains(err.Error(), receipt) {
+		t.Fatalf("restored West index did not report its missing seed witness: %v", err)
+	}
+	f.ports.retired[0] = []Entry{{Generation: seed, RunSequence: 52}}
 	f.tick()
 	if got := f.latest(); got.Kind != KindUpdate || got.Predecessor != "west-parent" || got.RunSequence != 53 {
 		t.Fatalf("after the retired seed record arrived, got %+v; want update from west-parent at sequence 53", got)

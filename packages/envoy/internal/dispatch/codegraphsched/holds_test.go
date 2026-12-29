@@ -2,6 +2,7 @@ package codegraphsched
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -35,8 +36,17 @@ func TestReplacementHoldScopeAndExpiry(t *testing.T) {
 			t.Fatalf("held pair was submitted: %s", job.Name)
 		}
 	}
-	if got := jobsOf(f.ports, KindList, ""); len(got) != 2 {
-		t.Fatalf("hold interrupted list publication: %+v", got)
+	var testRevisions, productionRevisions []int64
+	for _, job := range jobsOf(f.ports, KindList, "") {
+		if job.Test {
+			testRevisions = append(testRevisions, job.List.Revision)
+		} else {
+			productionRevisions = append(productionRevisions, job.List.Revision)
+		}
+	}
+	slices.Sort(testRevisions)
+	if !slices.Equal(testRevisions, []int64{1, 2}) || !slices.Equal(productionRevisions, []int64{1}) {
+		t.Fatalf("hold interrupted list publication: test revisions %v and production revisions %v", testRevisions, productionRevisions)
 	}
 	f.now = expiry
 	f.tick()
@@ -101,6 +111,7 @@ func TestReplacementHoldBlocksAnExistingUnsubmittedAttempt(t *testing.T) {
 	requireOK(t, f.scheduler().startDue(f.ctx, f.now))
 	attempts, err := f.scheduler().queuedAttempts(f.ctx, f.now)
 	requireOK(t, err)
+	attempts = slices.DeleteFunc(attempts, func(attempt attemptRow) bool { return !buildKind(attempt.request.Kind) })
 	if len(attempts) != 1 || attempts[0].request.Kind != KindFull {
 		t.Fatalf("need one pending attempt before arming the hold: %+v", attempts)
 	}
