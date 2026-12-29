@@ -389,19 +389,24 @@ jobs:
             printf 'A shared input of every target changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$shared")"
             printf '//...\n' > "$selected"
           else
+            bazel_bin=${BAZEL:-$(command -v bazel)}
+            base_hashes() {
+              local tree=$1
+              shift
+              "$@" generate-hashes --workspacePath "$tree" --bazelPath "$bazel_bin" \
+                --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
+                --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
+                --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
+            }
             if [[ -n ${LEGION_CI_COMPARISON:-} ]] && ci_comparison_matches &&
                ci_comparison_paths && ci_comparison_clean && [[ -s "$LEGION_CI_COMPARISON/rules" ]]; then
-              base_tree=$comparison_tree
-              bazel-diff() { ci_comparison_hash "$@"; }
-            else
+              base_hashes "$comparison_tree" ci_comparison_hash
+            fi
+            if [[ ! -s "$scratch/base.json" ]]; then
               if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then ci_comparison_close; fi
               git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
+              base_hashes "$base_tree" bazel-diff
             fi
-            bazel_bin=${BAZEL:-$(command -v bazel)}
-            bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
-              --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
-              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
-              --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
             bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
               --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
               --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \

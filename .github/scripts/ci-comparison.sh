@@ -80,10 +80,18 @@ if result.returncode:
         if records and records[-1].get("lastMessage") is True and finished == [7] and not external:
             raise SystemExit(7)
     code = result.returncode
-    raise SystemExit(1 if code == 7 else (128 - code if code < 0 else code))
-with rules.open() as stream:
-    if not graph_type(line for line in stream if line.strip()).tests():
-        raise SystemExit("the rule graph contains no runnable tests")
+    # Exit 75 belongs to a refused reuse, not a failed Bazel command.
+    if code == 75:
+        print("Bazel query exited 75", file=sys.stderr)
+    raise SystemExit(1 if code in (7, 75) else (128 - code if code < 0 else code))
+try:
+    with rules.open() as stream:
+        if not graph_type(line for line in stream if line.strip()).tests():
+            raise ValueError("the rule graph contains no runnable tests")
+except (ValueError, AttributeError, KeyError, TypeError) as error:
+    rules.unlink()
+    print(f"Cannot reuse the captured rule graph: {error}; run cold inventory.", file=sys.stderr)
+    raise SystemExit(75)
 '
   LEGION_CI_COMPARISON=$(mktemp -d "$RUNNER_TEMP/ci-comparison.XXXXXXXX") || return
   printf 'LEGION_CI_COMPARISON=%s\n' "$LEGION_CI_COMPARISON" >> "$GITHUB_ENV" || return
@@ -95,18 +103,82 @@ with rules.open() as stream:
   ci_comparison_clean || return 75
 }
 
+ci_comparison_force_stop() {
+  python3 -I - "$1" "$2" "$3" <<'PY'
+import os
+import re
+import select
+import signal
+import sys
+from pathlib import Path
+
+pid, stamp, output = sys.argv[1:]
+if not re.fullmatch(r"[1-9][0-9]*", pid) or int(pid) <= 1 or (stamp and not stamp.isdecimal()):
+    sys.exit("Cannot identify the comparison Bazel server")
+try:
+    # Open a handle to the process before checking its start time so PID reuse
+    # between the check and the signal cannot redirect the signal.
+    fd = os.pidfd_open(int(pid))
+    stat = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
+    if stat[0] == "Z" or (stamp and stat[19] != stamp):
+        sys.exit(0)
+    if not stamp:
+        # Bazel writes the PID before its start time. During that window the
+        # server's exact, private output-base argument identifies it instead.
+        arguments = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        if os.fsencode(f"--output_base={output}") not in arguments:
+            sys.exit("Cannot verify the comparison Bazel server during startup")
+    poller = select.poll()
+    poller.register(fd, select.POLLIN)
+    if poller.poll(250):
+        sys.exit(0)
+    signal.pidfd_send_signal(fd, signal.SIGKILL)
+except (ProcessLookupError, FileNotFoundError):
+    sys.exit(0)
+if not poller.poll(5000):
+    sys.exit(f"Bazel server {pid} did not exit after SIGKILL")
+print(f"::error::Bazel shutdown left the comparison server {pid} running; stopped it.", file=sys.stderr)
+sys.exit(75)
+PY
+}
+
 ci_comparison_close() {
+  local pid= stamp= status=0 reap_status=0 remove_status=0
   ci_comparison_stop_client
   ci_comparison_paths || return 0
   [[ -d $comparison_tree ]] || return 0
   if [[ -d $comparison_output ]]; then
-    (cd "$comparison_tree" && timeout --kill-after=1s 6s "$LEGION_TARGET_BAZEL" "--output_base=$comparison_output" shutdown) || return
+    if [[ -f $comparison_output/server/server.pid.txt ]]; then
+      pid=$(<"$comparison_output/server/server.pid.txt") || return
+      if [[ -f $comparison_output/server/server.starttime ]]; then
+        stamp=$(<"$comparison_output/server/server.starttime") || return
+      fi
+    fi
+    (cd "$comparison_tree" && timeout --kill-after=1s 6s "$LEGION_TARGET_BAZEL" "--output_base=$comparison_output" shutdown) || status=$?
+    if (( status != 0 )); then
+      printf '::error::Comparison Bazel shutdown exited %s.\n' "$status" >&2
+    fi
+    # Shutdown can return zero when the server is alive but unresponsive.
+    if [[ -z $pid && -f $comparison_output/server/server.pid.txt ]]; then
+      pid=$(<"$comparison_output/server/server.pid.txt") || return
+    fi
+    if [[ -n $pid ]]; then
+      ci_comparison_force_stop "$pid" "$stamp" "$comparison_output" || reap_status=$?
+      case $reap_status in
+        0) ;;
+        75) if (( status == 0 )); then status=1; fi ;;
+        *) return "$(( status != 0 ? status : reap_status ))" ;;
+      esac
+    elif (( status != 0 )); then
+      return "$status"
+    fi
   fi
-  git -C "$GITHUB_WORKSPACE" worktree remove --force "$comparison_tree"
+  git -C "$GITHUB_WORKSPACE" worktree remove --force "$comparison_tree" || remove_status=$?
+  return "$(( status != 0 ? status : remove_status ))"
 }
 
 ci_comparison_hash() {
-  local arg status=0 close_status=0
+  local arg status=0 close_status=0 validation=0 hashes=${@: -1}
   local -a args=()
   [[ ${1:-} == generate-hashes && ${2:-} == --workspacePath && ${3:-} == "$comparison_tree" ]] || exit 1
   for arg in "$@"; do
@@ -120,7 +192,32 @@ ci_comparison_hash() {
   ci_comparison_close || close_status=$?
   if (( status != 0 )); then exit "$status"; fi
   if (( close_status != 0 )); then exit "$close_status"; fi
-  unset -f bazel-diff
+  python3 -I - "$hashes" <<'PY' || validation=$?
+import json
+import re
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        document = json.load(stream)
+except (FileNotFoundError, ValueError):
+    sys.exit(75)
+hashes = document.get("hashes") if isinstance(document, dict) else None
+# Bazel-diff's generate-hashes writes [kind#]<digest>~<direct digest>.
+target_hash = re.compile(r"(?:[^#]+#)?[0-9a-f]{64}~[0-9a-f]{64}")
+if not isinstance(hashes, dict) or not hashes or any(
+    not isinstance(value, str) or not target_hash.fullmatch(value) for value in hashes.values()
+):
+    sys.exit(75)
+PY
+  case $validation in
+    0) ;;
+    75)
+      printf '::warning::Warm comparison wrote no usable base hashes; hash the base in batch mode.\n' >&2
+      rm -f -- "$hashes"
+      ;;
+    *) return "$validation" ;;
+  esac
 }
 
 ci_comparison_on_exit() {
