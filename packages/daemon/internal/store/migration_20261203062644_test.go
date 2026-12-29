@@ -70,6 +70,7 @@ func TestMigrationPlanStepTogether(t *testing.T) {
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the mark of a step that runs together: %v", err)
 	}
+	restorePositionalStorage(t, st)
 	if got := rowsAsText(t, st, planStepsStand); !slices.Equal(got, standsBefore) {
 		t.Fatalf("the steps after the migration stand %v, want %v, where they stood", got, standsBefore)
 	}
@@ -118,6 +119,7 @@ func TestMigrationPlanStepTogether(t *testing.T) {
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate again after the way back: %v", err)
 	}
+	restorePositionalStorage(t, st)
 	if got, want := rowsAsText(t, st, planStepsJoined), append(slices.Clone(notJoined), "c 1 together false", "c 2 together false"); !slices.Equal(got, want) {
 		t.Fatalf("the steps after the roll forward read %v, want %v: the way back drops what the release before neither writes nor reads", got, want)
 	}

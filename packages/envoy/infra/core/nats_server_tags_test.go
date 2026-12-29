@@ -111,11 +111,7 @@ func authorizationRequestTags(t *testing.T, private bool, step natslayout.Step) 
 	opts, err := natsserver.ProcessConfigFile(configPath)
 	require.NoError(t, err)
 	opts.NoSigs, opts.Host, opts.Port = true, "127.0.0.1", natsserver.RANDOM_PORT
-	server, err := natsserver.NewServer(opts)
-	require.NoError(t, err)
-	go server.Start()
-	t.Cleanup(server.Shutdown)
-	require.True(t, server.ReadyForConnections(10*time.Second), "nats-server did not start")
+	server, _ := testnats.StartOptions(t, opts)
 
 	service, err := testnats.ConnectSeed(t, server.ClientURL(), serviceSeed)
 	require.NoError(t, err, "the auth service's user, in auth_users, connects without a callout")
