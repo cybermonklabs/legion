@@ -364,7 +364,22 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, dropKeyedAnswerKey{}, &dropsAnswer)
 		runs = context.WithValue(runs, readCheckPassedKey{}, &readChecked)
-		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
+		if mounted.Method == http.MethodPost && mounted.Pattern == "/api/v2/priorities" {
+			tag, err := s.deps.Store.Pool.Exec(store.WithoutBeforeCommit(runs), `
+				update request_keys set committed_at = coalesce(committed_at, now())
+				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
+			`, claim.login, claim.key, claim.attempt, claim.createdAt)
+			if err == nil && tag.RowsAffected() != 1 {
+				err = errRequestKeyTakenOver
+			}
+			if err != nil {
+				s.writeHandlerError(answer, r.WithContext(runs), fmt.Errorf("commit the request-key marker before the business transaction: %w", err))
+				answer.deliver()
+				return
+			}
+		} else {
+			runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
+		}
 		if prepared.inspectErr != nil {
 			s.writeHandlerError(answer, r.WithContext(runs), prepared.inspectErr)
 		} else {
