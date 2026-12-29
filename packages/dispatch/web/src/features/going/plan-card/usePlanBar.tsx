@@ -180,6 +180,25 @@ function notKeptWords(notKept: readonly NotKept[]): string | undefined {
   return `Not kept: ${said.join("; ")}.`;
 }
 
+function showNewest(view: HTMLElement): void {
+  const turn = view.querySelector<HTMLElement>("[data-plan-turn]");
+  if (turn === null) return;
+  view.scrollTop += turn.getBoundingClientRect().top - view.getBoundingClientRect().top;
+}
+
+function newestInView(view: HTMLElement): boolean {
+  const plan = view.querySelector<HTMLElement>("[data-plan-now]");
+  if (plan === null) return false;
+  const shown = view.getBoundingClientRect();
+  const foot = plan.querySelector<HTMLElement>("[data-plan-foot]")?.getBoundingClientRect();
+  const bottom = foot === undefined ? shown.bottom : Math.min(shown.bottom, foot.top);
+  return [...plan.querySelectorAll<HTMLElement>("[data-plan-row]")].some((row) => {
+    const at = row.getBoundingClientRect();
+    const whole = at.bottom <= bottom || at.height > bottom - shown.top;
+    return at.top >= shown.top && at.top < bottom + 1 && whole;
+  });
+}
+
 function undoOpenOf(live: Run): boolean {
   return live.phase === "result" && live.run?.undoable === true && live.local.undo === undefined;
 }
@@ -274,7 +293,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   useEffect(() => {
     if (phase !== "review" || planKey === undefined || firstShown.current === planKey) return;
     firstShown.current = planKey;
-    if (viewRef.current !== null) viewRef.current.scrollTop = 0;
+    if (viewRef.current !== null) showNewest(viewRef.current);
   }, [phase, planKey]);
   const lastPhase = useRef(phase);
   useEffect(() => {
@@ -447,7 +466,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       event.preventDefault();
       if (event.repeat) return true;
       const said = draft.trim();
+      const view = viewRef.current;
       if (said !== "") followUp(said);
+      else if (phase === "review" && view !== null && !newestInView(view)) showNewest(view);
       else if (phase === "review") approve();
     } else if (event.key === "Escape" && phase === "working" && draft === "" && !unread) {
       event.preventDefault();

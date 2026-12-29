@@ -811,9 +811,11 @@ function PlanFoot({
 
 export function PlanList({
   model,
+  now = false,
   plan,
 }: {
   readonly model: RunModel;
+  readonly now?: boolean;
   readonly plan: ChangePlan;
 }): ReactNode {
   const rows = plan.rows ?? [];
@@ -852,6 +854,7 @@ export function PlanList({
     <section
       aria-label="Plan"
       className={`rounded-md border ${borderDefault}`}
+      data-plan-now={now ? "" : undefined}
       onKeyDown={onKeyDown}
     >
       <header
@@ -953,7 +956,13 @@ function Steps({ model }: { readonly model: RunModel }): ReactNode {
   );
 }
 
-function RequestHeading({ words }: { readonly words: string }): ReactNode {
+function RequestHeading({
+  now = false,
+  words,
+}: {
+  readonly now?: boolean;
+  readonly words: string;
+}): ReactNode {
   const [whole, setWhole] = useState(false);
   const [cut, setCut] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -968,7 +977,7 @@ function RequestHeading({ words }: { readonly words: string }): ReactNode {
     return () => watch.disconnect();
   }, [words]);
   return (
-    <div className="relative shrink-0">
+    <div className="relative shrink-0" data-plan-turn={now ? "" : undefined}>
       <h2
         className={`whitespace-pre-line break-words text-sm ${whole ? "" : "line-clamp-4"} ${textPrimaryOnSurface}`}
         ref={heading}
@@ -1022,7 +1031,7 @@ export function RunView({
       ref={viewRef}
     >
       {earlier}
-      <RequestHeading words={model.words} />
+      <RequestHeading now words={model.words} />
       <Steps model={model} />
       {model.carried === undefined ? null : (
         <p className={`text-sm ${inlineWarningText}`} data-plan-carried="">
@@ -1033,7 +1042,7 @@ export function RunView({
       phase === "working" ||
       phase === "question" ||
       phase === "failure" ? null : (
-        <PlanList model={model} plan={plan} />
+        <PlanList model={model} now plan={plan} />
       )}
       {phase === "question" && model.reply !== undefined ? (
         <div className="flex min-w-0 items-start gap-2">
