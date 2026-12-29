@@ -1,7 +1,9 @@
+import { Button, PaletteScope } from "@legion/design/ui";
 import type { ComponentProps, ComponentPropsWithoutRef, ReactNode } from "react";
 
+import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
+import { useTooltips } from "../../components/tooltips";
 import { DISCARD_LABEL } from "./write-words";
 
 export function KeptWriteNotice({
@@ -19,15 +21,18 @@ export function KeptWriteNotice({
   readonly onRetry?: () => void;
   readonly retrying?: boolean;
 }): ReactNode {
+  const tooltips = useTooltips();
   return (
     <div
       className={`${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3`}
       {...line}
     >
       <QueryError alert={alert} message={message} onRetry={onRetry} retrying={retrying} />
-      <RefusableButton look="secondary-compact" onPress={onDiscard} refusal={null}>
-        {DISCARD_LABEL}
-      </RefusableButton>
+      <PaletteScope name={tooltips ? null : "page"}>
+        <Button onClick={heldPress(false, onDiscard).onClick} variant="secondary-compact">
+          {DISCARD_LABEL}
+        </Button>
+      </PaletteScope>
     </div>
   );
 }
