@@ -127,11 +127,26 @@ test.each([
   expect(readTuples(reads)).toEqual([[name, "skill-uri", "unknown", "reader-not-supported"]]);
 });
 
+test("an empty local native read leaves the guide and unrelated offer unknown", () => {
+  const reads = parseSkillLoads({
+    ...catCall,
+    tool: "read",
+    command: '{"path":"/sample/zephyr/SKILL.md"}',
+    exit_code: null,
+    resultKind: "empty-read",
+  });
+  expect(readTuples(reads)).toEqual([["zephyr", "file-path", "unknown", "result-missing"]]);
+  expect(unmatchedSkillOffers(["unrelated-example"], reads)).toEqual([
+    { name: "unrelated-example", state: "unknown" },
+  ]);
+});
+
 test("proof-backed direct file read keeps a complete raw result", () => {
   const reads = parseSkillLoads({
     ...catCall,
     tool: "read",
     command: '{"path":"/sample/zephyr/SKILL.md:raw"}',
+    exit_code: null,
   });
   expect(reads).toEqual([
     {
@@ -141,6 +156,9 @@ test("proof-backed direct file read keeps a complete raw result", () => {
       state: "loaded",
       reason: null,
     },
+  ]);
+  expect(unmatchedSkillOffers(["unrelated-example"], reads)).toEqual([
+    { name: "unrelated-example", state: "not_observed" },
   ]);
 });
 

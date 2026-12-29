@@ -34,8 +34,8 @@ A resource can return the same `[Skill file: ...]` line and body as a guide.
 With that capture, a complete URI result stays Unknown with `reader-not-supported`.
 Activity keeps a plausible two-segment attempt even when the result text looks like a companion.
 A recorded tool error can establish Failed for a standalone URI.
-An empty-file notice or a file banner with no body gives `result-missing`.
 
+A native `read` result that contains only an empty-file notice or a file banner with no body gives Unknown with `result-missing` for URI reads and local paths.
 A matched whole result for an explicit local `SKILL.md` path can establish Loaded.
 The `:raw` selector changes the output format and still allows a whole file read.
 A native directory listing at such a path stays Unknown with `reader-not-supported`.
