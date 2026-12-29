@@ -112,6 +112,31 @@ func TestPlanDocumentWritesRequireTheCurrentPlanHolder(t *testing.T) {
 	})
 }
 
+func (rig taskWorkflowRig) class(name string, caller tourCaller) credentialClass {
+	return credentialClass{name: name, request: func(t *testing.T, method, path string, body any) *http.Request {
+		return rig.request(t, apiRoute{routeRow: routeRow{Method: method, Pattern: path}}, tourRequest{As: caller, Body: body}, "")
+	}}
+}
+
+// judgedStep judges one request of a route whose path names target alone, and then sends it.
+func (rig taskWorkflowRig) judgedStep(t *testing.T, as credentialClass, route, target string, body map[string]any) (capabilityStepForTest, callResult) {
+	t.Helper()
+	method, pattern, _ := strings.Cut(route, " ")
+	wildcard := PatternWildcards(pattern)[0]
+	step := plannedStep{route: routeMountedAt(rig.served.capabilityRoutes, method, pattern),
+		path: strings.ReplaceAll(pattern, "{"+wildcard+"}", target), values: stepPath{wildcard: target}}
+	if body != nil {
+		var err error
+		if step.body, err = json.Marshal(body); err != nil {
+			t.Fatalf("encode the body of %s: %v", route, err)
+		}
+	}
+	twin := &brokerTokenRig{handler: rig.handler, database: rig.database, served: rig.served}
+	judged := directStepAdvice(t, twin, as, step).step
+	answered := serveRawPairCall(t, twin, as, step)
+	return *judged, callResult{status: answered.status, code: answered.code, body: answered.body}
+}
+
 // TestAWriteOfAHeldPlanIsJudgedAsItsCall: once a team holds an issue's plan, the check of a write
 // to its plan documents answers each writer as the call does. A team of another issue holds the
 // source's plan, so its writes wait for the lock of that issue; the plan of its own issue needs none.
@@ -150,36 +175,18 @@ func TestAWriteOfAHeldPlanIsJudgedAsItsCall(t *testing.T) {
 	wantStatus(t, "take the source plan", source.call(t, http.MethodPost, "/tasks/@plan/take", holder.daemon,
 		outsideTaskTakeBody(holder.issue.Key, team, workflow.PlanCustody.ReadinessRevision, "acme/source", "planner")), http.StatusOK)
 
-	class := func(name string, caller tourCaller) credentialClass {
-		return credentialClass{name: name, request: func(t *testing.T, method, path string, body any) *http.Request {
-			return source.request(t, apiRoute{routeRow: routeRow{Method: method, Pattern: path}}, tourRequest{As: caller, Body: body}, "")
-		}}
-	}
-	person, architect := class("a person", tourPerson("alice")), class("the holder's architect", holder.worker(t, "session-architect"))
-	twin := &brokerTokenRig{handler: source.handler, database: source.database, served: source.served}
+	person, architect := source.class("a person", tourPerson("alice")), source.class("the holder's architect", holder.worker(t, "session-architect"))
 	judged := func(name string, as credentialClass, route, target string, body map[string]any, want matrixWant, taken bool) {
 		t.Helper()
-		method, pattern, _ := strings.Cut(route, " ")
-		wildcard := PatternWildcards(pattern)[0]
-		step := plannedStep{route: routeMountedAt(source.served.capabilityRoutes, method, pattern),
-			path: strings.ReplaceAll(pattern, "{"+wildcard+"}", target), values: stepPath{wildcard: target}}
-		if body != nil {
-			var err error
-			if step.body, err = json.Marshal(body); err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-		}
-		advice := directStepAdvice(t, twin, as, step).step
-		answered := serveRawPairCall(t, twin, as, step)
-		call := callResult{status: answered.status, code: answered.code, body: answered.body}
-		if advice.Verdict != want.verdict || advice.Reason != want.reason || advice.Code != want.code {
-			t.Errorf("%s by %s: the step is %+v, want %s; its call answered %d %s", name, as.name, advice, want, call.status, call.body)
+		step, call := source.judgedStep(t, as, route, target, body)
+		if step.Verdict != want.verdict || step.Reason != want.reason || step.Code != want.code {
+			t.Errorf("%s by %s: the step is %+v, want %s; its call answered %d %s", name, as.name, step, want, call.status, call.body)
 			return
 		}
 		if took := call.status >= http.StatusOK && call.status < http.StatusMultipleChoices; took != taken {
 			t.Errorf("%s by %s: the call answered %d %s, want it taken: %t", name, as.name, call.status, call.body, taken)
 		}
-		requireStepAsCall(t, name+" by "+as.name, *advice, call, want)
+		requireStepAsCall(t, name+" by "+as.name, step, call, want)
 	}
 	const (
 		editRoute, uploadRoute  = "POST /api/v2/artifacts/{id}/edits", "POST /api/v2/issues/{key}/artifacts"

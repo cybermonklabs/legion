@@ -6,6 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestAReopenThatReadsWhatANewerBuildWroteIsDecidedAtTheCall(t *testing.T) {
@@ -51,5 +55,38 @@ func TestAReopenThatReadsWhatANewerBuildWroteIsDecidedAtTheCall(t *testing.T) {
 			t.Errorf("%s: the check answered %+v, want %s", row.name, step, row.want)
 		}
 		requireStepAsCall(t, row.name, step, rig.makeCall(t, session, "dispatch_issue_update", callArguments(targets, policy), nil), row.want)
+	}
+}
+
+func TestAnApprovalBesideAPlanThatANewerBuildWroteIsDecidedAtTheCall(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		newer bool
+		want  matrixWant
+	}{
+		{name: "a plan that a newer build wrote", newer: true, want: wantRuleAtCallAnswering("DOC_NEWER_CONTENT", http.StatusConflict)},
+		{name: "a plan that this build wrote", want: wantAllowed()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			seedExec(t, rig.database, "the spec's approval gate", `update projects set gated_steps = $2 where key = $1`,
+				legionProjectOf(rig.issue.Key), []string{model.GatedStepSpec})
+			plan := uploadIssueDocument(t, rig.handler, rig.issue.Key, "workflow.md", "The selected plan.\n\n:::plan_task{#work}\nCarry out the work.\n:::\n")
+			notes := uploadIssueDocument(t, rig.handler, rig.issue.Key, "notes.md", "Notes that a person approves.")
+			wantStatus(t, "select the plan", rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon,
+				map[string]any{"source": "owner", "artifact_id": plan.ID, "version": 1, "generation": 1,
+					"tasks": []map[string]any{graphTask("work")}}), http.StatusOK)
+			if row.newer {
+				seedExec(t, rig.database, "the plan as a newer build wrote it", `update artifact_versions set markdown = markdown || $2 where artifact_id = $1 and number = 1`,
+					plan.ID, declaredNewerElement)
+			}
+			step, call := rig.judgedStep(t, rig.class("a session", rig.worker(t, "session-asks")), "POST /api/v2/artifacts/{id}/approval-requests", notes.ID,
+				map[string]any{"summary": "The notes are ready."})
+			if step.Verdict != row.want.verdict || step.Reason != row.want.reason || step.Code != row.want.code {
+				t.Fatalf("the step is %+v, want %s; its call answered %d %s", step, row.want, call.status, call.body)
+			}
+			requireStepAsCall(t, row.name, step, call, row.want)
+		})
 	}
 }

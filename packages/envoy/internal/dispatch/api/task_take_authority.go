@@ -710,6 +710,29 @@ func advanceCitedTaskApprovalBasis(ctx context.Context, tx pgx.Tx, plan *workflo
 	return workflowstore.TaskReadinessChanged(ctx, tx, plan, affected)
 }
 
+func judgeTaskSpecCitations(ctx context.Context, q queryer, approved model.Artifact) (*ruleAtCall, error) {
+	if approved.IssueKey == nil {
+		return nil, nil
+	}
+	plan, err := workflowstore.NewestPlan(ctx, q, *approved.IssueKey)
+	if err != nil || !plan.TaskForm() || plan.Document == nil {
+		return nil, err
+	}
+	if _, err = readTaskSpecCitations(ctx, q, *plan.Document); err == nil {
+		return nil, nil
+	}
+	code, unreadable := documentErrorCode(err)
+	var refusal *apiError
+	if errors.As(err, &refusal) {
+		code, unreadable = refusal.code, true
+	}
+	if !unreadable {
+		return nil, err
+	}
+	return ruleAtCallOf(code, "an approval that changes which tasks of the issue are ready reads the requirements that its selected plan names, "+
+		"and this build of Dispatch cannot read them"), nil
+}
+
 func tryTaskApprovalDocuments(ctx context.Context, tx pgx.Tx, issue string) (map[string]string, bool, error) {
 	probe, err := tx.Begin(ctx)
 	if err != nil {
