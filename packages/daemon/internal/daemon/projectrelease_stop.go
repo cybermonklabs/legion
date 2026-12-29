@@ -590,7 +590,7 @@ func (w *workflowRuntime) taskBootStarts(ctx context.Context, issue string) (map
 		// is read as Dispatch holds it after that open: ready to take unless its attempt has its report. One
 		// the boot left closed, its custody lost, stays as Dispatch shows it.
 		if slot.ClosedAt == nil || slot.Attempt == "" || slot.Cancelled || team == "" || slot.TeamRun != team ||
-			!w.closedByProjectRelease(issue, slot, slot.ReleaseID) || w.releaseStopped.closedForGood(slot.ReleaseID) {
+			!w.closedByProjectRelease(issue, slot, slot.ReleaseID) {
 			continue
 		}
 		closed, found := taskAttemptOf(snapshot, slot.Attempt)
