@@ -26,6 +26,8 @@ const (
 	answeringChars   = 800
 )
 
+const unsafeRefusal = "it holds an image, HTML, or a link or an address that no item and none of the person's words give."
+
 // BlockRefusal is a block the server would not draw, with its reason.
 type BlockRefusal struct{ Reason string }
 
@@ -114,14 +116,19 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 		return Outcome{}, err
 	}
 	refusal := ""
+	link := a.linker()
 	for range 2 {
-		stream := &streamer{ctx: ctx, run: a.run, link: a.linker()}
+		stream := &streamer{ctx: ctx, run: a.run, link: link}
 		written, err := a.run.Write(ctx, rules, a.input(refusal), stream.add)
 		if err != nil {
 			return Outcome{}, err
 		}
-		final := strings.TrimSpace(a.linker().all(written))
-		if refusal = a.check(final); refusal == "" {
+		final, safe := link.all(written)
+		final = strings.TrimSpace(final)
+		if refusal = unsafeRefusal; safe {
+			refusal = a.check(final)
+		}
+		if refusal == "" {
 			stream.written.Reset()
 			stream.written.WriteString(written)
 			if err := stream.flush(true); err != nil {
@@ -135,7 +142,10 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 			}
 		}
 	}
-	fallback := a.fallback()
+	fallback, safe := link.all(a.fallback())
+	if !safe {
+		fallback = NoAnswer + "."
+	}
 	if err := a.run.Show(ctx, FrameText, TextData{Text: fallback}); err != nil {
 		return Outcome{}, err
 	}
@@ -226,11 +236,14 @@ func (a *answer) fallback() string {
 	return b.String()
 }
 
+var inlineMarks = strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "(", `\(`, ")", `\)`, "!", `\!`, "<", `\<`, ">", `\>`,
+	"*", `\*`, "_", `\_`, "`", "\\`", "~", `\~`)
+
 func linkWords(item Item) string {
 	if item.Kind == "issue" {
 		return item.ID
 	}
-	return item.Title
+	return inlineMarks.Replace(item.Title)
 }
 
 var (
@@ -281,7 +294,8 @@ type streamer struct {
 	link     *linker
 	written  strings.Builder
 	shown    string
-	lastSent time.Time
+	lastRead time.Time
+	readLen  int
 	sent     bool
 }
 
@@ -292,10 +306,16 @@ func (s *streamer) add(piece string) error {
 
 func (s *streamer) flush(done bool) error {
 	text := s.written.String()
-	stable := s.link.all(text[:s.link.holdFrom(text)])
-	if done {
-		stable = s.link.all(text)
-	} else if mayOpenNoAnswer(stable) {
+	if !done && s.sent && len(text)-s.readLen < flushChars && time.Since(s.lastRead) < flushEvery {
+		return nil
+	}
+	s.readLen, s.lastRead = len(text), time.Now()
+	held := text
+	if !done {
+		held = text[:s.link.holdFrom(text)]
+	}
+	stable, safe := s.link.all(held)
+	if !safe || !done && mayOpenNoAnswer(stable) {
 		return nil
 	}
 	if !strings.HasPrefix(stable, s.shown) {
@@ -308,13 +328,13 @@ func (s *streamer) flush(done bool) error {
 		s.shown = ""
 	}
 	fresh := stable[len(s.shown):]
-	if fresh == "" || (!done && len(fresh) < flushChars && time.Since(s.lastSent) < flushEvery) {
+	if fresh == "" {
 		return nil
 	}
 	if err := s.run.Show(s.ctx, FrameText, TextData{Text: fresh}); err != nil {
 		return err
 	}
-	s.shown, s.lastSent, s.sent = stable, time.Now(), true
+	s.shown, s.sent = stable, true
 	return nil
 }
 
@@ -328,6 +348,7 @@ type linker struct {
 	refs     map[string]string
 	hrefs    map[string]bool
 	sessions []sessionName
+	seen     addresses
 }
 
 type sessionName struct {
@@ -339,14 +360,20 @@ var titleKey = regexp.MustCompile(text.IssueKeyShape)
 
 func (a *answer) linker() *linker {
 	l := &linker{refs: map[string]string{}, hrefs: map[string]bool{}}
+	sources := append([]string{a.request.Words}, a.facts...)
+	for _, turn := range a.request.Earlier {
+		sources = append(sources, turn.Words, turn.Answer)
+	}
 	for _, cited := range a.cites {
 		l.refs[cited.ref] = cited.Href
 		l.hrefs[cited.Href] = true
+		sources = append(sources, cited.text)
 		if cited.Kind == "session" {
 			l.sessions = append(l.sessions, sessionName{title: cited.Title, href: cited.Href, written: titleWritten(cited.Title)})
 		}
 	}
 	slices.SortStableFunc(l.sessions, func(a, b sessionName) int { return len(b.title) - len(a.title) })
+	l.seen = seenAddresses(sources)
 	return l
 }
 
@@ -381,32 +408,10 @@ func (l *linker) sessionNames(text string) string {
 	return text
 }
 
-var (
-	markdownLink = regexp.MustCompile(`(!?)\[([^\[\]\n]*)\]\(([^()\s]*)\)`)
-	htmlTag      = regexp.MustCompile(`<(?:/?[A-Za-z][^<>\n]*|[a-z][a-z0-9+.-]*:[^<>\s]*)>`)
-)
+var markdownLink = regexp.MustCompile(`(!?)\[([^\[\]\n]*)\]\(([^()\s]*)\)`)
 
-func (l *linker) all(text string) string {
-	linked := markdownLink.ReplaceAllStringFunc(l.sessionNames(text), func(found string) string {
-		parts := markdownLink.FindStringSubmatch(found)
-		image, words, target := parts[1] == "!", parts[2], parts[3]
-		if image {
-			return words
-		}
-		if href, known := l.refs[target]; known {
-			return "[" + words + "](" + href + ")"
-		}
-		if l.hrefs[target] {
-			return found
-		}
-		return words
-	})
-	return htmlTag.ReplaceAllStringFunc(linked, func(tag string) string {
-		if strings.Contains(tag, ":") && !strings.ContainsAny(tag, " =") {
-			return strings.Trim(tag, "<>")
-		}
-		return ""
-	})
+func (l *linker) all(text string) (string, bool) {
+	return l.clean(l.sessionNames(text))
 }
 
 func (l *linker) holdFrom(text string) int {
@@ -423,6 +428,7 @@ func (l *linker) holdFrom(text string) int {
 	if strings.HasSuffix(text, "!") {
 		hold = min(hold, len(text)-1)
 	}
+	hold = min(hold, strings.LastIndexAny(text, " \t\n")+1)
 	return min(hold, l.titleFrom(text[:hold]))
 }
 

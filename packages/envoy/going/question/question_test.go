@@ -457,10 +457,11 @@ func TestTheStreamHoldsBackALinkUntilTheServerCanResolveIt(t *testing.T) {
 		{"see [FERRY-7]", "see "},
 		{"see ![a", "see "},
 		{"see <b", "see "},
-		{"see [FERRY-7](1) now", "see [FERRY-7](dispatch://FERRY-7) now"},
-		{"see [a] and more", "see [a] and more"},
+		{"see [FERRY-7](1) now", "see [FERRY-7](dispatch://FERRY-7) "},
+		{"see [a] and more", "see [a] and "},
+		{"see https://evil.example/a", "see "},
 	} {
-		if got := l.all(row.written[:l.holdFrom(row.written)]); got != row.shown {
+		if got, _ := l.all(row.written[:l.holdFrom(row.written)]); got != row.shown {
 			t.Errorf("%q streams as %q, want %q", row.written, got, row.shown)
 		}
 	}
