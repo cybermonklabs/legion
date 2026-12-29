@@ -622,6 +622,7 @@ A row stops, kills and starts one process through its stack's control: `stopProc
 The control server closes no idle connection: after a stall of the machine it would find its limit passed, and close the connection before it read the request that waited there.
 While a process is stopped, the proxy sends every request and websocket meant for it to the one still serving, as a load balancer does for a pod that has gone.
 `startProcess` can start a process on another web dist (the `/start` body's `webDist`) or on another envoy-dispatch (its `binary`, which run-server.sh runs as `DISPATCH_E2E_SERVER_BIN`), each an absolute path.
+The one-server harness refuses a `binary` override before stopping its server; ordinary stop/start still uses the original binary.
 It can also start a process with its own `settleDelayMs`, a whole number of milliseconds from 1 to 9223372036854 (the longest whole-millisecond Go duration).
 The harness passes it to run-server.sh as `DISPATCH_TEST_SETTLE_DELAY`, overriding the run's delay (250ms by default), so a row can keep that process's settlement from storing what its rooms hold: with `holdPersistenceOn` (`e2e/process-hooks.ts`), a long delay keeps that process's updates unstored.
 That holds only while a page stays connected to the room: when the room's last page leaves, the server runs the room's armed settlement at once (`settleLastPeer`, which `packages/envoy/internal/dispatch/docs/service.go` sets as ygo's `OnLastPeer` and `websocket.go` defines), whatever the hold and the delay say.
@@ -692,14 +693,21 @@ DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
 That build must be `legion-envoy-v56.2.3` or later, the rollback floor, and `build-dispatch-build.sh` builds no earlier release.
 It serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
-A build from before the Go tag `testhooks` mounts its hooks and takes the `DISPATCH_TEST_*` settings, but for `DISPATCH_TEST_RUM_INTAKE_ORIGIN`, only with `DISPATCH_TEST_HOOKS=1`.
-`run-server.sh` reads each server's `settings` once and gives it `DISPATCH_TEST_HOOKS=1` and each `DISPATCH_TEST_*` setting it lists: such an earlier build and `dispatchd-test` list them, and a release's production build lists none and starts with none.
-The RUM fixture and the fake model are given whole only to a server that lists their own setting (`DISPATCH_TEST_RUM_INTAKE_ORIGIN`, `DISPATCH_TEST_MODEL_URL`), so a production build neither sends RUM batches to Datadog nor fails the model's preflight.
-A production build has no hook that quiets its document rooms, so a reset of its database under it is not safe.
-`acceptance/release-smoke.sh` therefore sets `DISPATCH_E2E_NO_TEST_HOOKS=1`, with which each reset stops the servers, empties the database and starts them again.
-The IAP pair's server is the `cmd/dispatch` test binary, which is not asked and takes every setting.
-`dispatchd-test` takes `DISPATCH_TEST_HOOKS` and ignores it.
-When the last pin to a build from before the tag moves to a tagged build, remove the setting from the launchers and remove its row from `dispatchd-test`'s settings table.
+A server whose hooks still depend on `DISPATCH_TEST_HOOKS=1` needs that switch whether or not its build has the Go tag `testhooks`.
+`run-server.sh` reads each server's `settings` once and passes only the `DISPATCH_TEST_*` settings it lists, including that switch where listed.
+A build whose settings list contains no test-hook settings starts with none.
+Only the known exit-2 unknown-`settings` response permits the older runtime-hook fallback; other probe failures stop the launcher with their diagnostic.
+The IAP pair uses the `cmd/dispatch` test executable, which is not asked and takes every setting.
+Keep the runtime switch while any supported pin requires it; the Go tag alone does not establish that it can be removed.
+The RUM fixture and generated fake model groups are passed whole only when the server lists their override (`DISPATCH_TEST_RUM_INTAKE_ORIGIN` or `DISPATCH_TEST_MODEL_URL`).
+Without the model override, all generated stand-in-dependent fields are omitted together, while a complete caller-owned Rewrite model group is preserved.
+A server without `DISPATCH_TEST_EMBEDDER_OFF` needs an explicit safe embedder mode before serving: `DISPATCH_E2E_EMBEDDER=1` with dev sign-in, or `DISPATCH_E2E_EMBEDDER=fake` with its local stand-in.
+The launcher refuses any other such launch, rather than letting ambient AWS credentials reach a paid embedder.
+`DISPATCH_E2E_NO_TEST_HOOKS=1` selects reset by stopping the servers, emptying the database and starting them again, preserving their held ports and signing key.
+`acceptance/release-smoke.sh` selects this mode for a server without the document-quiesce hook.
+Managed listener rows pass their reset expectation to the launcher, which refuses a hooks reset expectation when the binary lists no test-hook settings.
+A standalone `run-server.sh` launch has no managed reset expectation unless the caller supplies one.
+Do not reset a database under a running server without quiescing its document rooms; a missing quiesce hook is not a successful quiesce.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
 The Bazel release comparisons preload the compiled Chromium network shim.
