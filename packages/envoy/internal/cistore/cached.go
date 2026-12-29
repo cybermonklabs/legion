@@ -27,16 +27,17 @@ type cachedRecord struct {
 	waiting          bool
 	rerun            bool
 	stopped          bool
+	owesCensus       bool
+	owesMembership   bool
 	snapshot         [sha256.Size]byte
 }
 
 func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
-	snapshot := st.snapshot()
-	ready := readyButSuites(st)
-	var gaps []suiteGap
-	if ready {
-		gaps = suiteGaps(st, verdictApp)
-	}
+	runs := currentRuns(st)
+	snapshot := st.snapshotOf(runs)
+	runs = observedRuns(st, runs)
+	gaps := membershipGaps(st, runs, verdictApp)
+	ready := readyWithRuns(st, runs)
 	return cachedRecord{
 		CIHead:           st.head(),
 		Revision:         revision,
@@ -52,9 +53,11 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		VerifyHeldStream: st.VerifyHeldStream,
 		VerifyHeldAt:     st.VerifyHeldAt,
 		ready:            ready && len(gaps) == 0,
-		waiting:          waitsOnAnEnd(st) && st.Webhook,
-		rerun:            len(shortReruns(gaps)) > 0 && st.Webhook,
+		waiting:          waitsWithRuns(st, runs) && st.Webhook,
+		rerun:            ready && len(gaps) > 0 && st.Webhook && len(shortReruns(gapsOf(st, suiteRuns(st, verdictApp)))) > 0,
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
+		owesCensus:       st.Webhook && !st.holdsEveryRun() && !st.Overflowed,
+		owesMembership:   !st.SettledEmitted && !st.Overflowed && len(gaps) > 0,
 		snapshot:         snapshot,
 	}
 }
@@ -76,14 +79,15 @@ func decodeRecord(entry kvwatch.Entry, verdictApp string) (cachedRecord, bool, e
 }
 
 func waitsOnAnEnd(st State) bool {
+	return waitsWithRuns(st, observedRuns(st, currentRuns(st)))
+}
+
+func waitsWithRuns(st State, runs []projectedRun) bool {
 	if st.Overflowed {
 		return false
 	}
-	for _, check := range st.Checks {
-		switch classify(check) {
-		case catRunning, catQueued:
-			return true
-		}
+	if waitsOnRun(runs) {
+		return true
 	}
 	for _, suite := range st.Suites {
 		if suiteHolds(suite) {

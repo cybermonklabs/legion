@@ -2963,7 +2963,8 @@ tells nothing: that completion decides the issue.
   dropped settlements since: each remembers in memory what it logged.
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
-    names each check run that has not finished, `suites` names each check suite that holds it,
+    names each check run that has not finished and holds the record, which a job of an earlier
+    attempt whose end was lost does not, `suites` names each check suite that holds it,
     with its App: a suite not completed that is GitHub Actions' or whose App the record does not
     know, or a GitHub Actions suite of a workflow run waiting for a person to approve it (a fork's
     pull request from a first-time contributor), which GitHub reports completed with
@@ -2971,11 +2972,10 @@ tells nothing: that completion decides the issue.
     `status=waiting conclusion=action_required` until the approved runs are read; the same suite
     listing its pull request, as a bot's review wait on a head in the pull request's own
     repository, holds nothing. `overflowed`, `no_run_id`, `legacy`
-    and `claimed` name the other holds. It is a warning when every recorded check run has
-    finished. The listener reads the record from the bucket's
-    stream leader for this line; when that read fails, the line is a warning with
-    `record_unread`, the read's error, and names the head and its holds without `running`,
-    `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
+    and `claimed` name the other holds. It is a warning when the record holds a check run and
+    `running` is empty. The listener reads the record from the bucket's stream leader for this
+    line; when that read fails, the line is a warning with `record_unread`, the read's error, and
+    names the head and its holds without `running`, `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
     from that record, and a later record that is still held gets its own line.
   - Such a head waits for a webhook of the run that holds it: the listener's record takes the
     run's end only from a webhook of that run, so the head stays held until GitHub delivers one,
@@ -3006,8 +3006,10 @@ tells nothing: that completion decides the issue.
   A published settlement with no new `CI settled` message, no drop line and no give-up line is one
   of four things:
 
-  - The daemon applied it, and the line it would tell is the line it already told for that head,
-    so it tells nobody again. The earlier `CI settled` message of that head stands for it.
+  - The daemon applied it, and the head's current and unresolved results and statuses stand as it
+    already told, so it tells nobody again. That holds also where a new run of a check ended as the
+    one it replaced did, where only skipped runs changed, and where a replaced run changed a
+    name-level field. The earlier `CI settled` message of that head stands for it.
 
   - The daemon applied it on a tree that lingers after its root left the workflow, where the
     daemon tells nobody.
