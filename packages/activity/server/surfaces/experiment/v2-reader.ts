@@ -75,40 +75,42 @@ function admittedWindow(requested: ExactWindow, read: ExperimentRead): ExactWind
   return { fromNs, toNs, from: Number(fromNs / nanosPerMs), to: Number(toNs / nanosPerMs) };
 }
 
-/** Why the collection's list may hold fewer experiments than the window has. */
-export interface ListGaps {
-  /** The span the read model covers, as the reader words it, when the window is outside it. */
-  windowNotCovered: string | null;
-  /** Why the membership read was refused, or null when the data set holds it. */
-  membershipRefused: string | null;
-  /** The labels of linked experiment candidates that are not verified. */
-  unverifiedCandidates: readonly string[];
+/**
+ * The collection's own answer: the reader's page of labels, and why the total is not known. A
+ * window outside the read model is the collection's own gap; the other two reasons are the
+ * reader's, with its own detail.
+ */
+export interface CollectionFacts {
+  items: ExperimentList["items"];
+  total: number | null;
+  total_unknown: {
+    reason: "unverified_candidate" | "membership_refused" | "window_not_covered";
+    detail: string;
+  } | null;
+  limit: number;
+  offset: number;
+  window: ExactWindow;
 }
-
-const noGaps: ListGaps = {
-  windowNotCovered: null,
-  membershipRefused: null,
-  unverifiedCandidates: [],
-};
 
 /**
  * The project's labels from the experiment reader (`readExperimentList`), as collection items. The
- * reader lists a project's experiments under the key that selects each one again,
- * `<KEY>/experiment:<id>`; the collection sends that key's label and its ID. Each is confirmed:
- * this server lists an experiment only from its membership rows and reads no linked candidate, so
- * it gives no unverified candidate. The reader refuses a data set without a membership read; that
- * lists nothing, with the reader's own words as the reason, which T5b's parity driver compares.
+ * reader lists a project's experiments under the label that selects each one again and gives each
+ * label's session count, its own reason for a count it cannot give, and its own `total_unknown`.
+ * All of those pass through as they came: a parity driver compares the two servers' texts, and the
+ * reader's own sentence is the one the page shows. The collection adds the one gap the reader
+ * cannot see, a window outside the read model, and keeps the refusal of a data set without a
+ * membership read.
  */
 export function readCollectionFromExperimentReader(
   model: ReadModel,
   project: string,
   window: ExactWindow,
   page: { limit: number; offset: number }
-) {
+): CollectionFacts {
   return withCoveredSelection(
     model,
     { scope: { kind: "project", project }, window: windowText(window) },
-    (read) => {
+    (read): CollectionFacts => {
       const admitted = admittedWindow(window, read);
       let list: ExperimentList;
       try {
@@ -117,35 +119,38 @@ export function readCollectionFromExperimentReader(
         if (!(error instanceof HttpError && error.code === "source_unavailable")) throw error;
         return {
           items: [],
-          confirmed: 0,
-          gaps: { ...noGaps, membershipRefused: error.message },
+          total: null,
+          total_unknown: { reason: "membership_refused" as const, detail: error.message },
           ...page,
           window: admitted,
         };
       }
+      // The reader names each row by the value that selects it again, which for a project is the
+      // label's whole key; the collection sends that key's label and its experiment ID. Every
+      // count and every reason comes through as the reader wrote it.
       const prefix = experimentLabelKey(project, "");
       return {
-        items: list.items.map(({ id, sessions, sessionsReason }) => {
-          const label = id.slice(prefix.length);
+        items: list.items.map(({ experiment, sessions, sessions_unknown }) => {
+          const label = experiment.slice(prefix.length);
           return {
             label,
-            experiment: labelExperimentId(label),
+            experiment: labelExperimentId(label) ?? experiment,
             sessions,
-            sessions_unknown: sessionsReason,
+            sessions_unknown,
           };
         }),
-        confirmed: list.total,
-        gaps: noGaps,
+        total: list.total,
+        total_unknown: list.total_unknown,
         limit: list.limit,
         offset: list.offset,
         window: admitted,
       };
     },
     // Nothing of the window is admitted, so the answer names the window the caller asked for.
-    (coverage) => ({
+    (coverage): CollectionFacts => ({
       items: [],
-      confirmed: 0,
-      gaps: { ...noGaps, windowNotCovered: coverage },
+      total: null,
+      total_unknown: { reason: "window_not_covered" as const, detail: coverage },
       ...page,
       window,
     })

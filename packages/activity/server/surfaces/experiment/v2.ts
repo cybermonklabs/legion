@@ -1,4 +1,3 @@
-import type { z } from "zod";
 import { projectKeySchema } from "../../../shared/contract";
 import {
   experimentCollectionSchema,
@@ -13,7 +12,6 @@ import { type ProblemCode, ProblemError } from "../../problem";
 import { enumList, exactWindow, listPage, text } from "../../v2-query";
 import { itemAnswer, windowText } from "./v2-item";
 import {
-  type ListGaps,
   readCollectionFromExperimentReader,
   readItemFromExperimentReader,
   requireProjects,
@@ -69,39 +67,6 @@ function experimentOfId(id: string): string {
   return valid;
 }
 
-type TotalUnknown = NonNullable<z.input<typeof experimentCollectionSchema>["total_unknown"]>;
-
-/**
- * The collection's `total`: the count of confirmed experiments, or null with why the list may be
- * incomplete. A gap never reads as 0, which R8 forbids (API design v80, "The collection's answer").
- * A window outside the read model comes first, since nothing of it was read; then a refused
- * membership read, since it hides candidates as well as confirmed experiments.
- */
-export function listTotal(
-  confirmed: number,
-  { windowNotCovered, membershipRefused, unverifiedCandidates }: ListGaps
-): { total: number; total_unknown: null } | { total: null; total_unknown: TotalUnknown } {
-  if (windowNotCovered !== null)
-    return {
-      total: null,
-      total_unknown: { reason: "window_not_covered", detail: windowNotCovered },
-    };
-  if (membershipRefused !== null)
-    return {
-      total: null,
-      total_unknown: { reason: "membership_refused", detail: membershipRefused },
-    };
-  if (unverifiedCandidates.length > 0)
-    return {
-      total: null,
-      total_unknown: {
-        reason: "unverified_candidate",
-        detail: `${unverifiedCandidates.join(", ")} ${unverifiedCandidates.length === 1 ? "is" : "are"} linked to the project and not verified.`,
-      },
-    };
-  return { total: confirmed, total_unknown: null };
-}
-
 const comparisonUnavailable =
   "the comparison module (T3's server/compare/) is not merged into this server yet";
 
@@ -138,13 +103,13 @@ export function routes({ model }: { model: ReadModel }) {
       handle({ params, query }) {
         const key = projectKey(params.key);
         requireProjects(model, [key]);
-        const { confirmed, gaps, window, ...list } = readCollectionFromExperimentReader(
+        const { window, ...list } = readCollectionFromExperimentReader(
           model,
           key,
           query.window,
           query.page
         );
-        return { ...list, ...listTotal(confirmed, gaps), window: windowText(window) };
+        return { ...list, window: windowText(window) };
       },
     }),
     defineV2Route({

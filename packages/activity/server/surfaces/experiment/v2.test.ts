@@ -23,7 +23,6 @@ import {
   workHour,
 } from "./read.fixture";
 import { experimentSurface } from "./storage";
-import { listTotal } from "./v2";
 import { type Known, perProof, publishedHours, sentUsd } from "./v2-item";
 import { readItemFromExperimentReader, readPeriodItems } from "./v2-reader";
 
@@ -213,32 +212,27 @@ test("the collection lists each experiment of the window under its label, as the
   expect(schema.safeParse({ ...served.body, total: "2" }).success).toBe(false);
 });
 
-test("total is null with unverified_candidate beside zero confirmed experiments, never 0", () => {
-  const candidate = {
-    windowNotCovered: null,
-    membershipRefused: null,
-    unverifiedCandidates: ["experiment:exp-b"],
-  };
-  expect(listTotal(0, candidate)).toEqual({
-    total: null,
-    total_unknown: {
-      reason: "unverified_candidate",
-      detail: "experiment:exp-b is linked to the project and not verified.",
-    },
-  });
-  const refused = { ...candidate, membershipRefused: "the replica refused the read" };
-  expect(listTotal(2, refused)).toEqual({
-    total: null,
-    total_unknown: { reason: "membership_refused", detail: "the replica refused the read" },
-  });
-  // Nothing of an uncovered window was read, so its reason comes before every other.
-  expect(listTotal(0, { ...refused, windowNotCovered: "The read model covers A to B." })).toEqual({
-    total: null,
-    total_unknown: { reason: "window_not_covered", detail: "The read model covers A to B." },
-  });
+test("total is null with the reader's own unverified-candidate sentence, never 0", async () => {
+  using model = experimentModel();
+  withProject(model);
+  model.db.run(
+    "INSERT INTO experiment_cut_notes VALUES ('host-a', 'exp-a-9', 'unknown_membership')"
+  );
+  model.db.run("UPDATE generation SET experiment_cut_notes_generation_id = id");
+  const served = await get(model, collectionPath, window);
+  const detail =
+    "On host-a, the older committed rows could not establish experiment membership at the cut for 1 session: exp-a-9.";
+  expect([served.status, served.body.total, served.body.total_unknown]).toEqual([
+    200,
+    null,
+    { reason: "unverified_candidate", detail },
+  ]);
+  // The reader's sentence reaches the collection whole, for the total and for each count it
+  // leaves unknown: a parity driver compares the two servers' texts.
   expect(
-    listTotal(0, { windowNotCovered: null, membershipRefused: null, unverifiedCandidates: [] })
-  ).toEqual({ total: 0, total_unknown: null });
+    served.body.items.map((item: { sessions_unknown: string }) => item.sessions_unknown)
+  ).toEqual(served.body.items.map(() => detail));
+  expect(served.body.items.length).toBeGreaterThan(0);
 });
 
 test("a data set without a membership read lists nothing at status 200, with total null and membership_refused", async () => {
