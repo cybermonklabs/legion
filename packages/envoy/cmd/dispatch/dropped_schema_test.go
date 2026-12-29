@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/lint/messagetables"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -43,9 +42,22 @@ const droppedSchemaScript = "../../internal/dispatch/store/testdata/dropped_sche
 // (_STAMPED in BUILD.bazel), as the fleet rows of the multiprocess tag stamp it.
 const droppedSchemaStamp = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 
-// messageReaders is each function and view of the public schema whose body, folded as the
-// messagetables rule folds a statement, names a message table or a column that names a message,
-// with the place in it the rule matched.
+const (
+	messageTable = `(?:"?public"?\.)?"?(?:messages|message_deliveries|message_blocks|message_block_state|message_block_refs|message_send_request_keys|user_agent_thread_dismissed)\b"?`
+	// messageColumnTable is each table that holds a column naming a message beside the rows of other posts.
+	messageColumnTable = `(?:"?public"?\.)?"?(?:post_body_history|going_request_posts|ask_rewrites|outbox_role_undelivered_notes|user_agent_thread_dismissed|item_person_mentions)\b"?`
+)
+
+var (
+	namesMessage = regexp.MustCompile(`\b(?:from|join|into|update|table|references|using)\s(?:only\s)?` + messageTable +
+		`|\bfrom\s(?:"?\w+"?(?:\."?\w+"?)?(?:\s(?:as\s)?\w+)?\s?,\s?)+` + messageTable +
+		`|\b\w+\.(?:message_id|question_message)\b|(?:^|[^\w/.])"?messages"?\.\w+`)
+	namesColumnTable   = regexp.MustCompile(`\b(?:into|update|from|join)\s(?:only\s)?` + messageColumnTable)
+	namesMessageColumn = regexp.MustCompile(`(?:^|[^\w'".])(?:message_id|question_message)(?:$|[^\w'"])`)
+)
+
+// messageReaders is each function and view of the public schema whose body, lower-cased with its
+// whitespace collapsed, names a message table or a column that names a message, with that place.
 func messageReaders(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -70,8 +82,13 @@ func messageReaders(t *testing.T, database *store.Store) []string {
 	}
 	var readers []string
 	for _, b := range bodies {
-		if match, ok := messagetables.NamesMessage(strings.Join(strings.Fields(strings.ToLower(b.text)), " ")); ok {
-			readers = append(readers, fmt.Sprintf("%s (%q)", b.name, match))
+		text := strings.Join(strings.Fields(strings.ToLower(b.text)), " ")
+		match := namesMessage.FindString(text)
+		if match == "" && namesColumnTable.MatchString(text) {
+			match = namesMessageColumn.FindString(text)
+		}
+		if match != "" {
+			readers = append(readers, fmt.Sprintf("%s (%q)", b.name, strings.TrimSpace(match)))
 		}
 	}
 	return readers
@@ -100,8 +117,7 @@ func applyDroppedSchema(t *testing.T, database *store.Store) {
 
 // TestTheDroppedSchemaReplacesEveryFunctionThatReadsAMessageTable: on a database at this tree's
 // schema, whose catalog holds functions and views that read a message table, the dropped schema's
-// script leaves no function and no view whose body names one, each read by the messagetables
-// rule. A function or view a migration adds that reads a message table, and that the script
+// script leaves no function and no view whose body names one. A function or view a migration adds that reads a message table, and that the script
 // neither replaces nor drops, fails this row, naming it, so the deletion release takes it.
 func TestTheDroppedSchemaReplacesEveryFunctionThatReadsAMessageTable(t *testing.T) {
 	t.Parallel()

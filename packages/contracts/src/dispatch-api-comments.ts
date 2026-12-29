@@ -59,6 +59,8 @@ export const commentDeliveryFields = /* @__PURE__ */ lazySchema("commentDelivery
   urgency: z.enum(ASK_URGENCIES).nullable().optional(),
   connected_only: z.boolean().optional(),
   command_outcome: z.enum(["ran", "refused", "not_sent"]).nullable().optional(),
+  first_tried_at: z.string().optional(),
+  stopped_at: z.string().optional(),
 }));
 
 export const WrittenCommentDeliverySchema = /* @__PURE__ */ lazySchema(

@@ -52,6 +52,7 @@ import {
 import {
   duplicateText,
   endedByDeleteText,
+  failedSendWords,
   failureGuidance,
   keptForRole,
   MODE_LABELS,
@@ -212,7 +213,7 @@ function CommentDeliveryList({
   return (
     <ul
       aria-label="Mention deliveries"
-      className={`mt-2 space-y-1 text-xs ${textSecondaryOnSurface}`}
+      className={`mt-2 space-y-1 text-xs [overflow-wrap:anywhere] ${textSecondaryOnSurface}`}
     >
       {deliveries.map((delivery) => {
         const capabilities = capabilitiesForTarget(delivery.target, agents);
@@ -225,6 +226,8 @@ function CommentDeliveryList({
         const recipient = targetPart(delivery.target, mentionTitles);
         const ended = delivery.state === "failed" && delivery.error === DELETED_POST_DELIVERY_ERROR;
         const withdrawn = delivery.withdrawn_at != null;
+        const failure =
+          delivery.error === null || ended ? undefined : failedSendWords(delivery.error, delivery);
         return (
           <li
             className="flex flex-wrap items-center gap-x-2"
@@ -248,9 +251,9 @@ function CommentDeliveryList({
               ) : (
                 delivery.state
               )}
-              {delivery.error === null || ended
+              {failure === undefined
                 ? ""
-                : ` · ${guidance === undefined ? delivery.error : withGuidance(delivery.error, guidance)}`}
+                : ` · ${guidance === undefined ? failure : withGuidance(failure, guidance)}`}
               {delivery.error === null && guidance !== undefined ? ` · ${guidance}` : ""}
             </span>
             {!canRetry || !actionable || delivery.state !== "failed" ? null : (

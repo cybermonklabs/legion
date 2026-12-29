@@ -1439,6 +1439,9 @@ type CommentDelivery struct {
 	// CommandOutcome is what the attempt's session reported of the command line the post held:
 	// ran, refused or not_sent (SessionAnswerCommandOutcome).
 	CommandOutcome *SessionAnswerCommandOutcome `json:"command_outcome,omitempty"`
+
+	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt; a try includes looking up the session. Left out where Dispatch never tried it, and wherever stopped_at is."`
+	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch gave up sending this failed attempt. Left out where the attempt has not failed, where Dispatch had recorded it as sent or kept before it failed, and where Dispatch did not keep the time."`
 }
 
 // CommentAcceptedEventPayload is `comment.accepted`: the session an attempt of a direct post went

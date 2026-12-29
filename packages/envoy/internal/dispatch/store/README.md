@@ -426,7 +426,7 @@ Readiness holds a process of this build until then, whatever its roles (`readine
 A run after the copy is done reads that record alone and sends no statement to a message table, so a process of this build still boots after the message tables are dropped.
 
 The two builds can lock one moved post's two rows in either order, since the base locks the message row first on its message routes and the comment row first on its comment routes; Postgres aborts one transaction of such a cycle with no change, and its writer's retry applies it once.
-This build's Go code reads and writes no message table and no column that names a message, but the copy, which ends before any process of this build serves (`internal/lint/messagetables`).
+This build's Go code reads and writes no message table and no column that names a message, but the copy, which ends before any process of this build serves.
 Each build records that in its fleet announcement (`server_build_announcements.reads_no_message_table`), which the release that drops the message tables reads.
 
 **The graph census's comment pass states the nodes the bridge leaves.**

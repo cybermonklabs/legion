@@ -1,3 +1,5 @@
+import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
+
 import type {
   CommentDelivery,
   CommentWithTrees,
@@ -19,6 +21,7 @@ import {
 export type CommentDeliveryAttempt = Omit<CommentDelivery, "delivery" | "state"> & {
   readonly answeredWithError: boolean;
   readonly delivery: MessageDeliveryMode;
+  readonly neverTried: boolean;
   readonly state: DeliveryOutcome["state"];
 };
 
@@ -55,6 +58,7 @@ export function commentDeliveries(
     ...row,
     answeredWithError: rowAnsweredWithError(row),
     delivery: deliveryMode(row.delivery) ?? "steer",
+    neverTried: sendNeverTried(row),
     state: deliveryOutcomeState(row.state),
   }));
 }

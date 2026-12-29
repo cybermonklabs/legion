@@ -24,6 +24,7 @@ import type { TmuxPaneInput } from "../src/session-title"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
 import { openDelivery, settled, waitFor } from "./channel-session-harness"
+import { NO_TRANSCRIPT } from "./no-transcript"
 
 restoreEnvironment(["TMUX", "TMUX_PANE"])
 const prefix = "claude-stop"
@@ -93,6 +94,7 @@ async function bridge(beforeAccept?: (id: string) => Promise<void> | Promise<str
     rows: [],
   })
   const router = createUserTurnRouter({
+    ...NO_TRANSCRIPT,
     tell: () => undefined,
     taken: async () => undefined,
     state,
@@ -1029,6 +1031,7 @@ test("tmux counts the mod's unread rows after server reconnect, refuses 101 befo
     rows: [],
   })
   const router = createUserTurnRouter({
+    ...NO_TRANSCRIPT,
     tell: () => undefined,
     taken: async () => undefined,
     state,

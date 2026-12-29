@@ -29,7 +29,6 @@ type commentRelay struct {
 	queuesUnknownSession bool
 	target               ResolvedMention
 	recorded             model.CommentDelivery
-	claimed              relayAttemptState
 	renewed              attemptClaim
 	send                 resolvedDelivery
 	// firstTry is whether this is the first try a relay that sends every post as a comment makes of
@@ -144,7 +143,6 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		state.refuseReason = mentionSupersededError
 		c.superseded = true
 	}
-	c.claimed = state
 	return state, nil
 }
 
@@ -160,7 +158,8 @@ var attemptTwinClaimSQL = `exists (
 		        and twin.claimed_at = comment_deliveries.claimed_at
 		  )`
 
-func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolvedDelivery, *relaySettle, error) {
+func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *relaySettle, error) {
+	claim := state.claim
 	comment, err := c.s.loadComment(ctx, c.s.deps.Store.Pool, c.intent.PostID)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -266,7 +265,7 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	if (comment.IssueKey == nil && comment.ArtifactID == nil) || c.queuesUnknownSession {
 		wanted = contracts.ExpectsReplyOptional
 	}
-	connectedOnly := c.claimed.connectedOnly
+	connectedOnly := state.connectedOnly
 	var directSend *listenerwire.DirectSend
 	if !connectedOnly && comment.IssueKey == nil && comment.ArtifactID == nil && comment.BroadcastID == nil &&
 		comment.Author.Kind == "user" && comment.Author.Act == nil &&
@@ -309,9 +308,25 @@ func (c *commentRelay) undoStopped(ctx context.Context) error {
 	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded)
 }
 
+// stampFirstTry dates the attempt's first try right before its send, and keeps the form of that
+// send, so a relay that its turn stopped leaves neither. It answers when the attempt was first
+// tried, and nil where another process tried or ended it since this relay's claim.
+func (c *commentRelay) stampFirstTry(ctx context.Context, state relayAttemptState) (*time.Time, error) {
+	tried := state.firstTry(c.intent)
+	if !c.firstTry {
+		return tried, nil
+	}
+	var stamped *time.Time
+	err := c.s.deps.Store.Pool.QueryRow(ctx, stampFirstTrySQL, c.intent.ID, tried, c.renewed.form).Scan(&stamped)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return stamped, err
+}
+
 func (c *commentRelay) createdAt() time.Time { return c.read.CreatedAt }
 
-func (c *commentRelay) answer(ctx context.Context, outcome sendOutcome) (relayAnswer, error) {
+func (c *commentRelay) answer(ctx context.Context, outcome sendOutcome, state relayAttemptState) (relayAnswer, error) {
 	c.repeatsMessageFrame = outcome.duplicate && c.firstTry && c.intent.PostKind != model.IntentPostComment
 	answered := listenerAnswered{sessionID: c.recorded.SessionID, resolveError: c.recorded.ResolveError}
 	if answer := refusedMentionAnswer(c.target, &c.read, outcome.refused); answer != nil {
@@ -336,7 +351,7 @@ func (c *commentRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 			if err != nil {
 				return relayAnswer{}, err
 			}
-			if now.Before(c.claimed.deadline(c.intent, c.createdAt(), now)) {
+			if now.Before(state.deadline(c.intent, c.createdAt(), now)) {
 				outcome, answer.cutoff = c.s.queueForUnknownSession(ctx, queuedSend{
 					sessionID: session, delivery: c.target.Delivery, body: c.send.body, urgency: c.send.urgency, frame: c.send.frame,
 				}, c.intent.DedupeID, c.send.wanted, outcome.failure)

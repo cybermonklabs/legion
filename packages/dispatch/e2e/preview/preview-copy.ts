@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Result } from "../../web/src/api/paths";
 import type { Actor } from "../../web/src/api/types";
 
@@ -154,6 +155,14 @@ const rewrite = (text: string) =>
   text.replace(itemRef, (whole, key, kind, id) =>
     ids.has(id) ? `dispatch://${key}/${kind}/${ids.get(id)}` : whole
   );
+
+function fitted(text: string): string {
+  if (text.length <= DISPATCH_ASK_QUESTION_MAX_UNITS) return text;
+  const head = text.slice(0, DISPATCH_ASK_QUESTION_MAX_UNITS - 1).replace(/[\uD800-\uDBFF]$/, "");
+  const space = head.search(/\s\S*$/);
+  const kept = space > head.length / 2 ? head.slice(0, space) : head;
+  return `${kept.trimEnd()}…`;
+}
 
 async function ensureProject(project: string): Promise<void> {
   const row = (await prod<Projects>("projects")).find((p) => p.key === project);
@@ -323,28 +332,30 @@ async function copyIssue(key: string): Promise<void> {
     if (on && !copied.has(on)) {
       count(t.left_out, "ask on a document not copied");
       skipped.add(ask.id);
-      continue;
-    }
-    if (!admitted(key, "ask", ask)) {
+    } else if (!admitted(key, "ask", ask)) {
       skipped.add(ask.id);
-      continue;
-    }
-    if (!inBlock(ask)) {
+    } else if (!inBlock(ask)) {
       at(ask.created_at, `ask ${ask.id.slice(0, 8)}`, async () => {
         const writer = writerOf(ask.author);
         let opened: string | undefined;
         if (ask.kind === "approval") {
           const document = copyOf.get(ask.approval?.artifact_id ?? "")?.id;
           if (document === undefined) throw new Error("the approval's document is not in the copy");
-          const summary = ask.question.replace(/^Approve [\s\S]*?\? /, "");
+          const after = ask.question.replace(/^Approve [\s\S]*? \(version \d+\)\? /, "");
+          const whole = after === ask.question ? null : rewrite(after);
+          const summary = whole === null ? null : fitted(whole);
           const request = {
             include_verification: (ask.approval?.documents?.length ?? 1) > 1,
-            summary: summary === ask.question ? null : summary,
+            summary,
           };
           const requested = await written(key, "ask", request, writer, (b, w) =>
             api.requestApproval(document, b, w)
           );
           opened = requested?.ask?.id;
+          if (requested !== undefined && opened === undefined)
+            count(t.left_out, "approval request: its documents already stand approved in the copy");
+          if (opened !== undefined && summary !== whole)
+            count(t.left_out, `approval summary past ${DISPATCH_ASK_QUESTION_MAX_UNITS} units`);
         } else {
           const question = {
             kind: ask.kind,
@@ -361,7 +372,7 @@ async function copyIssue(key: string): Promise<void> {
             throw new Error("its document is not in the copy");
           const row = await written(key, "ask", question, writer, (b, w) =>
             document === undefined
-              ? api.createAsk(key, b, w)
+              ? api.seedAskWithQuestion(key, b, w, fitted(b.question))
               : api.createArtifactAsk(document, b, w)
           );
           opened = row?.id;
@@ -376,7 +387,10 @@ async function copyIssue(key: string): Promise<void> {
     }
     for (const answer of ask.thread?.answers ?? []) {
       at(answer.at, `answer ${ask.id.slice(0, 8)}`, async () => {
-        if (skipped.has(ask.id)) return;
+        if (skipped.has(ask.id)) {
+          count(t.left_out, "answer under an item not copied");
+          return;
+        }
         const copy = ids.get(ask.id);
         if (copy === undefined) throw new Error("the ask is not in the copy");
         const selected = answer.selected ?? [];
@@ -406,7 +420,10 @@ async function copyIssue(key: string): Promise<void> {
     if (ask.resolution) {
       const resolution = ask.resolution;
       at(resolution.at, `resolve ${ask.id.slice(0, 8)}`, async () => {
-        if (skipped.has(ask.id)) return;
+        if (skipped.has(ask.id)) {
+          count(t.left_out, "resolution under an item not copied");
+          return;
+        }
         const copy = ids.get(ask.id);
         if (copy === undefined) throw new Error("the ask is not in the copy");
         const writer = writerOf(resolution.actor);
@@ -479,10 +496,19 @@ async function copyIssue(key: string): Promise<void> {
     if (comment.resolved && comment.resolved_at) {
       at(comment.resolved_at, `resolve comment ${comment.id.slice(0, 8)}`, async () => {
         const copy = ids.get(comment.id);
-        if (copy === undefined) return;
-        await written(key, "comment resolution", {}, writerOf(comment.resolved_by), (_, w) =>
-          api.resolveComment(copy, w)
+        if (copy === undefined) {
+          if (!skipped.has(comment.id)) throw new Error("the comment is not in the copy");
+          count(t.left_out, "comment resolution under an item not copied");
+          return;
+        }
+        const sent = await written(
+          key,
+          "comment resolution",
+          {},
+          writerOf(comment.resolved_by),
+          (_, w) => api.resolveComment(copy, w)
         );
+        if (sent !== undefined) count(t.copied, "comment resolution");
       });
     }
   }

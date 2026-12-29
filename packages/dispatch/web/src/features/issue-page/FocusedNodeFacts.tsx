@@ -1,3 +1,4 @@
+import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -11,7 +12,7 @@ import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { Actor, MessageDeliveryMode, UserState } from "../../api/types";
+import type { Actor, CommentDelivery, MessageDeliveryMode, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { StatusWord } from "../../components/list/status";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
@@ -30,6 +31,7 @@ import {
   deliveryMode,
   deliveryOutcomeState,
   duplicateText,
+  failedSendWords,
   failureGuidance,
   keptForRole,
   queuedAttemptParts,
@@ -232,7 +234,7 @@ function AskThreadFacts({
 
 interface Delivery extends DeliveryOutcome {
   readonly duplicate: boolean;
-  readonly error: string | null;
+  readonly failure: string | null;
   readonly key: string;
   readonly keptFor: string | undefined;
   readonly mode: MessageDeliveryMode;
@@ -240,6 +242,17 @@ interface Delivery extends DeliveryOutcome {
   readonly recipient: AgentPart;
   readonly retry: (mode: MessageDeliveryMode, bounds: WriteBounds) => Promise<unknown>;
   readonly withdrawn: boolean;
+}
+
+/** A send that Dispatch stopped with no session named reached nobody, so it is named by its role. */
+function deliveryRecipient({
+  session_id,
+  stopped_at,
+  target,
+}: Pick<CommentDelivery, "session_id" | "stopped_at" | "target">): AgentPart {
+  return stopped_at !== undefined && keptForRole(target, session_id)
+    ? target
+    : recipient(session_id, undefined, target);
 }
 
 function ItemControls({
@@ -308,15 +321,16 @@ function ItemControls({
   const deliveries: Delivery[] = (comment?.deliveries ?? []).map((row) => ({
     answeredWithError: rowAnsweredWithError(row),
     duplicate: row.duplicate,
-    error: row.error,
+    failure: row.error === null ? null : failedSendWords(row.error, row),
     key: `${row.target}:${row.attempt}`,
     keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
     mode: deliveryMode(row.delivery) ?? "steer",
+    neverTried: sendNeverTried(row),
     offered:
       !deleted &&
       latest.get(row.target) === row.attempt &&
       !targetHasPost({ id: row.comment_id }, row, comments.data ?? []),
-    recipient: recipient(row.session_id, undefined, row.target),
+    recipient: deliveryRecipient(row),
     retry: (mode, bounds) => api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
     state: deliveryOutcomeState(row.state),
     withdrawn: row.withdrawn_at != null,
@@ -430,7 +444,7 @@ function ItemControls({
             const guidance = delivery.offered ? failureGuidance(delivery) : undefined;
             return (
               <li
-                className="flex flex-wrap items-center gap-x-2"
+                className="flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere]"
                 key={delivery.key}
                 {...authorText}
               >
@@ -453,9 +467,9 @@ function ItemControls({
                   ) : (
                     <span {...pageChrome}>{DELIVERY_STATE_WORDS[delivery.state]}</span>
                   )}
-                  {delivery.error === null
+                  {delivery.failure === null
                     ? ""
-                    : ` · ${guidance === undefined ? delivery.error : withGuidance(delivery.error, guidance)}`}
+                    : ` · ${guidance === undefined ? delivery.failure : withGuidance(delivery.failure, guidance)}`}
                 </span>
                 {delivery.offered && delivery.state === "failed" ? (
                   <button

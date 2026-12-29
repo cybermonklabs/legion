@@ -421,7 +421,8 @@ var CutReadTables = map[string]string{
 		"where added_at is null (written with the comment) or at or before the cut (added by an edit at or before it).",
 	"comment_send_request_keys": "Only the key of a comment that the comments shadow gives at the cut, joined to it by the comment's id: " +
 		"the transaction that stores a direct post writes its key, and no write changes or deletes it after it.",
-	"delivery_intents": "Only which event is the receipt of the send of an attempt that the comment_deliveries shadow gives at the cut: " +
+	"delivery_intents": "Only the first try and the end of an attempt that the comment_deliveries shadow gives failed at the cut, " +
+		"where the intent ended at or before the cut (settled_at), and which event is the receipt of an attempt's send: " +
 		"the transaction that settles an intent writes its receipt_event_id once, and the events shadow gives that event only where it began at or before the cut.",
 	"document_blocks": "Only the nodes of a document whose newest version at the cut is its present newest version: " +
 		"a search at a cut leaves out the href of an ask hit whose typed block is in a document that changed after the cut.",

@@ -154,6 +154,7 @@ func messageDeliveryOf(delivery model.CommentDelivery) model.MessageDelivery {
 		EnvelopeID: delivery.EnvelopeID, Duplicate: delivery.Duplicate, State: delivery.State, Error: delivery.Error,
 		ReplyID: delivery.ReplyID, CreatedAt: delivery.CreatedAt, RequestedBy: delivery.RequestedBy,
 		AcceptedAt: delivery.AcceptedAt, AcceptedAs: delivery.AcceptedAs, WithdrawnAt: delivery.WithdrawnAt,
+		FirstTriedAt: delivery.FirstTriedAt, StoppedAt: delivery.StoppedAt,
 	}
 }
 

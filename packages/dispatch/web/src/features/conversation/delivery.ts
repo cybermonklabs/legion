@@ -4,9 +4,11 @@ import {
   DELIVERY_CAPABILITIES,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   type DeliveryAttemptState,
+  failedSendText,
 } from "@legion/contracts/dispatch-api-constants";
 
 import type { CommentDelivery } from "../../api/types";
+import { exactTimeLabel } from "../../components/list/age";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { AgentPart } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";
@@ -144,6 +146,14 @@ export function broadcastDelivery(
 export interface DeliveryOutcome {
   readonly state: DeliveryAttemptState;
   readonly answeredWithError?: boolean;
+  readonly neverTried?: boolean;
+}
+
+export function failedSendWords(
+  reason: string,
+  attempt: Parameters<typeof failedSendText>[1]
+): string {
+  return failedSendText(reason, attempt, (at) => exactTimeLabel(new Date(at)));
 }
 
 export function rowAnsweredWithError(row: {
@@ -191,7 +201,7 @@ export const retryGuidance =
   "A Retry is a new request: the agent may see this again, with a higher attempt number.";
 
 export function failureGuidance(attempt: DeliveryOutcome): string | undefined {
-  if (attempt.state !== "failed") return undefined;
+  if (attempt.state !== "failed" || attempt.neverTried === true) return undefined;
   return attempt.answeredWithError === true
     ? `The session answered with an error. ${retryGuidance}`
     : retryGuidance;

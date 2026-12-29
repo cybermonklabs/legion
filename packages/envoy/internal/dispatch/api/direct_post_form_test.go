@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -207,6 +208,40 @@ func TestATurnOfTheFormLeavesEachAttemptItsOwn(t *testing.T) {
 			if frames := rig.framesOf(t, kept); len(frames) != 1 {
 				t.Errorf("the post kept for a stopped session was sent %d times, want once", len(frames))
 			}
+		})
+	}
+}
+
+// A relay that its turn stops right before the send, behind a post that failed, dates no first try
+// and keeps no form: the post goes out in the form that holds once it is sent.
+func TestARelayThatItsTurnStoppedKeepsNoForm(t *testing.T) {
+	t.Parallel()
+	for from, to := range map[string]string{
+		directPostAsMessage: directPostAsComment, directPostAsComment: directPostAsMessage,
+	} {
+		t.Run("from "+from+" to "+to, func(t *testing.T) {
+			t.Parallel()
+			rig := newReleaseOneRig(t)
+			rig.sendDirectPostsAs(t, from)
+			post := rig.directPost(t, "v1", "s-alpha", nil)
+			ahead := model.NewSendTurn(nil)
+			turn := model.NewSendTurn(ahead)
+			ahead.Release(false)
+			if _, err := rig.served.background().RelayIntent(t.Context(), intentsOf(t, rig.database, post)[0], turn, model.Fence{}); !errors.Is(err, model.ErrSendTurnStopped) {
+				t.Fatalf("the relay behind a stopped turn answered %v, want %v", err, model.ErrSendTurnStopped)
+			}
+			var tried bool
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select first_tried_at is not null or comment_relay_first_tried_at is not null or direct_post_form is not null
+				from delivery_intents where post_id = $1`, post).Scan(&tried); err != nil {
+				t.Fatalf("read what the stopped relay left: %v", err)
+			}
+			if tried {
+				t.Error("the stopped relay left a first try or a form, want neither")
+			}
+			rig.sendDirectPostsAs(t, to)
+			rig.startRelay(t)
+			requireFrameIn(t, to, "the post once its turn came", post, rig.newestFrameOf(t, post, 1))
 		})
 	}
 }

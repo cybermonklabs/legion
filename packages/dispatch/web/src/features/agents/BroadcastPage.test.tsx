@@ -27,7 +27,7 @@ import { retryGuidance } from "../conversation/delivery";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { BroadcastPage } from "./BroadcastPage";
-import { messageDeliveryFields } from "./delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "./delivery-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -309,10 +309,18 @@ test("a stranded recipient's Retry keeps the keyboard focus while its retry is o
 });
 
 test("a failed attempt offers the same-mode retry and the mode changes", async () => {
-  const failed = attempt({ error: NO_LIVE_SESSION, state: "failed" });
+  const failed = attempt({
+    error: NO_LIVE_SESSION,
+    first_tried_at: "2026-12-27T10:02:30Z",
+    state: "failed",
+    stopped_at: "2026-12-27T10:02:42Z",
+  });
   const page = renderBroadcast(broadcast([failed]));
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
+    expect(row.textContent).toContain(
+      `Failed: ${NO_LIVE_SESSION}. Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
+    );
     const buttons = within(row)
       .getAllByRole("button")
       .map((button) => button.textContent);

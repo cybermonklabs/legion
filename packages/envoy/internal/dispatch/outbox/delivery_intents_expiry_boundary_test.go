@@ -129,20 +129,20 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 }
 
 // A relay that prepared an intent inside its window must check the clock again after its turn
-// opens, against the bound the outbox reads: its claim stamped the intent's first try inside its
-// first day, so its bound is a day after its commit (model.DeliveryIntent.RetryDeadline). A turn
-// held across that day, or across its window, settles it failed with no send, and the failure a
-// person reads names those 24 hours. The first row leaves the same turn inside the day and must
-// send, as a live control.
+// opens, against the bound the outbox reads. A wait for a turn is no try, so an intent whose turn
+// opens after its first day still has its window (model.DeliveryIntent.RetryDeadline), and is
+// sent. A turn held across the window settles it failed with no send, and the failure a person
+// reads names those 72 hours.
 func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		held time.Duration
+		name  string
+		held  time.Duration
+		fails bool
 	}{
 		{name: "inside its first day"},
 		{name: "held across its first day", held: model.IntentMaxRetryAge + time.Hour},
-		{name: "held past its window", held: model.IntentSendWindow + time.Hour},
+		{name: "held past its window", held: model.IntentSendWindow + time.Hour, fails: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -180,15 +180,15 @@ func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 			}
 			sends := listener.sendsUnder(intent.DedupeID)
 			got := intentByID(t, rig.database, intent.ID)
-			if row.held != 0 {
+			if row.fails {
 				if len(sends) != 0 || got.State != model.IntentFailed {
 					t.Fatalf("past the boundary sends = %v, intent = %+v; want no send and failed", sends, got)
 				}
 				if got.LastError == nil {
-					t.Fatalf("the failed intent records no failure, want one that names its first day, 24 hours")
+					t.Fatalf("the failed intent records no failure, want one that names its window, 72 hours")
 				}
-				if hours, named := boundHours(*got.LastError); !named || hours != 24 {
-					t.Fatalf("the failure reads %q, want it to name its first day, 24 hours", *got.LastError)
+				if hours, named := boundHours(*got.LastError); !named || hours != 72 {
+					t.Fatalf("the failure reads %q, want it to name its window, 72 hours", *got.LastError)
 				}
 			} else if len(sends) != 1 || sends[0].answered != sendStored || got.State != model.IntentSent {
 				t.Fatalf("inside the boundary sends = %v, intent = %+v; want one stored send", sends, got)

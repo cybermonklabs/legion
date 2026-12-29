@@ -61,7 +61,7 @@ import {
   sessionHandoffFile,
   writeSessionHandoff,
 } from "../src/session-identity"
-import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
+import { readTakenMessages, recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -80,6 +80,7 @@ import {
 } from "./channel-session-harness"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
+import { NO_TRANSCRIPT } from "./no-transcript"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
@@ -494,6 +495,7 @@ async function paneSendHarness(
                   },
                 })
               : createUserTurnRouter({
+                  ...NO_TRANSCRIPT,
                   tell: () => undefined,
                   ...shared,
                   effortPicked: () => undefined,
@@ -680,7 +682,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
 
 // If this test fails because it is brittle, delete it.
 test("a Codex session answers a person's direct post that is a command at the direct-reply route", async () => {
-  const { commentReplies, nats, stop } = await paneSendHarness({
+  const { commentReplies, nats, stateDirectory, stop } = await paneSendHarness({
     host: "Codex",
     acceptedBody: "/compact",
   })
@@ -709,6 +711,11 @@ test("a Codex session answers a person's direct post that is a command at the di
         },
       },
     ])
+    await waitFor(
+      async () =>
+        (await readTakenMessages(stateDirectory, "ses_claude", new Set([DIRECT_POST]))).size === 1,
+      "the command's take",
+    )
   } finally {
     await stop()
   }

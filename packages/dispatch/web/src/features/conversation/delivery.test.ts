@@ -19,11 +19,12 @@ import {
   withGuidance,
 } from "./delivery";
 
-test("every failed attempt says that a Retry is a new request, and no other attempt does", () => {
+test("every failed attempt that was tried says that a Retry is a new request, and no other attempt does", () => {
   expect(retryGuidance).toBe(
     "A Retry is a new request: the agent may see this again, with a higher attempt number."
   );
   expect(failureGuidance({ state: "failed" })).toBe(retryGuidance);
+  expect(failureGuidance({ neverTried: true, state: "failed" })).toBeUndefined();
   expect(failureGuidance({ answeredWithError: true, state: "failed" })).toBe(
     `The session answered with an error. ${retryGuidance}`
   );

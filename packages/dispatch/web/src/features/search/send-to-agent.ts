@@ -1,6 +1,6 @@
 import { api } from "../../api/client";
 import type { CommentWithTrees } from "../../api/types";
-import { deliveryOutcomeState } from "../conversation/delivery";
+import { deliveryOutcomeState, failedSendWords } from "../conversation/delivery";
 import type { Attempt, Writes } from "../writes/write-store";
 import { press } from "./offer";
 
@@ -43,7 +43,10 @@ export function sendToAgentOutcome(post: CommentWithTrees | null): SendToAgentOu
   if (attempt === undefined) return { kind: "sent" };
   const state = deliveryOutcomeState(attempt.state);
   if (state === "failed") {
-    return { kind: "refused", refusal: attempt.error ?? "Dispatch gave no reason." };
+    return {
+      kind: "refused",
+      refusal: failedSendWords(attempt.error ?? "Dispatch gave no reason.", attempt),
+    };
   }
   if (state === "pending") return { kind: "pending", messageId: post.id };
   return { kind: state };

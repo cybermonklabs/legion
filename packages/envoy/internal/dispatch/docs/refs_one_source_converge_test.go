@@ -1,3 +1,13 @@
+//go:build testhooks
+
+// refs_one_source_converge_test.go holds the convergence test of the one source rule (INFRA-7366
+// R2) that builds and runs on both sides of its release. It reads and writes only what the release
+// before has too: the edge tables, the forms queues that release drains, the texts' own tables,
+// rebuild-refs (refs.RebuildAll), the block-index reconciliation, and the forms duty as
+// cmd/dispatch's main starts it (Service.RunRefsFormsReconciliation). So the same file runs
+// against the release before, where it fails on the edges it reads, and against this one, where
+// it passes. The tests of this release's own queues - its seed, its relay and its drain, each with
+// a control that takes it away - are in refs_one_source_drain_test.go.
 package docs
 
 import (

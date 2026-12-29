@@ -99,10 +99,10 @@ func (s *server) tryIntent(
 			failure: &failure, updateAttempt: true,
 		})
 	case intent.GivesUp():
-		return s.settlePastBoundIntent(ctx, intent, attempt, state, fence)
+		return s.settlePastBoundIntent(ctx, intent, attempt, state, state.claim.claimedAt, fence)
 	}
 
-	send, instead, err := attempt.prepare(ctx, state.claim)
+	send, instead, err := attempt.prepare(ctx, state)
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
@@ -127,8 +127,16 @@ func (s *server) tryIntent(
 		return model.IntentOutcome{}, err
 	}
 	if !now.Before(state.deadline(intent, attempt.createdAt(), now)) {
-		return s.settlePastBoundIntent(ctx, intent, attempt, state, fence)
+		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
 	}
+	firstTried, err := attempt.stampFirstTry(ctx, state)
+	if err != nil || firstTried == nil {
+		if undoErr := attempt.undoStopped(ctx); undoErr != nil {
+			return model.IntentOutcome{}, undoErr
+		}
+		return model.IntentOutcome{}, err
+	}
+	state.firstTried = firstTried
 	if outcome.failure == "" {
 		outcome = s.sendResolvedDelivery(ctx, prepared)
 	}
@@ -145,7 +153,7 @@ func (s *server) tryIntent(
 		}
 	}
 
-	answer, err := attempt.answer(ctx, outcome)
+	answer, err := attempt.answer(ctx, outcome, state)
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
@@ -224,11 +232,12 @@ func loadPendingIntent(ctx context.Context, q queryer, id string) (model.Deliver
 type relayedAttempt interface {
 	load(ctx context.Context) (found bool, err error)
 	inspectAndClaim(ctx context.Context) (relayAttemptState, error)
-	prepare(ctx context.Context, claim attemptClaim) (send resolvedDelivery, instead *relaySettle, err error)
+	prepare(ctx context.Context, state relayAttemptState) (send resolvedDelivery, instead *relaySettle, err error)
 	undoStopped(ctx context.Context) error
+	stampFirstTry(ctx context.Context, state relayAttemptState) (firstTried *time.Time, err error)
 	endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error)
 	createdAt() time.Time
-	answer(ctx context.Context, outcome sendOutcome) (relayAnswer, error)
+	answer(ctx context.Context, outcome sendOutcome, state relayAttemptState) (relayAnswer, error)
 	post() listenerwire.DispatchPost
 	ownerEvents() []model.Event
 	settleRow(ctx context.Context, tx pgx.Tx, in relaySettle) (settledAttempt, error)
@@ -253,8 +262,12 @@ type relayAttemptState struct {
 	connectedOnly bool
 }
 
+func (s relayAttemptState) firstTry(intent model.DeliveryIntent) *time.Time {
+	return cmp.Or(s.firstTried, intent.FirstTriedAt)
+}
+
 func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedAt, now time.Time) time.Time {
-	intent.FirstTriedAt = cmp.Or(s.firstTried, intent.FirstTriedAt)
+	intent.FirstTriedAt = s.firstTry(intent)
 	bound := intent.RetryDeadline(attemptCreatedAt, now)
 	if day := intent.DayEnd(); s.connectedOnly && day.Before(bound) {
 		return day
@@ -369,7 +382,7 @@ func (s *server) settleRelayIntent(
 	if receipt != nil {
 		receiptID = &event.ID
 	}
-	if err := commitSettledIntent(ctx, tx, intent.ID, intentState, lastError, receiptID, fence); err != nil {
+	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, !wrote, fence); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if receipt != nil {
@@ -396,19 +409,26 @@ func (s *server) endUnreadableIntent(
 		return model.IntentOutcome{}, nil
 	}
 	intentState := attemptStateToIntentState(state)
-	if err := commitSettledIntent(ctx, tx, intent.ID, intentState, lastError, nil, fence); err != nil {
+	if err := commitSettledIntent(ctx, tx, intent, intentState, lastError, nil, true, fence); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
 }
 
+// commitSettledIntent ends an intent and commits. An attempt that failed before its intent did shows
+// its times from this moment, so attemptEnded asks for the mark that the attempt's own write gives
+// the comment list.
 func commitSettledIntent(
-	ctx context.Context, tx pgx.Tx, intentID, state string, lastError *string, receiptID *int64, fence model.Fence,
+	ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent, state string, lastError *string, receiptID *int64,
+	attemptEnded bool, fence model.Fence,
 ) error {
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		b.Queue("settle delivery intent", settleIntentSQL, intentID, state, lastError, receiptID)
+		b.Queue("settle delivery intent", settleIntentSQL, intent.ID, state, lastError, receiptID)
 		b.Queue("notify delivery intent settled", `select pg_notify($1, $2)`,
-			model.DeliverySettledChannel, intentID)
+			model.DeliverySettledChannel, intent.ID)
+		if attemptEnded && state == model.IntentFailed {
+			b.Queue("mark the comment whose attempt failed before its intent ended", markCommentListSQL, intent.PostID)
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -446,6 +466,18 @@ const settleIntentSQL = `
 		    next_attempt_at = null,
 		    receipt_event_id = $4
 		where id = $1 and state = 'pending'`
+
+const stampFirstTrySQL = `
+		update delivery_intents
+		set first_tried_at = coalesce(first_tried_at, now()),
+		    comment_relay_first_tried_at = now(),
+		    direct_post_form = coalesce(direct_post_form, nullif($3::text, ''))
+		where id = $1 and state = 'pending' and first_tried_at is not distinct from $2::timestamptz
+		  and comment_relay_first_tried_at is null
+		returning first_tried_at`
+
+const markCommentListSQL = `
+		select comment_list_mark(issue_key, artifact_id, id) from comments where id = $1`
 
 func attemptStateToIntentState(state string) string {
 	switch state {
@@ -529,7 +561,8 @@ func (s *server) deferHeldIntent(
 }
 
 func (s *server) settlePastBoundIntent(
-	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, state relayAttemptState, fence model.Fence,
+	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, state relayAttemptState, now time.Time,
+	fence model.Fence,
 ) (model.IntentOutcome, error) {
 	var failure string
 	if intent.LastError != nil && *intent.LastError != "" {
@@ -537,11 +570,10 @@ func (s *server) settlePastBoundIntent(
 	} else {
 		created := attempt.createdAt()
 		bound := model.IntentSendWindow
-		if state.deadline(intent, created, state.claim.claimedAt).Before(intent.WindowBound(created)) {
+		if state.deadline(intent, created, now).Before(intent.WindowBound(created)) {
 			bound = model.IntentMaxRetryAge
 		}
-		first := cmp.Or(state.firstTried, intent.FirstTriedAt)
-		triedBefore := first != nil && first.Before(state.claim.claimedAt)
+		triedBefore := state.firstTry(intent) != nil
 		failure = fmt.Sprintf(intentPastBoundFormat, int(bound/time.Hour))
 		if triedBefore {
 			failure = fmt.Sprintf(intentPastBoundTriedFormat, int(bound/time.Hour))
@@ -596,23 +628,21 @@ func (s *server) recordIntentRetry(
 }
 
 func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) string {
-	return intentClaimSQL(table, setMore, where, columns, intentParam, "") + `
+	return intentClaimSQL(table, setMore, where, columns, intentParam) + `
 		select att.*, (select first_tried_at from upd) from att`
 }
 
-// intentSendClaimSQL is intentClaimMirrorSQL for the last claim before the send: it dates the
-// first try of this relay on the intent (delivery_intents.comment_relay_first_tried_at) and keeps
-// the form of its frame (direct_post_form), which formParam is where none is kept. It answers,
-// after columns, whether that try is the first, and the form.
+// intentSendClaimSQL is intentClaimMirrorSQL for the last claim before the send. It answers, after
+// columns, whether no relay that sends every post as a comment has tried the intent yet
+// (delivery_intents.comment_relay_first_tried_at), and the form of its frame: the one its first
+// send had (direct_post_form), or formParam where it had none.
 func intentSendClaimSQL(table, setMore, where, columns, intentParam, formParam string) string {
-	return intentClaimSQL(table, setMore, where, columns, intentParam, `,
-			    comment_relay_first_tried_at = coalesce(comment_relay_first_tried_at, (select claimed_at from att)),
-			    direct_post_form = coalesce(direct_post_form, nullif(`+formParam+`::text, ''))`) + `
+	return intentClaimSQL(table, setMore, where, columns, intentParam) + `
 		select att.*, tried.comment_relay_first_tried_at is null, coalesce(tried.direct_post_form, ` + formParam + `::text)
 		from att, (select comment_relay_first_tried_at, direct_post_form from delivery_intents where id = ` + intentParam + `) tried`
 }
 
-func intentClaimSQL(table, setMore, where, columns, intentParam, setIntentMore string) string {
+func intentClaimSQL(table, setMore, where, columns, intentParam string) string {
 	return `
 		with stamp as (select now() as at),
 		att as (
@@ -623,8 +653,7 @@ func intentClaimSQL(table, setMore, where, columns, intentParam, setIntentMore s
 		),
 		upd as (
 			update delivery_intents
-			set claimed_at = (select claimed_at from att),
-			    first_tried_at = coalesce(first_tried_at, (select claimed_at from att))` + setIntentMore + `
+			set claimed_at = (select claimed_at from att)
 			where id = ` + intentParam + ` and state = 'pending' and exists (select 1 from att)
 			returning first_tried_at
 		)`
