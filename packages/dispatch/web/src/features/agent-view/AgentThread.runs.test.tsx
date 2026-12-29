@@ -305,6 +305,44 @@ test("calls with no kind never fold, even when their tool names match", () => {
   expect(rows.map((row) => row.dataset.kind)).toEqual([undefined, undefined, undefined]);
 });
 
+test("finished subagent and question calls fold like the other kinds, and a question that waits stays out", () => {
+  const subagent = (id: string): CallPart => ({
+    argsText: "{}",
+    kind: "subagent",
+    startedAt: 1_000,
+    status: "in_progress",
+    title: `Start ${id}`,
+    toolCallId: id,
+    toolName: "task",
+    type: "tool-call",
+    view: { kind: "subagent", tasks: [{ title: `Check ${id}` }] },
+  });
+  const question = (id: string): CallPart => ({
+    argsText: "{}",
+    kind: "question",
+    status: "in_progress",
+    toolCallId: id,
+    toolName: "ask",
+    type: "tool-call",
+    view: { kind: "question", question: { choices: ["Yes", "No"], question: `Ship ${id}?` } },
+  });
+  draw(
+    [subagent("reader"), subagent("writer"), question("one"), question("two"), question("three")],
+    [ended("reader"), ended("writer", "failed"), ended("one"), ended("two")]
+  );
+  const runs = screen.getAllByTestId("agent-tool-run");
+  expect(runs.map((run) => run.dataset.kind)).toEqual(["subagent", "question"]);
+  expect(runs.map(runLine)).toEqual([
+    ["Started subagents 2 times", "1 failed"],
+    ["Asked questions 2 times", "done"],
+  ]);
+  const rows = screen.getAllByTestId("agent-tool-call");
+  expect(rows.map((row) => [row.dataset.kind, row.dataset.status])).toEqual([
+    ["question", "in_progress"],
+  ]);
+  expect(within(rows[0] as HTMLElement).getByText("Ship three?")).toBeDefined();
+});
+
 function rowNamed(scope: HTMLElement | Document, title: string): HTMLElement {
   const row = within(scope instanceof Document ? scope.body : scope)
     .getAllByTestId("agent-tool-call")
