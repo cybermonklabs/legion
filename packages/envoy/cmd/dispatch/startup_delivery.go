@@ -71,8 +71,11 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	if hasIntakes {
 		projections := delivery.NewProjectionTimer(state.met)
 		connectIntake := func(name string) (*bus.Client, error) {
-			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
-				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
+			options, err := dispatchIntakeOptions(boot, env, name)
+			if err != nil {
+				return nil, err
+			}
+			return bus.Connect(envoyConfig.Envoy.NatsURLs, options...)
 		}
 		stopIntakes := func() {}
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
@@ -90,12 +93,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				WindowCI:     state.windowRecords,
 				Cancels:      boot.MergeGroupCancels,
 				Projections:  projections,
-			},
-				takeDeadline,
-				delivery.WithIntakeRepository(boot.ResultsGitHubRepository),
-				delivery.WithShortTestHolds(boot.DeliveryShortHolds),
-				delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
-			)
+			}, append(testHookIntakeOptions(boot), takeDeadline, delivery.WithIntakeRepository(boot.ResultsGitHubRepository))...)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
 				cancel()
@@ -124,7 +122,11 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		stopCIIntake := func() {}
 		if runner.allows(jobCIIntake) {
 			connectCIIntake := func(name string) (*bus.Client, error) {
-				return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
+				credential, err := busCredential(boot.NATSCredential)
+				if err != nil {
+					return nil, err
+				}
+				return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), credential, bus.WithName(name))...)
 			}
 			window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID, Projections: projections}
 			stop, err := delivery.StartDedicatedCIIntake(ctx, connectCIIntake, database.Pool, leases.ciIntake, state.met, window)
@@ -151,6 +153,15 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	state.waitIntakes = waitIntakes
 	returned = true
 	return waitIntakes
+}
+
+func dispatchIntakeOptions(boot bootConfig, env settingValues, name string) ([]bus.ConnectOption, error) {
+	credential, err := busCredential(boot.NATSCredential)
+	if err != nil {
+		return nil, err
+	}
+	return serverClient(bus.WithEnvironment(env.lookup), credential, bus.WithName(name),
+		bus.WithWriteDeadline(delivery.IntakeWriteDeadline)), nil
 }
 
 func (state *startupState) startsIntakes() bool {

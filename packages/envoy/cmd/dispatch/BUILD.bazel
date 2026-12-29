@@ -65,13 +65,19 @@ _EVENT_STORE_PARTS = [
 
 # keep
 _PLAIN_BINARY = {
-    "binaries": [{
-        "flags": [
-            "-tags",
-            SERVER_TAG,
-        ],
-        "path": "$(rlocationpath :dispatch_test_plain)",
-    }],
+    "binaries": [
+        {
+            "flags": [
+                "-tags",
+                SERVER_TAG,
+            ],
+            "path": "$(rlocationpath :dispatch_test_plain)",
+        },
+        {
+            "flags": [],
+            "path": "$(rlocationpath :dispatch)",
+        },
+    ],
     "command": "envoy-dispatch",
 }
 
@@ -290,6 +296,7 @@ dispatch_checkout_builds(
 )
 
 _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVERS] + [
+    ":dispatch",
     ":dispatch_test_c1",
     ":dispatch_test_c2",
     ":dispatch_test_decisions_b",
@@ -300,7 +307,9 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVE
     ":dispatch_test_worker_alone",
     ":dispatch_test_plain",
     "//packages/envoy/cmd/github-native-cost",
-    "//packages/envoy/githubrate:all_files",
+    "//packages/envoy/dispatchlog:testdata/json.stderr",
+    "//packages/envoy/dispatchlog:testdata/text.stderr",
+    "//packages/envoy/githubreceipts:all_files",
     "//packages/envoy/going:decision_models.json",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
@@ -401,6 +410,7 @@ _LIVE_ENV = {
 
 # keep
 _LIVE_DATA = [
+    ":dispatch",
     ":dispatch_test_plain",
     "//packages/envoy/cmd/dev-oidc-issuer",
     "//packages/envoy/cmd/listener",
@@ -530,6 +540,7 @@ _DISPATCH_TEST_PARTS = [
             timeout = "short",
             of = "dispatch_test",
             data = [
+                ":dispatch",
                 ":dispatch_test_plain",
                 "//packages/contracts:files_schemas_dispatch_openapiany_all",
             ],
@@ -537,6 +548,27 @@ _DISPATCH_TEST_PARTS = [
             env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
             gotags = ["bazel"],
             shared_inner = True,
+        ),
+    ),
+    dict(
+        cases = [
+            "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
+            "TestTheProductionServerRefusesToStartWithATestSetting",
+            "TestTheProductionSettingsTableHoldsNoTestSetting",
+        ],
+        rule = dict(
+            name = "dispatch_production_build_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_openapi_document_test",
+            data = [
+                ":dispatch",
+                ":dispatch_test_plain",
+            ],
+            deadline = 60,
+            env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
+            services = [],
+            shared = True,
         ),
     ),
     dict(
@@ -551,6 +583,7 @@ _DISPATCH_TEST_PARTS = [
             of = "dispatch_openapi_document_test",
             data = [
                 ":checkout_builds",
+                ":dispatch",
                 ":dispatch_test_plain",
                 "//packages/contracts:files_schemas_dispatch_openapiany_all",
                 "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
@@ -683,6 +716,7 @@ _DISPATCH_TEST_PARTS = [
             timeout = "short",
             of = "dispatch_openapi_document_test",
             data = [
+                ":dispatch",
                 ":dispatch_test_plain",
                 postgres,
                 tree,
@@ -789,10 +823,12 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/contractshape",
+        "//packages/envoy/dispatchlog",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
+        "//packages/envoy/githubreceipts",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/hosttool",

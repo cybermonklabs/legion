@@ -142,6 +142,8 @@ func TestBootRepairKeepsNonDocumentErrorDiagnostics(t *testing.T) {
 	}
 }
 
+var askRepairLine = logLine("dispatch: repaired the asks of closed and reopened issues")
+
 func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -165,11 +167,10 @@ func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
 	}
 	second := startDispatchProcessWith(t, databaseURL, options)
 	second.waitHealthy(t)
-	second.WaitForOutput(t, "repaired the asks of closed and reopened issues")
+	second.awaitLoggedLine(t, askRepairLine)
 
-	if lines := second.logLines("repaired the asks of closed and reopened issues"); len(lines) != 1 ||
-		!holdsAll(lines[0], "restored=1", "left_resolved=1") {
-		t.Errorf("the first repair logged %q, want one line with restored=1 and left_resolved=1", lines)
+	if lines := second.linesMatching(askRepairLine); len(lines) != 1 || !askRepairLine.with("restored", "1", "left_resolved", "1").holds(lines[0]) {
+		t.Errorf("the first repair logged %q, want one line with restored 1 and left_resolved 1", rawLines(lines))
 	}
 	wantReason := "Dispatch did not open this approval request again, because 1 text breaks the form of The Spec.\n" +
 		"- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\n" +
@@ -218,11 +219,10 @@ func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T
 	}
 	restarted := startDispatchProcessWith(t, databaseURL, options)
 	restarted.waitHealthy(t)
-	restarted.WaitForOutput(t, "repaired the asks of closed and reopened issues")
+	restarted.awaitLoggedLine(t, askRepairLine)
 
-	if lines := restarted.logLines("repaired the asks of closed and reopened issues"); len(lines) != 1 ||
-		!holdsAll(lines[0], "restored=1", "left_resolved=1") {
-		t.Errorf("the first repair logged %q, want one line with restored=1 and left_resolved=1", lines)
+	if lines := restarted.linesMatching(askRepairLine); len(lines) != 1 || !askRepairLine.with("restored", "1", "left_resolved", "1").holds(lines[0]) {
+		t.Errorf("the first repair logged %q, want one line with restored 1 and left_resolved 1", rawLines(lines))
 	}
 	wantReason := "Dispatch did not open this approval request again, because 1 text breaks the form of The Spec.\n" +
 		"- definition session in spec.md version 1: terms.md version 1 of ACME-1 already defines this term. " +
