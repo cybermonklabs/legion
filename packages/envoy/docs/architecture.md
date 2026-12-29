@@ -333,7 +333,6 @@ The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) reads no list a
 Its start refuses broker authentication beside the setting, and its lists, role and session reads, claims, publishes and sends require Dispatch's verified identity.
 An edge listener ends a socket when its next token check returns a different effective list.
 During a Dispatch outage its existing token path can retain access for up to 25 minutes; no edge listener is deployed, and its freshness rule must be repaired before deployment.
-The README's "Private projects on a shared listener" gives each refusal and what a listener does while it cannot read that bucket.
 
 ## Session state
 
@@ -801,7 +800,7 @@ route retries, because a holder that stopped answering keeps its claim and there
 a second read to see past. `store.Registry` bounds that claim read by the caller's context itself
 (`RoleClaim`), since nats.go's KV calls take none.
 
-A send and a publish enrich the envelope's `sender` from the sender's interest record and session entry (`senderStamp`, `cmd/listener/api.go`), with metadata filtered before storage by the destination's allowed private projects.
+A send and a publish enrich the envelope's `sender` from the sender's interest record and session entry (`senderStamp`, `cmd/listener/sender_stamp.go`), with metadata filtered before storage by the destination's allowed private projects.
 A project topic or role allows its project.
 A direct agent destination allows the projects that `mailScope` returns for the target's entry at send time, including its nine-minute original-check age.
 With no current mail scope, the direct message still arrives but allows no private sender metadata.

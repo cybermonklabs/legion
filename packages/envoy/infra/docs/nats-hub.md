@@ -447,7 +447,12 @@ become it while a project is private`); beside any entry of `users` but the serv
 (`privateProjects: users[<i>] "<name>": a stored client seed while a project is private`); beside
 the hub's own session listener with a seed (`listener`, or `gcp:ClusteredNatsHub`'s
 `tailnet.listener`), whose user connects by a stored seed (`privateProjects: listener "<machine id>": a stored client
-seed while a project is private; …`, the machine id being `gcp:NatsHub`'s `hostname`); with an
+seed while a project is private; …`, the machine id being `gcp:NatsHub`'s `hostname`); beside a
+`gcp:ClusteredNatsHub` `tailnet.listener` given `natsAudience` and no `clientNamespaces`, which
+renders no user but serves `/v1` with no credential, naming `tailnet.listener` and not
+`privateProjects` (`tailnet.listener and privateProjects: a tailnet.listener with no
+clientNamespaces serves /v1 with no credential (ENVOY_API_ALLOW_UNAUTHENTICATED), …`), while a
+listener given `natsAudience` that requires every caller's token is taken; with an
 `authCallout.serviceUser` that names an entry of `users` other than a `permissions` entry
 (`privateProjects: authCallout.serviceUser "<name>" names users[<i>], a
 <machineId|listenerMachineId|dispatchMachineId|daemon|clickHouse> user, whose seed its client stores; the auth
@@ -462,8 +467,6 @@ naming no user, names `authCallout`, as `authCallout: callout.issuer is not an a
 …` or `authCallout: callout.xkey is required: …`. A seed in any of its fields is refused naming the
 field by the hub's path, as `authCallout.issuer: an nkey user seed, which is never an input of the
 hub (not echoed)`.
-A `gcp:ClusteredNatsHub` `tailnet.listener` given `natsAudience` may serve callers without a credential beside `privateProjects`.
-The listener treats such callers, and its shared bearer, as naming no private project and judges each delivered frame.
 
 nats-server's monitoring port, 8222, answers `/connz`, `/subsz` and `/jsz` with no authentication,
 and they name every client's subjects, connections and consumers, a private project's among them.

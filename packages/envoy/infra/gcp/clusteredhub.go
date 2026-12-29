@@ -429,6 +429,9 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.listener, listener, err = newClusteredHubListenerSettings(args, listenerArgs, listenerPath, s); err != nil {
 		return clusteredHubSettings{}, err
 	}
+	if args.PrivateProjects && s.listener != nil && s.listener.natsAudience != "" && s.listener.credential == nil {
+		return clusteredHubSettings{}, openListenerBesidePrivateProjects()
+	}
 	auth, err := authorization(args.Users, listener, args.SessionUser, args.AuthCallout, args.PrivateProjects, args.StaticPublishDeny, args.ProtectedConsumers)
 	if err != nil {
 		return clusteredHubSettings{}, err
@@ -453,6 +456,12 @@ func monitorBesidePrivateProjects(namespaces []string) error {
 	return core.InputErrorf("monitorNamespaces", "monitorNamespaces and privateProjects: nats-server's monitoring port, 8222, answers /connz, /subsz and /jsz with no authentication, "+
 		"naming the subjects, connections and consumers of every client, a private project's among them, to every pod of %q; "+
 		"leave monitorNamespaces empty: the kubelet's probes, the exporter in each pod, kubectl port-forward and exec, and Managed Prometheus need none of it", namespaces)
+}
+
+func openListenerBesidePrivateProjects() error {
+	return core.InputErrorf("tailnet.listener", "tailnet.listener and privateProjects: a tailnet.listener with no clientNamespaces serves /v1 with no credential (ENVOY_API_ALLOW_UNAUTHENTICATED), "+
+		"answering the sessions and messages of every project, a private project's among them, to every caller the tailnet hosts forward; "+
+		"declare it as listener, or give it clientNamespaces with oidcIssuer, oidcAudience and oidcAccounts: either way the listener requires every caller's projected ServiceAccount token")
 }
 
 func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {

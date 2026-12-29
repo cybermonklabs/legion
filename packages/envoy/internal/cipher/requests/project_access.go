@@ -661,10 +661,8 @@ func UnderJudgeDispatch(ctx context.Context) bool {
 // have to be asked now fails. The answer is deterministic whatever order
 // the questions end in (maySeeAnswer): false when any project hides the row; else
 // ErrProjectAccessUnavailable, with the failure of the first project in sorted order that Dispatch
-// did not answer for, when any did not, a project no read answered being one; else true. So a
-// project Dispatch could not be asked about hides the row it is named by, failing closed, and
-// never shows it. A question that panics is that project's failure (recoverRead), so the row fails
-// closed in the same way.
+// did not answer for, when any did not, a project no read answered being one; else true.
+// A question that panics is that project's failure (recoverRead), so the row fails closed.
 func (m *Machine) maySee(ctx context.Context, login string, projects []string, reason string) (bool, time.Time, error) {
 	if m.Projects == nil {
 		return true, time.Time{}, nil

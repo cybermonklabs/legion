@@ -56,6 +56,7 @@ type transcriptRoute struct {
 func newTranscriptRoute(t *testing.T, in *transcriptInput, path string) transcriptRoute {
 	t.Helper()
 	rig := newSenderLimitRig(t, bus.WithMaxPayloadCap(transcriptCap))
+	rig.deps.privateProjects = listedCopy()
 	useDispatchPrincipal(rig.deps, transcriptDispatchPrincipal)
 	rig.live(t, transcriptSender, nil)
 	return transcriptRoute{rig: rig, in: in, path: path}
