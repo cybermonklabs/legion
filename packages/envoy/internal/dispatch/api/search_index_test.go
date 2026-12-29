@@ -386,8 +386,9 @@ func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	createInteractionIssue(t, handler, "IDX1", title, spec)
+	issue := createInteractionIssue(t, handler, "IDX1", title, spec)
 	processAllPending(t, database, embedder)
+	seedCommentsOverTime(t, database, issue.Key)
 
 	root, planJSON := meaningQueryPlan(t, database, embedder)
 
@@ -427,6 +428,15 @@ var searchMeaningArmIndexes = map[string]string{
 	"issue":   "embeddings_cosine_issue",
 	"ask":     "embeddings_cosine_ask_part",
 	"message": "embeddings_cosine_message_block",
+}
+
+func seedCommentsOverTime(t *testing.T, database *store.Store, issue string) {
+	t.Helper()
+	seedExec(t, database, "comments a minute apart", `
+		insert into comments (issue_key, author, body, created_at)
+		select $1, '{"kind":"user","id":"alice"}', 'Remark ' || n, now() - n * interval '1 minute'
+		  from generate_series(1, 40) n`, issue)
+	drainThenAnalyze(t, t.Context(), database, "analyze search_items")
 }
 
 func meaningQueryPlan(t *testing.T, database *store.Store, embedder embed.Embedder) (planNode, []byte) {
@@ -582,6 +592,7 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 	crowd := createIssueMessage(t, handler, loud.Key, map[string]any{"body": "Another project's message."}, "alice")
 	crowdOneItemsWindows(t, database, embedder, "message", "message/"+crowd.ID, "LOUD", searchWindowCandidates+1, angledVector(0.9, 1))
 	processAllPending(t, database, embedder)
+	seedCommentsOverTime(t, database, issue.Key)
 	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "analyze embeddings"); err != nil {
 		t.Fatalf("analyze embeddings: %v", err)
 	}
@@ -643,8 +654,9 @@ func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
-	createInteractionIssue(t, handler, "IARM", title, spec)
+	issue := createInteractionIssue(t, handler, "IARM", title, spec)
 	processAllPending(t, database, embedder)
+	seedCommentsOverTime(t, database, issue.Key)
 	index := searchMeaningArmIndexes["issue"]
 
 	for _, row := range []struct {
@@ -831,7 +843,8 @@ const issueSearchFunction = "dispatch_issue_search_keys"
 func TestTheIssueKeywordArmFindsItsIssuesThroughTheSearchFunction(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "The astrolabe measures altitude.\n")
+	issue := createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "The astrolabe measures altitude.\n")
+	seedCommentsOverTime(t, database, issue.Key)
 	ctx := context.Background()
 
 	relatedArguments := append([]any{
@@ -892,8 +905,18 @@ type searchStatementPlan struct {
 func searchStatementPlans(t *testing.T, connection *pgxpool.Conn, name, statement string, arguments []any) []searchStatementPlan {
 	t.Helper()
 	ctx := context.Background()
-	types, literals := statementLiterals(t, connection, statement, arguments)
-	generic := explaintest.GenericPlan(t, ctx, connection, name, statement, types, literals, searchPlanSettings...)
+	expanded := expandSearchCandidateStatements(t, ctx, connection, statement)
+	types, literals := statementLiterals(t, connection, expanded, arguments)
+	tx, err := connection.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the generic statement plan: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	searchTestViewerFromArguments(t, ctx, tx, arguments)
+	generic := explaintest.GenericPlan(t, ctx, tx, name, expanded, types, literals, searchPlanSettings...)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("roll back the generic statement plan: %v", err)
+	}
 	return []searchStatementPlan{{"generic", generic}, {"with values", searchStatementPlanWithValues(t, connection, statement, arguments)}}
 }
 
@@ -905,6 +928,8 @@ func searchStatementPlanWithValues(t *testing.T, connection *pgxpool.Conn, state
 		t.Fatalf("begin the transaction a statement is explained with its values in: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	searchTestViewerFromArguments(t, ctx, tx, arguments)
+	statement = expandSearchCandidateStatements(t, ctx, tx, statement)
 	if _, err := tx.Exec(ctx, customSearchPlanSettings); err != nil {
 		t.Fatalf("set the custom plan's settings: %v", err)
 	}
@@ -1139,10 +1164,10 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // requireBM25ReadThroughItsIndexes).
 // meaningScoped and meaningJoined search one project and bind the same BM25 read and answer for a
 // query, so a set's read for a project and query is checked and run once. Their control is set
-// 0's meaningEvery for each of searchOperatorQueries, with the test planted on an expression no
-// index holds (searchMeaningConditionTest): for each query the check must find search_items read
-// without its key, so a query that stops writing its operator fails here rather than passing as a
-// plain word does.
+// 0's meaningEvery for each of searchOperatorQueries, with the candidates' ids taken out of the
+// protected read that gives the test its rows: for each query the check must find search_items
+// read without its key, so a query that stops writing its operator fails here rather than passing
+// as a plain word does.
 //
 // Each read is planned and checked once. Every statement of a set for one project binds the same
 // BM25 read for documentSearchWord, so that read is checked once for the project, as each operator
@@ -1176,6 +1201,15 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			}
 			switch {
 			case relation == "projects", relation == "session_projects_filled":
+			case relation == "comments" && node.Index == "comments_generated_status" &&
+				(node.Type == "Index Scan" || node.Type == "Index Only Scan"):
+				normalize := func(predicate string) string {
+					return strings.NewReplacer("(", "", ")", "", " ", "", "\n", "", "\t", "", "::text", "").Replace(predicate)
+				}
+				if predicate := catalog.predicate(t, node.Index); normalize(predicate) != normalize(`((author->>'kind' = 'system' AND author->>'id' = 'parent-status-rule') IS TRUE)`) {
+					t.Errorf("%s, %s plan: %s has predicate %q, want only generated status comments",
+						name, mode, node.Index, predicate)
+				}
 			case node.Type == "Index Scan" && method == "hnsw" && strings.Contains(node.OrderBy, "<=>"):
 			case node.Type == "Bitmap Index Scan" && method == "gin":
 			case bm25 && node.Type == "Index Scan" && method == "bm25" && strings.Contains(node.OrderBy, "<@>"):
@@ -1215,17 +1249,18 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		}
 	}
 	{
+		const candidateIDs = "array(select id from kinds where list = 'meaning')"
 		text := searchKinds(0).statements().meaningEvery
-		if planted := len(searchMeaningConditionTest.FindAllStringIndex(text, -1)); planted != 1 {
-			t.Fatalf("set 0's meaningEvery holds %d tests of a meaning candidate against the query's conditions, want 1 for the control to plant", planted)
+		if planted := strings.Count(text, candidateIDs); planted != 1 {
+			t.Fatalf("set 0's meaningEvery reads the meaning candidates' rows by their ids %d times, want once for the control to plant", planted)
 		}
-		control := searchMeaningConditionTest.ReplaceAllString(text, `s.kind || '/' || s.id = k.kind || '/' || k.id${1}and to_tsvector('english', s.text) @@ ${2}::tsquery`)
+		control := strings.Replace(text, candidateIDs, "null::text[]", 1)
 		for _, query := range searchOperatorQueries {
 			parameters := searchParameters{text: query, limit: searchDefaultLimit, viewer: everyProjectViewer}
 			plan := searchStatementPlanWithValues(t, connection, control, presentSearchArguments(t, ctx, fixture.database, parameters,
 				searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())))
 			tree := newSearchPlanTree(t, plan)
-			explaintest.RequireControlFails(t, fmt.Sprintf("set 0 meaningEvery for %s with its condition test planted unindexed, with values plan", query),
+			explaintest.RequireControlFails(t, fmt.Sprintf("set 0 meaningEvery for %s with its candidates' ids taken out, with values plan", query),
 				"the control", "a condition test read by its key from one that reads search_items whole", plan, func(tb testing.TB) {
 					requireSearchItemsReadByKeyOrWord(tb, "the control", tree)
 				})
@@ -1361,8 +1396,6 @@ var searchMeaningArmKinds = map[string]string{
 }
 
 var searchOperatorQueries = []string{`"zebra census"`, documentSearchWord + " -" + documentSearchOldWord, documentSearchWord + " OR herd"}
-
-var searchMeaningConditionTest = regexp.MustCompile(`s\.kind = k\.kind and s\.id = k\.id(\s+)and s\.search @@ (\$[0-9]+)::tsquery`)
 
 func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 	t.Helper()

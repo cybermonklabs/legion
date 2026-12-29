@@ -5,7 +5,10 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var embeddingProjectKinds = []string{"comment_block", "document_block", "message_block", "ask_part", "issue"}
@@ -64,4 +67,45 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 				owner.kind, owner.key, windows, labelled, project)
 		}
 	}
+}
+
+func withoutEmbeddingsStamp(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx) error) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`alter table public.embeddings disable trigger zz_row_security_stamp`,
+			`alter table public.embeddings disable trigger zz_row_security_stamp_unfilled`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		if err := write(tx); err != nil {
+			return err
+		}
+		for _, statement := range []string{
+			`alter table public.embeddings enable trigger zz_row_security_stamp`,
+			`alter table public.embeddings enable trigger zz_row_security_stamp_unfilled`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
+func unlabelEmbeddings(t *testing.T, database *store.Store, where string, args ...any) {
+	t.Helper()
+	statement := "update embeddings set project_key = null"
+	if where != "" {
+		statement += " where " + where
+	}
+	withoutEmbeddingsStamp(t, database, "unlabel the stored rows", func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), statement, args...)
+		return err
+	})
 }

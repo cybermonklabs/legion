@@ -367,13 +367,13 @@ func renameMessages(t *testing.T, database *store.Store) {
 }
 
 var searchEntryPoints = map[string][]string{
-	"searchAnswer": {searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(), searchorigin.V2SearchResults.String()},
-	"goingSearch":  {searchorigin.AnswererSource},
+	"searchAnswer":          {searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(), searchorigin.V2SearchResults.String()},
+	"goingSearchForRequest": {searchorigin.AnswererSource},
 }
 
 // Each search runSearch handles stores exactly one record, whatever its entry point: a search of
 // each route searchAnswer serves stores one, under that route's source and the id its answer
-// carries, and an answer run's goingSearch stores one for each search the run makes, source
+// carries, and an answer run's goingSearchForRequest stores one for each search the run makes, source
 // answerer - three for a run whose answerer searches three times.
 // If this test fails because it is brittle, delete it.
 func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
@@ -851,7 +851,7 @@ func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 		{"a U+0000", "egret", "\x00"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			_, err := search(served.requestContext(t.Context()), row.start+row.rest)
+			_, err := search(served.requestContext(context.Background()), row.start+row.rest)
 			served.detached.Wait()
 			record := oneSearchRecord(t, database, "source = $1 and starts_with(words, $2)", searchorigin.AnswererSource, row.start)
 			if !utf8.ValidString(record.Words) || strings.IndexByte(record.Words, 0) >= 0 {

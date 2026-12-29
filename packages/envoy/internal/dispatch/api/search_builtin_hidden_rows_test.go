@@ -27,12 +27,11 @@ const (
 	hiddenRowsDeleted  = 11
 	hiddenRowsDeparted = 14
 	hiddenRowsProject  = "LEAVE"
-	hiddenRowsSession  = "a-token-of-the-conversations-own-session"
 )
 
 type hiddenRowsWorld struct {
 	*privateProjectRig
-	open, private, departing, file string
+	open, private, departing string
 }
 
 func newHiddenRowsWorld(t *testing.T, without ...int) hiddenRowsWorld {
@@ -44,13 +43,6 @@ func newHiddenRowsWorld(t *testing.T, without ...int) hiddenRowsWorld {
 	w.departing = createInteractionIssue(t, w.handler, hiddenRowsProject, "The departing log", "").Key
 	w.makePrivate(t)
 	seedMember(t, w.database, w.deps, unlistedPerson, "full", "")
-	seedConversationFileComment(t, w.database)
-	if err := w.database.Pool.QueryRow(t.Context(), `select id::text from artifacts where session_id = $1`, conversationSession).Scan(&w.file); err != nil {
-		t.Fatalf("read the conversation's file: %v", err)
-	}
-	session := liveNamedToken(w.caller.jkt)
-	session.Person, session.Session = brokerTestPerson, conversationSession
-	w.broker.Says(hiddenRowsSession, session)
 	seedExec(t, w.database, "the readable comments", `
 		insert into comments (id, issue_key, author, body, created_at)
 		select ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, case when n = $3 then $2 else $1 end, '{"kind":"user","id":"alice"}',
@@ -62,17 +54,15 @@ func newHiddenRowsWorld(t *testing.T, without ...int) hiddenRowsWorld {
 
 func (w hiddenRowsWorld) hide(t *testing.T, from, to int) {
 	t.Helper()
-	seedExec(t, w.database, fmt.Sprintf("the hidden comments %d to %d of each class", from, to), `
-		insert into comments (issue_key, artifact_id, author, body)
-		select case class when 'project' then $1 end, case class when 'conversation' then $2::uuid end, '{"kind":"user","id":"alice"}',
-		       repeat(case when n % 5 = 0 then 'lantern ' else 'harbor ' end, 20) || n
-		  from generate_series($3::int, $4::int) n cross join unnest(array['project', 'conversation']) class`,
-		w.private, w.file, from, to)
+	seedExec(t, w.database, fmt.Sprintf("the hidden comments %d to %d", from, to), `
+		insert into comments (issue_key, author, body)
+		select $1, '{"kind":"user","id":"alice"}', repeat(case when n % 5 = 0 then 'lantern ' else 'harbor ' end, 20) || n
+		  from generate_series($2::int, $3::int) n`, w.private, from, to)
 }
 
 func (w hiddenRowsWorld) changeHidden(t *testing.T, what, set string) {
 	t.Helper()
-	seedExec(t, w.database, what, `update comments set `+set+` where issue_key = $1 or artifact_id = $2::uuid`, w.private, w.file)
+	seedExec(t, w.database, what, `update comments set `+set+` where issue_key = $1`, w.private)
 }
 
 type hiddenRowsAnswer struct {
@@ -103,12 +93,9 @@ func (w hiddenRowsWorld) reads(t *testing.T, target string) hiddenRowsAnswer {
 	return hiddenRowsAnswerOf(t, unlistedPerson, dispatchRequest(t, w.handler, http.MethodGet, target, nil, unlistedPerson))
 }
 
-func (w hiddenRowsWorld) owners(t *testing.T) map[string]hiddenRowsAnswer {
+func (w hiddenRowsWorld) whole(t *testing.T) hiddenRowsAnswer {
 	t.Helper()
-	return map[string]hiddenRowsAnswer{
-		"the reader of every project": hiddenRowsAnswerOf(t, brokerTestPerson, w.asPerson(t, http.MethodGet, hiddenRowsTarget, nil)),
-		"the conversation's session":  hiddenRowsAnswerOf(t, hiddenRowsSession, w.send(t, hiddenRowsSession, http.MethodGet, hiddenRowsTarget, nil)),
-	}
+	return hiddenRowsAnswerOf(t, brokerTestPerson, w.asPerson(t, http.MethodGet, hiddenRowsTarget, nil))
 }
 
 func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
@@ -118,7 +105,7 @@ func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 	if len(baseline.rows) != hiddenRowsReadable || baseline.total != hiddenRowsReadable || baseline.reachable != hiddenRowsReadable || baseline.capped {
 		t.Fatalf("before any hidden row the reader reads %+v, want each of the %d readable comments, counted once", baseline, hiddenRowsReadable)
 	}
-	before := w.owners(t)
+	before := w.whole(t)
 	const crowd = contracts.SearchKindDepth + 30
 	for _, step := range []struct {
 		name  string
@@ -126,7 +113,7 @@ func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 		write func()
 	}{
 		{"hidden rows are added", true, func() { w.hide(t, 1, crowd) }},
-		{"each class of hidden rows grows past the count's cap", true, func() { w.hide(t, crowd+1, contracts.SearchTotalCap+crowd) }},
+		{"the hidden rows grow past the count's cap", true, func() { w.hide(t, crowd+1, contracts.SearchTotalCap+crowd) }},
 		{"the readable rows are written again unchanged", false, func() {
 			seedExec(t, w.database, "the readable rows again", `update comments set body = body where issue_key = any($1)`, []string{w.open, w.departing})
 		}},
@@ -141,11 +128,9 @@ func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 		if got := w.reads(t, hiddenRowsTarget); !got.equal(baseline) {
 			t.Errorf("once %s the reader reads %+v, want the answer before any of them: %+v", step.name, got, baseline)
 		}
-		after := w.owners(t)
-		for reader, answer := range after {
-			if answer.equal(before[reader]) == step.seen {
-				t.Errorf("once %s, %s reads a change: %t, want %t", step.name, reader, !step.seen, step.seen)
-			}
+		after := w.whole(t)
+		if after.equal(before) == step.seen {
+			t.Errorf("once %s, the reader of every project reads a change: %t, want %t", step.name, !step.seen, step.seen)
 		}
 		before = after
 	}
@@ -163,7 +148,7 @@ func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 		t.Errorf("once a readable row leaves the reader's access the reader reads %+v, want the answer of a database that never held it: %+v", got, want)
 	}
 
-	const pastReadable, pastHidden, pastConversation = 6, 10, contracts.SearchKindDepth + 30
+	const pastReadable, pastHidden = 6, contracts.SearchKindDepth + 30
 	filled := storetest.Filled{Key: t.Name() + " same-readable-comments", Fill: func(_ context.Context, database *store.Store) error {
 		database.TextVersionsReachMargin = asOfReachMargin
 		requireBuiltinRanker(t, database)
@@ -172,7 +157,6 @@ func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 		open := createInteractionIssue(t, handler, "CUTPUB", "The open log", "No matching text.").Key
 		createInteractionIssue(t, handler, "CUTPRV", "The private log", "Other text.")
 		seedMember(t, database, deps, unlistedPerson, "full", "")
-		seedConversationFileComment(t, database)
 		accessWrite(t, database, "make CUTPRV private", func(tx pgx.Tx) error {
 			by := model.Actor{Kind: "user", ID: brokerTestPerson}
 			if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "CUTPRV", brokerTestPerson, by); err != nil {
@@ -194,51 +178,33 @@ func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 	withDB := storetest.OpenFilled(t, filled)
 	withoutDB.TextVersionsReachMargin = asOfReachMargin
 	withDB.TextVersionsReachMargin = asOfReachMargin
-	withoutRig := newBrokerTokenRigOn(t, testServerOptions{store: withoutDB})
-	withRig := newBrokerTokenRigOn(t, testServerOptions{store: withDB})
-	withoutHandler, withoutServer := withoutRig.handler, withoutRig.served
-	withHandler, withServer := withRig.handler, withRig.served
-	caller := newBrokerCaller(t)
-	session := liveNamedToken(caller.jkt)
-	session.Person, session.Session = brokerTestPerson, conversationSession
-	session.Projects = []string{"CUTPUB"}
-	for _, rig := range []*brokerTokenRig{withoutRig, withRig} {
-		rig.broker.Says(hiddenRowsSession, session)
-	}
-	var projectRows []string
-	for n := range pastHidden {
-		response := dispatchRequest(t, withHandler, http.MethodPost, "/api/v1/issues/CUTPRV-1/comments",
-			map[string]any{"body": strings.Repeat("harbor lantern ", 10) + strconv.Itoa(n)}, brokerTestPerson)
-		requireTaken(t, "post a comment on CUTPRV-1", response, http.StatusCreated)
-		projectRows = append(projectRows, "comment/"+decodeBody[model.Comment](t, response).ID)
-	}
+	withoutHandler, _, _, withoutServer := newRegisteredTestServer(t, testServerOptions{store: withoutDB})
+	withHandler, _, _, withServer := newRegisteredTestServer(t, testServerOptions{store: withDB})
+	seedExec(t, withDB, "the sequence of the hidden comments' events", `update issues set last_seq = last_seq + $1::int where key = 'CUTPRV-1'`, pastHidden)
 	rows, err := withDB.Pool.Query(t.Context(), `
-		with reserved as (
-			update projects set last_seq = last_seq + $1::int where key = 'CUTPUB'
-			returning last_seq - $1::int as before
-		), written as (
-			insert into comments (id, artifact_id, author, body)
+		with written as (
+			insert into comments (id, issue_key, author, body)
 			select ('00000000-0000-4000-9000-' || lpad(n::text, 12, '0'))::uuid,
-			       a.id, '{"kind":"user","id":"alice"}', repeat('harbor lantern ', 20 + n)
-			from artifacts a cross join generate_series(1, $1::int) n where a.session_id = $2
+			       'CUTPRV-1', '{"kind":"user","id":"alice"}', repeat('harbor lantern ', 20 + n)
+			from generate_series(1, $1::int) n
 			returning *
 		), written_events as (
-			insert into events (project_key, seq, type, actor, payload, notify)
-			select 'CUTPUB', s.before + (row_number() over (order by c.id))::int,
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select i.key, i.last_seq - $1::int + (row_number() over (order by c.id))::int,
 			       'comment.created', c.author, to_jsonb(c), false
-			from written c cross join reserved s
+			from written c join issues i on i.key = c.issue_key
 			returning id
 		)
-		select 'comment/' || id from written order by id desc`, pastConversation, conversationSession)
+		select 'comment/' || id from written order by id desc`, pastHidden)
 	if err != nil {
-		t.Fatalf("seed the conversation's past comments and versions: %v", err)
+		t.Fatalf("seed the hidden project's past comments: %v", err)
 	}
-	conversationRows, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	hidden, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read the conversation's past comment identities: %v", err)
+		t.Fatalf("read the hidden project's past comment identities: %v", err)
 	}
-	if len(conversationRows) != pastConversation {
-		t.Fatalf("seeded %d conversation comments, want %d", len(conversationRows), pastConversation)
+	if len(hidden) != pastHidden {
+		t.Fatalf("seeded %d hidden comments, want %d", len(hidden), pastHidden)
 	}
 	awaitBackgroundWrites(t, withoutServer)
 	awaitBackgroundWrites(t, withServer)
@@ -252,41 +218,17 @@ func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 		withAsOf(t, hiddenRowsTarget+"&author="+url.QueryEscape(brokerTestPerson), cut),
 	} {
 		for _, world := range []struct {
-			rig    *brokerTokenRig
-			hidden int
-		}{{withoutRig, 0}, {withRig, pastHidden}} {
-			whole := hiddenRowsAnswerOf(t, brokerTestPerson, world.rig.asPerson(t, http.MethodGet, target, nil))
-			if whole.total != pastReadable+world.hidden || whole.reachable != pastReadable+world.hidden ||
-				len(whole.rows) != pastReadable+world.hidden || whole.capped {
-				t.Errorf("at a past time the reader of every project reads %+v, want %d comments (%s)", whole, pastReadable+world.hidden, target)
+			handler http.Handler
+			hidden  int
+		}{{withoutHandler, 0}, {withHandler, pastHidden}} {
+			whole := hiddenRowsAnswerOf(t, brokerTestPerson, dispatchRequest(t, world.handler, http.MethodGet, target, nil, brokerTestPerson))
+			total := pastReadable + world.hidden
+			if whole.total != total || whole.reachable != min(total, contracts.SearchKindDepth) ||
+				len(whole.rows) != min(total, searchMaxLimit) || whole.capped {
+				t.Errorf("at a past time the reader of every project reads %+v, want %d comments and %d reachable (%s)", whole, total, min(total, contracts.SearchKindDepth), target)
 			}
-			owned := hiddenRowsAnswerOf(t, hiddenRowsSession, world.rig.serve(caller.presenting(t, http.MethodGet, target, hiddenRowsSession, nil)))
-			ownedTotal := pastReadable
-			if world.hidden != 0 {
-				ownedTotal += pastConversation
-			}
-			if owned.total != ownedTotal || owned.reachable != min(ownedTotal, contracts.SearchKindDepth) ||
-				len(owned.rows) != min(ownedTotal, searchMaxLimit) || owned.capped {
-				t.Errorf("at a past time the conversation's session reads %+v, want %d comments and %d reachable (%s)", owned, ownedTotal, min(ownedTotal, contracts.SearchKindDepth), target)
-			}
-			if world.hidden != 0 && !slices.Equal(owned.rows, conversationRows[:searchMaxLimit]) {
-				t.Errorf("at a past time the conversation's session reads %v, want its highest-ranked comments %v (%s)", owned.rows, conversationRows[:searchMaxLimit], target)
-			}
-			for _, row := range projectRows {
-				if found := slices.Contains(whole.rows, row); found != (world.hidden != 0) {
-					t.Errorf("at a past time the project reader finds %s: %t, want %t (%s)", row, found, world.hidden != 0, target)
-				}
-				if slices.Contains(owned.rows, row) {
-					t.Errorf("at a past time the conversation's session reads the hidden project's %s (%s)", row, target)
-				}
-			}
-			for at, row := range conversationRows {
-				if found, want := slices.Contains(owned.rows, row), world.hidden != 0 && at < searchMaxLimit; found != want {
-					t.Errorf("at a past time the conversation's session finds %s: %t, want %t (%s)", row, found, want, target)
-				}
-				if slices.Contains(whole.rows, row) {
-					t.Errorf("at a past time the project reader reads the conversation's %s (%s)", row, target)
-				}
+			if world.hidden != 0 && !slices.Equal(whole.rows, hidden[:searchMaxLimit]) {
+				t.Errorf("at a past time the reader of every project reads %v, want the highest-ranked comments %v (%s)", whole.rows, hidden[:searchMaxLimit], target)
 			}
 		}
 		without := hiddenRowsAnswerOf(t, unlistedPerson, dispatchRequest(t, withoutHandler, http.MethodGet, target, nil, unlistedPerson))

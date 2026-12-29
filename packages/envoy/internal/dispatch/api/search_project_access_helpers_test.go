@@ -10,9 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var everyProjectViewer = *model.ServerViewer
+
+var accessWrite = storetest.WriteAccess
 
 func withoutViewer[T any](arguments []T) []T {
 	return slices.Clone(arguments[:len(arguments)-1])
@@ -27,25 +30,17 @@ func seedMember(t *testing.T, database *store.Store, deps Deps, email, kind, pro
 	}
 	ctx := context.Background()
 	accessWrite(t, database, "name "+email+" on "+project+"'s access list", func(tx pgx.Tx) error {
-		_, _, err := access.AddPrincipal(ctx, tx, deps.Events, project, access.PrincipalPerson, email, model.Actor{Kind: "user", ID: "alice"})
-		return err
+		by := model.Actor{Kind: "user", ID: "alice"}
+		if _, err := access.PersonPrincipal(email); err == nil {
+			_, _, err := access.AddPrincipal(ctx, tx, deps.Events, project, access.PrincipalPerson, email, by)
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into project_access (project_key, principal_kind, principal, added_by)
+			values ($1, 'person', $2, $3) on conflict do nothing`, project, email, by); err != nil {
+			return err
+		}
+		return store.AnnounceAccessChange(ctx, tx)
 	})
-}
-
-func accessWrite(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx) error) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin %s: %v", what, err)
-	}
-	defer tx.Rollback(ctx)
-	if err := write(tx); err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit %s: %v", what, err)
-	}
 }
 
 func seedConversationFileComment(t *testing.T, database *store.Store) string {

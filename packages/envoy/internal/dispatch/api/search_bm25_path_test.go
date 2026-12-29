@@ -39,10 +39,17 @@ func pathSearch(project string, projects ...string) searchParameters {
 
 func projectShares(t *testing.T, database *store.Store) map[string]float64 {
 	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	setSearchReader(t, ctx, tx, everyProjectViewer)
 	shares := map[string]float64{}
 	for _, project := range []string{"BIG", "MID", "SMALL"} {
 		var share float64
-		if err := database.Pool.QueryRow(context.Background(), searchBM25ProjectShares, []string{project}).Scan(&share); err != nil {
+		if err := tx.QueryRow(ctx, searchBM25ProjectShares, []string{project}).Scan(&share); err != nil {
 			t.Fatal(err)
 		}
 		shares[project] = share
@@ -240,6 +247,7 @@ func TestTheProjectShareIsReadForTheSearchItemsTheReadNames(t *testing.T) {
 	if err := tx.QueryRow(ctx, "select current_schema()").Scan(&current); err != nil || current != "path_shadow" {
 		t.Fatalf("current_schema() is %q (%v), want path_shadow, which holds no search_items", current, err)
 	}
+	setSearchReader(t, ctx, tx, pathSearch("BIG").viewer)
 	path, err := searchBM25PathFor(ctx, tx, pathSearch("BIG"), searchEngine{ranked: "sextant"})
 	if err != nil {
 		t.Fatal(err)
@@ -267,6 +275,7 @@ func TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, tx, parameters.viewer)
 	read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound)
 	if err != nil {
 		t.Fatalf("the read of comments with %s missing: %v", searchBM25KindIndex("comment"), err)
@@ -289,10 +298,10 @@ func TestTheWideReadTestsEachRowsKindFirst(t *testing.T) {
 		if read.Type != "Index Scan" || read.Index != searchBM25Index || !strings.Contains(read.OrderBy, "<@>") {
 			continue
 		}
-		kind, rest, ok := strings.Cut(strings.TrimLeft(read.Filter, "("), "'::text) IS TRUE)")
-		kind, named := strings.CutPrefix(strings.TrimPrefix(kind, "s."), "kind = '")
-		if !ok || !named || strings.Contains(kind, "'") || !strings.HasPrefix(rest, " AND ") {
-			t.Errorf("a scan of %s is filtered by %q, want its kind's test, (s.kind = '...') IS TRUE, first", searchBM25Index, read.Filter)
+		kind, rest, ok := strings.Cut(strings.TrimLeft(read.Filter, "("), "}'::text[])) IS TRUE)")
+		kind, named := strings.CutPrefix(strings.TrimPrefix(kind, "s."), "kind = ANY ('{")
+		if !ok || !named || strings.Contains(kind, ",") || !strings.HasPrefix(rest, " AND ") {
+			t.Errorf("a scan of %s is filtered by %q, want its one kind's test, (s.kind = ANY ('{...}')) IS TRUE, first", searchBM25Index, read.Filter)
 			continue
 		}
 		first = append(first, kind)

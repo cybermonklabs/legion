@@ -11,10 +11,10 @@ const searchSnippetOriginMissEvent = "dispatch: a search snippet's source could 
 
 func searchOriginLateral(seen int) string {
 	sources, cut := searchParam(seen+2)+"::boolean", searchParam(seen+3)+"::timestamptz"
-	return `  left join lateral (select r.id as id) origin_hit on true
+	return `  left join lateral (select r.id as id, case when r.kind = 'ask' then r.id::uuid end as ask_id offset 0) origin_hit on true
   left join lateral (
     select txt.text as text,
-           case when r.kind = 'ask' then (select ` + askSearchPiecesOf("origin_ask") + ` from asks origin_ask where origin_ask.id = (case when r.kind = 'ask' then r.id::uuid end)) end as pieces
+           case when r.kind = 'ask' then (select ` + askSearchPiecesOf("origin_ask") + ` from asks origin_ask where origin_ask.id = origin_hit.ask_id) end as pieces
      where ` + sources + `
        and r.kind not in ('comment', 'message')
        and strpos(src.text, '<!-- -->') > 0

@@ -6,47 +6,36 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func withoutCountLabel(t *testing.T, count string, scope searchProjectScope) string {
-	t.Helper()
-	label := searchBM25Label(scope) + " and "
-	if labels := strings.Count(count, label); labels != 1 {
-		t.Fatalf("the count tests the project label %d times, want once:\n%s", labels, count)
-	}
-	return strings.Replace(count, label, "", 1)
-}
-
 func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, meaning bool,
-	read searchBM25Read, unlabel bool) statementAnswer {
+	read searchBM25Read, unlabel bool) (answer statementAnswer, counted int64) {
 	t.Helper()
-	scope := parameters.projectScope()
-	page := presentPageStatement(parameters, meaning)
-	count := parameters.bm25Count()
-	labels := strings.Count(page, searchBM25Label(scope)+" and ")
-	if count == "" {
-		if labels != 1 || !strings.Contains(countedCTE(t, page), searchBM25Label(scope)) {
-			t.Fatalf("the page statement that counts inside itself tests the project label %d times, want once, in its count:\n%s", labels, page)
-		}
-		if unlabel {
-			page = strings.Replace(page, countedCTE(t, page), withoutCountLabel(t, countedCTE(t, page), scope), 1)
-		}
-		return readStatementAnswer(t, ctx, database, page, searchBM25StatementArguments(presentPageArguments(ctx, parameters, meaning), read, true), nil)
-	}
-	if labels != 0 {
-		t.Fatalf("the page statement whose count is a statement of its own tests the project label %d times, want none:\n%s", labels, page)
-	}
+	page, count := presentPageStatement(parameters, meaning), parameters.bm25Count()
 	if unlabel {
-		count = withoutCountLabel(t, count, scope)
+		page = expandSearchCandidateStatements(t, ctx, database.Pool, withSourceProjects(page, parameters))
+		if count != "" {
+			count = expandSearchCandidateStatements(t, ctx, database.Pool, withSourceProjects(count, parameters))
+		}
 	}
-	var matched int64
-	if err := database.Pool.QueryRow(ctx, count, searchBM25CountArguments(parameters, read.engine)...).Scan(&matched); err != nil {
-		t.Fatalf("run the count statement: %v", err)
+	if count != "" {
+		var matched int64
+		runSearchStatement(t, ctx, database, count, searchBM25CountArguments(parameters, read.engine), nil,
+			func(row pgx.CollectableRow) error { return row.Scan(&matched) })
+		read.matched = &matched
 	}
-	read.matched = &matched
-	return readStatementAnswer(t, ctx, database, page, searchBM25StatementArguments(presentPageArguments(ctx, parameters, meaning), read, true), nil)
+	const total = "select p.total, p.reachable"
+	countedCTE(t, page)
+	if totals := strings.Count(page, total); totals != 1 {
+		t.Fatalf("the page statement answers its total %d times, want once:\n%s", totals, page)
+	}
+	arguments := searchBM25StatementArguments(presentPageArguments(ctx, parameters, meaning), read, true)
+	counts := strings.Replace(page, total, "select (select matched from counted), p.reachable", 1)
+	return readStatementAnswer(t, ctx, database, page, arguments, nil), readStatementAnswer(t, ctx, database, counts, arguments, nil).total
 }
 
 // If this test fails because it is brittle, delete it.
@@ -76,14 +65,14 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) 
 					who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: form.missing}
 				text, path := bm25ReadOf(t, database, parameters)
 				read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
-				got := countLabelAnswer(t, ctx, database, parameters, row.meaning, read, false)
-				want := countLabelAnswer(t, ctx, database, parameters, row.meaning, read, true)
-				if want.total == 0 {
+				got, gotCounted := countLabelAnswer(t, ctx, database, parameters, row.meaning, read, false)
+				want, wantCounted := countLabelAnswer(t, ctx, database, parameters, row.meaning, read, true)
+				if want.total == 0 || wantCounted == 0 {
 					t.Fatalf("the count without its label counts nothing for %q: the fixture tests no row", row.text)
 				}
-				if !slices.Equal(got.rows, want.rows) {
-					t.Errorf("with the count's label the statement answers total %d, reach %d, %v; without it total %d, reach %d, %v",
-						got.total, got.reachable, got.rows, want.total, want.reachable, want.rows)
+				if !slices.Equal(got.rows, want.rows) || gotCounted != wantCounted {
+					t.Errorf("with the count's label the statement answers count %d, total %d, reach %d, %v; without it count %d, total %d, reach %d, %v",
+						gotCounted, got.total, got.reachable, got.rows, wantCounted, want.total, want.reachable, want.rows)
 				}
 			})
 		}
@@ -106,15 +95,14 @@ func TestTheCappedCountComparisonSeesAStaleLabel(t *testing.T) {
 			parameters := searchParameters{text: "orrery", project: "SCOPE", limit: searchDefaultLimit,
 				who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: form.missing}
 			text, path := bm25ReadOf(t, database, parameters)
-			read := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, text, parameters), path, parameters)
+			read := bm25ReadAnswerOf(t, ctx, database, withSourceProjects(text, parameters), path, parameters)
 			if !slices.Contains(read.ids, stale) {
 				t.Fatalf("the read without its label answers %v, want %s among them, which the control needs", read.ids, stale)
 			}
-			got := countLabelAnswer(t, ctx, database, parameters, false, read, false)
-			want := countLabelAnswer(t, ctx, database, parameters, false, read, true)
-			if got.total != want.total-1 {
-				t.Errorf("with %s relabelled OTHER, the count with the label answers total %d and without it %d; want one fewer with it",
-					stale, got.total, want.total)
+			_, got := countLabelAnswer(t, ctx, database, parameters, false, read, false)
+			_, want := countLabelAnswer(t, ctx, database, parameters, false, read, true)
+			if got != want-1 {
+				t.Errorf("with %s relabelled OTHER, the count with the label counts %d and without it %d; want one fewer with it", stale, got, want)
 			}
 		})
 	}

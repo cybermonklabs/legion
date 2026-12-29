@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -49,7 +50,6 @@ func seedProjectAccess(t *testing.T, vault bool) projectAccessFixture {
 
 func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) projectAccessFixture {
 	t.Helper()
-	ctx := context.Background()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{projectAccessWord: queryVector()}}
 	answerer := &scriptedAnswerer{searches: map[string][]string{projectAccessQuestion: {projectAccessWord}}}
 	var answering Answerer = answerer
@@ -108,21 +108,7 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 	processAllPending(t, database, embedder)
 	seedMember(t, database, deps, "bob", "full", "")
 	if vault {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the access writes: %v", err)
-		}
-		defer tx.Rollback(ctx)
-		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
-			t.Fatalf("give VAULT to alice: %v", err)
-		}
-		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-			t.Fatalf("make VAULT private: %v", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the access writes: %v", err)
-		}
+		makeProjectPrivateTo(t, database, deps.Events, "VAULT", "alice")
 	}
 	fixture.token = mintPersonalToken(t, handler, "alice", "reader", nil).Token
 	awaitBackgroundWrites(t, served)
@@ -140,14 +126,17 @@ const projectAccessCrowd = 101
 func seedVaultWalkCrowd(t *testing.T, database *store.Store, embedder embed.Embedder) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
-		select 'issue', 'VAULT-' || (9000 + n), 'an issue vector of VAULT', md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], 'VAULT'
-		from generate_series(1, $3) n
-	`, embedder.Identity(), embed.Literal(angledVector(0.95, 2)), projectAccessCrowd); err != nil {
-		t.Fatalf("seed VAULT's crowd of issue vectors: %v", err)
-	}
-	seedExec(t, database, "VAULT-1's issue vector, unlabelled", `update embeddings set project_key = null where kind = 'issue' and id = 'VAULT-1'`)
+	withoutEmbeddingsStamp(t, database, "seed VAULT's crowd of issue vectors", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+			select 'issue', 'VAULT-' || (9000 + n), 'an issue vector of VAULT', md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], 'VAULT'
+			from generate_series(1, $3) n
+		`, embedder.Identity(), embed.Literal(angledVector(0.95, 2)), projectAccessCrowd); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update embeddings set project_key = null where kind = 'issue' and id = 'VAULT-1'`)
+		return err
+	})
 }
 
 func requireVaultWalkCrowd(t *testing.T, database *store.Store) {
@@ -260,9 +249,35 @@ func setVaultVisibility(t *testing.T, f projectAccessFixture, visibility string)
 	})
 }
 
+const vaultPostCrowd = contracts.SearchKindDepth + 10
+
+func seedVaultPostCrowd(t *testing.T, database *store.Store) {
+	t.Helper()
+	seedExec(t, database, "the sequence of the events of VAULT's crowd", `update issues set last_seq = last_seq + 2 * $1::int where key = 'VAULT-1'`, vaultPostCrowd)
+	seedExec(t, database, "VAULT's crowd of comments and asks", `
+		with commented as (
+			insert into comments (issue_key, author, body)
+			select 'VAULT-1', '{"kind":"user","id":"alice"}', repeat($1::text || ' ', 20) || n from generate_series(1, $2::int) n
+			returning *
+		), asked as (
+			insert into asks (issue_key, author, question)
+			select 'VAULT-1', '{"kind":"user","id":"alice"}', repeat($1::text || ' ', 20) || n from generate_series(1, $2::int) n
+			returning *
+		), written as (
+			select 'comment.created' as type, c.id, c.author, to_jsonb(c) as payload from commented c
+			union all
+			select 'ask.opened', k.id, k.author, to_jsonb(k) from asked k
+		)
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select i.key, i.last_seq - 2 * $2::int + row_number() over (order by w.id), w.type, w.author, w.payload, false
+		from written w cross join issues i where i.key = 'VAULT-1'`, projectAccessWord, vaultPostCrowd)
+}
+
 // TestPastTimeSearchUsesCurrentProjectAccess changes project access on either side of a cut.
 // A nonmember can read the private-at-the-cut project once it is public, and cannot read the
 // public-at-the-cut project after it becomes private. The owner is a positive control in both.
+// Then the private project gets more matching comments and asks than a kind's list holds: they
+// take every place of the owner's list, and none of the nonmember's.
 func TestPastTimeSearchUsesCurrentProjectAccess(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -297,6 +312,39 @@ func TestPastTimeSearchUsesCurrentProjectAccess(t *testing.T) {
 	setVaultVisibility(t, f, model.ProjectPrivate)
 	check(publicCut, "bob", false)
 	check(publicCut, "alice", true)
+
+	seedVaultPostCrowd(t, f.database)
+	awaitBackgroundWrites(t, f.served)
+	safeHorizon(t, f.served)
+	crowdedCut := databaseCut(t, f.database)
+	fillTextVersionsPast(t, f.database, crowdedCut)
+	for _, kind := range []string{"comment", "ask"} {
+		ofKind := func(project string) []string {
+			items := slices.DeleteFunc(slices.Clone(f.items[project]), func(item string) bool { return !strings.HasPrefix(item, kind+" ") })
+			slices.Sort(items)
+			return items
+		}
+		open := ofKind("OPEN")
+		target := withAsOf(t, fmt.Sprintf("/api/v1/search/results?q=%s&keywords_only=true&kind=%s&limit=%d",
+			url.QueryEscape(projectAccessWord), kind, searchMaxLimit), crowdedCut)
+		got := f.search(t, target, "bob")
+		slices.Sort(got.hits)
+		if !slices.Equal(got.hits, open) || got.total != len(open) || got.reachable != len(open) || namesVault(got.named) {
+			t.Errorf("bob reads %v at %s, total %d, reachable %d, names %v, want OPEN's %v and no other", got.hits, target, got.total, got.reachable, got.named, open)
+		}
+		total := len(open) + len(ofKind("VAULT")) + vaultPostCrowd
+		var reached []string
+		for offset := 0; offset < contracts.SearchKindDepth; offset += searchMaxLimit {
+			page := f.search(t, fmt.Sprintf("%s&offset=%d", target, offset), "alice")
+			if page.total != total || page.reachable != contracts.SearchKindDepth {
+				t.Errorf("alice reads total %d and reachable %d at %s, want %d and %d", page.total, page.reachable, target, total, contracts.SearchKindDepth)
+			}
+			reached = append(reached, page.hits...)
+		}
+		if len(reached) != contracts.SearchKindDepth || slices.ContainsFunc(reached, func(item string) bool { return slices.Contains(open, item) }) {
+			t.Errorf("alice reaches %d items at %s: %v, want %d with none of OPEN's %v, whose places VAULT's crowd takes", len(reached), target, reached, contracts.SearchKindDepth, open)
+		}
+	}
 }
 
 type accessTransitionResult struct {
@@ -418,7 +466,8 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 		t.Fatalf("resolve the restricted reader with no projects: viewer=%+v error=%v", viewer, err)
 	}
 	parameters.viewer = viewer
-	found, err := f.served.runKeywordSearch(withRequestViewer(f.served.requestContext(ctx), model.BrowserActor("nobody@example.com")), parameters, searchStatementBound)
+	reading := f.served.requestContext(withRequestViewer(ctx, model.BrowserActor("nobody@example.com")))
+	found, err := f.served.runKeywordSearch(reading, parameters, searchStatementBound)
 	if err != nil || found.Total != 0 {
 		t.Errorf("resolved reader of no projects: answer=%+v error=%v", found, err)
 	}
@@ -850,88 +899,6 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	})
 }
 
-// TestASearchReadsARowOfNoProjectByItsOwnersRule: a comment and an ask on an agent conversation's
-// file belong to no project, and a search answers each by its owner's rule (searchOwnedReadable,
-// access.OwnedRowClause; for the present's meaning ask arm, searchMeaningAskOwnerRule above the
-// arm's limit): to the conversation's own session whatever project is private, to an open reader
-// while no project is private (nothing then ties the session to a project), and never to a
-// restricted member whom no party of the conversation names. The comment is found by its words,
-// the ask by its meaning alone (its window is the query's own vector, and no word of the query is
-// in its text). The session reads them through a token the broker proved for that session, before
-// HOME is made private and after.
-func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const meaningQuery = "lodestarmeaning"
-	embedder := &fakeEmbedder{vectors: map[string][]float32{meaningQuery: queryVector()}}
-	rig := newBrokerTokenRigOn(t, testServerOptions{embedder: embedder})
-	handler, database, deps := rig.handler, rig.database, rig.deps
-	createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
-	const carol = "carol@example.com"
-	seedMember(t, database, deps, carol, "restricted", "HOME")
-	seedMember(t, database, deps, "bob", "full", "")
-	by := model.Actor{Kind: "user", ID: "alice"}
-	fileComment := seedConversationFileComment(t, database)
-	var fileAsk string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into asks (artifact_id, author, question)
-		select a.id, '{"kind":"user","id":"alice"}', 'Where is the spare key kept?' from artifacts a where a.session_id = $1
-		returning id::text
-	`, conversationSession).Scan(&fileAsk); err != nil {
-		t.Fatalf("store an ask on the conversation's file: %v", err)
-	}
-	seedExec(t, database, "the ask's window, at the query's own vector", `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-		values ('ask_part', 'ask/' || $1 || '#b1', 'Where is the spare key kept?', 'spare', 'spare', $2, $3::vector, now(), array['b1'])
-	`, fileAsk, embedder.Identity(), embed.Literal(queryVector()))
-	caller := newBrokerCaller(t)
-	const sessionToken = "a-token-the-broker-proved-for-the-conversations-session"
-	answer := liveNamedToken(caller.jkt)
-	answer.Person, answer.Session = "alice", conversationSession
-	rig.broker.Says(sessionToken, answer)
-	reads := func(reader, target, kind, id string) bool {
-		t.Helper()
-		response := httptest.NewRecorder()
-		if reader == "the session" {
-			handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, target, sessionToken, nil))
-		} else {
-			response = dispatchRequest(t, handler, http.MethodGet, target, nil, reader)
-		}
-		if response.Code != http.StatusOK {
-			t.Fatalf("search as %s: status=%d body=%s", reader, response.Code, response.Body.String())
-		}
-		return slices.ContainsFunc(decodeBody[displaymodel.SearchResponse](t, response).Results, func(result displaymodel.SearchResult) bool {
-			return result.Kind == kind && result.ID == id
-		})
-	}
-	check := func(state string, rows []struct {
-		reader string
-		want   bool
-	}) {
-		t.Helper()
-		for _, row := range rows {
-			if got := reads(row.reader, "/api/v1/search?q=zebraquill&keywords_only=true", "comment", fileComment); got != row.want {
-				t.Errorf("%s, %s reads the comment on the conversation's file: %t, want %t", state, row.reader, got, row.want)
-			}
-			if got := reads(row.reader, "/api/v1/search?q="+meaningQuery, "ask", fileAsk); got != row.want {
-				t.Errorf("%s, %s reads the ask on the conversation's file by its meaning: %t, want %t", state, row.reader, got, row.want)
-			}
-		}
-	}
-	check("while no project is private", []struct {
-		reader string
-		want   bool
-	}{{"the session", true}, {"bob", true}, {carol, false}})
-	accessWrite(t, database, "make HOME private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HOME", model.ProjectPrivate, by)
-		return err
-	})
-	check("once HOME is private", []struct {
-		reader string
-		want   bool
-	}{{"the session", true}, {"bob", false}, {carol, false}})
-}
-
 // TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor: the related-item check's
 // cross-project leg reads its questions as the check's other statements read their rows, as a
 // credential that proves no author (refs.VisibleKind, relatedSearch), so an answered question of
@@ -1055,7 +1022,7 @@ func TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace(t 
 		settings := []string{"set local plan_cache_mode = " + mode}
 		seedExec(t, held.database, "label VAULT's crowd", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id like 'VAULT-9%'`)
 		labelled := readStatementAnswer(t, ctx, held.database, searchKinds(0).statements().meaningEvery, arguments, settings)
-		seedExec(t, held.database, "unlabel VAULT's crowd", `update embeddings set project_key = null where kind = 'issue' and id like 'VAULT-9%'`)
+		unlabelEmbeddings(t, held.database, `kind = 'issue' and id like 'VAULT-9%'`)
 		unlabelled := readStatementAnswer(t, ctx, held.database, searchKinds(0).statements().meaningEvery, arguments, settings)
 		if !slices.Contains(labelled.items, "issue/OPEN-1") {
 			t.Fatalf("%s: bob reads %v with VAULT's crowd labelled, want issue/OPEN-1 among them, which the comparison needs", mode, labelled.items)

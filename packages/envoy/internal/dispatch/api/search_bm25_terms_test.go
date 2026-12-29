@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -51,9 +53,22 @@ type termsScore struct{ counts, text *float64 }
 
 func termsScores(t testing.TB, ctx context.Context, database *store.Store, probe string) map[string]termsScore {
 	t.Helper()
-	rows, err := database.Pool.Query(ctx, `with `+probe+`
-		select c.id, `+searchBM25TermsScore("c.kind", "c.id")+`, `+searchBM25TextScore(searchBM25Index)+`
-		  from (select s.kind, s.id, s.ctid as item from search_items s where s.kind = 'comment') c`, termsQuery)
+	p := searchBM25ReadParams(searchSince)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, tx, everyProjectViewer)
+	rows, err := tx.Query(ctx, `with `+probe+`,
+		term_candidates as materialized (
+		  select s.kind, s.id, s.ctid as item, s.text from search_items s
+		   where s.kind = 'comment' and $2::text is not null and $3::text is not null
+		     and $4::text is not null and $5::text is not null and $6::timestamptz is null),
+		`+searchBM25TermsBatch("test_terms", "term_candidates", "true", p)+`
+		select c.id, `+searchBM25TermsScore("test_terms", "c.kind", "c.id")+`, `+searchBM25TextScoreOf("c.text", searchBM25Index)+`
+		  from term_candidates c`,
+		termsQuery, "", "", "", "", nil, refs.VisibilityArg(model.BrowserActor("alice")), access.VisibilityArgument(everyProjectViewer))
 	if err != nil {
 		t.Fatalf("score the comments: %v", err)
 	}
@@ -106,11 +121,12 @@ func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 	w := newTermsWorld(t, "TERMSCORE")
 	ctx := context.Background()
 	chunked := "releases embedding us-central1  " + strings.Repeat("a ", 131054) + "releases embedding us-central1 " + bm25Padding(30)
-	if _, err := w.database.Pool.Exec(ctx, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-		values ('comment', 'chunked', now(), 'comment', 'chunked', $1, ''::tsvector)`, chunked); err != nil {
-		t.Fatalf("write a comment of %d bytes: %v", len(chunked), err)
+	chunkedID := w.comment(t, "A comment to lengthen.")
+	drainSearchItems(t, ctx, w.database)
+	if tag, err := w.database.Pool.Exec(ctx, `update search_items set text = $2 where kind = 'comment' and id = $1`, chunkedID, chunked); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("lengthen a comment to %d bytes: %v rows, %v", len(chunked), tag.RowsAffected(), err)
 	}
-	long := append(slices.Clone(w.long), "chunked")
+	long := append(slices.Clone(w.long), chunkedID)
 	probe := searchBM25Probe()
 	scores := termsScores(t, ctx, w.database, probe)
 	requireTermsScoresAsText(t, "the probe of the query's tokens", scores, long)

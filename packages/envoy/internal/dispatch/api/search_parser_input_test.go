@@ -106,6 +106,17 @@ func recordParserInput(t *testing.T, ctx context.Context, database *store.Store)
 		   %s
 		 end $$`, entry.name, strings.Join(params, ", "), returns, strict, strings.Join(records, "\n\t\t   "), answer))
 	}
+	// A function that sets its own search_path would call the parser past the recorder.
+	statements = append(statements, `do $$
+		declare
+			called regprocedure;
+		begin
+			for called in select oid from pg_proc where pronamespace = 'public'::regnamespace and prokind = 'f'
+				and exists (select from unnest(proconfig) setting where setting like 'search_path=%')
+			loop
+				execute format('alter function %s set search_path = parser_input, pg_catalog, public, pg_temp', called);
+			end loop;
+		end $$`)
 	statements = append(statements, `set search_path = parser_input, public, pg_catalog`)
 	for _, statement := range statements {
 		if _, err := conn.Exec(ctx, statement); err != nil {
