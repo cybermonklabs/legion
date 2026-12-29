@@ -1222,6 +1222,31 @@ func TestGitHubCINoticesTrackTheVerdictAndTheFirstWholeRecord(t *testing.T) {
 	check(false, false)
 	writer.Suite(cieventstest.Suite{Repo: repo, SHA: head, ID: 12, Count: 2})
 	check(true, true)
+
+	seedExec(t, db, "the same pull closes", `
+		update pull_request_heads set state = 'closed', event_at = now()
+		where repo = $1 and number = 7`, repo)
+	writer.Runs(cieventstest.Run{
+		Repo: repo, SHA: head, Name: "new suite", ID: 21, SuiteID: 22, Status: "in_progress",
+	})
+	horizontest.PollInProcess(t, "the state and CI changes share a batch", db, func() bool {
+		notices.mu.Lock()
+		defer notices.mu.Unlock()
+		batch := notices.queued[key]
+		return batch != nil && batch.ci && len(batch.pulls) == 1
+	})
+	notices.flush(key)
+	frames := testwait.Receive(t, "the combined state and CI notice", feed)
+	if len(frames) != 1 || frames[0].frame.State != "closed" {
+		t.Fatalf("got frames %+v, want one with state closed", frames)
+	}
+	wire, err := json.Marshal(frames[0].frame)
+	if err != nil {
+		t.Fatalf("encode the combined notice: %v", err)
+	}
+	if !bytes.Contains(wire, []byte(`"whole":false`)) {
+		t.Errorf("the combined notice %s must say the record is now incomplete", wire)
+	}
 }
 
 func TestGitHubHeadNoticesFindThePullAddressTheCardAccepts(t *testing.T) {

@@ -32,7 +32,7 @@ type ResidualMinutes = (typeof residualMinutes)[number];
 
 type Check = 'empty' | 'pending' | 'success' | 'failure';
 type PullState = 'open' | 'merged' | 'closed';
-type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'busy-with-durable' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'short-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'warm-whole' | 'whole-then-focus' | 'lost-whole' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | 'retry-with-notice' | 'remount-after-notice' | `${'residual' | 'settled'}-${ResidualMinutes}`;
+type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'busy-with-durable' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'short-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'warm-whole' | 'whole-then-focus' | 'whole-to-incomplete' | 'lost-whole' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | 'retry-with-notice' | 'remount-after-notice' | `${'residual' | 'settled'}-${ResidualMinutes}`;
 type CardObservation = { link: string | null; state: string; checks: string; observedHead: string; unfurl: string | null };
 type Entry = { body: string; validated: number; stale: boolean };
 type Hit = { path: string; proxy: 'stored' | 'cache' | 'upstream' | 'kept'; upstream?: 200 | 304 | 503; cacheControl: string | undefined; source: string | undefined; at: number };
@@ -171,7 +171,7 @@ const cases: Timing[] = [
   'control', 'early-ci-fails', 'ci-without-dispatch-event', 'head-lag', 'finalization-lag',
   'merge-without-finalized', 'failed-pull-read', 'failed-check-read', 'age', 'busy-ci', 'busy-with-durable',
   'settled-idle', 'never-settles', 'visible-focus', 'short-focus', 'warm-mount', 'burst-ci',
-  'whole-with-unrecorded-failure', 'warm-whole', 'whole-then-focus', 'lost-whole',
+  'whole-with-unrecorded-failure', 'warm-whole', 'whole-then-focus', 'whole-to-incomplete', 'lost-whole',
   'two-cards', 'hidden', 'rapid-ci', 'old-head-event', 'age-reopen', 'rate-limit', 'retry-with-notice', 'remount-after-notice',
   ...residualMinutes.map((minute): Timing => `residual-${minute}`),
   ...residualMinutes.map((minute): Timing => `settled-${minute}`),
@@ -234,19 +234,20 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     });
     let frames = 0;
     const verdictsSent = new Map<string, string>();
-    const waiting = new Map<string, { state?: PullState }>();
+    const waiting = new Map<string, { state?: PullState; completeness?: boolean }>();
     const verdictOf = (head: string) => {
       const check = fake.checks.get(head);
       return check?.state + '/' + check?.whole;
     };
-    const notice = (head: string, state?: PullState) => {
+    const notice = (head: string, state?: PullState, completeness?: boolean) => {
       if (filterNotices) fake.invalidate(head, state);
       const prior = waiting.get(head);
       if (prior !== undefined) {
         if (state !== undefined) prior.state = state;
+        if (completeness !== undefined) prior.completeness = completeness;
         return;
       }
-      const batch = { state };
+      const batch = { state, completeness };
       waiting.set(head, batch);
       setTimeout(() => {
         waiting.delete(head);
@@ -256,7 +257,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         frames += 1;
         if (!baseline) deliver({
           type: 'github_head_changed', sub, repo: REPO, number: NUMBER, head, state: batch.state,
-          ...(fake.checks.get(head)?.whole === true && batch.state === undefined ? { whole: true } : {}),
+          whole: batch.completeness ?? (fake.checks.get(head)?.whole === true && batch.state === undefined ? true : undefined),
         });
       }, 10_000);
     };
@@ -474,6 +475,19 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
           notice(A, 'open');
         }
         break;
+      case 'whole-to-incomplete':
+        await at(2_000);
+        fake.result(A, 'success', true);
+        notice(A);
+        await at(30_000);
+        expect(inspect().checks).toBe('success');
+        fake.updatePull(A, 'closed');
+        fake.result(A, 'success');
+        notice(A, 'closed', false);
+        await at(50_000);
+        intermediate = inspect();
+        fake.missingFailure = true;
+        break;
       case 'residual-1':
       case 'residual-3':
       case 'residual-6':
@@ -561,6 +575,11 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     if (!baseline && name === 'whole-with-unrecorded-failure') expect(end.checks).toBe('failure');
     if (!baseline && (name === 'warm-whole' || name === 'lost-whole' || name === 'whole-then-focus')) {
       expect(intermediate?.checks).toBe('failure');
+      expect(end.checks).toBe('failure');
+    }
+    if (name === 'whole-to-incomplete') {
+      expect(intermediate?.checks).toBe('success');
+      expect(end.state).toBe('closed');
       expect(end.checks).toBe('failure');
     }
     if (!baseline && name === 'whole-then-focus') {
