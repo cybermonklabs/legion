@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,14 +40,16 @@ func TestTheRecreatedWorkspaceSentenceNamesTheClaimsOwnBranch(t *testing.T) {
 	}
 	resumed := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleTester,
 		Generation: 4, AgentResumeGeneration: 4}
+	const issueBranch = "legion/LEGION-209"
+	const separateBranch = "legion/LEGION-209.b"
 	for _, tc := range []struct {
-		name    string
-		pending *supervise.Delivery
-		branch  string
+		name               string
+		pending            *supervise.Delivery
+		wantSeparateBranch bool
 	}{
-		{"a task on its own branch", &supervise.Delivery{ID: "outbox:7", Task: "test it", Branch: "legion/LEGION-209.b"}, "legion/LEGION-209.b"},
-		{"a task on the issue's branch", &supervise.Delivery{ID: "outbox:7", Task: "test it"}, "legion/LEGION-209"},
-		{"a claim that holds no delivery", nil, "legion/LEGION-209"},
+		{"a task on its own branch", &supervise.Delivery{ID: "outbox:7", Task: "test it", Branch: separateBranch}, true},
+		{"a task on the issue's branch", &supervise.Delivery{ID: "outbox:7", Task: "test it"}, false},
+		{"a claim that holds no delivery", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := resumed
@@ -55,8 +58,15 @@ func TestTheRecreatedWorkspaceSentenceNamesTheClaimsOwnBranch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if handoff := "dispatch handoff-read --issue " + c.Issue; !strings.Contains(told, tc.branch) || !strings.Contains(told, handoff) {
-				t.Errorf("the resumed agent is told %q, want branch %q and command %q", told, tc.branch, handoff)
+			words := strings.Fields(told)
+			if !slices.Contains(words, issueBranch) {
+				t.Errorf("the resumed agent is told %q, want issue branch %q", told, issueBranch)
+			}
+			if slices.Contains(words, separateBranch) != tc.wantSeparateBranch {
+				t.Errorf("the resumed agent is told %q, want its separate task branch named: %t", told, tc.wantSeparateBranch)
+			}
+			if handoff := "dispatch handoff-read --issue " + c.Issue; !strings.Contains(told, handoff) {
+				t.Errorf("the resumed agent is told %q, want handoff command %q", told, handoff)
 			}
 		})
 	}
