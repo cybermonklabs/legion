@@ -1,0 +1,14 @@
+# nats-cut-known-list-ignores-delay: a delayed answer is mistaken for proof that a recent connection's list is in the snapshot.
+# package: ./internal/cipher/closer/
+# must fail: TestDelayedAnswerKeepsAReconnectionAfterTheFind/predicate-snapshot-still-uncertain
+--- a/packages/envoy/internal/cipher/closer/look.go
++++ b/packages/envoy/internal/cipher/closer/look.go
+@@ -275,7 +275,7 @@
+ 					readAt = l.readAt
+ 				}
+ 				late := arrived.Sub(readAt)
+-				if age <= row.Age+late && (row.Holds == nil || age <= settle+late) {
++				if age <= row.Age+late && (row.Holds == nil || age <= settle) {
+ 					continue
+ 				}
+ 			}

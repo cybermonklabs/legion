@@ -1,0 +1,24 @@
+# nats-people-renewal-waits-for-cut: a same-request renewal waits for an old loss row to finish.
+# package: ./cmd/cipherd/
+# must fail: TestFrozenLossAdmitsTheSameRequestedList
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -151,6 +151,18 @@
+ 	projects := l.projects()
+ 	requested := projects
+ 	if len(l.Omitted) != 0 {
++		for {
++			var pending bool
++			if err := s.Pool.QueryRow(ctx, `select exists(select from `+pgx.Identifier{s.Schema, "nats_cuts"}.Sanitize()+` where finished_at is null)`).Scan(&pending); err != nil {
++				return "", err
++			}
++			if !pending { break }
++			select {
++			case <-ctx.Done():
++				return "", ctx.Err()
++			case <-time.After(time.Millisecond):
++			}
++		}
+ 		requested = l.requested()
+ 	}
+ 	var judged *string

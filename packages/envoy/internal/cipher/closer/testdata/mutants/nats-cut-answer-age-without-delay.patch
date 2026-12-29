@@ -3,12 +3,12 @@
 # must fail: TestDelayedAnswerKeepsAReconnectionAfterTheFind
 --- a/packages/envoy/internal/cipher/closer/look.go
 +++ b/packages/envoy/internal/cipher/closer/look.go
-@@ -274,7 +274,7 @@
- 				if readAt.IsZero() {
+@@ -275,7 +275,7 @@
  					readAt = l.readAt
  				}
--				if age <= row.Age+arrived.Sub(readAt) {
-+				if age <= row.Age+0*arrived.Sub(readAt) {
+ 				late := arrived.Sub(readAt)
+-				if age <= row.Age+late && (row.Holds == nil || age <= settle+late) {
++				if age <= row.Age+0*late && (row.Holds == nil || age <= settle+late) {
  					continue
  				}
  			}
