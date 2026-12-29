@@ -140,6 +140,7 @@ func TestBothKeptApprovalsReachTheArchitectOnce(t *testing.T) {
 		{"a new architect's start, then a catch-up", aStartTellsBothApprovalsAcrossARestart},
 		{"a newer task replaces the start that a provider error took back", aReplacedStartLosesNoApproval},
 		{"what changed during the turn of a start that a provider error took back", aTakenBackStartRestoresNoOldApproval},
+		{"each write that takes a task back", eachWriteThatTakesATaskBackRestoresItsApproval},
 		{"the way back over what the daemon recorded", theWayBackReadsWhatTheDaemonRecorded},
 		{"an unread end restores one approval beside the other", anUnreadEndRestoresOneApprovalBesideTheOther},
 		{"one catch-up after the other", func(t *testing.T) {

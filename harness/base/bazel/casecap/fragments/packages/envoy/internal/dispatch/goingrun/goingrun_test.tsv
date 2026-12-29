@@ -1,0 +1,6 @@
+["TestARunWritesOneRunRecord"]	300
+["TestAnExpiredRunLeaseCanBeTakenOver"]	300
+["TestClaimSkipsAPersonWhoseRunLockIsHeld"]	300
+["TestFollowUpRequiresTheOwnersLatestEndedRun"]	300
+["TestOnlyTheLiveLeaseCanWriteARun"]	300
+["TestRunRetainsFirstStepAndFirstTextTimes"]	300

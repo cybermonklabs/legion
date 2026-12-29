@@ -1,0 +1,4 @@
+-- replaces: 20261114100038_doc_settlements_tried_at.up.sql sha256:ae8220da457e45faab2208c3240ca76e8d585344234250ae0fb12ef538f5d8d0
+-- replaces: 20261114100038_doc_settlements_tried_at.up.sql sha256:6092278a899751d42c1ca0b3f20c413b62b5c93b7a185c4b9fda8847ee7cba53
+-- replaces: 20261114100038_doc_settlements_tried_at.up.sql sha256:fe6f81e5bfd61455e6319d786165cfceea6130257883741aabd9d232df0fccad
+alter table doc_settlements_pending add column tried_at timestamptz;

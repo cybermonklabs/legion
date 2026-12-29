@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ghbranch",
+    srcs = [
+        "comment_marker.go",
+        "ghbranch.go",
+        "head.go",
+        "refs.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/ghbranch",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/githubrest",
+    ],
+)
+
+go_test(
+    name = "ghbranch_test",
+    srcs = [
+        "ghbranch_test.go",
+        "head_test.go",
+        "holds_test.go",
+        "main_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghbranch/ghbranch_test.tsv",
+    embed = [":ghbranch"],
+    tags = ["x86_64"],
+    tools = ["jj"],  # keep
+    deps = [
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/githubrest",
+        "//packages/daemon/internal/githubtest",
+        "//packages/daemon/internal/testwait",
+    ],
+)

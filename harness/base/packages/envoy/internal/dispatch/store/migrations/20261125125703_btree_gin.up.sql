@@ -1,0 +1,21 @@
+-- 20261125125703_btree_gin.up.sql
+-- replaces: 20261125125703_btree_gin.up.sql sha256:5b78e8a04d9118e6400eba5d8be0f1636d906ff17b0e7ef7f838a39a9d51364f
+-- replaces: 20261125125703_btree_gin.up.sql sha256:d8687183b902a1de558c5c677b31ffc4987f70ccd90a32913b891e7e831c65e9
+--
+-- Creates the extension btree_gin, which gives GIN the operator classes of the btree types, such
+-- as timestamptz. A later migration builds a GIN index that holds a btree column beside an array,
+-- and GIN cannot index that column without these operator classes. The statement runs in the
+-- runner's transaction, as 0072_embeddings_core.up.sql creates vector. `if not exists` leaves an
+-- extension that was created by hand before this migration ran as it is, at its version.
+--
+-- Who can create it depends on the server. On Cloud SQL, only a member of the role
+-- cloudsqlsuperuser can create an extension, trusted or not
+-- (https://cloud.google.com/sql/docs/postgres/extensions), so a grant of CREATE on the database
+-- is not enough there. The login dispatch is a member: infra/gcp/dispatch_cloud.go makes it with
+-- sql.NewUser and no database roles, and Cloud SQL puts such a login in cloudsqlsuperuser
+-- (https://cloud.google.com/sql/docs/postgres/users). On plain Postgres, such as the dev and test
+-- servers, Postgres marks btree_gin trusted, so a login with CREATE on the database can create it.
+--
+-- The migration holds this one statement. It sorts before the GIN consumer so the runner
+-- installs these operator classes before building that index.
+create extension if not exists btree_gin;

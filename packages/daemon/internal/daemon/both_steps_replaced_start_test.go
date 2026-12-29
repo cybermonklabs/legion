@@ -5,9 +5,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -33,49 +36,59 @@ func (r *owingStart) wantOwed(when string, want ...string) {
 	}
 }
 
-func (r *owingStart) turnOfTheStartEndsInAProviderError(during func()) string {
+func (r *owingStart) hears(ev supervise.Event) {
+	r.t.Helper()
+	if err := r.machine().Handle(r.ctx, ev); err != nil {
+		r.t.Fatalf("handle %T for the architect: %v", ev, err)
+	}
+	r.waitMachine()
+}
+
+func (r *owingStart) turnOfTheStartBegins() string {
 	r.t.Helper()
 	r.admitPass()
 	r.finishes(r.runs(r.startRow()))
 	r.bringUp()
-	machine := r.machine()
-	task := machine.Claim().Pending
+	task := r.machine().Claim().Pending
 	if task == nil {
 		r.t.Fatal("the ready architect holds no task, want its start's")
 	}
 	r.wantOwed("while the start is held", "criteria 7/8 held", "spec 7/8")
-	handle := func(ev supervise.Event) {
-		r.t.Helper()
-		if err := machine.Handle(r.ctx, ev); err != nil {
-			r.t.Fatalf("handle %T for the architect: %v", ev, err)
-		}
-		r.waitMachine()
-	}
-	handle(supervise.StreamTurnStart{Claim: r.token, DeliveryID: task.ID})
+	r.hears(supervise.StreamTurnStart{Claim: r.token, DeliveryID: task.ID})
 	r.wantOwed("once the start's turn began", "spec 7/8")
-	during()
-	handle(supervise.StreamTurnEnd{Claim: r.token})
-	handle(supervise.StreamPromptResult{Claim: r.token, DeliveryID: task.ID, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
-	owed := machine.Claim().Pending
-	if owed == nil || owed.ID != task.ID || !owed.ConfirmedAt.IsZero() || owed.ProviderErrorRetries != 1 {
-		r.t.Fatalf("the architect holds %+v after the provider error, want its start's task taken back", owed)
-	}
 	return task.ID
 }
 
-func (r *owingStart) hearsTheCatchUps() []string {
+func (r *owingStart) turnOfTheStartEndsInAProviderError(start string) {
 	r.t.Helper()
-	var heard []string
-	for range 3 {
+	r.hears(supervise.StreamTurnEnd{Claim: r.token})
+	r.hears(supervise.StreamPromptResult{Claim: r.token, DeliveryID: start, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
+	owed := r.machine().Claim().Pending
+	if owed == nil || owed.ID != start || !owed.ConfirmedAt.IsZero() || owed.ProviderErrorRetries != 1 {
+		r.t.Fatalf("the architect holds %+v after the provider error, want its start's task taken back", owed)
+	}
+}
+
+func (r *owingStart) sendsTheCatchUps() {
+	r.t.Helper()
+	for range 4 {
 		rows := catchUpRows(r.t, r.pool, r.key)
 		if len(rows) == 0 {
-			return heard
+			return
 		}
-		heard = append(heard, noticeText(r.t, rows[0]))
 		r.finishes(r.runs(rows[0]))
 	}
-	r.t.Fatalf("the catch-ups of %s do not end, after %q", r.key, heard)
-	return nil
+	r.t.Fatalf("the catch-ups of %s do not end, after %q", r.key, r.sentCatchUps())
+}
+
+func (r *owingStart) sentCatchUps() []string {
+	var sent []string
+	for _, payload := range r.runner.notices.(*outboxPublisher).payloads() {
+		if notice, ok := payload.(record.Notice); ok && notice.CatchUp != nil {
+			sent = append(sent, notice.CatchUp.Decided)
+		}
+	}
+	return sent
 }
 
 func aReplacedStartLosesNoApproval(t *testing.T) {
@@ -88,27 +101,36 @@ func aReplacedStartLosesNoApproval(t *testing.T) {
 			r.write("start the architect again", func(ctx context.Context, tx pgx.Tx) error { return r.engine.StartArchitect(ctx, tx, root) })
 			r.finishes(r.runs(r.startRow()))
 		}},
+		{"by the task of an owner's step", func(r *owingStart) {
+			root := r.issue()
+			root.Phase, root.Status = phase.Accepting, "needs_review"
+			r.put(root)
+			seedAcceptanceRun(r.t, r.pool, r.key, "default", 1, r.token, record.RunOpen, time.Now())
+			enqueueOutbox(r.t, r.pool, r.records, mustOutboxRow(r.t, r.key, record.SuperviseRequest{Op: "start", Tree: r.key, Role: claim.RoleArchitect,
+				Generation: root.GenerationOf("start", claim.RoleArchitect), Phase: phase.Accepting, Task: "Accept the widget.",
+				OwnerStep: &record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}}, time.Now()))
+			r.finishes(r.runs(r.startRow()))
+		}},
 		{"by the operator's task", func(r *owingStart) {
-			if err := r.machine().Handle(r.ctx, supervise.RequestDeliver{Claim: r.token, Task: "Read the log of the last run."}); err != nil {
-				r.t.Fatalf("give the architect the operator's task: %v", err)
-			}
-			r.waitMachine()
+			r.hears(supervise.RequestDeliver{Claim: r.token, Task: "Read the log of the last run."})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newOwingStart(t)
-			start := r.turnOfTheStartEndsInAProviderError(func() {})
+			start := r.turnOfTheStartBegins()
+			r.turnOfTheStartEndsInAProviderError(start)
 			r.wantOwed("after the provider error", "criteria 7/8 held", "spec 7/8")
 			before := len(r.prompts())
-			heard := r.hearsTheCatchUps()
+			r.sendsTheCatchUps()
 			r.wantOwed("once the other step's catch-up was told", "criteria 7/8 held")
 			tc.replace(r)
 			if task := r.machine().Claim().Pending; task == nil || task.ID == start {
 				t.Fatalf("the architect holds %+v, want the newer task in the place of its start's %s", task, start)
 			}
 			r.takeTheTask()
-			heard = append(heard, r.hearsTheCatchUps()...)
+			r.sendsTheCatchUps()
+			heard := r.sentCatchUps()
 			for _, prompt := range r.prompts()[before:] {
 				heard = append(heard, prompt.Message)
 			}
@@ -164,8 +186,38 @@ func aTakenBackStartRestoresNoOldApproval(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newOwingStart(t)
-			r.turnOfTheStartEndsInAProviderError(func() { tc.during(r) })
+			start := r.turnOfTheStartBegins()
+			tc.during(r)
+			r.turnOfTheStartEndsInAProviderError(start)
 			r.wantOwed("after the provider error", tc.want...)
+		})
+	}
+}
+
+func eachWriteThatTakesATaskBackRestoresItsApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		write func(ctx context.Context, claims supervise.Store, c supervise.Claim, d supervise.Delivery) error
+	}{
+		{"the task alone", func(ctx context.Context, claims supervise.Store, c supervise.Claim, d supervise.Delivery) error {
+			return claims.PutDelivery(ctx, c.Token, d)
+		}},
+		{"the task with its claim", func(ctx context.Context, claims supervise.Store, c supervise.Claim, d supervise.Delivery) error {
+			_, err := claims.PutClaimAndDelivery(ctx, supervise.StoredClaim(c), d)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOwingStart(t)
+			r.turnOfTheStartBegins()
+			held := r.machine().Claim()
+			task := *held.Pending
+			task.ConfirmedAt = time.Time{}
+			if err := tc.write(r.ctx, r.sup.deps.Store, held, task); err != nil {
+				t.Fatalf("write the start's task back unconfirmed: %v", err)
+			}
+			r.wantOwed("once the task was taken back", "criteria 7/8 held", "spec 7/8")
 		})
 	}
 }

@@ -1,0 +1,274 @@
+import { afterEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { generateKeyPair, SignJWT } from "jose";
+import { newDpopKey } from "../dpop";
+import {
+  ACTIONS_ID_TOKEN_REQUEST_URL_VAR,
+  githubActionsIdentity,
+} from "../github-actions-identity";
+import { BrokerTokenClient } from "../token-client";
+import { SUBJECT_TOKEN_TYPE_GITHUB } from "../wire";
+import { accepted, refusalOf, stubBroker } from "./stub";
+
+interface ActionsFixture {
+  readonly request_url: { readonly query_keys: readonly string[] };
+  readonly audience: string;
+  readonly answer: {
+    readonly status: number;
+    readonly content_type: string;
+    readonly body: Readonly<Record<string, string>>;
+  };
+  readonly jwt: {
+    readonly header: Readonly<Record<string, string>> & { readonly alg: string };
+    readonly claims: Readonly<Record<string, unknown>>;
+  };
+  readonly refused: {
+    readonly request_token: string;
+    readonly status: number;
+    readonly content_type: string;
+    readonly body: Readonly<Record<string, unknown>>;
+  };
+}
+
+const FIXTURE = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../../envoy/internal/cipherclient/testdata/github-actions-token.json",
+      import.meta.url
+    ),
+    "utf8"
+  )
+) as ActionsFixture;
+
+const REQUEST_TOKEN = fixtureSecret("request");
+
+// biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture writes its placeholder as `${jwt}`, and this is that file's own text rather than a template this suite writes.
+const JWT_PLACEHOLDER = "${jwt}";
+
+const ASKING = `ask GitHub for this run's OIDC token at the URL ${ACTIONS_ID_TOKEN_REQUEST_URL_VAR} names`;
+
+const stops: (() => void)[] = [];
+afterEach(() => {
+  for (const stop of stops.splice(0)) stop();
+});
+
+let runTokenKey: Promise<CryptoKey> | undefined;
+
+async function signRunToken(): Promise<string> {
+  runTokenKey ??= generateKeyPair(FIXTURE.jwt.header.alg).then(({ privateKey }) => privateKey);
+  return await new SignJWT({ ...FIXTURE.jwt.claims, jti: randomUUID() })
+    .setProtectedHeader(FIXTURE.jwt.header)
+    .sign(await runTokenKey);
+}
+
+function actionsQuery(): URLSearchParams {
+  return new URLSearchParams(
+    FIXTURE.request_url.query_keys.map((key): [string, string] => [key, `example-${key}`])
+  );
+}
+
+interface Asked {
+  readonly method: string;
+  readonly path: string;
+  readonly query: readonly (readonly [string, string])[];
+  readonly authorization: string | null;
+}
+
+function stubGitHub(): {
+  readonly requestUrl: string;
+  readonly asked: Asked[];
+  readonly answered: string[];
+} {
+  const asked: Asked[] = [];
+  const answered: string[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request) => {
+      const url = new URL(request.url);
+      asked.push({
+        method: request.method,
+        path: url.pathname,
+        query: [...url.searchParams],
+        authorization: request.headers.get("Authorization"),
+      });
+      if (request.headers.get("Authorization") !== `bearer ${REQUEST_TOKEN}`) {
+        return Response.json(FIXTURE.refused.body, { status: FIXTURE.refused.status });
+      }
+      const token = await signRunToken();
+      answered.push(token);
+      const body = Object.fromEntries(
+        Object.entries(FIXTURE.answer.body).map(([member, value]) => [
+          member,
+          value === JWT_PLACEHOLDER ? token : value,
+        ])
+      );
+      return Response.json(body, { status: FIXTURE.answer.status });
+    },
+  });
+  stops.push(() => server.stop(true));
+  return {
+    requestUrl: `http://127.0.0.1:${server.port}/idtoken?${actionsQuery()}`,
+    asked,
+    answered,
+  };
+}
+
+function stubServer(answer: () => Response): {
+  readonly url: string;
+  readonly asked: () => number;
+} {
+  let asked = 0;
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => {
+      asked += 1;
+      return answer();
+    },
+  });
+  stops.push(() => server.stop(true));
+  return { url: `http://127.0.0.1:${server.port}`, asked: () => asked };
+}
+
+function actionsIdentity(
+  requestUrl: string,
+  requestToken = REQUEST_TOKEN,
+  fetchImpl?: typeof fetch
+) {
+  return githubActionsIdentity({
+    requestUrl,
+    requestToken,
+    audience: FIXTURE.audience,
+    fetch: fetchImpl,
+  });
+}
+
+test("asks GitHub for the audience with the request token and trades the value", async () => {
+  const github = stubGitHub();
+  const broker = stubBroker(() => ({ body: accepted("dispatch-token-for-the-run", 900) }));
+  stops.push(broker.stop);
+  const client = new BrokerTokenClient({
+    brokerUrl: broker.url,
+    key: await newDpopKey(),
+    subject: actionsIdentity(github.requestUrl),
+    log: () => {},
+  });
+  stops.push(() => client.close());
+  expect((await client.token()).accessToken).toBe("dispatch-token-for-the-run");
+  const query = actionsQuery();
+  query.set("audience", FIXTURE.audience);
+  expect(github.asked).toEqual([
+    {
+      method: "GET",
+      path: "/idtoken",
+      query: [...query],
+      authorization: `bearer ${REQUEST_TOKEN}`,
+    },
+  ]);
+  expect(github.answered).toHaveLength(1);
+  expect(broker.trades).toHaveLength(1);
+  expect(broker.trades[0]?.form.get("subject_token")).toBe(github.answered[0] as string);
+  expect(broker.trades[0]?.form.get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_GITHUB);
+});
+
+test("asks GitHub again for every trade", async () => {
+  const github = stubGitHub();
+  const identity = actionsIdentity(github.requestUrl);
+  const read = [await identity.read(), await identity.read()];
+  expect(github.asked).toHaveLength(2);
+  expect(read).toEqual(
+    github.answered.map((token) => ({ token, tokenType: SUBJECT_TOKEN_TYPE_GITHUB }))
+  );
+  expect(read[0]?.token).not.toBe(read[1]?.token);
+});
+
+// If this test fails because it is brittle, delete it.
+test("a refusal names its status and nothing the answer said", async () => {
+  const github = stubGitHub();
+  const wrong = `${FIXTURE.refused.request_token}-${fixtureSecret("wrong")}`;
+  const refusal = await refusalOf(() => actionsIdentity(github.requestUrl, wrong).read());
+  expect(refusal?.message).toBe(`${ASKING}: HTTP ${FIXTURE.refused.status}`);
+  const printed = Bun.inspect(refusal);
+  expect(printed).not.toContain(wrong);
+  for (const said of Object.values(FIXTURE.refused.body)) {
+    if (typeof said === "string") expect(printed).not.toContain(said);
+  }
+  expect(github.asked).toHaveLength(1);
+
+  const secret = fixtureSecret("query");
+  const lost = await refusalOf(() =>
+    actionsIdentity(`http://127.0.0.1:1/idtoken?sig=${secret}`).read()
+  );
+  expect(lost?.message).toBe(`${ASKING}: no answer: ECONNREFUSED`);
+  expect(lost?.cause).toBeUndefined();
+  expect(Bun.inspect(lost)).not.toContain(secret);
+});
+
+test.each([301, 302, 303, 307, 308])("follows no redirect: %p", async (status) => {
+  const elsewhere = stubGitHub();
+  const moving = stubServer(
+    () => new Response(null, { status, headers: { Location: elsewhere.requestUrl } })
+  );
+  const refusal = await refusalOf(() =>
+    actionsIdentity(`${moving.url}/idtoken?${actionsQuery()}`).read()
+  );
+  expect(refusal?.message).toBe(`${ASKING}: HTTP ${status}`);
+  expect(moving.asked()).toBe(1);
+  expect(elsewhere.asked).toHaveLength(0);
+});
+
+// If this test fails because it is brittle, delete it.
+test("refuses a plain-http request URL off loopback", async () => {
+  const secret = fixtureSecret("url");
+  const sent: string[] = [];
+  const recording = (async (input: string | URL | Request): Promise<Response> => {
+    sent.push(String(input));
+    throw new Error("no request is sent");
+  }) as typeof fetch;
+  for (const requestUrl of [
+    `http://token.actions.example/idtoken?api-version=${secret}`,
+    "http://127.0.0.1.example/idtoken?api-version=2.0",
+    "http://localhost.example/idtoken?api-version=2.0",
+    "ftp://token.actions.example/idtoken?api-version=2.0",
+    `token.actions.example/idtoken?api-version=${secret}`,
+    `http://[::1/idtoken?api-version=${secret}`,
+  ]) {
+    const refusal = await refusalOf(() =>
+      actionsIdentity(requestUrl, REQUEST_TOKEN, recording).read()
+    );
+    expect(refusal?.message).toBe(
+      `${ACTIONS_ID_TOKEN_REQUEST_URL_VAR} is not an https URL: the request token is sent there, so it takes https, or http to 127.0.0.1, ::1 or localhost`
+    );
+    expect(Bun.inspect(refusal)).not.toContain(secret);
+  }
+  expect(sent).toEqual([]);
+  const github = stubGitHub();
+  await actionsIdentity(github.requestUrl).read();
+  expect(github.asked).toHaveLength(1);
+});
+
+// If this test fails because it is brittle, delete it.
+test("refuses an answer with no value", async () => {
+  const secret = fixtureSecret("answer");
+  for (const [body, says] of [
+    ["{}", "the answer holds no value"],
+    ['{"value":""}', "the answer holds no value"],
+    [secret, `HTTP ${FIXTURE.answer.status}: the answer is not JSON`],
+  ] as const) {
+    const github = stubServer(
+      () =>
+        new Response(body, {
+          status: FIXTURE.answer.status,
+          headers: { "Content-Type": FIXTURE.answer.content_type },
+        })
+    );
+    const refusal = await refusalOf(() =>
+      actionsIdentity(`${github.url}/idtoken?${actionsQuery()}`).read()
+    );
+    expect(refusal?.message).toBe(`${ASKING}: ${says}`);
+    expect(Bun.inspect(refusal)).not.toContain(secret);
+  }
+});

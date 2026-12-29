@@ -1,0 +1,18 @@
+<!--
+  The administrator of the event store's test server: it makes the events database, the users the
+  tests run as and their grants, so it manages access. The password is the tests' own, on a server
+  no other process reaches.
+-->
+<clickhouse>
+    <users>
+        <admin>
+            <password>admin</password>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <access_management>1</access_management>
+        </admin>
+    </users>
+</clickhouse>

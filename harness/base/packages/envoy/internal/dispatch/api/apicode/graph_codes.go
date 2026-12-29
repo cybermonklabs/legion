@@ -1,0 +1,52 @@
+package apicode
+
+import (
+	"net/http"
+)
+
+var (
+	// BlockIndexOwed's Retry-After is the reconciliation period, not an indexing deadline.
+	// Retry a keyed refusal as a new request under a new key; the old key replays its refusal.
+	BlockIndexOwed = both("BLOCK_INDEX_OWED", http.StatusConflict)
+)
+
+var (
+	InvalidReference = both("INVALID_REFERENCE", http.StatusBadRequest)
+)
+
+var (
+	ReferencesTimeout = both("REFERENCES_TIMEOUT", http.StatusServiceUnavailable)
+)
+
+var (
+	// AuthorNamesNobody rejects a shared bearer for author-only content because two holders
+	// of that credential cannot be distinguished.
+	AuthorNamesNobody = both("AUTHOR_NAMES_NOBODY", http.StatusForbidden)
+
+	InvalidAttributeValue = both("INVALID_ATTRIBUTE_VALUE", http.StatusBadRequest)
+
+	InvalidPointer = both("INVALID_POINTER", http.StatusBadRequest)
+	// PointerAlreadyAsserted must reveal nothing beneath a lens the caller may not see.
+	PointerAlreadyAsserted = both("POINTER_ALREADY_ASSERTED", http.StatusConflict)
+	SupertagNotHeld        = both("SUPERTAG_NOT_HELD", http.StatusConflict)
+	// VisibilityNotAdmitted keeps author-only nodes out of kinds whose readers do not all
+	// enforce the author predicate.
+	VisibilityNotAdmitted = both("VISIBILITY_NOT_ADMITTED", http.StatusBadRequest)
+
+	VisibilityWiderThanParent = both("VISIBILITY_WIDER_THAN_PARENT", http.StatusBadRequest)
+)
+
+var (
+	AskHoldsState        = v1Only("ASK_HOLDS_STATE", http.StatusConflict)
+	ConstraintInput      = v1Only("CONSTRAINT_INPUT", http.StatusBadRequest)
+	FindingInput         = v1Only("FINDING_INPUT", http.StatusBadRequest)
+	LensInput            = both("LENS_INPUT", http.StatusBadRequest)
+	LensKindRequired     = both("LENS_KIND_REQUIRED", http.StatusBadRequest)
+	NodeGone             = both("NODE_GONE", http.StatusConflict)
+	NodeNotProposed      = v1Only("NODE_NOT_PROPOSED", http.StatusConflict)
+	NodeStateNotWritable = v1Only("NODE_STATE_NOT_WRITABLE", http.StatusConflict)
+	PointerInput         = v1Only("POINTER_INPUT", http.StatusBadRequest)
+	RiskInput            = v1Only("RISK_INPUT", http.StatusBadRequest)
+	SettleNotPermitted   = v1Only("SETTLE_NOT_PERMITTED", http.StatusForbidden)
+	StateNotPermitted    = v1Only("STATE_NOT_PERMITTED", http.StatusForbidden)
+)

@@ -1,0 +1,89 @@
+{
+  "about": "The verified claim maps each identity provider consumes, one per captured source shape. Every value is a neutral example; every JSON type is the captured one. TestEveryIdentityProviderHasATypedClaimsFixture reads them. The GitHub workflow shape is not here: it is internal/cipherclient/testdata/github-actions-token.json's jwt.claims, the one corpus, read in place.",
+  "provenance": {
+    "driver": "internal/cipher/identity/cmd/captureclaims verifies each token with oidc.Verifier.VerifyClaims before checking its provider shape and saving a sanitized payload",
+    "sources": {
+      "kubernetes-pod": "A pod-bound service-account projection read from its existing mount inside a running Kubernetes pod",
+      "google-compute": "A real Compute Engine VM's metadata identity, format=full, with the metadata-host override removed",
+      "google-noncompute": "An IAM-minted service-account identity token with includeEmail, obtained through authorized per-command impersonation, not from Compute metadata",
+      "google-person": "The consenting person's Google work-account device-flow ID token, acquired by SignInFlow.DeviceFlow"
+    },
+    "commands": {
+      "kubernetes-pod": "\"$CIPHER_CLAIMS_CAPTURE_BINARY\" kubernetes --token-file \"$CIPHER_CAPTURE_POD_TOKEN_FILE\" --issuer \"$CIPHER_CAPTURE_KUBE_ISSUER\" --audience \"$CIPHER_CAPTURE_KUBE_AUDIENCE\" --out \"$CIPHER_CAPTURE_DIR/kubernetes-pod.json\"",
+      "google-compute": "env -u GCE_METADATA_HOST \"$CIPHER_CLAIMS_CAPTURE_BINARY\" google-compute --issuer https://accounts.google.com --audience \"$CIPHER_CAPTURE_MACHINE_AUDIENCE\" --out \"$CIPHER_CAPTURE_DIR/google-compute.json\"",
+      "google-noncompute": "( set -o pipefail; gcloud auth print-identity-token --impersonate-service-account=\"$CIPHER_CAPTURE_READER_ACCOUNT\" --audiences=\"$CIPHER_CAPTURE_MACHINE_AUDIENCE\" --include-email | \"$CIPHER_CLAIMS_CAPTURE_BINARY\" google-iam --stdin-token --issuer https://accounts.google.com --audience \"$CIPHER_CAPTURE_MACHINE_AUDIENCE\" --out \"$CIPHER_CAPTURE_DIR/google-noncompute.json\" )",
+      "google-person": "\"$CIPHER_CLAIMS_CAPTURE_BINARY\" google-person --out \"$CIPHER_CAPTURE_DIR/google-person.json\""
+    },
+    "commands_about": "The executed commands with source-specific inputs and scratch paths replaced by the neutral variables documented in internal/cipher/identity/README.md. Person mode reads the configured sign-in issuer and registered client ID through SignInFlow.",
+    "capture_sha256": {
+      "kubernetes-pod": "0525885e2476d402e8688a6dfaef8fd6dfed247c688794c9276f9a1673384deb",
+      "google-compute": "71cbbd20d7fafe45085cd3c17c67de031ad9a1694089a9ad7b30a64e0ec70f7d",
+      "google-noncompute": "2ab67158f8eb8d05db4a1a8ab9e0ccea38017b305f1a496d0d6d15bcba97a92a",
+      "google-person": "6f22b39258a36646b9bde8ed9b9810dd2a2d1410850d708ec6e8bef1d59fcf55"
+    },
+    "capture_sha256_about": "SHA-256 of each original sanitized capture document, including its acquisition and sanitization report, not of the neutral claim maps below.",
+    "verification": "Each capture verified the signature, configured issuer, audience and token lifetime before checking the required provider shape. An unbound Kubernetes token or a Compute identity without google.compute_engine was not accepted as that source shape.",
+    "sanitization": "captureclaims kept allowlisted fields and their JSON types, replaced identity strings with neutral examples or pointer placeholders, masked non-time numeric identifiers, and recorded each retained or substituted leaf. The claim maps below retain those observed field types but use neutral example values, including example timestamps; those substitutions are derived, not observed identities. No raw token or private source identity is retained here."
+  },
+  "shapes": {
+    "kubernetes-pod": {
+      "aud": ["https://broker.example"],
+      "exp": 1794903600,
+      "iat": 1794900000,
+      "iss": "https://kubernetes.example/cluster",
+      "jti": "00000000-0000-4000-8000-000000000001",
+      "kubernetes.io": {
+        "namespace": "example-ns",
+        "node": { "name": "example-node", "uid": "00000000-0000-4000-8000-000000000002" },
+        "pod": { "name": "example-worker-0", "uid": "00000000-0000-4000-8000-000000000003" },
+        "serviceaccount": {
+          "name": "example-worker",
+          "uid": "00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "nbf": 1794900000,
+      "sub": "system:serviceaccount:example-ns:example-worker"
+    },
+    "google-compute": {
+      "aud": "https://broker.example/machines",
+      "azp": "100000000000000000001",
+      "email": "example-fleet@example-project.iam.gserviceaccount.com",
+      "email_verified": true,
+      "exp": 1794903600,
+      "google": {
+        "compute_engine": {
+          "instance_creation_timestamp": 1794800000,
+          "instance_id": "1234567890123456789",
+          "instance_name": "example-machine-1",
+          "project_id": "example-project",
+          "project_number": 123456789012,
+          "zone": "example-zone-a"
+        }
+      },
+      "iat": 1794900000,
+      "iss": "https://accounts.google.com",
+      "sub": "100000000000000000001"
+    },
+    "google-noncompute": {
+      "aud": "https://broker.example/machines",
+      "azp": "100000000000000000002",
+      "email": "example-reader@example-project.iam.gserviceaccount.com",
+      "email_verified": true,
+      "exp": 1794903600,
+      "iat": 1794900000,
+      "iss": "https://accounts.google.com",
+      "sub": "100000000000000000002"
+    },
+    "google-person": {
+      "aud": "example-device-client.apps.googleusercontent.com",
+      "azp": "example-device-client.apps.googleusercontent.com",
+      "email": "ada@example.com",
+      "email_verified": true,
+      "exp": 1794903600,
+      "hd": "example.com",
+      "iat": 1794900000,
+      "iss": "https://accounts.google.com",
+      "sub": "100000000000000000003"
+    }
+  }
+}

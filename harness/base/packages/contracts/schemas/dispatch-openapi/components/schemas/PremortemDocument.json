@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "address": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "moved_to": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "address",
+    "id",
+    "version",
+    "moved_to"
+  ],
+  "type": "object"
+}
