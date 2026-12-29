@@ -368,7 +368,7 @@ func (c *Client) ciReadAnswer(body []byte, status int, header http.Header, err e
 		return nil, 0, err
 	}
 	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-		return nil, 0, limited
+		return body, status, nil
 	}
 	return body, status, nil
 }
