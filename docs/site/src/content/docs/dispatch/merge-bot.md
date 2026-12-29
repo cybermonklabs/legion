@@ -366,7 +366,8 @@ rows. The ref is `<prefix><lowercase UUIDv7>/<positive push number>`, numbered f
 prefix for each tester: `automation/merge-bot/` for the GitHub tester and
 `automation/merge-bot-build/` for the build-service tester. The shadow's prefix is
 `automation/merge-bot-shadow/`. A restart or a retry pushes the same commit to the next number
-under the same prefix. No ref is the bare `<prefix><UUIDv7>`, which Git cannot hold beside the
+under the same prefix, and the store refuses an intent whose ref has another number or another
+tester's prefix. No ref is the bare `<prefix><UUIDv7>`, which Git cannot hold beside the
 numbered refs. Only the GitHub tester's prefix is under the push trigger of `ci.yaml`, so only its
 push starts a run of GitHub Actions. On a send, the
 worker rebuilds the chain and refuses to push if it no longer matches the persisted staging SHA.

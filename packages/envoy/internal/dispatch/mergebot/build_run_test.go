@@ -703,7 +703,7 @@ func checkBuildServiceTransportRetry(t *testing.T, class, detail string, actionE
 	const label = "//a:a_test"
 	const blocked = "//c:c_test"
 	r.targets = append(r.targets, buildTarget{Label: blocked, Test: true})
-	const prefix = "automation/merge-bot/01940000-0000-7000-8000-000000000001/"
+	const prefix = "automation/merge-bot-build/01940000-0000-7000-8000-000000000001/"
 	r.push = StagingPush{N: 1, Run: 750, Ref: prefix + "1"}
 	members := slices.Clone(r.s.Members)
 	for _, nextRef := range []string{prefix + "2", prefix + "3", ""} {
