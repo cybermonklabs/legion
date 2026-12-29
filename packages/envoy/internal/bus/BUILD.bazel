@@ -277,6 +277,7 @@ go_test(
         "reduce_ci_copies_test.go",
         "refusal_subject_choice_test.go",
         "refusal_subject_test.go",
+        "refused_redial_test.go",
         "registration_lost_test.go",
         "release_test.go",
         "remote_nats_test.go",

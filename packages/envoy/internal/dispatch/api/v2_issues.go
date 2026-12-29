@@ -1212,7 +1212,7 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBases(project, key)...)
+	subscribers, ok := s.ownerSubscribers(w, r, issueOwner(key), issueSubscriberBases(project, key)...)
 	if !ok {
 		return
 	}
