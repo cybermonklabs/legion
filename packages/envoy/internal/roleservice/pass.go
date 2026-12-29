@@ -49,15 +49,20 @@ func (e *Engine) Run(ctx context.Context) {
 // error at one role stops nothing at another, and is returned at the end: the pass was not whole then. An
 // engine runs one pass at a time.
 func (e *Engine) Pass(ctx context.Context) error {
-	if err := e.passGroups(ctx); err != nil {
+	groups, err := e.passGroups(ctx)
+	if err != nil {
 		return err
 	}
 	mailErr := e.passMail(ctx)
 	marks, marksErr := e.allMarks(ctx)
-	over, overErr := e.answersOver(ctx, marks.Marks)
+	answers := e.answersOver
+	if marksErr == nil && len(marks.Incomplete) == 0 {
+		answers = e.answersNoted(groups)
+	}
+	over, overErr := answers(ctx, marks.Marks)
 	held, heldErr := e.heldLeases(ctx)
 	roles, keysErr, rolesErr := e.passSuspended(ctx, marks.Marks, held)
-	err := errors.Join(mailErr, marksErr, overErr, heldErr, keysErr, rolesErr, e.passGaps(ctx, held))
+	err = errors.Join(mailErr, marksErr, overErr, heldErr, keysErr, rolesErr, e.passGaps(ctx, held))
 	if marks.Marks != nil {
 		e.signals.heldBack(marks, held, roles)
 	}
@@ -71,23 +76,23 @@ func (e *Engine) Pass(ctx context.Context) error {
 	return err
 }
 
-func (e *Engine) passGroups(ctx context.Context) error {
+func (e *Engine) passGroups(ctx context.Context) (Groups, error) {
 	var before time.Time
 	answer, err := twice(func() (Groups, error) {
 		before = e.now()
 		return e.stores.Groups.Read(ctx)
 	})
 	if err != nil {
-		return fmt.Errorf("read who serves the roles: %w", err)
+		return Groups{}, fmt.Errorf("read who serves the roles: %w", err)
 	}
 	apart := max(before.Sub(answer.StoreTime), answer.StoreTime.Sub(e.now()), 0)
 	e.signals.clock.Set(apart.Seconds())
 	e.signals.sideOf("small", answer.Small.Side)
 	e.signals.sideOf("rest", answer.Rest.Side)
 	if apart > clockLimit {
-		return errClock
+		return Groups{}, errClock
 	}
-	return nil
+	return answer, nil
 }
 
 type mailSight struct {

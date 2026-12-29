@@ -10,7 +10,9 @@ body: |-
 
   Make the bucket `envoy_session_marks` with the settings of `topology.SessionMarks` before this release,
   also on a stack without an owner. No command makes it, `envoy-infra topology apply` included. Without
-  it a new process takes no request, and an error in the log names the bucket.
+  it a new process takes no request, and an error in the log names the bucket. Before you name an owner in
+  `ENVOY_MARK_OWNERS`, its marks have to be complete (`complete.<owner>`): until then `successors` can be
+  `unavailable` for the sessions of every owner.
 
   A soft claim, a daemon's send and the question who holds a role hear `unavailable` where they rest on
   the presence of a holder that claimed less than 2 minutes ago. While the read service is away, and for

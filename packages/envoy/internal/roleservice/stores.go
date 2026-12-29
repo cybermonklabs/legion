@@ -15,12 +15,12 @@ import (
 // write under an old revision must not land in a store that was made again.
 //
 // Leases are under rolelease.Role.Key and Outcomes under the id of their copy. Links holds which session took
-// the place of which, under rolelease.Link.Key, the keys of suspended roles, under rolelease.SuspendedKey, and
-// the answers to the suspend marks, under native.RolesKey.
+// the place of which, under rolelease.Link.Key, the keys of suspended roles, under rolelease.SuspendedKey, the
+// answers to the suspend marks, under native.RolesKey, and the note of these answers, under rolelease.AnsweredKey.
 // Held is a copy of Leases that finds work and fills lists, and nothing is decided from it.
 type Stores struct {
 	Leases    Bucket
-	Links     Bucket
+	Links     LinkStore
 	Outcomes  Bucket
 	Held      HeldLeases
 	Mail      rolemailbox.Store
@@ -43,6 +43,12 @@ type Bucket interface {
 	Write(ctx context.Context, key string, value []byte, read uint64) (bool, error)
 	Delete(ctx context.Context, key string, read uint64) (bool, error)
 	Keys(ctx context.Context, filter string) ([]string, error)
+}
+
+// LinkStore is a Bucket that says which store it is. A store that is made again has another identity.
+type LinkStore interface {
+	Bucket
+	Identity(ctx context.Context) (string, error)
 }
 
 // Record is what a read saw of a key. A key without a record has the revision 0, for the write that makes

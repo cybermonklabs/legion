@@ -287,7 +287,7 @@ func (g seesGroups) Read(ctx context.Context) (roleservice.Groups, error) {
 }
 
 type dropsKeys struct {
-	roleservice.Bucket
+	roleservice.LinkStore
 	drops func(a *act, key rolelease.SuspendedRole) bool
 }
 
@@ -297,16 +297,16 @@ func (b dropsKeys) Write(ctx context.Context, key string, value []byte, read uin
 			return err == nil, err
 		}
 	}
-	return b.Bucket.Write(ctx, key, value, read)
+	return b.LinkStore.Write(ctx, key, value, read)
 }
 
 type answersAnyMark struct {
-	roleservice.Bucket
+	roleservice.LinkStore
 	r *orders
 }
 
 func (b answersAnyMark) Read(ctx context.Context, key string) (roleservice.Record, error) {
-	record, err := b.Bucket.Read(ctx, key)
+	record, err := b.LinkStore.Read(ctx, key)
 	if key == answerOfA && record.Found && b.r.mark.ID != "" {
 		answer, _ := native.DecodeAnswer(record.Value)
 		answer.ID = b.r.mark.ID
@@ -315,13 +315,13 @@ func (b answersAnyMark) Read(ctx context.Context, key string) (roleservice.Recor
 	return record, err
 }
 
-type writesAnswersOver struct{ roleservice.Bucket }
+type writesAnswersOver struct{ roleservice.LinkStore }
 
 func (b writesAnswersOver) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
 	if key == answerOfA {
-		return writesOver{b.Bucket}.Write(ctx, key, value, read)
+		return writesOver{b.LinkStore}.Write(ctx, key, value, read)
 	}
-	return b.Bucket.Write(ctx, key, value, read)
+	return b.LinkStore.Write(ctx, key, value, read)
 }
 
 type leasesFirst struct {
@@ -544,7 +544,7 @@ func (r *orders) fixWakeKey() {
 }
 
 func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error) error {
-	if call.Name == "Projects.Public" {
+	if call.Name == "Projects.Public" || call.Name == "Links.Identity" || call.Key == rolelease.AnsweredKey {
 		return do()
 	}
 	if notice, isNotice := strings.CutPrefix(call.Key, noticeID); isNotice && notice != "" {

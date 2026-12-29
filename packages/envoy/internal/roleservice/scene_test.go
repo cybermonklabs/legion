@@ -283,7 +283,7 @@ func holderOf(t *testing.T, world *storetest.World) rolelease.Holder {
 	return *lease.Holder
 }
 
-type unreadable struct{ roleservice.Bucket }
+type unreadable struct{ roleservice.LinkStore }
 
 func (unreadable) Read(context.Context, string) (roleservice.Record, error) {
 	return roleservice.Record{}, errors.New("the record is there and cannot be read")

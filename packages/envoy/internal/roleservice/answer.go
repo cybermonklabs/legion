@@ -103,6 +103,40 @@ func markOf(h rolelease.Holder) rolelease.MarkName {
 	return rolelease.MarkName{Owner: h.Owner, Session: h.Session}
 }
 
+type marksAnswered = func(ctx context.Context, marks map[rolelease.MarkName]rolelease.Mark) (map[rolelease.MarkName]uint64, error)
+
+// answersNoted is answersOver for marks of which none is missing, and notes afterwards that each of them has its
+// answer. What the note names is read before the answers are written, so it never names a store that was made
+// while they were. groups was read earlier still. A mark whose answer has no revision has no answer, whatever the
+// error was, and holds back the note; an error at the mail or at a lease does not.
+func (e *Engine) answersNoted(groups Groups) marksAnswered {
+	return func(ctx context.Context, marks map[rolelease.MarkName]rolelease.Mark) (map[rolelease.MarkName]uint64, error) {
+		store, storeErr := e.stores.Links.Identity(ctx)
+		noted, revision, notedErr := e.answered(ctx)
+		over, err := e.answersOver(ctx, marks)
+		err = errors.Join(err, storeErr, notedErr)
+		now, known := groups.answeredIn(store)
+		if storeErr != nil || notedErr != nil || !known || noted != nil && noted.Is(now) || slices.Contains(slices.Collect(maps.Values(over)), 0) {
+			return over, err
+		}
+		value, noteErr := rolelease.EncodeAnswered(now)
+		if noteErr == nil {
+			_, noteErr = e.stores.Links.Write(ctx, rolelease.AnsweredKey, value, revision)
+		}
+		if noteErr != nil {
+			err = errors.Join(err, fmt.Errorf("note that each suspend mark has its answer: %w", noteErr))
+		}
+		return over, err
+	}
+}
+
+// answeredIn is the note that counts for the store of the links with this identity. Without both records nobody
+// knows of the last restore.
+func (g Groups) answeredIn(store string) (note rolelease.Answered, known bool) {
+	return rolelease.Answered{Store: store, RestoredAt: rolelease.Latest(g.Small.RestoredAt, g.Rest.RestoredAt)},
+		g.Small.Side != SideMissing && g.Rest.Side != SideMissing
+}
+
 func (e *Engine) answersOver(ctx context.Context, marks map[rolelease.MarkName]rolelease.Mark) (map[rolelease.MarkName]uint64, error) {
 	var names []rolelease.MarkName
 	for name, mark := range marks {

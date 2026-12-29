@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -138,6 +139,15 @@ func (b *Bucket) ours(key string, value []byte) bool {
 		V *int64 `json:"v"`
 	}
 	return json.Unmarshal(value, &record) == nil && record.V != nil
+}
+
+// Identity is when the stream was made, to the nanosecond. A stream that is made again has another time.
+func (b *Bucket) Identity(ctx context.Context) (string, error) {
+	info, err := b.info(ctx)
+	if err != nil {
+		return "", err
+	}
+	return info.Created.UTC().Format(time.RFC3339Nano), nil
 }
 
 func (b *Bucket) listed(ctx context.Context, key string) (bus.SubjectRead, error) {

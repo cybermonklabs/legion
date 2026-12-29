@@ -35,7 +35,7 @@ type Hook = func(ctx context.Context, call Call, do func() error) error
 // Around gives stores whose every call goes through hook.
 func Around(stores roleservice.Stores, hook Hook) roleservice.Stores {
 	stores.Leases = aroundBucket{stores.Leases, "Leases", hook}
-	stores.Links = aroundBucket{stores.Links, "Links", hook}
+	stores.Links = aroundLinks{aroundBucket{stores.Links, "Links", hook}, stores.Links}
 	stores.Outcomes = aroundBucket{stores.Outcomes, "Outcomes", hook}
 	stores.Held = aroundHeld{stores.Held, hook}
 	stores.Mail = aroundMail{stores.Mail, hook}
@@ -83,6 +83,15 @@ func changes(ctx context.Context, hook Hook, call Call, do func() (bool, error))
 
 func (b aroundBucket) Keys(ctx context.Context, filter string) ([]string, error) {
 	return around(ctx, b.hook, Call{b.name + ".Keys", filter}, func() ([]string, error) { return b.Bucket.Keys(ctx, filter) })
+}
+
+type aroundLinks struct {
+	aroundBucket
+	links roleservice.LinkStore
+}
+
+func (l aroundLinks) Identity(ctx context.Context) (string, error) {
+	return around(ctx, l.hook, Call{Name: l.name + ".Identity"}, func() (string, error) { return l.links.Identity(ctx) })
 }
 
 type aroundHeld struct {

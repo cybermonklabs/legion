@@ -292,7 +292,9 @@ While nobody can read it and its owner has the answer `none`, a claim of one mor
 A role that the agent has handed back is free again once the mark has ended and 5 minutes have passed since the hand-back.
 In the answer of `successors` a session whose mark stands is `unresponsive` once it is silent, and never `gone`.
 The whole answer is `unavailable` while nobody can read such a mark, and after a loss of the marks until the owner of the silent session has completed its marks again.
-For a session that was replaced before the last `restored_at` it waits for each owner, since the backup may lack the answer that names the right one.
+Nobody knows then whose marks are missing, so the service goes by its own answers: a session with no answer below counts as never suspended.
+That holds only if a pass has given each mark its answer since the bucket `envoy_role_succession` was made, and since the last `restored_at`; the pass notes it in the key `answered` of that bucket.
+Until then every chain with a silent session hears `unavailable` as long as one owner in `ENVOY_MARK_OWNERS` has not completed its marks.
 
 The service answers each mark that stands under `roles.<owner>.<session>` in the bucket `envoy_role_succession`:
 
@@ -315,9 +317,12 @@ Before the first owner sets a mark on a stack:
 2. Bring every process of this service to a release that reads the marks.
    One that does not gives the roles of a suspended agent away.
 
-3. Name the owner in `ENVOY_MARK_OWNERS` of each process.
-   From then on a session of this owner without a mark counts as possibly suspended until the owner, or an operator for it, has written that its marks are complete.
-   Until then no soft claim takes a role from it once it is silent.
+3. Let the owner, or an operator for it, write that its marks are complete (`complete.<owner>`).
+   Do it before the next step.
+   An owner that is named and has not done so holds things up: no soft claim takes a role from a silent session of its own, and `successors` can be `unavailable` for the sessions of every owner.
+
+4. Name the owner in `ENVOY_MARK_OWNERS` of each process.
+   From then on a session of this owner without a mark counts as possibly suspended whenever its marks are not complete, for example after a loss of the bucket.
 
 Go back to a release that does not read the marks only once no owner sets marks here, and 65 minutes after the last mark has ended: by then this service has deleted the last key of a suspended role.
 

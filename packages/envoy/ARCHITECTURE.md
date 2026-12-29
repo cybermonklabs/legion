@@ -676,6 +676,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `waits` rests on the mail of the roles that name this owner alone: the time in it would else tell one owner when mail came for another one's agent.
   So a role that names another owner ends a `none` without a word of mail: nobody else would wake the agent for it.
   The key of an answer stands before its agent sleeps and until its mark is known to be gone, so after a loss of the marks it is the word that a silent, replaced session may be asleep.
+  That a key is missing says something only in a store in which a pass has given each mark its key (`rolelease.Answered`): the note names the store and the last restore, since a store that was made again, or a backup, lacks the keys that came later.
 
 - Whoever writes such an answer reads the old one first, then looks for mail, and writes over the revision that it read.
   A send and a claim store their record first and judge the answer again after it.

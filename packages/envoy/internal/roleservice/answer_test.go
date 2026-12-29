@@ -200,8 +200,8 @@ func TestNothingWaitsIsSaidOnlyOverTheKeysOfTheRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(written); n != 4 || written[0] != "Links.Write "+answerOfA || written[n-1] != "Links.Write "+answerOfA {
-		t.Errorf("a pass writes %q, want an answer to no mark, the two keys and then the answer", written)
+	if n := len(written); n != 5 || written[0] != "Links.Write "+answerOfA || written[1] != "Links.Write "+rolelease.AnsweredKey || written[n-1] != "Links.Write "+answerOfA {
+		t.Errorf("a pass writes %q, want an answer to no mark, the note of it, the two keys and then the answer", written)
 	}
 	s = newPassScene(t)
 	suspendedAgent(s)

@@ -57,6 +57,15 @@ func (e *Engine) writeAnswer(ctx context.Context, key string, next native.Answer
 	return e.stores.Links.Write(ctx, key, value, read)
 }
 
+func (e *Engine) answered(ctx context.Context) (*rolelease.Answered, uint64, error) {
+	record, err := e.stores.Links.Read(ctx, rolelease.AnsweredKey)
+	if err != nil || !record.Found {
+		return nil, record.Revision, err
+	}
+	answered, err := rolelease.DecodeAnswered(record.Value)
+	return &answered, record.Revision, e.decoded(err)
+}
+
 func (e *Engine) writeLink(ctx context.Context, link rolelease.Link) (bool, error) {
 	value, err := rolelease.EncodeLink(link)
 	if err != nil {

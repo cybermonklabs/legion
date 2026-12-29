@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -39,6 +40,25 @@ func TestStoreContract(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the links say which store they are", func(t *testing.T) {
+		identity := func() string {
+			t.Helper()
+			name, err := r.open(t, client).Links.Identity(testwait.Context(t))
+			if err != nil || name == "" {
+				t.Fatalf("the identity is %q (%v)", name, err)
+			}
+			return name
+		}
+		before := identity()
+		r.empty(t, linksStream)
+		if again := identity(); again != before {
+			t.Errorf("one store has the identities %s and %s", before, again)
+		}
+		r.lose(t, linksStream)
+		if after := identity(); after == before {
+			t.Errorf("a store that was made again has the identity %s of the lost one", after)
+		}
+	})
 	t.Run("a spoiled value", func(t *testing.T) { spoiledValues(t, r, client) })
 	t.Run("groups", func(t *testing.T) {
 		storetest.TestGroups(t, func(t *testing.T) (roleservice.GroupRecords, func(roleservice.Groups)) {

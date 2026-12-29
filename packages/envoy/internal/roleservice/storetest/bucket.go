@@ -5,6 +5,7 @@ package storetest
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -17,13 +18,14 @@ type Bucket struct {
 	last     uint64
 	records  map[string]roleservice.Record
 	refusing string
+	lost     int
 }
 
 // Lose empties the bucket and starts its revisions again, as a bucket that was made again does.
 func (b *Bucket) Lose() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.last, b.records = 0, nil
+	b.last, b.records, b.lost = 0, nil, b.lost+1
 }
 
 func (b *Bucket) Read(_ context.Context, key string) (roleservice.Record, error) {
@@ -32,6 +34,13 @@ func (b *Bucket) Read(_ context.Context, key string) (roleservice.Record, error)
 	record := b.records[key]
 	record.Value = bytes.Clone(record.Value)
 	return record, nil
+}
+
+// Identity changes with each Lose.
+func (b *Bucket) Identity(context.Context) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return fmt.Sprintf("store-%d", b.lost), nil
 }
 
 // Keys matches "*" and ">" as NATS does.
