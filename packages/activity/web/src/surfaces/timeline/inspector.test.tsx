@@ -3,7 +3,7 @@ import { until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { BoundFunctions, queries } from "@testing-library/react";
 import type { Coverage, Receipt, Selection } from "../../../../shared/contract";
-import type { SessionSkills, SkillRead } from "../../../../shared/skills";
+import { type SessionSkills, type SkillRead, sessionSkillsSchema } from "../../../../shared/skills";
 import type {
   IssueRow,
   Markers,
@@ -787,6 +787,62 @@ test.each([
     if (callsObserved === null && !reason) expect(evidence.textContent).not.toMatch(/\bchanged\b/i);
   }
 );
+
+// Fails if the Skills tab reads a session's skills with the strict schema: a server from before
+// structured transcript reasons answers an unknown count with no reason, and the tab must draw
+// that answer as unknown instead of refusing it as invalid.
+test("the Skills tab draws an older server's unknown count that has no transcript reason", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const { host, sessionId } = session;
+  const older = {
+    receipt,
+    sessions: [
+      {
+        sessionId,
+        parentSession: null,
+        role: null,
+        workerRole: role.role,
+        depth: null,
+        callsObserved: null,
+        reads: [],
+        offered: null,
+        earlierReads: null,
+      },
+    ],
+  };
+  expect(sessionSkillsSchema.safeParse(older).success).toBe(false);
+  const read = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (url: RequestInfo | URL) => {
+        const address = String(url);
+        if (address.startsWith("/api/timeline/skills?")) return Response.json(older);
+        if (address.startsWith("/api/timeline/skill-subagents?"))
+          return Response.json({ receipt, subagents: [], total: 0, next: null });
+        throw new Error(`Unexpected request ${address}`);
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <SkillsPanel
+          group={{ kind: "issue", key: issue.key }}
+          selection={selection}
+          receipt={receipt}
+          host={host}
+          session={sessionId}
+          reload={() => undefined}
+        />
+      </QueryClientProvider>
+    );
+    const page = within(document.body);
+    const evidence = await page.findByRole("status", { name: "Skill read coverage" });
+    expect(evidence.getAttribute("data-state")).toBe("unknown");
+  } finally {
+    read.mockRestore();
+  }
+});
 
 test.each([
   { code: "skill_subagents_unknown", status: 409 },
