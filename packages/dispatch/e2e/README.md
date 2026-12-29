@@ -580,7 +580,7 @@ The previous-release web targets `e2e_multiprocess_two_builds_1` and
 and `e2e_multiprocess_two_builds_3_roll_to_b`. The latter also tests tab focus and the
 404 response for a missing asset.
 Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
-Bazel builds the library their Chromium preloads (`:cross-build-chromium-netlink.so`) once, for these targets and the cross-build targets below.
+Bazel builds `:cross-build-chromium-netlink.so` for reuse by the multiprocess targets, the cross-build targets below, the verified GitHub tests, and all 24 layout shards.
 `//packages/dispatch:e2e_multiprocess_disk_stall` alone runs the read-mark test, whose disk stall needs a second library that the harness compiles at each start.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
@@ -644,7 +644,7 @@ The proxy sends every `/_test/` request to both processes and answers with A's, 
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
 A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
-For a local comparison, `--previous-release` builds the newest public `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, and `--commit <sha|tag>` builds any release from `legion-envoy-v51.5.9` on.
+For a local comparison, `--previous-release` builds the newest public `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, and `--commit <sha|tag>` builds any release from `legion-envoy-v56.2.3` on.
 It skips tags with absent releases, drafts and prereleases, so bare reservation tags are never comparison builds.
 It needs `gh` access to this repository and stops on any other failed release read.
 It reads `origin/main` and the release tags, which a clone may have to fetch first, from the repository root:
@@ -683,7 +683,7 @@ DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
 ```
 
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
-That build must be `legion-envoy-v51.5.9` or later, the rollback floor, and `build-dispatch-build.sh` builds no earlier release.
+That build must be `legion-envoy-v56.2.3` or later, the rollback floor, and `build-dispatch-build.sh` builds no earlier release.
 It serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
@@ -2422,14 +2422,12 @@ The setup hook checks the stacks before any row (e2e/global-setup.ts). It normal
 and the teardown hook stops them (e2e/global-teardown.ts). The Bazel release launchers own
 their stacks. The hook checks them but does not manage their lifetimes. A stub-only run and a
 run that reuses servers start no stack. A deployed run starts only its local fake services.
-Before any of that, in every run, it builds the library every Chromium preloads (`projects`
-below) with `cc`, in a directory it makes for the run under the machine's temporary directory,
-which this user alone reads and no other run names; the teardown removes it. A machine without
-`cc` fails the run there. A run whose caller names the library in `DISPATCH_E2E_CHROMIUM_NETLINK`
-builds and removes nothing, and stops there only if it cannot read that file:
-`e2e/visual-run.sh` builds the library on the host, since its pinned Playwright image has no
-`cc`, and mounts it into the container read-only, and `e2e/multiprocess-run.sh` names the one
-Bazel built.
+Before preparing any stacks, the setup hook checks the library that Chromium preloads (`projects` below).
+When a launcher supplies the path in `DISPATCH_E2E_CHROMIUM_NETLINK`, setup requires a readable file and leaves its lifetime to the launcher.
+`e2e/layout-shard-run.sh`, `e2e/multiprocess-run.sh`, and the Bazel release launchers use the library that Bazel built.
+`e2e/visual-run.sh` builds the library on the host and mounts it read-only into the container.
+Without a supplied library, setup uses `CC` or `cc` to build it in a private directory under the system temporary directory.
+Teardown removes that directory.
 
 `webServer`:
 The one server `e2e/playwright.config.ts` declares itself, and it serves files: the built SPA, for the
