@@ -453,14 +453,15 @@ export const REFERENCE_TARGETS_MAX = 256;
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
- * route (`PUT` and `DELETE` are idempotent already): a repeat with the same key and the same
- * request, once the first has finished, is answered with the first's stored status and body (less
- * the items its caller may no longer read, below) and `IDEMPOTENCY_REPLAYED_HEADER`, and runs
- * nothing again; the same key with a different request is `422 IDEMPOTENCY_KEY_REUSED`; the same
- * key while the first is still running (within `IDEMPOTENCY_LEASE_MS`) is
- * `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client asks again after. A 5xx,
- * 401, 408 or 429 is not stored, so the next attempt runs the request again - unless the first
- * attempt's write committed before its answer was lost, which a repeat
+ * route (`PUT` and `DELETE` are idempotent already, except the `/api/v1` `DELETE` of a subscriber:
+ * each call stores an unsubscribe request of its own, so a caller that repeats one uses `/api/v2`
+ * and a key): a repeat with the same key and the same request, once the first has finished, is
+ * answered with the first's stored status and body and `IDEMPOTENCY_REPLAYED_HEADER`, and runs
+ * nothing again; the same key with a different request is
+ * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
+ * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
+ * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
+ * again - unless the first attempt's write committed before its answer was lost, which a repeat
  * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A repeat of a `POST /api/v1/definitions` that
  * committed its definition is answered that definition instead, without another model call.
  * `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
