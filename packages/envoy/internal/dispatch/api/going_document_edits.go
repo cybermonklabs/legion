@@ -86,8 +86,10 @@ func (b *planBackend) rewrite(ctx context.Context, artifact string, edits []goin
 		}
 		return goingplan.Rewrite{}, err
 	}
-	rewrite := goingplan.Rewrite{Name: held.Name, Project: held.Project, Markdown: found.Markdown, Token: found.Token,
-		Before: found.Before, After: found.After, Previous: found.Previous, Next: found.Next, First: found.First, Kept: found.Kept}
+	rewrite := goingplan.Rewrite{Name: held.Name, Project: held.Project, Markdown: found.Markdown, Token: found.Token, Kept: found.Kept}
+	for _, run := range found.Runs {
+		rewrite.Runs = append(rewrite.Runs, goingplan.RewriteRun(run))
+	}
 	if held.IssueKey != nil {
 		rewrite.Issue, rewrite.Project = *held.IssueKey, ""
 	}
@@ -110,13 +112,11 @@ func goingRewroteDocument(ctx context.Context, tx pgx.Tx, m *goingRouteMutation,
 	}
 	rewrite := m.rewrite
 	return func(ctx context.Context, tx pgx.Tx, artifact model.Artifact, _ string, tree *pmdoc.Node) error {
-		run, err := writtenRun(tree, *rewrite)
+		runs, err := writtenRuns(tree, *rewrite)
 		if err != nil {
 			return err
 		}
-		after := map[string]json.RawMessage{"before": goingValue(run.Before), "after": goingValue(run.After),
-			"previous": goingValue(run.Previous), "next": goingValue(run.Next), "blocks": goingValue(run.Blocks),
-			"previous_block": goingValue(run.PreviousBlock), "next_block": goingValue(run.NextBlock)}
+		after := map[string]json.RawMessage{"runs": goingValue(runs)}
 		effect := &goingplan.Effect{Kind: "document_edit", Item: rewrite.Issue, Artifact: artifact.ID, Fields: []string{"document"}, After: after}
 		if effect.Item == "" {
 			effect.Item, effect.Owner = rewrite.Project, goingplan.OwnerProject
@@ -125,25 +125,38 @@ func goingRewroteDocument(ctx context.Context, tx pgx.Tx, m *goingRouteMutation,
 	}, nil
 }
 
-func writtenRun(tree *pmdoc.Node, rewrite goingplan.Rewrite) (goingEditRun, error) {
-	run := goingEditRun{Before: rewrite.Before, After: rewrite.After, Previous: rewrite.Previous, Next: rewrite.Next, Blocks: []string{}}
+func writtenRuns(tree *pmdoc.Node, rewrite goingplan.Rewrite) ([]goingEditRun, error) {
+	runs := make([]goingEditRun, 0, len(rewrite.Runs))
+	total := rewrite.Kept
+	for _, written := range rewrite.Runs {
+		total += written.Blocks
+		runs = append(runs, goingEditRun{Before: written.Before, After: written.After, Previous: written.Previous, Next: written.Next, Blocks: []string{}})
+	}
+	if total == 0 {
+		return runs, nil
+	}
 	if tree == nil {
-		return run, errors.New("the direct edit stored no document tree")
+		return nil, errors.New("the direct edit stored no document tree")
 	}
-	end := len(tree.Children) - rewrite.Kept + rewrite.First
-	if rewrite.First < 0 || end < rewrite.First || end > len(tree.Children) {
-		return run, fmt.Errorf("the direct edit left %d blocks, not the %d it kept and its run", len(tree.Children), rewrite.Kept)
+	if len(tree.Children) != total {
+		return nil, fmt.Errorf("the direct edit left %d blocks, not the %d it kept and wrote", len(tree.Children), total)
 	}
-	for _, block := range tree.Children[rewrite.First:end] {
-		run.Blocks = append(run.Blocks, block.ID())
+	for at, written := range rewrite.Runs {
+		end := written.Written + written.Blocks
+		if written.Written < 0 || end > len(tree.Children) {
+			return nil, fmt.Errorf("the direct edit wrote blocks %d to %d of %d", written.Written, end, len(tree.Children))
+		}
+		for _, block := range tree.Children[written.Written:end] {
+			runs[at].Blocks = append(runs[at].Blocks, block.ID())
+		}
+		if written.Written > 0 {
+			runs[at].PreviousBlock = tree.Children[written.Written-1].ID()
+		}
+		if end < len(tree.Children) {
+			runs[at].NextBlock = tree.Children[end].ID()
+		}
 	}
-	if rewrite.First > 0 {
-		run.PreviousBlock = tree.Children[rewrite.First-1].ID()
-	}
-	if end < len(tree.Children) {
-		run.NextBlock = tree.Children[end].ID()
-	}
-	return run, nil
+	return runs, nil
 }
 
 func sameApproval(a, b *goingplan.VoidedApproval) bool {
@@ -160,9 +173,11 @@ func goingRestoredDocument(m *goingRouteMutation, created bool, kind string, exi
 }
 
 func (s *server) prepareGoingEditUndo(ctx context.Context, reader *planBackend, effect *goingplan.Effect, line *goingplan.UndoLine) (goingplan.Call, *goingRouteMutation, error) {
-	var run goingEditRun
+	var edit struct {
+		Runs []goingEditRun `json:"runs"`
+	}
 	raw, _ := json.Marshal(effect.After)
-	if effect.Artifact == "" || len(effect.Fields) != 1 || effect.Fields[0] != "document" || json.Unmarshal(raw, &run) != nil {
+	if effect.Artifact == "" || len(effect.Fields) != 1 || effect.Fields[0] != "document" || json.Unmarshal(raw, &edit) != nil || len(edit.Runs) == 0 {
 		return goingplan.Call{}, nil, errGoingMutation
 	}
 	m := &goingRouteMutation{item: effect.Item, fields: effect.Fields, restores: effect}
@@ -193,7 +208,7 @@ func (s *server) prepareGoingEditUndo(ctx context.Context, reader *planBackend, 
 		}
 		path = "/api/v2/issues/" + url.PathEscape(issue.Key) + "/artifacts"
 	}
-	restored, token, found, err := s.restoredEdit(ctx, artifact.ID, run)
+	restored, token, found, err := s.restoredEdit(ctx, artifact.ID, edit.Runs)
 	if err != nil {
 		return goingplan.Call{}, nil, err
 	}
@@ -207,28 +222,22 @@ func (s *server) prepareGoingEditUndo(ctx context.Context, reader *planBackend, 
 	})}, m, nil
 }
 
-func (s *server) restoredEdit(ctx context.Context, artifactID string, run goingEditRun) (markdown, token string, found bool, err error) {
-	if len(run.Blocks) == 0 && run.PreviousBlock == "" && run.NextBlock == "" {
+type restoredPlace struct {
+	edits int
+	stood string
+}
+
+func (s *server) restoredEdit(ctx context.Context, artifactID string, runs []goingEditRun) (markdown, token string, found bool, err error) {
+	if len(runs) == 1 && len(runs[0].Blocks) == 0 && runs[0].PreviousBlock == "" && runs[0].NextBlock == "" {
 		markdown, token, err := s.deps.Docs.TextWithToken(ctx, artifactID)
 		if err != nil || strings.TrimSpace(markdown) != "" {
 			return "", "", false, err
 		}
-		return run.Before + "\n", token, true, nil
+		return runs[0].Before + "\n", token, true, nil
 	}
-	edits, stood := make([]docs.BlockEdit, 0, len(run.Blocks)), run.After
-	switch {
-	case len(run.Blocks) != 0:
-		for at, block := range run.Blocks {
-			edit := docs.BlockEdit{Block: block}
-			if at == 0 {
-				edit.After = run.Before
-			}
-			edits = append(edits, edit)
-		}
-	case run.PreviousBlock != "":
-		edits, stood = append(edits, docs.BlockEdit{Block: run.PreviousBlock, After: run.Previous + "\n\n" + run.Before}), run.Previous
-	default:
-		edits, stood = append(edits, docs.BlockEdit{Block: run.NextBlock, After: run.Before + "\n\n" + run.Next}), run.Next
+	edits, places, named := restoredEdits(runs)
+	if !named {
+		return "", "", false, nil
 	}
 	rewrite, err := s.deps.Docs.RewriteBlocks(ctx, artifactID, edits)
 	switch {
@@ -237,16 +246,77 @@ func (s *server) restoredEdit(ctx context.Context, artifactID string, run goingE
 	case err != nil:
 		return "", "", false, err
 	}
-	stands := strings.Join(rewrite.Now, "\n\n") == stood
-	switch {
-	case len(run.Blocks) != 0:
-	case run.PreviousBlock != "":
-		stands = stands && rewrite.NextID == run.NextBlock
-	default:
-		stands = stands && rewrite.First == 0
+	at := 0
+	for _, place := range places {
+		if strings.Join(rewrite.Now[at:at+place.edits], "\n\n") != place.stood {
+			return "", "", false, nil
+		}
+		at += place.edits
 	}
-	if !stands {
+	if !editedRunsStand(runs, rewrite.Order) {
 		return "", "", false, nil
 	}
 	return rewrite.Markdown, rewrite.Token, true, nil
+}
+
+func restoredEdits(runs []goingEditRun) ([]docs.BlockEdit, []restoredPlace, bool) {
+	var edits []docs.BlockEdit
+	var places []restoredPlace
+	for _, run := range runs {
+		last := len(edits) - 1
+		switch {
+		case len(run.Blocks) != 0:
+			for at, block := range run.Blocks {
+				edit := docs.BlockEdit{Block: block}
+				if at == 0 {
+					edit.After = run.Before
+				}
+				edits = append(edits, edit)
+			}
+			places = append(places, restoredPlace{edits: len(run.Blocks), stood: run.After})
+		case run.PreviousBlock != "" && last >= 0 && edits[last].Block == run.PreviousBlock:
+			edits[last].After += "\n\n" + run.Before
+		case run.PreviousBlock != "":
+			edits = append(edits, docs.BlockEdit{Block: run.PreviousBlock, After: run.Previous + "\n\n" + run.Before})
+			places = append(places, restoredPlace{edits: 1, stood: run.Previous})
+		case run.NextBlock != "" && last < 0:
+			edits = append(edits, docs.BlockEdit{Block: run.NextBlock, After: run.Before + "\n\n" + run.Next})
+			places = append(places, restoredPlace{edits: 1, stood: run.Next})
+		default:
+			return nil, nil, false
+		}
+	}
+	return edits, places, true
+}
+
+func editedRunsStand(runs []goingEditRun, order []string) bool {
+	at := make(map[string]int, len(order))
+	for index, id := range order {
+		at[id] = index
+	}
+	follows := func(before, after string) bool {
+		index, found := at[before]
+		if after == "" {
+			return found && index == len(order)-1
+		}
+		next, named := at[after]
+		return found && named && next == index+1
+	}
+	for _, run := range runs {
+		switch {
+		case len(run.Blocks) != 0:
+			for index := 1; index < len(run.Blocks); index++ {
+				if !follows(run.Blocks[index-1], run.Blocks[index]) {
+					return false
+				}
+			}
+		case run.PreviousBlock != "":
+			if !follows(run.PreviousBlock, run.NextBlock) {
+				return false
+			}
+		case len(order) == 0 || order[0] != run.NextBlock:
+			return false
+		}
+	}
+	return true
 }

@@ -117,13 +117,12 @@ func (p *planner) editDocument(asked intent) error {
 	if len(parts) > editsRows {
 		return p.missing("That changes %d places in %s. Which ones come first?", len(parts), document.Name)
 	}
-	if work.direct && len(parts) > 1 {
-		return p.missing("That edits %d places in %s, and I edit one place at a time. Should I edit one of them, or suggest all the changes?", len(parts), document.Name)
-	}
 	if err := p.writeParts(*document, blocks, &work, parts); err != nil {
 		return err
 	}
 	first := len(p.changes)
+	var places [][]map[string]string
+	var summaries []string
 	for at, part := range parts {
 		if len(part) == 0 {
 			continue
@@ -132,10 +131,15 @@ func (p *planner) editDocument(asked intent) error {
 		for _, index := range part {
 			edits = append(edits, map[string]string{"block": blocks[index].ID, "before": blocks[index].Markdown, "after": work.after(blocks, index)})
 		}
-		tool, arguments := "dispatch_suggest", map[string]any{"artifact": document.ID, "edits": edits, "body": work.summary[at]}
-		if work.direct {
-			tool, arguments = "dispatch_doc_edit", map[string]any{"artifact": document.ID, "edits": edits, "summary": work.summary[at]}
-		}
+		places, summaries = append(places, edits), append(summaries, strings.TrimSpace(work.summary[at]))
+	}
+	tool, text := "dispatch_suggest", "body"
+	if work.direct {
+		tool, text = "dispatch_doc_edit", "summary"
+		places, summaries = [][]map[string]string{slices.Concat(places...)}, []string{strings.Join(slices.DeleteFunc(summaries, func(summary string) bool { return summary == "" }), " ")}
+	}
+	for at, edits := range places {
+		arguments := map[string]any{"artifact": document.ID, "edits": edits, text: summaries[at]}
 		if document.Issue != "" {
 			arguments["issue"] = document.Issue
 		}

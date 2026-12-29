@@ -558,17 +558,22 @@ func TestADirectEditIsPlannedOnlyWhenTheWordsAskForIt(t *testing.T) {
 	}
 }
 
-func TestADirectEditOfMoreThanOnePlaceIsAskedAbout(t *testing.T) {
+func TestADirectEditOfSeveralPlacesIsOneRow(t *testing.T) {
 	t.Parallel()
 	source := exportPapers()
 	maps.Copy(source.choices, map[string]string{"do:1": "change", "do:5": "change"})
 	source.scores = map[string]float64{"direct": 1}
 	source.written = `{"parts":[{"id":"1","summary":"Keep 30 days.","blocks":[{"id":"b1","markdown":"Exports keep 30 days."}]},{"id":"2","summary":"Ship Monday.","blocks":[{"id":"b5","markdown":"Ship on Monday."}]}]}`
-	outcome, err := Plan(t.Context(), source, Request{Words: "edit the spec: 30 days, and ship on Monday", Issue: "DEMO-16", Project: "DEMO"})
-	if err != nil {
+	rows := suggested(t, source, Request{Words: "edit the spec: 30 days, and ship on Monday", Issue: "DEMO-16", Project: "DEMO"})
+	if len(rows) != 1 || rows[0]["tool"] != "dispatch_doc_edit" || rows[0]["summary"] != "Keep 30 days. Ship Monday." {
+		t.Fatalf("want one direct edit row that says both changes, got %+v", rows)
+	}
+	edits, _ := json.Marshal(rows[0]["edits"])
+	var got []map[string]string
+	if err := json.Unmarshal(edits, &got); err != nil {
 		t.Fatal(err)
 	}
-	if outcome.Proposal != nil || !strings.Contains(outcome.Question, "one place at a time") {
-		t.Fatalf("want a question about editing one place at a time, got proposal %+v question %q", outcome.Proposal, outcome.Question)
+	if len(got) != 2 || got[0]["block"] != "b1" || got[0]["after"] != "Exports keep 30 days." || got[1]["block"] != "b5" || got[1]["after"] != "Ship on Monday." {
+		t.Fatalf("want the edits of b1 and b5 in document order, got %+v", got)
 	}
 }

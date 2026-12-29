@@ -94,46 +94,135 @@ func (s *Service) SuggestBlocks(ctx context.Context, artifactID string, edits []
 	return found, &ErrInvalidOp{Field: "edits", Reason: "no suggestion makes exactly these block changes"}
 }
 
-// BlockRewrite is the text that makes a run of block edits in the document itself: the whole
-// document after them, the token of the document they were read on, the Markdown of the edited
-// run before and after, and the Markdown of the blocks beside the run, empty at either end. First
-// is the index of the run's first top-level block, Kept the number of top-level blocks outside
-// the run, and NextID the id of the block after the run, empty at the end.
+// BlockRewrite is the text that makes block edits in the document itself: the whole document
+// after them, the token of the document they were read on, the Markdown of each edited block as
+// it stands, in the order of the edits, the ids of the document's top-level blocks as they were
+// read, the number of top-level blocks no edit names, and each run of adjacent edited blocks, in
+// document order.
 type BlockRewrite struct {
 	Markdown string
 	Token    string
+	Now      []string
+	Order    []string
+	Kept     int
+	Runs     []RewrittenRun
+}
+
+// RewrittenRun is one run of adjacent edited blocks of a BlockRewrite: the run's Markdown before
+// and after the edit, and the Markdown of the blocks beside it, empty at either end of the
+// document. Written is the index of the run's first top-level block in the document after the
+// edit, and Blocks the number of top-level blocks the run's After makes.
+type RewrittenRun struct {
 	Before   string
 	After    string
 	Previous string
 	Next     string
-	Now      []string
-	First    int
-	Kept     int
-	NextID   string
+	Written  int
+	Blocks   int
 }
 
-// RewriteBlocks reads the live document and returns the text that makes edits of adjacent
-// top-level blocks, in document order, in the document itself. It refuses what SuggestBlocks
-// refuses before it looks for a suggestion: blocks that are not adjacent or not top-level, and
-// edits that would also change the blocks beside them.
+type rewritePlace struct {
+	first, last int
+	written     []string
+}
+
+// RewriteBlocks reads the live document and returns the text that makes edits of its top-level
+// blocks, named in document order, in the document itself. Adjacent edited blocks make one run,
+// and each run changes its own blocks alone. It refuses blocks that are not top-level or not in
+// document order, and edits that would also change the blocks beside them.
 func (s *Service) RewriteBlocks(ctx context.Context, artifactID string, edits []BlockEdit) (BlockRewrite, error) {
-	read, err := s.readBlockRun(ctx, artifactID, edits)
+	read, err := s.readBlockPlaces(ctx, artifactID, edits)
 	if err != nil {
 		return BlockRewrite{}, err
 	}
-	rewrite := BlockRewrite{
-		Markdown: read.expected, Token: read.token, Now: read.now,
-		Before: read.markdown[read.from:read.to], After: read.expected[len(read.head) : len(read.expected)-len(read.tail)],
-		First: read.first, Kept: len(read.tree.Children) - (read.last - read.first + 1),
+	rewrite := BlockRewrite{Token: read.token, Now: read.now, Kept: len(read.tree.Children) - len(edits),
+		Runs: make([]RewrittenRun, len(read.places))}
+	for _, child := range read.tree.Children {
+		rewrite.Order = append(rewrite.Order, child.ID())
 	}
-	if read.first > 0 {
-		rewrite.Previous = read.blockMarkdown(read.first - 1)
+	current := read.markdown
+	for index := len(read.places) - 1; index >= 0; index-- {
+		place := read.places[index]
+		from, to := read.spans[read.tree.Children[place.first].ID()][0], read.spans[read.tree.Children[place.last].ID()][1]
+		head, tail, run := current[:from], current[to:], joinedBlocks(place.written...)
+		if run == "" {
+			head, tail = strings.TrimRight(head, "\n"), strings.TrimLeft(tail, "\n")
+			if head != "" && tail != "" {
+				head += "\n\n"
+			}
+		}
+		expected, err := canonicalMarkdown(head + run + tail)
+		if err != nil {
+			return BlockRewrite{}, err
+		}
+		if !strings.HasPrefix(expected, head) || !strings.HasSuffix(expected, tail) || len(expected) < len(head)+len(tail) {
+			return BlockRewrite{}, &ErrInvalidOp{Field: "edits", Reason: besideReason}
+		}
+		written := RewrittenRun{Before: read.markdown[from:to], After: expected[len(head) : len(expected)-len(tail)]}
+		if place.first > 0 {
+			written.Previous = read.blockMarkdown(place.first - 1)
+		}
+		if place.last < len(read.tree.Children)-1 {
+			written.Next = read.blockMarkdown(place.last + 1)
+		}
+		if written.Blocks, err = topLevelBlocks(written.After); err != nil {
+			return BlockRewrite{}, err
+		}
+		rewrite.Runs[index], current = written, expected
 	}
-	if read.last < len(read.tree.Children)-1 {
-		rewrite.Next = read.blockMarkdown(read.last + 1)
-		rewrite.NextID = read.tree.Children[read.last+1].ID()
+	total, shift := rewrite.Kept, 0
+	for index, place := range read.places {
+		rewrite.Runs[index].Written = place.first + shift
+		shift += rewrite.Runs[index].Blocks - (place.last - place.first + 1)
+		total += rewrite.Runs[index].Blocks
 	}
+	after, err := topLevelBlocks(current)
+	if err != nil {
+		return BlockRewrite{}, err
+	}
+	if after != total {
+		return BlockRewrite{}, &ErrInvalidOp{Field: "edits", Reason: besideReason}
+	}
+	rewrite.Markdown = current
 	return rewrite, nil
+}
+
+func topLevelBlocks(markdown string) (int, error) {
+	if strings.TrimSpace(markdown) == "" {
+		return 0, nil
+	}
+	tree, err := pmdoc.Parse(markdown)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
+	}
+	return len(tree.Children), nil
+}
+
+func (s *Service) readBlockPlaces(ctx context.Context, artifactID string, edits []BlockEdit) (blockRun, error) {
+	read, err := s.readDocumentBlocks(ctx, artifactID, edits)
+	if err != nil {
+		return read, err
+	}
+	last := -1
+	for _, edit := range edits {
+		at := topLevelBlock(read.tree, edit.Block)
+		switch {
+		case at < 0:
+			return read, &ErrInvalidOp{Field: "edits", Reason: fmt.Sprintf("block %q is not a top-level block of the document", edit.Block)}
+		case at <= last:
+			return read, &ErrInvalidOp{Field: "edits", Reason: "the edited blocks must be in document order"}
+		}
+		written := strings.TrimSpace(pmdoc.LineFeeds(edit.After))
+		if at == last+1 && len(read.places) != 0 {
+			place := &read.places[len(read.places)-1]
+			place.last, place.written = at, append(place.written, written)
+		} else {
+			read.places = append(read.places, rewritePlace{first: at, last: at, written: []string{written}})
+		}
+		last = at
+		read.now = append(read.now, read.blockMarkdown(at))
+	}
+	return read, nil
 }
 
 type blockRun struct {
@@ -144,6 +233,7 @@ type blockRun struct {
 	first, last, from, to     int
 	head, tail, run, expected string
 	now                       []string
+	places                    []rewritePlace
 }
 
 func (r blockRun) blockMarkdown(index int) string {
@@ -151,7 +241,7 @@ func (r blockRun) blockMarkdown(index int) string {
 	return r.markdown[span[0]:span[1]]
 }
 
-func (s *Service) readBlockRun(ctx context.Context, artifactID string, edits []BlockEdit) (blockRun, error) {
+func (s *Service) readDocumentBlocks(ctx context.Context, artifactID string, edits []BlockEdit) (blockRun, error) {
 	var read blockRun
 	if len(edits) == 0 {
 		return read, &ErrInvalidOp{Field: "edits", Reason: "name at least one block"}
@@ -178,10 +268,18 @@ func (s *Service) readBlockRun(ctx context.Context, artifactID string, edits []B
 	for _, offset := range offsets {
 		read.spans[offset.ID] = [2]int{offset.From, offset.To}
 	}
+	return read, nil
+}
+
+func (s *Service) readBlockRun(ctx context.Context, artifactID string, edits []BlockEdit) (blockRun, error) {
+	read, err := s.readDocumentBlocks(ctx, artifactID, edits)
+	if err != nil {
+		return read, err
+	}
 	read.first = -1
 	written := make([]string, 0, len(edits))
 	for index, edit := range edits {
-		at := topLevelBlock(tree, edit.Block)
+		at := topLevelBlock(read.tree, edit.Block)
 		switch {
 		case at < 0:
 			return read, &ErrInvalidOp{Field: "edits", Reason: fmt.Sprintf("block %q is not a top-level block of the document", edit.Block)}
@@ -195,7 +293,7 @@ func (s *Service) readBlockRun(ctx context.Context, artifactID string, edits []B
 	}
 	read.last = read.first + len(edits) - 1
 	read.from, read.to = read.spans[edits[0].Block][0], read.spans[edits[len(edits)-1].Block][1]
-	read.head, read.tail = markdown[:read.from], markdown[read.to:]
+	read.head, read.tail = read.markdown[:read.from], read.markdown[read.to:]
 	read.run = joinedBlocks(written...)
 	if read.run == "" {
 		read.head, read.tail = strings.TrimRight(read.head, "\n"), strings.TrimLeft(read.tail, "\n")
@@ -207,10 +305,12 @@ func (s *Service) readBlockRun(ctx context.Context, artifactID string, edits []B
 		return read, err
 	}
 	if !strings.HasPrefix(read.expected, read.head) || !strings.HasSuffix(read.expected, read.tail) || len(read.expected) < len(read.head)+len(read.tail) {
-		return read, &ErrInvalidOp{Field: "edits", Reason: "the edits would also change the blocks beside them"}
+		return read, &ErrInvalidOp{Field: "edits", Reason: besideReason}
 	}
 	return read, nil
 }
+
+const besideReason = "the edits would also change the blocks beside them"
 
 func joinedBlocks(blocks ...string) string {
 	var kept []string

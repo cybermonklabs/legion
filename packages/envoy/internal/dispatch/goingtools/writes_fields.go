@@ -153,7 +153,7 @@ var fieldWrites = map[string]fieldWrite{
 				Relations: []string{"owned_by", "anchored_to", "mentions"},
 			},
 		},
-		extra: blockEditsFields("quote and replace_with", "suggestion"), optional: []string{"quote", "replace_with"},
+		extra: blockEditsFields("quote and replace_with", "the adjacent top-level blocks of the document that the suggestion changes"), optional: []string{"quote", "replace_with"},
 	},
 	"dispatch_doc_edit": {
 		class: DocumentEdit, undo: RestoreDocument, event: "artifact.version",
@@ -171,6 +171,6 @@ var fieldWrites = map[string]fieldWrite{
 				Relations: []string{"mentions"}, UndoRoutes: []string{http.MethodPost + " " + projectArtifacts},
 			},
 		},
-		extra: blockEditsFields("ops and precondition", "edit"), optional: []string{"ops", "precondition"},
+		extra: blockEditsFields("ops and precondition", "the top-level blocks of the document that the edit changes, which may stand apart from each other"), optional: []string{"ops", "precondition"},
 	},
 }

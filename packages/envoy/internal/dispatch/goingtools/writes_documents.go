@@ -34,10 +34,10 @@ var documentWrites = map[string]fieldWrite{
 	},
 }
 
-func blockEditsFields(inPlaceOf, change string) []toolspec.ToolField {
+func blockEditsFields(inPlaceOf, blocks string) []toolspec.ToolField {
 	return []toolspec.ToolField{{
 		Name: "edits", Kind: toolspec.ToolFieldArray, Min: new(float64(1)),
-		Description: "In place of " + inPlaceOf + ": the adjacent top-level blocks of the document that the " + change + " changes, " +
+		Description: "In place of " + inPlaceOf + ": " + blocks + ", " +
 			"in document order. Each names its block id, its Markdown as it stands, and its Markdown after; an empty after takes the block out.",
 		Item: &toolspec.ToolField{Kind: toolspec.ToolFieldObject, Fields: []toolspec.ToolField{
 			{Name: "block", Kind: toolspec.ToolFieldString, Required: true, Description: "The id of a top-level block of the document."},

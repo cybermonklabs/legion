@@ -18,10 +18,23 @@ const (
 
 func (f blocksFixture) edit(t *testing.T, block int, before, after string) agentwire.PlanChange {
 	t.Helper()
+	return f.edits(t, map[string]string{"block": f.blocks[block], "before": before, "after": after})
+}
+
+func (f blocksFixture) edits(t *testing.T, edits ...map[string]string) agentwire.PlanChange {
+	t.Helper()
 	return agentwire.PlanChange{Tool: commandDocEditTool, Arguments: commandJSON(t, map[string]any{
-		"issue": f.issue, "artifact": f.artifact, "summary": editSummary,
-		"edits": []map[string]string{{"block": f.blocks[block], "before": before, "after": after}},
+		"issue": f.issue, "artifact": f.artifact, "summary": editSummary, "edits": edits,
 	})}
+}
+
+func (f blocksFixture) versions(t *testing.T) int {
+	t.Helper()
+	var count int
+	if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions where artifact_id = $1`, f.artifact).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
 }
 
 func (f blocksFixture) upload(t *testing.T, content string) {
@@ -282,5 +295,81 @@ func TestCommandBarUndoesTheBlocksItEditedAndNoOthers(t *testing.T) {
 				t.Fatalf("after Undo the document reads %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func TestCommandBarEditsSeveralPlacesOfADocumentInOneRowAndOneVersion(t *testing.T) {
+	t.Parallel()
+	const (
+		tide   = "Keep the tide notice here."
+		noted  = "Keep the tide notice in this spec."
+		closed = "## Limits and holds"
+	)
+	for name, tc := range map[string]struct {
+		later, want string
+		ok          bool
+	}{
+		"both places stand":           {later: "", ok: true},
+		"someone changed one of them": {later: "# Export service\n\n" + blocksAfter + "\n\n" + closed + "\n\nA file holds at most 10,000 rows.\n\nKeep no tide notice.\n"},
+		"someone changed the other":   {later: "# Export service\n\nExports keep 60 days.\n\n" + closed + "\n\nA file holds at most 10,000 rows.\n\n" + noted + "\n"},
+		"someone changed the text between": {later: "# Export service\n\n" + blocksAfter + "\n\n" + closed + "\n\nA file holds at most 50,000 rows.\n\n" + noted + "\n", ok: true,
+			want: "# Export service\n\n" + blocksBefore + "\n\n## Limits\n\nA file holds at most 50,000 rows.\n\n" + tide + "\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := seedBlocks(t)
+			versions := f.versions(t)
+			path, client := f.propose(t, "edit the spec directly", f.edits(t,
+				map[string]string{"block": f.blocks[1], "before": blocksBefore, "after": blocksAfter},
+				map[string]string{"block": f.blocks[2], "before": "## Limits", "after": closed},
+				map[string]string{"block": f.blocks[4], "before": tide, "after": noted}))
+			plan := f.readPlan(t, path)
+			requireCommandStatus(t, "Alice approves her plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			applyCommandRows(t, client, plan.Run, []int{0})
+			edited := "# Export service\n\n" + blocksAfter + "\n\n" + closed + "\n\nA file holds at most 10,000 rows.\n\n" + noted + "\n"
+			if got := f.text(t); got != edited {
+				t.Fatalf("the edit of three places wrote %q, want %q", got, edited)
+			}
+			if wrote := f.versions(t) - versions; wrote != 1 {
+				t.Fatalf("the edit of three places wrote %d versions, want one", wrote)
+			}
+			if tc.later != "" {
+				f.upload(t, tc.later)
+			}
+			later := f.text(t)
+			res := reverseCommand(f.alice, path)
+			requireCommandStatus(t, "Alice undoes the run", res, http.StatusOK)
+			requireOneUndoField(t, res.Body.Bytes(), tc.ok, goingEditChanged)
+			want := later
+			switch {
+			case tc.want != "":
+				want = tc.want
+			case tc.ok:
+				want = blocksDocument
+			}
+			if got := f.text(t); got != want {
+				t.Fatalf("after Undo the document reads %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestCommandBarUndoesTwoRemovalsBesideOneBlock(t *testing.T) {
+	t.Parallel()
+	f := seedBlocks(t)
+	path, client := f.propose(t, "edit the spec directly", f.edits(t,
+		map[string]string{"block": f.blocks[0], "before": "# Export service", "after": ""},
+		map[string]string{"block": f.blocks[2], "before": "## Limits", "after": ""}))
+	plan := f.readPlan(t, path)
+	requireCommandStatus(t, "Alice approves her plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+	if got, want := f.text(t), "Exports keep 7 days.\n\nA file holds at most 10,000 rows.\n\nKeep the tide notice here.\n"; got != want {
+		t.Fatalf("the edit wrote %q, want %q", got, want)
+	}
+	res := reverseCommand(f.alice, path)
+	requireCommandStatus(t, "Alice undoes the run", res, http.StatusOK)
+	requireOneUndoField(t, res.Body.Bytes(), true, "")
+	if got := f.text(t); got != blocksDocument {
+		t.Fatalf("after Undo the document reads %q, want %q", got, blocksDocument)
 	}
 }
