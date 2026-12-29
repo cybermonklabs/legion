@@ -292,16 +292,18 @@ func sentinelsLogged(logs func() []map[string]any) int {
 // whose jobs listing is short of its total (its jobs are stored and not final), a CI-results run
 // whose completed event GitHub still answers in progress (its read is pending), an in-progress
 // deploy delivery and a job event of a run whose final jobs are stored, job events of a run not
-// yet tracked and of a tracked running run (whose read stores the job completed, as its event
-// reports it), and a merge group's checks_requested and destroyed events, which the cancel decides
-// failed and handed off. Then GitHub answers each run completed, and the store takes what other
-// deliveries and the reconcile write between the holders: the untracked run is tracked with its
-// end and its final jobs (so the replay of its job event finds them final for the job), the
-// reconcile stores the end of the first pull-request checks run and its final jobs, the ends and
-// final jobs of the deploy run and of the second checks run are stored as their completed
-// deliveries write them, and the second final run (whose in-progress delivery found its jobs final
-// and read nothing) has a re-run's attempt 2 stored completed with its final jobs. So each
-// workflow delivery that wrote its run's row and no jobs finds its run's jobs final at the replay.
+// yet tracked and of a tracked running run (whose read stores the run's jobs), and a merge group's
+// checks_requested and destroyed events, which the cancel decides failed and handed off. Then
+// GitHub answers each run completed, and the store takes what other deliveries and the reconcile
+// write between the holders: the untracked run is tracked with its end and its final jobs, and the
+// tracked running run's end and final jobs are stored as its completed delivery writes them (so
+// the replay of each run's job event finds the run's jobs final for the job; a job event of a run
+// that still runs reads the run's jobs on each replay, as main's does), the reconcile stores the
+// end of the first pull-request checks run and its final jobs, the ends and final jobs of the
+// deploy run and of the second checks run are stored as their completed deliveries write them,
+// and the second final run (whose in-progress delivery found its jobs final and read nothing) has
+// a re-run's attempt 2 stored completed with its final jobs. So each workflow delivery that wrote
+// its run's row and no jobs finds its run's jobs final at the replay.
 // Whatever receipts a release wrote for the deliveries whose replay rests on final jobs alone are
 // forgotten, and both durables are created again at the first message, a floor held below
 // everything they handled. The new holder takes both over and replays every message, and one pass
@@ -563,6 +565,21 @@ func TestATakeOverReplaySpendsNoGitHubRequestOnWorkItsDeliveriesHandled(t *testi
 		StartedAt: &started, CompletedAt: &finalDone, Conclusion: &success,
 	}}, ListedAfterEnd(&finalAttempt)); err != nil {
 		t.Fatalf("store the final jobs of run %d: %v", replayUntracked, err)
+	}
+	// The tracked running run's completed delivery, handled between the holders, stores its end and
+	// its final jobs. Its job started before the run completed, so the replay of its job event finds
+	// the run's jobs final for the job (trackedRun.finalBefore). The run has no attempt number, as
+	// the first holder's seed stored it.
+	runningDone := changeTestRun(replayRunning, DeliveryRunKindDeploy, started, started)
+	runningDone.CompletedAt = &finalDone
+	if err := UpsertRun(ctx, pool, runningDone); err != nil {
+		t.Fatalf("store the end of run %d: %v", replayRunning, err)
+	}
+	if err := UpsertRunJobs(ctx, pool, deliveryRepo, replayRunning, nil, []DeliveryRunJob{{
+		Repo: deliveryRepo, RunID: replayRunning, Name: "widgets-release / widgets-release",
+		StartedAt: &started, CompletedAt: &finalDone, Conclusion: &success,
+	}}, ListedAfterEnd(nil)); err != nil {
+		t.Fatalf("store the final jobs of run %d: %v", replayRunning, err)
 	}
 	// The reconcile's listing stores the end of the first pull-request checks run and then its jobs,
 	// a whole listing made after the run ended, with no delivery id, so the writes are direct: the

@@ -96,26 +96,16 @@ func relistJobEvent(t *testing.T, id int64) string {
 	return string(payload)
 }
 
-// jobEventClaimed is whether the job event of event holds its receipt (effectJobEvent).
-func jobEventClaimed(t *testing.T, event context.Context, pool *store.Pool) bool {
-	t.Helper()
-	claimed, err := effectClaimed(event, pool, effectJobEvent)
-	if err != nil {
-		t.Fatalf("read the job event's receipt: %v", err)
-	}
-	return claimed
-}
-
 // A job event reports the production job of a tracked running deploy run completed. The read it
 // schedules gets a whole listing (as many job names as GitHub counts) that does not hold the job
 // as the event reported it: in case "stale" GitHub lists the job still running, with no end and no
-// conclusion; in case "empty" GitHub lists no job at all, total_count 0. The event claims no
-// receipt (effectJobEvent). Once GitHub lists the job completed, a repeat of the event reads the
-// run's jobs once, stores the job completed with its conclusion, and claims the receipt, as
-// main's repeat reads and stores them. A further repeat asks GitHub nothing.
+// conclusion; in case "empty" GitHub lists no job at all, total_count 0. Once GitHub lists the job
+// completed, a repeat of the event reads the run's jobs once and stores the job completed with its
+// conclusion, as main's repeat reads and stores them. A further repeat, while the run still runs,
+// reads the run's jobs once more, as main's does.
 //
-// A release that claims the receipt of every event of a whole listing fails it: the first read
-// claims the receipt, its repeat schedules nothing, and the run keeps the stale job or no job.
+// A release that records every event of a whole listing as handled fails it: the repeat schedules
+// nothing, and the run keeps the stale job or no job.
 func TestAJobEventWhoseWholeListingWasStaleOrEmptyReadsItsJobAgainOnItsRepeat(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -160,9 +150,6 @@ func TestAJobEventWhoseWholeListingWasStaleOrEmptyReadsItsJobAgainOnItsRepeat(t 
 				t.Fatalf("control: the job event armed %d reads, made %v and left run %d with the jobs [%s]; want one read of its jobs, which stores the %s listing [%s]",
 					armed, asked, c.id, got, c.name, want)
 			}
-			if jobEventClaimed(t, event, pool) {
-				t.Errorf("the job event whose whole listing was %s claimed its receipt; want none, since the store does not hold its job completed", c.name)
-			}
 
 			fake.list(relistPassing(c.id))
 			armed, asked = fake.receive(t, ctx, pool, event, payload)
@@ -170,25 +157,22 @@ func TestAJobEventWhoseWholeListingWasStaleOrEmptyReadsItsJobAgainOnItsRepeat(t 
 				t.Fatalf("the repeat of the job event, once GitHub lists its job completed, armed %d reads, made %v and left run %d with the jobs [%s]; want one read of its jobs and the job completed [%s]",
 					armed, asked, c.id, got, want)
 			}
-			if !jobEventClaimed(t, event, pool) {
-				t.Fatal("the repeat whose read stored the job as the event reported it claimed no receipt; want it claimed")
-			}
-			if armed, asked := fake.receive(t, ctx, pool, event, payload); armed != 0 || asked.all != 0 {
-				t.Fatalf("a further repeat armed %d reads and made %v; want none", armed, asked)
+			if armed, asked := fake.receive(t, ctx, pool, event, payload); armed != 1 || asked.jobs != 1 {
+				t.Fatalf("a further repeat, while run %d still runs, armed %d reads and made %v; want one read of its jobs, as main", c.id, armed, asked)
 			}
 		})
 	}
 }
 
 // A job event of a tracked running deploy run is handled: a whole listing stores its job completed
-// under production settings with no apply step, and the event claims its receipt. The production
-// apply step then changes, so the stored production job is under other production settings: it
-// records no apply step (runJobRowUnderOtherProduction). A repeat of the event reads the run's
-// jobs once and stores the production job with the new apply step's result, as main's repeat
-// does. A further repeat asks GitHub nothing.
+// under production settings with no apply step. The production apply step then changes, so the
+// stored production job is under other production settings: it records no apply step
+// (runJobRowUnderOtherProduction). A repeat of the event reads the run's jobs once and stores the
+// production job with the new apply step's result, as main's repeat does. A further repeat, while
+// the run still runs, reads the run's jobs once more, as main's does.
 //
-// A release whose job event receipt holds whatever the store holds fails it: the repeat schedules
-// nothing, and the production job keeps no apply step.
+// A release whose record that the event was handled stands whatever the store holds fails it: the
+// repeat schedules nothing, and the production job keeps no apply step.
 func TestAHandledJobEventReadsItsJobAgainAfterTheProductionSettingsChanged(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -206,13 +190,6 @@ func TestAHandledJobEventReadsItsJobAgainAfterTheProductionSettingsChanged(t *te
 		t.Fatalf("control: the job event armed %d reads, made %v and left run %d with the jobs [%s]; want one read of its jobs and the job with no apply step [%s]",
 			armed, asked, id, got, want)
 	}
-	if !jobEventClaimed(t, event, pool) {
-		t.Fatal("control: the job event whose whole listing stored its job completed claimed no receipt; want it claimed")
-	}
-	if armed, asked := fake.receive(t, ctx, pool, event, payload); armed != 0 || asked.all != 0 {
-		t.Fatalf("control: a repeat before the settings changed armed %d reads and made %v; want none", armed, asked)
-	}
-
 	settings.ProductionApplyStepName = new(lostWriteApplyStep)
 	if _, err := PutSettings(ctx, pool, settings, model.Actor{Kind: "system", ID: "delivery-test"}); err != nil {
 		t.Fatalf("set the production apply step: %v", err)
@@ -222,8 +199,8 @@ func TestAHandledJobEventReadsItsJobAgainAfterTheProductionSettingsChanged(t *te
 		t.Fatalf("the repeat of the job event after the apply step changed armed %d reads, made %v and left run %d with the jobs [%s]; want one read of its jobs and the job under the new apply step [%s]",
 			armed, asked, id, got, want)
 	}
-	if armed, asked := fake.receive(t, ctx, pool, event, payload); armed != 0 || asked.all != 0 {
-		t.Fatalf("a further repeat, once the job is stored under the new apply step, armed %d reads and made %v; want none", armed, asked)
+	if armed, asked := fake.receive(t, ctx, pool, event, payload); armed != 1 || asked.jobs != 1 {
+		t.Fatalf("a further repeat, while run %d still runs, armed %d reads and made %v; want one read of its jobs, as main", id, armed, asked)
 	}
 }
 

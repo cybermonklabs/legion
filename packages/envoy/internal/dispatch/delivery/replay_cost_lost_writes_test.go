@@ -312,13 +312,13 @@ func TestARepeatedDeployDeliveryWritesTheJobsUnderANewApplyStepAfterItsFinalProo
 }
 
 // The job intake can see a job before the workflow intake stores the job's deploy run: an event
-// of a run Dispatch does not track asks GitHub nothing and claims no receipt (effectJobEvent).
-// Once the run is tracked, running with no final jobs, a repeat of the event schedules one read of
-// the run's jobs, which stores the job, as main's repeat does, and claims the event's receipt. A
-// further repeat schedules nothing.
+// of a run Dispatch does not track asks GitHub nothing. Once the run is tracked, running with no
+// final jobs, a repeat of the event schedules one read of the run's jobs, which stores the job, as
+// main's repeat does. A further repeat, while the run still runs, reads the run's jobs once more,
+// as main's does: the stored jobs of a running run are not final.
 //
-// A release that claimed the receipt of an untracked run's job event fails it: its repeat
-// schedules nothing, and the run holds no jobs.
+// A release that recorded an untracked run's job event as handled fails it: its repeat schedules
+// nothing, and the run holds no jobs.
 func TestAJobEventOfARunTrackedAfterItReadsTheRunsJobsOnItsRepeat(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -336,20 +336,9 @@ func TestAJobEventOfARunTrackedAfterItReadsTheRunsJobsOnItsRepeat(t *testing.T) 
 		clock.Advance(jobMaxWait)
 		return armed, fake.since(before)
 	}
-	receipt := func() bool {
-		t.Helper()
-		claimed, err := effectClaimed(event, pool, effectJobEvent)
-		if err != nil {
-			t.Fatalf("read the job event's receipt: %v", err)
-		}
-		return claimed
-	}
 
 	if armed, asked := receive(); armed != 0 || asked.all != 0 {
 		t.Fatalf("the job event of the untracked run %d armed %d reads and made %v; want none", id, armed, asked)
-	}
-	if receipt() {
-		t.Errorf("the job event of the untracked run %d claimed its receipt; want none, since a read once the run is tracked can store its job", id)
 	}
 
 	if err := UpsertRun(ctx, pool, lostWriteStored(id, DeliveryRunKindDeploy, 1, false)); err != nil {
@@ -360,11 +349,8 @@ func TestAJobEventOfARunTrackedAfterItReadsTheRunsJobsOnItsRepeat(t *testing.T) 
 		t.Fatalf("the repeat of the job event once run %d is tracked armed %d reads, made %v and left the run with the jobs [%s]; want one read of its jobs and the job [%s]",
 			id, armed, asked, got, want)
 	}
-	if !receipt() {
-		t.Fatal("the repeat whose read stored the run's jobs claimed no receipt; want it claimed")
-	}
-	if armed, asked := receive(); armed != 0 || asked.all != 0 {
-		t.Fatalf("a further repeat armed %d reads and made %v; want none", armed, asked)
+	if armed, asked := receive(); armed != 1 || asked.run != 0 || asked.jobs != 1 {
+		t.Fatalf("a further repeat, while run %d still runs, armed %d reads and made %v; want one read of its jobs, as main", id, armed, asked)
 	}
 }
 
