@@ -137,6 +137,12 @@ func readMergeBotActions(env settingValues, modes mergebot.Modes, problems *sett
 	if staging.ReportJob != "" && (staging.ReportJob == staging.VerdictJob || staging.ReportJob == staging.SingleJob) {
 		problems.invalid(stagingReport, fmt.Errorf("%s cannot name a verdict job", stagingReport))
 	}
+	// The two readings of one job disagree: an exempt job must complete and leave the workflow
+	// green, while a run that failed in the report job alone lands the staging. One name under
+	// both settings would land a run the exempt job failed.
+	if staging.ReportJob != "" && staging.ReportJob == staging.ExemptJob {
+		problems.invalid(stagingReport, fmt.Errorf("%s cannot name the job %s names", stagingReport, stagingExempt))
+	}
 	own := mergebot.OwnCIConfig{Workflow: workflow(ownCIWorkflow), Job: text(ownCIJob, enabled), BuildStep: text(ownCIBuildStep, enabled)}
 	return staging, own
 }

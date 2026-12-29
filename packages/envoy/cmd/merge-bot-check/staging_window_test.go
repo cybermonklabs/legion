@@ -516,6 +516,20 @@ func TestStagingRefusesAReportJobThatNamesTheSingleJob(t *testing.T) {
 	}
 }
 
+// An exempt job must complete and leave the run green, so one name under both settings describes
+// two readings of one job. The check refuses it rather than reading a run against it.
+func TestStagingRefusesAReportJobThatNamesTheExemptJob(t *testing.T) {
+	t.Parallel()
+	config := writeAuditActions(t, `{"workflow":"verify-group.yml","singleJob":"ci","exemptJob":"report","reportJob":"report","buildStep":"Build and test"}`)
+	var stdout, stderr bytes.Buffer
+	args := []string{"staging", "--build-step", "Build and test", "--ref-prefix", "automation/merge-bot/", "--github-api", "http://127.0.0.1:1",
+		"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--actions-config", config}
+	code := run(t.Context(), args, &stdout, &stderr)
+	if code != 3 || !strings.Contains(stderr.String(), `reportJob "report" cannot name the exempt job`) {
+		t.Fatalf("exit=%d stderr=%q, want exit 3 refusing a report job that names the exempt job", code, &stderr)
+	}
+}
+
 func windowBEPArchive(t *testing.T, w http.ResponseWriter, evidence stagingCache, buildOff bool) {
 	t.Helper()
 	z := zip.NewWriter(w)

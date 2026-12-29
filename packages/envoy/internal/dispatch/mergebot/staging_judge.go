@@ -44,7 +44,9 @@ func SingleJobRun[J any](config StagingConfig, jobs []J, name func(J) string) bo
 // reports names the one job the run may list beside the jobs that give the verdict. It publishes
 // the run's results and tests nothing of the group.
 func (c StagingConfig) reports(name string) bool {
-	return c.ReportJob != "" && name == c.ReportJob
+	// A name under both settings is no publisher: an exempt job must complete and leave the run
+	// green, so reading it as the publisher would land a run that job failed.
+	return c.ReportJob != "" && c.ReportJob != c.ExemptJob && name == c.ReportJob
 }
 
 // reportJobs counts the jobs of the run that carry the configured report job's name.
