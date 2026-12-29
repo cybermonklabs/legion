@@ -31,18 +31,22 @@ def plan(packages):
 
     dispatch = PROGRAMS + '/dispatch' in packages
     if WEB in packages and not touches(ENVOY):
+        if any(not inside(package, WEB) for package in packages):
+            return ['layout', 'web', 'other']
         return ['layout', 'other']
     plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
     mixed_scripts = 'scripts' in packages and (dispatch or (plugins and {'packages/daemon', ENVOY} <= packages))
-    if not (WEB in packages or SCRIPTS in packages or mixed_scripts or
-            (dispatch and (touches(INFRA) or API in packages))):
+    infra_subpackage = any(package.startswith(INFRA + '/') for package in packages)
+    mixed_listener = PROGRAMS + '/listener' in packages and CLIENT in packages and infra_subpackage
+    if not (WEB in packages or SCRIPTS in packages or mixed_scripts or mixed_listener or
+            (dispatch and ('' in packages or touches(INFRA) or API in packages))):
         return []
     parts = []
     if WEB in packages:
         parts.extend(['layout', 'web'])
     if SCRIPTS in packages:
         parts.append('scripts')
-    if any(package.startswith(INFRA + '/') for package in packages):
+    if infra_subpackage:
         parts.append('infra')
     if touches(HOLD) and any(inside(package, INFRA) and not inside(package, HOLD) for package in packages):
         parts.append('writer')
@@ -53,7 +57,7 @@ def plan(packages):
         if plugins:
             parts.append('plugins')
     server = dispatch and (API in packages or ('infra' in parts and ENVOY in packages))
-    if server or ('tools' in parts and touches(PROGRAMS)):
+    if server or mixed_listener or ('tools' in parts and touches(PROGRAMS)):
         parts.append('programs')
     if API in packages and packages.intersection({SCRIPTS, BUS, TELEMETRY}):
         parts.append('api')
@@ -66,7 +70,8 @@ def plan(packages):
 
 def assign(label, parts):
     package = label[2:].partition(':')[0]
-    if 'layout' in parts and label.startswith('//packages/dispatch:e2e_layout_shard_'):
+    if 'layout' in parts and label.startswith(('//packages/dispatch:e2e_layout_shard_',
+                                               '//packages/dispatch:e2e_multiprocess_dashboard_')):
         return 'layout'
     if 'vets' in parts and label.startswith(('//packages/envoy:go_vet_', '//packages/envoy:code_rules_vet')):
         return 'vets'

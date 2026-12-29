@@ -7,13 +7,14 @@ SELECTION holds one target label a line, or the one line //... for every target.
 DIRECTORY/<part>.txt for each part that has a target and prints those parts as a JSON list, which
 is the workflow's matrix. A target belongs to the part that names the deepest directory above its
 package. The Dispatch layout suite and its shards run together outside the other web tests.
+The agent-session tests share a job with their control inventory.
 A target below no named directory belongs to `rest`, so a new package needs no edit here.
 It fails, and prints no list, unless the files hold each selected target exactly once.
 
 For //... the targets are //<package>:all for each package that the checkout tracks. Bazel reads
 that as one target where a package has a target of the name `all`, so a BUILD file that names one
-is refused. One that a macro, `exports_files` or `outs` makes is not seen. Bazel lists the web
-package's non-manual rules so the layout suite can run separately even on a full selection.
+is refused. One that a macro, `exports_files` or `outs` makes is not seen. Bazel lists the non-manual
+rules of the web and scripts packages to separate their targets even on a full selection.
 """
 
 import json
@@ -36,14 +37,18 @@ PARTS = {
     'server': ('packages/envoy/cmd/dispatch',),
     'infra': ('packages/envoy/infra', 'tools/moves/cmd/legion-carry'),
     'clients': ('docs/site', 'packages', 'scripts'),
+    'layout': ('packages/design', 'packages/envoy-client', 'packages/proof-editor'),
     'web': ('packages/dispatch',),
 }
 LABEL = re.compile(r'(?:@@?[^/]*)?//([^:]*):[^:]+')
 WEB = '//packages/dispatch:'
+SCRIPTS = '//scripts:'
 
 
 def part_of(label):
     local = re.sub(r'^@@?//', '//', label)
+    if local == SCRIPTS + 'e2e_control_runs':
+        return 'sessions'
     if local.startswith(WEB) and re.fullmatch(r'e2e_layout(_shard_[0-9]+)?', local[len(WEB):]):
         return 'layout'
     package = local.removeprefix('//').partition(':')[0]
@@ -56,23 +61,23 @@ def part_of(label):
     return owners[max(owners, key=len)] if owners else REST
 
 
-def web_rules():
+def package_rules(prefix):
     rows = subprocess.check_output([
         os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
         '--order_output=no', '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
-        '--noproto:rule_inputs_and_outputs', WEB + 'all',
+        '--noproto:rule_inputs_and_outputs', prefix + 'all',
     ], text=True)
     labels = set()
     for row in rows.splitlines():
         rule = json.loads(row)['rule']
         label = rule['name']
-        if not label.startswith(WEB) or not re.fullmatch(r'[^\s:*]+', label[len(WEB):]) or label == WEB + 'all':
-            sys.exit(f'::error::Unexpected web rule: {label!r}')
+        if not label.startswith(prefix) or not re.fullmatch(r'[^\s:*]+', label[len(prefix):]) or label == prefix + 'all':
+            sys.exit(f'::error::Unexpected rule for {prefix}all: {label!r}')
         tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
         if not any('manual' in attr.get('stringListValue', []) for attr in tags):
             labels.add(label)
     if not labels:
-        sys.exit('::error::Bazel returned no non-manual web rules')
+        sys.exit(f'::error::Bazel returned no non-manual rules for {prefix}all')
     return labels
 
 
@@ -85,13 +90,16 @@ def targets(selection):
         if named := [path for path in tracked if re.search(r'\bname\s*=\s*[\'"]all[\'"]', Path(path).read_text())]:
             sys.exit(f'::error::{named}: a target named all hides the rest of its package from //<package>:all')
         lines = [f'//{path.rpartition("/")[0]}:all' for path in tracked]
+    selected = set()
     for line in lines:
         if not LABEL.fullmatch(line):
             sys.exit(f'::error::{selection}: {line!r} is no target label')
-    selected = set(lines)
-    if WEB + 'all' in selected:
-        selected.remove(WEB + 'all')
-        selected.update(web_rules())
+        local = re.sub(r'^@@?//', '//', line)
+        selected.add(local if local.startswith((WEB, SCRIPTS)) else line)
+    for prefix in (WEB, SCRIPTS):
+        if prefix + 'all' in selected:
+            selected.remove(prefix + 'all')
+            selected.update(package_rules(prefix))
     return sorted(selected)
 
 
