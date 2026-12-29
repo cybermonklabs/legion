@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import type { MeInbox, MeInboxPlan } from "@legion/contracts/dispatch-api-v2";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { GoingConversation } from "@legion/contracts/dispatch-api-v2";
+import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -9,6 +9,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
 import { resultWords } from "../going/plan-card/PlanCard";
 import { changePlan, changeRun, planRow } from "../going/plan-card/plan-fixture";
@@ -17,7 +18,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { InboxPlansSection, WAITING_PLANS_NOT_LOADED } from "./InboxPlansSection";
 import { useInboxCount, useInboxCountReads } from "./useInboxCount";
 import { LANDING_REREAD_MS } from "./useInboxPlanRun";
-import { WAITING_PLANS_REREAD_MS } from "./waiting-plans";
+import { WAITING_PLANS_REREAD_MS, type WaitingPlan } from "./waiting-plans";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -31,12 +32,17 @@ afterEach(() => {
   realClock();
 });
 
-const INBOX_ROUTE = "/api/v2/me/inbox";
+const CONVERSATIONS_ROUTE = "/api/v2/going-conversations";
 const RUN_ROUTE = "/api/v2/going-runs/{id}";
 const PROPOSED = "2026-12-28T19:00:00Z";
 
-function waitingPlan(run: string, shape: Partial<MeInboxPlan> = {}): MeInboxPlan {
+interface Waiting extends WaitingPlan {
+  readonly words: string;
+}
+
+function waitingPlan(run: string, shape: Partial<Waiting> = {}): Waiting {
   return {
+    at: proposedAt(run),
     changes: 2,
     context: { block: "", issue: "DEMO-15", path: "/issues/DEMO-15", project: "DEMO" },
     conversation: `conversation-${run}`,
@@ -55,23 +61,39 @@ function proposedAt(run: string): string {
   return new Date(Date.parse(PROPOSED) - Number(run.replace(/\D/gu, "")) * 60_000).toISOString();
 }
 
-function inboxOf(plans: readonly MeInboxPlan[]): MeInbox {
+function conversationOf(plan: Waiting): GoingConversation {
   return {
-    counts: {
-      asks_waiting: 0,
-      by_type: { plan: plans.length },
-      needs_you: plans.length,
-      plans_waiting: plans.length,
-      threads_unread: 0,
+    at: plan.at,
+    context: plan.context,
+    id: plan.conversation,
+    kept_until: new Date(Date.parse(plan.at) + 7 * 86_400_000).toISOString(),
+    latest: plan.run,
+    latest_context: plan.context,
+    latest_title: plan.title,
+    level: "standard",
+    mode: "ask",
+    offers: [],
+    plan: {
+      at: plan.at,
+      changes: plan.changes,
+      issues: plan.issues,
+      plan: plan.plan,
+      run: plan.run,
+      state: "waiting",
+      version: plan.version,
+      waiting: plan.waiting,
     },
-    items: plans.map((plan) => ({
-      at: proposedAt(plan.run),
-      kind: "plan",
-      plan,
-      type: "plan",
-    })),
-    total: plans.length,
+    state: "waiting",
+    stop_reason: null,
+    title: `the first turn of ${plan.conversation}`,
+    turn_count: 1,
   };
+}
+
+interface ListQuery {
+  readonly limit?: number;
+  readonly offset?: number;
+  readonly state?: string;
 }
 
 interface Sent {
@@ -81,12 +103,13 @@ interface Sent {
 }
 
 interface Page {
-  readonly inboxReads: () => number;
-  readonly plans: Map<string, MeInboxPlan>;
+  beforePage: (offset: number) => void;
+  readonly waitingReads: () => number;
+  readonly plans: Map<string, Waiting>;
   readonly runs: Map<string, ChangeRun>;
   readonly sent: Sent[];
   readonly restore: () => void;
-  failInbox: boolean;
+  failWaiting: boolean;
 }
 
 const twoRows = [planRow(0), planRow(1, { fields: ["assignee"], after: { assignee: "ana" } })];
@@ -98,7 +121,7 @@ function InboxNumber(): ReactNode {
 }
 
 function openSection(
-  plans: readonly MeInboxPlan[],
+  plans: readonly Waiting[],
   drawn: ReactNode = <InboxPlansSection />,
   failing = false,
   kind: "session" | "user" = "user"
@@ -116,14 +139,15 @@ function openSection(
     ])
   );
   const sent: Sent[] = [];
-  let inboxReads = 0;
+  let waitingReads = 0;
   const page: Page = {
-    failInbox: failing,
-    inboxReads: () => inboxReads,
+    beforePage: () => undefined,
+    failWaiting: failing,
     plans: listed,
     restore: () => undefined,
     runs,
     sent,
+    waitingReads: () => waitingReads,
   };
   const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
   const spies = [
@@ -132,11 +156,24 @@ function openSection(
       params: { readonly id?: string },
       ...rest: unknown[]
     ) => {
-      if (pattern === INBOX_ROUTE) {
-        inboxReads += 1;
-        return page.failInbox
+      if (pattern === CONVERSATIONS_ROUTE) {
+        const query = (rest[0] ?? {}) as ListQuery;
+        if (query.state !== "waiting") {
+          return Promise.reject(new Error("the waiting plans were read without state=waiting"));
+        }
+        waitingReads += 1;
+        const offset = query.offset ?? 0;
+        page.beforePage(offset);
+        const all = [...listed.values()];
+        const limit = query.limit ?? 50;
+        return page.failWaiting
           ? Promise.reject(new ApiError(500, { code: "INTERNAL", error: "down" }))
-          : Promise.resolve(inboxOf([...listed.values()]));
+          : Promise.resolve({
+              items: all.slice(offset, offset + limit).map(conversationOf),
+              limit,
+              offset,
+              total: all.length,
+            });
       }
       if (pattern !== RUN_ROUTE) return realGet(pattern, params, ...rest);
       const run = runs.get(params.id ?? "");
@@ -166,7 +203,9 @@ function openSection(
       return plan;
     }) as typeof api.send),
   ];
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { ...APP_QUERY_DEFAULTS, retry: false } },
+  });
   queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
   queryClient.setQueryData(
     whoAmIQuery().queryKey,
@@ -312,15 +351,35 @@ test("the waiting plans are read again every thirty seconds, and a plan answered
   const page = openSection([waitingPlan("run-1")]);
   try {
     await flush();
-    const before = page.inboxReads();
+    const before = page.waitingReads();
     page.plans.delete("run-1");
     await act(async () => {
       jest.advanceTimersByTime(WAITING_PLANS_REREAD_MS);
     });
     await flush();
-    expect(page.inboxReads()).toBe(before + 1);
+    expect(page.waitingReads()).toBe(before + 1);
     expect(document.querySelector('[data-waiting-plan="run-1"]')).toBeNull();
   } finally {
+    page.restore();
+  }
+});
+
+test("a hidden tab reads no waiting plans, and reads them once when it is shown again", async () => {
+  const page = openSection([waitingPlan("run-1")]);
+  try {
+    await flush();
+    const before = page.waitingReads();
+    act(() => focusManager.setFocused(false));
+    await act(async () => {
+      jest.advanceTimersByTime(3 * WAITING_PLANS_REREAD_MS);
+    });
+    await flush();
+    expect(page.waitingReads()).toBe(before);
+    act(() => focusManager.setFocused(true));
+    await flush();
+    expect(page.waitingReads()).toBe(before + 1);
+  } finally {
+    act(() => focusManager.setFocused(undefined));
     page.restore();
   }
 });
@@ -329,8 +388,8 @@ test("a failed read of the waiting plans says so", async () => {
   const page = openSection([]);
   try {
     await flush();
-    expect(page.inboxReads()).toBe(1);
-    page.failInbox = true;
+    expect(page.waitingReads()).toBe(1);
+    page.failWaiting = true;
     await act(async () => {
       jest.advanceTimersByTime(WAITING_PLANS_REREAD_MS);
     });
@@ -352,10 +411,36 @@ test("the Inbox number counts the plans that wait, and waits for their read", as
   const failed = openSection([], <InboxNumber />, true);
   try {
     await flush();
-    expect(failed.inboxReads()).toBe(1);
+    expect(failed.waitingReads()).toBe(1);
     expect(screen.getByTestId("inbox-number").textContent).toBe("none");
   } finally {
     failed.restore();
+  }
+});
+
+test("the Inbox number counts each waiting plan once, past one page of the list", async () => {
+  const many = Array.from({ length: 201 }, (_, index) => waitingPlan(`run-${index + 1}`));
+  const page = openSection(many, <InboxNumber />);
+  try {
+    await flush();
+    expect(page.waitingReads()).toBe(2);
+    expect(screen.getByTestId("inbox-number").textContent).toBe("201");
+  } finally {
+    page.restore();
+  }
+  const moved = openSection(many, <InboxNumber />);
+  moved.beforePage = (offset) => {
+    if (offset === 0) return;
+    const earlier = [...moved.plans.values()];
+    moved.plans.clear();
+    for (const plan of [waitingPlan("run-0"), ...earlier]) moved.plans.set(plan.run, plan);
+  };
+  try {
+    await flush();
+    expect(moved.waitingReads()).toBe(2);
+    expect(screen.getByTestId("inbox-number").textContent).toBe("201");
+  } finally {
+    moved.restore();
   }
 });
 
@@ -363,7 +448,7 @@ test("an agent's Inbox reads no command-bar plans", async () => {
   const page = openSection([waitingPlan("run-1")], <InboxPlansSection />, false, "session");
   try {
     await flush();
-    expect(page.inboxReads()).toBe(0);
+    expect(page.waitingReads()).toBe(0);
     expect(document.querySelector("[data-waiting-plan]")).toBeNull();
   } finally {
     page.restore();

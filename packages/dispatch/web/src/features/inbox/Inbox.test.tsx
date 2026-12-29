@@ -45,7 +45,6 @@ import {
 } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
-import { expectSameElements } from "../../__tests__/same-elements";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerArtifactReviews,
@@ -710,31 +709,36 @@ test("a command-bar plan that waits is listed above the list and counted by the 
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
   const proposed = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
-  const plan = {
-    changes: 3,
-    context: { block: "", issue: "", path: "/projects/DEMO/issues", project: "DEMO" },
-    conversation: "conversation-1",
-    issues: 2,
-    plan: 1,
-    run: "run-1",
+  const context = { block: "", issue: "", path: "/projects/DEMO/issues", project: "DEMO" };
+  const conversation = {
+    at: proposed,
+    context,
+    id: "conversation-1",
+    kept_until: new Date(Date.parse(proposed) + 7 * 86_400_000).toISOString(),
+    latest: "run-1",
+    latest_context: context,
+    latest_title: "close the duplicates of DEMO-4",
+    level: "standard",
+    mode: "ask",
+    offers: [],
+    plan: {
+      at: proposed,
+      changes: 3,
+      issues: 2,
+      plan: 1,
+      run: "run-1",
+      state: "waiting",
+      version: "v1",
+      waiting: 3,
+    },
+    state: "waiting",
+    stop_reason: null,
     title: "close the duplicates of DEMO-4",
-    version: "v1",
-    waiting: 3,
-    words: "close the duplicates of DEMO-4",
+    turn_count: 1,
   };
   const getPlans = spyOn(api, "get").mockImplementation(((pattern: string, ...rest: unknown[]) =>
-    pattern === "/api/v2/me/inbox"
-      ? Promise.resolve({
-          counts: {
-            asks_waiting: 0,
-            by_type: { plan: 1 },
-            needs_you: 1,
-            plans_waiting: 1,
-            threads_unread: 0,
-          },
-          items: [{ at: proposed, kind: "plan", plan, type: "plan" }],
-          total: 1,
-        })
+    pattern === "/api/v2/going-conversations"
+      ? Promise.resolve({ items: [conversation], limit: 200, offset: 0, total: 1 })
       : realGet(pattern, ...rest)) as typeof api.get);
   const { unmount } = renderInbox();
   try {

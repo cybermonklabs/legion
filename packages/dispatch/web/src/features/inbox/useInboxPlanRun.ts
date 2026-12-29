@@ -225,6 +225,6 @@ export function useInboxPlanRun(waiting: WaitingPlan, toBox: () => void): RunMod
     undo: local.undo,
     undoRun,
     undoable: run?.undoable === true,
-    words: waiting.words,
+    words: run?.words ?? waiting.title,
   };
 }

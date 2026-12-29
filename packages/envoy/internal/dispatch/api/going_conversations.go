@@ -15,19 +15,21 @@ import (
 )
 
 type goingConversation struct {
-	ID         string              `json:"id"`
-	Title      string              `json:"title"`
-	At         time.Time           `json:"at"`
-	KeptUntil  time.Time           `json:"kept_until"`
-	Context    *goingrun.Context   `json:"context"`
-	State      string              `json:"state" enum:"working,waiting,done,failed,stopped"`
-	Level      string              `json:"level" enum:"fast,standard,deep"`
-	Mode       string              `json:"mode" enum:"ask,auto_review"`
-	Latest     string              `json:"latest"`
-	TurnCount  int                 `json:"turn_count"`
-	StopReason *string             `json:"stop_reason"`
-	Offers     []string            `json:"offers"`
-	Plan       *goingrun.PlanCount `json:"plan"`
+	ID            string              `json:"id"`
+	Title         string              `json:"title"`
+	At            time.Time           `json:"at"`
+	KeptUntil     time.Time           `json:"kept_until"`
+	Context       *goingrun.Context   `json:"context"`
+	State         string              `json:"state" enum:"working,waiting,done,failed,stopped"`
+	Level         string              `json:"level" enum:"fast,standard,deep"`
+	Mode          string              `json:"mode" enum:"ask,auto_review"`
+	Latest        string              `json:"latest"`
+	LatestTitle   string              `json:"latest_title"`
+	LatestContext *goingrun.Context   `json:"latest_context"`
+	TurnCount     int                 `json:"turn_count"`
+	StopReason    *string             `json:"stop_reason"`
+	Offers        []string            `json:"offers"`
+	Plan          *goingrun.PlanCount `json:"plan"`
 }
 
 type goingConversationRead struct {
@@ -52,17 +54,19 @@ type goingConversationFrame struct {
 
 type goingConversationsQuery struct {
 	pageQuery
+	State string `query:"state" enum:"waiting"`
 }
 
 func (s *server) goingConversationOf(c goingrun.Conversation) goingConversation {
 	title, _ := refs.FirstLine(c.Words, s.deps.Origins)
+	latestTitle, _ := refs.FirstLine(c.Latest.Words, s.deps.Origins)
 	state := c.Latest.State
 	if state == "queued" {
 		state = "working"
 	}
 	return goingConversation{ID: c.ID, Title: title, At: c.At, KeptUntil: c.KeptUntil, Context: c.Context, State: state,
-		Level: c.Latest.Level, Mode: c.Latest.Mode, Latest: c.Latest.ID, TurnCount: c.Turns, StopReason: c.Latest.StopReason,
-		Offers: c.Offers, Plan: c.Plan}
+		Level: c.Latest.Level, Mode: c.Latest.Mode, Latest: c.Latest.ID, LatestTitle: latestTitle, LatestContext: c.LatestContext,
+		TurnCount: c.Turns, StopReason: c.Latest.StopReason, Offers: c.Offers, Plan: c.Plan}
 }
 
 func (s *server) listGoingConversations(w http.ResponseWriter, r *http.Request) {
@@ -70,8 +74,9 @@ func (s *server) listGoingConversations(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	query := v2Query[goingConversationsQuery](r).pageQuery
-	listed, total, err := goingrun.ConversationsOf(r.Context(), s.deps.Store.Pool, model.CanonicalLogin(caller.ID), query.Limit, query.Offset)
+	query := v2Query[goingConversationsQuery](r)
+	listed, total, err := goingrun.ConversationsOf(r.Context(), s.deps.Store.Pool, model.CanonicalLogin(caller.ID),
+		query.State == "waiting", query.Limit, query.Offset)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -80,7 +85,7 @@ func (s *server) listGoingConversations(w http.ResponseWriter, r *http.Request) 
 	for index, c := range listed {
 		items[index] = s.goingConversationOf(c)
 	}
-	WriteJSON(w, http.StatusOK, newPage(items, total, query))
+	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
 }
 
 func (s *server) getGoingConversation(w http.ResponseWriter, r *http.Request) {

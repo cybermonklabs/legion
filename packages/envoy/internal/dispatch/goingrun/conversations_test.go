@@ -3,6 +3,7 @@ package goingrun
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -28,7 +29,7 @@ func TestConversationsListTheOwnersNewestFirst(t *testing.T) {
 	execTest(t, pool, `update going_runs set created_at = now() - interval '2 hours' where id = $1`, other.ID)
 	execTest(t, pool, `update going_runs set created_at = now() - interval '1 hour' where id = $1`, followUp.ID)
 
-	listed, total, err := ConversationsOf(ctx, pool, "alice", 10, 0)
+	listed, total, err := ConversationsOf(ctx, pool, "alice", false, 10, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,13 +43,83 @@ func TestConversationsListTheOwnersNewestFirst(t *testing.T) {
 	if !listed[0].KeptUntil.Equal(listed[0].At.Add(kept)) {
 		t.Fatalf("kept until %s; want seven days after %s", listed[0].KeptUntil, listed[0].At)
 	}
-	page, total, err := ConversationsOf(ctx, pool, "alice", 1, 1)
+	page, total, err := ConversationsOf(ctx, pool, "alice", false, 1, 1)
 	if err != nil || total != 2 || len(page) != 1 || page[0].ID != other.ID {
 		t.Fatalf("the second page of one = %d %+v, %v; want %s of two", total, page, err, other.ID)
 	}
-	mine, total, err := ConversationsOf(ctx, pool, "bob", 10, 0)
+	mine, total, err := ConversationsOf(ctx, pool, "bob", false, 10, 0)
 	if err != nil || total != 1 || len(mine) != 1 || mine[0].ID == first.ID || mine[0].ID == other.ID {
 		t.Fatalf("bob's conversations = %d %+v, %v; want only his own", total, mine, err)
+	}
+}
+
+func TestTheWaitingConversationsAreOneForEachWaitingPlanAndReadInTwoStatements(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	plan := func(run Run, state, rows string, issues ...string) {
+		t.Helper()
+		execTest(t, pool, `insert into going_plans (run_id, plan, state, step, summary, version, proposal)
+			values ($1, 1, $2, 1, 's', $3, '{}')`, run.ID, state, "v-"+run.ID)
+		for row, issue := range issues {
+			execTest(t, pool, `insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
+				values ($1, 1, $2, '{}', '{}', $3, jsonb_build_object('issue', $4::text))`, run.ID, row, rows, issue)
+		}
+	}
+	wait := func(run Run, issues ...string) {
+		t.Helper()
+		plan(run, "waiting", "waiting", issues...)
+		execTest(t, pool, `update going_runs set state = 'waiting' where id = $1`, run.ID)
+	}
+	first := createTestRun(t, pool, "alice")
+	plan(first, "rejected", "skipped", "ALPHA-1")
+	if err := Stop(ctx, pool, first.ID, "alice", "turned down by its person"); err != nil {
+		t.Fatal(err)
+	}
+	followUp, err := createRun(ctx, pool, "alice", &first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait(followUp, "ALPHA-1", "ALPHA-2", "ALPHA-2")
+	approved := createTestRun(t, pool, "alice")
+	plan(approved, "approved", "approved", "BETA-1")
+	alone := createTestRun(t, pool, "alice")
+	wait(alone, "GAMMA-1")
+	wait(createTestRun(t, pool, "bob"), "DELTA-1")
+	execTest(t, pool, `update going_runs set created_at = now() - interval '1 hour' where id = $1`, alone.ID)
+
+	recorder := &storetest.StatementRecorder{}
+	traced := storetest.Traced(t, pool, recorder, nil)
+	listed, total, err := ConversationsOf(ctx, traced, "alice", true, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if statements := recorder.Statements(); len(statements) != 2 {
+		t.Fatalf("the waiting conversations took %d statements (%v); want two, the count and the page", len(statements), statements)
+	}
+	if total != 2 || len(listed) != 2 || listed[0].ID != first.ID || listed[1].ID != alone.ID {
+		t.Fatalf("alice's waiting conversations = %d %+v; want %s, whose follow-up waits, then %s", total, listed, first.ID, alone.ID)
+	}
+	got := listed[0]
+	if got.Latest.ID != followUp.ID || got.Plan == nil || !got.Plan.At.Equal(got.Latest.CreatedAt) {
+		t.Fatalf("the waiting conversation = %+v, plan %+v; want the follow-up's plan, taken up when the follow-up began", got, got.Plan)
+	}
+	if count := *got.Plan; count.Run != followUp.ID || count.Plan != 1 || count.Version != "v-"+followUp.ID ||
+		count.State != "waiting" || count.Changes != 3 || count.Waiting != 3 || count.Issues != 2 {
+		t.Fatalf("the waiting plan = %+v; want the follow-up's plan 1 of 3 waiting changes on 2 issues", count)
+	}
+	rows, err := pool.Query(ctx, `select run_id from (`+WaitingPlansOf+`) w order by run_id`, "alice", KeptSeconds())
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	listedRuns := []string{listed[0].Plan.Run, listed[1].Plan.Run}
+	slices.Sort(listedRuns)
+	if !slices.Equal(waiting, listedRuns) {
+		t.Fatalf("the waiting plans are of runs %v and the waiting conversations of %v; want the same runs", waiting, listedRuns)
 	}
 }
 
@@ -64,7 +135,7 @@ func TestAConversationIsKeptSevenDaysAfterItsLastSavedTurn(t *testing.T) {
 	if _, err := Read(ctx, pool, run.ID, "alice"); err != nil {
 		t.Fatalf("read a run whose result was saved six days ago: %v", err)
 	}
-	if listed, _, err := ConversationsOf(ctx, pool, "alice", 10, 0); err != nil || len(listed) != 1 {
+	if listed, _, err := ConversationsOf(ctx, pool, "alice", false, 10, 0); err != nil || len(listed) != 1 {
 		t.Fatalf("list a conversation whose result was saved six days ago: %+v, %v", listed, err)
 	}
 	if err := Sweep(ctx, pool); err != nil {
@@ -78,7 +149,7 @@ func TestAConversationIsKeptSevenDaysAfterItsLastSavedTurn(t *testing.T) {
 	if _, err := Read(ctx, pool, run.ID, "alice"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read a run whose last turn was saved over seven days ago: %v; want none", err)
 	}
-	if listed, total, err := ConversationsOf(ctx, pool, "alice", 10, 0); err != nil || len(listed) != 0 || total != 0 {
+	if listed, total, err := ConversationsOf(ctx, pool, "alice", false, 10, 0); err != nil || len(listed) != 0 || total != 0 {
 		t.Fatalf("list an expired conversation: %d %+v, %v; want none", total, listed, err)
 	}
 	if err := Sweep(ctx, pool); err != nil {

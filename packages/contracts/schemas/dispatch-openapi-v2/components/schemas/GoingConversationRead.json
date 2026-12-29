@@ -25,6 +25,19 @@
     "latest": {
       "type": "string"
     },
+    "latest_context": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoingRunContext"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "latest_title": {
+      "type": "string"
+    },
     "level": {
       "enum": [
         "fast",
@@ -101,6 +114,8 @@
     "level",
     "mode",
     "latest",
+    "latest_title",
+    "latest_context",
     "turn_count",
     "stop_reason",
     "offers",

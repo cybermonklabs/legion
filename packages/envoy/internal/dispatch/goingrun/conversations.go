@@ -17,27 +17,33 @@ const ConversationTurns = 50
 const lastSavedTurn = `max(greatest(c.created_at, c.finished_at))`
 
 // Conversation is the owner's summary of one conversation that is still kept: the words and
-// context of its first run, its newest run with that run's end offers and latest plan, how many
-// runs it holds, when its last turn was saved, and until when it is kept, seven days after that.
+// context of its first run, its newest run with that run's context, end offers and latest plan,
+// how many runs it holds, when its last turn was saved, and until when it is kept, seven days
+// after that.
 type Conversation struct {
-	ID        string
-	Words     string
-	Context   *Context
-	At        time.Time
-	KeptUntil time.Time
-	Turns     int
-	Latest    Run
-	Offers    []string
-	Plan      *PlanCount
+	ID            string
+	Words         string
+	Context       *Context
+	At            time.Time
+	KeptUntil     time.Time
+	Turns         int
+	Latest        Run
+	LatestContext *Context
+	Offers        []string
+	Plan          *PlanCount
 }
 
-// PlanCount is the latest plan of a run as a count of its changes, the waiting ones among them.
+// PlanCount is the latest plan of a run: its number and version, its state, how many changes it
+// holds, how many of them wait, how many issues they name, and when the plan took its state.
 type PlanCount struct {
-	Run     string `json:"run"`
-	Plan    int    `json:"plan"`
-	State   string `json:"state" enum:"waiting,approved,done,rejected"`
-	Changes int    `json:"changes"`
-	Waiting int    `json:"waiting"`
+	Run     string    `json:"run"`
+	Plan    int       `json:"plan"`
+	Version string    `json:"version"`
+	State   string    `json:"state" enum:"waiting,approved,done,rejected"`
+	Changes int       `json:"changes"`
+	Waiting int       `json:"waiting"`
+	Issues  int       `json:"issues"`
+	At      time.Time `json:"at"`
 }
 
 // WaitingPlansOf is a statement over $1, a person's canonical login, and $2, the seconds a
@@ -47,18 +53,22 @@ type PlanCount struct {
 // many issues they name, and when the plan was proposed.
 const WaitingPlansOf = `
 	select r.id::text as run_id, coalesce(r.conversation_id, r.id)::text as conversation, r.words, r.context,
-	       p.plan, p.version,
-	       (select count(*)::int from going_plan_rows n where n.run_id = p.run_id and n.plan = p.plan) as changes,
-	       (select count(*)::int from going_plan_rows n where n.run_id = p.run_id and n.plan = p.plan and n.state = 'waiting') as waiting,
-	       (select count(distinct n.shown->>'issue')::int from going_plan_rows n where n.run_id = p.run_id and n.plan = p.plan) as issues,
-	       coalesce((select max(e.created_at) from going_run_events e
-	         where e.run_id = r.id and e.name = '` + framePlan + `' and (e.data->>'plan')::int = p.plan), r.created_at) as at
+	       p.plan, p.version, ` + planChanges + ` as changes, ` + planWaiting + ` as waiting, ` + planIssues + ` as issues,
+	       ` + planAt + ` as at
 	from going_runs r
 	cross join lateral (
 		select n.run_id, n.plan, n.version from going_plans n where n.run_id = r.id order by n.plan desc limit 1
 	) p
 	where r.author_login = $1 and r.state = 'waiting'
 	  and ` + keptRun + `$2)`
+
+const (
+	planChanges = `(select count(*)::int from going_plan_rows n where n.run_id = p.run_id and n.plan = p.plan)`
+	planWaiting = `(select count(*)::int from going_plan_rows n where n.run_id = p.run_id and n.plan = p.plan and n.state = 'waiting')`
+	planIssues  = `(select count(distinct n.shown->>'issue')::int from going_plan_rows n where n.run_id = p.run_id and n.plan = p.plan)`
+	planAt      = `coalesce((select max(e.created_at) from going_run_events e
+	  where e.run_id = p.run_id and e.name = '` + framePlan + `' and (e.data->>'plan')::int = p.plan), r.created_at)`
+)
 
 // KeptSeconds is how long a conversation is kept after its last saved turn, in seconds.
 func KeptSeconds() float64 { return kept.Seconds() }
@@ -80,12 +90,11 @@ type TurnStep struct {
 	At     time.Time `json:"at"`
 }
 
-const conversationColumns = runColumns + `, m.id::text, f.words, f.context, m.at, m.turns,
+const conversationColumns = runColumns + `, m.id::text, f.words, f.context, m.at, m.turns, r.context,
 	coalesce((select e.data->'offers' from going_run_events e where e.run_id = r.id and e.name = '` + frameEnd + `'
 	  order by e.sequence desc limit 1), '[]'::jsonb),
-	(select jsonb_build_object('run', p.run_id::text, 'plan', p.plan, 'state', p.state,
-	   'changes', (select count(*) from going_plan_rows n where n.run_id = p.run_id and n.plan = p.plan),
-	   'waiting', (select count(*) from going_plan_rows n where n.run_id = p.run_id and n.plan = p.plan and n.state = 'waiting'))
+	(select jsonb_build_object('run', p.run_id::text, 'plan', p.plan, 'version', p.version, 'state', p.state,
+	   'changes', ` + planChanges + `, 'waiting', ` + planWaiting + `, 'issues', ` + planIssues + `, 'at', ` + planAt + `)
 	 from going_plans p where p.run_id = r.id order by p.plan desc limit 1)`
 
 const conversationsOf = `
@@ -94,6 +103,8 @@ const conversationsOf = `
 	where c.author_login = $1 and c.state is not null
 	group by 1
 	having ` + lastSavedTurn + ` > now() - make_interval(secs => $2)`
+
+const waitingConversationsOf = conversationsOf + ` and bool_or(c.state = 'waiting')`
 
 func conversationNewest(login string) string {
 	return `
@@ -106,14 +117,21 @@ func conversationNewest(login string) string {
 }
 
 // ConversationsOf answers the person's kept conversations, the one whose last turn was saved
-// most recently first, at most limit of them after offset, with how many they hold in all.
-func ConversationsOf(ctx context.Context, q store.Queryer, login string, limit, offset int) ([]Conversation, int, error) {
+// most recently first, at most limit of them after offset, with how many they hold in all. With
+// waiting, it answers only those whose newest run waits for the person on its plan: one for each
+// plan that WaitingPlansOf answers, since only the newest run of a conversation can wait, a
+// follow-up continuing only a run that ended.
+func ConversationsOf(ctx context.Context, q store.Queryer, login string, waiting bool, limit, offset int) ([]Conversation, int, error) {
+	listed := conversationsOf
+	if waiting {
+		listed = waitingConversationsOf
+	}
 	var total int
-	if err := q.QueryRow(ctx, `select count(*) from (`+conversationsOf+`) m`, login, kept.Seconds()).Scan(&total); err != nil {
+	if err := q.QueryRow(ctx, `select count(*) from (`+listed+`) m`, login, kept.Seconds()).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count the person's conversations: %w", err)
 	}
 	rows, err := q.Query(ctx, `
-		with m as (`+conversationsOf+`)
+		with m as (`+listed+`)
 		select `+conversationColumns+`
 		from m `+conversationNewest("$1")+`
 		order by m.at desc, m.id desc
@@ -207,13 +225,16 @@ func ConversationOf(ctx context.Context, q store.Queryer, id, login string) (Con
 
 func scanConversation(row pgx.Row) (Conversation, error) {
 	var c Conversation
-	var chip, offers, plan []byte
-	run, err := scanRun(row, &c.ID, &c.Words, &chip, &c.At, &c.Turns, &offers, &plan)
+	var chip, latestChip, offers, plan []byte
+	run, err := scanRun(row, &c.ID, &c.Words, &chip, &c.At, &c.Turns, &latestChip, &offers, &plan)
 	if err != nil {
 		return Conversation{}, err
 	}
 	c.Latest, c.KeptUntil = run, c.At.Add(kept)
 	if c.Context, err = DecodeContext(chip); err != nil {
+		return Conversation{}, err
+	}
+	if c.LatestContext, err = DecodeContext(latestChip); err != nil {
 		return Conversation{}, err
 	}
 	if err := json.Unmarshal(offers, &c.Offers); err != nil {

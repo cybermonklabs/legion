@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -29,6 +30,76 @@ func inboxPlans(inbox meInbox) []meInboxEntry {
 		}
 	}
 	return plans
+}
+
+func requireWaitingConversationsAreTheInboxPlans(t *testing.T, handler http.Handler, want int) []goingConversation {
+	t.Helper()
+	inbox := readMeInbox(t, handler, "")
+	plans := inboxPlans(inbox)
+	listed := listGoingConversations(t, handler, "?state=waiting")
+	if len(plans) != want || inbox.Counts.PlansWaiting != want || listed.Total != want || len(listed.Items) != want {
+		t.Fatalf("the Inbox holds %d plans (counts %d) and %d of %d waiting conversations are listed; want %d of each",
+			len(plans), inbox.Counts.PlansWaiting, len(listed.Items), listed.Total, want)
+	}
+	byRun := map[string]goingConversation{}
+	for _, item := range listed.Items {
+		if item.Plan == nil {
+			t.Fatalf("the waiting conversation %+v has no plan", item)
+		}
+		byRun[item.Plan.Run] = item
+	}
+	for _, entry := range plans {
+		shown := *entry.Plan
+		item, found := byRun[shown.Run]
+		at, err := time.Parse(time.RFC3339Nano, entry.At)
+		if !found || err != nil || item.ID != shown.Conversation || item.Latest != shown.Run || item.State != "waiting" ||
+			item.LatestTitle != shown.Title || !reflect.DeepEqual(item.LatestContext, shown.Context) ||
+			item.Plan.Plan != shown.Plan || item.Plan.Version != shown.Version || item.Plan.State != "waiting" ||
+			item.Plan.Changes != shown.Changes || item.Plan.Waiting != shown.Waiting || item.Plan.Issues != shown.Issues ||
+			!item.Plan.At.Equal(at) {
+			t.Fatalf("the Inbox plan %+v at %s is listed as %+v with plan %+v; want the same run, words, page, plan and time",
+				shown, entry.At, item, item.Plan)
+		}
+	}
+	return listed.Items
+}
+
+func TestTheWaitingConversationsAreTheInboxsPlansOneForOne(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	harbour := createTestIssue(t, w.alice, commandWitnessProject, "Harbour lights")
+	another := func(title string) string {
+		t.Helper()
+		made := dispatchRequest(t, w.alice, http.MethodPost, "/api/v2/issues", map[string]string{"project": commandWitnessProject, "title": title}, "")
+		requireCommandStatus(t, "create "+title, made, http.StatusCreated)
+		return decodeBody[struct{ Key string }](t, made).Key
+	}
+	ferry, quay := another("Ferry timetable"), another("Quay rota")
+	first, _ := w.parkProposal(t, "Rename the harbour lights", e4Rename(t, harbour, "Harbour beacons"))
+	requireWaitingConversationsAreTheInboxPlans(t, w.alice, 1)
+	turnedDown := w.readPlan(t, commandBarRuns+"/"+first)
+	rejected := dispatchRequest(t, w.alice, http.MethodPut, commandBarRuns+"/"+first+"/plan-review", goingReviewInput{
+		Decision: "reject", Plan: turnedDown.Number, Version: turnedDown.Version}, "")
+	requireCommandStatus(t, "turn the first plan down", rejected, http.StatusOK)
+	requireWaitingConversationsAreTheInboxPlans(t, w.alice, 0)
+
+	followUp, _ := w.parkProposalOf(t, goingRunInput{Words: "Then rename the ferry timetable\nIt is published now.", Continues: first,
+		Context: &goingContextInput{Path: "/issues/" + ferry, Project: commandWitnessProject, Issue: ferry}},
+		e4Rename(t, ferry, "Published timetable"), e4Rename(t, harbour, "Harbour beacons"))
+	approved, _ := w.parkProposal(t, "Rename the quay rota", e4Rename(t, quay, "Quay roster"))
+	requireWaitingConversationsAreTheInboxPlans(t, w.alice, 2)
+	requireCommandStatus(t, "approve the quay plan", w.review(t, commandBarRuns+"/"+approved, w.readPlan(t, commandBarRuns+"/"+approved),
+		commandTick{Row: 0, Tick: true}), http.StatusOK)
+
+	listed := requireWaitingConversationsAreTheInboxPlans(t, w.alice, 1)
+	if item := listed[0]; item.ID != first || item.Latest != followUp || item.TurnCount != 2 ||
+		item.Title != "Rename the harbour lights" || item.LatestTitle != "Then rename the ferry timetable" ||
+		item.Context == nil || item.Context.Issue != "" || item.LatestContext == nil || item.LatestContext.Issue != ferry ||
+		item.Plan.Changes != 2 || item.Plan.Issues != 2 {
+		t.Fatalf("the waiting conversation = %+v, plan %+v; want the first turn's title and page beside the follow-up's, "+
+			"and the follow-up's plan of 2 changes on 2 issues", item, item.Plan)
+	}
+	requireWaitingConversationsAreTheInboxPlans(t, w.bob, 0)
 }
 
 func TestACommandBarPlanThatWaitsIsInItsPersonsInboxAndAnApprovalHoursLaterResumesItsRunOnce(t *testing.T) {
@@ -73,6 +144,8 @@ func TestACommandBarPlanThatWaitsIsInItsPersonsInboxAndAnApprovalHoursLaterResum
 	if len(inboxPlans(theirs)) != 0 || theirs.Counts.PlansWaiting != 0 {
 		t.Fatalf("bob's Inbox holds alice's plan: %+v, counts %+v", theirs.Items, theirs.Counts)
 	}
+	requireWaitingConversationsAreTheInboxPlans(t, w.alice, 1)
+	requireWaitingConversationsAreTheInboxPlans(t, w.bob, 0)
 
 	for _, statement := range []string{
 		`update going_runs set created_at = created_at - interval '5 hours' where id = $1`,
@@ -87,6 +160,7 @@ func TestACommandBarPlanThatWaitsIsInItsPersonsInboxAndAnApprovalHoursLaterResum
 	if len(later) != 1 {
 		t.Fatalf("five hours later alice's Inbox holds %+v; want the plan", later)
 	}
+	requireWaitingConversationsAreTheInboxPlans(t, w.alice, 1)
 	if at, err := time.Parse(time.RFC3339Nano, later[0].At); err != nil || time.Since(at) < 5*time.Hour || time.Since(at) > 6*time.Hour {
 		t.Fatalf("the plan is ordered at %s (%v); want when it was proposed, five hours ago", later[0].At, err)
 	}
@@ -97,6 +171,7 @@ func TestACommandBarPlanThatWaitsIsInItsPersonsInboxAndAnApprovalHoursLaterResum
 	if after := readMeInbox(t, w.alice, ""); len(inboxPlans(after)) != 0 || after.Counts.PlansWaiting != 0 || after.Counts.ByType["plan"] != 0 {
 		t.Fatalf("the approved plan stays in the Inbox: %+v, counts %+v", inboxPlans(after), after.Counts)
 	}
+	requireWaitingConversationsAreTheInboxPlans(t, w.alice, 0)
 	again := w.review(t, commandBarRuns+"/"+id, fromInbox, commandTick{Row: 0, Tick: true}, commandTick{Row: 1, Tick: true})
 	requireCommandStatus(t, "approve the same plan again", again, http.StatusConflict)
 	if code := decodeBody[struct{ Code string }](t, again).Code; code != apicode.GoingPlanChanged.Name() {
@@ -134,6 +209,7 @@ func TestARejectedCommandBarPlanLeavesTheInboxAndStopsItsRun(t *testing.T) {
 	if len(inboxPlans(after)) != 0 || after.Counts.PlansWaiting != 0 {
 		t.Fatalf("the rejected plan stays in the Inbox: %+v, counts %+v", inboxPlans(after), after.Counts)
 	}
+	requireWaitingConversationsAreTheInboxPlans(t, w.alice, 0)
 	run := decodeBody[goingrun.Run](t, dispatchRequest(t, w.alice, http.MethodGet, commandBarRuns+"/"+id, nil, ""))
 	if run.State != "stopped" {
 		t.Fatalf("the rejected run = %+v; want it stopped", run)
@@ -154,6 +230,7 @@ func TestAnExpiredCommandBarPlanLeavesTheInbox(t *testing.T) {
 		slices.ContainsFunc(inbox.Items, func(item meInboxEntry) bool { return item.Type == "plan" }) {
 		t.Fatalf("a plan kept past its conversation's seven days is in the Inbox: %+v, counts %+v", plans, inbox.Counts)
 	}
+	requireWaitingConversationsAreTheInboxPlans(t, w.alice, 0)
 }
 
 func TestAStoppedCommandBarRunTakesItsPlanOutOfTheInbox(t *testing.T) {
@@ -170,4 +247,5 @@ func TestAStoppedCommandBarRunTakesItsPlanOutOfTheInbox(t *testing.T) {
 	if len(inboxPlans(after)) != 0 || after.Counts.PlansWaiting != 0 {
 		t.Fatalf("the plan of a stopped run stays in the Inbox: %+v, counts %+v", inboxPlans(after), after.Counts)
 	}
+	requireWaitingConversationsAreTheInboxPlans(t, w.alice, 0)
 }
