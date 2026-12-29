@@ -204,7 +204,7 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 	}
 	var corrected []model.Event
 	if broker != nil && (changed || windowChanged) {
-		corrected, err = appendFinalizedEvents(ctx, tx, broker, finalizedCorrections, repo)
+		corrected, err = appendFinalizedEvents(ctx, tx, broker, finalizedCorrections, []any{repo})
 		if err != nil {
 			return err
 		}

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -362,6 +363,13 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 				owners = append(owners, store.IssueOwner(*notice.IssueKey))
 			}
 		}
+		bindingOwners, err := delivery.TaskPullFinalizationOwners(ctx, tx, key, pullReads.finalizing)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		owners = append(owners, bindingOwners...)
+		pullReads.heldOwners = owners
 		err = store.LockOwnersAndRead(ctx, tx, owners,
 			`select project_key from issues where key = $1`, []any{key}, &project)
 		if err == nil {
