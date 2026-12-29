@@ -31,7 +31,9 @@ func (rig *directPostRig) promisedPost(t *testing.T) string {
 func (rig *directPostRig) receiptDatedBack(t *testing.T, post, age string) {
 	t.Helper()
 	tag, err := rig.database.Pool.Exec(context.Background(), `
-		update comment_deliveries set write_receipt_at = now() - $2::interval
+		update comment_deliveries
+		set write_receipt_at = now() - $2::interval,
+		    write_receipt_promised_at = least(write_receipt_promised_at, now() - $2::interval)
 		where comment_id = $1 and attempt = 1 and write_receipt is not null
 	`, post, age)
 	if err != nil || tag.RowsAffected() != 1 {

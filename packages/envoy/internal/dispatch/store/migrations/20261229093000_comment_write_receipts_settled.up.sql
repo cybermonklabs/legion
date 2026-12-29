@@ -9,12 +9,14 @@
 -- The check is replaced in one statement, as 20261227192552_ci_event_parked_lock_conflict.up.sql
 -- replaces its: drop without cascade and add check not valid are catalog-only, and the check it
 -- replaces is narrower, so every stored row satisfies the new one and no later validation is
--- needed. It takes ACCESS EXCLUSIVE on comment_deliveries for the catalog change alone. The
+-- needed. It keeps every clause of 20261229052751 over write_receipt_promised_at and adds the two
+-- values alone. It takes ACCESS EXCLUSIVE on comment_deliveries for the catalog change alone. The
 -- release before this one writes only pending and written, which both checks take.
 alter table comment_deliveries
   -- squawk-ignore ban-drop-constraint
   drop constraint comment_deliveries_write_receipt_check,
   add constraint comment_deliveries_write_receipt_check
-    check ((write_receipt is null and write_receipt_at is null) or
+    check ((write_receipt is null and write_receipt_at is null and write_receipt_promised_at is null) or
            (write_receipt is not null and write_receipt in ('pending', 'unconfirmed', 'written', 'not_written') and
-            write_receipt_at is not null and accepted_at is not null)) not valid;
+            write_receipt_at is not null and accepted_at is not null and
+            (write_receipt_promised_at is null or write_receipt_promised_at <= write_receipt_at))) not valid;
