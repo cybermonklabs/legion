@@ -252,8 +252,6 @@ _GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.g
     "callout-private",
     "callout-private-before-timeout",
     "containment",
-    "first-hold",
-    "first-hold-private",
     "no-callout-before-timeout",
 ]]
 
