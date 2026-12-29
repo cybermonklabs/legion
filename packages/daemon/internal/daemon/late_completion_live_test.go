@@ -340,7 +340,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 
 	implementerMarker := "Phase: implementing."
 	if inputs == nil {
-		implementerMarker = handoffReportMarker
+		implementerMarker = ""
 	}
 	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm(implementerMarker, r.implementation(), true)
 	testerMarker := handoffReportMarker
@@ -562,6 +562,9 @@ func (r *lateCompletionLive) implementerCompletes() {
 		r.turnReaches(implementer, call, 35*time.Second)
 	}
 	held := r.heldTurn(claim.RoleImplementer, phase.Implementing, call)
+	if r.twoTreeInputs == nil {
+		r.note("every request the implementer's stand-in saw:%s", r.turnsSeen(implementer))
+	}
 	if r.twoTreeInputs == nil {
 		r.retained = r.retainedLaunchOf(held)
 	}
