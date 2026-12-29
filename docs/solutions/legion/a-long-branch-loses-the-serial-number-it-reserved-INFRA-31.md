@@ -6,7 +6,7 @@ tags:
   - release
   - decision-rules
 date: 2026-10-21
-status: superseded in part by dispatch://INFRA-1569 — no branch holds a contract number since a contract change adds an entry with scripts/daemon-contract-entry.sh, so the registry rule, both entries staying and the manifest sweep went; and by sjawhar/legion#2423 — a pull request no longer rebuilds `dist/envoy-channel.js` or runs `check-dist`, since main's Rebuild Claude Envoy plugin workflow commits the bundle after each merge; the regeneration rule and the base-merge rule stand
+status: superseded in part by dispatch://INFRA-1569 — no branch holds a contract number since a contract change adds an entry with scripts/daemon-contract-entry.sh, so the registry rule, both entries staying and the manifest sweep went; and by sjawhar/legion#2423 — a pull request no longer rebuilds `dist/envoy-channel.js` or runs `check-dist`, since main's Rebuild Claude Envoy plugin workflow commits the bundle after each merge (cybermonklabs/legion#2816, 8683e788a7a, has since removed that workflow and the tracked `packages/claude-envoy/dist/` and `legion/`, which the release now builds); the regeneration rule and the base-merge rule stand
 module: packages/daemon/internal/api
 related_issues:
   - "INFRA-31"
