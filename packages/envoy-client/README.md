@@ -143,7 +143,12 @@ Malformed input is safe: a non-JSON frame becomes a TOON block naming its topic 
 `unrecognised` parse failure. Dispatch envelopes
 (`source: "dispatch"`) render through the same TOON path as every other source, nesting the
 parsed event under `dispatch` as a block, but for a `subscription.removed` or follower event that names the reader, which is
-one plain sentence. The block's `owner` is the issue key, else `PROJECT / slug` from a
+one plain sentence, and for a `node.changed`, which is plain text with one block per requirement or check the write changed.
+A block is at most four lines: who did what to the node (accepted, edited, rejected, withdrew, restored, moved, or made it a
+proposal again) and its address and parent, its words (with the read that gives them whole when the event cut them), for a
+rejection the read that shows the reason standing under the node, and the command that answers.
+An agent's own `node.changed` is quiet and reaches no session.
+The block's `owner` is the issue key, else `PROJECT / slug` from a
 document topic, else the artifact id; an event with none of those, as a direct message, has no
 `owner`. The block has `type`, `attempt` where the frame carries a delivery request (the number of
 that request), `actor`, and `relation` where the card says why it reached the

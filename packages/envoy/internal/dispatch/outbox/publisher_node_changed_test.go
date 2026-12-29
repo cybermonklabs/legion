@@ -102,7 +102,10 @@ func TestANodeChangedReachesTheClaimantTheSpecAndEachNodesAuthorForAPersonsActAl
 				claimIssue(t, database, "T-1", *tc.claim)
 			}
 			if tc.spec {
-				seedDocument(t, database, issue, "spec", writer, []model.Actor{writer})
+				spec := seedDocument(t, database, issue, "spec", writer, []model.Actor{writer})
+				if _, err := database.Pool.Exec(context.Background(), `update artifacts set is_primary = true where id = $1`, spec); err != nil {
+					t.Fatalf("make the spec the issue's primary document: %v", err)
+				}
 			}
 			event := tc.event
 			event.ID = 100

@@ -29,6 +29,7 @@ import {
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
   type MessageReplyInput,
+  InboundNodeChangedEventPayloadSchema as NodeChangedPayloadSchema,
   perSessionForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
@@ -51,6 +52,7 @@ import { messageFor } from "./errors";
 import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
 import { isDirectPost } from "./inbound-card";
+import { nodeChangeLines } from "./node-change";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
@@ -538,6 +540,7 @@ const DISPATCH_PAYLOAD_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
   "message.edited": MessagePayloadSchema,
   "message.deleted": MessagePayloadSchema,
   "child.status": ChildStatusPayloadSchema,
+  "node.changed": NodeChangedPayloadSchema,
 };
 function topicDocument(
   topic: string | undefined
@@ -1243,6 +1246,21 @@ export function renderInbound(
             };
           }
           if (!skipNothing) return { skip: true, content: "", envelope };
+        }
+        if (frame.event.type === "node.changed") {
+          const changed = NodeChangedPayloadSchema.safeParse(frame.event.payload);
+          const nodes = changed.success ? (changed.data.nodes ?? []) : [];
+          if (nodes.length > 0) {
+            const issue = frame.event.issue_key ?? dispatchOwner(frame.event, topic);
+            const actor = frame.event.actor.id ?? "someone";
+            return {
+              skip: false,
+              content: nodes
+                .map((node) => nodeChangeLines(issue, actor, node, sessionID).join("\n"))
+                .join("\n\n"),
+              envelope,
+            };
+          }
         }
         const comment =
           frame.event.type === "comment.created"

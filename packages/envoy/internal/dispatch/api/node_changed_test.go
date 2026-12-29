@@ -202,11 +202,7 @@ func TestANodeChangedNamesWhatTheWriteDidToEachNode(t *testing.T) {
 	want("an agent's proposal", "proposed requirement none->proposed under "+source)
 	edited := rig.write("the agent edits its proposal", agent, nodeOp("text", own, "text", "Writes keep their order, always."))[0]
 	want("the agent's edit", "edited requirement proposed->proposed under "+source)
-	rig.write("the agent withdraws its proposal", agent, nodeOp("delete", edited))
-	want("the agent's own delete", "withdrawn requirement proposed->gone under "+source)
-
-	another := rig.requirement(agent, source)
-	rig.write("bob rejects the agent's proposal", "bob", nodeOp("delete", another))
+	rig.write("bob rejects the agent's proposal", "bob", nodeOp("delete", edited))
 	want("bob's delete of the agent's proposal", "rejected requirement proposed->gone under "+source)
 }
 
@@ -312,7 +308,7 @@ func TestANodeChangedWakesWhomAPersonsCommentWakesAndTheProposalsAuthor(t *testi
 		t.Fatalf("alice's accept: status=%d body=%s", comment.Code, comment.Body.String())
 	}
 	got := decodeBody[nodeWriteRecipients](t, comment).Recipients
-	if want := []string{author + " routed", claimant + " routed"}; !slices.Equal(sessionsOf(got), want) || len(got.EventIDs) != 1 {
+	if want := []string{claimant + " routed", author + " routed"}; !slices.Equal(sessionsOf(got), want) || len(got.EventIDs) != 1 {
 		t.Fatalf("alice's accept reaches %q (events %v), want %q", sessionsOf(got), got.EventIDs, want)
 	}
 
@@ -361,5 +357,52 @@ func TestANodeChangedCutsTheWordsOfABatchToOneEventBody(t *testing.T) {
 	}
 	if logged[0].bytes > 256*1024 {
 		t.Fatalf("the payload is %d bytes, want well inside the bus's 1 MiB", logged[0].bytes)
+	}
+}
+
+// What a write did to a node follows from its state and content before and after the write and
+// from its writer: an agent's delete of its own proposal, which it may make without approve, is
+// withdrawn, as a person's delete of what she wrote is, and a delete by a writer that holds
+// approve of another's node is rejected.
+func TestANodesActFollowsItsStatesItsContentAndItsWriter(t *testing.T) {
+	t.Parallel()
+	agent := model.Actor{Kind: "session", ID: "ses_tree_writer01"}
+	alice := model.BrowserActor("alice")
+	proposal := nodeSnapshot{state: graphstore.StateProposed, text: "Writes keep their order.", underKind: graphstore.KindMessage, underID: "m-1", revision: "1", author: agent}
+	with := func(change func(*nodeSnapshot)) nodeSnapshot {
+		node := proposal
+		node.revision = "2"
+		change(&node)
+		return node
+	}
+	for _, tc := range []struct {
+		name   string
+		was    *nodeSnapshot
+		now    nodeSnapshot
+		writer model.Actor
+		want   string
+	}{
+		{"an agent's new node", nil, proposal, agent, model.NodeActProposed},
+		{"a person's new node", nil, with(func(n *nodeSnapshot) { n.state = graphstore.StateSettled }), alice, model.NodeActAccepted},
+		{"a node created and deleted in one write", nil, with(func(n *nodeSnapshot) { n.state = graphstore.StateGone }), agent, ""},
+		{"a write that left the node as it was", &proposal, proposal, alice, ""},
+		{"an agent's delete of its own proposal", &proposal, with(func(n *nodeSnapshot) { n.state = graphstore.StateGone }), agent, model.NodeActWithdrawn},
+		{"a person's delete of an agent's proposal", &proposal, with(func(n *nodeSnapshot) { n.state = graphstore.StateGone }), alice, model.NodeActRejected},
+		{"a person's accept", &proposal, with(func(n *nodeSnapshot) { n.state = graphstore.StateSettled }), alice, model.NodeActAccepted},
+		{"a new parent", &proposal, with(func(n *nodeSnapshot) { n.underKind, n.underID = graphstore.KindComment, "c-1" }), agent, model.NodeActMoved},
+		{"new words and a new parent", &proposal, with(func(n *nodeSnapshot) { n.text, n.underID = "Reads see writes.", "m-2" }), agent, model.NodeActEdited},
+		{"a change of fields or serves alone", &proposal, with(func(*nodeSnapshot) {}), agent, model.NodeActEdited},
+	} {
+		if got := nodeAct(tc.was, tc.now, tc.writer); got != tc.want {
+			t.Errorf("%s: act %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	settled := with(func(n *nodeSnapshot) { n.state = graphstore.StateSettled })
+	gone := with(func(n *nodeSnapshot) { n.state = graphstore.StateGone })
+	if got := nodeAct(&settled, with(func(*nodeSnapshot) {}), alice); got != model.NodeActProposed {
+		t.Errorf("an undo of an accept: act %q, want proposed", got)
+	}
+	if got := nodeAct(&gone, settled, alice); got != model.NodeActRestored {
+		t.Errorf("an undo of a delete: act %q, want restored", got)
 	}
 }
