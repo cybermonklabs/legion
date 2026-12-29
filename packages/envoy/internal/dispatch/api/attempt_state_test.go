@@ -45,7 +45,7 @@ func TestAReasonedCloseWhoseCommitIsRefusedAnswersOnlyWhatItStored(t *testing.T)
 		name    string
 		attempt int
 		ran     int
-		stored  int
+		stored  int64
 	}{
 		{"once", 1, 2, 1},
 		{"at each attempt", 0, 3, 0},
@@ -74,7 +74,7 @@ func TestAReasonedCloseWhoseCommitIsRefusedAnswersOnlyWhatItStored(t *testing.T)
 			} else if record := wantClosed(t, response, closeOutcomeClosed); record.RequestID != request {
 				t.Errorf("the close answered the record of request %s, want %s", record.RequestID, request)
 			}
-			for what, count := range map[string]int{
+			for what, count := range map[string]int64{
 				"closed issues": countRows(t, rig.database, `select count(*) from issues where key = $1 and status = 'done'`, child),
 				"close records": countRows(t, rig.database, `select count(*) from issue_close_requests
 					where issue_key = $1 and request_id::text = $2 and outcome = 'closed'`, child, request),

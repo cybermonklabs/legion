@@ -99,7 +99,7 @@ func TestALaunchRunsAgainOnlyWhenTheReadsItStartedEnded(t *testing.T) {
 			if ran := attempts(); response.Code != launch.status || len(ran) != launch.attempts || ran[0].CaseID == "" {
 				t.Errorf("the launch answered %d %s after the attempts %+v, want %d after %d", response.Code, response.Body.String(), ran, launch.status, launch.attempts)
 			}
-			bound := 0
+			bound := int64(0)
 			if launch.status == http.StatusOK {
 				bound = 1
 			}
