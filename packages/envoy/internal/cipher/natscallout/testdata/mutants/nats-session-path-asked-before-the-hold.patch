@@ -3,21 +3,22 @@
 # must fail: TestAPathIsAskedOnlyForASessionThatNothingElseRefuses/a_session_that_the_writer_hold_refuses
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -475,14 +475,17 @@
+@@ -493,7 +493,11 @@
  	if longest := now.Add(sessionLife); expires.After(longest) {
  		expires = longest
  	}
 -	decision, err := outsideTheHold(ctx, deps, Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires})
--	if err != nil {
 +	decision, err := onStoredPath(ctx, deps, valid, Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires})
 +	if err != nil {
 +		return Decision{}, err
 +	}
-+	if decision, err = outsideTheHold(ctx, deps, decision); err != nil {
++	decision, err = outsideTheHold(ctx, deps, decision)
+ 	if err != nil {
  		return Decision{}, err
  	}
- 	if refused := valid.refusal(deps.clock().Now()); refused != nil {
- 		return Decision{}, refused
+@@ -512,7 +516,7 @@
+ 			return Decision{}, refused
+ 		}
  	}
 -	return onStoredPath(ctx, deps, valid, decision)
 +	return decision, nil

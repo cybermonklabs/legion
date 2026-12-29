@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/accesswire"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/cipher/api"
@@ -1070,8 +1071,8 @@ type Config struct {
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE,
 	// BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL, BROKER_NATS_LEGION_PROJECTS,
 	// BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SERVER_NAMES, BROKER_NATS_SESSION_PROFILES,
-	// BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL: the NATS
-	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
+	// BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL,
+	// BROKER_NATS_ACCESS_LIST_KEYS: the NATS auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
 	// the hub's servers, comma separated, each refused at start, by its place in the list and
@@ -1260,6 +1261,11 @@ type Config struct {
 	// session on native or no install line, where new sessions get native and it is not offered to
 	// every session, and where session ids are named and native is not offered; with restore, only
 	// a value that is wrong on its own is refused.
+	// BROKER_NATS_ACCESS_LIST_KEYS lists Dispatch's P-256 public keys, each the standard base64 of
+	// its PKIX DER bytes, parted by commas or whitespace. During rotation list both public keys.
+	// It needs BROKER_PROJECT_ACCESS_URL, BROKER_PROJECT_ACCESS_TOKEN_FILE and the NATS auth
+	// service. Unset, no Dispatch access list is configured. Set, admission requires the applied
+	// signed list in the login database. A failed source read never disables that requirement.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
@@ -1494,6 +1500,7 @@ type NATSCallout struct {
 	SessionPaths                           NATSSessionPaths
 	LoginDatabaseURL                       string
 	LoginDatabaseIAM                       bool
+	AccessKeys                             *accesswire.Keys
 }
 
 func (n NATSCallout) Enabled() bool { return len(n.URLs) > 0 }
@@ -3337,6 +3344,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if err := loadNATSLoginDatabase(getenv, &cfg.NATS); err != nil {
+		return Config{}, err
+	}
+	if err := loadDispatchAccess(getenv, &cfg); err != nil {
 		return Config{}, err
 	}
 	if cfg.NATSHoldReaders, err = parseNATSHoldReaders(getenv("BROKER_NATS_HOLD_READERS"), cfg.Identity); err != nil {

@@ -5,9 +5,9 @@
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
 @@ -166,7 +166,7 @@
+ 		right := sessionpath.RightOf(ctx, answer, p.paths.Member)
+ 		login.Judge = right.Check
  	}
- 	_, notASession := ciphertoken.SessionCaller(answer)
- 	read, login := p.paths.Stored, sessionpath.LoginOf(answer)
 -	if asks == servedPath && notASession == nil {
 +	if asks == servedPath {
  		now := p.validityNow()

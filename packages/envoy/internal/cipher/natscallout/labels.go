@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/login/people/rights"
 )
 
 const labelKeyBytes = 32
@@ -35,7 +36,7 @@ type record struct{ kind, id string }
 // connection, which says nothing about whether one stands.
 func IsLabelKind(kind string) bool {
 	switch kind {
-	case "token", "credential", "signin", "registration", "binding", "person", "service", "pod", "path", "list":
+	case "token", "credential", "signin", "registration", "binding", "person", "service", "pod", "path", "list", "member":
 		return true
 	}
 	return false
@@ -67,7 +68,7 @@ func (d Deps) labelsWhereRead(records ...record) (labels []string, unread ReadRe
 	return labels, ""
 }
 
-func (d Deps) sessionLabels(answer oauthwire.Introspection, link string) ([]string, error) {
+func (d Deps) sessionLabels(answer oauthwire.Introspection, link string, member rights.Member) ([]string, error) {
 	holder, name, _ := strings.Cut(sessionpath.HolderOf(answer.Person, answer.Service), ":")
 	return d.labels(
 		record{"token", answer.Records.Request},
@@ -77,5 +78,6 @@ func (d Deps) sessionLabels(answer oauthwire.Introspection, link string) ([]stri
 		record{"binding", answer.Records.Binding},
 		record{holder, name},
 		record{"path", link},
+		record{"member", string(member)},
 	)
 }

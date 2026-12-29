@@ -7,8 +7,8 @@
  // connection, which says nothing about whether one stands.
  func IsLabelKind(kind string) bool {
  	switch kind {
--	case "token", "credential", "signin", "registration", "binding", "person", "service", "pod", "path", "list":
-+	case "token", "credential", "signin", "binding", "person", "service", "pod", "path", "list":
+-	case "token", "credential", "signin", "registration", "binding", "person", "service", "pod", "path", "list", "member":
++	case "token", "credential", "signin", "binding", "person", "service", "pod", "path", "list", "member":
  		return true
  	}
  	return false

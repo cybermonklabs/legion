@@ -9,6 +9,6 @@
  	}
 -	if admission.Path == sessionpath.Native && !admission.TwoSubscribes {
 +	if admission.Path == sessionpath.Native {
- 		held, err := holdList(ctx, deps, valid.answer, decision.Expires)
+ 		held, ends, err := holdList(ctx, deps, valid, admission.Access, decision.Expires)
  		if err != nil {
  			return Decision{}, err

@@ -10,7 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
-// Member is the membership word carried by verified authority. Unknown proves no membership loss.
+// Member is a person's kind as the sign-in classified it. Unknown is a session without a person, or a
+// person's login from before kinds were kept: it counts as a full member's, which alone is no loss.
 type Member string
 
 const (
@@ -36,11 +37,10 @@ var (
 // Subject carries already verified authority. Person includes a person represented by a machine;
 // Service identifies a personless session. SharedMachine restricts that session to public projects.
 // Granted alone gives project rights. Omitted contains verified issuer omissions used only for
-// request comparison. Colleague is independent evidence: neither an address nor MemberFull proves it.
+// request comparison. Member alone says who is a colleague: neither an address nor a granted key does.
 type Subject struct {
 	Person        string
 	Service       string
-	Colleague     bool
 	SharedMachine bool
 	Scope         string
 	ReadOnly      bool
@@ -88,7 +88,7 @@ func (v View) Check(s Subject) error {
 	if v.held(s) {
 		return ErrHeld
 	}
-	if s.Person != "" && s.Member == MemberFull && (!s.Colleague || v.limited(s)) {
+	if s.Member == MemberFull && v.limited(s) {
 		return ErrRenew
 	}
 	for _, key := range s.Granted {
@@ -99,11 +99,11 @@ func (v View) Check(s Subject) error {
 	return nil
 }
 
-// Dependent reports whether the authority ends with the contact to Dispatch: that of a person who is
-// limited or no colleague, and that over a project that is not public. A full member's sessions with
-// public projects alone go on, and so do a service's.
+// Dependent reports whether the authority ends with the contact to Dispatch: that of a limited person,
+// and that over a project that is not public. A full member's sessions with public projects alone go
+// on, and so do a service's.
 func (v View) Dependent(s Subject) bool {
-	if s.Person != "" && (!s.Colleague || v.limited(s)) {
+	if s.limited() || v.limited(s) {
 		return true
 	}
 	return slices.ContainsFunc(s.Granted, func(key string) bool {
@@ -134,6 +134,8 @@ func (s Subject) session() bool {
 	}
 }
 
+func (s Subject) limited() bool { return s.Person != "" && s.Member == MemberLimited }
+
 func (v View) held(s Subject) bool {
 	return s.Person != "" && slices.Contains(v.list.OnHold, fold.ASCII(s.Person))
 }
@@ -158,7 +160,7 @@ func (v View) sees(s Subject, key string) bool {
 	if s.SharedMachine && project.State != accesswire.Public {
 		return false
 	}
-	if s.Person != "" && !s.Colleague && project.State == accesswire.Public {
+	if s.limited() && project.State == accesswire.Public {
 		return slices.Contains(project.Named, fold.ASCII(identity))
 	}
 	return true
@@ -184,7 +186,7 @@ func (v View) Losses(after View, s Subject) Loss {
 	if after.held(s) && !v.held(s) {
 		return Loss{Hold: true}
 	}
-	loss := Loss{Membership: s.Member == MemberFull && s.Colleague && after.limited(s) && !v.limited(s)}
+	loss := Loss{Membership: !s.limited() && after.limited(s) && !v.limited(s)}
 	for _, key := range s.Granted {
 		if (v.projects == nil || v.sees(s, key)) && !after.sees(s, key) && !slices.Contains(loss.Projects, key) {
 			loss.Projects = append(loss.Projects, key)

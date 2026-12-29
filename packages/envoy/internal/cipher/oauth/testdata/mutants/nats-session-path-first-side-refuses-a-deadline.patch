@@ -4,7 +4,7 @@
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
 @@ -168,7 +168,7 @@
- 	read, login := p.paths.Stored, sessionpath.LoginOf(answer)
+ 	}
  	if asks == servedPath && notASession == nil {
  		now := p.validityNow()
 -		read, login.Refused = p.paths.Serves, ciphertoken.HubRefusal(withValidity(answer, now), now.Sub(asked)) != nil

@@ -5,11 +5,11 @@
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
 @@ -235,7 +235,7 @@
- 		}
+ 		refused := l.Refused || l.judgeAccess(now.access) != nil
  		kept := true
  		switch {
--		case path == "" && (l.Refused || l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
-+		case path == "" && (l.Refused || l.firstPath() != Legacy):
- 			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
+-		case path == "" && (refused || l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
++		case path == "" && (refused || l.firstPath() != Legacy):
+ 			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain, Refused: refused}, nil
  		case path == "":
  			path = Legacy
