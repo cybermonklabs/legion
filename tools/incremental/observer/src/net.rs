@@ -68,10 +68,12 @@ pub fn holders(tables: &Path, protocol: i32, at: SocketAddr) -> Result<Vec<u64>,
     // `[::]` is every address, those of IPv4 too, and `0.0.0.0` is each one of IPv4.
     let has = |one: IpAddr, other: IpAddr| one.is_unspecified() && (one.is_ipv6() || other.is_ipv4());
     let mut there = on_port(tables, protocol, at.port(), true)?;
-    there.retain(|one| {
-        let (one, other) = (one.address.ip(), at.ip());
-        one == other || has(one, other) || has(other, one)
-    });
+    let is_covered = |one: &Socket<SocketAddr>| one.address.ip() == at.ip() || has(one.address.ip(), at.ip());
+    there.retain(|one| is_covered(one) || has(at.ip(), one.address.ip()));
+    // Beside one that has a part of the address only, somebody else can have another part, and of TCP he need not be listed.
+    if protocol == IPPROTO_TCP && !there.iter().any(is_covered) {
+        there.clear();
+    }
     Ok(there.iter().map(|one| one.inode).collect())
 }
 

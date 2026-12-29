@@ -118,6 +118,10 @@ process, also of one of the work's, and of a group of processes is a gap: somebo
 | seccomp user notification | Linux 5.19 and later: this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
 | `ptrace` with the same filter | also an older Linux, and gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
 
+Of a stopped call the recorder sees what it asks for, and not what it gets. Only where the work asks for an address
+(`bind`, `listen`) it counts what the kernel gave, so that thread is traced until the call has ended, also under
+notification. Where the work itself traces the thread, that is a named gap.
+
 `src/filter.rs` is the list of calls that bring nothing in and pass without a stop. Every other call stops, **also one that
 no list here names**, so a call that the recorder does not know becomes a named gap and never passes unseen.
 

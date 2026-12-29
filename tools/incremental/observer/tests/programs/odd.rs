@@ -1102,6 +1102,134 @@ pub fn main() {
             println!("{:?}", std::os::unix::net::UnixStream::connect(path).map(drop));
         },
         "bind" => println!("{:?}", std::net::TcpListener::bind(s(1)).map(drop)),
+        // One server after the other on one port, while a signal comes all the time.
+        "bind-often" => unsafe {
+            extern "C" fn nothing(_: i32) {}
+            let mut action: sigaction = std::mem::zeroed();
+            action.sa_sigaction = nothing as extern "C" fn(i32) as usize;
+            action.sa_flags = if s(3) == "again" { SA_RESTART } else { 0 };
+            sigaction(SIGALRM, &raw const action, std::ptr::null_mut());
+            let often = timeval { tv_sec: 0, tv_usec: 2000 };
+            let often = itimerval { it_interval: often, it_value: often };
+            syscall(SYS_setitimer, ITIMER_REAL, &raw const often, 0);
+            let at: std::net::SocketAddrV4 = s(1).parse().unwrap();
+            let mut to: sockaddr_in = std::mem::zeroed();
+            (to.sin_family, to.sin_port) = (AF_INET as _, at.port().to_be());
+            to.sin_addr.s_addr = u32::from_ne_bytes(at.ip().octets());
+            let mut refused = std::collections::BTreeMap::new();
+            for _ in 0..s(2).parse().unwrap() {
+                let one = std::os::fd::OwnedFd::from_raw_fd(socket(AF_INET, SOCK_STREAM, 0));
+                if bind(one.as_raw_fd(), (&raw const to).cast(), size_of::<sockaddr_in>() as _) != 0 {
+                    *refused.entry(std::io::Error::last_os_error().raw_os_error()).or_insert(0) += 1;
+                }
+            }
+            println!("refused: {refused:?}");
+        },
+        // A handler without SA_RESTART comes at one moment or another, and then or before it asks for the address.
+        "bind-handled" => {
+            let handles = || unsafe {
+                extern "C" fn nothing(_: i32) {}
+                let mut action: sigaction = std::mem::zeroed();
+                action.sa_sigaction = nothing as extern "C" fn(i32) as usize;
+                assert_eq!(sigaction(SIGUSR1, &raw const action, std::ptr::null_mut()), 0);
+            };
+            let at = s(2).to_owned();
+            let asks = move || println!("{:?}", std::net::TcpListener::bind(&at).map(drop));
+            match s(1) {
+                "before" => {
+                    handles();
+                    asks();
+                }
+                "after" => {
+                    asks();
+                    handles();
+                    asks();
+                }
+                "in a new thread" => {
+                    handles();
+                    std::thread::spawn(asks).join().unwrap();
+                }
+                "in an old thread" => {
+                    let (go, goes) = std::sync::mpsc::channel();
+                    let old = std::thread::spawn(move || {
+                        goes.recv().unwrap();
+                        asks();
+                    });
+                    handles();
+                    go.send(()).unwrap();
+                    old.join().unwrap();
+                }
+                "in a child" => unsafe {
+                    handles();
+                    let child = fork();
+                    if child == 0 {
+                        asks();
+                        _exit(0);
+                    }
+                    waitpid(child, std::ptr::null_mut(), 0);
+                },
+                "meanwhile" => {
+                    let old = std::thread::spawn(move || (0..400).for_each(|_| asks()));
+                    std::thread::sleep(std::time::Duration::from_micros(s(3).parse().unwrap()));
+                    handles();
+                    while !old.is_finished() {
+                        unsafe { pthread_kill(std::os::unix::thread::JoinHandleExt::as_pthread_t(&old), SIGUSR1) };
+                        std::thread::sleep(std::time::Duration::from_micros(300));
+                    }
+                    old.join().unwrap();
+                }
+                how => panic!("{how}"),
+            }
+        }
+        // It has the address, and so has somebody else who listens before it does.
+        "listen-late" => unsafe {
+            let (one, on) = (socket(AF_INET, SOCK_STREAM, 0), 1);
+            setsockopt(one, SOL_SOCKET, SO_REUSEADDR, (&raw const on).cast(), 4);
+            let mut at: sockaddr_in = std::mem::zeroed();
+            (at.sin_family, at.sin_port) = (AF_INET as _, s(1).parse::<u16>().unwrap().to_be());
+            at.sin_addr.s_addr = u32::from_ne_bytes([127, 0, 0, 1]);
+            must(bind(one, (&raw const at).cast(), size_of::<sockaddr_in>() as _) as _, "bind");
+            std::fs::write("bound", "").unwrap();
+            while !std::path::Path::new("listens").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            println!("{} {}", listen(one, 1), std::io::Error::last_os_error());
+        },
+        // Its own child asks for the address, and it traces that one.
+        "bind-traced" => unsafe {
+            let (mut ready, mut go) = ([0; 2], [0; 2]);
+            assert_eq!((pipe(ready.as_mut_ptr()), pipe(go.as_mut_ptr())), (0, 0));
+            let child = fork();
+            if child == 0 {
+                write(ready[1], c"r".as_ptr().cast(), 1);
+                read(go[0], ready.as_mut_ptr().cast(), 1);
+                println!("{:?}", std::net::TcpListener::bind(s(1)).map(drop));
+                _exit(0);
+            }
+            read(ready[0], ready.as_mut_ptr().cast(), 1);
+            println!("traced: {}", ptrace(PTRACE_SEIZE, child, 0, 0) == 0);
+            write(go[1], c"g".as_ptr().cast(), 1);
+            waitpid(child, std::ptr::null_mut(), 0);
+        },
+        // It has the first address itself, and asks for the second one.
+        "bind-twice" => {
+            let _held = std::net::TcpListener::bind(s(1)).unwrap();
+            println!("{:?}", std::net::TcpListener::bind(s(2)).map(drop));
+        }
+        "bind-twice-udp" => {
+            let _held = std::net::UdpSocket::bind(s(1)).unwrap();
+            println!("{:?}", std::net::UdpSocket::bind(s(2)).map(drop));
+        }
+        // Two sockets that share a port, both before one listens.
+        "bind-shared" => unsafe {
+            let mut at: sockaddr_in = std::mem::zeroed();
+            (at.sin_family, at.sin_port) = (AF_INET as _, s(1).parse::<u16>().unwrap().to_be());
+            for _ in 0..2 {
+                let (one, on) = (socket(AF_INET, SOCK_STREAM, 0), 1);
+                setsockopt(one, SOL_SOCKET, SO_REUSEPORT, (&raw const on).cast(), 4);
+                println!("Ok {}", must(bind(one, (&raw const at).cast(), size_of::<sockaddr_in>() as _) as _, "bind"));
+            }
+        },
         "bind-udp" => println!("{:?}", std::net::UdpSocket::bind(s(1)).map(drop)),
         // `-again`: its own server there has closed before, and whoever has the address now is a stranger.
         "again" => {
