@@ -321,14 +321,40 @@ func (s *Store) PairedWith(principal string) []string {
 // lapses in time, but not a hold of a session a live actor binding holds: the binding's
 // registration made that hold, and a replica whose settings do not name the actor pilot, during a
 // rollout of those settings, must not shorten it.
+//
+// It is one read-committed transaction of its own, so a ctx already carrying a transaction is
+// refused; no caller passes one. Its first statement locks those other holds, in session order,
+// and so waits for a registration that holds the lock of one to commit. Its next statement takes
+// a new snapshot, which includes the binding that registration committed, and gives an expiry
+// only to the holds it locked. One statement would read the bindings from a snapshot taken before
+// that wait: PostgreSQL rechecks the updated row after the wait, but no other table. A
+// registration that locks a hold after the first statement waits for this transaction, then holds
+// the name with no expiry again.
 func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string) (map[string]string, error) {
+	if _, joined := TxFrom(ctx); joined {
+		return nil, errors.New("reserve the session names the configuration fixes: the pass opens a read-committed transaction of its own, and the context already carries one")
+	}
 	sessions, principals := make([]string, 0, len(reserved)), make([]string, 0, len(reserved))
 	for session, principal := range reserved {
 		sessions, principals = append(sessions, session), append(principals, principal)
 	}
-	rows, err := s.db(ctx).Query(ctx, `with released as (
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, fmt.Errorf("reserve the session names the configuration fixes: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := tx.Query(ctx, `select session from oauth_session_bindings
+		where expires_at = `+heldByConfiguration+` and session <> all($1) order by session for update`, sessions)
+	if err != nil {
+		return nil, fmt.Errorf("reserve the session names the configuration fixes: lock the other holds: %w", err)
+	}
+	locked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("reserve the session names the configuration fixes: lock the other holds: %w", err)
+	}
+	rows, err = tx.Query(ctx, `with released as (
 			update oauth_session_bindings set expires_at = $3
-			where expires_at = `+heldByConfiguration+` and session <> all($1)
+			where session = any($4)
 				and not exists (select 1 from oauth_actor_bindings actor
 					where actor.session = oauth_session_bindings.session and actor.ended_at is null)
 		), held as (
@@ -340,21 +366,24 @@ func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string)
 		)
 		select session, principal from oauth_session_bindings
 		where session = any($1) and session not in (select session from held)`,
-		sessions, principals, time.Now().Add(SessionRetention))
+		sessions, principals, time.Now().Add(SessionRetention), locked)
 	if err != nil {
 		return nil, fmt.Errorf("reserve the session names the configuration fixes: %w", err)
 	}
-	defer rows.Close()
-	left := map[string]string{}
-	for rows.Next() {
-		var session, holder string
-		if err := rows.Scan(&session, &holder); err != nil {
-			return nil, fmt.Errorf("reserve the session names the configuration fixes: %w", err)
-		}
-		left[session] = holder
-	}
-	if err := rows.Err(); err != nil {
+	pairs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var pair [2]string
+		err := row.Scan(&pair[0], &pair[1])
+		return pair, err
+	})
+	if err != nil {
 		return nil, fmt.Errorf("reserve the session names the configuration fixes: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("reserve the session names the configuration fixes: %w", err)
+	}
+	left := make(map[string]string, len(pairs))
+	for _, pair := range pairs {
+		left[pair[0]] = pair[1]
 	}
 	return left, nil
 }
