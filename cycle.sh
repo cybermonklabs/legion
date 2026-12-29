@@ -75,7 +75,7 @@ answers() { local c; serve exact ${1:-exact} 18204 || return 1; rm -f $O/$T-equa
   python3 $L/equal.py $L/old-pairs.json $O/$T-equal.jsonl 2>&1 | say $T-equal; [ ${PIPESTATUS[0]} = 0 ]; }  # the old database's 368 answers to searches of real words, with the documents in
 alike() { python3 $L/replay.py oracle $O/$T-exact-$1.jsonl $O/$T-exact-$2.jsonl 2>&1 | sed "s/as main made exact/with $3 as without/" | say $T-$2; [ ${PIPESTATUS[0]} = 0 ] || return 1; emit $O/$T-exact-$1.jsonl $O/$T-exact-$2.jsonl; }
 fill() { REACH_SCALE=$REACH python3 $L/plant4.py fill "$(dsn)" $RP $O/planted-$N-f$F.json $F $L 2>&1 | say $T-fill; return ${PIPESTATUS[0]}; }
-do_load() { local try c; plans; export Z_RAISE=$O/raise-$N-f$F.json; [ $F != 0 ] || { echo "PROVES NOTHING: this kit measures a numbered fixture alone"; return 1; }
+do_load() { local try c; plans; export Z_RAISE=$O/raise-$N-f$F.json; [[ $F =~ ^[1-9]$ ]] || { echo "PROVES NOTHING: a fixture has a number of one digit, since the planted words hold it and the longest question leaves no room for two"; return 1; }
   if [ "$(cat $S/fixture 2>/dev/null)" != "$F" ]; then echo "NAMED FIXTURE $F of $N begins $(date -u +%T): what was measured before it is of another epoch"
     [ $N != Rs ] || { psql "$(dsn)" -XAtq -v ON_ERROR_STOP=1 -f $L/unfill.sql 2>&1 | say $T-fixture; [ ${PIPESTATUS[0]} = 0 ] || return 1; }
     serve rank rank 18203 Z_NO_QUERIES=1 || return 1; python3 $L/fixture.py "$(dsn)" 18203 $SCALE 2>&1 | say $T-fixture; c=${PIPESTATUS[0]}; down; [ $c = 0 ] || return 1
