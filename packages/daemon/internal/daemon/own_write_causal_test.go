@@ -654,11 +654,14 @@ func exploreStatusOrders(t *testing.T) {
 		t.Fatalf("the matrix holds %d rows, want this part's share of every pair of the 5 outcomes: %d", len(rows), part.rows)
 	}
 	var schedules, resets, routes, checks atomic.Int64
+	// One row runs its schedules one after another, and each schedule gives its
+	// fixture back before the next takes one, so a part needs no more fixtures
+	// than it has rows.
 	count := 2
 	if askers[1] == claim.RoleArchitect {
 		count = 4
 	}
-	fixtures := make(chan *causalRig, count)
+	fixtures := make(chan *causalRig, min(count, len(rows)))
 	for range cap(fixtures) {
 		fixtures <- newCausalFixture(t)
 	}
