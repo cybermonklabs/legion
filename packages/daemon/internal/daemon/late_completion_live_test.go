@@ -61,6 +61,7 @@ const lateCompletionAnswered = "api: handoff completion answered"
 const lateReply = "Standing by for the daemon's next task: the legion tool has answered."
 
 const (
+	lateImplementerEntry  = "take up the implementing work the release before left"
 	lateImplementerRepeat = "report the implementing completion again"
 	lateTesterRepeat      = "report the testing completion again"
 )
@@ -329,7 +330,11 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 	r.serveGitHub()
 
-	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm("Phase: implementing.", r.implementation(), true)
+	implementerMarker := "Phase: implementing."
+	if inputs == nil {
+		implementerMarker = lateImplementerEntry
+	}
+	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm(implementerMarker, r.implementation(), true)
 	testerMarker := handoffReportMarker
 	if inputs != nil {
 		testerMarker = "Phase: testing."
@@ -512,7 +517,7 @@ func (r *lateCompletionLive) implementerCompletes() {
 	implementer := r.token(claim.RoleImplementer)
 	call := r.implementerCall
 	if r.twoTreeInputs == nil {
-		r.retainedClaimIsGivenItsTask(implementer, 40*time.Second)
+		r.deliverTheEntrysWork(implementer)
 	}
 	held := r.heldTurn(claim.RoleImplementer, phase.Implementing, call)
 	if r.twoTreeInputs == nil {

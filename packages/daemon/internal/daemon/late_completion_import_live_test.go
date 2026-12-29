@@ -271,41 +271,36 @@ func ompSessionsUnder(t *testing.T, agent string) []string {
 	return found
 }
 
-func (r *lateCompletionLive) retainedClaimIsGivenItsTask(token claim.Token, bound time.Duration) {
+func (r *lateCompletionLive) retainedClaimStanding(token claim.Token) string {
 	t := r.t
 	t.Helper()
-	ctx, deadline, seen := context.Background(), time.Now().Add(bound), ""
-	for {
-		var state, deliveries, launches string
-		var given, served int64
-		if err := r.st.Pool().QueryRow(ctx, `select c.state, c.given_entry, c.served_entry,
-			coalesce((select count(*)::text || ' queued, entries ' || coalesce(string_agg(d.entry::text, ','), '-') ||
-				', confirmed ' || coalesce(string_agg(case when d.confirmed_at is null then 'no' else 'yes' end, ','), '-')
-				from pending_task_deliveries d where d.claim_token = c.token), '0 queued'),
-			coalesce((select string_agg('launch ' || l.launch || ' generation ' || l.process_generation ||
-				' ended ' || coalesce(l.ended_at::text, 'no'), '; ')
-				from task_agent_launches l where l.claim_token = c.token), 'none')
-			from claims c where c.token = $1`, string(token)).Scan(&state, &given, &served, &deliveries, &launches); err != nil {
-			t.Fatalf("read the claim %s of %s: %v", token, r.key, err)
-		}
-		seen = fmt.Sprintf("state %s, given entry %d, served entry %d, deliveries %s, launches %s",
-			state, given, served, deliveries, launches)
-		if !strings.HasPrefix(deliveries, "0 queued") {
-			r.note("the daemon gave %s its task: %s", token, seen)
-			return
-		}
-		if time.Now().After(deadline) {
-			var entry int64
-			var task, place string
-			if err := r.st.Pool().QueryRow(ctx, `select entry, step_task, step_place::text from phases
-				where issue = $1 and role = 'implementer'`, r.key).Scan(&entry, &task, &place); err != nil {
-				t.Fatalf("read the implementer's phases row of %s: %v", r.key, err)
-			}
-			t.Fatalf("the daemon gave %s no task in %s: %s; its phases row stands at entry %d, task %s, step %s; Dispatch holds %+v",
-				token, bound, seen, entry, task, place, r.workflowView())
-		}
-		time.Sleep(time.Second)
+	var state, deliveries, launches string
+	var given, served int64
+	if err := r.st.Pool().QueryRow(context.Background(), `select c.state, c.given_entry, c.served_entry,
+		coalesce((select count(*)::text || ' queued, entries ' || coalesce(string_agg(d.entry::text, ','), '-') ||
+			', confirmed ' || coalesce(string_agg(case when d.confirmed_at is null then 'no' else 'yes' end, ','), '-')
+			from pending_task_deliveries d where d.claim_token = c.token), '0 queued'),
+		coalesce((select string_agg('launch ' || l.launch || ' generation ' || l.process_generation ||
+			' ended ' || coalesce(l.ended_at::text, 'no'), '; ')
+			from task_agent_launches l where l.claim_token = c.token), 'none')
+		from claims c where c.token = $1`, string(token)).Scan(&state, &given, &served, &deliveries, &launches); err != nil {
+		t.Fatalf("read the claim %s of %s: %v", token, r.key, err)
 	}
+	return fmt.Sprintf("state %s, given entry %d, served entry %d, deliveries %s, launches %s",
+		state, given, served, deliveries, launches)
+}
+
+func (r *lateCompletionLive) deliverTheEntrysWork(token claim.Token) {
+	t := r.t
+	t.Helper()
+	r.await("the retained implementer's pane to hold no work", time.Minute, func() bool {
+		held := r.claim(token)
+		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
+	})
+	r.note("the claim the upgrade imported stands: %s", r.retainedClaimStanding(token))
+	task := lateRepeatTask(lateImplementerEntry)
+	r.note("legion claims deliver --claim %s --task %q:\n%s", token, task,
+		indentOutput(r.legionClaims("deliver", "--claim", string(token), "--task", task)))
 }
 
 func (r *lateCompletionLive) retainedLaunchOf(held api.OperatorClaim) retainedLaunch {
