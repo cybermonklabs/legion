@@ -81,9 +81,9 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_INTERVAL"))))
 	}
-	if boot.OutboxHoldTTL > outbox.PublisherHoldTTL {
-		problems.invalid(outboxHoldTTLSetting, fmt.Errorf("%s=%q (expected at most %s: a test shortens the outbox's publisher hold and never lengthens it)",
-			outboxHoldTTLSetting, strings.TrimSpace(env.get(outboxHoldTTLSetting)), outbox.PublisherHoldTTL))
+	if ttl := boot.OutboxHoldTTL; ttl != 0 && (ttl < outboxHoldTTLFloor || ttl > outbox.PublisherHoldTTL) {
+		problems.invalid(outboxHoldTTLSetting, fmt.Errorf("%s=%q (expected from %s to %s: a test shortens the outbox's publisher hold, never lengthens it, and leaves each renewal time for a database round trip)",
+			outboxHoldTTLSetting, strings.TrimSpace(env.get(outboxHoldTTLSetting)), outboxHoldTTLFloor, outbox.PublisherHoldTTL))
 	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")); raw != "" {
 		if !boot.TestHooksEnabled {
@@ -185,6 +185,11 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 // outboxHoldTTLSetting shortens a test process's outbox publisher hold (outbox.Deps.HoldTTL), so a
 // standby takes over a killed holder's hold sooner than a deployment's 6 s.
 const outboxHoldTTLSetting = "DISPATCH_TEST_OUTBOX_HOLD_TTL"
+
+// outboxHoldTTLFloor is the shortest hold outboxHoldTTLSetting takes. The hold renews every sixth of
+// it and is lost two thirds of it after its last confirmed renewal (outbox.HoldOptions), so a value
+// far below it leaves a renewal no time for a database round trip, and under 6ns no renewal at all.
+const outboxHoldTTLFloor = time.Second
 
 const oidcDiscoveryRetryBound = time.Second
 

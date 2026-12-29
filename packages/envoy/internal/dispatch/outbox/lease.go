@@ -137,7 +137,8 @@ type Outbox struct {
 	// A test can replace it before taking the hold or starting Run.
 	holdClock clock.Clock
 	// holdOptions is the publisher hold this outbox takes and renews: HoldOptions(Deps.HoldTTL),
-	// fixed by New. The line that reports a take names them (publish).
+	// fixed by New. The line that reports a take names the TTL, renewal and margin the taken hold
+	// itself runs on (duty.Hold.Options), so it shows what reached duty.TryHold (publish).
 	holdOptions duty.HoldOptions
 	// instance names this process in the hold's row and in every log line about the hold and its
 	// batches; token is the hold's token, the host and process id.
@@ -572,9 +573,10 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	started := o.holdTime().Now()
 	o.hold.Store(hold)
+	ttl, renew, margin := hold.Options()
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
 		"started", started.Format(time.RFC3339Nano),
-		"ttl", o.holdOptions.TTL.String(), "renew", o.holdOptions.Renew.String(), "margin", o.holdOptions.Margin.String())
+		"ttl", ttl.String(), "renew", renew.String(), "margin", margin.String())
 	// The intent pass and the renewal of the claims it holds run beside the loop below, under
 	// this hold, and are stopped and waited for before it goes back (startIntentWork). passLost
 	// is closed by a pass whose fence was refused: the hold is another's, and the loop gives it up.

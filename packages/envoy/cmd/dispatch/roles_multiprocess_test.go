@@ -908,7 +908,8 @@ const outboxPublisherHold = "dispatch-outbox"
 // hold the outbox's publisher hold for workerDiesHoldTTL (DISPATCH_TEST_OUTBOX_HOLD_TTL), not a
 // deployment's 6 s, so D takes it over about workerDiesHoldTTL after the kill, and the polls end
 // workerDiesAfterKill after it, rather than waiting out a deployment's hold.
-// TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow keeps the deployment's hold and its 10 s takeover.
+// TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne keeps the deployment's hold and its 10 s
+// takeover.
 // Each window is at least four times the longest sequence it holds under packed load: before the
 // kill, the slowest poll; after it, the kill to D's event reaching its subscriber.
 const (

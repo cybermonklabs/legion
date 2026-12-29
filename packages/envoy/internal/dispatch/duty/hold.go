@@ -236,6 +236,12 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 // write this hold did not make, or Release was called. It is never reopened.
 func (h *Hold) Lost() <-chan struct{} { return h.lost }
 
+// Options is the TTL, renewal period and margin the hold was taken with and renews by, as TryHold
+// was given them, so a line that reports the take names the timing the hold runs on.
+func (h *Hold) Options() (ttl, renew, margin time.Duration) {
+	return h.opts.TTL, h.opts.Renew, h.opts.Margin
+}
+
 // Deadline is the current loss deadline: the send time of the last confirmed renewal (or the
 // take), plus TTL - Margin, or the moment Lost closed if that came first, read on the hold's clock
 // (HoldOptions.Clock). On the real clock it carries the monotonic reading, so a check of the hold's

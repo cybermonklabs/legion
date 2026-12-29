@@ -416,6 +416,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			"":   production,
 			"6s": production,
 			"3s": {TTL: 3 * time.Second, Renew: 500 * time.Millisecond, Margin: time.Second},
+			"1s": {TTL: time.Second, Renew: time.Second / 6, Margin: time.Second / 3},
 		} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: raw})
 			if got := outbox.HoldOptions(withOutboxHold(outbox.Deps{}, boot).HoldTTL); got != want {
@@ -426,8 +427,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
 				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "6001ms"},
-			fmt.Sprintf("%s=%q (expected at most 6s", name, "6001ms"))
+		for _, outside := range []string{"999ms", "6001ms"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: outside},
+				fmt.Sprintf("%s=%q (expected from 1s to 6s", name, outside))
+		}
 		refusedWith(t, map[string]string{name: "3s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD": func(t *testing.T) {

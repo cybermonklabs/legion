@@ -2,9 +2,9 @@ kind: Added
 body: |-
   `DISPATCH_TEST_OUTBOX_HOLD_TTL` shortens how long a test process's outbox publisher hold lasts after
   each renewal, in place of 6 seconds, with its renewal period and loss margin scaled alike. A value
-  above 6 seconds is refused. It is test-only: it needs `DISPATCH_TEST_HOOKS=1`, and a deployment never
-  sets it, so a deployment keeps the 6-second hold. The line that reports a take of the hold now names
-  its TTL, renewal period and margin.
+  below 1 second or above 6 seconds is refused. It is test-only: it needs `DISPATCH_TEST_HOOKS=1`, and
+  a deployment never sets it, so a deployment keeps the 6-second hold. The line that reports a take of
+  the hold now names the TTL, renewal period and margin the hold runs on.
 time: 2026-12-29T07:06:51Z
 custom:
     Issue: INFRA-9347
