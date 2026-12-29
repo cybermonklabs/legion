@@ -106,17 +106,22 @@ export async function retriedInTheOtherMode(session: RetrySession): Promise<void
 export async function piRetriedInTheOtherMode(scenarios: PiScenarios, dir: string): Promise<void> {
   const host = scenarios.pi(dir);
   await host.start();
-  await retriedInTheOtherMode({
-    relay: scenarios.relay,
-    id: host.id,
-    dir,
-    tag: piTag,
-    async works() {
-      const { busy } = await scenarios.busyTurn(host);
-      return () => scenarios.model.release(busy);
-    },
-    rows: async (words) => (await scenarios.rows(host, words)).map(rowText),
-    restart: () => scenarios.restart(host),
-    capture: (label) => host.capture(label),
-  });
+  const unwatch = scenarios.relay.watchTurns(host.id);
+  try {
+    await retriedInTheOtherMode({
+      relay: scenarios.relay,
+      id: host.id,
+      dir,
+      tag: piTag,
+      async works() {
+        const { busy } = await scenarios.busyTurn(host);
+        return () => scenarios.model.release(busy);
+      },
+      rows: async (words) => (await scenarios.rows(host, words)).map(rowText),
+      restart: () => scenarios.restart(host),
+      capture: (label) => host.capture(label),
+    });
+  } finally {
+    unwatch();
+  }
 }
