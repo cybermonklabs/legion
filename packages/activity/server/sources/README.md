@@ -45,7 +45,10 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   When the last try fails that way, the reader throws `StoreUnavailableError`, which a request answers with 503 `unavailable` and `Retry-After: 2`; the error's `cause` keeps the store's own failure.
   A refusal on one session, a partial response, or another error fails the refresh and keeps the last good generation.
   The reader asks the store to send an answer only after its query ends (`wait_end_of_query`), so a query that fails after many rows answers with an error status before any row, and the login throws on every overflow, so the store never returns part of an answer as a success.
-  A response that ends with fewer rows than the server counted for it (`result_rows` in `X-ClickHouse-Summary`) fails as `StoreIncompleteError`; so does exception text at the end of a body, which is not a row, and a connection that closes before its last chunk.
+  An answer counts as whole only when its rows match the server's count of them (`result_rows` in `X-ClickHouse-Summary`), which ClickHouse 26.8 sends with each answer, empty or not, and which `wait_end_of_query` makes final before any row.
+  An answer without a readable count fails as `StoreIncompleteError` before it gives any row, and one with fewer or more rows than its count fails the same way after its rows.
+  Exception text at the end of a body, which is not a row, fails as invalid JSON, and a connection that closes before its last chunk fails too.
+  The reader does not try an answer without a count, or with the wrong count, again; a recovery read defers its sessions for either, as it does on other transport failures.
   Transcript spans use the newest retained metadata from a committed batch, not membership lifetimes.
   The writer joins each session's transcript span, activity points and counted intervals into the observed span that places the session in time.
 - Markers use Dispatch receipts, recorded stage visits, pull request milestones and native compactions.

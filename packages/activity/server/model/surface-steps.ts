@@ -1,5 +1,11 @@
 import { type Database, SQLiteError } from "bun:sqlite";
-import { StoreResponseError, StoreUnavailableError } from "../sources/store";
+import {
+  recoveryFailureSummary,
+  StoreAnswerError,
+  StoreIncompleteError,
+  StoreResponseError,
+  StoreUnavailableError,
+} from "../sources/store";
 import type { ReadCut } from "../sources/types";
 
 export type WriteGeneration = (db: Database, generation: string) => undefined;
@@ -25,7 +31,7 @@ export interface SurfacePreparation {
   completeFrom: number | null;
   /** The `observedAt` of the first refresh that failed since the last kept write. */
   failedAt: number | null;
-  /** Plain words for the last failure. */
+  /** The last failure as plain words, or as the owning surface's encoded receipt. */
   reason: string | null;
   /** A stalled history fill's last error, separate from the foreground refresh. */
   historyError?: string;
@@ -58,6 +64,8 @@ export interface RefreshStep {
     signal: AbortSignal,
     context: SurfaceStepContext
   ): Promise<WriteGeneration | PartialWrite>;
+  /** Encodes a shared preparation or write deadline in the surface's failure receipt. */
+  timeoutReceipt?(reason: string): SurfacePreparationError;
   /**
    * Extends a partial checkpoint during the writer's wait using the published cut.
    * Pass `signal` to each short read and let an abort throw.
@@ -83,6 +91,7 @@ export const surfaceStepBudgetMs = 60_000;
 /** Plain words for why a read failed. */
 export function readFailureCause(error: unknown) {
   if (error instanceof StoreUnavailableError) return "the store did not answer";
+  if (error instanceof StoreIncompleteError) return `the store's ${recoveryFailureSummary(error)}`;
   if (error instanceof StoreResponseError) {
     if (error.clickHouseCode === 241)
       return "the store refused the read because it ran out of memory (ClickHouse 241)";
@@ -90,7 +99,10 @@ export function readFailureCause(error: unknown) {
       ? `the store refused the read (HTTP ${error.status})`
       : `the store refused the read (ClickHouse ${error.clickHouseCode})`;
   }
-  if (error instanceof Error && error.message.startsWith("The activity store returned"))
+  if (
+    error instanceof StoreAnswerError ||
+    (error instanceof Error && error.message.startsWith("The activity store returned"))
+  )
     return "the store's answer could not be read";
   return "the read failed";
 }
@@ -98,8 +110,24 @@ export function readFailureCause(error: unknown) {
 /** A step's result the core cannot use, such as a checkpoint that is not a whole millisecond. */
 class StepResultError extends Error {}
 
+/** A surface's safe explanation and the value to keep with the last good preparation. */
+export class SurfacePreparationError extends Error {
+  constructor(
+    reason: string,
+    readonly receipt: string = reason
+  ) {
+    super(reason);
+  }
+}
+
 const tookTooLong = (budgetMs: number) =>
   `its refresh took longer than ${budgetMs < 1_000 ? `${budgetMs} ms` : `${Math.round(budgetMs / 1_000)} s`}`;
+
+function timedOut(steps: readonly RefreshStep[], budgetMs: number): SurfacePreparationError {
+  const reason = tookTooLong(budgetMs);
+  const owner = steps.find((step) => step.timeoutReceipt !== undefined);
+  return owner?.timeoutReceipt?.(reason) ?? new SurfacePreparationError(reason);
+}
 
 export function surfacePreparation(db: Database, surface: string): SurfacePreparation | null {
   const preparation = db
@@ -212,13 +240,20 @@ export async function prepareSurfaces(
           };
         } catch (error) {
           signal.throwIfAborted();
-          const reason = budget.aborted
-            ? tookTooLong(budgetMs)
-            : error instanceof StepResultError
-              ? error.message
-              : `its refresh failed: ${readFailureCause(error)}`;
-          console.error(`Activity could not prepare the ${surface} surface: ${reason}.`, error);
-          return { surface, steps: list, reason };
+          const failure = budget.aborted
+            ? timedOut(list, budgetMs)
+            : error instanceof SurfacePreparationError
+              ? error
+              : new SurfacePreparationError(
+                  error instanceof StepResultError
+                    ? error.message
+                    : `its refresh failed: ${readFailureCause(error)}`
+                );
+          console.error(
+            `Activity could not prepare the ${surface} surface: ${failure.message}.`,
+            error
+          );
+          return { surface, steps: list, reason: failure.receipt };
         }
       })
     );
@@ -258,7 +293,7 @@ export function writeSurfaces(
         if (write(db, generation) !== undefined)
           throw new Error("A refresh step must write synchronously.");
       if (item.preparedMs + (performance.now() - started) > budgetMs)
-        reason = tookTooLong(budgetMs);
+        reason = timedOut(item.steps, budgetMs).receipt;
       // The state is written in the savepoint too, so a failure here also rolls the write back.
       else {
         keep.run(item.surface, generation, observedAt, item.completeFrom);

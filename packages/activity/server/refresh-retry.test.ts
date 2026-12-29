@@ -10,6 +10,7 @@ import { startReadPool } from "./read-pool";
 import { childEnvironment } from "./service.fixture";
 import { createSources } from "./sources";
 import { createReader } from "./sources/store";
+import { storeAnswer } from "./sources/store.fixture";
 import { registerSurfaces } from "./surface-registry";
 import * as timeline from "./surfaces/timeline";
 
@@ -25,7 +26,7 @@ function restartingStore() {
     port: 0,
     fetch() {
       requests++;
-      return requests === 1 ? new Response("", { status: 503 }) : new Response("");
+      return requests === 1 ? new Response("", { status: 503 }) : storeAnswer("");
     },
   });
   return { server, requests: () => requests };

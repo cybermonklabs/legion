@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fixtureQuery, overviewFixture } from "../../../../server/surfaces/overview/claims-fixture";
 import type { Selection } from "../../../../shared/contract";
@@ -9,23 +9,28 @@ const reads: URL[] = [];
 const { render, waitFor } = await registerDom("http://activity.test/");
 // React DOM checks for a document when it loads, so the surface loads after the registration.
 const surface = (await import("./index")).default;
-// The DOM registration installs its own globals, so the stub goes in after it. The surface's
-// reads go to the fixture's handler, so the test sees the request the page makes.
 const realFetch = globalThis.fetch;
-globalThis.fetch = (async (input: RequestInfo | URL) => {
-  const url = new URL(typeof input === "string" ? input : input.toString(), "http://activity.test");
-  reads.push(url);
-  const query = Object.fromEntries(url.searchParams);
-  const { status, body } = await f.get(url.pathname, query);
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}) as typeof fetch;
-afterAll(() => {
-  globalThis.fetch = realFetch;
-  f.close();
+beforeEach(() => {
+  reads.length = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(
+      typeof input === "string" ? input : input.toString(),
+      "http://activity.test"
+    );
+    reads.push(url);
+    const query = Object.fromEntries(url.searchParams);
+    const { status, body } = await f.get(url.pathname, query);
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
 });
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  client.clear();
+});
+afterAll(() => f.close());
 
 const selection: Selection = {
   scope: { kind: "roots", roots: [fixtureQuery.root] },

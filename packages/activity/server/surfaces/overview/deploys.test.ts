@@ -3,7 +3,10 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import {
+  versionControlEnvironment,
+  versionControlIdentity,
+} from "@legion/test-fixtures/version-control-environment";
 import { migrate } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
@@ -47,34 +50,62 @@ type Built = {
 async function build(root: string, repository: string, folders: readonly string[]): Promise<Built> {
   const env = { ...process.env, ...versionControlEnvironment(join(root, "home")) };
   const git = systemGit(env);
-  const work = join(root, repository.replace("/", "-"));
-  const run = async (...args: string[]) => {
-    const result = await git(["-C", work, ...args], signal);
+  const mirrors = join(root, "data", "change-effect-mirrors");
+  const directory = mirrorPath(mirrors, repository);
+  const run = async (args: readonly string[], input?: string) => {
+    const result = await git(args, signal, input);
     if (result.code !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
     return result.stdout.trim();
   };
-  const init = await git(["init", "-q", "-b", "main", work], signal);
-  if (init.code !== 0) throw new Error(init.stderr);
-  await run("config", "user.name", "Legion Test");
-  await run("config", "user.email", "legion-test@example.invalid");
-  const commit = async (message: string, paths: readonly string[]) => {
-    for (const path of paths) await Bun.write(join(work, path), `${message}\n`);
-    await run("add", "-A");
-    await run("commit", "-q", "-m", message);
-    return run("rev-parse", "HEAD");
-  };
-  for (const folder of folders) await Bun.write(join(work, folder, "Pulumi.yaml"), "name: any\n");
-  const commits: Record<string, string> = {
-    start: await commit("start", ["docs/readme.md"]),
-    alphaOnly: await commit("alpha only", ["alpha/main.go"]),
-    betaOnly: await commit("beta only", ["nested/beta/main.go"]),
-    both: await commit("both", ["alpha/second.go", "nested/beta/second.go"]),
-    docsOnly: await commit("docs only", ["docs/guide.md"]),
-    newest: await commit("both again", ["alpha/third.go", "nested/beta/third.go"]),
-  };
-  const mirrors = join(root, "data", "change-effect-mirrors");
-  const clone = await git(["clone", "-q", "--bare", work, mirrorPath(mirrors, repository)], signal);
-  if (clone.code !== 0) throw new Error(clone.stderr);
+  await run(["init", "-q", "--bare", "-b", "main", directory]);
+
+  const history = [
+    ["start", "start", ["docs/readme.md"]],
+    ["alphaOnly", "alpha only", ["alpha/main.go"]],
+    ["betaOnly", "beta only", ["nested/beta/main.go"]],
+    ["both", "both", ["alpha/second.go", "nested/beta/second.go"]],
+    ["docsOnly", "docs only", ["docs/guide.md"]],
+    ["newest", "both again", ["alpha/third.go", "nested/beta/third.go"]],
+  ] as const;
+  const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}\n`;
+  const { JJ_USER: name, JJ_EMAIL: email } = versionControlIdentity;
+  const seconds = Math.floor(Date.now() / 1000);
+  const stream = history.map(([key, subject, paths], index) => {
+    const mark = `:${index + 1}`;
+    const files = paths.map<{ path: string; text: string }>((path) => ({
+      path,
+      text: `${subject}\n`,
+    }));
+    if (key === "start") {
+      for (const folder of folders) {
+        files.push({ path: `${folder}/Pulumi.yaml`, text: "name: any\n" });
+      }
+    }
+    return [
+      "commit refs/heads/main\n",
+      `mark ${mark}\n`,
+      `committer ${name} <${email}> ${seconds} +0000\n`,
+      data(`${subject}\n`),
+      ...files.map(({ path, text }) => `M 100644 inline ${path}\n${data(text)}`),
+      `\nget-mark ${mark}\n`,
+    ].join("");
+  });
+  stream.push("done\n");
+  const ids = (
+    await run(["-C", directory, "fast-import", "--quiet", "--done"], stream.join(""))
+  ).split("\n");
+  if (ids.length !== history.length) {
+    throw new Error("git fast-import did not return an ID for each commit");
+  }
+  const commits = Object.fromEntries(
+    history.map(([key], index) => {
+      const id = ids[index];
+      if (id === undefined || !/^[0-9a-f]{40}$/.test(id)) {
+        throw new Error(`git fast-import returned an invalid ID for ${key}`);
+      }
+      return [key, id];
+    })
+  );
   return { mirrors, commits };
 }
 

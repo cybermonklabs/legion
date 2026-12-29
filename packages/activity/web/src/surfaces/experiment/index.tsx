@@ -1,5 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { skipToken, useQuery } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   card,
   linkText,
@@ -11,12 +11,14 @@ import {
   type Experiment,
   experimentListSchema,
   experimentSchema,
+  type MergeKind,
 } from "../../../../server/surfaces/experiment/contract";
 import { type Selection, selectionParams } from "../../../../shared/contract";
 import { hours, type TimeParts } from "../../../../shared/timeline";
-import { readActivity } from "../../api";
-import { LoadError } from "../../receipt";
+import { isStaleGeneration, readActivity, readActivityResponse, untilWarm } from "../../api";
+import { CoverageNotice, receiptTime as clock, LoadError, useNow } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
+import { sourceAge } from "./source-age";
 
 const parts: readonly { key: keyof TimeParts; label: string; fill: string }[] = [
   { key: "work", label: "Work", fill: "bg-primary" },
@@ -29,22 +31,63 @@ const parts: readonly { key: keyof TimeParts; label: string; fill: string }[] = 
 ];
 const count = new Intl.NumberFormat();
 const day = new Intl.DateTimeFormat("en-GB", { month: "short", day: "numeric", timeZone: "UTC" });
-const clock = new Intl.DateTimeFormat("en-GB", {
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  timeZone: "UTC",
-});
 const dollars = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
   maximumFractionDigits: 0,
 });
+const cents = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+
+function usd(value: number) {
+  const magnitude = Math.abs(value);
+  if (magnitude > 0 && magnitude < 0.01) return "<$0.01";
+  return magnitude > 0 && magnitude < 1 ? cents.format(value) : dollars.format(value);
+}
+
+const sessionCount = (sessions: number) =>
+  `${count.format(sessions)} session${sessions === 1 ? "" : "s"}`;
+const mergeCount = (merges: number) => `${count.format(merges)} merge${merges === 1 ? "" : "s"}`;
 const panel = `min-w-0 rounded-lg border ${card} p-4`;
 const heading = "mb-3 text-sm font-semibold";
+const mergesHeading = "Merges by day";
 /** The tool table lists this many classes and sums the rest. */
 const tableClasses = 12;
+const listLimit = 50;
+const numberCell = "px-2 py-1 text-end tabular-nums";
+const windowClock = new Intl.DateTimeFormat("en-GB", {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  fractionalSecondDigits: 3,
+  timeZone: "UTC",
+});
+const windowTime = (bound: string) => {
+  const at = new Date(bound);
+  return (at.getTime() % 60_000 === 0 ? clock : windowClock).format(at);
+};
+const between = (from: string, to: string) => `${windowTime(from)} to ${windowTime(to)} UTC`;
+const sentence = (text: string) => (text.endsWith(".") ? text : `${text}.`);
+const why = (reason: string | null | undefined, known = false) =>
+  reason
+    ? [
+        sentence(
+          known ? `${reason.charAt(0).toUpperCase()}${reason.slice(1)}` : `Unknown: ${reason}`
+        ),
+      ]
+    : [];
+const measuredThrough = (through: string | null | undefined) =>
+  through ? [`Measured through ${clock.format(new Date(through))} UTC.`] : [];
+
+function perProofValue(
+  value: number | null,
+  proofs: number | null,
+  format: (value: number) => string
+) {
+  if (value !== null) return format(value);
+  return proofs === 0 ? "No delivered proof" : "Unknown";
+}
 
 function timeOf(value: TimeParts | null, key: keyof TimeParts) {
   return value === null ? null : value[key];
@@ -72,13 +115,96 @@ function TimeBar({ value }: { value: TimeParts | null }) {
   );
 }
 
-function Stat({ label, value, detail }: { label: string; value: string; detail: string }) {
+const sourceLabels: Record<keyof Experiment["sources"], string> = {
+  sessions: "Sessions",
+  calls: "Tool and model calls",
+  merges: "Merges",
+  grades: "Grades",
+};
+
+const kindLabels: Record<MergeKind, string> = {
+  proof: "Adds a proof",
+  proofChange: "Changes a proof",
+  other: "Other",
+  unknown: "Unknown",
+};
+
+function Stat({
+  label,
+  value,
+  detail,
+  notes,
+}: {
+  label: string;
+  value: string;
+  detail: string;
+  notes: readonly string[];
+}) {
   return (
     <div>
       <dt className={`text-xs font-medium ${textMutedOnSurface}`}>{label}</dt>
       <dd className="text-2xl font-semibold tabular-nums">{value}</dd>
       <dd className={`text-xs ${textSecondaryOnSurface}`}>{detail}</dd>
+      {notes.map((text) => (
+        <dd key={text} className={`text-xs ${textMutedOnSurface}`}>
+          {text}
+        </dd>
+      ))}
     </div>
+  );
+}
+
+function Notes({ texts }: { texts: readonly string[] }) {
+  return texts.map((text) => (
+    <p key={text} className={`mb-3 text-xs ${textMutedOnSurface}`}>
+      {text}
+    </p>
+  ));
+}
+
+function Figure({
+  value,
+  reason,
+  notes = [],
+}: {
+  value: ReactNode;
+  reason: string | null | undefined;
+  notes?: readonly string[];
+}) {
+  return (
+    <>
+      {value}
+      {[...why(reason, true), ...notes].map((text) => (
+        <span key={text} className={`block text-xs font-normal ${textMutedOnSurface}`}>
+          {text}
+        </span>
+      ))}
+    </>
+  );
+}
+
+function ChangedFiles({
+  files,
+}: {
+  files: NonNullable<Experiment["delivered"]["pulls"][number]["changedPaths"]>;
+}) {
+  return (
+    <span className={`col-start-2 col-end-[-1] text-xs wrap-anywhere ${textSecondaryOnSurface}`}>
+      {files.map(({ path, reason }) => (
+        <span key={path} className="block">
+          {path}
+          {reason !== null && `: ${reason}`}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function Audit({ repositoryId, runKey }: { repositoryId: number; runKey: string }) {
+  return (
+    <span className={`text-xs ${textMutedOnSurface}`}>
+      repository {repositoryId} · run {runKey}
+    </span>
   );
 }
 
@@ -86,11 +212,109 @@ function timelineHref(issueKey: string, window: Selection["window"]) {
   return `/timeline?${selectionParams({ scope: { kind: "roots", roots: [issueKey] }, window })}`;
 }
 
+function unmeasuredWorkNote(sessions: number | null): string | null {
+  if (sessions === null)
+    return "Sessions not measured: unknown for this data set, so some work may not be counted.";
+  if (sessions === 0) return null;
+  return `${sessionCount(sessions)} not measured. Their work is not counted.`;
+}
+
+function RoleRows({
+  role,
+  timelineWindow,
+}: {
+  role: Experiment["roles"][number];
+  timelineWindow: Selection["window"];
+}) {
+  const [open, setOpen] = useState(false);
+  const cutoff = role.parts === null ? [] : measuredThrough(role.workMeasuredThrough);
+  const missingWork = role.parts === null ? role.workMsReason : null;
+  return (
+    <tbody className="border-t border-line">
+      <tr>
+        <th scope="row" className="px-2 py-1.5 text-start font-medium capitalize">
+          <button
+            type="button"
+            aria-expanded={open}
+            className={linkText}
+            onClick={() => setOpen(!open)}
+          >
+            {role.role}
+          </button>
+        </th>
+        <td className={`${numberCell} ${textSecondaryOnSurface}`}>{count.format(role.sessions)}</td>
+        <td className={numberCell}>
+          <Figure
+            value={role.parts ? hours(role.parts.work) : "Unknown"}
+            reason={role.workMsReason}
+            notes={[...why(unmeasuredWorkNote(role.unmeasured), true), ...cutoff]}
+          />
+        </td>
+        <td className={`${numberCell} ${textSecondaryOnSurface}`}>
+          <Figure
+            value={role.parts ? hours(role.parts.waiting) : "Unknown"}
+            reason={missingWork}
+            notes={cutoff}
+          />
+        </td>
+        <td className="px-2 py-1">
+          <Figure value={<TimeBar value={role.parts} />} reason={missingWork} notes={cutoff} />
+        </td>
+        <td className={numberCell}>
+          <Figure value={role.usd === null ? "Unknown" : usd(role.usd)} reason={role.usdReason} />
+        </td>
+        <td />
+      </tr>
+      <tr hidden={!open}>
+        <td colSpan={7} className={`px-2 pt-1 text-xs ${textMutedOnSurface}`}>
+          The {role.top.length} sessions of this role with the most agent work. Open an issue in the
+          Timeline, then a session, to see its tool calls.
+        </td>
+      </tr>
+      {role.top.map((session) => (
+        <tr key={`${session.host}/${session.sessionId}`} hidden={!open}>
+          <td colSpan={2} className="px-2 py-1">
+            <span className="flex flex-wrap gap-x-2">
+              {session.issueKey ? (
+                <a className={linkText} href={timelineHref(session.issueKey, timelineWindow)}>
+                  {session.issueKey}
+                </a>
+              ) : (
+                <span className={textMutedOnSurface}>No issue</span>
+              )}
+              <span className={textSecondaryOnSurface}>
+                {session.title ?? <span className="font-mono text-xs">{session.sessionId}</span>}
+              </span>
+            </span>
+          </td>
+          <td className={numberCell}>
+            <Figure
+              value={session.workMs === null ? "Unknown" : hours(session.workMs)}
+              reason={session.workMsReason}
+              notes={session.workMs === null ? [] : measuredThrough(session.workMeasuredThrough)}
+            />
+          </td>
+          <td colSpan={2} />
+          <td className={`${numberCell} ${textSecondaryOnSurface}`}>
+            <Figure
+              value={session.usd === null ? "Unknown" : usd(session.usd)}
+              reason={session.usdReason}
+            />
+          </td>
+          <td className={`px-2 py-1 text-xs ${textSecondaryOnSurface}`}>
+            {session.tools.map((tool) => `${tool.class} ${hours(tool.ms)}`).join(", ")}
+          </td>
+        </tr>
+      ))}
+    </tbody>
+  );
+}
+
 function ToolTable({
   tools,
   roles,
 }: {
-  tools: NonNullable<Experiment["tools"]>;
+  tools: Extract<Experiment["tools"], { state: "costed" }>;
   roles: readonly string[];
 }) {
   const shown = tools.classes.slice(0, tableClasses);
@@ -141,61 +365,190 @@ function ToolTable({
   );
 }
 
-function ExperimentPage({ experiment }: { experiment: Experiment }) {
-  const { delivered, graded, total, roles, receipt } = experiment;
+type LegacyGrade = Experiment["graded"]["repositories"][number]["grades"][number];
+type GradeMeasure = NonNullable<Experiment["graded"]["measures"]>[number];
+type GradeRun = NonNullable<GradeMeasure["runs"]>[number];
+
+function gradeRepository(grade: LegacyGrade | GradeRun) {
+  if (!("repo" in grade)) return "Unknown";
+  return (
+    grade.repo ?? (grade.repositoryId === null ? "Unknown" : `Repository ${grade.repositoryId}`)
+  );
+}
+
+function GradeTable({
+  grades,
+  repo,
+}: {
+  grades: readonly (LegacyGrade | GradeRun)[];
+  repo?: string;
+}) {
+  const first = grades[0];
+  if (first === undefined) return null;
+  const firstRepository = gradeRepository(first);
+  const caption =
+    repo ??
+    (grades.every((grade) => gradeRepository(grade) === firstRepository) ? firstRepository : null);
+  return (
+    <div className="mt-3 overflow-x-auto">
+      <table className="w-full min-w-[32rem] text-sm tabular-nums">
+        {caption !== null && <caption className="mb-1 text-start font-medium">{caption}</caption>}
+        <thead>
+          <tr className={`text-xs ${textMutedOnSurface}`}>
+            {caption === null && <th className="text-start">Repository</th>}
+            <th className="text-start">Commit</th>
+            <th className="text-start">Pushed (UTC)</th>
+            <th className="text-start">Graded (UTC)</th>
+            <th className="text-end">Built functions</th>
+            <th className="text-end">Built proofs</th>
+            <th className="text-end">Built links</th>
+            <th className="text-end">Points</th>
+            <th className="ps-3 text-start">Reason</th>
+          </tr>
+        </thead>
+        <tbody>
+          {grades.map((grade) => {
+            const run = "runId" in grade ? grade : null;
+            const runId = run?.runId ?? null;
+            const runAttempt = run?.runAttempt ?? null;
+            const runLabel = runId === null ? "Run unknown" : `Run ${runId}`;
+            const attemptLabel = runAttempt === null ? "" : `, attempt ${runAttempt}`;
+            const key = JSON.stringify([
+              run?.repositoryId,
+              run?.repo,
+              grade.commit,
+              grade.pushedAt,
+              grade.gradedAt,
+              runId,
+              runAttempt,
+            ]);
+            return (
+              <tr key={key} className="border-t border-line">
+                {caption === null && <td>{gradeRepository(grade)}</td>}
+                <td className="font-mono text-xs">
+                  {grade.commit === null ? "Unknown" : grade.commit.slice(0, 8)}
+                  {(runId !== null || runAttempt !== null) && (
+                    <span className={`block ${textMutedOnSurface}`}>
+                      {`${runLabel}${attemptLabel}`}
+                    </span>
+                  )}
+                </td>
+                <td>
+                  {grade.pushedAt === null ? "Unknown" : clock.format(new Date(grade.pushedAt))}
+                </td>
+                <td>
+                  {grade.gradedAt === null ? "Unknown" : clock.format(new Date(grade.gradedAt))}
+                </td>
+                <td className="text-end">
+                  {grade.functions === null ? "Unknown" : count.format(grade.functions)}
+                </td>
+                <td className="text-end">
+                  {grade.proofs === null ? "Unknown" : count.format(grade.proofs)}
+                </td>
+                <td className="text-end">
+                  {grade.links === null ? "Unknown" : count.format(grade.links)}
+                </td>
+                <td className="text-end">
+                  {grade.points === null ? "Unknown" : count.format(grade.points)}
+                </td>
+                <td className={`ps-3 ${textSecondaryOnSurface}`}>{grade.reason}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+const noGradeRuns = "No graded runs were pushed in this window.";
+
+export function ExperimentPage({ experiment }: { experiment: Experiment }) {
+  const { delivered, graded, total, roles, receipt, perProof, cost, tools } = experiment;
+  const gradeMeasures = graded.measures;
+  const scopedGrades = graded.scoped === true;
+  const gradeSource = experiment.sources.grades;
+  const gradeAgeSource =
+    gradeMeasures === undefined
+      ? { ...gradeSource, reason: gradeSource.reason === graded.reason ? null : gradeSource.reason }
+      : {
+          ...gradeSource,
+          publishedAt:
+            gradeSource.publishedAt === undefined
+              ? gradeSource.observedAt
+              : gradeSource.publishedAt,
+          reason: gradeSource.refreshReason ?? null,
+        };
   const waiting = timeOf(total.parts, "waiting");
   const work = timeOf(total.parts, "work");
+  const now = useNow(30_000);
+  const ages = (...names: (keyof Experiment["sources"])[]) =>
+    names.flatMap((name) => {
+      const source = name === "grades" ? gradeAgeSource : experiment.sources[name];
+      const text = sourceAge(source, receipt.ageLimitSeconds, now, sourceLabels[name]);
+      return text === null ? [] : [text];
+    });
+  const divisor = `divided by the window's delivered proofs (${perProof.proofs === null ? "unknown" : count.format(perProof.proofs)})`;
+  const unmeasured = why(unmeasuredWorkNote(total.unmeasured), true);
+  const noProof = perProof.proofs === 0;
+  const sessionNotes = [...ages("sessions"), ...unmeasured];
+  const callNotes = ages("calls");
+  const costReason =
+    cost !== null ? cost.usdReason : tools.state === "costed" ? null : tools.reason;
+  const workCutoff = work === null ? [] : measuredThrough(total.workMeasuredThrough);
   return (
     <main className="@container grid min-w-0 gap-4">
+      <CoverageNotice receipt={receipt} />
       <section className={panel} aria-label="Summary">
-        <dl className="grid grid-cols-2 gap-4 @min-[40rem]:grid-cols-4">
+        <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
+          Window: {between(receipt.window.from, receipt.window.to)}
+        </p>
+        <dl className="grid grid-cols-2 gap-4 @min-[40rem]:grid-cols-3 @min-[64rem]:grid-cols-5">
           <Stat
-            label={
-              graded.functionsAdded !== null
-                ? "Graded functions added"
-                : graded.pointsAdded !== null
-                  ? "Boot points added"
-                  : "Graded output added"
-            }
-            value={
-              graded.functionsAdded !== null
-                ? count.format(graded.functionsAdded)
-                : graded.pointsAdded !== null
-                  ? count.format(graded.pointsAdded)
-                  : "Unknown"
-            }
+            label="Delivered proofs"
+            value={delivered.proofs === null ? "Unknown" : count.format(delivered.proofs)}
             detail={
-              graded.reason !== null
-                ? "See the notes below"
-                : graded.coversWindow
-                  ? "By the CI grades of main, over the window"
-                  : `Since the first grade in the window, ${clock.format(new Date(graded.repositories[0]?.added?.from ?? receipt.window.from))} UTC`
+              delivered.merges === null
+                ? `Merges unknown; see ${mergesHeading}`
+                : delivered.proofChanges === null
+                  ? `${mergeCount(delivered.merges)}; delivered proofs unknown, see ${mergesHeading}`
+                  : `${mergeCount(delivered.merges)}, ${count.format(delivered.proofChanges)} change a proof`
             }
+            notes={[...ages("merges"), ...why(delivered.reason, delivered.proofs !== null)]}
           />
           <Stat
             label="Agent work"
             value={work === null ? "Unknown" : hours(work)}
-            detail={`${count.format(total.sessions)} sessions; ${waiting === null ? "waiting unknown" : `${hours(waiting)} waiting`}`}
+            detail={`${sessionCount(total.sessions)}; ${waiting === null ? "waiting unknown" : `${hours(waiting)} waiting`}`}
+            notes={[
+              ...ages("sessions"),
+              ...unmeasured,
+              ...why(total.workMsReason, work !== null),
+              ...workCutoff,
+            ]}
           />
           <Stat
-            label="Work per graded function"
-            value={
-              experiment.workPerFunctionMs === null
-                ? "Unknown"
-                : hours(experiment.workPerFunctionMs)
-            }
-            detail="Agent work divided by graded functions added"
+            label="Work per delivered proof"
+            value={perProofValue(perProof.workMs, perProof.proofs, hours)}
+            detail={`The window's total agent work ${divisor}`}
+            notes={[
+              ...ages("sessions", "merges"),
+              ...unmeasured,
+              ...why(perProof.workMsReason, noProof),
+              ...(perProof.workMs === null ? [] : workCutoff),
+            ]}
           />
           <Stat
             label="Model cost"
-            value={experiment.cost?.usd == null ? "Unknown" : dollars.format(experiment.cost.usd)}
-            detail={
-              experiment.cost === null
-                ? "Not read yet"
-                : experiment.cost.perFunctionUsd === null
-                  ? "Cost per graded function not shown; see the notes below"
-                  : `${dollars.format(experiment.cost.perFunctionUsd)} per graded function`
-            }
+            value={cost?.usd == null ? "Unknown" : usd(cost.usd)}
+            detail="Model cost of the window"
+            notes={[...ages("calls"), ...why(costReason, cost?.usd != null)]}
+          />
+          <Stat
+            label="Cost per delivered proof"
+            value={perProofValue(perProof.usd, perProof.proofs, usd)}
+            detail={`The window's model cost ${divisor}`}
+            notes={[...ages("calls", "merges"), ...why(perProof.usdReason, noProof)]}
           />
         </dl>
       </section>
@@ -212,206 +565,138 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
             </span>
           ))}
         </div>
-        <ul className="grid gap-1">
-          {roles.map((role) => (
-            <li key={role.role}>
-              <details className="group rounded-md open:bg-surface-muted">
-                <summary className="grid cursor-pointer grid-cols-[minmax(6rem,9rem)_minmax(0,1fr)] items-center gap-x-3 gap-y-1 rounded-md px-2 py-2 hover:bg-surface-muted @min-[40rem]:grid-cols-[9rem_7rem_7rem_8rem_5rem_minmax(0,1fr)]">
-                  <span className="font-medium capitalize">{role.role}</span>
-                  <span
-                    className={`text-xs tabular-nums ${textSecondaryOnSurface} @min-[40rem]:text-sm`}
-                  >
-                    {count.format(role.sessions)} sessions
-                  </span>
-                  <span className="tabular-nums">
-                    {role.parts ? hours(role.parts.work) : "Unknown"} work
-                  </span>
-                  <span className={`tabular-nums ${textSecondaryOnSurface}`}>
-                    {role.parts ? hours(role.parts.waiting) : "Unknown"} waiting
-                  </span>
-                  <span className="tabular-nums">
-                    {role.usd === null ? "Cost unknown" : dollars.format(role.usd)}
-                  </span>
-                  <span className="col-span-2 @min-[40rem]:col-span-1">
-                    <TimeBar value={role.parts} />
-                  </span>
-                </summary>
-                <div className="px-2 pb-3">
-                  <p className={`mb-2 text-xs ${textMutedOnSurface}`}>
-                    The {role.top.length} sessions of this role with the most agent work. Open an
-                    issue in the Timeline, then a session, to see its tool calls.
-                  </p>
-                  <ol className="grid gap-1 text-sm">
-                    {role.top.map((session) => (
-                      <li
-                        key={`${session.host}/${session.sessionId}`}
-                        className="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 @min-[40rem]:grid-cols-[6rem_7rem_minmax(0,1fr)]"
-                      >
-                        <span className="tabular-nums">{hours(session.workMs)} work</span>
-                        {session.issueKey ? (
-                          <a
-                            className={linkText}
-                            href={timelineHref(session.issueKey, receipt.window)}
-                          >
-                            {session.issueKey}
-                          </a>
-                        ) : (
-                          <span className={textMutedOnSurface}>No issue</span>
-                        )}
-                        <span
-                          className={`col-span-2 truncate @min-[40rem]:col-span-1 ${textSecondaryOnSurface}`}
-                        >
-                          {session.title ?? (
-                            <span className="font-mono text-xs">{session.sessionId}</span>
-                          )}
-                        </span>
-                        <span
-                          className={`col-span-2 text-xs tabular-nums @min-[40rem]:col-span-3 ${textMutedOnSurface}`}
-                        >
-                          {[
-                            session.usd === null ? "cost unknown" : dollars.format(session.usd),
-                            ...session.tools.map((tool) => `${tool.class} ${hours(tool.ms)}`),
-                          ]
-                            .filter((part) => part !== null)
-                            .join(" · ")}
-                        </span>
-                      </li>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[48rem] text-sm">
+            <thead>
+              {sessionNotes.length + callNotes.length > 0 && (
+                <tr className={`text-xs ${textMutedOnSurface}`}>
+                  <td />
+                  <td colSpan={4} className="px-2 pb-2 align-bottom">
+                    {sessionNotes.map((text) => (
+                      <p key={text}>{text}</p>
                     ))}
-                  </ol>
-                </div>
-              </details>
-            </li>
-          ))}
-        </ul>
+                  </td>
+                  <td colSpan={2} className="px-2 pb-2 align-bottom">
+                    {callNotes.map((text) => (
+                      <p key={text}>{text}</p>
+                    ))}
+                  </td>
+                </tr>
+              )}
+              <tr className={`text-xs ${textMutedOnSurface}`}>
+                <th className="px-2 py-1 text-start font-medium">Role</th>
+                <th className={`${numberCell} font-medium`}>Sessions</th>
+                <th className={`${numberCell} font-medium`}>Work</th>
+                <th className={`${numberCell} font-medium`}>Waiting</th>
+                <th className="w-1/4 px-2 py-1 text-start font-medium">Time by state</th>
+                <th className={`${numberCell} font-medium`}>Cost</th>
+                <th className="px-2 py-1 text-start font-medium">Most tool time</th>
+              </tr>
+            </thead>
+            {roles.map((role) => (
+              <RoleRows key={role.role} role={role} timelineWindow={receipt.window} />
+            ))}
+          </table>
+        </div>
       </section>
 
-      {experiment.tools && (
-        <section className={panel} aria-labelledby="experiment-tools">
-          <h3 id="experiment-tools" className={heading}>
-            Tool time by kind of call
-          </h3>
-          <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-            The hours that tool calls ran, by the telemetry pipeline's kind of call, from{" "}
-            {clock.format(new Date(experiment.tools.from))} to{" "}
-            {clock.format(new Date(experiment.tools.through))} UTC, in whole hours.
-          </p>
-          <ToolTable tools={experiment.tools} roles={roles.map((role) => role.role)} />
-          {experiment.others && experiment.others.sessions > 0 && (
-            <div className={`mt-4 rounded-md bg-surface-muted p-3 text-sm`}>
-              <p className="font-medium">
-                {count.format(experiment.others.sessions)} other sessions on{" "}
-                {experiment.others.hosts.join(" and ")} cost {dollars.format(experiment.others.usd)}{" "}
-                in the same hours
-              </p>
-              <p className={`mt-1 text-xs ${textSecondaryOnSurface}`}>
-                They belong to no experiment, for example a controller and its helpers, which work
-                outside an experiment's workspace. Every experiment on these hosts shares them.
-                Their most tool time:{" "}
-                {experiment.others.tools
-                  .map((tool) => `${tool.class} ${hours(tool.ms)}`)
-                  .join(", ")}
-                .
-              </p>
-            </div>
-          )}
-        </section>
-      )}
+      <section className={panel} aria-labelledby="experiment-tools">
+        <h3 id="experiment-tools" className={heading}>
+          Tool time by kind of call
+        </h3>
+        <Notes texts={callNotes} />
+        {tools.state === "costed" ? (
+          <>
+            <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
+              The hours that tool calls ran in the window,{" "}
+              {between(receipt.window.from, receipt.window.to)}, by the telemetry pipeline's kind of
+              call.
+            </p>
+            <ToolTable tools={tools} roles={roles.map((role) => role.role)} />
+            {experiment.others && experiment.others.sessions > 0 && (
+              <div className={`mt-4 rounded-md bg-surface-muted p-3 text-sm`}>
+                <p className="font-medium">
+                  {count.format(experiment.others.sessions)} other sessions on{" "}
+                  {experiment.others.hosts.join(" and ")}{" "}
+                  {experiment.others.usd === null
+                    ? "in the window; their cost is unknown"
+                    : `cost ${usd(experiment.others.usd)} in the window`}
+                </p>
+                {why(experiment.others.usdReason, experiment.others.usd !== null).map((text) => (
+                  <p key={text} className={`mt-1 text-xs ${textSecondaryOnSurface}`}>
+                    {text}
+                  </p>
+                ))}
+                <p className={`mt-1 text-xs ${textSecondaryOnSurface}`}>
+                  They belong to no experiment, for example a controller and its helpers, which work
+                  outside an experiment's workspace. Every experiment on these hosts shares them.
+                  Their most tool time:{" "}
+                  {experiment.others.tools
+                    .map((tool) => `${tool.class} ${hours(tool.ms)}`)
+                    .join(", ")}
+                  .
+                </p>
+              </div>
+            )}
+          </>
+        ) : (
+          <p className={textSecondaryOnSurface}>{sentence(tools.reason)}</p>
+        )}
+      </section>
 
-      {graded.repositories.length > 0 && (
-        <section className={panel} aria-labelledby="experiment-graded">
-          <h3 id="experiment-graded" className={heading}>
-            Graded output of main
-          </h3>
+      <section className={panel} aria-labelledby="experiment-delivered">
+        <h3 id="experiment-delivered" className={heading}>
+          {mergesHeading}
+        </h3>
+        <Notes texts={ages("merges")} />
+        {delivered.reason !== null && (
           <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-            Each CI grade of main: the functions whose proof and link both built, and the boot
-            points. The push time is when the graded commit reached main; the grade time is when its
-            grade ended.
+            {sentence(
+              `${delivered.merges === null ? "Merges unknown" : "Delivered proofs unknown"}: ${delivered.reason}`
+            )}
           </p>
-          {graded.repositories.map((repository) => (
-            <div key={repository.repo} className="mb-4 overflow-x-auto">
-              <p className="mb-1 text-sm font-medium">
-                {repository.repo}
-                {repository.added === null
-                  ? ": no grade pushed in the window"
-                  : `: ${[
-                      repository.added.functions === null
-                        ? null
-                        : `+${count.format(repository.added.functions)} functions`,
-                      repository.added.points === null
-                        ? null
-                        : `+${count.format(repository.added.points)} points`,
-                    ]
-                      .filter((part) => part !== null)
-                      .join(
-                        ", "
-                      )}, ${clock.format(new Date(repository.added.from))} to ${clock.format(new Date(repository.added.through))} UTC`}
-              </p>
-              <table className="w-full min-w-[32rem] text-sm tabular-nums">
-                <thead>
-                  <tr className={`text-xs ${textMutedOnSurface}`}>
-                    <th className="text-start font-medium">Commit</th>
-                    <th className="text-start font-medium">Pushed (UTC)</th>
-                    <th className="text-start font-medium">Graded (UTC)</th>
-                    <th className="text-end font-medium">Functions</th>
-                    <th className="text-end font-medium">Points</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[
-                    ...(repository.before ? [{ ...repository.before, label: "before" }] : []),
-                    ...repository.grades.map((grade) => ({ ...grade, label: "" })),
-                  ].map((grade) => (
-                    <tr key={grade.commit + grade.pushedAt} className="border-t border-line">
-                      <td className="font-mono text-xs">
-                        {grade.commit.slice(0, 8)}
-                        {grade.label ? ` (${grade.label} the window)` : ""}
-                      </td>
-                      <td>{clock.format(new Date(grade.pushedAt))}</td>
-                      <td>{clock.format(new Date(grade.gradedAt))}</td>
-                      <td className="text-end">
-                        {grade.functions === null ? "-" : count.format(grade.functions)}
-                      </td>
-                      <td className="text-end">
-                        {grade.points === null ? "-" : count.format(grade.points)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ))}
-        </section>
-      )}
-
-      {delivered.repositories.length > 0 && (
-        <section className={panel} aria-labelledby="experiment-delivered">
-          <h3 id="experiment-delivered" className={heading}>
-            Merges by day, sorted by title
-          </h3>
-          {delivered.days.length === 0 ? (
-            <p className={textSecondaryOnSurface}>No pull request merged in this window.</p>
+        )}
+        {delivered.repositories.length > 0 && (
+          <p className={`mb-3 text-xs ${textMutedOnSurface}`}>
+            Read from{" "}
+            {delivered.repositories.map((source, index) => (
+              <span key={`${source.repo}\u0000${source.repositoryId}\u0000${source.runKey}`}>
+                {index === 0 ? "" : "; "}
+                {source.repo} (<Audit repositoryId={source.repositoryId} runKey={source.runKey} />)
+              </span>
+            ))}
+          </p>
+        )}
+        {delivered.merges !== null &&
+          (delivered.days.length === 0 ? (
+            <p className={textSecondaryOnSurface}>{mergeCount(delivered.merges)} in the window.</p>
           ) : (
             <table className="w-full text-sm tabular-nums">
               <thead>
                 <tr className={`text-xs ${textMutedOnSurface}`}>
                   <th className="text-start font-medium">Day (UTC)</th>
-                  <th className="text-end font-medium">"Prove"</th>
-                  <th className="text-end font-medium">"Link"</th>
-                  <th className="text-end font-medium">Other</th>
+                  <th className="text-end font-medium">Merges</th>
+                  <th className="text-end font-medium">Delivered proofs</th>
+                  <th className="text-end font-medium">Change a proof</th>
                 </tr>
               </thead>
               <tbody>
                 {delivered.days.map((row) => (
                   <tr key={row.day}>
                     <td>{day.format(new Date(row.day))}</td>
-                    <td className="text-end">{row.proof}</td>
-                    <td className="text-end">{row.link}</td>
-                    <td className="text-end">{row.other}</td>
+                    <td className="text-end">{count.format(row.merges)}</td>
+                    <td className="text-end">
+                      {row.proofs === null ? "Unknown" : count.format(row.proofs)}
+                    </td>
+                    <td className="text-end">
+                      {row.proofChanges === null ? "Unknown" : count.format(row.proofChanges)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          )}
+          ))}
+        {delivered.pulls.length > 0 && (
           <details className="mt-3">
             <summary className={`cursor-pointer text-sm ${linkText}`}>
               The {count.format(delivered.pulls.length)} merged pull requests
@@ -419,22 +704,121 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
             <ol className="mt-2 grid gap-1 text-sm">
               {delivered.pulls.map((pull) => (
                 <li
-                  key={`${pull.repo}#${pull.number}`}
-                  className="grid grid-cols-[4rem_minmax(0,1fr)] gap-x-3"
+                  key={`${pull.repo}@${pull.sha}`}
+                  className="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 @min-[40rem]:grid-cols-[8rem_minmax(0,1fr)_6rem_8rem]"
                 >
-                  <span className={`text-xs capitalize ${textMutedOnSurface}`}>{pull.kind}</span>
-                  <a
-                    className={`truncate ${linkText}`}
-                    href={`https://github.com/${pull.repo}/pull/${pull.number}`}
+                  <span className={`text-xs ${textMutedOnSurface}`}>{kindLabels[pull.kind]}</span>
+                  <span className="truncate">
+                    {pull.number === null ? (
+                      <span className={textSecondaryOnSurface}>
+                        {pull.repo}: the merge facts give no single pull request number
+                      </span>
+                    ) : (
+                      <a
+                        className={linkText}
+                        href={`https://github.com/${pull.repo}/pull/${pull.number}`}
+                      >
+                        {pull.repo}#{pull.number}
+                      </a>
+                    )}{" "}
+                    <Audit repositoryId={pull.repositoryId} runKey={pull.runKey} />
+                  </span>
+                  <span className="col-start-2 font-mono text-xs @min-[40rem]:col-start-auto">
+                    {pull.sha.slice(0, 8)}
+                  </span>
+                  <span
+                    className={`col-start-2 text-xs @min-[40rem]:col-start-auto ${textMutedOnSurface}`}
                   >
-                    #{pull.number} {pull.title ?? ""}
-                  </a>
+                    {clock.format(new Date(pull.mergedAt))} UTC
+                  </span>
+                  {pull.changedPaths !== null && <ChangedFiles files={pull.changedPaths} />}
                 </li>
               ))}
             </ol>
           </details>
-        </section>
-      )}
+        )}
+        {delivered.commits.length > 0 && (
+          <section className="mt-4" aria-labelledby="experiment-direct-pushes">
+            <h4 id="experiment-direct-pushes" className="mb-1 text-sm font-medium">
+              Changes outside a pull request
+            </h4>
+            <p className={`mb-2 text-xs ${textSecondaryOnSurface}`}>
+              Each is a direct push, not a merge: it is in no count, day or per-proof figure.
+            </p>
+            <ol className="grid gap-1 text-sm">
+              {delivered.commits.map((commit) => (
+                <li
+                  key={`${commit.repo}@${commit.sha}`}
+                  className="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3"
+                >
+                  <span className={`text-xs ${textMutedOnSurface}`}>{kindLabels[commit.kind]}</span>
+                  <span className="truncate">
+                    {commit.repo}{" "}
+                    <Audit repositoryId={commit.repositoryId} runKey={commit.runKey} />{" "}
+                    <span className="font-mono text-xs">{commit.sha.slice(0, 8)}</span>{" "}
+                    <span className={`text-xs ${textMutedOnSurface}`}>
+                      {commit.committedAt === null
+                        ? "time unknown"
+                        : `${clock.format(new Date(commit.committedAt))} UTC`}
+                    </span>
+                  </span>
+                  {commit.changedPaths === null ? (
+                    <span className={`col-start-2 text-xs ${textSecondaryOnSurface}`}>
+                      {commit.changedPathsReason === undefined
+                        ? "No changed file paths are available for this commit."
+                        : sentence(commit.changedPathsReason)}
+                    </span>
+                  ) : (
+                    <ChangedFiles files={commit.changedPaths} />
+                  )}
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
+      </section>
+
+      <section className={panel} aria-labelledby="experiment-graded">
+        <h3 id="experiment-graded" className={heading}>
+          Graded output
+        </h3>
+        <Notes texts={ages("grades")} />
+        {gradeMeasures === undefined ? (
+          <>
+            {graded.reason !== null && (
+              <p className={textSecondaryOnSurface}>{sentence(graded.reason)}</p>
+            )}
+            {scopedGrades &&
+              graded.repositories.map(({ repo, grades }) => (
+                <GradeTable key={repo} repo={repo} grades={grades} />
+              ))}
+            {scopedGrades &&
+              graded.reason === null &&
+              graded.repositories.every(({ grades }) => grades.length === 0) && (
+                <p className={textSecondaryOnSurface}>{noGradeRuns}</p>
+              )}
+          </>
+        ) : (
+          gradeMeasures.map(({ measure, runs, reason }) => {
+            const explanation =
+              reason ??
+              (runs === null
+                ? "Graded runs were not read."
+                : scopedGrades && runs.length === 0
+                  ? noGradeRuns
+                  : null);
+            return (
+              <div key={measure}>
+                <h4 className="mt-3 font-medium">{measure}</h4>
+                {explanation !== null && (
+                  <p className={textSecondaryOnSurface}>{sentence(explanation)}</p>
+                )}
+                {scopedGrades && runs !== null && <GradeTable grades={runs} />}
+              </div>
+            );
+          })
+        )}
+      </section>
 
       <section
         className={`text-xs ${textSecondaryOnSurface}`}
@@ -452,38 +836,66 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
 }
 
 function ExperimentChooser({
-  selection,
+  listWindow,
   setSelection,
-}: Pick<SurfaceProps, "selection" | "setSelection">) {
+}: Pick<SurfaceProps, "setSelection"> & { listWindow: Selection["window"] }) {
+  const [page, setPage] = useState<{
+    offset: number;
+    window: Selection["window"];
+    generation?: string;
+    restartedFrom?: string;
+  }>({ offset: 0, window: listWindow });
   const query = useQuery({
-    queryKey: ["experiment-list", selection.window],
-    queryFn: ({ signal }) =>
-      readActivity(
-        "/api/experiment/list",
+    queryKey: ["experiment-list", page],
+    queryFn: async ({ signal }) => {
+      const params = selectionParams({ scope: { kind: "all" }, window: page.window });
+      params.set("limit", String(listLimit));
+      params.set("offset", String(page.offset));
+      if (page.generation !== undefined) params.set("generation", page.generation);
+      return readActivityResponse(
+        await untilWarm(`/api/experiment/list?${params}`, { signal }),
         experimentListSchema,
-        { scope: { kind: "all" }, window: selection.window },
+        "The server returned an invalid experiment list.",
         signal
-      ),
+      );
+    },
     retry: false,
   });
-  if (!query.data)
-    return query.error ? (
+  const expired = page.generation !== undefined && isStaleGeneration(query.error);
+  useEffect(() => {
+    if (expired) {
+      setPage({ offset: 0, window: page.window, restartedFrom: page.generation });
+    }
+  }, [expired, page]);
+  if (!query.data || expired)
+    return query.error && !expired ? (
       <LoadError error={query.error} reload={() => query.refetch()} />
     ) : (
       <p role="status" className="loading">
         Loading experiments…
       </p>
     );
+  const { items, total, limit, offset, window: answered, generation } = query.data;
+  const lastStart = Math.max(0, Math.floor((total - 1) / limit) * limit);
+  const move = (to: number) => setPage({ offset: to, window: answered, generation });
   return (
     <section className={`@container ${panel}`} aria-labelledby="experiment-choose">
       <h3 id="experiment-choose" className={heading}>
         Choose an experiment
       </h3>
-      {query.data.experiments.length === 0 ? (
+      <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
+        Experiments with sessions from {between(answered.from, answered.to)}
+      </p>
+      {total === 0 ? (
         <p className={textSecondaryOnSurface}>No experiment has sessions in this window.</p>
+      ) : items.length === 0 ? (
+        <p className={textSecondaryOnSurface}>
+          This page starts past the end of the list, which now holds {count.format(total)}{" "}
+          experiments.
+        </p>
       ) : (
         <ul className="grid gap-1">
-          {query.data.experiments.map((experiment) => (
+          {items.map((experiment) => (
             <li key={experiment.id} className="flex items-center gap-3">
               <button
                 type="button"
@@ -491,19 +903,48 @@ function ExperimentChooser({
                 onClick={() =>
                   setSelection({
                     scope: { kind: "experiments", ids: [experiment.id] },
-                    window: selection.window,
+                    window: answered,
                   })
                 }
               >
                 {experiment.id}
               </button>
               <span className={`text-sm tabular-nums ${textSecondaryOnSurface}`}>
-                {count.format(experiment.sessions)} sessions
-                {experiment.repository ? "" : " · no repository"}
+                {experiment.sessions !== null
+                  ? sessionCount(experiment.sessions)
+                  : experiment.sessionsReason
+                    ? sentence(`Sessions unknown: ${experiment.sessionsReason}`)
+                    : "Sessions unknown."}
               </span>
             </li>
           ))}
         </ul>
+      )}
+      {total > 0 && (
+        <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+          <button
+            type="button"
+            className={secondaryButtonCompact}
+            disabled={offset === 0}
+            onClick={() => move(Math.min(lastStart, Math.max(0, offset - limit)))}
+          >
+            Previous
+          </button>
+          {items.length > 0 && (
+            <span className={`tabular-nums ${textSecondaryOnSurface}`}>
+              {count.format(offset + 1)}–{count.format(offset + items.length)} of{" "}
+              {count.format(total)}
+            </span>
+          )}
+          <button
+            type="button"
+            className={secondaryButtonCompact}
+            disabled={offset + limit >= total}
+            onClick={() => move(offset + limit)}
+          >
+            Next
+          </button>
+        </div>
       )}
     </section>
   );
@@ -513,15 +954,23 @@ function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfacePro
   const chosen = selection.scope.kind === "experiments";
   const query = useQuery({
     queryKey: ["experiment", selection],
-    queryFn: ({ signal }) => readActivity("/api/experiment", experimentSchema, selection, signal),
-    enabled: chosen,
+    queryFn: chosen
+      ? ({ signal }) => readActivity("/api/experiment", experimentSchema, selection, signal)
+      : skipToken,
     retry: false,
   });
   const windowRead = query.data?.receipt.window;
   useEffect(() => {
     if (windowRead) onWindowRead({ selection, window: windowRead });
   }, [windowRead, onWindowRead, selection]);
-  if (!chosen) return <ExperimentChooser selection={selection} setSelection={setSelection} />;
+  if (!chosen)
+    return (
+      <ExperimentChooser
+        key={JSON.stringify(selection.window)}
+        listWindow={selection.window}
+        setSelection={setSelection}
+      />
+    );
   if (!query.data)
     return (
       <main>

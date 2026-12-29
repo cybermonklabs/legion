@@ -11,6 +11,7 @@ import {
   serviceSettings,
   startService,
 } from "./service.fixture";
+import { storeAnswer } from "./sources/store.fixture";
 import { residentBytes } from "./surface-child";
 import type { MainRouteDependencies, SurfaceChild, SurfaceModule } from "./surface-modules";
 
@@ -144,7 +145,7 @@ processRow("a main route cannot start a surface child once the service stops", a
 processRow(
   "the service process exits on SIGTERM and stops the surface child processes it started",
   async () => {
-    const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+    const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
     const entry = await serviceEntry();
     const service = Bun.spawn({
       cmd: [process.execPath, entry.path],

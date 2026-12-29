@@ -179,14 +179,16 @@ The writer stores those sessions with their cause at publish, stamped with the g
 The receipt is complete only with no missing work or failed recovery read, no held load, and no import or invalidation above the classifier cut.
 Rows and totals mark a session incomplete when a recovery read fails, when it has no certified time, or when the window extends beyond its saved measurement.
 They also mark it incomplete when the window ends after certification and its last record is later than or within an hour of that time.
+A host with no confirmed transcript cutoff marks each selected session's work incomplete.
 Before publishing, the writer compares working hours on each closed UTC day for sessions that belong to the same project in both generations.
 The Timeline reports a warning when project hours fall by more than 0.1% or when a session loses all of its recorded hours for that day.
 The writer records the losing sessions and still publishes.
-The import's lag marks no session: the page states it once, as the time activity is measured through.
+The Timeline shows the transcript cutoff once as the time activity is measured through.
 A host whose newest record and import time are both more than 12 hours before the window's end leaves "measured through": its imports run and find nothing newer, and the store keeps no record of an import that loaded nothing, so this is inferred.
 A host whose import time is recent still imports and is not idle, even when none of its new records is linked to an issue.
 When every host of a scope is idle, none bounds "measured through": it is the window's end, so the page states no lag and shades nothing.
 An idle host's transcript line in the coverage panel says since when it has no new records.
+The Experiment page shows that cutoff beside each known work figure it limits.
 Transcript coverage has its own cutoff because imports and interval classification advance separately.
 A missing interval read does not mean zero work.
 The browser plots pull request and alert marks above each lane's activity bar, never across it, one per bucket, and keeps ordinary events in the inspector; the route sends only those marks.
@@ -221,7 +223,8 @@ A session's inspector starts reading the first transcript page when it opens, an
 2. Export a default `SurfaceDescriptor` from `web/src/surfaces/<name>/index.tsx`.
    The browser build discovers these entries with a Vite glob.
    The shell owns the scope and window in the URL.
-   A rolling window stays `hours=24` or `hours=168` in the URL; the server resolves its bounds.
+   The server resolves a rolling window sent as `hours=24` or `hours=168`.
+   Opening a row from the Experiment chooser uses the fixed window displayed by the list.
    Pass the first response's `receipt.window` to `onWindowRead` so the shell can show the bounds the server read.
    Declare page-specific fields on the surface's `queryParameters`.
    Use `setQueryParameters` to replace those fields without modifying the shared selection.
@@ -256,7 +259,7 @@ A session's inspector starts reading the first transcript page when it opens, an
    Pass the supplied abort signal to each history read, and keep each synchronous history write within a few seconds.
    Pass the surface name to `withPage` so the reader checks the checkpoint and generation together before reading the next page.
    Cache partial pages by the checkpoint as well as the generation.
-   A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading.
+   A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading; a page whose numbers come from several surfaces, such as the Experiment page, states each source's age beside the numbers it feeds with `surfaceSource` from `server/selection.ts`.
    A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's prepared periods and sums do) or says that it is behind.
    A fill in parts that a page joins with the core's tables stores what each part needs with the part, or joins at read time against the current core tables, so a page never mixes generations.
 

@@ -3,7 +3,8 @@ import { type Ref, useEffect, useState } from "react";
 import type { Coverage, Receipt } from "../../shared/contract";
 import { dataAge } from "./data-age";
 
-const receiptTime = new Intl.DateTimeFormat("en-GB", {
+/** The UTC day and minute a receipt's times are shown with, such as "27 Dec, 02:16". */
+export const receiptTime = new Intl.DateTimeFormat("en-GB", {
   month: "short",
   day: "numeric",
   hour: "2-digit",
@@ -66,7 +67,7 @@ export function LoadError({
 }
 
 /** The clock, read again every `intervalMs`, so an age on the page grows while it is open. */
-function useNow(intervalMs: number) {
+export function useNow(intervalMs: number) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), intervalMs);
