@@ -2,9 +2,15 @@ import type { Actor, IssueTreeNode, IssueTreeRead } from "@legion/contracts/disp
 import { actorText } from "../actor-text";
 import { type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { dispatchChildRef, dispatchIssueRef, ITEM_KINDS } from "../dispatch-owner";
+import { jsonEscape } from "../runner-log";
 import type { DispatchToolResult } from "./context";
+import { oneLineJson } from "./one-line-json";
 
 const READS = 3;
+const QUOTE = "|";
+const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/u;
+const UNPRINTED = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+const UNPRINTED_IN_LINE = /(?!\t)[\p{Cc}\p{Cf}]/gu;
 
 const NODE_STATES: Readonly<Record<string, string>> = {
   proposed: "proposed",
@@ -23,16 +29,20 @@ function nodeAddress(issue: string, kind: string, id: string): string {
     : dispatchChildRef(dispatchIssueRef(issue), item, id);
 }
 
+function inline(text: string): string {
+  return text.replace(UNPRINTED, jsonEscape);
+}
+
 function writer(actor: Actor | undefined): string {
   if (actor === undefined) return "an unknown writer";
   const act = actor.kind === "user" ? actor.act : undefined;
-  if (act?.session) return `session ${act.session}`;
-  if (actor.kind === "user" && !act?.agent) return `person ${actor.id}`;
-  return actorText(actor);
+  if (act?.session) return inline(`session ${act.session}`);
+  if (actor.kind === "user" && !act?.agent) return inline(`person ${actor.id}`);
+  return inline(actorText(actor));
 }
 
 function atTime(at: string | null | undefined): string {
-  return at == null ? "" : ` at ${at}`;
+  return at == null ? "" : ` at ${inline(at)}`;
 }
 
 function stateOf(node: IssueTreeNode): string {
@@ -40,21 +50,22 @@ function stateOf(node: IssueTreeNode): string {
   return NODE_STATES[node.state] ?? "";
 }
 
-function wordLines(text: string | null | undefined, pad: string): string[] {
-  return (text ?? "")
-    .split("\n")
-    .map((line) => line.trimEnd())
-    .filter((line) => line.trim() !== "")
-    .map((line) => `${pad}${line}`);
+function quotedLines(text: string | null | undefined, pad: string): string[] {
+  const lines = (text ?? "").split(LINE_BREAK).map((line) => line.trimEnd());
+  while (lines.at(-1) === "") lines.pop();
+  return lines
+    .slice(lines.findIndex((line) => line !== ""))
+    .map((line) => line.replace(UNPRINTED_IN_LINE, jsonEscape))
+    .map((line) => (line === "" ? `${pad}${QUOTE}` : `${pad}${QUOTE} ${line}`));
 }
 
 function nodeLines(issue: string, node: IssueTreeNode, depth: number): string[] {
   const pad = "  ".repeat(depth);
   const state = stateOf(node);
-  const revision = node.revision === undefined ? "" : ` · revision ${node.revision}`;
+  const revision = node.revision === undefined ? "" : ` · revision ${inline(node.revision)}`;
   const lines = [
-    `${pad}- [${node.kind}${state === "" ? "" : `, ${state}`}] ${nodeAddress(issue, node.kind, node.id)} by ${writer(node.author[0])}${revision}`,
-    ...wordLines(node.text, `${pad}  `),
+    `${pad}- [${inline(node.kind)}${state === "" ? "" : `, ${state}`}] ${inline(nodeAddress(issue, node.kind, node.id))} by ${writer(node.author[0])}${revision}`,
+    ...quotedLines(node.text, `${pad}  `),
   ];
   if (node.state === "rejected" && node.rejected_by !== undefined) {
     lines.push(`${pad}  rejected by ${writer(node.rejected_by)}${atTime(node.rejected_at)}`);
@@ -62,25 +73,26 @@ function nodeLines(issue: string, node: IssueTreeNode, depth: number): string[] 
   if (node.state === "withdrawn" && node.withdrawn_by !== undefined) {
     lines.push(`${pad}  withdrawn by ${writer(node.withdrawn_by)}${atTime(node.withdrawn_at)}`);
   }
-  if (node.under !== undefined) lines.push(`${pad}  under ${node.under}`);
+  if (node.under !== undefined) lines.push(`${pad}  under ${inline(node.under)}`);
   if (node.on?.quote !== undefined) {
-    lines.push(`${pad}  on ${node.on.slug ?? "a document"}: ${JSON.stringify(node.on.quote)}`);
+    const slug = node.on.slug === undefined ? "a document" : inline(node.on.slug);
+    lines.push(`${pad}  on ${slug}: ${oneLineJson(node.on.quote)}`);
   }
   if (node.serves !== undefined && node.serves.length > 0) {
-    lines.push(`${pad}  serves ${node.serves.join(", ")}`);
+    lines.push(`${pad}  serves ${node.serves.map(inline).join(", ")}`);
   }
   if (node.kind === "requirement" || node.kind === "check") {
     for (const [name, value] of Object.entries(node.attributes).sort(([a], [b]) =>
       a.localeCompare(b)
     )) {
-      lines.push(`${pad}  ${name}: ${value}`);
+      lines.push(`${pad}  ${inline(name)}:`, ...quotedLines(value, `${pad}  `));
     }
   }
   if (node.answer !== undefined) {
-    const chose = node.answer.selected.map((label) => JSON.stringify(label)).join(", ");
+    const chose = node.answer.selected.map(oneLineJson).join(", ");
     lines.push(
-      `${pad}  answer by ${writer(node.answer.by)} at ${node.answer.at}${chose === "" ? "" : `, chose ${chose}`}`,
-      ...wordLines(node.answer.text, `${pad}    `)
+      `${pad}  answer by ${writer(node.answer.by)} at ${inline(node.answer.at)}${chose === "" ? "" : `, chose ${chose}`}`,
+      ...quotedLines(node.answer.text, `${pad}    `)
     );
   }
   return lines;
@@ -132,6 +144,7 @@ export async function conversationViewRead(
   const lines = [
     `Conversation tree of ${issueKey}: ${nodes.length} node${nodes.length === 1 ? "" : "s"}, read in ${pages.length} page${pages.length === 1 ? "" : "s"}.`,
     "Each node shows its kind, state, address and writer, and stands under the node it answers or is placed under. A proposed requirement or check waits for a person to accept it in the issue's Tree tab; a rejected one names the person who turned it down, and a withdrawn one the writer who took it back.",
+    `A line whose first sign after its indentation is \`${QUOTE}\` quotes what a writer wrote: the words of a node or an answer, or the value of a check's field. This command starts no line of its own with \`${QUOTE}\`, so such a line is never a state, a writer or a node of the tree. Chosen options and quotes from a document stand in double quotes.`,
     "`under` is the address a post was placed under.",
     ...(pages[0]?.may_write === false
       ? [

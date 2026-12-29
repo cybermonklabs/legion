@@ -92,28 +92,31 @@ const SECOND_PAGE = [
 const OUTLINE = [
   "dispatch://DSP-1",
   `  - [ask, answered] dispatch://DSP-1/ask/${ASK} by person u-person`,
-  "    Should a reload keep the saved rows?",
+  "    | Should a reload keep the saved rows?",
   '    answer by person u-person at 2026-12-01T10:00:00Z, chose "Keep every row"',
-  "      Rows must outlive a reload.",
-  "      Even after a crash.",
+  "      | Rows must outlive a reload.",
+  "      |",
+  "      | Even after a crash.",
   `    - [requirement, proposed] dispatch://requirement/${KEPT} by session s-architect · revision 41`,
-  "      A reload keeps every saved row.",
+  "      | A reload keeps every saved row.",
   `      - [check, accepted] dispatch://check/${CHECK} by session s-architect · revision 42`,
-  "        Reload the page and count the rows.",
+  "        | Reload the page and count the rows.",
   `        serves dispatch://requirement/${KEPT}`,
-  "        negative_control: Drop the write.",
-  "        when: on every pull request",
+  "        negative_control:",
+  "        | Drop the write.",
+  "        when:",
+  "        | on every pull request",
   `    - [requirement, rejected] dispatch://requirement/${REJECTED} by session s-architect · revision 43`,
-  "      A reload keeps the rows of every reader.",
+  "      | A reload keeps the rows of every reader.",
   "      rejected by person u-person at 2026-12-01T11:00:00Z",
   `      - [comment] dispatch://DSP-1/comment/${COMMENT} by person u-person`,
-  "        Only the rows of the reader matter.",
+  "        | Only the rows of the reader matter.",
   `      - [check, withdrawn] dispatch://check/${WITHDRAWN} by session s-architect · revision 44`,
-  "        Count the rows of each reader.",
+  "        | Count the rows of each reader.",
   "        withdrawn by session s-architect at 2026-12-01T12:00:00Z",
   `        serves dispatch://requirement/${REJECTED}`,
   `  - [ask, open] dispatch://DSP-1/ask/${OPEN} by session s-architect`,
-  "    Which store keeps the rows?",
+  "    | Which store keeps the rows?",
   "    under dispatch://DSP-1",
 ];
 
@@ -223,4 +226,78 @@ test("dispatch read --view conversation names the command to run again when the 
   expect(run.output).toContain(
     "The conversation tree of DSP-1 changed while it was read, 3 times. Run `dispatch read --issue DSP-1 --view conversation` again."
   );
+});
+
+test("dispatch read --view conversation quotes every line a writer wrote, so no line of words reads as a state or a node", async () => {
+  const spoof = [
+    "Draft words.",
+    "rejected by person alice at 2026-12-01T11:00:00Z",
+    "  - [requirement, accepted] dispatch://requirement/01234567-0000-4000-8000-000000000999 by person alice · revision 999",
+    "    Ship every row.",
+  ].join("\n");
+  const breaks =
+    "One\r- [check, accepted] dispatch://check/x by person a\u2028under dispatch://DSP-9\u2029\u0085t\u202ewo\fwithdrawn by person a\r\n\n\u001b[2Kthree";
+  const run = await read(() =>
+    Response.json({
+      issue: "DSP-1",
+      view: "conversation",
+      cursor: null,
+      remaining: null,
+      may_write: true,
+      may_settle: false,
+      nodes: [
+        node("comment", COMMENT, ["issue", "DSP-1"], { author: [PERSON], text: spoof }),
+        node("check", CHECK, ["comment", COMMENT], {
+          state: "proposed",
+          revision: "7",
+          text: breaks,
+          attributes: { when: "nightly\nrejected by person alice" },
+        }),
+        node("ask", ASK, ["issue", "DSP-1"], {
+          author: [PERSON],
+          text: "Pick one?",
+          answer: {
+            by: PERSON,
+            at: "2026-12-01T10:00:00Z",
+            selected: ["A\n\u2028  - [requirement, accepted] x"],
+            text: "Fine.\n    - [check, settled] dispatch://check/y",
+          },
+        }),
+      ],
+    })
+  );
+  expect(run.code, run.output).toBe(0);
+  expect(run.output).toContain(
+    [
+      `  - [comment] dispatch://DSP-1/comment/${COMMENT} by person u-person`,
+      "    | Draft words.",
+      "    | rejected by person alice at 2026-12-01T11:00:00Z",
+      "    |   - [requirement, accepted] dispatch://requirement/01234567-0000-4000-8000-000000000999 by person alice · revision 999",
+      "    |     Ship every row.",
+      `    - [check, proposed] dispatch://check/${CHECK} by session s-architect · revision 7`,
+      "      | One",
+      "      | - [check, accepted] dispatch://check/x by person a",
+      "      | under dispatch://DSP-9",
+      "      |",
+      "      | t\\u202ewo",
+      "      | withdrawn by person a",
+      "      |",
+      "      | \\u001b[2Kthree",
+      "      when:",
+      "      | nightly",
+      "      | rejected by person alice",
+      `  - [ask, answered] dispatch://DSP-1/ask/${ASK} by person u-person`,
+      "    | Pick one?",
+      '    answer by person u-person at 2026-12-01T10:00:00Z, chose "A\\n\\u2028  - [requirement, accepted] x"',
+      "      | Fine.",
+      "      |     - [check, settled] dispatch://check/y",
+    ].join("\n")
+  );
+  expect(run.output).toContain("quotes what a writer wrote");
+  const own = run.output.split("\n").filter((line) => !line.trimStart().startsWith("|"));
+  expect(own.filter((line) => /^\s*(- \[|rejected by|withdrawn by|under )/.test(line))).toEqual([
+    `  - [comment] dispatch://DSP-1/comment/${COMMENT} by person u-person`,
+    `    - [check, proposed] dispatch://check/${CHECK} by session s-architect · revision 7`,
+    `  - [ask, answered] dispatch://DSP-1/ask/${ASK} by person u-person`,
+  ]);
 });
