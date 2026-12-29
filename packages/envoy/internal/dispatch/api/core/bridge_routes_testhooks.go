@@ -165,6 +165,8 @@ type IdRouteForTest = IdRoute
 
 var IfNoneMatchMatchesForTest = IfNoneMatchMatches
 
+const IssueContinuationWriteNoteForTest = IssueContinuationWriteNote
+
 func KeyedAnswerBodyForTest(v *KeyedAnswer) *bytes.Buffer { return &v.Body }
 
 var KeyedAnswerDeliverForTest = (*KeyedAnswer).Deliver
@@ -220,8 +222,6 @@ var PreparedArtifactUploadForTest = preparedArtifactUpload
 
 const PriorityLevelsForTest = priorityLevels
 
-type PrioritySideForTest = PrioritySide
-
 const ProjectRepositoriesPatternForTest = projectRepositoriesPattern
 
 type ReceivingBodiesForTest = ReceivingBodies
@@ -231,6 +231,8 @@ var ReceivingBodiesReceivedForTest = (*ReceivingBodies).Received
 func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
 
 func RequestKeyClaimLoginForTest(v *RequestKeyClaim) string { return v.Login }
+
+var RequestKeyLoginForTest = RequestKeyLogin
 
 var RequestWithViewerForTest = RequestWithViewer
 
@@ -277,6 +279,8 @@ const SuccessorRelForTest = SuccessorRel
 type UserIssueStateForTest = UserIssueState
 
 var V2AsOfForTest = v2AsOf
+
+func V2IssueListTextKeyContinuedForTest(v *v2IssueListTextKey) bool { return v.continued }
 
 var V2IssueListTextKeyNameForTest = v2IssueListTextKey.Name
 

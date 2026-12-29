@@ -35,7 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -47,8 +47,6 @@ const (
 	keyedClaimTries   = 4
 	keyedLeaseRenewal = 20 * time.Second
 )
-
-const requestKeyAgentToken = "agent-token"
 
 var maskedBoundary = []byte("\x00boundary\x00")
 
@@ -297,23 +295,6 @@ func (s *server) renewRequestKey(claim core.RequestKeyClaim) bool {
 	return tag.RowsAffected() == 1
 }
 
-func requestKeyLogin(actor model.Actor, human bool) string {
-	switch {
-	case human:
-		return model.CanonicalLogin(actor.ID)
-	case actor.Credential != nil && actor.Credential.Delegated:
-		return "delegation:" + strconv.Quote(actor.Credential.Session) + ":" + strconv.Quote(actor.Credential.ActingSession)
-	case actor.Credential != nil && actor.Credential.ResultsOnly && actor.Credential.CI != nil:
-		return "ci-run:" + actor.Credential.CI.Repository + "#" + strconv.FormatInt(actor.Credential.CI.CheckRun, 10)
-	case actor.Owner != nil:
-		return model.CanonicalLogin(*actor.Owner)
-	case actor.Service != nil:
-		return core.ServiceLoginPrefix + *actor.Service
-	default:
-		return requestKeyAgentToken
-	}
-}
-
 func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern string, wildcards []string) {
 	field := func(value string) {
 		var length [binary.MaxVarintLen64]byte
@@ -426,7 +407,7 @@ func (s *server) prepareKeyedBody(
 			s.RefuseKeyed(w, r, route, core.BodyLimitRefusal(mounted.BodyLimit), nil)
 			return r, prepared, false
 		}
-		prepared.login = requestKeyLogin(caller, human)
+		prepared.login = core.RequestKeyLogin(caller, human)
 		var err error
 		prepared.inFlight, err = s.requestKeyInFlight(r.Context(), prepared.login, key)
 		if err != nil {

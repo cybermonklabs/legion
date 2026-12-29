@@ -62,7 +62,7 @@ func TestOnePassOfTheSweepDeletesAtMostOneThousandOldestFirst(t *testing.T) {
 		t.Fatalf("the first pass: %v", err)
 	}
 	if left := testserver.SearchRecordsLeft(t, database); !slices.Equal(left, []string{youngest, today}) {
-		t.Fatalf("the first pass left %d records (%v), want the youngest aged one %s and today's %s", len(left), cutList(left), youngest, today)
+		t.Fatalf("the first pass left %d records (%v), want the youngest aged one %s and today's %s", len(left), apitest.CutList(left), youngest, today)
 	}
 	if err := api.SweepSearchRecordsForTest(ctx, database.Pool); err != nil {
 		t.Fatalf("the second pass: %v", err)
@@ -70,10 +70,6 @@ func TestOnePassOfTheSweepDeletesAtMostOneThousandOldestFirst(t *testing.T) {
 	if left := testserver.SearchRecordsLeft(t, database); !slices.Equal(left, []string{today}) {
 		t.Fatalf("the second pass left %v, want today's %s alone", left, today)
 	}
-}
-
-func cutList(ids []string) []string {
-	return ids[:min(len(ids), 5)]
 }
 
 func TestTheMaintenancePassSweepsSearchRecords(t *testing.T) {

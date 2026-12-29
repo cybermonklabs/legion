@@ -35,7 +35,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 				writeGoingRequestNotFound(w, r)
 				return
 			}
-			login := requestKeyLogin(actor, human)
+			login := core.RequestKeyLogin(actor, human)
 			answers, failed := s.lookUpRequestKeyAnswers(ctx, w, r, login, key)
 			if failed {
 				return

@@ -316,8 +316,6 @@ var V2DecoderReadBodyForTest = (*v2Decoder).readBody
 
 var ValidateCLIMetadataForTest = validateCLIMetadata
 
-var WithSweepCutoffForTest = withSweepCutoff
-
 var CollectMyAnswersForTest = (*server).collectMyAnswers
 
 var MyAnswerItemColumnsForTest = myAnswerItemColumns

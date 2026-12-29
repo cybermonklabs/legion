@@ -14,7 +14,7 @@ import (
 
 	"os"
 	"regexp"
-
+	"strconv"
 	"strings"
 
 	"sync/atomic"
@@ -37,6 +37,8 @@ const (
 	keyedBodyMax     = maxArtifactBlobSize + 1<<20
 	KeyedBookkeeping = 10 * time.Second
 )
+
+const requestKeyAgentToken = "agent-token"
 
 var RequestKeyPattern = regexp.MustCompile(contracts.IdempotencyKeyPattern)
 
@@ -217,6 +219,23 @@ func RequestKeyHeader(r *http.Request) (key string, present bool, err error) {
 }
 
 const ServiceLoginPrefix = "service:"
+
+func RequestKeyLogin(actor model.Actor, human bool) string {
+	switch {
+	case human:
+		return model.CanonicalLogin(actor.ID)
+	case actor.Credential != nil && actor.Credential.Delegated:
+		return "delegation:" + strconv.Quote(actor.Credential.Session) + ":" + strconv.Quote(actor.Credential.ActingSession)
+	case actor.Credential != nil && actor.Credential.ResultsOnly && actor.Credential.CI != nil:
+		return "ci-run:" + actor.Credential.CI.Repository + "#" + strconv.FormatInt(actor.Credential.CI.CheckRun, 10)
+	case actor.Owner != nil:
+		return model.CanonicalLogin(*actor.Owner)
+	case actor.Service != nil:
+		return ServiceLoginPrefix + *actor.Service
+	default:
+		return requestKeyAgentToken
+	}
+}
 
 func PatternWildcards(pattern string) []string {
 	var names []string

@@ -20,6 +20,7 @@ type FakeSession struct {
 	Capabilities []string
 	Stopped      bool
 	crashed      bool
+	DropsSends   bool
 	Hold         *SendHold
 }
 
@@ -32,7 +33,7 @@ func (h *SendHold) Free() { h.freed.Do(func() { close(h.Release) }) }
 
 type queueingListener struct {
 	Url               string
-	sessions          map[string]FakeSession
+	Sessions          map[string]FakeSession
 	mu                sync.Mutex
 	sends             []map[string]any
 	refused           []map[string]any
@@ -44,7 +45,7 @@ const stoppedLastSeen = 1762000000000
 
 func NewQueueingListener(t *testing.T, sessions map[string]FakeSession) *queueingListener {
 	t.Helper()
-	listener := &queueingListener{sessions: sessions}
+	listener := &queueingListener{Sessions: sessions}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
@@ -73,7 +74,7 @@ func LiveRow(id string, session FakeSession) map[string]any {
 
 func (l *queueingListener) writeSessions(w http.ResponseWriter) {
 	rows := []map[string]any{}
-	for id, session := range l.sessions {
+	for id, session := range l.Sessions {
 		if !session.Stopped {
 			rows = append(rows, LiveRow(id, session))
 		}
@@ -91,7 +92,7 @@ func (l *queueingListener) writeRegistry(w http.ResponseWriter, r *http.Request)
 		l.registryOnlyReads++
 	}
 	l.mu.Unlock()
-	session, known := l.sessions[sessionID]
+	session, known := l.Sessions[sessionID]
 	if !known || (session.Stopped && !withStopped) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":"no live session ` + sessionID + `","state":"gone"}`))
@@ -116,7 +117,7 @@ func (l *queueingListener) writeSend(t *testing.T, w http.ResponseWriter, r *htt
 		return
 	}
 	target, _ := request["target_session"].(string)
-	session, known := l.sessions[target]
+	session, known := l.Sessions[target]
 	if !known {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":"no live session ` + target + `","state":"gone"}`))
@@ -134,6 +135,9 @@ func (l *queueingListener) writeSend(t *testing.T, w http.ResponseWriter, r *htt
 	l.mu.Lock()
 	l.sends = append(l.sends, request)
 	l.mu.Unlock()
+	if session.DropsSends {
+		panic(http.ErrAbortHandler)
+	}
 	if session.Hold != nil {
 		session.Hold.once.Do(func() { close(session.Hold.Arrived) })
 		<-session.Hold.Release

@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -103,6 +104,26 @@ var CutChains = []struct {
 }
 
 var cutChainProjects = []string{"SEEN", "SIDE", "HIDE", "WIDE"}
+
+type CutChainRead struct {
+	Query    string
+	Levels   []int16
+	None     bool
+	Advances string
+	Own      bool
+}
+
+func (read CutChainRead) Keeps(issues map[string]StoredIssueMeta, stated map[string][]string, key string, sees func(StoredIssueMeta) bool) bool {
+	if read.Advances == "" {
+		priority, _ := OracleReadablePriority(issues, key, sees)
+		if priority == nil {
+			return read.None
+		}
+		return slices.Contains(read.Levels, *priority)
+	}
+	own, inherited := OracleReadableAdvances(issues, stated, key, sees)
+	return OracleMatchesAdvances(read.Advances, read.Own, own, inherited)
+}
 
 func WriteCutChains(t *testing.T, database *store.Store) {
 	t.Helper()

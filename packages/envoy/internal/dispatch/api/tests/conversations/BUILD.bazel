@@ -123,6 +123,7 @@ go_test(
         "post_deleted_version_reads_test.go",
         "post_edited_retry_race_test.go",
         "post_history_test.go",
+        "relay_intent_test.go",
         "release1_reply_test.go",
         "replies_offset_bound_test.go",
         "replies_plan_test.go",
@@ -168,6 +169,7 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/going",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

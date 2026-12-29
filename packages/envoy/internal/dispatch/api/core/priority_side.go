@@ -48,7 +48,7 @@ func (r *priorityShareRead) current(ctx context.Context, c clock.Clock, read fun
 	return r.shares.Load()
 }
 
-func (s *Server) prioritySideDrops(ctx context.Context, levels []int16, none bool) bool {
+func (s *Server) PrioritySideDrops(ctx context.Context, levels []int16, none bool) bool {
 	switch s.PrioritySide {
 	case prioritySideKeep:
 		return false

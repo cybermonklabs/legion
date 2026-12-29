@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -45,6 +47,8 @@ var CloneActorForTest = cloneActor
 const CloseOutcomeAlreadyClosedForTest = closeOutcomeAlreadyClosed
 
 var CollectDeclaredMembersForTest = collectDeclaredMembers
+
+var CompileV2QueryForTest = CompileV2Query
 
 type ComponentsScanForTest = ComponentsScan
 
@@ -116,6 +120,27 @@ type IssueCommentFieldsForTest struct {
 
 var IssueComponentsTermsAtCutForTest = IssueComponentsTermsAtCut
 
+var IssueContinuationRowArgumentsForTest = issueContinuationRow.arguments
+
+const IssueContinuationRowArgumentsForTest2 = issueContinuationRowArguments
+
+type IssueContinuationRowFieldsForTest struct {
+	Filters  string
+	Id       uuid.UUID
+	Owner    string
+	Path     string
+	Projects []string
+	Route    string
+}
+
+func IssueContinuationRowIdForTest(v *issueContinuationRow) uuid.UUID { return v.id }
+
+const IssueContinuationTransactionStatementForTest = issueContinuationTransactionStatement
+
+var IssueContinuedFilteredForTest = issueContinuedFiltered
+
+var IssueContinuedKeyWriteForTest = issueContinuedKeyWrite
+
 var IssueCrossParentSQLForTest = issueCrossParentSQL
 
 type IssueDependencyMembersFieldsForTest struct {
@@ -128,6 +153,16 @@ type IssueDetailForTest = IssueDetail
 const IssueExternalLinksStatementForTest = IssueExternalLinksStatement
 
 func IssueFactRowsRowsForTest(v *IssueFactRows) []int32 { return v.rows }
+
+var IssueKeyStatementPinsForTest = &issueKeyStatementPins
+
+var IssueKeyStatementPlannerForTest = &issueKeyStatementPlanner
+
+const IssueKeyStatementRandomPageCostForTest = issueKeyStatementRandomPageCost
+
+const IssueKeyStatementWorkMemForTest = issueKeyStatementWorkMem
+
+const IssueListFiltersV2WithAccessParametersForTest = issueListFiltersV2WithAccessParameters
 
 type IssueListItemV2ForTest = issueListItemV2
 
@@ -201,6 +236,10 @@ type JudgementFieldsForTest struct {
 
 type JudgementForTest = Judgement
 
+func KeyStatementSettingsRestoreForTest(v *keyStatementSettings) string { return v.restore }
+
+func KeyStatementSettingsSetForTest(v *keyStatementSettings) string { return v.set }
+
 var LabelFilterLimitForTest = LabelFilterLimit
 
 var LabelFoldMapForTest = LabelFoldMap
@@ -234,6 +273,10 @@ func NewHolderLivenessForTest(f HolderLivenessFieldsForTest) *holderLiveness {
 
 func NewIssueCommentForTest(f IssueCommentFieldsForTest) *IssueComment {
 	return &IssueComment{Author: f.Author, Words: f.Words}
+}
+
+func NewIssueContinuationRowForTest(f IssueContinuationRowFieldsForTest) *issueContinuationRow {
+	return &issueContinuationRow{filters: f.Filters, id: f.Id, owner: f.Owner, path: f.Path, projects: f.Projects, route: f.Route}
 }
 
 func NewIssueDependencyMembersForTest(f IssueDependencyMembersFieldsForTest) *IssueDependencyMembers {
@@ -270,9 +313,15 @@ func NewServiceSubjectListForTest(f ServiceSubjectListFieldsForTest) *serviceSub
 	return &serviceSubjectList{entries: f.Entries}
 }
 
+var NextParametersForTest = NextParameters
+
 var NormalizeLabelsForTest = NormalizeLabels
 
 func PageOfForTest[T any](items []T, query PageQuery) Page[T] { return PageOf[T](items, query) }
+
+const PageTokenExpiredMessageForTest = pageTokenExpiredMessage
+
+const PageTokenLostMessageForTest = pageTokenLostMessage
 
 var ParentDepthCapSQLForTest = ParentDepthCapSQL
 
@@ -308,6 +357,8 @@ var ProgressScanResolveForTest = (*progressScan).resolve
 var ProgressScanTargetsForTest = (*progressScan).targets
 
 func QueuedRouteRosterNowForTest(v *queuedRouteRoster) time.Time { return v.now }
+
+var ReadKeptKeysForTest = readKeptKeys
 
 var ReadOutageItemForTest = ReadOutageItem
 
@@ -411,8 +462,6 @@ var V2CutRootsForTest = v2CutRoots
 
 var V2IssueFilterSetHasFilterForTest = v2IssueFilterSet.hasFilter
 
-var V2IssueListBuiltByKeyForTest = V2IssueListBuiltByKey
-
 var V2IssueListTextForTest = v2IssueListText
 
 func V2IssueListTextKeyCountForTest(v *v2IssueListTextKey) bool { return v.count }
@@ -420,8 +469,6 @@ func V2IssueListTextKeyCountForTest(v *v2IssueListTextKey) bool { return v.count
 func V2IssueListTextKeyFiltersForTest(v *v2IssueListTextKey) v2IssueFilterSet { return v.filters }
 
 type V2IssueListTextKeyForTest = v2IssueListTextKey
-
-func V2IssueListTextKeyRoutesForTest(v *v2IssueListTextKey) bool { return v.routes }
 
 type V2OrderForTest = v2Order
 
@@ -433,9 +480,15 @@ var V2OrderRankForTest2 = v2Order.rank
 
 const V2OrderRankReversedForTest = v2OrderRankReversed
 
+const V2OrderStatusForTest = v2OrderStatus
+
 const V2OrderStatusReversedForTest = v2OrderStatusReversed
 
+var V2OrdersForTest = v2Orders
+
 var V2PersonScopeForTest = V2PersonScope
+
+var V2QueryValuesForTest = v2QueryValues
 
 var WriteIssueClaimForTest = writeIssueClaim
 
