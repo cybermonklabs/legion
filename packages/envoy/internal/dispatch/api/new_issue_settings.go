@@ -54,24 +54,20 @@ func (s *server) configuredNewIssue(r *http.Request) (newIssueSettings, error) {
 	return set, err
 }
 
-func newIssueSessionHidden(sessionExpr, viewerParam string) string {
-	return `(` + access.ViewerFlag(viewerParam, "private") + ` and not ` + access.SessionClause(sessionExpr, viewerParam) + `)`
-}
-
 func (s *server) withholdNewIssueSession(ctx context.Context, set newIssueSettings) (newIssueSettings, error) {
 	if set.Session == "" {
 		return set, nil
 	}
 	viewer, err := s.requestViewer(ctx)
-	if err != nil || !viewer.AnyPrivate {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return set, err
 	}
-	var hidden bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select `+newIssueSessionHidden("$1::text", "$2"),
-		set.Session, access.VisibilityArgument(viewer)).Scan(&hidden); err != nil {
+	var seen bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2"),
+		set.Session, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
 		return newIssueSettings{}, fmt.Errorf("read whether the caller sees the new-issue session: %w", err)
 	}
-	if hidden {
+	if !seen {
 		set.Session = ""
 	}
 	return set, nil
@@ -145,8 +141,8 @@ func (input *putNewIssueSettingsInput) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func keptNewIssueSession(configured string) string {
-	return `case when $2::text = '' and ` + newIssueSessionHidden(configured, "$5") + ` then ` + configured + ` else $2::text end`
+func keptNewIssueSession(configured, sent, viewer string) string {
+	return `case when ` + sent + ` = '' and not ` + access.SessionClause(configured, viewer) + ` then ` + configured + ` else ` + sent + ` end`
 }
 
 func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
@@ -194,8 +190,8 @@ func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	if err := store.AsOwner(r.Context(), tx, store.OwnerWritesNewIssueSettings, func(tx pgx.Tx) error {
 		_, err := tx.Exec(r.Context(), `
 			insert into new_issue_settings (singleton, label, session, updated_by)
-			values (true, $1, `+keptNewIssueSession("$4::text")+`, $3)
-			on conflict (singleton) do update set label = excluded.label, session = `+keptNewIssueSession("new_issue_settings.session")+`,
+			values (true, $1, `+keptNewIssueSession("$4::text", "$2::text", "$5")+`, $3)
+			on conflict (singleton) do update set label = excluded.label, session = `+keptNewIssueSession("new_issue_settings.session", "$2::text", "$5")+`,
 				updated_by = excluded.updated_by, updated_at = now()
 		`, set.Label, set.Session, by, s.deps.NewIssueSession, access.VisibilityArgument(viewer))
 		return err
