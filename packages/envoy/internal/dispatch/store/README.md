@@ -251,8 +251,9 @@ The cutover grants the named columns of earlier migrations, and an approved late
 The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_run_starts` and `20261227104800_dispatch_reader_run_report_columns` among them, and no grants Job runs after them.
 A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there unless it grants them itself where the role exists, as `20261223090100_event_recipients` does, or a later migration grants them.
 The cutover grants a table only where it stands, so a release that first drops a table does not stop it.
-A rollback that runs the down files of `20261224090108_issue_folds` and `20261224163837_issues_never_appended` must also delete the `schema_migrations` row of `20261226015608`: that migration grants the columns of both tables, each of its grants can be repeated, and while its row stays the next deploy makes the tables unreadable to the role.
-The down file of `20261220171500_issue_list_times` deletes the row of `20261228150000_dispatch_reader_issue_list_columns` itself, for the same reason.
+A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table, as `20261220171500_issue_list_times.down.sql` does: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
+Three down files leave that to the operator, who deletes the row of `20261226015608` with `20261224090108_issue_folds` or `20261224163837_issues_never_appended`, and the row of `20261227104800` with `20261225134546_search_builtin_ranking`.
+Never delete the cutover's row: it revokes every grant of the role before it grants its own columns, so the later ones would be gone.
 
 Use a UTF8 database whose `lower()` and `upper()` fold ASCII letters as collation `"C"` does, so pull-request attribution agrees across its comparisons.
 

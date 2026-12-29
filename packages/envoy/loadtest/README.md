@@ -14,6 +14,10 @@ Local PostgreSQL 16.2 measurements predate the native-server transition.
 The harness measures. It changes no Dispatch, listener or outbox code. A fix of the outage runs the
 same step before and after its change, and compares the two rows.
 
+A run that times answers also checks them. It holds each one to a count read before the timing, by
+another read path, and ends with a failed verdict that names the group whose answers are wrong: a
+server that answers fast and wrong must not pass.
+
 ## Files
 
 | File | What it is |
