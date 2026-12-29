@@ -23,7 +23,15 @@ var helperChildVariables = []string{
 	roleInitEnv, roleProbeEnv, peerPlanEnv, peerStandInEnv, shardHelperEnv,
 }
 
-var mainHelpers = map[string]func(){mainHelperProbeEnv: mainHelperProbe, agentProgramEnv: agentruntest.Main}
+var mainHelpers = map[string]func(){mainHelperProbeEnv: mainHelperProbe}
+
+// startedAsTheAgentProgram says whether a test started this binary as the agent program of a run.
+// The program is named by its first argument and not by a variable of its environment: role-init is
+// this binary too and the launcher gives it the program's whole environment, so a variable would
+// make role-init itself start as the program, and the role's other processes with it.
+func startedAsTheAgentProgram() bool {
+	return len(os.Args) > 1 && os.Args[1] == agentProgramArgument
+}
 
 const (
 	mainHelperProbeEnv  = "LEGION_LAUNCHER_TEST_MAIN_HELPER_PROBE"
@@ -41,21 +49,22 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
 	}
-	if startedAsThePeerShim() {
-		os.Exit(sessionPeerShim())
-	}
-	// A helper of a child comes before a main helper: role-init is this binary too, and it starts
-	// the role's own program, which is this binary with the variable of a main helper in its
-	// environment.
-	for _, name := range helperChildVariables {
-		if os.Getenv(name) != "" {
-			os.Exit(testwait.Run(m))
-		}
+	if startedAsTheAgentProgram() {
+		agentruntest.Main()
+		os.Exit(0)
 	}
 	for name, helper := range mainHelpers {
 		if os.Getenv(name) != "" {
 			helper()
 			os.Exit(0)
+		}
+	}
+	if startedAsThePeerShim() {
+		os.Exit(sessionPeerShim())
+	}
+	for _, name := range helperChildVariables {
+		if os.Getenv(name) != "" {
+			os.Exit(testwait.Run(m))
 		}
 	}
 	if runWithSandboxScratch != nil && os.Getenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH") == "1" && !listsOnly() {
@@ -100,6 +109,9 @@ func startedAsThePeerShim() bool {
 }
 
 func helperCopyRefusal() error {
+	if startedAsTheAgentProgram() {
+		return fmt.Errorf("this process has %s as its first argument, so a test started it as the agent program of a run, but it runs the tests: this build of the tests has no TestMain that runs the program, and a copy started here would run the tests again", agentProgramArgument)
+	}
 	for name := range mainHelpers {
 		if os.Getenv(name) != "" {
 			return fmt.Errorf("this process has %s set, so a test started it as one of TestMain's helpers, but it runs the tests: this build of the tests has no TestMain that runs the helper, and a copy started here would run the tests again", name)

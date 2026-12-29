@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const agentProgramEnv = "LEGION_LAUNCHER_TEST_AGENT_PROGRAM"
+// agentProgramArgument is the first argument of this binary when a test starts it as the agent
+// program of a run.
+const agentProgramArgument = "--legion-test-agent-program"
 
 const trueCommand = "/bin/true"
 
@@ -84,9 +86,8 @@ func (a *agentLive) socket(generation uint64) string {
 func (a *agentLive) order(role string, generation uint64) shimwire.LauncherStart {
 	return shimwire.LauncherStart{
 		ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation,
-		Argv: []string{a.self},
+		Argv: []string{a.self, agentProgramArgument},
 		Env: []string{
-			agentProgramEnv + "=1",
 			"XDG_STATE_HOME=" + a.state,
 			"HOME=" + a.work,
 			"LEGION_WORKSPACE=" + a.work,

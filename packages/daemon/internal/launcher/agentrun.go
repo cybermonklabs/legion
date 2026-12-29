@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"sync"
+	"syscall"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -45,6 +45,8 @@ const (
 // agentEndBound is how long the launcher waits, after the program has ended, for the runner to send
 // its last ends and to return. The runner itself keeps to ten seconds.
 const agentEndBound = 15 * time.Second
+
+const agentWriteGrace = time.Second
 
 var errNoAgentRuns = errors.New("the daemon of this connection does not take the lines of an agent run")
 
@@ -411,8 +413,8 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 // ends, the call fails and the runner makes it again on the next one.
 func (m *manager) agentCall(ctx context.Context, id string, frame shimwire.Frame) (shimwire.Frame, error) {
 	m.mu.Lock()
-	writer, runs := m.writer, m.agentRuns
-	if writer == nil {
+	writer, runs, calls := m.writer, m.agentRuns, m.agentCalls
+	if writer == nil || calls == nil || calls.ended {
 		m.mu.Unlock()
 		return nil, errors.New("no daemon connection is up to carry it")
 	}
@@ -420,19 +422,14 @@ func (m *manager) agentCall(ctx context.Context, id string, frame shimwire.Frame
 		m.mu.Unlock()
 		return nil, errNoAgentRuns
 	}
-	if m.agentAnswers == nil {
-		m.agentAnswers = map[string]chan shimwire.Frame{}
-	}
 	answers := make(chan shimwire.Frame, 1)
-	m.agentAnswers[id] = answers
+	calls.waits[id] = answers
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
-		delete(m.agentAnswers, id)
+		delete(calls.waits, id)
 		m.mu.Unlock()
 	}()
-	// The write goes in a goroutine of its own: a connection that takes nothing holds the shared
-	// writer, and a caller of the runner may not wait longer than it said.
 	wrote := make(chan error, 1)
 	go func() { wrote <- writer.WriteFrameContext(ctx, frame) }()
 	select {
@@ -441,6 +438,7 @@ func (m *manager) agentCall(ctx context.Context, id string, frame shimwire.Frame
 			return nil, fmt.Errorf("%T: %w", frame, err)
 		}
 	case <-ctx.Done():
+		go calls.closeUnlessWritten(wrote)
 		return nil, ctx.Err()
 	}
 	select {
@@ -454,12 +452,30 @@ func (m *manager) agentCall(ctx context.Context, id string, frame shimwire.Frame
 	}
 }
 
+// agentCalls are the calls of the runner that one daemon connection carries. A call belongs to the
+// connection it was written on: an answer of a connection that has ended reaches nobody, and a call
+// made after that connection's reader ended is refused rather than left waiting for an answer that
+// cannot come.
+type agentCalls struct {
+	conn  io.Closer
+	waits map[string]chan shimwire.Frame
+	ended bool
+}
+
+func (c *agentCalls) closeUnlessWritten(wrote <-chan error) {
+	select {
+	case <-wrote:
+	case <-time.After(agentWriteGrace):
+		_ = c.conn.Close()
+	}
+}
+
 // agentAnswer hands an answer to the call that waits for it. It is called in the goroutine that
 // reads the connection and returns at once.
-func (m *manager) agentAnswer(id string, frame shimwire.Frame) {
+func (m *manager) agentAnswer(calls *agentCalls, id string, frame shimwire.Frame) {
 	m.mu.Lock()
-	answers := m.agentAnswers[id]
-	delete(m.agentAnswers, id)
+	answers := calls.waits[id]
+	delete(calls.waits, id)
 	m.mu.Unlock()
 	if answers != nil {
 		answers <- frame
@@ -468,25 +484,36 @@ func (m *manager) agentAnswer(id string, frame shimwire.Frame) {
 
 // agentAnswerFrame takes the answers of the daemon out of the launcher's commands. The goroutine
 // that reads the connection hands each one over itself, so a start or a stop that holds the command
-// loop never holds up a runner waiting for one.
-func (m *manager) agentAnswerFrame(frame shimwire.Frame) bool {
-	switch answer := frame.(type) {
-	case shimwire.LauncherStartTaskAnswer:
-		m.agentAnswer(answer.ID, answer)
-	case shimwire.LauncherTurnEndedAnswer:
-		m.agentAnswer(answer.ID, answer)
-	default:
-		return false
+// loop never holds up a runner waiting for one. Each answer goes only to a call of the connection
+// that carried it.
+func (m *manager) agentAnswerFrame(calls *agentCalls) func(shimwire.Frame) bool {
+	return func(frame shimwire.Frame) bool {
+		switch answer := frame.(type) {
+		case shimwire.LauncherStartTaskAnswer:
+			m.agentAnswer(calls, answer.ID, answer)
+		case shimwire.LauncherTurnEndedAnswer:
+			m.agentAnswer(calls, answer.ID, answer)
+		default:
+			return false
+		}
+		return true
 	}
-	return true
 }
 
 // agentCallsEnded fails every open call of the runner, because the connection that carries them has
 // ended.
-func (m *manager) agentCallsEnded() {
+func (m *manager) agentCallsEnded(calls *agentCalls) {
+	if calls == nil {
+		return
+	}
 	m.mu.Lock()
-	open := m.agentAnswers
-	m.agentAnswers = nil
+	if calls.ended {
+		m.mu.Unlock()
+		return
+	}
+	calls.ended = true
+	open := calls.waits
+	calls.waits = map[string]chan shimwire.Frame{}
 	m.mu.Unlock()
 	for _, answers := range open {
 		close(answers)
@@ -580,7 +607,7 @@ func launcherPath(what, path, roleDir, dir string) (string, error) {
 		return path, nil
 	}
 	rest, inside := strings.CutPrefix(path, roleDir+string(filepath.Separator))
-	if !inside || rest == "" {
+	if !inside || !filepath.IsLocal(rest) {
 		return "", fmt.Errorf("%s, %s, is not in %s, which is where this role sees the files of its own start", what, path, roleDir)
 	}
 	return filepath.Join(dir, rest), nil

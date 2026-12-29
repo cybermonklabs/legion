@@ -379,11 +379,14 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	if m.memoryGuard != nil {
 		m.memoryGuard.Apply(m.role, ack.MemoryGuard, ack.AgentKills)
 	}
-	m.applyAck(writer, ack)
+	calls := m.applyAck(writer, conn, ack)
 	defer func() {
 		m.mu.Lock()
 		if m.writer == writer {
 			m.writer = nil
+		}
+		if m.agentCalls == calls {
+			m.agentCalls = nil
 		}
 		if m.reportWriter == writer {
 			m.reportWriter, m.reportsCarried, m.reportsAgentKills = nil, false, false
@@ -400,15 +403,15 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	m.openMemoryReports(writer, carried, ack.AgentKills)
 	commands := newCommandQueue()
 	go func() {
-		commands.read(reader, m.frameDecoded, m.agentAnswerFrame)
+		commands.read(reader, m.frameDecoded, m.agentAnswerFrame(calls))
 		// The calls of the runner end with the connection that carries them, and not with the command
 		// loop, which a start or a stop can hold.
-		m.agentCallsEnded()
+		m.agentCallsEnded(calls)
 	}()
 	defer func() {
 		_ = conn.Close()
 		<-commands.ended
-		m.agentCallsEnded()
+		m.agentCallsEnded(calls)
 		for _, stop := range commands.queuedStops() {
 			_ = m.stop(stop)
 		}
@@ -794,13 +797,14 @@ type manager struct {
 	agentRuns          bool
 	roleCommands       map[*roleCommandHold]bool
 	declaredWaits      bool
-	agentAnswers       map[string]chan shimwire.Frame
+	agentCalls         *agentCalls
 }
 
-func (m *manager) applyAck(writer *shimwire.Writer, ack shimwire.LauncherHelloAck) {
+func (m *manager) applyAck(writer *shimwire.Writer, conn io.Closer, ack shimwire.LauncherHelloAck) *agentCalls {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.writer = writer
+	m.agentCalls = &agentCalls{conn: conn, waits: map[string]chan shimwire.Frame{}}
 	m.volumeTrimSettings = ack.VolumeTrim
 	m.volumeTrimRuns = ack.VolumeTrim != nil && len(refusedTrimSettings(*ack.VolumeTrim)) == 0
 	m.agentRuns, m.declaredWaits = ack.AgentRuns, ack.DeclaredWaits
@@ -808,6 +812,7 @@ func (m *manager) applyAck(writer *shimwire.Writer, ack shimwire.LauncherHelloAc
 		m.applied = true
 		close(m.acknowledged)
 	}
+	return m.agentCalls
 }
 
 func (m *manager) volumeTrim() *shimwire.LauncherVolumeTrim {

@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -62,7 +63,9 @@ func TestAStartIsAnsweredWhenTheAgentProgramRunsAndNotWhenItsConversationOpens(t
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	answered := make(chan error, 1)
-	go func() { answered <- m.startAgentRun(ctx, command, env, dir, active, startMark{stopped: make(chan struct{})}) }()
+	go func() {
+		answered <- m.startAgentRun(ctx, command, env, dir, active, startMark{stopped: make(chan struct{})})
+	}()
 	<-spawned
 	select {
 	case err := <-answered:
@@ -115,6 +118,7 @@ func TestACallOfTheRunnerLeavesWhenItsCallerSays(t *testing.T) {
 	sender, receiver := net.Pipe()
 	defer func() { _, _ = sender.Close(), receiver.Close() }()
 	m.writer, m.agentRuns = shimwire.NewWriter(sender), true
+	m.agentCalls = &agentCalls{conn: sender, waits: map[string]chan shimwire.Frame{}}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	answered := make(chan error, 1)
@@ -130,6 +134,111 @@ func TestACallOfTheRunnerLeavesWhenItsCallerSays(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Error("the call of the runner holds its caller while nobody reads the daemon's connection")
 	}
+	// The call left, and the half-written frame still holds the shared writer. Everything else the
+	// launcher says goes through that writer, so the connection must be closed: here the launcher's
+	// own state reaches its end rather than waiting behind the frame nobody read.
+	wrote := make(chan error, 1)
+	go func() { wrote <- m.state() }()
+	select {
+	case err := <-wrote:
+		if err == nil {
+			t.Error("the launcher's state was written while a call's frame still held the writer")
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the launcher's state waits behind the frame of a call whose caller has left: the shared writer was never released")
+	}
+}
+
+// TestACallMadeAfterTheReaderEndedIsRefused covers the order F5 leaves open once the reader's end no
+// longer waits for the command loop: the reader of a connection has ended, serve has not yet reached
+// its cleanup because a start holds it, and the runner makes a new call. Nothing can answer it, so
+// it must be refused at once rather than wait for an answer that cannot come.
+func TestACallMadeAfterTheReaderEndedIsRefused(t *testing.T) {
+	t.Parallel()
+	m := commandManager(t)
+	sender, receiver := net.Pipe()
+	defer func() { _, _ = sender.Close(), receiver.Close() }()
+	calls := &agentCalls{conn: sender, waits: map[string]chan shimwire.Frame{}}
+	m.writer, m.agentRuns, m.agentCalls = shimwire.NewWriter(sender), true, calls
+	m.agentCallsEnded(calls)
+	refused := make(chan error, 1)
+	go func() {
+		_, err := m.agentCall(context.Background(), "a-call-after-the-reader",
+			shimwire.LauncherStartTask{ID: "a-call-after-the-reader", Generation: 7, Session: "ses-1"})
+		refused <- err
+	}()
+	select {
+	case err := <-refused:
+		if err == nil {
+			t.Error("a call made after the connection's reader ended was taken, and nothing can answer it")
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("a call made after the connection's reader ended waits for an answer that cannot come")
+	}
+}
+
+// TestAnAnswerOfAnEndedConnectionReachesNoCallOfTheNextOne covers the second half of F5: the reader
+// of the old connection hands over a late answer while the next connection already carries a call of
+// the same ID. The old answer belongs to a call that has ended, so it must not close or answer the
+// call of the connection that is up now.
+func TestAnAnswerOfAnEndedConnectionReachesNoCallOfTheNextOne(t *testing.T) {
+	t.Parallel()
+	m := commandManager(t)
+	sender, receiver := net.Pipe()
+	defer func() { _, _ = sender.Close(), receiver.Close() }()
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		_, _ = io.Copy(io.Discard, receiver)
+	}()
+	earlier := &agentCalls{conn: sender, waits: map[string]chan shimwire.Frame{}}
+	m.writer, m.agentRuns, m.agentCalls = shimwire.NewWriter(sender), true, earlier
+	m.agentCallsEnded(earlier)
+	now := &agentCalls{conn: sender, waits: map[string]chan shimwire.Frame{}}
+	m.mu.Lock()
+	m.agentCalls = now
+	m.mu.Unlock()
+	const id = "a-call-of-both-connections"
+	answered := make(chan shimwire.Frame, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	go func() {
+		answer, err := m.agentCall(ctx, id, shimwire.LauncherStartTask{ID: id, Generation: 8, Session: "ses-2"})
+		if err != nil {
+			t.Errorf("the call of the connection that is up: %v", err)
+		}
+		answered <- answer
+	}()
+	for waited := 0; ; waited++ {
+		m.mu.Lock()
+		open := len(now.waits)
+		m.mu.Unlock()
+		if open == 1 {
+			break
+		}
+		if waited > 2000 {
+			t.Fatal("the call of the connection that is up never waited for an answer")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	m.agentAnswerFrame(earlier)(shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait, Reason: "the answer of the connection that ended"})
+	select {
+	case answer := <-answered:
+		t.Fatalf("the call of the connection that is up was answered with %#v, which came over the connection that had ended", answer)
+	case <-time.After(200 * time.Millisecond):
+	}
+	m.agentAnswerFrame(now)(shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait, Reason: "the answer of this connection"})
+	select {
+	case answer := <-answered:
+		said, ok := answer.(shimwire.LauncherStartTaskAnswer)
+		if !ok || said.Reason != "the answer of this connection" {
+			t.Fatalf("the call was answered with %#v, want the answer of the connection that is up", answer)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the answer of the connection that is up never reached its call")
+	}
+	_ = sender.Close()
+	<-read
 }
 
 func TestTheEndOfTheConnectionEndsEveryCallOfTheRunner(t *testing.T) {

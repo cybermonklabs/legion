@@ -18,11 +18,12 @@ func TestTheDaemonsAnswerReachesTheRunnerWithoutTheCommandLoop(t *testing.T) {
 	m := commandManager(t)
 	fromDaemon, daemonWrites := io.Pipe()
 	toDaemon := shimwire.NewWriter(io.Discard)
+	calls := &agentCalls{conn: daemonWrites, waits: map[string]chan shimwire.Frame{}}
 	m.mu.Lock()
-	m.writer, m.agentRuns = toDaemon, true
+	m.writer, m.agentRuns, m.agentCalls = toDaemon, true, calls
 	m.mu.Unlock()
 	commands := newCommandQueue()
-	go commands.read(shimwire.NewReader(fromDaemon), m.frameDecoded, m.agentAnswerFrame)
+	go commands.read(shimwire.NewReader(fromDaemon), m.frameDecoded, m.agentAnswerFrame(calls))
 	t.Cleanup(func() { _ = daemonWrites.Close() })
 
 	answered := make(chan shimwire.Frame, 1)
@@ -36,7 +37,7 @@ func TestTheDaemonsAnswerReachesTheRunnerWithoutTheCommandLoop(t *testing.T) {
 	}()
 	for waited := 0; ; waited++ {
 		m.mu.Lock()
-		open := len(m.agentAnswers)
+		open := len(calls.waits)
 		m.mu.Unlock()
 		if open == 1 {
 			break
