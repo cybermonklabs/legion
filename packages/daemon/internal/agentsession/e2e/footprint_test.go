@@ -72,7 +72,6 @@ func TestDriverMemoryA10(t *testing.T) {
 // returns the history's bytes and the bytes its resumed turn read from
 // Postgres.
 func resumeRead(t *testing.T, m mode, size int) (history, read int64) {
-	t.Helper()
 	r := newConfiguredRig(t, m, rigOptions{memoryTest: true})
 	sid, history := r.fixture(size)
 	r.startAll()
