@@ -102,6 +102,7 @@ async function readPalettes(page: Page): Promise<Palettes> {
         accent: inkOf(action),
         bg: pageBackground,
         border: details.borderTopColor,
+        "border-choice": quietInk,
         "border-strong": field.borderTopColor,
         danger: failedInk,
         "empty-state": quietInk,
