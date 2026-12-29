@@ -112,6 +112,12 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Do not write a class into editor DOM, which ProseMirror reads as an edit; use `ProofEditorHandle` decorations.
 
+- Do not load a script or a worker from outside the build or from a `blob:` address, load an image or a font from another site, or turn text into code (`eval`, `new Function`).
+  The server sends each page a policy that refuses them (`packages/envoy/internal/dispatch/routes/page_headers.go`), and the page then lacks that part with no error of its own.
+  A worker follows the policy of its own script, which alone may compile WebAssembly.
+  A form that the browser sends by itself may not lead to another site, also not through a redirect: the server answers it with a page that goes on (`writeOnwardPage` in `github_link.go` beside that file).
+  A Vite development server sends no policy, so only the browser suite shows a refusal (`e2e/csp.e2e.ts`).
+
 ## Build and deploy
 
 `bun run build:web` writes `web/dist`.
