@@ -101,6 +101,54 @@ func withoutARow(newest *RecordedChange) (Path, string, error) {
 	return newest.To, newest.Link, nil
 }
 
+type rowAndNewestChange struct {
+	row    storedPath
+	found  bool
+	newest *RecordedChange
+}
+
+func (n rowAndNewestChange) path() (Path, error) {
+	if n.found {
+		return n.row.path, nil
+	}
+	path, _, err := withoutARow(n.newest)
+	return path, err
+}
+
+func (n rowAndNewestChange) place() *int64 {
+	if n.newest == nil {
+		return new(int64)
+	}
+	return &n.newest.Place
+}
+
+func (s Store) selectRowAndNewestChange() string {
+	return `select p.session is not null, coalesce(p.path, ''), coalesce(p.link, ''), coalesce(p.holder, ''), p.programs,
+			coalesce(p.actor, false), coalesce(p.used_at <= clock_timestamp() - interval '1 day', false),
+			coalesce(c.place, 0), coalesce(c.link, ''), coalesce(c.to_path, '')
+		from (select $1::text as session) asked
+		left join ` + s.table("session_paths") + ` p on p.session = asked.session and ` + counts + `
+		left join lateral (select n.place, n.link, n.to_path from ` + s.table("session_path_changes") + ` n
+			where n.session = asked.session order by n.place desc limit 1) c on true`
+}
+
+func (s Store) rowAndNewestChange(ctx context.Context, session string) (rowAndNewestChange, error) {
+	var now rowAndNewestChange
+	var newest RecordedChange
+	if err := s.Pool.QueryRow(ctx, s.selectRowAndNewestChange(), session).
+		Scan(&now.found, &now.row.path, &now.row.link, &now.row.holder, &now.row.programs, &now.row.actor, &now.row.usedLongAgo,
+			&newest.Place, &newest.Link, &newest.To); err != nil {
+		return rowAndNewestChange{}, fmt.Errorf("sessionpath: read the stored path and the newest change: %w", err)
+	}
+	if now.found && !now.row.path.Known() {
+		return rowAndNewestChange{}, ErrUnknownPath
+	}
+	if newest.Place > 0 {
+		now.newest = &newest
+	}
+	return now, nil
+}
+
 func (s Store) pathNow(ctx context.Context, q queryer, session string) (Path, error) {
 	stored, found, err := s.storedPath(ctx, q, session, "")
 	if err != nil {
@@ -146,12 +194,16 @@ func (s Store) Stored(ctx context.Context, rules Rules, l Login) (Standing, erro
 	if rules.Offer == Restoring {
 		return Standing{Path: StoredUnknown, Problem: TryAgain}, nil
 	}
-	path, err := s.pathNow(ctx, s.Pool, l.Session)
+	now, err := s.rowAndNewestChange(ctx, l.Session)
+	if err != nil {
+		return Standing{}, err
+	}
+	path, err := now.path()
 	if err != nil {
 		return Standing{}, err
 	}
 	judged := rules.judge(l, path)
-	return Standing{Path: word(path), Problem: judged.problem, Refused: judged.refused != ""}, nil
+	return Standing{Path: word(path), Place: now.place(), Problem: judged.problem, Refused: judged.refused != ""}, nil
 }
 
 // Tell answers the path that a token names. It stores what the request says of its program and its
@@ -160,7 +212,7 @@ func (s Store) Stored(ctx context.Context, rules Rules, l Login) (Standing, erro
 // them.
 func (s Store) Tell(ctx context.Context, rules Rules, r TokenRequest) (Told, error) {
 	programs := knownOf(r.Programs)
-	path, err := s.noteRequest(ctx, r, programs)
+	now, err := s.noteRequest(ctx, r, programs)
 	if err != nil {
 		return Told{}, err
 	}
@@ -170,35 +222,30 @@ func (s Store) Tell(ctx context.Context, rules Rules, r TokenRequest) (Told, err
 	if rules.Offer == Restoring {
 		return Told{Problem: TryAgain}, nil
 	}
-	if path == "" {
-		newest, err := s.newestChange(ctx, s.Pool, r.Session)
-		if err != nil {
-			return Told{}, err
-		}
-		if path, _, err = withoutARow(newest); err != nil {
-			return Told{}, err
-		}
+	path, err := now.path()
+	if err != nil {
+		return Told{}, err
 	}
 	if path == "" {
 		if path, err = s.newSessionsPath(ctx, rules, r, programs); err != nil {
 			return Told{}, err
 		}
 	}
-	told := Told{Path: path, Problem: rules.problem(r.Session, path, r.Actor, programs)}
+	told := Told{Path: path, Place: now.place(), Problem: rules.problem(r.Session, path, r.Actor, programs)}
 	if told.Problem == NotMoved {
-		told.Path = Native
+		told.Path, told.Place = Native, nil
 	}
 	return told, nil
 }
 
-func (s Store) noteRequest(ctx context.Context, r TokenRequest, programs []Path) (Path, error) {
+func (s Store) noteRequest(ctx context.Context, r TokenRequest, programs []Path) (rowAndNewestChange, error) {
 	for {
-		stored, found, err := s.storedPath(ctx, s.Pool, r.Session, "")
-		if err != nil || !found {
-			return "", err
+		now, err := s.rowAndNewestChange(ctx, r.Session)
+		if err != nil || !now.found {
+			return now, err
 		}
-		if noted, err := s.note(ctx, r.Session, stored, r.Holder, programs, r.Actor, false); err != nil || noted {
-			return stored.path, err
+		if noted, err := s.note(ctx, r.Session, now.row, r.Holder, programs, r.Actor, false); err != nil || noted {
+			return now, err
 		}
 	}
 }

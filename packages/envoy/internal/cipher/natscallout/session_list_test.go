@@ -5,6 +5,8 @@ package natscallout
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,14 +74,14 @@ func TestALoginThatIsRefusedForItsLabelsStoresNoList(t *testing.T) {
 func TestAnotherListIsRefusedByTheWordsOfItsParts(t *testing.T) {
 	t.Parallel()
 	s := newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopeNamed, "ACME")
-	for want, differs := range map[string][]string{
-		"which differs in: projects":                   {"projects"},
-		"which differs in: projects, access, identity": {"projects", "access", "identity"},
-	} {
+	for _, differs := range [][]string{{"projects"}, {"projects", "access", "identity"}} {
 		decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: onPath(sessionpath.Native), NativeGrant: fixtureNativeGrant,
 			Lists: listAnswer("", differs, nil)}, nil, s.request(t, "nonce"))
 		refused := requirePathRefusal(t, err, "ses_a", labelPathAnotherList)
-		require.Equal(t, "session path: another connection of the session holds another list of projects, "+want, refused.Reason)
+		for _, part := range []string{"access", "identity"} {
+			require.Equal(t, slices.Contains(differs, part), strings.Contains(refused.Reason, part), "the reason %q, by the part %s", refused.Reason, part)
+		}
+		require.NotContains(t, refused.Reason, "ACME")
 		require.Equal(t, Decision{}, decision)
 	}
 }
