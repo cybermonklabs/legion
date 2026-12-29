@@ -48,6 +48,9 @@ _DISPATCH_STORE = [
 ]
 
 # keep
+_PUBLISH_ORDER_DELIVERY_MODEL = ["TestPublishOrderDeliveryModelReplaysRealListenerKeptDrain"]
+
+# keep
 _DISPATCH_ROLE_ROUTE = [
     "TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole",
     "TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers",
@@ -877,6 +880,7 @@ go_test(
         "publish_in_process_reconnect_test.go",
         "publish_in_process_test.go",
         "publish_lanes_test.go",
+        "publish_order_delivery_model_test.go",
         "publish_payload_after_budget_test.go",
         "publish_refusal_answers_test.go",
         "publish_refusal_exception_test.go",
@@ -1161,7 +1165,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _PUBLISH_ORDER_DELIVERY_MODEL),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1450,6 +1454,28 @@ go_test_part(
     ],
     services = ["postgres_dispatch"],
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_publish_order_delivery_model_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_PUBLISH_ORDER_DELIVERY_MODEL),
+        "-test.v",
+    ],
+    data = [
+        "//:bazel_pins",
+        "//packages/envoy/internal/dispatch/outbox:publish_order_model",
+    ],
+    deadline = 60,
+    services = ["postgres_dispatch"],
+    shared = True,
+    tools = ["quint"],
+    visibility = ["//tests/models:__pkg__"],
 )
 
 # keep

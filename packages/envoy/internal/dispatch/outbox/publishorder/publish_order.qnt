@@ -17,9 +17,8 @@ module publish_order {
 
   type Copy = { event: int, to: str }
 
-  /// A message id. The stream knows a message by its id alone, so one copy under two forms of its
-  /// subject's name is two messages.
-  type Id = { copy: Copy, old: bool }
+  /// The stream deduplicates by this id, independently of the event in the payload.
+  type Id = { copy: Copy, old: bool, retry: int }
 
   /// later is in the stream, and lost can only come after it.
   type Pair = { later: Copy, lost: Copy }
@@ -30,6 +29,7 @@ module publish_order {
     to: str,
     batch: bool,
     old: bool,                // the form of its messages' ids
+    retry: int,
     events: Set[int],         // the messages with no answer yet
     arrived: Set[int],        // the messages that reached the stream's leader
     skipped: Set[int],        // the part of arrived whose id it already held: a batch counts them as stored
@@ -44,6 +44,7 @@ module publish_order {
     sent: Set[int],           // the events it handed to NATS and has not seen marked
     busy: bool,               // it is in a pass; the fields below are the pass's
     due: Set[int],
+    recipients: Set[Copy],
     alone: Set[Copy],         // the copies that go one at a time
     todo: str -> Set[int],
     out: str -> Flight,
@@ -58,6 +59,13 @@ module publish_order {
     marked: Set[int],         // published_at
     got: Set[Copy],           // published_destinations
     later: Set[int],          // next_attempt_at is still to come
+    bare: Set[int],           // events committed without write-time recipient rows
+    live: Set[int],           // events whose live recipient lookup currently selects SESSION
+    wakes: Set[int],          // events whose live dependency-wake lookup currently selects SESSION
+    readOwed: Set[Copy],      // live-read obligations added at an actual sending-pass read
+    settleBeforeSend: Set[int],
+    fixed: Set[int],
+    settledOwed: Set[Copy],
   }
 
   var rows: Rows
@@ -74,10 +82,10 @@ module publish_order {
   var residual: Set[Pair]
 
   pure def none(d: str): Flight =
-    { to: d, batch: false, old: true, events: Set(), arrived: Set(), skipped: Set(), open: true, past: Set() }
+    { to: d, batch: false, old: true, retry: 0, events: Set(), arrived: Set(), skipped: Set(), open: true, past: Set() }
 
   pure val IDLE: Process = {
-    take: 0, waits: false, through: -1, sent: Set(), busy: false, due: Set(), alone: Set(),
+    take: 0, waits: false, through: -1, sent: Set(), busy: false, due: Set(), recipients: Set(), alone: Set(),
     todo: DESTS.mapBy(_ => Set()), out: DESTS.mapBy(d => none(d)),
     handed: Set(), has: Set(), batched: Set(),
   }
@@ -86,13 +94,34 @@ module publish_order {
   pure def highest(events: Set[int]): int = events.fold(0, (a, b) => if (a > b) a else b)
   pure def copies(events: Set[int], d: str): Set[Copy] = events.map(e => { event: e, to: d })
 
-  pure def idOf(f: Flight, e: int): Id = { copy: { event: e, to: f.to }, old: f.old }
+  pure def idOf(f: Flight, e: int): Id = { copy: { event: e, to: f.to }, old: f.old, retry: f.retry }
   pure def idsOf(events: Set[int], f: Flight): Set[Id] = events.map(e => idOf(f, e))
   pure def idSet(l: List[Id]): Set[Id] = l.indices().map(i => l[i])
 
-  /// Whether p sends e to d. The two builds can find different recipients for one event.
-  pure def goesTo(p: str, e: int, d: str): bool =
+  pure def staticGoesTo(p: str, e: int, d: str): bool =
     d == TOPIC or (if (EARLIER.contains(p)) SECOND_EARLIER else SECOND).contains(e)
+
+  def recipientGoesTo(p: str, e: int, d: str): bool =
+    d == TOPIC or (if (rows.fixed.contains(e)) rows.settledOwed.contains({ event: e, to: d })
+      else (if (rows.bare.contains(e)) rows.live
+        else if (EARLIER.contains(p)) SECOND_EARLIER else SECOND).contains(e))
+
+  def goesTo(p: str, e: int, d: str): bool =
+    recipientGoesTo(p, e, d) or rows.wakes.contains(e)
+
+  def chosen(p: str, events: Set[int]): Set[Copy] =
+    DESTS.map(d => copies(events.filter(e => recipientGoesTo(p, e, d)), d)).flatten()
+
+  def selected(p: str, events: Set[int]): Set[Copy] =
+    DESTS.map(d => copies(events.filter(e => goesTo(p, e, d)), d)).flatten()
+
+  def staticOwed(e: int): Set[Copy] =
+    if (rows.bare.contains(e)) copies(Set(e), TOPIC)
+    else copies(Set(e), TOPIC).union(copies(Set(e).intersect(SECOND), SESSION))
+
+  def committedStaticOwed: Set[Copy] = rows.committed.map(e => staticOwed(e)).flatten()
+
+  def owed: Set[Copy] = committedStaticOwed.union(rows.settledOwed).union(rows.readOwed)
 
   pure def allOf(l: List[Copy]): Set[Copy] = l.indices().map(i => l[i])
 
@@ -147,6 +176,36 @@ module publish_order {
   action commit = all {
     rows.next <= EVENTS,
     rows' = { ...rows, next: rows.next + 1, committed: rows.committed.union(Set(rows.next)) },
+    same_process, same_stream, faults' = faults, stops' = stops, hold' = hold,
+  }
+
+  action commitLive = all {
+    rows.next <= EVENTS,
+    rows' = {
+      ...rows, next: rows.next + 1, committed: rows.committed.union(Set(rows.next)),
+      bare: rows.bare.union(Set(rows.next)),
+    },
+    same_process, same_stream, faults' = faults, stops' = stops, hold' = hold,
+  }
+
+  action commitUnmarked = all {
+    rows.next <= EVENTS,
+    rows' = {
+      ...rows, next: rows.next + 1, committed: rows.committed.union(Set(rows.next)),
+      bare: rows.bare.union(Set(rows.next)), settleBeforeSend: rows.settleBeforeSend.union(Set(rows.next)),
+    },
+    same_process, same_stream, faults' = faults, stops' = stops, hold' = hold,
+  }
+
+  action changeLive(recipients: Set[int]): bool = all {
+    recipients.subseteq(1.to(EVENTS)), recipients != rows.live,
+    rows' = { ...rows, live: recipients },
+    same_process, same_stream, faults' = faults, stops' = stops, hold' = hold,
+  }
+
+  action changeWakes(events: Set[int]): bool = all {
+    events.subseteq(1.to(EVENTS)), events != rows.wakes,
+    rows' = { ...rows, wakes: events },
     same_process, same_stream, faults' = faults, stops' = stops, hold' = hold,
   }
 
@@ -212,18 +271,27 @@ module publish_order {
     val q = process.get(p)
     val due = readable.exclude(rows.later)
     val alone = due.filter(e => EARLIER.contains(p) or e <= q.through or q.sent.contains(e))
+    val fixing = readable.intersect(rows.settleBeforeSend).exclude(rows.fixed)
     def owes(e, d) = goesTo(p, e, d) and not(rows.got.contains({ event: e, to: d }))
     def heldBack(e, d) = readable.intersect(rows.later).exists(x => x < e and (owes(x, d) or owes(x, TOPIC)))
     all {
-      mayRead(p), not(q.busy), due != Set(),
+      mayRead(p), not(q.busy), due != Set(), fixing == Set() or mine(p),
       process' = process.set(p, {
         ...q,
-        busy: true, due: due,
+        busy: true, due: due, recipients: selected(p, due),
         alone: copies(alone, TOPIC).union(copies(alone, SESSION)),
         todo: DESTS.mapBy(d => due.filter(e => owes(e, d) and not(heldBack(e, d)))),
         has: rows.got.filter(c => due.contains(c.event)),
       }.handOffs()),
-      same_rest,
+      rows' = {
+        ...rows,
+        fixed: rows.fixed.union(fixing),
+        settledOwed: rows.settledOwed.union(chosen(p, fixing)),
+        readOwed: rows.readOwed.union(selected(p, readable).filter(c =>
+          c.to == SESSION and (rows.wakes.contains(c.event) or
+            (rows.bare.contains(c.event) and not(rows.settleBeforeSend.contains(c.event)))))),
+      },
+      same_stream, faults' = faults, stops' = stops, hold' = hold,
     }
   }
 
@@ -295,7 +363,7 @@ module publish_order {
 
   /// The events of p's pass that counts has at each destination that p sends them to.
   def complete(p: str, counts: Set[Copy]): Set[int] =
-    process.get(p).due.filter(e => DESTS.forall(d => goesTo(p, e, d) implies counts.contains({ event: e, to: d })))
+    process.get(p).due.filter(e => process.get(p).recipients.filter(c => c.event == e).subseteq(counts))
 
   /// Marks each event that reached all its destinations and puts the others off. A record that
   /// finds the hold gone ends the process's turn.
@@ -465,7 +533,11 @@ module publish_order {
 
   /// One process has the hold, and the table is empty.
   action init = all {
-    rows' = { next: 1, committed: Set(), marked: Set(), got: Set(), later: Set() },
+    rows' = {
+      next: 1, committed: Set(), marked: Set(), got: Set(), later: Set(),
+      bare: Set(), live: SECOND_EARLIER, wakes: Set(), readOwed: Set(),
+      settleBeforeSend: Set(), fixed: Set(), settledOwed: Set(),
+    },
     hold' = { take: 1, live: true },
     process' = PROCESSES.mapBy(p => if (p == "p1") { ...IDLE, take: 1, through: 0 } else IDLE),
     stream' = [], safe' = 0, late' = Set(), faults' = FAULTS, stops' = STOPS, residual' = Set(),
@@ -509,6 +581,8 @@ module publish_order {
 
   def outOfPlace: Set[Pair] = inversions(log.slice(0, safe))
 
+  val once = log.slice(0, safe).length() == stored.size()
+
   /// Each destination holds each event once within the stream's duplicate window, and in the owner's
   /// order. The model has no time, so its stream never forgets a message id.
   val inOrder = outOfPlace.filter(x => x.later.to == x.lost.to).excusedBy(residual)
@@ -520,7 +594,8 @@ module publish_order {
   val strictOrder = outOfPlace == Set()
 
   /// Whether each process would send c, whichever build it runs.
-  pure def everyBuildSends(c: Copy): bool = PROCESSES.forall(p => goesTo(p, c.event, c.to))
+  def everyBuildSends(c: Copy): bool =
+    not(rows.bare.contains(c.event)) and PROCESSES.forall(p => staticGoesTo(p, c.event, c.to))
 
   /// strictOrder between the copies that each process would send.
   val sharedOrder = outOfPlace.filter(x => everyBuildSends(x.later) and everyBuildSends(x.lost)) == Set()
@@ -529,10 +604,9 @@ module publish_order {
   val nothingLost = rows.marked.forall(e => DESTS.forall(d =>
     everyBuildSends({ event: e, to: d }) implies stored.contains({ event: e, to: d })))
 
-  /// A marked event is at each destination that any process sends it to. Two builds that find
-  /// different recipients break it: the one that marks an event sends it only to its own.
-  val everyDestination = rows.marked.forall(e => DESTS.forall(d =>
-    PROCESSES.exists(p => goesTo(p, e, d)) implies stored.contains({ event: e, to: d })))
+  /// Write-time recipients are owed at commit, unmarked settled recipients before any send,
+  /// and genuinely live recipients or dependency wakes at their actual sending-pass read.
+  val everyDestination = owed.filter(c => rows.marked.contains(c.event)).subseteq(stored)
 
   /// Every event is committed or rolled back, and each committed one is marked.
   val published = rows.next > EVENTS and rows.committed == rows.marked
@@ -559,6 +633,7 @@ module publish_order_ci {
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
+  val once = M::once
   val inOrder = M::inOrder
   val sessionInOrder = M::sessionInOrder
   val nothingLost = M::nothingLost
@@ -583,6 +658,7 @@ module publish_order_deep {
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
+  val once = M::once
   val inOrder = M::inOrder
   val sessionInOrder = M::sessionInOrder
   val nothingLost = M::nothingLost
@@ -596,6 +672,7 @@ module publish_order_small {
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
+  val once = M::once
   val strictOrder = M::strictOrder
   val nothingLost = M::nothingLost
   val published = M::published
@@ -615,6 +692,7 @@ module publish_order_small_deep {
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
+  val once = M::once
   val strictOrder = M::strictOrder
   val nothingLost = M::nothingLost
   val published = M::published
@@ -626,6 +704,7 @@ module publish_order_release {
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
+  val once = M::once
   val strictOrder = M::strictOrder
   val nothingLost = M::nothingLost
   val published = M::published
@@ -636,6 +715,7 @@ module publish_order_release_deep {
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
+  val once = M::once
   val strictOrder = M::strictOrder
   val nothingLost = M::nothingLost
   val published = M::published
@@ -648,6 +728,7 @@ module publish_order_handover {
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
+  val once = M::once
   val sharedOrder = M::sharedOrder
   val nothingLost = M::nothingLost
   val strictOrder = M::strictOrder
@@ -782,4 +863,66 @@ module publish_order_stop_replay {
   }
 
   action step = if (M::stops > 1) throughTheStops else M::step
+}
+
+module publish_order_lookup {
+  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 0, SECOND = Set(2), MIN_BATCH = 3, EARLIER = Set(), SECOND_EARLIER = Set(2)) as M
+  action init = M::init
+  action step = any {
+    M::commitLive,
+    M::commitUnmarked,
+    all { M::rows.next > 2, M::changeLive(Set(1, 2)) },
+    all { M::rows.committed != Set(), M::changeWakes(Set(1)) },
+    all { M::rows.wakes != Set(), M::changeWakes(Set()) },
+    M::step,
+  }
+  val onlyCommitted = M::onlyCommitted
+  val once = M::once
+  val inOrder = M::inOrder
+  val sessionInOrder = M::sessionInOrder
+  val strictOrder = M::strictOrder
+  val everyDestination = M::everyDestination
+  val published = M::published
+}
+
+module publish_order_lookup_straight {
+  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 0, SECOND = Set(2), MIN_BATCH = 3, EARLIER = Set(), SECOND_EARLIER = Set(2)) as M
+  var at: int
+  action init = all { M::init, at' = 0 }
+  action path =
+    if (at == 0) M::commit
+    else if (at == 1) M::changeWakes(Set(1))
+    else if (at == 2) M::read("p1")
+    else if (at == 3) M::arrive("p1", M::TOPIC)
+    else if (at == 4) M::replicate
+    else if (at == 5) M::hear("p1", M::TOPIC)
+    else if (at == 6) M::kill("p1")
+    else if (at == 7) M::expire
+    else if (at == 8) M::changeWakes(Set())
+    else if (at == 9) M::ask("p2")
+    else if (at == 10) M::readHighest("p2")
+    else if (at == 11) M::read("p2")
+    else if (at == 12) M::arrive("p2", M::TOPIC)
+    else if (at == 13) M::hear("p2", M::TOPIC)
+    else if (at == 14) M::record("p2")
+    else if (at == 15) M::commit
+    else if (at == 16) M::read("p2")
+    else if (at == 17) M::arrive("p2", M::TOPIC)
+    else if (at == 18) M::replicate
+    else if (at == 19) M::hear("p2", M::TOPIC)
+    else if (at == 20) M::arrive("p2", M::SESSION)
+    else if (at == 21) M::replicate
+    else if (at == 22) M::hear("p2", M::SESSION)
+    else if (at == 23) M::record("p2")
+    else if (at == 24) {
+      nondet f = M::late.oneOf()
+      M::arriveLate(f)
+    }
+    else if (at == 25) M::replicate
+    else M::step
+  action step = all { path, at' = at + 1 }
+  val strictOrder = M::strictOrder
+  val inOrder = M::inOrder
+  val everyDestination = M::everyDestination
+  val published = M::published
 }

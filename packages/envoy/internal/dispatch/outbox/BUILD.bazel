@@ -32,6 +32,12 @@ EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
 # keep
 PUBLISH_ORDER_MODEL = ["TestTheOutboxKeepsTheModelsPublishOrder"]
 
+# keep
+PUBLISH_ORDER_DELIVERY_MODEL = [
+    "TestTheDeliveryReplayRejectsStoragePastARefusedSend",
+    "TestTheOutboxKeepsTheModelsDeliveryPaths",
+]
+
 go_library(
     name = "outbox",
     srcs = [
@@ -164,6 +170,7 @@ go_test(
         "owed_keys_test.go",
         "owner_lane_test.go",
         "prior_sends_test.go",
+        "publish_order_delivery_model_test.go",
         "publish_order_model_test.go",
         "publisher_claimant_credits_test.go",
         "publisher_claimant_test.go",
@@ -215,12 +222,10 @@ go_test(
         "window_test.go",
         "write_recipients_test.go",
     ],
-    # Every test but the rows that run alone (ALONE), which outbox_alone_test runs, and the reader
-    # of the contracts (EXPECTS_REPLY), which outbox_expects_reply_test runs, and the replay of the
-    # publish order's model (PUBLISH_ORDER_MODEL), which outbox_publish_order_model_test runs.
+    # keep
     args = [
         "-test.skip",
-        anchored(ALONE + EXPECTS_REPLY + PUBLISH_ORDER_MODEL),
+        anchored(ALONE + EXPECTS_REPLY + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test.tsv",
     data = [
@@ -252,6 +257,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/envoy",
@@ -364,7 +370,25 @@ go_test_part(
         "-test.v",
     ],
     data = [
-        "publishorder/publish_order.qnt",
+        ":publish_order_model",
+        "//:bazel_pins",
+    ],
+    deadline = 60,
+    tools = ["quint"],
+)
+
+# keep
+go_test_part(
+    name = "outbox_publish_order_delivery_model_test",
+    size = "small",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(PUBLISH_ORDER_DELIVERY_MODEL),
+        "-test.v",
+    ],
+    data = [
+        ":publish_order_model",
         "//:bazel_pins",
     ],
     deadline = 60,
@@ -380,6 +404,9 @@ filegroup(
         "publishorder/**",
     ]),
     visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
         "//tests/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
         "//tools/models/internal/runner:__pkg__",
@@ -423,25 +450,64 @@ filegroup(
         ("formal_model_publish_order_small", "publish-order-small"),
         ("formal_model_publish_order_release", "publish-order-release"),
         ("formal_model_publish_order_handover", "publish-order-handover"),
+        ("formal_model_publish_order_lookup", "publish-order-lookup"),
+        ("formal_model_publish_order_delivery", "publish-order-delivery/quint"),
+        ("formal_model_publish_order_role_service", "publish-order-role-service"),
     ]
 ]
 
 # keep
-with_tools_test(
-    name = "formal_model_publish_order_typecheck",
-    size = "small",
-    args = [
-        "--",
-        "quint",
-        "typecheck",
-        "packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt",
+[
+    with_tools_test(
+        name = name,
+        size = "small",
+        args = [
+            "--",
+            "quint",
+            "typecheck",
+            "packages/envoy/internal/dispatch/outbox/publishorder/" + source,
+        ],
+        data = [
+            ":publish_order_model",
+            "//:bazel_pins",
+        ],
+        deadline = 60,
+        tags = ["block-network"],
+        test = "//bazel/sh:checkout.sh",
+        tools = ["quint"],
+    )
+    for name, source in [
+        ("formal_model_publish_order_typecheck", "publish_order.qnt"),
+        ("formal_model_publish_order_lookup_typecheck", "publish_order_lookup_test.qnt"),
+        ("formal_model_publish_order_delivery_typecheck", "publish_order_delivery.qnt"),
+        ("formal_model_publish_order_delivery_scripted_typecheck", "publish_order_delivery_test.qnt"),
+        ("formal_model_publish_order_delivery_replay_typecheck", "publish_order_delivery_replay.qnt"),
+        ("formal_model_publish_order_role_service_typecheck", "publish_order_role_service.qnt"),
+        ("formal_model_publish_order_role_service_scripted_typecheck", "publish_order_role_service_test.qnt"),
+    ]
+]
+
+# keep
+filegroup(
+    name = "publish_order_ci_checks",
+    testonly = True,
+    srcs = [
+        ":formal_model_publish_order",
+        ":formal_model_publish_order_delivery",
+        ":formal_model_publish_order_delivery_replay_typecheck",
+        ":formal_model_publish_order_delivery_scripted_typecheck",
+        ":formal_model_publish_order_delivery_typecheck",
+        ":formal_model_publish_order_handover",
+        ":formal_model_publish_order_lookup",
+        ":formal_model_publish_order_lookup_typecheck",
+        ":formal_model_publish_order_release",
+        ":formal_model_publish_order_role_service",
+        ":formal_model_publish_order_role_service_scripted_typecheck",
+        ":formal_model_publish_order_role_service_typecheck",
+        ":formal_model_publish_order_small",
+        ":formal_model_publish_order_typecheck",
+        ":outbox_publish_order_delivery_model_test",
+        ":outbox_publish_order_model_test",
     ],
-    data = [
-        "publishorder/publish_order.qnt",
-        "//:bazel_pins",
-    ],
-    deadline = 60,
-    tags = ["block-network"],
-    test = "//bazel/sh:checkout.sh",
-    tools = ["quint"],
+    visibility = ["//tests/models:__pkg__"],
 )

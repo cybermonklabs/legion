@@ -1,4 +1,4 @@
-# two-id-forms: a take-over that goes back to the old form of the message id for an event that the process before it sent under the new one violates inOrder.
+# takeover-different-id: a take-over that sends the same event to the same topic under another id violates once.
 --- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
 +++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
 @@ -119,7 +119,7 @@
@@ -6,7 +6,7 @@
        ...p,
        todo: p.todo.setBy(d, s => s.exclude(goes)),
 -      out: p.out.set(d, { ...none(d), batch: batch, events: goes, past: past }),
-+      out: p.out.set(d, { ...none(d), batch: batch, old: p.take > 1, events: goes, past: past }),
++      out: p.out.set(d, { ...none(d), batch: batch, retry: if (p.take > 1) p.take else 0, events: goes, past: past }),
        handed: p.handed.union(Set(first(goes))),
      }
    }

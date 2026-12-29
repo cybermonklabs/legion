@@ -260,6 +260,7 @@ type orderModelReplay struct {
 	broker    *events.Broker
 	open      pgx.Tx
 	ids       map[int]int64
+	events    map[int]model.Event
 	messages  map[string]orderModelCopy
 	copies    map[orderModelCopy]string
 	modes     map[orderModelCopy]uint8
@@ -276,7 +277,7 @@ type orderModelReplay struct {
 func newOrderModelReplay(t *testing.T, seen map[string]int) *orderModelReplay {
 	r := &orderModelReplay{
 		t: t, database: storetest.Open(t), broker: events.NewBroker(), seen: seen,
-		ids: map[int]int64{}, messages: map[string]orderModelCopy{}, copies: map[orderModelCopy]string{},
+		ids: map[int]int64{}, events: map[int]model.Event{}, messages: map[string]orderModelCopy{}, copies: map[orderModelCopy]string{},
 		processes: map[string]*orderModelOutbox{}, landing: map[orderModelCopy]bool{}, modes: map[orderModelCopy]uint8{},
 	}
 	if _, err := r.database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`); err != nil {
@@ -361,8 +362,10 @@ func (r *orderModelReplay) insert(event int) error {
 	r.open = tx
 	return store.RunWrite(r.t.Context(), tx, func(batch *store.WriteBatch) error {
 		return r.broker.QueueAppend(batch, model.Event{
-			ProjectKey: new("TT"), Type: "subscription.removed", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: payload,
-		}, func(written model.Event) { r.ids[event] = written.ID })
+			ProjectKey: new("TT"), Project: "TT", Type: "subscription.removed", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: payload,
+		}, func(written model.Event) {
+			r.ids[event], r.events[event] = written.ID, written
+		})
 	})
 }
 
@@ -646,14 +649,32 @@ func (r *orderModelReplay) name(send *orderModelSend) (string, []int, error) {
 	var to string
 	var sent []int
 	for _, item := range send.items {
-		held := orderModelCopy{To: orderModelTopic}
-		if item.Topic == contracts.LegacyAgentSubject(orderModelSession) {
+		held := orderModelCopy{}
+		switch {
+		case item.Topic == contracts.LegacyAgentSubject(orderModelSession):
 			held.To = orderModelSessionDest
+		case item.Topic == "notifications.dispatch.project.TT.subscription.removed":
+			held.To = orderModelTopic
+		default:
+			return "", nil, fmt.Errorf("the replay has no destination for topic %q", item.Topic)
 		}
 		for event, id := range r.ids {
 			if item.SourceEventID == fmt.Sprint(id) {
 				held.Event = event
 			}
+		}
+		written, ok := r.events[held.Event]
+		if !ok {
+			return "", nil, fmt.Errorf("the envelope names unknown event %q", item.SourceEventID)
+		}
+		var payload model.Event
+		if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil {
+			return "", nil, fmt.Errorf("decode event %d's payload: %w", held.Event, err)
+		}
+		if payload.ID != written.ID || payload.Seq != written.Seq || payload.Project != written.Project ||
+			payload.Type != written.Type || item.EventID != events.EnvelopeEventID(written.ID) {
+			return "", nil, fmt.Errorf("event %d carries id=%d owner=%q seq=%d type=%q envelope=%q; want %+v",
+				held.Event, payload.ID, payload.Project, payload.Seq, payload.Type, item.EventID, written)
 		}
 		id := bus.StoredMsgID(item)
 		if known, ok := r.messages[id]; id == "" || ok && known != held {
@@ -827,6 +848,9 @@ func (r *orderModelReplay) compare(now orderModelState) error {
 			want := event <= process.Through || slices.Contains(process.Sent, event)
 			if got := p.box.deps.prior.mayInclude(r.ids[event]); got != want {
 				return fmt.Errorf("%s counts event %d as sent before: %t, want %t", name, event, got, want)
+			}
+			if written := r.events[event]; written.Seq <= 0 || written.ID == 0 || written.Project != "TT" {
+				return fmt.Errorf("event %d has no distinct global id, owner and sequence: %+v", event, written)
 			}
 		}
 	}

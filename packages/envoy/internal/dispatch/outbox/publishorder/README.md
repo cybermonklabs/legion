@@ -1,7 +1,10 @@
 # The publish order of Dispatch's outbox
 
 `publish_order.qnt` states how the outbox takes one owner's events from their commit to their place in the stream, and what holds when a process stops, pauses or loses an answer on the way.
-`tests/models/manifest.json` registers it four times: `publish-order`, `publish-order-small`, `publish-order-release` and `publish-order-handover`.
+`tests/models/manifest.json` registers the core as `publish-order`, `publish-order-small`, `publish-order-release`, `publish-order-handover` and `publish-order-lookup`, and the companion boundaries as `publish-order-delivery` and `publish-order-role-service`.
+`publish-order-lookup` declares its known order and destination losses as violations. Its fixed trace loses a live wake after a kill, marks the event without that copy, and delivers the late wake after a later session copy. `publish-order-role-service` uses a fixed stored-then-refused retry to expose its identity and lane-order violations. Random holds retain their original simulation modules and budgets.
+
+`tests/models/publish-order-ci-targets.txt` fixes the 17 required model, replay and typecheck targets. `//tests/models:publish_order_ci_selection_test` compares that inventory with a native reverse-dependency query and requires its checker to reject the removal of each required label.
 
 ## What it states
 
@@ -39,12 +42,13 @@ An orderly stop is no fault: `STOPS` is how many of them one run has at most.
 | Property | What it says |
 | --- | --- |
 | `onlyCommitted` | The stream holds no event that did not commit. |
+| `once` | The committed prefix of the stream holds each `(event, destination)` copy at most once. |
 | `inOrder` | Each destination holds each event once within the stream's duplicate window, and in the owner's order, but for the exception below. |
-| `sessionInOrder` | A session, which reads the topic and its own subject, hears no event before an earlier one, but for the same exception. |
+| `sessionInOrder` | A session, which reads the topic and its own subject, hears no event before an earlier one (including live dependency wakes), but for the same exception. |
 | `strictOrder` | Both, with no exception. |
 | `sharedOrder` | `strictOrder` for the copies that both builds send. |
 | `nothingLost` | A marked event is committed at each destination that both builds send it to. |
-| `everyDestination` | A marked event is committed at each destination that either build sends it to. |
+| `everyDestination` | A marked event is committed at each owed destination: static recorded recipients from commit, and live recipients or dependency wakes from the actual sending-pass read, never retroactively waived. |
 | `everyEventPublished` | Every committed event is marked in the end. |
 
 **The exception.** It takes three things together:
@@ -70,17 +74,17 @@ One lost copy can make a pair at the topic and another at the session.
 With two faults the model must break it.
 With one fault, and beside an earlier build that finds the same recipients, it must hold.
 
-**Two builds that find different recipients.** The new build sends an event to the recipients that its write recorded, and the earlier build looks them up at each pass.
-In `publish_order_handover` only the new build sends the first event to the session.
-`sharedOrder` and `nothingLost` must hold there, and the model must break the other two:
+**Recipient modes.** `commit` records static recipients at the event's commit, and `staticOwed` owes them from that commit. `commitUnmarked` leaves its recipients to a sending pass: the first read under the live hold freezes the selected set into `settledOwed` before any send can reach the stream. The read and this write share one model transition; `arrive` is a later transition. A kill immediately after that read preserves the fixed set, and later route changes add no recipient. `commitLive` models a genuinely live recipient path, owed from its actual read into `readOwed`. Live dependency wakes (`changeWakes`) are also owed from the actual sending-pass read on either recorded or bare events. A pass keeps its own `recipients` and `chosen` snapshots across route changes. These actions distinguish protocol modes; choosing one for a previous or head executable requires that executable's actual recipient rules.
 
-- `everyDestination`: the earlier build marks that event, and nothing sends its session copy any more.
+In `publish_order_handover` (static recipients on the head build beside an earlier live-lookup build) and `publish_order_lookup_test.qnt` (both-live lookup and live dependency wakes), three open counterexamples remain:
 
-- `strictOrder`: the earlier build is killed before its record, and the new build sends that session copy after the second event's.
+- `everyDestination` (fault-free, two-build): the earlier build marks event 1 without the session copy that event 1's commit recorded.
 
-These are open counterexamples to once and in order through a release.
-`sharedOrder` and `nothingLost` do not satisfy that requirement for destinations that only one build chooses.
-The release needs a rollout that makes both builds use the same committed recipients.
+- `strictOrder` (no leader loss, two-build): the earlier build sends event 2's session copy and loses its hold before recording, and the new build sends event 1's session copy after it.
+
+- `bothLiveWithoutALostLeaderTest` (no leader loss, both-live): both passes read unmarked events live, the route adds the session for event 1 between passes, and the stream records `[topic(1), topic(2), session(2), session(1)]` with `residual == Set()`.
+
+`sharedOrder` and `nothingLost` do not satisfy once-and-in-order for destinations that only one pass selects.
 
 ## Instances
 
@@ -96,6 +100,9 @@ The release needs a rollout that makes both builds use the same committed recipi
 | `publish_order_release_deep` | 2 events, 2 faults, 1 stop, one process of the earlier build | Its whole search at `deep`. |
 | `publish_order_handover` | 2 events, 1 fault, 1 stop, one process of the earlier build, different recipients | Random runs of `publish-order-handover` at `ci`, and its whole search at `deep`. |
 | `publish_order_handover_straight` | The same, straight to the end with no fault | What it must reach at `ci`. |
+| `publish_order_lookup` | 2 events, 1 fault, three recipient modes and changing live wakes | Random runs and scripted counterexamples of `publish-order-lookup`. |
+| `publish_order_delivery` | 3 events across 2 owners, separate global id and owner sequence | Delivery identity, shared holder keys, refusal and handover diagnostics. |
+| `publish_order_role_service` | 2 events across 2 owners and 2 project-role destinations | An unintegrated proposed service boundary, with no production-path claim. |
 | `publish_order_replay` | 5 events, 4 faults, batches of at least 3 | Traces for the replay. |
 | `publish_order_session_replay` | The same, straight to a fast batch for the session and then at random | Traces for the replay. |
 | `publish_order_fault_replay` | 12 faults, through ten of them in a fixed order and then at random | Traces for the replay. |
@@ -110,16 +117,16 @@ Three events for the session are the fewest that can make a fast batch of its co
 The faults that random runs seldom reach have scripted runs in the `_test.qnt` files.
 Two of them widen the exception itself: `excuse-without-a-loss` excuses a copy that the leader still has, and `excuse-any-copy` lets one pair excuse everything.
 
-`stream` stores message ids: each id has an event, a destination and one bit for the subject's id form.
+`stream` stores message ids: each id carries an event, a destination, one bit for the subject's id form (`old`) and a `retry` counter (`0` in the baseline).
 `log` projects the copies from that stream.
-The stream deduplicates by message id, and `inOrder` detects a second stored copy even when its id differs.
-A flight keeps the id form chosen at handoff, including while it is late.
-The baseline uses the old form for every send, alone or in a batch, from either process.
+The stream deduplicates by message id, and `once` detects a second stored copy whenever its message id differs.
+A flight keeps the id parameters chosen at handoff, including while it is late.
+The baseline uses `old: true, retry: 0` for every send, alone or in a batch, from either process.
 This represents stable identity; it does not model the process registry or the choice to enable a new wire form.
 
 | Planted fault | Detector |
 | --- | --- |
-| `two-id-forms` | `twoIdFormsTest` stores a head's batch copy, kills that head before its record and retries it alone from the other head. Changing the id form on takeover appends the same copy twice and breaks `inOrder`. |
+| `takeover-different-id` | `takeoverDifferentIDTest` stores a head's batch copy, kills that head before its record and retries it alone from the other head. Sending the take-over copy under a different message id (`retry: p.take`) appends the same copy twice and breaks `once`. |
 | `batch-and-single-id-forms` | `batchAndSingleIdFormsTest` stops a batch after its first copy is stored and retries that copy alone. Different ids for those sends break `inOrder`. |
 | `deferred-event-never-due` | The deep TLC check of `everyEventPublished`, in `publish_order_small_stop`, must find an execution where committed event 1 remains deferred and unmarked. The fault keeps that event out of `comeDue`; it changes neither the fairness assumptions nor the property. |
 
@@ -151,6 +158,31 @@ The test names the behaviours that its traces must hold, and the last three modu
 
 It has no process of the earlier build, whose code is not in this package.
 What the model says of that build comes from its source alone.
+Two-build replay belongs to the external harness in `packages/envoy/cmd/dispatch`, which identifies both executable commits and their actual recipient modes. Its trace mapping is below.
+
+### Delivery replay
+
+`../publish_order_delivery_model_test.go` consumes fixed modules in `publish_order_delivery_replay.qnt` through `modelreplay`. It runs the real outbox hold, `scanBatch`, recipient resolution, `sendChains`, `RoleClaims`, `Sessions`, `KeptLanes` and `Deps.Intents`. Its stream and HTTP listener are stand-ins. The issue-topic projection checks both legacy and project forms before it counts one abstract topic copy. Other adapters commit real project, document and record events, controller feeds, and marked and unmarked events whose live dependency link is added after commit. Each real envelope keeps its global id, owner sequence, owner and stored message id; record events retain their actual zero owner sequence. The HTTP front drops a response after the listener has accepted a send, and the retry must use one idempotency key.
+
+The fixed modules cover another owner's progress, a legacy forward retried after a lost answer, a keep whose handover fails, one refusal followed by a stored stand-in, a terminal second refusal, and an HTTP duplicate retry. The refusal control offers storage past an unsettled refused predecessor and requires the judge to refuse it. Delivery `once` holds by construction in random runs because every retry reuses its storage id. Only the scripted different-id control stores the same copy twice and fails `once`; this entry has no planted fault for that property.
+
+Known role holders, direct session copies and HTTP intents share one ordered holder key. Their identities still name their distinct copies. A keep uses the role-topic key until a holder is known. `directOrder` checks direct sends and `sessionInOrder` checks their topic precedence; `inOrder` remains an unresolved kept-handover counterexample. None is an added exception to the core order properties.
+
+The outbox adapter stops its kept-handover replay before a drain; `publish_order_delivery_kept_replay` retains the unresolved order diagnostic with its drain. The separate `TestPublishOrderDeliveryModelReplaysRealListenerKeptDrain` in `cmd/listener` owns the literal `real listener kept drain` assertion through `publish_order_delivery_drain_replay` and its small Bazel target. The manifest requires both replay drivers. No run of the outbox target alone qualifies the complete destination-path requirement. The native wake adapters write a selected plan, grant attempts and joined pull-request heads through their real stores. The mixed-mailbox adapter holds a legacy role forward open while later direct and HTTP copies wait, then compares their actual storage keys and order in the listener fixture. These adapters remain unexecuted. Previous/head transitions and concrete settling repairs must also be observed at the final proof head.
+
+### Two-build trace contract
+
+| Model value or action | External replay obligation |
+| --- | --- |
+| Process `p1`, `p2` | Map to identified previous and head executables under one real publisher hold; run both takeover directions and head-to-head takeover. |
+| `commit` | Commit the event and its recorded recipient rows together, owing that recorded set at commit. |
+| `commitUnmarked` | Write no recipient mark; choose and freeze the set under the hold before that batch sends anything, with no later additions. |
+| `commitLive` or a live wake | Use only for a path that the executable genuinely reads live; add obligations at that read and retain them. |
+| `read`, `readHighest` | Observe the sending pass and the distinct sent-before read after taking the hold; retain its recipient snapshot. |
+| `arrive`, `replicate`, `hear` | Drive the stream proxy and acknowledgement separately, retaining actual message ids and both issue-topic forms. |
+| `record`, `recordFails` | Observe the real database record or its failure; do not replace it with inferred delivery. |
+| `kill`, `shutDown`, `lapse`, `ask` | Control the actual processes and hold, checking stopped sends, due rows and takeover. |
+| `stream`, `once`, `sessionInOrder`, `strictOrder`, `everyDestination` | Compare stored messages and actual recipients, preserving the exact settled combined-fault boundary; report every other counterexample as unmet. |
 
 ## What it assumes of NATS
 
@@ -179,13 +211,9 @@ Neither the model nor the replay runs one.
 
 ## What it cannot show
 
-- It has one owner.
-  It leaves out role forwards, delivery intents, refused messages and their stand-ins, and an event whose recipients could not be read.
-
-- The destinations that one build finds for an event never change.
-  That is so for an event whose write recorded its recipients.
-  A pass looks the others up again, so a new route or follower can change them between two passes.
-  The earlier build looks up every event's.
+- The core `publish_order.qnt` models one owner and topic/session destinations to preserve its bounded exhaustive proofs.
+  Companion module `publish_order_delivery.qnt` and its scripted tests and generated replay are registered, with the real listener-drain and complete destination coverage limits above.
+  Companion module `publish_order_role_service.qnt` states only the proposed NATS role-service boundary: project-role addresses, retry ids and a payload-free retry. It remains explicitly unintegrated because this outbox has no role-service sender. Storage can precede a refusal, and retrying under another id exposes violations of `once` and `laneOrder`; the manifest declares both violations. Its scripted tests retain the same-id control and the two different-id failures.
 
 - It has no time.
   An event sent again after the duplicate window, a reader that comes back after the stream dropped a message, and how soon an event is published are outside it.

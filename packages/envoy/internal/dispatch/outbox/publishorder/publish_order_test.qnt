@@ -25,13 +25,13 @@ module publish_order_test {
     .expect(log == [topic(1)])
 
   // p1 is killed after the stream stored the first message of its batch. p2 takes the hold and sends that event alone.
-  run twoIdFormsTest = twoEvents.then(read("p1"))
+  run takeoverDifferentIDTest = twoEvents.then(read("p1"))
     .expect(process.get("p1").out.get(TOPIC).batch)
     .then(arrive("p1", TOPIC)).then(replicate).then(kill("p1"))
     .then(expire).then(ask("p2")).then(readHighest("p2")).then(read("p2"))
     .expect(not(process.get("p2").out.get(TOPIC).batch) and process.get("p2").out.get(TOPIC).events == Set(1))
     .then(arrive("p2", TOPIC)).then(replicates)
-    .expect(inOrder)
+    .expect(once)
     .expect(log == [topic(1)])
 
   // Both events wait after a send with no answer. They come due, and each is published.

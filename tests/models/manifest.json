@@ -2478,6 +2478,10 @@
           "kind": "hold"
         },
         {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
           "name": "inOrder",
           "kind": "hold"
         },
@@ -2536,11 +2540,11 @@
           "violates": "sessionInOrder"
         },
         {
-          "name": "two-id-forms",
-          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/two-id-forms.patch",
-          "violates": "inOrder",
+          "name": "takeover-different-id",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/takeover-different-id.patch",
+          "violates": "once",
           "tests": [
-            "twoIdFormsTest"
+            "takeoverDifferentIDTest"
           ]
         },
         {
@@ -2677,6 +2681,10 @@
           "kind": "hold"
         },
         {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
           "name": "strictOrder",
           "kind": "hold"
         },
@@ -2752,6 +2760,10 @@
           "kind": "hold"
         },
         {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
           "name": "strictOrder",
           "kind": "hold"
         },
@@ -2819,6 +2831,10 @@
           "kind": "hold"
         },
         {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
           "name": "sharedOrder",
           "kind": "hold"
         },
@@ -2864,6 +2880,218 @@
               "witness": "15m",
               "transpile": "5m"
             }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-lookup",
+      "kind": "quint",
+      "protocol": "Recipient modes of the outbox: write-time recorded copies owed from commit, unmarked copies fixed and owed before the batch sends anything, and genuinely live recipients or dependency wakes owed from their actual sending-pass read. Scripted runs retain unresolved loss and order counterexamples.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": [
+        "packages/envoy/internal/dispatch/outbox"
+      ],
+      "quint": {
+        "main": "publish_order.qnt",
+        "module": "publish_order_lookup",
+        "tests": [
+          "publish_order_lookup_test.qnt"
+        ]
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "sessionInOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "strictOrder",
+          "kind": "violate"
+        },
+        {
+          "name": "inOrder",
+          "kind": "violate"
+        },
+        {
+          "name": "everyDestination",
+          "kind": "violate"
+        }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x717b",
+            "samples": 300,
+            "steps": 40,
+            "trace_module": "publish_order_lookup_straight"
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 20000,
+            "steps": 60,
+            "trace_module": "publish_order_lookup_straight"
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-delivery",
+      "kind": "quint",
+      "protocol": "The outbox's delivery paths with distinct global event ids and owner sequences: interleaved owners, the shared session key of legacy role forwards, direct copies and HTTP intents, kept role lanes, and refusal followed by a stand-in. Delivery once holds by construction for stable retry ids; only the scripted different-id control violates it. The kept handover order counterexample remains unresolved; the role-service address is a separate unintegrated boundary.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": [
+        "packages/envoy/internal/dispatch/outbox",
+        "packages/envoy/cmd/listener"
+      ],
+      "quint": {
+        "main": "publish_order_delivery.qnt",
+        "module": "publish_order_delivery",
+        "tests": [
+          "publish_order_delivery_test.qnt"
+        ]
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "directOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "sessionInOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "deliveryPathsAgree",
+          "kind": "hold",
+          "go_test": "delivery-replay"
+        },
+        {
+          "name": "listenerDrainAgrees",
+          "kind": "hold",
+          "go_test": "listener-drain-replay"
+        }
+      ],
+      "go_tests": [
+        {
+          "name": "delivery-replay",
+          "module": "packages/envoy",
+          "package": "./internal/dispatch/outbox",
+          "run": "^(TestTheOutboxKeepsTheModelsDeliveryPaths|TestTheDeliveryReplayRejectsStoragePastARefusedSend)$",
+          "tags": [
+            "testhooks"
+          ],
+          "postgres": true
+        },
+        {
+          "name": "listener-drain-replay",
+          "module": "packages/envoy",
+          "package": "./cmd/listener",
+          "run": "^TestPublishOrderDeliveryModelReplaysRealListenerKeptDrain$",
+          "tags": [
+            "testhooks"
+          ],
+          "postgres": true
+        }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "legs": [
+            {
+              "name": "quint",
+              "stages": [
+                "typecheck",
+                "test",
+                "simulate"
+              ]
+            },
+            {
+              "name": "go-tests",
+              "stages": [
+                "go-tests"
+              ]
+            }
+          ],
+          "simulate": {
+            "seed": "0x717c",
+            "samples": 300,
+            "steps": 40
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 20000,
+            "steps": 60
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-role-service",
+      "kind": "quint",
+      "protocol": "UNINTEGRATED proposed NATS role-service boundary. Project-role destinations, retry identities, explicit refusal outcomes and one payload-free retry are model-only: the pinned outbox has no role-service sender. Storage before a refusal followed by another id violates once and laneOrder. This entry supplies no evidence of a production role-service path.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": [
+        "packages/envoy/internal/dispatch/outbox"
+      ],
+      "quint": {
+        "main": "publish_order_role_service.qnt",
+        "module": "publish_order_role_service",
+        "tests": [
+          "publish_order_role_service_test.qnt"
+        ]
+      },
+      "properties": [
+        {
+          "name": "once",
+          "kind": "violate"
+        },
+        {
+          "name": "laneOrder",
+          "kind": "violate"
+        }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x717d",
+            "samples": 300,
+            "steps": 40,
+            "trace_module": "publish_order_role_service_straight"
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 20000,
+            "steps": 60,
+            "trace_module": "publish_order_role_service_straight"
           }
         }
       },
