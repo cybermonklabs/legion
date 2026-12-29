@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -44,8 +45,15 @@ type credentialBroker struct {
 
 func newCredentialBroker(t *testing.T, answer func(n int64) (int, map[string]any)) *credentialBroker {
 	t.Helper()
+	return newCredentialBrokerOn(t, nil, answer)
+}
+
+// newCredentialBrokerOn serves the broker on listener, or on a loopback port httptest chooses when
+// listener is nil.
+func newCredentialBrokerOn(t *testing.T, listener net.Listener, answer func(n int64) (int, map[string]any)) *credentialBroker {
+	t.Helper()
 	broker := &credentialBroker{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/oauth/token" {
 			t.Errorf("the broker was asked %s %s, want POST /v1/oauth/token", r.Method, r.URL.Path)
 		}
@@ -54,6 +62,11 @@ func newCredentialBroker(t *testing.T, answer func(n int64) (int, map[string]any
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(body)
 	}))
+	if listener != nil {
+		_ = server.Listener.Close()
+		server.Listener = listener
+	}
+	server.Start()
 	t.Cleanup(server.Close)
 	broker.url, broker.server = server.URL, server
 	return broker

@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -68,6 +71,58 @@ func publishesIn(requests []listenerRequest) []listenerRequest {
 	return publishes
 }
 
+// heldListener listens on a loopback port its socket binds by number. A socket bound by number
+// keeps its port when it stops listening, so after refuse a dial to the address is refused and no
+// other socket can bind the address while the test runs.
+type heldListener struct {
+	*net.TCPListener
+}
+
+func listenHeld(t *testing.T) heldListener {
+	t.Helper()
+	var lost []string
+	for range 32 {
+		probe, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("choose a loopback port for the broker: %v", err)
+		}
+		address := probe.Addr().String()
+		_ = probe.Close()
+		listener, err := net.Listen("tcp", address)
+		if err == nil {
+			return heldListener{listener.(*net.TCPListener)}
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("listen for the broker at %s: %v", address, err)
+		}
+		lost = append(lost, address)
+	}
+	t.Fatalf("the broker's listener bound none of the 32 ports its probes chose, each taken by another socket first: %v", lost)
+	return heldListener{}
+}
+
+// refuse stops the listening and keeps the port. It first turns off SO_REUSEADDR, which net.Listen
+// set: a socket that has it and does not listen would let another socket with it bind the same
+// address and listen there.
+func (l heldListener) refuse(t *testing.T) {
+	t.Helper()
+	raw, err := l.SyscallConn()
+	if err != nil {
+		t.Fatalf("reach the broker's socket at %s: %v", l.Addr(), err)
+	}
+	var shared, shut error
+	if err := raw.Control(func(fd uintptr) {
+		if shared = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 0); shared == nil {
+			shut = syscall.Shutdown(int(fd), syscall.SHUT_RD)
+		}
+	}); err != nil {
+		t.Fatalf("reach the broker's socket at %s: %v", l.Addr(), err)
+	}
+	if shared != nil || shut != nil {
+		t.Fatalf("stop the broker listening at %s and keep its port: turn off SO_REUSEADDR: %v; shut down: %v", l.Addr(), shared, shut)
+	}
+}
+
 // TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails sends both of the daemon's
 // publishes, Publish and PublishKept, through the listener credential its boot settled, after its
 // broker credential fails in each way it can: the listener says the token is no longer active, the
@@ -104,24 +159,33 @@ func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T
 		"the token expired, and the broker refuses the next trade":                         {lifetime: 1, after: refused, says: "invalid_grant"},
 		"the token expired, and the broker's answer cannot be read":                        {lifetime: 1, after: unreadable},
 		"the token expired, and the pod's identity token is gone":                          {lifetime: 1, after: minted(3600), noPodID: true},
-		"the token expired, and the broker cannot be reached":                              {lifetime: 1, after: refused, unreachable: true, says: "connection refused"},
+		"the token expired, and the broker cannot be reached":                              {lifetime: 1, after: refused, unreachable: true},
 		"control: the token expired, and the broker trades again":                          {lifetime: 1, after: minted(3600), stored: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var broken atomic.Bool
 			boot := minted(tc.lifetime)
-			broker := newCredentialBroker(t, func(n int64) (int, map[string]any) {
+			var held heldListener
+			var on net.Listener
+			if tc.unreachable {
+				held = listenHeld(t)
+				on = held
+			}
+			broker := newCredentialBrokerOn(t, on, func(n int64) (int, map[string]any) {
 				if broken.Load() {
 					return tc.after(n)
 				}
 				return boot(n)
 			})
+			says := tc.says
 			if tc.unreachable {
 				// The broker closes each connection after its answer, so the daemon's client holds no
-				// connection to it open: each trade after the close below must dial. A held connection
-				// that the close shut would fail the trade with EOF instead of the refused dial.
+				// connection to it open: each trade after the refuse below must dial. A held connection
+				// would still reach the broker, which refuses the trade (after is refused), and the
+				// error would then say invalid_grant, not the refused dial.
 				broker.server.Config.SetKeepAlivesEnabled(false)
+				says = "dial tcp " + held.Addr().String() + ": connect: connection refused"
 			}
 			listener := newNoticeTap(t)
 			pod := podIdentity(t, broker.url)
@@ -141,11 +205,9 @@ func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T
 				time.Sleep(time.Duration(tc.lifetime)*time.Second + 200*time.Millisecond)
 			}
 			if tc.unreachable {
-				// Nothing listens at the broker's address from here on, so the next trade's dial is
-				// refused. It closes just before the publishes, which leaves the freed port the least
-				// time for another listener to take. A broker that was reached would refuse the trade
-				// (after is refused), and the error would then say invalid_grant, not the refused dial.
-				broker.server.Close()
+				// From here on the broker's socket holds its port and does not listen: the next trade's
+				// dial to the broker's own address is refused, and no other listener can take it.
+				held.refuse(t)
 			}
 			publisher := credentials.listener.publisher(listener.URL)
 			topic := notify.RoleTopicPrefix + "legion-example-architect"
@@ -171,8 +233,8 @@ func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T
 				for what, err := range map[string]error{"Publish": publishErr, "PublishKept": keptErr} {
 					if err == nil {
 						t.Errorf("%s succeeded after the broker credential failed, want an error", what)
-					} else if tc.says != "" && !strings.Contains(err.Error(), tc.says) {
-						t.Errorf("%s = %v, want the broker's refusal %q", what, err, tc.says)
+					} else if says != "" && !strings.Contains(err.Error(), says) {
+						t.Errorf("%s = %v, want it to say %q", what, err, says)
 					}
 				}
 				if len(sent) != 0 {
