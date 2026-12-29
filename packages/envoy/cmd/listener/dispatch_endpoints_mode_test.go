@@ -58,11 +58,16 @@ func serverGrant(grant natsgrant.Permissions) testnats.Grant {
 
 func (hub *dispatchHub) listen(t *testing.T, env ...string) *listenerProcess {
 	t.Helper()
+	return startHubListener(t, hub.URL(), endpointsMachine, append(env, hub.login(t))...)
+}
+
+func (hub *dispatchHub) login(t *testing.T) string {
+	t.Helper()
 	token := filepath.Join(t.TempDir(), "nats-token")
 	if err := os.WriteFile(token, []byte(hub.token), 0o600); err != nil {
 		t.Fatalf("write the listener's service token: %v", err)
 	}
-	return startHubListener(t, hub.URL(), endpointsMachine, append(env, bus.ServiceTokenFileEnvVar+"="+token)...)
+	return bus.ServiceTokenFileEnvVar + "=" + token
 }
 
 func (hub *dispatchHub) listenUnrestricted(t *testing.T, machineID string, env ...string) *listenerProcess {
@@ -72,13 +77,19 @@ func (hub *dispatchHub) listenUnrestricted(t *testing.T, machineID string, env .
 
 func startHubListener(t *testing.T, uri, machineID string, env ...string) *listenerProcess {
 	t.Helper()
+	listener := startHubProcess(t, uri, machineID, env...)
+	listener.waitHealthy(t)
+	return listener
+}
+
+func startHubProcess(t *testing.T, uri, machineID string, env ...string) *listenerProcess {
+	t.Helper()
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, machineID, env...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
 		}
 	})
-	listener.waitHealthy(t)
 	return listener
 }
 
@@ -136,7 +147,7 @@ func TestOnlyDispatchReachesItsEndpoints(t *testing.T) {
 			t.Parallel()
 			hub := startDispatchHub(t)
 			listener := hub.listen(t, row.env...)
-			listener.WaitForOutput(t, "durable bound")
+			listener.WaitForOutput(t, `"msg":"durable receiving"`)
 			conn := hub.dispatch(t)
 			for endpoint, fields := range eachEndpointsRequest(target) {
 				answer, err := conn.RequestWithContext(testnats.Context(t), dispatchEndpointSubject(t, endpoint), endpointRequest(t, id.New(), fields))
