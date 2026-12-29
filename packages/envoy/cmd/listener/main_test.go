@@ -2096,9 +2096,18 @@ func TestBoundDurableConsumerIsNotStolen(t *testing.T) {
 	}
 }
 
-func durableHeldElsewhere(t *testing.T, uri, consumer string) (*bus.Client, *natsgo.Subscription) {
+func durableHeldByAListenerOf(t *testing.T, uri, machineID string) (*bus.Client, *natsgo.Subscription) {
 	t.Helper()
-	old, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	replies, err := notificationReplies(machineID)
+	if err != nil {
+		t.Fatalf("read the reply prefix of the old task: %v", err)
+	}
+	return durableHeldElsewhere(t, uri, bus.ListenerDurable(machineID), replies...)
+}
+
+func durableHeldElsewhere(t *testing.T, uri, consumer string, options ...bus.ConnectOption) (*bus.Client, *natsgo.Subscription) {
+	t.Helper()
+	old, err := bus.ConnectOwningStream([]string{uri}, append(options, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the old task: %v", err)
 	}
@@ -2391,7 +2400,7 @@ func TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
-	caches := listenerCaches(registry, sessions, nil, nil)
+	caches := listenerCaches(oneConnection(client), registry, sessions, nil, nil)
 	client.AddReconnectHook(func(ctx context.Context, conn *natsgo.Conn) error {
 		return rewatchListenerKVWatchers(ctx, conn, caches)
 	})
@@ -4367,7 +4376,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 	}
 
 	missing := &missingBuckets{}
-	caches := listenerCaches(registry, nil, nil, missing)[:2]
+	caches := listenerCaches(oneConnection(client), registry, nil, nil, missing)[:2]
 	logger := logging.NewWithWriter("test", &cmdtest.LockedBuffer{})
 	var rebuilds, probes atomic.Int32
 	var last atomic.Pointer[error]
@@ -4573,7 +4582,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 	replaceWatcher(t, registry, "watcher", "interest registry", unwrappedKV,
 		kvwatch.WithStreamProbeInterval(probeEvery), kvwatch.WithAfterFunc(waits.after))
 	testwait.Eventually(t, "the interest copy's first read", func() bool { return registry.Servable() == nil })
-	caches := []listenerCache{{name: "interest", cache: registry}}
+	caches := []listenerCache{{name: "interest", client: client, cache: registry}}
 
 	js := client.JS()
 	if err := js.DeleteKeyValue(bus.InterestBucket); err != nil {
@@ -4633,7 +4642,7 @@ func TestHealthzAnswersUnhealthyWhileTheInterestWatcherIsDead(t *testing.T) {
 	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	var state atomic.Pointer[listenerDeps]
-	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: []listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, consumer: "listener-healthz-interest"})
+	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: []listenerCache{{name: "interest", client: client, cache: registry}, {name: "session", client: client, cache: sessions}}, consumer: "listener-healthz-interest"})
 	get := func() (int, map[string]any) {
 		recorder := httptest.NewRecorder()
 		healthzHandler(&state, nil, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))

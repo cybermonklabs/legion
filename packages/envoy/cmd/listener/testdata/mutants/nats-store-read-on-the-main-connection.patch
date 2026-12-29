@@ -1,0 +1,25 @@
+# nats-store-read-on-the-main-connection: the listener opens the sessions on the main connection, and no connection checks its watches, so once the sessions have an account of their own it hears nothing of them, with no error.
+# package: ./cmd/listener/
+# must fail: TestEveryDeliveryAddressOfAListenerNamesTheAccountOfItsStore/with-githubs-webhook
+# must fail: TestEveryDeliveryAddressOfAListenerNamesTheAccountOfItsStore/without-a-webhook
+--- a/packages/envoy/cmd/listener/main.go
++++ b/packages/envoy/cmd/listener/main.go
+@@ -1328,7 +1328,7 @@
+ 	sessions, err := openExisting(awaitBuckets, func() (*session.SessionRegistry, error) {
+ 		return session.OpenSessionRegistry(
+ 			starting,
+-			on(bus.SessionBucket).Conn,
++			client.Conn,
+ 			session.WithSessionReplicas(cfg.NATSReplicas),
+ 			session.WithSessionLogger(logger.Slog()),
+ 			session.WithSessionMaxAge(cfg.SessionMaxAge),
+--- a/packages/envoy/cmd/listener/store_connections.go
++++ b/packages/envoy/cmd/listener/store_connections.go
+@@ -42,7 +42,6 @@
+ 	return []bus.ConnectOption{
+ 		bus.WithInboxPrefix(prefix),
+ 		bus.WithInboxCheck(),
+-		bus.WithWatchPrefix(func(watched string) (string, error) { return storeReplyPrefix(machineID, watched) }),
+ 	}, nil
+ }
+ 

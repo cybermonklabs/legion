@@ -21,7 +21,7 @@ func TestARegistrationWaitsForItsStoresToMoveBeforeItPlansAgain(t *testing.T) {
 	t.Parallel()
 	rig, hold, client := mainHeldRig(t)
 	rig.deps.clock = clocktest.New(time.Unix(0, 0))
-	caches := listenerCaches(rig.harness.registry, rig.harness.sessions, nil, nil)
+	caches := listenerCaches(oneConnection(rig.harness.client), rig.harness.registry, rig.harness.sessions, nil, nil)
 	moveStores := make(chan struct{})
 	moved := make(chan error, 1)
 	var rewatched atomic.Bool

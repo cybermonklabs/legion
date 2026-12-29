@@ -46,6 +46,7 @@ import (
 
 type listenerDeps struct {
 	client                       *bus.Client
+	stores                       *storeConnections
 	registry                     *store.Registry
 	sessions                     *session.SessionRegistry
 	checkCounters                productionCheckCounters
@@ -112,6 +113,7 @@ type kvCache interface {
 
 type listenerCache struct {
 	name               string
+	client             *bus.Client
 	cache              kvCache
 	buckets            []string
 	missing            *missingBuckets
@@ -126,14 +128,14 @@ func (c listenerCache) readsAnyOf(buckets []string) bool {
 	return anyOf(c.buckets, buckets)
 }
 
-func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry, ciStore *cistore.Store, missing *missingBuckets) []listenerCache {
+func listenerCaches(on storeOn, registry *store.Registry, sessions *session.SessionRegistry, ciStore *cistore.Store, missing *missingBuckets) []listenerCache {
 	caches := []listenerCache{
-		{name: "interest", cache: registry.InterestCache(), buckets: []string{bus.InterestBucket}, missing: missing},
-		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing, readsReportedApart: true},
-		{name: "session", cache: sessions, buckets: []string{bus.SessionBucket}, missing: missing},
+		{name: "interest", client: on(bus.InterestBucket), cache: registry.InterestCache(), buckets: []string{bus.InterestBucket}, missing: missing},
+		{name: "role claim", client: on(bus.RoleClaimBucket), cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing, readsReportedApart: true},
+		{name: "session", client: on(bus.SessionBucket), cache: sessions, buckets: []string{bus.SessionBucket}, missing: missing},
 	}
 	if ciStore != nil {
-		caches = append(caches, listenerCache{name: "CI", cache: ciStore, buckets: []string{bus.CIStateBucket}, missing: missing})
+		caches = append(caches, listenerCache{name: "CI", client: on(bus.CIStateBucket), cache: ciStore, buckets: []string{bus.CIStateBucket}, missing: missing})
 	}
 	return caches
 }
@@ -245,6 +247,10 @@ func endListenerKVWatchers(ctx context.Context, caches []listenerCache) {
 }
 
 func hookListenerKVWatchers(client *bus.Client, caches []listenerCache) {
+	caches = slices.DeleteFunc(slices.Clone(caches), func(c listenerCache) bool { return c.client != client })
+	if len(caches) == 0 {
+		return
+	}
 	client.AddDisconnectHook(func() {
 		for _, c := range caches {
 			c.cache.Disconnected()
@@ -305,7 +311,11 @@ func rebuildListenerDependencies(
 	if !client.Connected() {
 		return nats.ErrConnectionClosed
 	}
-	err := rewatchListenerKVWatchers(ctx, client.Connection(), caches)
+	var rewatched []error
+	for _, c := range caches {
+		rewatched = append(rewatched, rewatchListenerKVWatchers(ctx, c.client.Connection(), []listenerCache{c}))
+	}
+	err := errors.Join(rewatched...)
 	if durableProbe == nil {
 		return err
 	}
@@ -568,7 +578,7 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 		}
 		if err := c.cache.WatchErr(); err != nil {
 			if len(c.buckets) > 0 {
-				if gone := readBuckets(ctx, d.client.JS(), c.buckets).missing; len(gone) > 0 {
+				if gone := readBuckets(ctx, c.client.JS(), c.buckets).missing; len(gone) > 0 {
 					held = append(held, gone...)
 					continue
 				}
@@ -580,9 +590,9 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 		if c.readsAnyOf(held) {
 			continue
 		}
-		if answered, err := healthzPing(ctx, d.client.Connection(), c.cache); err != nil {
+		if answered, err := healthzPing(ctx, c.client.Connection(), c.cache); err != nil {
 			if answered && errors.Is(err, nats.ErrStreamNotFound) && len(c.buckets) > 0 {
-				if gone := readBuckets(ctx, d.client.JS(), c.buckets).missing; len(gone) > 0 {
+				if gone := readBuckets(ctx, c.client.JS(), c.buckets).missing; len(gone) > 0 {
 					held = append(held, gone...)
 					continue
 				}
@@ -607,9 +617,11 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 		slices.Sort(held)
 		return missingBucketHealth(held)
 	}
-	if stall, hookErr := d.client.HookStall(); stall >= bus.RepairGrace {
-		dependency, stalled, extra := hookStallHealth(stall, hookErr)
-		return dependencyHealthWith(dependency, stalled, false, extra)
+	for _, client := range d.connections() {
+		if stall, hookErr := client.HookStall(); stall >= bus.RepairGrace {
+			dependency, stalled, extra := hookStallHealth(stall, hookErr)
+			return dependencyHealthWith(dependency, stalled, false, extra)
+		}
 	}
 	response := listenerwire.Health{
 		Status:        listenerwire.HealthHealthy,
@@ -661,9 +673,22 @@ func roleClaimRepairHealthOf(report store.RoleClaimRepairReport) *listenerwire.R
 const healthzBudget = 3 * time.Second
 
 func busAnswers(ctx context.Context, d *listenerDeps) error {
-	conn := d.client.Connection()
-	_, _, err := bus.Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, conn.FlushWithContext(ctx) })
-	return err
+	clients := d.connections()
+	answers := make([]error, len(clients))
+	var asked sync.WaitGroup
+	for i, client := range clients {
+		asked.Go(func() {
+			conn := client.Connection()
+			_, _, answers[i] = bus.Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, conn.FlushWithContext(ctx) })
+		})
+	}
+	asked.Wait()
+	for i, err := range answers {
+		if err != nil {
+			d.stores.unanswered(clients[i], err)
+		}
+	}
+	return errors.Join(answers...)
 }
 
 func healthzPing(ctx context.Context, conn *nats.Conn, cache kvCache) (answered bool, err error) {
@@ -1148,6 +1173,10 @@ func main() {
 
 	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit)
 	startingClient.Store(client)
+	stores := newStoreConnections(cfg, edge, instance, start, client, logger)
+	on := func(bucket string) *bus.Client {
+		return openStoreConnection(stores, bucket, start, logger, os.LookupEnv, os.Exit)
+	}
 	starting := context.Background()
 	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(len(trustedProxies) > 0)); err != nil {
 		log.Fatalf("open the spent-proof bucket: %v", err)
@@ -1204,7 +1233,7 @@ func main() {
 			logger.Info(webhook.MergeBotAppEnvVar + " unset: a merge-bot check run re-arms a head's CI record as any other run does")
 		}
 		ciStore, err = openExisting(awaitBuckets, func() (*cistore.Store, error) {
-			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge),
+			return cistore.Open(starting, on(bus.CIStateBucket).Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge),
 				cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp),
 				cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID))
 		})
@@ -1239,7 +1268,7 @@ func main() {
 	var mergeStateReady *mergeStateReadiness
 	if ciStore != nil {
 		mergeState = &mergestate.Listener{
-			Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog()},
+			Bucket:      &mergestate.Bound{Client: on(bus.MergeStateBucket), Log: logger.Slog()},
 			Subscribers: mergeStateSubs,
 			Publisher:   publisher,
 			Log:         logger.Slog(),
@@ -1254,7 +1283,7 @@ func main() {
 	}
 
 	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
-		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
+		return store.Open(starting, on(bus.InterestBucket).Conn, store.WithRoleClaimConnection(on(bus.RoleClaimBucket).Conn), store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
 			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound), store.WithInterestScanIdleTimeout(listenerInterestScanIdle))
 	})
 	if err != nil {
@@ -1299,7 +1328,7 @@ func main() {
 	sessions, err := openExisting(awaitBuckets, func() (*session.SessionRegistry, error) {
 		return session.OpenSessionRegistry(
 			starting,
-			client.Conn,
+			on(bus.SessionBucket).Conn,
 			session.WithSessionReplicas(cfg.NATSReplicas),
 			session.WithSessionLogger(logger.Slog()),
 			session.WithSessionMaxAge(cfg.SessionMaxAge),
@@ -1335,12 +1364,12 @@ func main() {
 	}
 	sessionCacheReadyCancel()
 
-	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
+	legionAgents := openLegionAgentRegistry(on(bus.LegionAgentBucket).Conn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
 		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()))
 
 	known, knownErr := session.OpenKnownSessions(
 		starting,
-		client.Conn,
+		on(bus.KnownSessionBucket).Conn,
 		session.WithKnownSessionReplicas(cfg.NATSReplicas),
 		session.WithKnownSessionLogger(logger.Slog()),
 		session.WithKnownSessionOpenWait(storeRequestWait()),
@@ -1363,13 +1392,15 @@ func main() {
 	}
 	knownCacheReadyCancel()
 
-	caches := listenerCaches(registry, sessions, ciStore, missing)
-	hookListenerKVWatchers(client, caches)
-	client.AddReconnectHook(legionAgents.reconnect)
-	client.AddDrainHook(legionAgents.close)
-	client.AddDisconnectHook(known.Disconnected)
-	client.AddReconnectHook(knownSessionMoveHook(known, logger))
-	client.AddDrainHook(known.EndWatch)
+	caches := listenerCaches(on, registry, sessions, ciStore, missing)
+	for _, connection := range append([]*bus.Client{client}, stores.opened()...) {
+		hookListenerKVWatchers(connection, caches)
+	}
+	on(bus.LegionAgentBucket).AddReconnectHook(legionAgents.reconnect)
+	on(bus.LegionAgentBucket).AddDrainHook(legionAgents.close)
+	on(bus.KnownSessionBucket).AddDisconnectHook(known.Disconnected)
+	on(bus.KnownSessionBucket).AddReconnectHook(knownSessionMoveHook(known, logger))
+	on(bus.KnownSessionBucket).AddDrainHook(known.EndWatch)
 
 	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
 
@@ -1507,7 +1538,7 @@ func main() {
 		sockets.repositories, sockets.laneRefused = repositories, laneRefused
 		repositories.refresh(context.Background())
 	}
-	private := privateProjectsFor(cfg, client, logger, os.LookupEnv)
+	private := privateProjectsFor(cfg, on, logger, os.LookupEnv)
 	var stopPrivate func()
 	var privateDone chan struct{}
 	if private != nil {
@@ -1533,6 +1564,7 @@ func main() {
 		server:      server,
 		profile:     profileServer,
 		client:      client,
+		stores:      stores,
 		lane:        lane,
 		delivery:    delivery,
 		relays:      relays,
@@ -1553,6 +1585,7 @@ func main() {
 	sessionLive, _ := sessions.Windows()
 	ready := &listenerDeps{
 		client:        client,
+		stores:        stores,
 		roleLane:      lane.client,
 		consumers:     delivery,
 		registry:      registry,
@@ -1680,7 +1713,7 @@ func main() {
 		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),
 		func(ctx context.Context) { delivery.recheckHeldRows(ctx, registry, sessions) }))
 
-	kvLoopsDone = append(kvLoopsDone, registry.StartInterestMarkerCollector(kvLoopsCtx, client.JS, 5*time.Minute))
+	kvLoopsDone = append(kvLoopsDone, registry.StartInterestMarkerCollector(kvLoopsCtx, on(bus.InterestBucket).JS, 5*time.Minute))
 
 	summaryCtx, summaryCancel := context.WithCancel(context.Background())
 	if ciStore != nil {
@@ -1691,10 +1724,11 @@ func main() {
 
 	if mergeStateReady != nil {
 		mergeStateDone := make(chan struct{})
+		mergeStateClient := on(bus.MergeStateBucket)
 		go func() {
 			defer close(mergeStateDone)
 			mergeStateReady.run(kvLoopsCtx, mergeState, func(ctx context.Context) error {
-				return mergestate.Open(ctx, client, cfg.NATSReplicas)
+				return mergestate.Open(ctx, mergeStateClient, cfg.NATSReplicas)
 			}, logger.Slog())
 		}()
 		kvLoopsDone = append(kvLoopsDone, mergeStateDone)
@@ -1725,6 +1759,7 @@ func main() {
 		}
 		return err
 	}
+	connected := func() bool { return allConnected(ready.connections()) }
 	monitorDone := make(chan struct{})
 	go func() {
 		defer close(monitorDone)
@@ -1737,9 +1772,9 @@ func main() {
 				return probeSelfHealth(monitorCtx, logger, client.JS(), copied, known, missing, caches, lane.client, probeDurable)
 			},
 			func(err error) bool {
-				return isUnrecoverableSelfHealthFailure(err, client, caches)
+				return connected() && isUnrecoverableSelfHealthFailure(err, client, caches)
 			},
-			client.Connected,
+			connected,
 			func() error {
 				return rebuildListenerDependencies(
 					monitorCtx,
@@ -1836,6 +1871,7 @@ type listenerParts struct {
 	server      *http.Server
 	profile     *http.Server
 	client      *bus.Client
+	stores      *storeConnections
 	lane        roleLane
 	delivery    *sessionDelivery
 	relays      *sessionRelays
@@ -1913,9 +1949,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 		c.cache.StopWatch()
 	}
 	parts.known.StopWatch()
-	if err := parts.client.Drain(stopClientDrain); err != nil {
-		logger.Warn("nats drain error", slog.String("error", err.Error()))
-	}
+	drainConnections(logger, parts.client, parts.stores.opened(), stopClientDrain)
 
 	logger.Info("envoy-listener shutdown complete")
 }

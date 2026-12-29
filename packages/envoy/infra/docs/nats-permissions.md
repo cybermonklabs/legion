@@ -305,6 +305,8 @@ an exact subscription to its deliver subject.
 
 It also subscribes to its own machine's account replies, `_INBOX_envoy.listener.<m>.<word>.>` (`natsgrant.ListenerAccountReplyPrefix`), one entry for the word of each store account that the [account layout](nats-hub.md#the-account-layout) declares (`natslayout.StoreAccountWords`).
 Once each store has an account of its own, a push consumer's messages reach a listener only under a prefix that names that account.
+So a listener has a connection for each of these accounts that holds a stream it watches: `envoy-listener` for the notification stream, and `envoy-listener-legacy`, `envoy-listener-roleclaims` and `envoy-listener-cistate`.
+Its start ends where the hub refuses one of them its prefix.
 `ListenerHostPermissions`, `WebhookListenerHostPermissions` and `DispatchPermissions` hold the same entries for their own machine, and so do the auth service's `listener`, `webhook-listener` and `dispatch` kinds.
 `HostPermissions`, `EdgePermissions` and every other set hold none.
 No set holds `_INBOX_envoy.listener.<m>.>` whole: the role service answers a listener under it too, and a listener whose own projects differ from its entry has to be refused those answers.
@@ -432,7 +434,9 @@ design.
 The listener's connection probe of a session needs no rule of its own: it is a request on that
 same relay subject, which the session's relay subscription receives and answers under this set's
 `_INBOX.>` publish, and the listener's `notifications.>` publish and `_INBOX.>` subscribe carry the
-listener's side. Its reply subject names the session, `<reply inbox>.<session id>.<random token>`
+listener's side. The listener asks on the connection of its session consumers, since the inboxes of
+its other connections stand under a store account's prefix, where no session may publish. The
+probe's reply subject names the session, `<reply inbox>.<session id>.<random token>`
 (`bus.SessionReplySubject`: a new reply inbox of the listener's, the session's id, and 128 random
 bits), as each relay frame's does under the relay's one reply inbox. The probe waits only on the
 subject it made for that session, and the relay moves a frame only on a reply whose subject names
