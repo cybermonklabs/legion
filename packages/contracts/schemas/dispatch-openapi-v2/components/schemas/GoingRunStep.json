@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "note": {
+      "type": "string"
+    },
+    "step": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "step",
+    "kind",
+    "note",
+    "at"
+  ],
+  "type": "object"
+}
