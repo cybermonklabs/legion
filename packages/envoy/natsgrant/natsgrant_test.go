@@ -66,6 +66,72 @@ func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 	}
 }
 
+// The records of moves are read at their stream's leader by the five listener sets and Dispatch's:
+// each names the bucket in the two leader reads and in nothing else, and no entry of its publish,
+// less its denies, reaches a write of a record, a direct get or a call on a consumer of the stream.
+// The move tool's set writes the records. No other set that natsgrant builds names the bucket,
+// Host's among them, although it is built on the grant the listeners' sets are built on.
+func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToolAlone(t *testing.T) {
+	const records = "$KV.envoy_transfers.>"
+	reads := []string{"$JS.API.STREAM.INFO.KV_envoy_transfers", "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
+	require.Equal(t, reads, natsgrant.TransferReads())
+	want := map[string][]string{
+		"Listener(m)":            reads,
+		"ListenerHost(m)":        reads,
+		"WebhookListener(m)":     reads,
+		"WebhookListenerHost(m)": reads,
+		"Edge(m, PRIV)":          reads,
+		"Dispatch(m)":            reads,
+		"SessionMove()":          append([]string{records}, reads...),
+	}
+	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"}, tableDaemonAccount, tableGeneration)
+	require.NoError(t, err)
+	require.Contains(t, grants, "Host(m)")
+	for name, grant := range grants {
+		var named []string
+		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
+			if strings.Contains(entry, "envoy_transfers") {
+				named = append(named, entry)
+			}
+		}
+		require.Equal(t, want[name], named, "%s's entries that name the records of moves", name)
+	}
+	for name := range want {
+		require.Contains(t, grants, name)
+		for _, call := range []string{
+			"$JS.API.DIRECT.GET.KV_envoy_transfers",
+			"$JS.API.DIRECT.GET.KV_envoy_transfers.>",
+			"$JS.API.CONSUMER.CREATE.KV_envoy_transfers.>",
+			"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_transfers.*",
+			"$JS.API.STREAM.UPDATE.KV_envoy_transfers",
+			"$JS.API.STREAM.PURGE.KV_envoy_transfers",
+			"$JS.API.STREAM.MSG.DELETE.KV_envoy_transfers",
+			"$JS.API.STREAM.DELETE.KV_envoy_transfers",
+		} {
+			require.False(t, allowsSomeOf(grants[name], call), "%s publishes a subject of %s", name, call)
+		}
+		require.Equal(t, name == "SessionMove()", allowsSomeOf(grants[name], records), "%s writes the records of moves", name)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestSessionMoveIsExactly(t *testing.T) {
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$KV.envoy_transfers.>",
+			"$JS.API.STREAM.INFO.KV_envoy_transfers",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+			"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+			"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_interests",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
+		},
+		Subscribe: []string{"_INBOX_envoy._session_move.>"},
+	}, natsgrant.SessionMove())
+}
+
 // If this test fails because it is brittle, delete it.
 func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 	for name, grant := range map[string]natsgrant.Permissions{
@@ -176,8 +242,6 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 	}
 }
 
-// subscribes is admitsPlain for a grant none of whose subscribe entries carries a queue group, which
-// admitsPlain skips and a grant that must not hold one would then hide.
 func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool {
 	t.Helper()
 	for _, entry := range slices.Concat(grant.Subscribe, grant.SubscribeDeny) {
@@ -186,10 +250,6 @@ func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool 
 	return admitsPlain(grant, subject)
 }
 
-// admitsPlain reports whether grant lets a connection make a subscription of subject with no queue
-// group. nats-server admits one only through an allow entry with no queue group that covers it; a
-// deny entry with no queue group that overlaps it refuses it here, which is stricter than the
-// server, whose deny refuses only a subscription it covers.
 func admitsPlain(grant natsgrant.Permissions, subject string) bool {
 	plain := func(entries []string, matches func(subject, entry string) bool) bool {
 		return slices.ContainsFunc(entries, func(entry string) bool {
@@ -584,6 +644,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
+		{"session-move", natsgrant.SessionMove(), natsgrant.SessionMoveInbox, nil},
 		{"audit-drill", natsgrant.AuditDrill(), natsgrant.AuditDrillInbox, nil},
 		{"audit-drill-control", natsgrant.AuditDrillControl(), natsgrant.AuditDrillControlInbox, nil},
 		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},

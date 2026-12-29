@@ -225,7 +225,7 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 }
 
 // With no step tag, which the default render carries, the auth service places every client in the
-// account BROKER_NATS_ACCOUNT names: a client of each kind with a grant there (hubServiceKinds),
+// account BROKER_NATS_ACCOUNT names: a client of each kind config declares (config.NATSServiceKinds),
 // ClickHouse's reader, a session, and the operator in each phase of the
 // hold row with that phase's grant (natsgrant.Operator), held included, where its one addition is
 // the source rows of the first hold's moves out of the global account that Operator(held) lacks
@@ -234,7 +234,7 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 // while the hold row reads held and refused otherwise.
 func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Parallel()
-	kinds := hubServiceKinds(t)
+	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSOperator)
 	r := newPlacementRig(t, kinds...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
@@ -698,7 +698,7 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // the grant check then names each.
 func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	t.Parallel()
-	kinds := hubServiceKinds(t)
+	kinds := config.NATSServiceKinds()
 	require.Contains(t, kinds, config.NATSListener)
 	session, err := natsgrant.Session("s1")
 	require.NoError(t, err)
