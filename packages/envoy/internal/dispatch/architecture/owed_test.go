@@ -180,7 +180,7 @@ func TestAFailoverReadsASourceAtMostTwiceForOnePush(t *testing.T) {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	branch.waitHeld(t)
-	lapseClaims(t, database)
+	lapseAfterOtherReadersReturn(t, a)
 	branch.moveHead(commitTwo)
 	drainOwed(t, b)
 	if got := lastCommitOf(t, database, archRepo); got != commitTwo {

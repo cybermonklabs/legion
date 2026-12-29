@@ -228,6 +228,7 @@ func TestTheStartMarkReadsASourceNoAnswerReachedForADay(t *testing.T) {
 			t.Fatalf("import %s: %v", repo, err)
 		}
 	}
+	importer.Close()
 	if _, err := database.Pool.Exec(ctx, `
 		update architecture_sources
 		set last_sync_at = last_sync_at - case when repo = $1 then interval '25 hours' else interval '23 hours' end,

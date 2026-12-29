@@ -657,6 +657,7 @@ func TestARestartedProcessReadsOnlyTheSourcesNoAnswerReached(t *testing.T) {
 	if _, err := importer.Sync(ctx, "CORE", "acme/broken"); err == nil {
 		t.Fatal("the sync of a branch GitHub does not have answered nil; want its failure")
 	}
+	importer.Close()
 	if _, err := database.Pool.Exec(ctx, `
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values
 			('OPS', 'legion/ops', 'main', 11, '{"kind":"user","id":"alice"}');

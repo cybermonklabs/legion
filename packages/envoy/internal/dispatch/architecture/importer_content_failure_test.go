@@ -327,16 +327,17 @@ func handOverToAStoppedImporter(t *testing.T, database *store.Store) {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	stalled.installations.waitHeld(t)
-	testwait.Eventually(t, "the stopped importer's readers other than the held one to return", func() bool {
-		stopped.drainMu.Lock()
-		defer stopped.drainMu.Unlock()
-		return stopped.draining == 1 && !stopped.wakeAgain
+	lapseAfterOtherReadersReturn(t, stopped)
+}
+
+func lapseAfterOtherReadersReturn(t *testing.T, importer *Importer) {
+	t.Helper()
+	testwait.Eventually(t, "the importer's readers other than the held one to return", func() bool {
+		importer.drainMu.Lock()
+		defer importer.drainMu.Unlock()
+		return importer.draining == 1 && !importer.wakeAgain
 	})
-	if _, err := database.Pool.Exec(context.Background(), `
-		update architecture_sources set read_claim_until = now() - interval '1 second' where read_claim is not null
-	`); err != nil {
-		t.Fatalf("let the stopped importer's claim lapse: %v", err)
-	}
+	lapseClaims(t, importer.store)
 }
 
 // The importer marks each source of a push as owed a read before it answers, and a mark the
