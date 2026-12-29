@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"bytes"
 	"math/bits"
 	"math/rand/v2"
 	"slices"
@@ -446,6 +447,9 @@ func (p footnoteDefinitionParser) Open(parent ast.Node, reader gmtext.Reader, pc
 		setPadding(reader, 0)
 		pc.SetBlockOffset(offset - segment.Padding)
 	}
+	_, at := reader.PeekLine()
+	opener := at.Start + pc.BlockOffset()
+	opens := at.Padding == 0 && pc.BlockOffset() >= 0
 	node, state := p.BlockParser.Open(parent, reader, pc)
 	if node == nil {
 		if padded {
@@ -453,6 +457,10 @@ func (p footnoteDefinitionParser) Open(parent ast.Node, reader gmtext.Reader, pc
 			pc.SetBlockOffset(offset)
 		}
 		return node, state
+	}
+	if definition, ok := node.(*extensionast.Footnote); ok && opens && opener < len(reader.Source()) &&
+		bytes.HasPrefix(reader.Source()[opener:], append(append([]byte("[^"), definition.Ref...), ']')) {
+		node.SetAttribute(footnoteLabelAttr, opener+len("[^"))
 	}
 	if state&parser.HasChildren != 0 {
 		line, _ := reader.PeekLine()
@@ -466,3 +474,5 @@ func (p footnoteDefinitionParser) Open(parent ast.Node, reader gmtext.Reader, pc
 	}
 	return node, state
 }
+
+var footnoteLabelAttr = []byte("pmdoc-footnote-label")

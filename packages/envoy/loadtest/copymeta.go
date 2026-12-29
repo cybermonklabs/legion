@@ -24,7 +24,12 @@ type stepCopy struct {
 	Phase     string `json:"phase"`
 	ReadsOnly bool   `json:"reads_only"`
 	Postgres  struct {
-		CPU string `json:"cpu"`
+		CPU               string `json:"cpu"`
+		DumpServerVersion string `json:"dump_server_version"`
+		CopyServerVersion string `json:"copy_server_version"`
+		Settings          struct {
+			MaxConnections string `json:"max_connections"`
+		} `json:"settings"`
 	} `json:"postgres"`
 }
 

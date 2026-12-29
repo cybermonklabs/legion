@@ -131,7 +131,7 @@ func TestEveryEventIDColumnIsKeyedAgainByTheCopy(t *testing.T) {
 		if why, ok := rule.NoEventIDCols[col]; ok {
 			t.Errorf("%s holds event ids, and its copy rule says it holds none (NoEventIDCols: %q)", name, why)
 		}
-		if rule.Table == copyRuleReplicate && rule.KeptBy == "" && !slices.Contains(rule.EventIDCols, col) {
+		if rule.replicated() && !slices.Contains(rule.EventIDCols, col) {
 			t.Errorf("%s holds event ids, and its copy rule does not name it among EventIDCols: each replica would keep its source's event", name)
 		}
 	}
@@ -144,8 +144,9 @@ func TestEveryEventIDColumnIsKeyedAgainByTheCopy(t *testing.T) {
 // foreign key names another table's column with it, or where its rule's NoEventIDCols says what
 // it holds instead. A foreign key to events makes a column an event id. It fails naming each int8
 // column none of these classify, each column two of them classify, and each NoEventIDCols entry
-// that names no int8 column of its table. A column that holds event ids and that a rule calls
-// something else is caught by what the server stores (TestEveryEventIDColumnIsKeyedAgainByTheCopy).
+// that names no int8 column of a table this schema holds. A column that holds event ids and
+// that a rule calls something else is caught by what the server stores
+// (TestEveryEventIDColumnIsKeyedAgainByTheCopy).
 func TestEveryInt8ColumnOfAReplicateTableIsAnEventIDOrNot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -211,7 +212,14 @@ func TestEveryInt8ColumnOfAReplicateTableIsAnEventIDOrNot(t *testing.T) {
 	if classified == 0 {
 		t.Fatal("no int8 column of a replicate table was classified, so the test reads nothing")
 	}
+	meta, err := loadCopyTableMeta(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range slices.Sorted(maps.Keys(copyRules)) {
+		if meta[name] == nil {
+			continue
+		}
 		for _, c := range slices.Sorted(maps.Keys(copyRules[name].NoEventIDCols)) {
 			if !int8Cols[name][c] {
 				t.Errorf("the copy rule of %s names %s in NoEventIDCols, which is no int8 column of it", name, c)
@@ -242,7 +250,7 @@ func TestEachReplicaNamesItsOwnEvents(t *testing.T) {
 	var cols []column
 	for _, name := range eventIDColumns(t, ctx, database) {
 		table, col, _ := strings.Cut(name, ".")
-		if rule := copyRules[table]; rule.Table != copyRuleReplicate || rule.KeptBy != "" {
+		if rule := copyRules[table]; !rule.replicated() {
 			continue
 		}
 		c := column{name: name, table: table, col: col}
