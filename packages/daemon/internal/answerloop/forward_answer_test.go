@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
@@ -115,6 +116,8 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 		{rolestandin.Reply{Name: "the error 500", Code: 500}, false},
 		{unavailable, false},
 		{rolestandin.Example("unavailable while the message may be stored"), false},
+		{rolestandin.Example("unavailable to a sender past its rate"), false},
+		{rolestandin.Reply{Name: "an answer that cannot be read", Answer: unavailable.Answer, Unheard: true}, false},
 		{rolestandin.Reply{Name: "no answer", Silent: true}, false},
 	} {
 		t.Run(tc.reply.Name, func(t *testing.T) {
@@ -269,7 +272,6 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 	t.Run("no answer, and then a restart with the other setting", func(t *testing.T) {
 		for _, toService := range []bool{true, false} {
 			r := newForwardRig(t, unavailable)
-			fromService := r.service.Keys()
 			if toService {
 				r = &forwardRig{rig: newRig(t)}
 				r.busDown = true
@@ -285,19 +287,18 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 			}
 			r.restart()
 			r.drain()
-			var onListener []string
+			var onListener []rolestandin.Send
 			for _, post := range r.listener.posts() {
 				if post.Path == "/v1/messages/publish" {
-					onListener = append(onListener, post.Body["dedupe_key"].(string))
+					said := func(field string) string { return post.Body[field].(string) }
+					onListener = append(onListener, rolestandin.Send{Topic: said("topic"), Message: rolecaller.OneLineSummary(said("message")),
+						Payload: said("payload"), Key: said("dedupe_key")})
 				}
 			}
-			if toService {
-				fromService = r.service.Keys()
-			}
-			want := []string{record.AnswerKeyPrefix + r.only().ID}
-			if !slices.Equal(onListener, want) || !slices.Equal(fromService, want) || !r.only().ForwardDelivered {
-				t.Fatalf("to the role service %t: the listener got %v and the role service %v, delivered %t; want %v once on each side and the question delivered",
-					toService, onListener, fromService, r.only().ForwardDelivered, want)
+			onService, key := r.service.Sends(), record.AnswerKeyPrefix+r.only().ID
+			if len(onListener) != 1 || onListener[0].Key != key || !slices.Equal(onListener, onService) || !r.only().ForwardDelivered {
+				t.Fatalf("to the role service %t: the listener got %+v and the role service %+v, delivered %t; want one send each with the id %s and one text, and the question delivered",
+					toService, onListener, onService, r.only().ForwardDelivered, key)
 			}
 		}
 	})

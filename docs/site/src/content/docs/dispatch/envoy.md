@@ -1262,9 +1262,7 @@ of the original message, and `reason` says why that message ended:
 What the daemon does depends on the original message:
 
 - **A notice of its outbox to an architect.** The daemon queues no copy and ends that notice with one
-  warning, `outbox notice ended undelivered: Envoy reported it <reason>`, which names the issue. It
-  keeps the key it published each such notice under for 7 days, so it still matches a notice that
-  comes after 72 hours.
+  warning, `outbox notice ended undelivered: Envoy reported it <reason>`, which names the issue.
   Where that notice was a catch-up that named a person's decision or approval, nobody read it, so
   the daemon owes the architect that decision again, unless a later message has told it since. After
   `expired` it queues one new catch-up that names it. After `recipient_refused`, and for a tree

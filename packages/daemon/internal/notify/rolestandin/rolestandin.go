@@ -32,18 +32,17 @@ import (
 // the contract's encoder writes, so a test can meet the refusal of either.
 const MaxPayload = 256 << 10
 
-// Reply is what the service does with a send that it has not decided yet.
+// Reply is what the service does with a send that it has not decided yet. Code is an error in place of an answer.
+// Silent decides nothing and answers nothing, as on a subject that nobody serves. Unheard decides the answer, and gives
+// the daemon one that it cannot read. About is the publication that the answer names, where that is another one than
+// the send's.
 type Reply struct {
-	Name   string
-	Answer native.RoleSendAnswer
-	// Code is an error in place of an answer.
-	Code int
-	// Silent decides nothing and answers nothing, as on a subject that nobody serves.
-	Silent bool
-	// Unheard decides the answer, and gives the daemon one that it cannot read.
+	Name    string
+	Answer  native.RoleSendAnswer
+	Code    int
+	Silent  bool
 	Unheard bool
-	// About is the publication that the answer names, where that is another one than the send's.
-	About string
+	About   string
 }
 
 func (r Reply) decides() bool {
@@ -367,15 +366,6 @@ func (s *Service) Answers(reply Reply) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reply = reply
-}
-
-// Redecides is Answers for each send that the service has decided already, too: as the role service answers ended to a
-// message that it delivered and whose recipient refused it since.
-func (s *Service) Redecides(reply Reply) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reply = reply
-	clear(s.decided)
 }
 
 // OnAnswer calls each before the service gives an answer to a send.

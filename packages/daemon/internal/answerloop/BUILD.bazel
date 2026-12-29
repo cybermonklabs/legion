@@ -80,6 +80,7 @@ go_test(
         "//packages/daemon/internal/websearch",
         "//packages/daemon/internal/workerevent",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolecaller",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

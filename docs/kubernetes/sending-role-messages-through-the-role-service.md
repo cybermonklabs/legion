@@ -64,7 +64,6 @@ The daemon asks one question at its start, once it is connected to NATS.
 - **No answer comes:** the daemon waits, not ready, and asks again.
   Its log says `boot probe failed transiently; waiting to run it again` with the probe `ask the Envoy role service who holds the controller's role`, and names the subject.
   Either no role service answers there, or the auth service gives this daemon no right to the subject.
-  NATS answers nothing in both cases, so the log cannot say which.
 
 - **Every other answer** lets the start go on, `unavailable` too.
   Where the answer does not say who holds the controller's role, the log says `role service: it answers, and does not say who holds the controller's role; the start goes on`.

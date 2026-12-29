@@ -38,7 +38,7 @@ Each states its scope in `authority`, with `on_behalf_of` as the last member: `<
   Its scope is `named` and names that one project, because the listener refuses any other from a daemon, and a row with another scope is refused.
   The auth service gives the right to send only to a daemon whose entry is `daemon/-/-`, for each project of its account.
   NATS refuses the publish of any other daemon: its NATS client reports `Permissions Violation for Publish`, the send gets no answer, and this service logs nothing.
-  The same entry lets a daemon ask who holds a role, but this release of the service answers no such question.
+  The same entry lets a daemon ask who holds a role.
   The daemon calls this service where its `legion.yaml` sets `role_service` ([Sending role messages through the role service](../../../../docs/kubernetes/sending-role-messages-through-the-role-service.md)).
 
 - **An operator** needs a row too, but no entry of the auth service lets an operator publish a send.

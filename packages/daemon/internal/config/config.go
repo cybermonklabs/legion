@@ -133,10 +133,9 @@ type Config struct {
 	LeakCheck                   leakguard.Setting
 	ConsumerNames               consumernames.Mode
 	ScopedNATSIntake            bool
-	// RoleService says that the Envoy role service, and not the listener, serves the daemon's role messages.
-	RoleService bool
-	Hooks       []Hook
-	Warnings    []string
+	RoleService                 bool
+	Hooks                       []Hook
+	Warnings                    []string
 }
 
 // APITLSRequested treats a partial pair as TLS so the daemon cannot fall back to plaintext.
