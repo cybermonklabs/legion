@@ -1,0 +1,8 @@
+legion-remote-test: no .github/ci-images.yaml at fc3007911054f47bb18753459b431dfc7f200f1a: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at fc3007911054f47bb18753459b431dfc7f200f1a, each held to its sha256
+legion-remote-test: job builds/legion-rt-jfkkl: bazel at fc3007911054 on build-nosandbox-spot (native), test container 8 CPU 43350Mi; run 20261229T014321Z-fc3007911054-201d
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/fc300791/logs/w1.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-jfkkl-49khs on node gk3-dispatch-nap-yao6ci6z-a4e0a168-kpvs runs the test
+legion-remote-test: the follow of pod legion-rt-jfkkl-49khs still ran, and had read no new line for 60 s while the pod ran: the runner stopped it and follows it again from 2026-12-29T01:56:12.896540005Z, and again after each 60 s with no new line

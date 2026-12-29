@@ -1,0 +1,14 @@
+01:16:41 start 01, 54 tests: disks 37984 at 2026-12-29T01:16:31Z | legion-rt Pods 334 | a Job may start
+01:19:47 start 02, 96 words: disks 39256 at 2026-12-29T01:19:34Z | legion-rt Pods 336 | a Job may start
+01:19:51 start 03, 6 words: disks 39292 at 2026-12-29T01:19:38Z | legion-rt Pods 339 | a Job may start
+01:22:02 waits before 0b: disks 38740 at 2026-12-29T01:21:53Z | legion-rt Pods 357 | no new Job
+01:22:24 waits before 0b: disks 38622 at 2026-12-29T01:22:07Z | legion-rt Pods 358 | no new Job
+01:22:49 waits before 0b: disks 38500 at 2026-12-29T01:22:37Z | legion-rt Pods 356 | no new Job
+01:23:06 waits before 0b: disks 37972 at 2026-12-29T01:22:58Z | legion-rt Pods 358 | no new Job
+01:23:24 waits before 0b: disks 37998 at 2026-12-29T01:23:12Z | legion-rt Pods 358 | no new Job
+01:23:45 waits before 0b: disks 38092 at 2026-12-29T01:23:31Z | legion-rt Pods 355 | no new Job
+01:24:04 waits before 0b: disks 38050 at 2026-12-29T01:23:55Z | legion-rt Pods 345 | no new Job
+01:24:24 waits before 0b: disks 38040 at 2026-12-29T01:24:09Z | legion-rt Pods 343 | no new Job
+01:24:41 start 0b, 200 words: disks 37944 at 2026-12-29T01:24:33Z | legion-rt Pods 337 | a Job may start
+01:30:20 waits before gv: disks 38304 at 2026-12-29T01:30:09Z | legion-rt Pods 343 | no new Job
+01:30:37 start gv, 46 words: disks 38322 at 2026-12-29T01:30:22Z | legion-rt Pods 338 | a Job may start

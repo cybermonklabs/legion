@@ -1,0 +1,76 @@
+legion-remote-test: no .github/ci-images.yaml at ff0fdc2e46e5d4c10307a40cce188f44c673608d: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at ff0fdc2e46e5d4c10307a40cce188f44c673608d, each held to its sha256
+legion-remote-test: job builds/legion-rt-t288r: bazel at ff0fdc2e46e5 on build-nosandbox-spot (native), test container 8 CPU 43350Mi; run 20261229T012042Z-ff0fdc2e46e5-d346
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/ff0fdc2e/logs/03.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-t288r-xxd24 on node gk3-dispatch-nap-1ibz753c-61889685-hg8t runs the test
+legion-remote-test: job ended: SuccessCriteriaMet:CompletionsReached Complete:CompletionsReached 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/ff0fdc2e/logs/03.log ----
+[8,485 / 8,535] GoCompilePkg packages/daemon/cmd/legion/legion_test_nonetwork.a; 0s remote-cache, processwrapper-sandbox ... (9 actions, 6 running)
+[8,502 / 8,535] [Sched] Running nogo on //packages/daemon/internal/daemon:daemon_test_inner ... (5 actions, 3 running)
+[8,502 / 8,535] [Sched] Running nogo on //packages/daemon/internal/daemon:daemon_test_inner ... (5 actions, 3 running)
+[8,503 / 8,535] [Sched] Running nogo on //packages/daemon/internal/daemon:daemon_test_inner; 4s ... (7 actions, 2 running)
+[8,514 / 8,535] [Sched] Running nogo on //packages/daemon/internal/daemon:daemon_test_inner; 5s ... (6 actions, 3 running)
+[8,518 / 8,535] [Sched] Running nogo on //packages/daemon/internal/daemon:daemon_test_inner; 7s ... (4 actions, 2 running)
+[8,518 / 8,535] GoCompilePkg packages/daemon/internal/daemon/daemon_test_inner.internal.a; 10s remote-cache, processwrapper-sandbox ... (4 actions running)
+[8,523 / 8,535] GoCompilePkg packages/daemon/internal/daemon/daemon_test_inner.internal.a; 11s remote-cache, processwrapper-sandbox ... (4 actions, 3 running)
+[8,524 / 8,535] GoCompilePkg packages/daemon/internal/daemon/daemon_test_inner.internal.a; 13s remote-cache, processwrapper-sandbox ... (4 actions running)
+[8,525 / 8,535] GoCompilePkg packages/daemon/internal/daemon/daemon_test_inner.internal.a; 14s remote-cache, processwrapper-sandbox ... (3 actions running)
+[8,526 / 8,535] GoCompilePkg packages/daemon/internal/daemon/daemon_test_inner.internal.a; 15s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+[8,527 / 8,535] GoCompilePkg packages/daemon/internal/daemon/daemon_test_inner.internal.a; 16s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+[8,530 / 8,535] GoCompilePkg packages/daemon/internal/daemon/daemon_test_inner.internal.a; 18s remote-cache, processwrapper-sandbox ... (2 actions running)
+[8,531 / 8,535] GoCompilePkg packages/daemon/internal/daemon/daemon_test_inner.internal.a; 20s remote-cache, processwrapper-sandbox
+[8,531 / 8,535] GoCompilePkg packages/daemon/internal/daemon/daemon_test_inner.internal.a; 31s remote-cache, processwrapper-sandbox
+[8,531 / 8,535] GoCompilePkg packages/daemon/internal/daemon/daemon_test_inner.internal.a; 61s remote-cache, processwrapper-sandbox
+[8,532 / 8,535] [Prepa] GoCompilePkgExternal packages/daemon/internal/daemon/daemon_test_inner_test.external.a
+[8,534 / 8,535] [Sched] GoLink packages/daemon/internal/daemon/daemon_test_inner_/daemon_test_inner; Downloading external/gazelle++go_deps+com_github_envoyproxy_go_control_plane_envoy/config/core/v3/core.a, 4.3 MiB / 11.5 MiB
+[8,534 / 8,535] [Sched] GoLink packages/daemon/internal/daemon/daemon_test_inner_/daemon_test_inner; Downloading external/gazelle++go_deps+io_k8s_kube_openapi/pkg/validation/spec/spec.a
+[8,534 / 8,535] GoLink packages/daemon/internal/daemon/daemon_test_inner_/daemon_test_inner; 0s remote-cache, processwrapper-sandbox
+INFO: Found 3 targets...
+INFO: Elapsed time: 154.708s, Critical Path: 106.61s
+INFO: 8535 processes: 7967 remote cache hit, 333 internal, 235 processwrapper-sandbox.
+INFO: Build completed successfully, 8535 total actions
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+INFO: Invocation ID: 15cef210-2c80-40da-b16c-58a0c10600a1
+Computing main repo mapping: 
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+Loading: 
+Loading: 0 packages loaded
+WARNING: Build options --run_under and --test_env have changed, discarding analysis cache (this can be expensive, see https://bazel.build/advanced/performance/iteration-speed).
+Analyzing: 3 targets (0 packages loaded, 0 targets configured)
+Analyzing: 3 targets (0 packages loaded, 0 targets configured)
+
+Analyzing: 3 targets (0 packages loaded, 47012 targets configured)
+[1 / 1] no actions running
+INFO: Analyzed 3 targets (0 packages loaded, 50571 targets configured).
+[1,279 / 8,539] Testing //packages/daemon/internal/daemon:daemon_gofmt_test; 0s processwrapper-sandbox
+[8,190 / 8,539] Testing //packages/daemon/internal/daemon:daemon_gofmt_test; 1s remote-cache, processwrapper-sandbox
+[8,539 / 8,541] 1 / 3 tests; Testing //packages/daemon/internal/daemon:daemon_test_shards_test; 0s processwrapper-sandbox ... (2 actions running)
+[8,539 / 8,541] 2 / 3 tests; Testing //packages/daemon/internal/daemon:daemon_test_shards_test; 5s processwrapper-sandbox ... (2 actions running)
+INFO: Found 3 test targets...
+INFO: Elapsed time: 10.151s, Critical Path: 6.44s
+INFO: 16 processes: 8527 action cache hit, 2 remote cache hit, 9 internal, 5 processwrapper-sandbox.
+INFO: Build completed successfully, 16 total actions
+INFO: 
+//packages/daemon/internal/daemon:daemon_gofmt_test                      PASSED in 1.3s
+//packages/daemon/internal/daemon:daemon_test_shards_test                PASSED in 5.2s
+//packages/daemon/internal/daemon:daemon_worker_stream_tls_test          PASSED in 5.1s
+
+Executed 3 out of 3 tests: 3 tests pass.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 01:28:36Z +268s the test command exited 0
+legion-remote-test: 01:28:36Z +268s --bazel: stored gs://theorem-build-io/out/legion/20261229T012042Z-ff0fdc2e46e5-d346/artifacts.tar.gz, 157847 bytes, sha256 9b8380b5a7d6fb3e39dfbc543669f8b989e0406636492fcb5b3afb02eeffdb4a
+legion-remote-test: usage: 230 s, mean 3.02 cores, busiest minute 6.45 cores, memory peak 11.91 GiB (the test container cgroup), anon 8.18 GiB, file 9.28 GiB at the memory peak, test data on the node's own SSD, sandboxes peak 0.05 GiB of their 4Gi of memory
+legion-remote-test: 01:28:38Z +270s disk: /work/src 2.4G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 11G, 
+legion-remote-test: 01:28:38Z +270s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 01:28:45Z +277s Bazel downloads: stored gs://theorem-build-io/out/legion/bazel-cache/v1-amd64-e90e668f3bbe0383.tar.gz (252695439 bytes)
+legion-remote-test: 01:28:45Z +277s pod legion-rt-t288r-xxd24 ends with LEGION_REMOTE_TEST_EXIT=0
+LEGION_REMOTE_TEST_EXIT=0
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/ff0fdc2e/logs/03.log (copied from gs://theorem-build-io/out/legion/20261229T012042Z-ff0fdc2e46e5-d346/pod.log)
+legion-remote-test: exit 0: the Job ended Complete on the manager theorem-multikueue, so the test command passed
+legion-remote-test: run record {"runner":{"script_sha256":"3fe2d625430138ab316e47cd64bf3b1f01b55cf29e2640a1d8604e3d84e04d48","agent_infra_commit":"unknown"},"test_run":{"commit":"ff0fdc2e46e5d4c10307a40cce188f44c673608d","base_sha":"64c3757218047759fbc3a0163d3c985a3c90e11a","base_rule":"merge-base","labels":["//packages/daemon/internal/daemon:daemon_gofmt_test","//packages/daemon/internal/daemon:daemon_test_shards_test","//packages/daemon/internal/daemon:daemon_worker_stream_tls_test"],"flags":["--config=ci","--nocache_test_results","--build_metadata=COMMIT_SHA=ff0fdc2e46e5d4c10307a40cce188f44c673608d","--build_event_json_file=/work/out/ordinary/bep.json","--nobuild_event_json_file_path_conversion"],"exit":0,"evidence":{"object":"gs://theorem-build-io/out/legion/20261229T012042Z-ff0fdc2e46e5-d346/artifacts.tar.gz","sha256":"9b8380b5a7d6fb3e39dfbc543669f8b989e0406636492fcb5b3afb02eeffdb4a"},"job":{"name":"legion-rt-t288r","namespace":"builds"}}}
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20261229T012042Z-ff0fdc2e46e5-d346/run-record.json generation 1798507884162555 size 928 sha256 7cc35db5cb5937a20268ee5dac9eb13a2b3af602d20a3046a75ed8d889dbff23
+legion-remote-test: deleted job builds/legion-rt-t288r on the manager theorem-multikueue
+exit 0 at 01:31:37

@@ -1,0 +1,78 @@
+legion-remote-test: no .github/ci-images.yaml at fc3007911054f47bb18753459b431dfc7f200f1a: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at fc3007911054f47bb18753459b431dfc7f200f1a, each held to its sha256
+legion-remote-test: job builds/legion-rt-xl74q: bazel at fc3007911054 on build-nosandbox-spot (native), test container 16 CPU 68267Mi; run 20261229T014053Z-fc3007911054-9223
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/fc300791/logs/x1.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-xl74q-g2z89 on node gk3-dispatch-nap-6g5strjd-ebfa9852-spx8 runs the test
+legion-remote-test: the follow of pod legion-rt-xl74q-g2z89 still ran, and had read no new line for 60 s while the pod ran: the runner stopped it and follows it again from 2026-12-29T01:43:01.037938175Z, and again after each 60 s with no new line
+legion-remote-test: waiting: pod legion-rt-xl74q-g2z89 on dispatch Running terminated Completed
+legion-remote-test: job ended: SuccessCriteriaMet:CompletionsReached Complete:CompletionsReached 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/fc300791/logs/x1.log ----
+//packages/envoy/infra/core:layoutlive_census_test                       PASSED in 31.5s
+//packages/envoy/infra/core:layoutlive_hold_census_test                  PASSED in 26.5s
+//packages/envoy/infra/core:layoutlive_imports_test                      PASSED in 9.9s
+//packages/envoy/infra/core:layoutlive_operations_test                   PASSED in 8.1s
+//packages/envoy/infra/core:layoutlive_push_test                         PASSED in 14.2s
+//packages/envoy/infra/core:layoutlive_reader_test                       PASSED in 10.8s
+//packages/envoy/infra/core:layoutlive_test                              PASSED in 13.3s
+//packages/envoy/internal/bus/bustest:envoy_gofmt_test                   PASSED in 3.1s
+//packages/envoy/internal/dispatch/api:api_architecture_notes_test       PASSED in 6.3s
+//packages/envoy/internal/dispatch/api:api_bm25_ranker_test              PASSED in 13.7s
+//packages/envoy/internal/dispatch/api:api_bm25_snapshot_grants_test     PASSED in 6.2s
+//packages/envoy/internal/dispatch/api:api_builtin_hidden_rows_test      PASSED in 14.4s
+//packages/envoy/internal/dispatch/api:api_builtin_ranker_test           PASSED in 22.1s
+//packages/envoy/internal/dispatch/api:api_builtin_snapshot_grants_test  PASSED in 8.5s
+//packages/envoy/internal/dispatch/api:api_contracts_test                PASSED in 13.4s
+//packages/envoy/internal/dispatch/api:api_dispatch_cli_test             PASSED in 7.6s
+//packages/envoy/internal/dispatch/api:api_issue_list_filters_test       PASSED in 11.2s
+//packages/envoy/internal/dispatch/api:api_issue_list_in_one_project_test PASSED in 9.7s
+//packages/envoy/internal/dispatch/api:api_issue_list_key_sets_test      PASSED in 6.6s
+//packages/envoy/internal/dispatch/api:api_issue_list_reads_test         PASSED in 6.8s
+//packages/envoy/internal/dispatch/api:api_issue_list_statements_test    PASSED in 9.6s
+//packages/envoy/internal/dispatch/api:api_issue_list_test               PASSED in 11.4s
+//packages/envoy/internal/dispatch/api:api_issue_list_totals_test        PASSED in 6.0s
+//packages/envoy/internal/dispatch/api:api_listing_blocks_test           PASSED in 13.5s
+//packages/envoy/internal/dispatch/api:api_reads_rest_on_test            PASSED in 9.0s
+//packages/envoy/internal/dispatch/api:api_references_access_backlinks_test PASSED in 7.9s
+//packages/envoy/internal/dispatch/api:api_references_access_hidden_nodes_test PASSED in 8.2s
+//packages/envoy/internal/dispatch/api:api_references_access_reserved_test PASSED in 6.1s
+//packages/envoy/internal/dispatch/api:api_references_access_test        PASSED in 11.1s
+//packages/envoy/internal/dispatch/api:api_source_guards_test            PASSED in 1.2s
+//packages/envoy/internal/dispatch/api:api_term_list_walks_test          PASSED in 4.9s
+//packages/envoy/internal/dispatch/api:api_test_shards_test              PASSED in 8.8s
+//packages/envoy/internal/dispatch/api:api_unreadable_rows_test          PASSED in 5.1s
+//packages/envoy/internal/dispatch/api:api_xid_window_test               PASSED in 2.0s
+//packages/envoy/internal/dispatch/api:envoy_gofmt_test                  PASSED in 7.1s
+//packages/envoy/internal/orbitimports:orbitimports_test                 PASSED in 0.4s
+//packages/envoy/internal/store:envoy_gofmt_test                         PASSED in 5.4s
+//packages/envoy/internal/store:store_test                               PASSED in 7.3s
+//packages/envoy/internal/store:store_test_shard_2                       PASSED in 9.4s
+//packages/envoy/internal/store:store_test_shard_3                       PASSED in 8.5s
+//packages/envoy/internal/store:store_test_shard_4                       PASSED in 8.7s
+//packages/envoy/internal/store:store_test_shard_5                       PASSED in 3.8s
+//packages/envoy/internal/store:store_test_shard_6                       PASSED in 8.3s
+//packages/envoy/internal/store:store_test_shard_7                       PASSED in 9.0s
+//packages/envoy/internal/store:store_test_shard_8                       PASSED in 4.2s
+//packages/envoy/internal/store:store_test_shards_test                   PASSED in 0.5s
+//packages/envoy/internal/testnats:envoy_gofmt_test                      PASSED in 5.5s
+//packages/envoy/internal/testnats:testnats_test                         PASSED in 7.1s
+
+Executed 52 out of 52 tests: 52 tests pass.
+There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 01:54:17Z +750s the test command exited 0
+legion-remote-test: 01:54:18Z +751s --bazel: stored gs://theorem-build-io/out/legion/20261229T014053Z-fc3007911054-9223/artifacts.tar.gz, 1617456 bytes, sha256 f614f4f03ad7469ecbc8efdf469072a9016b99560caa81dbcc895bdadda87ba7
+legion-remote-test: usage: 694 s, mean 2.57 cores, busiest minute 9.97 cores, memory peak 23.56 GiB (the test container cgroup), anon 10.62 GiB, file 22.34 GiB at the memory peak, test disk peak 2.15 GiB of its 12Gi claim, sandboxes peak 0.20 GiB of their 8Gi of memory
+legion-remote-test: 01:54:22Z +755s disk: /work/src 2.4G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 16G, 
+legion-remote-test: 01:54:23Z +756s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 01:54:42Z +775s Bazel downloads: stored gs://theorem-build-io/out/legion/bazel-cache/v1-amd64-46de316fde0f0162.tar.gz (400458560 bytes)
+legion-remote-test: 01:54:42Z +775s pod legion-rt-xl74q-g2z89 ends with LEGION_REMOTE_TEST_EXIT=0
+LEGION_REMOTE_TEST_EXIT=0
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/fc300791/logs/x1.log (copied from gs://theorem-build-io/out/legion/20261229T014053Z-fc3007911054-9223/pod.log)
+legion-remote-test: exit 0: the Job ended Complete on the manager theorem-multikueue, so the test command passed
+legion-remote-test: run record {"runner":{"script_sha256":"3fe2d625430138ab316e47cd64bf3b1f01b55cf29e2640a1d8604e3d84e04d48","agent_infra_commit":"unknown"},"test_run":{"commit":"fc3007911054f47bb18753459b431dfc7f200f1a","base_sha":"64c3757218047759fbc3a0163d3c985a3c90e11a","base_rule":"merge-base","labels":["//packages/envoy/infra/core:core_natslive_test","//packages/envoy/infra/core:core_test","//packages/envoy/infra/core:envoy_gofmt_test","//packages/envoy/infra/core:layoutlive_census_reload_test","//packages/envoy/infra/core:layoutlive_census_test","//packages/envoy/infra/core:layoutlive_hold_census_test","//packages/envoy/infra/core:layoutlive_imports_test","//packages/envoy/infra/core:layoutlive_operations_test","//packages/envoy/infra/core:layoutlive_push_test","//packages/envoy/infra/core:layoutlive_reader_test","//packages/envoy/infra/core:layoutlive_test","//packages/envoy/internal/bus/bustest:envoy_gofmt_test","//packages/envoy/internal/dispatch/api:api_architecture_notes_test","//packages/envoy/internal/dispatch/api:api_bm25_ranker_test","//packages/envoy/internal/dispatch/api:api_bm25_snapshot_grants_test","//packages/envoy/internal/dispatch/api:api_builtin_hidden_rows_test","//packages/envoy/internal/dispatch/api:api_builtin_ranker_test","//packages/envoy/internal/dispatch/api:api_builtin_snapshot_grants_test","//packages/envoy/internal/dispatch/api:api_contracts_test","//packages/envoy/internal/dispatch/api:api_dispatch_cli_test","//packages/envoy/internal/dispatch/api:api_issue_list_filters_test","//packages/envoy/internal/dispatch/api:api_issue_list_in_one_project_test","//packages/envoy/internal/dispatch/api:api_issue_list_key_sets_test","//packages/envoy/internal/dispatch/api:api_issue_list_reads_test","//packages/envoy/internal/dispatch/api:api_issue_list_statements_test","//packages/envoy/internal/dispatch/api:api_issue_list_test","//packages/envoy/internal/dispatch/api:api_issue_list_totals_test","//packages/envoy/internal/dispatch/api:api_listing_blocks_test","//packages/envoy/internal/dispatch/api:api_reads_rest_on_test","//packages/envoy/internal/dispatch/api:api_references_access_backlinks_test","//packages/envoy/internal/dispatch/api:api_references_access_hidden_nodes_test","//packages/envoy/internal/dispatch/api:api_references_access_reserved_test","//packages/envoy/internal/dispatch/api:api_references_access_test","//packages/envoy/internal/dispatch/api:api_source_guards_test","//packages/envoy/internal/dispatch/api:api_term_list_walks_test","//packages/envoy/internal/dispatch/api:api_test_shards_test","//packages/envoy/internal/dispatch/api:api_unreadable_rows_test","//packages/envoy/internal/dispatch/api:api_xid_window_test","//packages/envoy/internal/dispatch/api:envoy_gofmt_test","//packages/envoy/internal/orbitimports:orbitimports_test","//packages/envoy/internal/store:envoy_gofmt_test","//packages/envoy/internal/store:store_test","//packages/envoy/internal/store:store_test_shard_2","//packages/envoy/internal/store:store_test_shard_3","//packages/envoy/internal/store:store_test_shard_4","//packages/envoy/internal/store:store_test_shard_5","//packages/envoy/internal/store:store_test_shard_6","//packages/envoy/internal/store:store_test_shard_7","//packages/envoy/internal/store:store_test_shard_8","//packages/envoy/internal/store:store_test_shards_test","//packages/envoy/internal/testnats:envoy_gofmt_test","//packages/envoy/internal/testnats:testnats_test"],"flags":["--config=ci","--nocache_test_results","--build_metadata=COMMIT_SHA=fc3007911054f47bb18753459b431dfc7f200f1a","--build_event_json_file=/work/out/ordinary/bep.json","--nobuild_event_json_file_path_conversion"],"exit":0,"evidence":{"object":"gs://theorem-build-io/out/legion/20261229T014053Z-fc3007911054-9223/artifacts.tar.gz","sha256":"f614f4f03ad7469ecbc8efdf469072a9016b99560caa81dbcc895bdadda87ba7"},"job":{"name":"legion-rt-xl74q","namespace":"builds"}}}
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20261229T014053Z-fc3007911054-9223/run-record.json generation 1798509355702597 size 3888 sha256 cdbf5155fcf0c728c82e18665a618daa1f945c0042699da92d9507dbbca2ff6c
+legion-remote-test: deleted job builds/legion-rt-xl74q on the manager theorem-multikueue
+exit 0 at 01:56:14

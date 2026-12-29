@@ -1,0 +1,4 @@
+For the head fc3007911054f47bb18753459b431dfc7f200f1a of cybermonklabs/legion#15475 (tree bd5ee50a), against Verification v52 and spec v39, 2026-12-29. It is ff0fdc2e with two lines added in one test file, internal/dispatch/outbox/send_time_test.go. ff0fdc2e is c7016f11 merged with main 64c37572, with two test files of internal/bus joined by hand (connected_flag_test.go and connected_flag_hooks_test.go).
+
+AT THIS HEAD: bazel test --config=ci of //packages/envoy/internal/orbitimports:orbitimports_test in a full checkout, unedited: PASSED (TestOnlyTheBusImportsOrbit, uncached).
+gs://theorem-build-io/out/legion/20261229T014053Z-fc3007911054-9223/artifacts.tar.gz, sha256 f614f4f03ad7469ecbc8efdf469072a9016b99560caa81dbcc895bdadda87ba7.

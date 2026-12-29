@@ -1,0 +1,28 @@
+For the head fc3007911054f47bb18753459b431dfc7f200f1a of cybermonklabs/legion#15475 (tree bd5ee50a), against Verification v52 and spec v39, 2026-12-29. It is ff0fdc2e with two lines added in one test file, internal/dispatch/outbox/send_time_test.go. ff0fdc2e is c7016f11 merged with main 64c37572, with two test files of internal/bus joined by hand (connected_flag_test.go and connected_flag_hooks_test.go).
+
+RUN AT ff0fdc2e, the commit before this head, by bazel test --config=ci, uncached, each name read as passed in its own test's result file (go-cases.jsonl). gs://theorem-build-io/out/legion/20261229T011728Z-ff0fdc2e46e5-0b87/artifacts.tar.gz, sha256 247725eb3938b4bcf1f79a30cfbaa02ee19a8811a756f51eb65c7f581bed5813. Carried here: no package of internal/bus reads or imports the one file that differs, a test file of the outbox.
+- internal/bus, on a real nats-server (10): TestAKeeperOfALowerGenerationLeavesTheStreamAlone, TestAReconnectsEnsureKeepsAllowBatched, TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt, TestAStreamOfTheGenerationBeforeKeepsAllowBatched, TestAnOwningStartsUpdateCarryingAllowBatchedUsesItsRequestWait, TestAnUpdateCarryingAllowBatchedTheServerLeavesUnansweredIsSentAgainUntilTheWaitEnds, TestAnUpdateOfTheStreamKeepsAllowBatched, TestTheKeeperKeepsAllowBatched, TestTheListenerSetsNoAllowBatchedOfItsOwn, TestTheSwitchOfRetentionKeepsAllowBatched
+- internal/bus/legacycap, on the pinned nats-server 2.10.29 (2): TestOwningStreamHandlesTheLegacyConsumerCap, TestTheListenerServesTheStreamOnA210ServerAsAtTheBase
+Generations: this head's streamConfigGeneration is 10; main's is 9 at 64c37572.
+
+CARRIED FROM 63f960f3 (result 987895c0): the same ten with -race, the three planted faults, and the drive of real listeners. No function of internal/bus/stream.go differs since, compared one by one; reconnecting.go, stream_batched.go, keeper.go and the cases' own files are the same. main brings a private topic prefix, quieter log lines for refused calls to the presence bucket (connect.go, bucket_grant.go), and changes of the listener's role takeover and broker settings that the drive does not use. An independent reader (CarryFf0f) read that part of the merge against each row. In the record there, quoted in full, "this head" is 63f960f3 and main is 08401619:
+
+For the head 63f960f30c2d97644f3bb0f4365c168d19ac8104 of cybermonklabs/legion#15475 (tree d4064b9c), against Verification v51 and spec v38, 2026-12-28. It is the first part of #12926, the pull request merged with main 08401619, which holds #11820's change of the stream's file and of how a listener starts: the bus with the stream's writer, the grant, the hold's take id and the rule on orbit.go. Dispatch's outbox and its start are not in it.
+
+AT THIS HEAD:
+- go test -race by name in internal/bus, on a real NATS (nats-server 2.15.4): 10 of 10 passed, none skipped, no data race. gs://theorem-build-io/out/legion/20261228T233820Z-63f960f30c2d-d705/artifacts.tar.gz, sha256 cb9cd358ee4c9231f020f9cb98023670f765659cf6c0c18c180e49e991641f6b.
+- bazel test --config=ci of //packages/envoy/internal/bus/legacycap:legacycap_test, with the pinned nats-server 2.10.29 binary (//bazel/tools:nats_server_2_10_29): PASSED, uncached. gs://theorem-build-io/out/legion/20261228T232412Z-63f960f30c2d-916e/artifacts.tar.gz, sha256 235f8f394dabdb433c893dfdab52a48e836d983f670c84d0faee5904d6d1176f.
+Generations: this head's streamConfigGeneration is 10; main's is 9 at 08401619.
+
+WHAT A ROLL AND A ROLLBACK DO, with real programs, each built from its commit in that job: this head's listener, and the listener and the Dispatch of main 08401619, whose generation is 9, on one natsd. Main's Dispatch ran through all six steps.
+1. main's listener made ENVOY_NOTIFICATIONS: generation 9, limits retention. allow_batched was then set on by an update of the stream alone.
+2. This head's listener took over: generation 10, allow_batched still on.
+3. main's listener came back, as in a rollback: the stream stayed at generation 10 with allow_batched on.
+4. This head's listener again: the same.
+5. This head's listener with ENVOY_STREAMS_OPERATOR_MADE=1, #11820's mode in which it makes no stream: the same.
+6. main's listener again after that: the same.
+After each change of the listener its /readyz and Dispatch's /healthz and /readyz answered 200. After each step 20 messages were written on one issue: 120 of 120 are stored once and in order, and none stayed unpublished. The drive covers limits retention; interest retention is covered by the named tests, the switch of retention from limits to interest. gs://theorem-build-io/out/legion/20261228T233824Z-63f960f30c2d-dbf8/artifacts.tar.gz, sha256 38a1a78cc61e76d5073397139ffc5f08c092ddcf85b94e6a88a649859351796a.
+
+NAMES, each PASS at this head, read from its own output:
+- internal/bus, on nats-server 2.15.4 (10): TestAKeeperOfALowerGenerationLeavesTheStreamAlone, TestAReconnectsEnsureKeepsAllowBatched, TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt, TestAStreamOfTheGenerationBeforeKeepsAllowBatched, TestAnOwningStartsUpdateCarryingAllowBatchedUsesItsRequestWait, TestAnUpdateCarryingAllowBatchedTheServerLeavesUnansweredIsSentAgainUntilTheWaitEnds, TestAnUpdateOfTheStreamKeepsAllowBatched, TestTheKeeperKeepsAllowBatched, TestTheListenerSetsNoAllowBatchedOfItsOwn, TestTheSwitchOfRetentionKeepsAllowBatched
+- internal/bus/legacycap, on nats-server 2.10.29 (2): TestOwningStreamHandlesTheLegacyConsumerCap, TestTheListenerServesTheStreamOnA210ServerAsAtTheBase

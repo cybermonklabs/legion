@@ -1,0 +1,77 @@
+legion-remote-test: no .github/ci-images.yaml at fc3007911054f47bb18753459b431dfc7f200f1a: using us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2 without PostgreSQL or NATS sidecars
+legion-remote-test: --bazel: bazelisk and Bazel 8.9.0, the rows bazelisk and bazel of .github/ci-tools.yaml at fc3007911054f47bb18753459b431dfc7f200f1a, each held to its sha256
+legion-remote-test: job builds/legion-rt-8ttxm: bazel at fc3007911054 on build-nosandbox-spot (native), test container 16 CPU 68267Mi; run 20261229T013931Z-fc3007911054-7353
+legion-remote-test: following the log into /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/fc300791/logs/v1.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker dispatch
+legion-remote-test: waiting: pod lookup unavailable on dispatch
+legion-remote-test: attempt 1: pod legion-rt-8ttxm-5vgph on node gk3-dispatch-nap-6g5strjd-ebfa9852-p69t runs the test
+legion-remote-test: waiting: pod legion-rt-8ttxm-5vgph on dispatch Running terminated Completed
+legion-remote-test: job ended: SuccessCriteriaMet:CompletionsReached Complete:CompletionsReached 
+---- the last 60 lines of /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/fc300791/logs/v1.log ----
+[10,414 / 10,474] Running nogo on //packages/envoy/cmd/dispatch:dispatch_test_vet; 7s remote-cache, processwrapper-sandbox ... (34 actions, 16 running)
+[10,422 / 10,474] Running nogo on //packages/envoy/cmd/dispatch:dispatch_test_vet; 8s remote-cache, processwrapper-sandbox ... (30 actions, 16 running)
+[10,429 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 9s remote-cache, processwrapper-sandbox ... (24 actions, 16 running)
+[10,433 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 10s remote-cache, processwrapper-sandbox ... (21 actions, 16 running)
+[10,440 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 11s remote-cache, processwrapper-sandbox ... (16 actions, 14 running)
+[10,446 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 13s remote-cache, processwrapper-sandbox ... (10 actions running)
+[10,448 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 14s remote-cache, processwrapper-sandbox ... (9 actions, 8 running)
+[10,450 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 15s remote-cache, processwrapper-sandbox ... (8 actions running)
+[10,452 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 16s remote-cache, processwrapper-sandbox ... (8 actions, 7 running)
+[10,453 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 18s remote-cache, processwrapper-sandbox ... (7 actions running)
+[10,454 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 19s remote-cache, processwrapper-sandbox ... (6 actions running)
+[10,456 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 20s remote-cache, processwrapper-sandbox ... (6 actions running)
+[10,458 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 18s remote-cache, processwrapper-sandbox ... (5 actions, 4 running)
+[10,461 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 16s remote-cache, processwrapper-sandbox ... (4 actions, 3 running)
+[10,462 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 11s remote-cache, processwrapper-sandbox ... (5 actions, 3 running)
+[10,466 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 12s remote-cache, processwrapper-sandbox ... (3 actions, 2 running)
+[10,468 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 0s remote-cache, processwrapper-sandbox ... (2 actions running)
+[10,469 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 1s remote-cache, processwrapper-sandbox ... (2 actions running)
+[10,471 / 10,474] Running nogo on //packages/envoy/internal/dispatch/api:api_test_vet; 0s remote-cache, processwrapper-sandbox ... (2 actions, 1 running)
+[10,473 / 10,474] [Prepa] CollectNogoFindings packages/envoy/go_vet_darwin.variant-0.log
+[10,473 / 10,474] CollectNogoFindings packages/envoy/go_vet_darwin.variant-0.log; 0s remote-cache, processwrapper-sandbox
+INFO: Found 3 targets...
+INFO: Elapsed time: 427.856s, Critical Path: 135.62s
+INFO: 10474 processes: 7315 remote cache hit, 35 internal, 3124 processwrapper-sandbox.
+INFO: Build completed successfully, 10474 total actions
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+INFO: Invocation ID: b1536547-42e3-48e6-9558-0785c0932421
+Computing main repo mapping: 
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+Loading: 
+Loading: 0 packages loaded
+WARNING: Build options --run_under and --test_env have changed, discarding analysis cache (this can be expensive, see https://bazel.build/advanced/performance/iteration-speed).
+Analyzing: 3 targets (0 packages loaded)
+Analyzing: 3 targets (0 packages loaded, 0 targets configured)
+Analyzing: 3 targets (0 packages loaded, 0 targets configured)
+
+Analyzing: 3 targets (2 packages loaded, 43684 targets configured)
+
+Analyzing: 3 targets (4 packages loaded, 57102 targets configured)
+[1 / 1] no actions running
+INFO: Analyzed 3 targets (4 packages loaded, 57133 targets configured).
+[6,328 / 10,477] Linking bazel/sh/test_path_refuse; 0s remote-cache
+INFO: Found 3 test targets...
+INFO: Elapsed time: 8.128s, Critical Path: 1.84s
+INFO: 16 processes: 10465 action cache hit, 2 remote cache hit, 8 internal, 6 processwrapper-sandbox.
+INFO: Build completed successfully, 16 total actions
+INFO: 
+//packages/envoy:code_rules_vet                                          PASSED in 0.1s
+//packages/envoy:go_vet_darwin                                           PASSED in 0.1s
+//packages/envoy:go_vet_linux                                            PASSED in 0.1s
+
+Executed 3 out of 3 tests: 3 tests pass.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 01:50:31Z +575s the test command exited 0
+legion-remote-test: 01:50:32Z +576s --bazel: stored gs://theorem-build-io/out/legion/20261229T013931Z-fc3007911054-7353/artifacts.tar.gz, 11389 bytes, sha256 bb2ed04c3914b8ce84caeab0b0b2755070e4248a2c72d52442976438042d61bb
+legion-remote-test: usage: 501 s, mean 2.77 cores, busiest minute 4.48 cores, memory peak 14.05 GiB (the test container cgroup), anon 10.29 GiB, file 8.82 GiB at the memory peak, test disk peak 0.00 GiB of its 12Gi claim, sandboxes peak 0.00 GiB of their 8Gi of memory
+legion-remote-test: 01:50:34Z +578s disk: /work/src 2.4G, /work/gopath 4.0K, /work/gocache 52M, /work/tmp 4.0K, /work/home 44M, /work/cache 6.0G, 
+legion-remote-test: 01:50:34Z +578s go cache: no used or new entries remain; nothing stored
+legion-remote-test: 01:50:34Z +578s pod legion-rt-8ttxm-5vgph ends with LEGION_REMOTE_TEST_EXIT=0
+LEGION_REMOTE_TEST_EXIT=0
+----
+legion-remote-test: full log: /legion/scratch/tmp/infra9586-tester-next-XAoNBp/lane/fc300791/logs/v1.log (copied from gs://theorem-build-io/out/legion/20261229T013931Z-fc3007911054-7353/pod.log)
+legion-remote-test: exit 0: the Job ended Complete on the manager theorem-multikueue, so the test command passed
+legion-remote-test: run record {"runner":{"script_sha256":"3fe2d625430138ab316e47cd64bf3b1f01b55cf29e2640a1d8604e3d84e04d48","agent_infra_commit":"unknown"},"test_run":{"commit":"fc3007911054f47bb18753459b431dfc7f200f1a","base_sha":"64c3757218047759fbc3a0163d3c985a3c90e11a","base_rule":"merge-base","labels":["//packages/envoy:code_rules_vet","//packages/envoy:go_vet_darwin","//packages/envoy:go_vet_linux"],"flags":["--config=ci","--nocache_test_results","--build_metadata=COMMIT_SHA=fc3007911054f47bb18753459b431dfc7f200f1a","--build_event_json_file=/work/out/ordinary/bep.json","--nobuild_event_json_file_path_conversion"],"exit":0,"evidence":{"object":"gs://theorem-build-io/out/legion/20261229T013931Z-fc3007911054-7353/artifacts.tar.gz","sha256":"bb2ed04c3914b8ce84caeab0b0b2755070e4248a2c72d52442976438042d61bb"},"job":{"name":"legion-rt-8ttxm","namespace":"builds"}}}
+legion-remote-test: run record receipt: stored gs://theorem-build-io/out/legion/20261229T013931Z-fc3007911054-7353/run-record.json generation 1798509149653625 size 847 sha256 418bf6bb60a2ea78d70d650faff19c957a15f6f72684fc284819c4858947ed73
+legion-remote-test: deleted job builds/legion-rt-8ttxm on the manager theorem-multikueue
+exit 0 at 01:52:33
