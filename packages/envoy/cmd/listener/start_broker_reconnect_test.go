@@ -215,7 +215,7 @@ func TestBrokerTokensAreServedAfterTheServerRefusedTheListenersCredential(t *tes
 		t.Fatalf("a broker token's request before the fault = %d %s (%v), want 200:\n%s", status, answer, err, listener.Output.String())
 	}
 	granted.Regrant(t, spare)
-	awaitMainConnection("envoy nats connection closed")
+	awaitMainConnection("envoy nats reconnect attempt failed")
 	recovered, cancel := context.WithTimeout(t.Context(), servedWithin)
 	defer cancel()
 	granted.Regrant(t, user, spare)
@@ -233,7 +233,7 @@ func TestBrokerTokensAreServedAfterTheServerRefusedTheListenersCredential(t *tes
 			return false
 		}
 		for line := range strings.SplitSeq(listener.Output.String(), "\n") {
-			if strings.Contains(line, "envoy nats recovery successful") &&
+			if strings.Contains(line, "envoy nats reconnected") &&
 				strings.Contains(line, `name="envoy-listener pod-`+machineID+`"`) {
 				return true
 			}
@@ -248,6 +248,6 @@ func TestBrokerTokensAreServedAfterTheServerRefusedTheListenersCredential(t *tes
 		t.Fatalf("the used proof was %s old when it was presented again, want under %s: past that its age alone refuses it", age, ciphertoken.ProofClockSkew)
 	}
 	if err != nil || status != http.StatusUnauthorized {
-		t.Fatalf("the proof used before the connection closed, presented again = %d %s (%v), want 401 as a replay", status, answer, err)
+		t.Fatalf("the proof used before the refusal, presented again = %d %s (%v), want 401 as a replay", status, answer, err)
 	}
 }

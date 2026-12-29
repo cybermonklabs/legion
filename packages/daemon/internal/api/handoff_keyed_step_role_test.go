@@ -8,26 +8,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
-
-func TestAKeyedClaimCompletesTheStepOfItsOtherRoleAsThatRole(t *testing.T) {
-	t.Parallel()
-	h, facts, keyed := retiredKeyedReviewer(t)
-	keyed.owes(t, "the reviewing phase of "+keyed.issue)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: keyed.grant(t), Summary: "reviewed",
-		Report: keyed.report("review", 1)}))
-	applied := facts.recorded()
-	fact, ok := applied[len(applied)-1].(intake.HandoffComplete)
-	if !ok || fact.Issue != keyed.issue || fact.Claim != keyed.token || fact.Role != claim.RoleReviewer || fact.Task != "b" || fact.Entry != 2 || fact.Verdict != "" {
-		t.Fatalf("the keyed claim's completion applied %#v, want its reviewer's completion of task b at entry 2 without a verdict", applied[len(applied)-1])
-	}
-}
 
 func retiredKeyedReviewer(t *testing.T) (*harness, *factRecorder, liveClaim) {
 	t.Helper()

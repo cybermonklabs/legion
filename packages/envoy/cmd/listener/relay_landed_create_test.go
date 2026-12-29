@@ -331,7 +331,9 @@ func TestALandedCreateKeepsItsFactsForTheRelaysNextStart(t *testing.T) {
 					if !slices.Contains(created.Config.FilterSubjects, heldAdded) {
 						t.Errorf("the created consumer filters %q, want the topic stored since the restart's read, %s", created.Config.FilterSubjects, heldAdded)
 					}
-					requireConsumerStart(t, r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1")), created.Config.OptStartSeq, "the registration after the create landed")
+					if answer := r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1")); answer.Delivery == nil || answer.Delivery.ConsumerStart != created.Config.OptStartSeq {
+						t.Errorf("the registration after the create landed answered %s, want consumer_start %d", answer.raw, created.Config.OptStartSeq)
+					}
 				}
 				r.requireRestarts(t, "after the create landed", map[string]float64{consumerRestartRedeliver: redelivering}, 0)
 				requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0})

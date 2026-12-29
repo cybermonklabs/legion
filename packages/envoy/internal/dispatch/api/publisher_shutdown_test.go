@@ -58,7 +58,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			pending := pendingMessageDelivery{resolved: ResolvedMention{attemptSessionID: "ses_stalled", Delivery: "send"}}
 			queue := func(key string) (sendOutcome, error) {
 				return served.queueForUnknownSession(t.Context(), model.Message{Body: "queue this"}, pending,
-					key, contracts.ExpectsReplyOptional, "no live session ses_stalled")
+					key, contracts.ExpectsReplyOptional, "no live session ses_stalled", nil)
 			}
 			type result struct {
 				outcome sendOutcome
