@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { watch } from "node:fs";
 import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { requestLogFetch } from "./request-log";
@@ -511,5 +511,155 @@ test("CLI uses its configured proxy for the original HTTPS authority and records
     run?.cli.kill();
     await run?.cli.exited;
     tunnel.close();
+  }
+});
+
+test("CLI records broker approval only when the per-call proxy and CA reach the source", async () => {
+  const origin = "https://dispatch.approval.test";
+  const path = `/api/v1/artifacts/${approvalId}/versions/3/reviews`;
+  const placeholder = `agent-secrets-placeholder-approve-${"B".repeat(32)}`;
+  const proxyPassword = "fixture-per-call-proxy-password";
+  const proxyBasic = btoa(`agent:${proxyPassword}`);
+  const sourceReceipt = "f510e607-cfc5-4138-a9ea-f783d75f53d2";
+  const matchingCert = join(import.meta.dir, "fixtures", "approval-fixture-cert.pem");
+  const matchingCA = await readFile(matchingCert, "utf8");
+  const mismatchedCA = await readFile(
+    join(import.meta.dir, "fixtures", "approval-untrusted-cert.pem"),
+    "utf8"
+  );
+  const body = JSON.stringify({ state: "approved", reason: requestPayload });
+  const accepted: string[] = [];
+  const source = Bun.serve({
+    ...loopback,
+    tls: {
+      cert: matchingCA,
+      key: Bun.file(join(import.meta.dir, "fixtures", "approval-fixture-key.pem")),
+    },
+    async fetch(request) {
+      if (
+        request.method !== "POST" ||
+        new URL(request.url).pathname !== path ||
+        request.headers.get("host") !== "dispatch.approval.test" ||
+        request.headers.get("authorization") !== `DPoP ${placeholder}` ||
+        [...request.headers.keys()].some((name) => name.startsWith("x-request-log-")) ||
+        request.headers.has("proxy-authorization") ||
+        request.headers.has("x-owner-proxy-judge-session") ||
+        (await request.text()) !== body
+      )
+        return new Response(null, { status: 400 });
+      accepted.push(sourceReceipt);
+      return Response.json(
+        { state: "approved" },
+        {
+          status: 201,
+          headers: { "x-request-id": sourceReceipt },
+        }
+      );
+    },
+  });
+  const tunnels: string[] = [];
+  const relay = createServer();
+  relay.on("connect", (request, client, head) => {
+    tunnels.push(request.url ?? "");
+    if (
+      request.url !== "dispatch.approval.test:443" ||
+      request.headers["proxy-authorization"] !== `Basic ${proxyBasic}`
+    ) {
+      client.end("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    const socket = connect(Number(source.url.port), "127.0.0.1", () => {
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) socket.write(head);
+      socket.pipe(client).pipe(socket);
+    });
+    socket.on("error", () => client.destroy());
+    client.on("error", () => socket.destroy());
+    client.on("close", () => socket.destroy());
+  });
+  const listening = once(relay, "listening");
+  relay.listen(0, "127.0.0.1");
+  await listening;
+  let run: RunningRecorder | undefined;
+  try {
+    const authority = `127.0.0.1:${(relay.address() as AddressInfo).port}`;
+    const proxy = `http://agent:${proxyPassword}@${authority}`;
+    run = await launch(
+      { dispatch: { origin, proxyEnv: "FIXTURE_PROXY", caFileEnv: "FIXTURE_CA" } },
+      { timeoutMs: 2000 },
+      {
+        FIXTURE_PROXY: `http://agent:invalid-static-password@${authority}`,
+        FIXTURE_CA: matchingCert,
+        NO_PROXY: "*",
+      }
+    );
+    const unexpectedOrigin = "https://other.approval.test";
+    for (const trial of [
+      { proxy: undefined, ca: matchingCA, origin, status: 502, tunnels: 0, accepted: 0 },
+      { proxy, ca: matchingCA, origin: unexpectedOrigin, status: 502, tunnels: 0, accepted: 0 },
+      { proxy, ca: mismatchedCA, origin, status: 502, tunnels: 1, accepted: 0 },
+      { proxy, ca: matchingCA, origin, status: 201, tunnels: 2, accepted: 1 },
+      { proxy, ca: mismatchedCA, origin, status: 502, tunnels: 3, accepted: 1 },
+    ]) {
+      const send = requestLogFetch({
+        url: run.url,
+        key: keyA,
+        origins: { dispatch: trial.origin },
+      });
+      const response = await send(`${trial.origin}${path}`, {
+        method: "POST",
+        headers: {
+          authorization: `DPoP ${placeholder}`,
+          "x-owner-proxy-judge-session": firstJudge,
+        },
+        proxy: trial.proxy,
+        tls: { ca: trial.ca },
+        body,
+        signal: AbortSignal.timeout(4000),
+      });
+      expect(response.status).toBe(trial.status);
+      expect(tunnels).toEqual(Array(trial.tunnels).fill("dispatch.approval.test:443"));
+      expect(accepted).toEqual(Array(trial.accepted).fill(sourceReceipt));
+      const evidence = await readFile(run.log, "utf8");
+      const id = response.headers.get("x-request-log-id");
+      expect(id).toBeTruthy();
+      const rows = evidence
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const phases = rows.filter((row) => row.id === id);
+      expect(phases[0]).toMatchObject({
+        phase: "attempt",
+        route: "/api/v1/artifacts/{id}/versions/{version}/reviews",
+        item: approvalId,
+        revision: "3",
+        judge_session: firstJudge,
+      });
+      if (trial.status === 201) {
+        expect(phases.at(-1)).toMatchObject({
+          phase: "response",
+          status: 201,
+          upstreamRequestId: sourceReceipt,
+        });
+      } else {
+        expect(phases.at(-1)).toMatchObject({ phase: "failed", status: null });
+      }
+      for (const secret of [
+        placeholder,
+        proxyPassword,
+        proxyBasic,
+        matchingCA.split("\n")[1] as string,
+        mismatchedCA.split("\n")[1] as string,
+        requestPayload,
+        keyA,
+      ]) {
+        expect(evidence).not.toContain(secret);
+      }
+    }
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    source.stop(true);
+    relay.close();
   }
 });

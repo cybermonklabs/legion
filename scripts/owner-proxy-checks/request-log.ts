@@ -12,6 +12,8 @@ import {
 
 const ingressHeader = "x-request-log-key";
 const judgeHeader = "x-owner-proxy-judge-session";
+const approvalTransportHeader = "x-request-log-approval-transport";
+const approvalPlaceholder = /^DPoP agent-secrets-placeholder-approve-\S+$/i;
 const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 const hopHeaders = [
   "connection",
@@ -31,6 +33,7 @@ function forwardedHeaders(input: Headers): Headers {
   for (const name of hopHeaders) headers.delete(name);
   headers.delete(ingressHeader);
   headers.delete(judgeHeader);
+  headers.delete(approvalTransportHeader);
   return headers;
 }
 
@@ -65,6 +68,32 @@ function errorResponse(status: number, error: string) {
   return Response.json({ error }, { status });
 }
 
+function approvalTransport(value: string | null, origin: string) {
+  if (value === null) return;
+  try {
+    const route: { origin?: unknown; proxy?: unknown; ca?: unknown } = JSON.parse(
+      Buffer.from(value, "base64url").toString("utf8")
+    );
+    if (route.origin !== origin || typeof route.proxy !== "string" || typeof route.ca !== "string")
+      return;
+    const proxy = URL.parse(route.proxy);
+    if (
+      !proxy ||
+      !["http:", "https:"].includes(proxy.protocol) ||
+      proxy.username !== "agent" ||
+      !proxy.password ||
+      proxy.pathname !== "/" ||
+      proxy.search ||
+      proxy.hash ||
+      !route.ca.trim()
+    )
+      return;
+    return { proxy: proxy.href, ca: route.ca };
+  } catch {
+    return;
+  }
+}
+
 function serverFor(config: RequestConfig, fd: number) {
   return Bun.serve({
     hostname: "127.0.0.1",
@@ -81,9 +110,9 @@ function serverFor(config: RequestConfig, fd: number) {
         upstream.origin + incoming.href.slice(incoming.origin.length + service.length + 1)
       );
       const route = routeFor(service, target.pathname, config.names);
-      const authentication = /^(?:Bearer|DPoP) (\S+)$/i.exec(
-        request.headers.get("authorization") ?? ""
-      )?.[1];
+      const authorization = request.headers.get("authorization") ?? "";
+      const authentication = /^(?:Bearer|DPoP) (\S+)$/i.exec(authorization)?.[1];
+      const brokerApproval = service === "dispatch" && approvalPlaceholder.test(authorization);
       const credential =
         (authentication && config.credentials[service]?.get(authentication)) || null;
       const fields = {
@@ -93,6 +122,7 @@ function serverFor(config: RequestConfig, fd: number) {
         judge_session: judgeSessionId(request.headers.get(judgeHeader)),
         service,
         credential,
+        ...(brokerApproval ? { transport: "broker-approval" } : {}),
         method: methods.includes(request.method) ? request.method : "other",
         route: route.path,
         item: route.item,
@@ -109,7 +139,26 @@ function serverFor(config: RequestConfig, fd: number) {
       }
       try {
         log("attempt");
-        if (authentication?.startsWith("agent-secrets-placeholder-") && !upstream.proxy) {
+        const wireTransport = request.headers.get(approvalTransportHeader);
+        const perCall =
+          brokerApproval &&
+          request.method === "POST" &&
+          route.path === "/api/v1/artifacts/{id}/versions/{version}/reviews" &&
+          target.protocol === "https:" &&
+          !target.port &&
+          approvalTransport(wireTransport, target.origin);
+        if ((brokerApproval || wireTransport !== null) && !perCall) {
+          log("failed", { reason: "approval-transport-required", status: null });
+          return Response.json(
+            { error: "Recorder requires the Dispatch review's per-call proxy and trust roots" },
+            { status: 502, headers: requestIdHeader }
+          );
+        }
+        if (
+          authentication?.startsWith("agent-secrets-placeholder-") &&
+          !perCall &&
+          !upstream.proxy
+        ) {
           log("failed", { reason: "airlock-route-required", status: null });
           return Response.json(
             { error: "Recorder upstream requires an airlock route" },
@@ -132,7 +181,9 @@ function serverFor(config: RequestConfig, fd: number) {
         headers.delete("content-length");
         headers.delete("expect");
         const signal = AbortSignal.timeout(config.timeoutMs);
-        const proxy = upstream.proxy ? { url: upstream.proxy, respectNoProxy: false } : "";
+        const proxyUrl = perCall ? perCall.proxy : upstream.proxy;
+        const proxy = proxyUrl ? { url: proxyUrl, respectNoProxy: false } : "";
+        const ca = perCall ? perCall.ca : upstream.ca;
         log("forward");
         let answer: Response;
         try {
@@ -142,14 +193,13 @@ function serverFor(config: RequestConfig, fd: number) {
             body,
             redirect: "manual",
             proxy,
-            tls: { rejectUnauthorized: true, ...(upstream.ca ? { ca: upstream.ca } : {}) },
+            tls: { rejectUnauthorized: true, ...(ca ? { ca } : {}) },
+            ...(perCall ? { keepalive: false } : {}),
             signal,
           });
         } catch (error) {
           const tunnelRefused =
-            upstream.proxy &&
-            error instanceof Error &&
-            Reflect.get(error, "code") === "ERR_PROXY_TUNNEL";
+            proxyUrl && error instanceof Error && Reflect.get(error, "code") === "ERR_PROXY_TUNNEL";
           const tunnelStatus = tunnelRefused && /: ([1-5][0-9]{2})\b/.exec(error.message);
           log("failed", {
             reason: tunnelRefused
@@ -235,14 +285,32 @@ export function requestLogFetch(config: RequestLogTransport): typeof fetch {
     throw new Error("Recorder client origins must be distinct");
   const send: typeof fetch = Object.assign(
     async (input: string | URL | Request, init?: BunFetchRequestInit) => {
-      if (init?.proxy || init?.tls || init?.unix)
-        throw new Error("Configure the recorder's upstream transport explicitly");
       const url = new URL(input instanceof Request ? input.url : input);
       const route = origins.find(({ origin }) => origin === url.origin);
       if (!route || url.username || url.password)
         throw new Error("URL is outside the recorder's client routes");
       const request = new Request(input, init);
       const headers = new Headers(request.headers);
+      headers.delete(approvalTransportHeader);
+      const brokerApproval =
+        route.service === "dispatch" &&
+        approvalPlaceholder.test(headers.get("authorization") ?? "");
+      if (
+        init?.unix ||
+        (!brokerApproval && (init?.proxy || init?.tls)) ||
+        init?.tls?.rejectUnauthorized === false ||
+        (init?.tls &&
+          Object.keys(init.tls).some((key) => key !== "ca" && key !== "rejectUnauthorized"))
+      )
+        throw new Error("Configure the recorder's upstream transport explicitly");
+      if (brokerApproval) {
+        headers.set(
+          approvalTransportHeader,
+          Buffer.from(
+            JSON.stringify({ origin: url.origin, proxy: init?.proxy, ca: init?.tls?.ca })
+          ).toString("base64url")
+        );
+      }
       headers.set(ingressHeader, config.key);
       return fetch(`${ingress.origin}/${route.service}${url.pathname}${url.search}`, {
         method: request.method,
