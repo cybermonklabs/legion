@@ -25,7 +25,7 @@ export interface SessionMailOptions {
 
 export interface PendingChange extends TopicChange {
   readonly until?: number;
-  readonly before: readonly { readonly id: string; readonly kind: TopicChange["kind"] }[];
+  readonly before: readonly Omit<TopicChange, "topic">[];
 }
 
 export interface ListCall extends Omit<SessionListChange, "request_id"> {
@@ -97,8 +97,8 @@ export function change(state: Follows, words: readonly TopicChange[]): Follows {
   return { ...state, changes: joined(state.changes, words) };
 }
 
-export function chain({ before, id, kind }: PendingChange): PendingChange["before"] {
-  return [...before, { id, kind }];
+export function chain({ before, topic, until, ...word }: PendingChange): PendingChange["before"] {
+  return [...before, word];
 }
 
 function joined(
@@ -220,14 +220,20 @@ export function withWhole(
   return changes;
 }
 
+function withoutMarks({ wasFollowed, before, ...word }: PendingChange): PendingChange {
+  return { ...word, before: before.map(({ id, kind }) => ({ id, kind })) };
+}
+
 export function saveNews(state: Follows, id: number): Follows {
   const entry = state.news[0];
   if (entry?.id !== id) return state;
   const ended = new Set(entry.news.answered);
   const changes = new Map<string, PendingChange>();
+  const told = new Set(entry.news.takenOn.map(({ topic }) => topic));
   for (const [topic, word] of state.changes) {
-    if (!ended.has(word.id))
-      changes.set(topic, { ...word, before: word.before.filter((older) => !ended.has(older.id)) });
+    if (ended.has(word.id)) continue;
+    const waiting = { ...word, before: word.before.filter((older) => !ended.has(older.id)) };
+    changes.set(topic, told.has(topic) ? withoutMarks(waiting) : waiting);
   }
   const saved = new Set(state.saved);
   for (const word of entry.news.takenOff)
