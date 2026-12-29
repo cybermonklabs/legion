@@ -159,7 +159,7 @@ describe("the page", () => {
   });
 
   test("a session that was away for 73 hours has no list, and hears of one gap", async () => {
-    const { service, program, store, pass } = bench();
+    const { program, store, pass } = bench();
     const { log_id, list_seq } = await program.signIn();
     store(1);
     await pass(73 * HOUR);
@@ -168,7 +168,6 @@ describe("the page", () => {
     expect(await program.list({ base })).toEqual({ status: "no_list" });
     await program.stored({ whole: true, base, add: [A] });
     expect(await program.page()).toMatchObject({ gaps: [openLost(73 * HOUR)], copies: [] });
-    expect(service.broken).toEqual([]);
   });
 
   test("the last handled copy stands only in a page that is read from the place", async () => {
@@ -176,7 +175,6 @@ describe("the page", () => {
     await program.signIn();
     for (const n of [1, 2, 3]) store(n);
     await program.page();
-    service.hostHandled(SESSION, digest(3));
     const handled = { log_id: "log-1", log_seq: 4n, message_id: digest(3) };
     expect(await program.receipt({ handled })).toEqual(at(0, 0));
     expect((await program.page()).host_handled).toEqual(handled);

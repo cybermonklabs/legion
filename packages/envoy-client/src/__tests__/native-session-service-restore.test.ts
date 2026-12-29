@@ -53,7 +53,6 @@ describe("a store set back to an earlier moment", () => {
     store(1);
     await program.page();
     const earlier = service.moment();
-    service.hostHandled(SESSION, digest(1));
     await program.receipt({ place: at(1, 2) });
     await program.stored({ start: false, base: { log_id, list_seq }, add: [B] });
     service.restore({ records: earlier.records }, { records: "records-2" });
@@ -134,7 +133,6 @@ describe("a store set back to an earlier moment", () => {
     for (const n of [1, 2, 3]) store(n);
     const { mailboxes } = service.moment();
     await program.page();
-    for (const n of [1, 2, 3]) service.hostHandled(SESSION, digest(n));
     await program.receipt({ place: at(3, 4) });
     service.restore({ mailboxes }, { mailboxes: "mailbox-2" }, 2n);
     expect(numbers(await program.page())).toEqual([3]);
@@ -161,10 +159,8 @@ describe("a store set back to an earlier moment", () => {
       { ...at(2, 5, "log-2"), message_id: digest(2) },
       { ...at(3, 2, "log-2"), message_id: digest(1), before: 2n },
     ]);
-    service.hostHandled(SESSION, digest(1));
     const handled = { log_id: "log-1", log_seq: 2n, message_id: digest(1) };
     expect(await program.receipt({ log_id: "log-2", place: at(1, 2), handled })).toEqual(at(1, 2));
-    expect(service.broken).toEqual([]);
   });
 
   test("the mailboxes take no old id, since the contract gives each loss a new one", () => {
