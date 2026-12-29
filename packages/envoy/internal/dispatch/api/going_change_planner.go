@@ -212,7 +212,7 @@ func (w *changeWork) do(ctx context.Context) (state string, err error) {
 	case plan != nil:
 		return agentwire.StateDone, nil
 	}
-	if replied, err := goingrun.Replied(ctx, pool, w.run.ID); err != nil || replied {
+	if replied, err := w.repliedWith(ctx, false); err != nil || replied {
 		return agentwire.StateDone, err
 	}
 	if w.run.Line == agentwire.LineAsk {
@@ -220,6 +220,11 @@ func (w *changeWork) do(ctx context.Context) (state string, err error) {
 	}
 	if w.run.Line == agentwire.LineFile {
 		return agentwire.StateDone, w.reply(ctx, changeOnlyReply)
+	}
+	if w.run.Line == agentwire.LineDo {
+		if err := w.answerFirst(ctx, lease.Login); err != nil {
+			return "", err
+		}
 	}
 	return w.propose(ctx, lease.Login)
 }

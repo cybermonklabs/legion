@@ -32,6 +32,34 @@ type questionWork struct{ *changeWork }
 var _ question.Run = questionWork{}
 
 func (w *changeWork) answerQuestion(ctx context.Context, login string) (string, error) {
+	return w.answerAs(ctx, login, false)
+}
+
+func (w *changeWork) answerFirst(ctx context.Context, login string) error {
+	answered, err := w.repliedWith(ctx, true)
+	if err != nil || answered {
+		return err
+	}
+	state, _ := json.Marshal(map[string]string{"request": w.run.Words})
+	found, err := questionWork{w}.Decide(ctx, state, question.AsksQuestions())
+	if err != nil {
+		return err
+	}
+	if !question.Asks(found) {
+		return nil
+	}
+	_, err = w.answerAs(ctx, login, true)
+	return err
+}
+
+func (w *changeWork) repliedWith(ctx context.Context, thenPlan bool) (bool, error) {
+	var replied bool
+	err := w.a.s.deps.Store.Pool.QueryRow(ctx, `select exists (select from going_run_events where run_id = $1::uuid
+		and name = 'reply' and (coalesce(data->>'then', '') = $2) = $3)`, w.run.ID, question.ThenPlan, thenPlan).Scan(&replied)
+	return replied, err
+}
+
+func (w *changeWork) answerAs(ctx context.Context, login string, thenPlan bool) (string, error) {
 	page, err := goingrun.ReadContext(ctx, w.a.s.deps.Store.Pool, w.run.ID, login)
 	if err != nil {
 		return "", err
@@ -40,7 +68,7 @@ func (w *changeWork) answerQuestion(ctx context.Context, login string) (string, 
 	if err != nil {
 		return "", err
 	}
-	request := question.Request{Words: w.run.Words, Now: w.a.s.clock().Now(), Earlier: earlier}
+	request := question.Request{Words: w.run.Words, Now: w.a.s.clock().Now(), Earlier: earlier, ThenPlan: thenPlan}
 	if page != nil {
 		request.Issue, request.Project, request.Path = page.Issue, page.Project, page.Path
 	}

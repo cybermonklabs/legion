@@ -7,6 +7,7 @@ go_library(
         "days.go",
         "items.go",
         "judge.go",
+        "line.go",
         "listing.go",
         "question.go",
         "write.go",
