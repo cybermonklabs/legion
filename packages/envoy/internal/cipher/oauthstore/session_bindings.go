@@ -178,7 +178,7 @@ func (s *Store) paneSessionHold(ctx context.Context, session string) (PaneSessio
 	err := s.db(ctx).QueryRow(ctx, `select coalesce(binding.principal, ''), coalesce(binding.pane, false),
 			coalesce(binding.expires_at = `+heldByConfiguration+`, false), coalesce(binding.expires_at > now(), false),
 			coalesce(registrar.machine, ''), coalesce(registrar.person, ''),
-			exists (select 1 from oauth_actor_bindings actor where actor.session = wanted.session and actor.ended_at is null)
+			exists (select 1 from oauth_actor_bindings actor where actor.session = wanted.session and actor.ended_at is null and actor.holder is not null)
 		from (select $1::text as session) wanted
 			left join oauth_session_bindings binding on binding.session = wanted.session
 			left join pane_session_registrars registrar on registrar.session_name = wanted.session`,
