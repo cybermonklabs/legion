@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "text",
     srcs = [
+        "anchored_diff.go",
         "bytes.go",
         "code.go",
         "dashboard_pages.go",
@@ -57,6 +58,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/dispatch/text/units16cases",
+        "@com_github_pmezard_go_difflib//difflib",
     ],
 )
 
