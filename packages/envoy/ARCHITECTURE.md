@@ -99,7 +99,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A display response takes one effective schema before selecting its schema-dependent inputs.
   Its complete preparation includes contextual block spelling, tree fields, page bounds and conditional validators.
   An install repeats that preparation once; a second install returns the read-again refusal before output.
-  Nested document and tree reads share the preparation's captured schema and retry budget.
+  Nested document, footnote-parse and tree reads share the preparation's captured schema and retry budget.
   Only the accepted attempt publishes response fields, cache entries and detached display-tree stores; a committed write is never repeated to prepare its response.
 
 - The room is the only writer of its rendering; a resident read keeps a rebuilt rendering in its own cache entry and never writes it back into the room.
