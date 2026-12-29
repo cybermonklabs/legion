@@ -353,7 +353,7 @@ fi
 # only_listed runs between env and the server, so it filters the whole environment the server gets.
 probed=0
 listed_names=''
-if listed_settings=$(env -i "$server_bin" settings 2>/dev/null); then
+if [ "$identity" != iap ] && listed_settings=$(env -i "$server_bin" settings 2>/dev/null); then
   probed=1
   # The names alone: the whole listing can pass the kernel's cap on one argument. A production
   # build lists none, so grep's no-match is an empty list; any other failure stops the launcher.
