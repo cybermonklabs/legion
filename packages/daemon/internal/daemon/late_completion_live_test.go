@@ -92,7 +92,7 @@ type lateCompletionLive struct {
 	workspace, testerCommit         string
 	run                             fixturegit.Runner
 	implementerCall                 *paneCall
-	testerCall, testerReportCall    *paneCall
+	testerCall, testerReportCall, testerRepeatCall    *paneCall
 	taskClient                      *dispatch.HTTPClient
 	retained, testerRetained        retainedLaunch
 	implementRecord, testRecord     handoffRecord
@@ -349,6 +349,8 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	r.testerCall = r.panes[r.token(claim.RoleTester)].arm(testerMarker, r.testing(), true)
 	if inputs == nil {
 		r.testerReportCall = r.testerCall.then(r.testing(), true)
+		r.testerRepeatCall = r.testerReportCall.then(map[string]any{"op": "handoff_complete",
+			"summary": "Testing is done; reporting it again.", "verdict": "pass", "report": r.report("test")}, false)
 	}
 	r.seedLateCompletionFixture()
 	r.daemon = newRecordingLog(r.log())
@@ -636,13 +638,25 @@ func (r *lateCompletionLive) testerCompletes() {
 func (r *lateCompletionLive) finishedTesterRepeats() {
 	t := r.t
 	stood := r.issue(r.key).Phase
-	repeat := map[string]any{"op": "handoff_complete", "summary": "Testing is done; reporting it again.", "verdict": "pass",
-		"report": r.report("test")}
-	if identity := r.testerReportCall.input["task_report"]; identity != nil {
-		repeat["task_report"] = identity
-	}
-	result, mark := r.repeatCompletion(claim.RoleTester, lateTesterRepeat, repeat)
 	tester := r.workerToken(claim.RoleTester)
+	var result toolResult
+	var mark time.Time
+	if r.twoTreeInputs == nil {
+		call := r.testerRepeatCall
+		r.note("the same turn went on to its third legion call, the repeat of a report its launch already wrote: %q", call.awaitReached(t, 2*time.Minute))
+		if handoffTaskReport(t, call) == nil {
+			t.Fatalf("the task the engine gave the tester of %s carried no report identity for the repeat: %q", r.key, call.task)
+		}
+		mark = time.Now()
+		call.release()
+		result = call.awaitResult(t, 2*time.Minute)
+		r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(call), result.isError, result.text)
+	} else {
+		repeat := map[string]any{"op": "handoff_complete", "summary": "Testing is done; reporting it again.", "verdict": "pass",
+			"report": r.report("test")}
+		result, mark = r.repeatCompletion(claim.RoleTester, lateTesterRepeat, repeat)
+		tester = r.workerToken(claim.RoleTester)
+	}
 	lines := r.answersAfterTurn(mark, tester)
 	for _, line := range lines {
 		r.note("daemon: %s", answeredLine(line))
