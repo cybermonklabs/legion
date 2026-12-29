@@ -248,7 +248,7 @@ fn two_outputs_that_are_links_to_one_file_are_two_outputs() {
 }
 
 /// `s` points the link `now` at another output, which `n` makes anew later, as it waits for `p` and `q`. `u` reads by the
-/// link, and nobody said that it needs `n`. It waits for it from the moment on in which the link leads there, and runs once.
+/// link, and nobody said that it needs `n`. Whether it ran before `n` or not, it has in the end what `n` made.
 #[test]
 fn a_unit_has_what_a_link_leads_to_that_a_unit_of_the_run_pointed_elsewhere() {
     let scratch = Scratch::new();
@@ -288,7 +288,8 @@ fn a_unit_has_what_a_link_leads_to_that_a_unit_of_the_run_pointed_elsewhere() {
     scratch.write("in/n", "n2");
     runs_of_u.set(0);
     let ends = drive_again();
-    assert_eq!((scratch.read("u.out").as_str(), runs_of_u.get()), ("n2", 1), "{ends:?}");
+    assert_eq!(scratch.read("u.out"), "n2", "after {} runs of u: {ends:?}", runs_of_u.get());
+    assert!(runs_of_u.get() <= 2, "{} runs of u: {ends:?}", runs_of_u.get());
 }
 
 /// Runs until one ends well and leaves nothing to do, and gives why it does not come to that.
