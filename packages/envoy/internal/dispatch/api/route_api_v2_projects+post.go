@@ -31,7 +31,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: createProjectInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: projectV2{}},
 		Scope: scopeDeployment,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectInputRefusal, defaultAssigneeRefusal,
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, ownerBusyRefusal, projectInputRefusal, defaultAssigneeRefusal,
 			valuePastBoundRefusal, projectKeyHeldRefusal},
 	}
 })

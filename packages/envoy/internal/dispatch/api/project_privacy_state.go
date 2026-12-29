@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -93,21 +92,12 @@ func (s *server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	pool, err := s.readyPool()
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := s.beginProjectWrite(ctx, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(key)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	var recorded bool
 	err = tx.QueryRow(ctx, `
 		with current_preparation as (`+latestPrivacyPreparation+`),
