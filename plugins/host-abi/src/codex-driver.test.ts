@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { processExists } from "./peer-check";
 
 const DRIVER = join(import.meta.dir, "..", "test", "fixtures", "codex-driver.ts");
 
@@ -21,6 +22,7 @@ function writeFake(
     files?: Record<string, string>;
     exitEarly?: boolean;
     fileDelayMs?: number;
+    spawnChild?: { pidFile: string };
   }
 ): string {
   const binPath = join(dir, "fake-codex");
@@ -28,17 +30,35 @@ function writeFake(
   const filesToWrite = behavior.files ?? {};
   const exitEarly = behavior.exitEarly ?? false;
   const fileDelayMs = behavior.fileDelayMs ?? 0;
+  const spawnChild = behavior.spawnChild ? JSON.stringify(behavior.spawnChild) : "null";
 
   const script = `#!/usr/bin/env bun
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { spawn } from "node:child_process";
 
 const responses = ${JSON.stringify(responseMap)};
 const filesToWrite = ${JSON.stringify(filesToWrite)};
+const spawnChild = ${spawnChild};
 
 if (${JSON.stringify(exitEarly)}) {
   process.exit(0);
 }
+
+let childProc;
+if (spawnChild) {
+  childProc = spawn("sleep", ["60"], { stdio: "ignore", detached: false });
+  mkdirSync(dirname(spawnChild.pidFile), { recursive: true });
+  writeFileSync(spawnChild.pidFile, String(childProc.pid));
+  childProc.unref();
+}
+
+process.on("SIGTERM", () => {
+  if (childProc) {
+    childProc.kill("SIGTERM");
+  }
+  process.exit(0);
+});
 
 let buffer = "";
 process.stdin.setEncoding("utf8");
@@ -80,19 +100,36 @@ process.stdin.resume();
   return binPath;
 }
 
+interface DriverRun {
+  result: DriverResult;
+  exitCode: number;
+  stderr: string;
+}
+
 async function runDriver(env: Record<string, string>): Promise<DriverResult> {
+  const run = await runDriverFull(env);
+  return run.result;
+}
+
+async function runDriverFull(env: Record<string, string>): Promise<DriverRun> {
   const proc = Bun.spawn(["bun", "run", DRIVER], {
     env: { ...process.env, ...env },
     stdout: "pipe",
     stderr: "pipe",
   });
 
-  const output = await new Response(proc.stdout).text();
-  await proc.exited;
+  const [output, stderr] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr as ReadableStream).text(),
+  ]);
+  const exitCode = await proc.exited;
 
-  return JSON.parse(output.trim()) as DriverResult;
+  return {
+    result: JSON.parse(output.trim()) as DriverResult,
+    exitCode,
+    stderr,
+  };
 }
-
 let tempDirs: string[] = [];
 
 function makeTempDir(prefix: string): string {
@@ -429,5 +466,55 @@ describe("codex-driver", () => {
 
     expect(result.error).toBeUndefined();
     expect("stderr" in result).toBe(false);
+  });
+
+  test("driver exits cleanly and direct child is gone", async () => {
+    const workDir = makeTempDir("driver-childgone-");
+    const codexHome = makeTempDir("driver-home-");
+
+    const fakeBin = writeFake(workDir, {
+      responses: {
+        "1": { jsonrpc: "2.0", id: 1, result: {} },
+        "2": { jsonrpc: "2.0", id: 2, result: { thread: { id: "t-1", path: "/tmp/t" } } },
+      },
+    });
+
+    const run = await runDriverFull({
+      CODEX_BIN: fakeBin,
+      CODEX_HOME: codexHome,
+      CODEX_DRIVER_TIMEOUT_MS: "2000",
+    });
+
+    expect(run.result.error).toBeUndefined();
+    expect(run.result.codexPid).toBeGreaterThan(0);
+    expect(processExists(run.result.codexPid)).toBe(false);
+  });
+
+  test("driver kills direct child and its descendant exits", async () => {
+    const workDir = makeTempDir("driver-descendant-");
+    const codexHome = makeTempDir("driver-home-");
+    const childPidFile = join(workDir, "child.pid");
+
+    const fakeBin = writeFake(workDir, {
+      responses: {
+        "1": { jsonrpc: "2.0", id: 1, result: {} },
+        "2": { jsonrpc: "2.0", id: 2, result: { thread: { id: "t-1", path: "/tmp/t" } } },
+      },
+      spawnChild: { pidFile: childPidFile },
+    });
+
+    const run = await runDriverFull({
+      CODEX_BIN: fakeBin,
+      CODEX_HOME: codexHome,
+      CODEX_DRIVER_TIMEOUT_MS: "2000",
+    });
+
+    expect(run.result.error).toBeUndefined();
+    expect(run.result.codexPid).toBeGreaterThan(0);
+    expect(existsSync(childPidFile)).toBe(true);
+    const childPid = Number(readFileSync(childPidFile, "utf8").trim());
+    expect(childPid).toBeGreaterThan(0);
+    expect(processExists(run.result.codexPid)).toBe(false);
+    expect(processExists(childPid)).toBe(false);
   });
 });

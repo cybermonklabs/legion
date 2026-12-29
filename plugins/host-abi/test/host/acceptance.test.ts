@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import type { Subprocess } from "bun";
 import { HostAbiClient, HostAbiError } from "../../src/client";
 import { discoverSocketPath } from "../../src/discover";
+import { processExists } from "../../src/peer-check";
 import { getPeerCredentials } from "../../src/peercred";
 import { startHostAbiServer } from "../../src/server";
 import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "../../src/types";
@@ -366,6 +367,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
   let envoyInfo: EnvoyInfo | undefined;
   let dispatchResult: DispatchResult | undefined;
   let codexPid: number;
+  let driverProc: Subprocess | undefined;
 
   beforeAll(async () => {
     codexHome = mkdtempSync(join(tmpdir(), "accept-codex-host-"));
@@ -397,7 +399,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     const envoyPath = join(envoyDataDir, "envoy-info.json");
     const dispatchPath = join(dispatchDataDir, "dispatch-result.json");
 
-    const driverProc = Bun.spawn(["bun", "run", CODEX_DRIVER_FIXTURE], {
+    driverProc = Bun.spawn(["bun", "run", CODEX_DRIVER_FIXTURE], {
       env: {
         ...process.env,
         CODEX_BIN: CODEX_BIN,
@@ -426,6 +428,22 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     dispatchResult = JSON.parse(readFileSync(dispatchPath, "utf8"));
   });
 
+  afterAll(async () => {
+    if (!driverProc) return;
+    await driverProc.exited;
+    if (driverProc.stderr) {
+      await new Response(driverProc.stderr).text();
+    }
+    if (codexPid > 0) {
+      expect(processExists(codexPid)).toBe(false);
+    }
+    if (envoyInfo && envoyInfo.pid > 0) {
+      expect(processExists(envoyInfo.pid)).toBe(false);
+    }
+    if (dispatchResult && dispatchResult.pid > 0) {
+      expect(processExists(dispatchResult.pid)).toBe(false);
+    }
+  });
   test("envoy plugin was spawned by Codex app-server", () => {
     expect(envoyInfo).toBeDefined();
     expect(envoyInfo?.pid).toBeGreaterThan(0);
