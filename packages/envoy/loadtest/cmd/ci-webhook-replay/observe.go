@@ -15,7 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 const copyStream = "ENVOY_CI_COPIES"

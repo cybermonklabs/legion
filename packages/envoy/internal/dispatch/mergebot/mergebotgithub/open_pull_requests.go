@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/checknames"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
 )
 
 // openPullRequestsQuery lists a repository's open pull requests a page at a time, each by its

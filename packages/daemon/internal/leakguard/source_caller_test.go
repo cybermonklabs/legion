@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/githubrest"
 )
 
 //nolint:paralleltest // githubrest.SetTransport replaces the REST transport of every client in the process, so another test's read would go through this test's counter and add to its count.

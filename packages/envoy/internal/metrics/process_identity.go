@@ -4,7 +4,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/id"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/id"
 )
 
 // ProcessIdentity is one lifetime of a process, as its records and its scrape name it: an id made

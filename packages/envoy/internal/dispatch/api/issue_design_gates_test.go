@@ -12,7 +12,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func createDesignGateChild(t *testing.T, handler http.Handler, project, parent, title string) struct {

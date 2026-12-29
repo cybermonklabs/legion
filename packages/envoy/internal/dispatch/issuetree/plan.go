@@ -7,10 +7,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
 
 var planIssues = `with recursive held(key,title,status,parent,path,visible,closed,rank) as (

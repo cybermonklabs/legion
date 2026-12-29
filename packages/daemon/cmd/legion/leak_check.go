@@ -15,11 +15,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/daemon/internal/clicmd"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/ghroute"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clicmd"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghconfig"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghroute"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
 )
 
 const (

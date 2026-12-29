@@ -8,7 +8,7 @@ go_library(
         "facts.go",
         "proxy.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapi",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapi",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/accesslog",

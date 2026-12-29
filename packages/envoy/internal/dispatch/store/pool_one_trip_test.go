@@ -22,15 +22,15 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
 func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {

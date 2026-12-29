@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/moves/internal/gitx"
 )
 
 func conflictTrees(ctx context.Context, r *gitx.Repo, m Merge, forced []string) (base, branch, target string, err error) {

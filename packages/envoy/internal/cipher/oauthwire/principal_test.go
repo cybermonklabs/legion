@@ -3,7 +3,7 @@ package oauthwire_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 func TestATokenIsHeldOnBehalfOfItsPersonItsServiceOrItsApprovedSignIn(t *testing.T) {

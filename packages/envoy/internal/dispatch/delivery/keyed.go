@@ -3,7 +3,7 @@ package delivery
 import (
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 )
 
 type keyedRunner[T any] struct {

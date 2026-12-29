@@ -19,12 +19,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/shellword"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/shellword"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func openPTY(t *testing.T) (controller, terminal *os.File) {

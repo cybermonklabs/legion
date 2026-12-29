@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 )
 
 func TestAnIssueDueDateIsADayOrNothing(t *testing.T) {

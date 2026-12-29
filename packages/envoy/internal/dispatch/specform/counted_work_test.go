@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/envoy/testgo"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testgo"
 )
 
 // The work table (work_test.go) counts the work of a judgment with Go's coverage counters, as

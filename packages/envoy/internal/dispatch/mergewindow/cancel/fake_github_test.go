@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
 )
 
 // The cancel App of these tests, its installation on acme/widgets, and the workflow its entry names.

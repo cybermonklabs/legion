@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // StartEndedWatches starts a relay before target, and returns its address. Each watch of bucket's

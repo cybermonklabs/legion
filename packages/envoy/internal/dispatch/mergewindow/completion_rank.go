@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/deliveryrank"
 )
 
 func completionRankDomains(prs []PullRequest, relevant []bool, n, budget int) (read []DeliveryRank, values []DeliveryRank, ok bool) {

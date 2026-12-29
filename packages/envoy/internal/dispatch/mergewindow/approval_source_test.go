@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
+	"github.com/cybermonklabs/legion/packages/envoy/checknames"
 )
 
 // R6, the approval source by repository: until the repository's rules require the deployment's

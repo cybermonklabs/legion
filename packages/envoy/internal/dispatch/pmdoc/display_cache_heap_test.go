@@ -9,7 +9,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/bytelru"
 )
 
 func TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound(t *testing.T) {

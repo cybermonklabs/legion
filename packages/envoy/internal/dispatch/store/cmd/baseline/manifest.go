@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 )
 
 func expectedCovers(source []pgmigrate.Migration, through int) []pgmigrate.Covered {

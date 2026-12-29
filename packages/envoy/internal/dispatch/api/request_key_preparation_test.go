@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files/filestest"
 )
 
 //nolint:paralleltest // it sets the process-wide TMPDIR with t.Setenv.

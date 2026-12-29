@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingrun"
 )
 
 const commandBarRuns = "/api/v2/going-runs"

@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/fold"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/serverwait"
 )
 
 const IntrospectPath = "/v1/oauth/introspect"

@@ -8,8 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus"
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
 // kept for one release: decisions-step

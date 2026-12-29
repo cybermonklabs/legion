@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // Family is a row of a family table: a subject the topology's streams capture, and the declared

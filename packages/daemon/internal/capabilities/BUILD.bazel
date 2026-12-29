@@ -8,7 +8,7 @@ go_library(
         "image.go",
         "overlays.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/capabilities",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/capabilities",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/bootprobe",

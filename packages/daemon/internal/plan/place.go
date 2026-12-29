@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch/blockref"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch/blockref"
 )
 
 type PlaceKind string

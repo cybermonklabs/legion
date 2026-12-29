@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/versions"
 )
 
 func DistinctWords(n int, paragraph string) string {

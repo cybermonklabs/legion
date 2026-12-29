@@ -26,7 +26,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 // Origin is the script's commit graph, served with partial-clone support, and the environment

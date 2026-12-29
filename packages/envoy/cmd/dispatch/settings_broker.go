@@ -6,9 +6,9 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/brokertokens"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 var _ = declareSettingGroup(settingGroup{

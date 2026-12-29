@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingtools"
 )
 
 // Lookups is a read-only view bound to the authenticated person by the caller.

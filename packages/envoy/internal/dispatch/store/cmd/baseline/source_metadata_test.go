@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 func TestTheSourceDriverReadsAppliedTextsAtACommit(t *testing.T) {

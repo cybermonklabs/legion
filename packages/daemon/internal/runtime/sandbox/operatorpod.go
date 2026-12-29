@@ -10,16 +10,16 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/natsurl"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
-	"github.com/sjawhar/legion/daemon/internal/launcher"
-	"github.com/sjawhar/legion/daemon/internal/ompdirs"
-	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/podsafety"
-	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claudelaunch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/launcher"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ompdirs"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ompsessions"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/podsafety"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/envoy/natsurl"
 )
 
 var ImageEnv = []string{"AWS_CA_BUNDLE", "CGO_ENABLED", "CODEGRAPH_NO_WAL_DEFER", "COREPACK_DEFAULT_TO_LATEST", "DO_NOT_TRACK", "HOME", "LEGION_LEAK_CHECK_TAG", "LEGION_OMP_PATH", "OMP_PROFILE", "PATH", "PUBLIC_LEAK_CHECK_GITLEAKS", "USER"}

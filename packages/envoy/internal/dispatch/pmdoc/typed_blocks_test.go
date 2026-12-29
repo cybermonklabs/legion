@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/blockwire"
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
 func TestTypedBlockDirectiveRoundTrips(t *testing.T) {

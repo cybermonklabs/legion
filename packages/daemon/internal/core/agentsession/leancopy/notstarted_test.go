@@ -3,7 +3,7 @@ package leancopy_test
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession"
 )
 
 func stepDropsNotStarted(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {

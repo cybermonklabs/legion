@@ -11,7 +11,7 @@ go_library(
         "store.go",
         "writes.go",
     ],
-    importpath = "github.com/sjawhar/envoy/marks/markstore",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/marks/markstore",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/bus",

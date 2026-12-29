@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/omprpc"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/omprpc"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
 )
 
 var eventsRead = []string{omprpc.TypeMessageStart, omprpc.TypeMessageEnd, omprpc.TypeToolExecutionEnd, omprpc.TypeThinkingLevelChanged, omprpc.TypeNotice}

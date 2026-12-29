@@ -7,8 +7,8 @@ package main
 import (
 	"os"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/filetool"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/toolwrap"
 )
 
 func main() {

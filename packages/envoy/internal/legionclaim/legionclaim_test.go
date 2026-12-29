@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/legionclaim"
 )
 
 func TestIsRoleTakesTheGrammarButTheController(t *testing.T) {

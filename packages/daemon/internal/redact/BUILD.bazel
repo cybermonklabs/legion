@@ -8,7 +8,7 @@ go_library(
         "words.go",
         "writer.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/redact",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/redact",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = ["//packages/envoy/natsurl"],
 )

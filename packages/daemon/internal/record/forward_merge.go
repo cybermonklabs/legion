@@ -1,6 +1,6 @@
 package record
 
-import "github.com/sjawhar/legion/daemon/internal/dispatch"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 
 type ForwardRead struct {
 	ForwardMergeRead

@@ -7,7 +7,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
 )
 
 const shareLiveClaim = "team-share"

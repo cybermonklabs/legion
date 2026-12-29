@@ -14,7 +14,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/moves/internal/manifest"
 )
 
 func ReadsContent(path string) bool { return strings.HasSuffix(path, ".json") }

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
 )
 
 const ListRequests = 1

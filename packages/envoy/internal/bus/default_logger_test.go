@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which the whole process shares and which is what this row reads.

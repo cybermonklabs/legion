@@ -9,12 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwstest"
-	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixturegit"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/vwsclient/vwstest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/vwsclient/vwsv1"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
 )
 
 func TestWorkspaceInitKeepsAReadyVirtualCheckoutWhenItsCreationRecordCannotBeRead(t *testing.T) {

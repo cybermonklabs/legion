@@ -14,14 +14,14 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/receiver"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/intake/stores"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/serviceboot"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/intake/receiver"
-	"github.com/sjawhar/envoy/internal/intake/stores"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/serviceboot"
 )
 
 const name = "envoy-intake-receiver"

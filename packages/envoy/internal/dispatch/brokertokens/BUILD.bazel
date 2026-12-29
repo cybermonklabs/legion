@@ -8,7 +8,7 @@ go_library(
         "probe.go",
         "repository_reader.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/brokertokens",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/brokertokens",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 )
 
 func answerHandoff(target, sender, eventID, dedupeKey, text string) intake.Handoff {

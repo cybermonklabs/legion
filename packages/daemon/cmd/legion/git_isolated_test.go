@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixturegit"
 )
 
 const isolatedMessage = "isolated\n\nOmp-Session: other-session"

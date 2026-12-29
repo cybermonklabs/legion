@@ -75,7 +75,7 @@ with_tools_test(
     deadline = 1500,
     env = _REPLAY.env | {"MODELS_GO_TEST_BINARY": json.encode({
         "binary": "$(rlocationpath :roleepoch_test_inner)",
-        "import_path": "github.com/sjawhar/envoy/modelreplay/roleepoch",
+        "import_path": "github.com/cybermonklabs/legion/packages/envoy/modelreplay/roleepoch",
         "model": "role-epoch",
         "module": "packages/envoy",
         "package": "./modelreplay/roleepoch",

@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
 )
 
 func QueueOrder(groups []QueueGroup) (entries []QueueEntry, ends []int, disorder string) {

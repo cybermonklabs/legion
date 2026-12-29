@@ -6,7 +6,7 @@ go_library(
         "causes_generated.go",
         "rolesend.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/rolesend",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/rolesend",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",

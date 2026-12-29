@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 )
 
 const promptListenerBuildFlags = "-X main.publishBusCallLinesBuild=1 -X main.durableBindIntervalBuild=100ms" +

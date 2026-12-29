@@ -8,7 +8,7 @@ go_library(
         "command.go",
         "marks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/fanoutcmd",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/fanoutcmd",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/redact",

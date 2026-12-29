@@ -12,7 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
 )
 
 // ConsumerReadUnavailable is the answer of a consumer read (CONSUMER.INFO) that a server refused

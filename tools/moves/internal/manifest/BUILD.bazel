@@ -7,7 +7,7 @@ go_library(
         "manifest.go",
         "patch.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/moves/internal/manifest",
+    importpath = "github.com/cybermonklabs/legion/tools/moves/internal/manifest",
     visibility = ["//tools/moves:__subpackages__"],
     deps = [
         "//tools/moves/internal/gitx",

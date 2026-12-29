@@ -3,8 +3,8 @@ package workflow
 import (
 	"fmt"
 
-	"github.com/sjawhar/legion/daemon/internal/core"
-	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/jjrevset"
 )
 
 func pullRequestAtAnotherHeadWords(issue, commit string, pr PullRequest, implementer string) string {

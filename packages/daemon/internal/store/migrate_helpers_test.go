@@ -3,7 +3,7 @@ package store
 import (
 	"context"
 
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/migrations"
 )
 
 func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool, error) {

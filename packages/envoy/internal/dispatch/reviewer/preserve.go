@@ -9,9 +9,9 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	dispatchtext "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 type Keep string

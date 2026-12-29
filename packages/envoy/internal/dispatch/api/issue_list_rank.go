@@ -3,7 +3,7 @@ package api
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/issuelist"
 )
 
 var (

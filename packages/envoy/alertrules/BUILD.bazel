@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "alertrules",
     srcs = ["alertrules.go"],
-    importpath = "github.com/sjawhar/envoy/alertrules",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/alertrules",
     visibility = ["//visibility:public"],
     deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
 )

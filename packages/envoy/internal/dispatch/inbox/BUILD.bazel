@@ -8,7 +8,7 @@ go_library(
         "rows.go",
         "statement.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/inbox",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/inbox",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/access",

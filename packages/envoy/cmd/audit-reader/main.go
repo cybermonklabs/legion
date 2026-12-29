@@ -8,7 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/sjawhar/envoy/internal/auditreader"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/auditreader"
 )
 
 func main() {

@@ -3,7 +3,7 @@ package api
 import (
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // 20261220050804 blocked-cycle-and-merge-read: the state names two waits it served under the words

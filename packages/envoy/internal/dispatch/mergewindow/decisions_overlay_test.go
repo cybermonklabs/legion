@@ -3,8 +3,8 @@ package mergewindow_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // TestTheDecisionJournalRecordsTheJudgementOfARelabelledRun: #2's own change conflicts with main,

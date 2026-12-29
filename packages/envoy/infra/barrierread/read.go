@@ -29,8 +29,8 @@ import (
 
 	"github.com/nats-io/nats-server/v2/conf"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // Authority is what a read's pass proves.

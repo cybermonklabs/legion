@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 const watchNeverEnded = "the watch never ended the read, and its timer, armed again each time it fires, ran the bubble's clock on"

@@ -31,7 +31,7 @@ go_library(
         "leanparsers.txt",
         "leanplaceholders.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/event-jobs",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/event-jobs",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/codesurvival",

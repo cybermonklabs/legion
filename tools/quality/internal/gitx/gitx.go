@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/quality/internal/process"
+	"github.com/cybermonklabs/legion/tools/quality/internal/process"
 )
 
 func Run(ctx context.Context, repo string, stdin io.Reader, args ...string) ([]byte, error) {

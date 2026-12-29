@@ -7,9 +7,9 @@ import (
 	"runtime"
 	"strconv"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/noticelog"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 )
 
 type TxPool = pg.BeginPool

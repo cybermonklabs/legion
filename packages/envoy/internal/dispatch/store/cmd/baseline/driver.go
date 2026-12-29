@@ -17,7 +17,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/cybermonklabs/legion/packages/envoy/pgdsn"
 )
 
 const migrationsPath = "packages/envoy/internal/dispatch/store/migrations"

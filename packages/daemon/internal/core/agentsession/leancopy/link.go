@@ -21,7 +21,7 @@ static void* lc_roundtrip(void) { return (void*)cores_agentsession_roundtrip; }
 */
 import "C"
 
-import "github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession/leancopy/leanlink"
 
 var AgentSession = leanlink.Module{Name: "Cores.AgentSession.Link", InitFn: C.lc_init(), LoadFn: C.lc_load(),
 	StepFn: C.lc_step(), RoundTripFn: C.lc_roundtrip()}

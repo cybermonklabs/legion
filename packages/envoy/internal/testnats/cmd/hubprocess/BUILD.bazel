@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library")
 go_library(
     name = "hubprocess_lib",
     srcs = ["main.go"],
-    importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/hubprocess",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/testnats/cmd/hubprocess",
     visibility = ["//visibility:private"],
     deps = select({
         "@rules_go//go/platform:aix": [

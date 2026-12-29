@@ -6,7 +6,7 @@ go_library(
         "generated.go",
         "webcaps.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/webcaps",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/webcaps",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/contracts"],
 )

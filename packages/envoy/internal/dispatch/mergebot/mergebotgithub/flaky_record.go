@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
 )
 
 const MainRecordWorkflow = ".github/workflows/ci-main-record.yaml"

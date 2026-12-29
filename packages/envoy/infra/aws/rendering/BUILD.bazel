@@ -9,7 +9,7 @@ go_library(
         "nats.go",
         "rendering.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/aws/rendering",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/aws/rendering",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/core",

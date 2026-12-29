@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/metrics"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 
 type serverAgentsState struct {
 	agentFrameRelayLatency *metrics.Histogram

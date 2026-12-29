@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes"
 )
 
 var ErrOlderRelease = errors.New("a move between equal neighbours waits for the roll of an earlier release to end")

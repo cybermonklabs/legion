@@ -13,7 +13,7 @@ import (
 
 	"github.com/nats-io/nats-server/v2/conf"
 
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 var errGraphConfiguration = errors.New("natslayout: auth.conf has an invalid declared graph")

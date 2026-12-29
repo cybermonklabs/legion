@@ -11,8 +11,8 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bodybudget"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/webhook"
 )
 
 // Publisher is internal/webhook.Publisher: what the handler publishes a delivery's envelope

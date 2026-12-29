@@ -12,8 +12,8 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 	pgquery "github.com/wasilibs/go-pgquery"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/dbcompare"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
 )
 
 // dumpFlags are the flags of every pg_dump this command takes, so its bytes depend on no default of

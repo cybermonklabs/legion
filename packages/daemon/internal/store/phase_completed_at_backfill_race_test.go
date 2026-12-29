@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/lockwaittest"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sjawhar/envoy/lockwaittest"
 
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/migrations"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 func TestTheBackfillLeavesARowACompletionTakenMeanwhileWrote(t *testing.T) {

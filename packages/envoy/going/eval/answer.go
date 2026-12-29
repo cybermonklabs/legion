@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/going/chips"
+	"github.com/cybermonklabs/legion/packages/envoy/going/chips"
 )
 
 func MissingLinks(links []string, answer string, blocks []json.RawMessage) []string {

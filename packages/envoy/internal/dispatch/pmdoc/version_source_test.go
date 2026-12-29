@@ -10,7 +10,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/blockwire"
 )
 
 func sourceAttribute(name, value string, kind BlockAttributeKind) blockwire.BlockAttributeValue {

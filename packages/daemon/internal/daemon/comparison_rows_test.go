@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/capabilities/capabilitiestest"
-	"github.com/sjawhar/legion/daemon/internal/promptrefs"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/capabilities/capabilitiestest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/promptrefs"
 )
 
 func TestTheGateRefusesAClaudeEnvoyRootOfAnotherContract(t *testing.T) {

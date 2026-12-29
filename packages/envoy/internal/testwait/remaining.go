@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	shared "github.com/sjawhar/envoy/testwait"
+	shared "github.com/cybermonklabs/legion/packages/envoy/testwait"
 )
 
 const unbounded = time.Duration(1 << 60)

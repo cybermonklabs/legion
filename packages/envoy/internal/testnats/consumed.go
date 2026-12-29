@@ -10,7 +10,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 var errEverySubject = errors.New("it filters for every subject, whose newest message nats-server reads at the stream's last sequence, which outlives a removed message")

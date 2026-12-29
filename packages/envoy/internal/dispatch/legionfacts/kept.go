@@ -3,7 +3,7 @@ package legionfacts
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/metrics"
 )
 
 const keptBudget = 4_000_000

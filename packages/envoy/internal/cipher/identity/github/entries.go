@@ -1,6 +1,6 @@
 package github
 
-import "github.com/sjawhar/envoy/internal/cipher/exchange"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
 
 type WorkflowEntry struct {
 	Repository string

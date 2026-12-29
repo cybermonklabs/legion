@@ -23,7 +23,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 func sharedText(third string) string { return "s1\ns2\n" + third + "\ns4\ns5\n" }

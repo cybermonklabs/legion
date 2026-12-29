@@ -68,7 +68,7 @@ include("//bazel/images:images.MODULE.bazel")
 include("//bazel/tools:tools.MODULE.bazel")
 
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
-go_sdk.from_file(go_work = "//:go.work")
+go_sdk.from_file(go_mod = "//:go.mod")
 use_repo(go_sdk, "go_host_compatible_sdk_label")
 
 go_sdk_license = use_repo_rule("//bazel/images:sdk_license.bzl", "go_sdk_license")
@@ -111,8 +111,8 @@ pinned_go_module_proxy = use_repo_rule("//bazel/go:module_proxy.bzl", "pinned_go
 pinned_go_module_proxy(
     name = "nats_config_reloader_proxy",
     srcs = [
-        "//tools:pinned/nats-server-config-reloader/go.mod",
-        "//tools:pinned/nats-server-config-reloader/go.sum",
+        "//:go.mod",
+        "//:go.sum",
     ],
 )
 
@@ -125,8 +125,8 @@ pinned_go_module_proxy(
 )
 
 pmdoc_module_pins = [
-    "//packages/envoy:go.mod",
-    "//packages/envoy:go.sum",
+    "//:go.mod",
+    "//:go.sum",
 ]
 
 pinned_go_module_proxy(
@@ -145,7 +145,7 @@ baseline_history_repository(
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
-go_deps.from_file(go_work = "//:go.work")
+go_deps.from_file(go_mod = "//:go.mod")
 go_deps.gazelle_override(
     directives = [
         "gazelle:build_file_name BUILD.bazel",
@@ -182,6 +182,7 @@ go_deps.module_override(
     ],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
+
 # The upstream native parser tests need HuJSON; no workspace package imports it.
 go_deps.module(
     indirect = True,
@@ -660,8 +661,8 @@ use_repo(
     "dispatch_issue_create_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
-    "dispatch_release_recipes",
     "dispatch_rank_first_release_source",
+    "dispatch_release_recipes",
     "dispatch_retry_rollback_release_source",
     "dispatch_rollback_floor_release_source",
 )

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/toolspec"
 )
 
 // CallerSession binds a route placeholder to the caller's session, not a tool argument.

@@ -3,8 +3,8 @@ package leakguard
 import (
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/termsafe"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/termsafe"
 )
 
 type RefusedBy string

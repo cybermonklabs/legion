@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/natsconn"
+	"github.com/cybermonklabs/legion/packages/envoy/natsconn"
 )
 
 func TestPromptRedialWaitsDoubleFromAQuarterSecondToTheCap(t *testing.T) {

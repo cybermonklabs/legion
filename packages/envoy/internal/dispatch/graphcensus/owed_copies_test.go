@@ -3,7 +3,7 @@ package graphcensus
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 // Three of the eight rows are owed: a new comment's unpublished event where an attempt has no

@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "testbridge",
     srcs = ["testbridge.go"],
-    importpath = "github.com/sjawhar/envoy/internal/testbridge",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/testbridge",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "@com_github_docker_docker//api/types/container",

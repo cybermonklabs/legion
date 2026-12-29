@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
 )
 
 func runRecreate(args []string) error {

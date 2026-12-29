@@ -21,7 +21,7 @@ go_library(
         "token_issuer.go",
     ],
     embedsrcs = glob(["migrations/**"]),  # keep
-    importpath = "github.com/sjawhar/envoy/internal/cipher/store",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

@@ -7,7 +7,7 @@ go_library(
         "dial.go",
         "netaddr.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/netaddr",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/netaddr",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

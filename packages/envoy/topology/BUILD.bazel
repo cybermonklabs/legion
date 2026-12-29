@@ -14,7 +14,7 @@ go_library(
         "lacking_servers.go",
         "topology.go",
     ],
-    importpath = "github.com/sjawhar/envoy/topology",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/topology",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cievidence",

@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
 )
 
 func PaneStateDir(stateDir string) string { return filepath.Join(stateDir, "panes") }

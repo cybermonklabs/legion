@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "nettimeout",
     srcs = ["nettimeout.go"],
-    importpath = "github.com/sjawhar/envoy/internal/nettimeout",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/nettimeout",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

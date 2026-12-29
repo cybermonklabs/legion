@@ -14,7 +14,7 @@ go_library(
         "upstream.go",
     ],
     embedsrcs = ["schemas/upstream.txt"],
-    importpath = "github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/loadtest/cmd/webhook-corpus",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/webhooksig",

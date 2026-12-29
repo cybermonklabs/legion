@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 func keeper(args []string, out io.Writer) error {

@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/podview"
 )
 
 const podViewProject = "example-project"

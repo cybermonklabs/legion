@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/sjawhar/legion/tools/lintbaseline"
+	"github.com/cybermonklabs/legion/tools/lintbaseline"
 )
 
 func main() {

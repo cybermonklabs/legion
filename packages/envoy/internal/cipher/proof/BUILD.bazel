@@ -6,7 +6,7 @@ go_library(
         "proof.go",
         "sign.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/proof",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/jws",

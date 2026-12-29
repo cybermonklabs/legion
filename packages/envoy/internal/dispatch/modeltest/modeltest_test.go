@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modeltest"
 )
 
 // A reply with a ChunkDelay streams its text in pieces of 20 characters, each that long after the

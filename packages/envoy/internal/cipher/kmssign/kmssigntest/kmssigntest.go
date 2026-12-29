@@ -21,9 +21,9 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
-	"github.com/sjawhar/envoy/internal/cipher/kmssign"
-	"github.com/sjawhar/envoy/internal/testgrpc"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/kmssign"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testgrpc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 type Fault int

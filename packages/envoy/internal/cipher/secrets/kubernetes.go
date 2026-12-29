@@ -14,7 +14,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redirects"
 )
 
 const defaultKubernetesTokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"

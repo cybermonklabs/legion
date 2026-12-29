@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
 )
 
 func TestAnswerTextReadsTheSharedFramesAsTheWebAppDoes(t *testing.T) {

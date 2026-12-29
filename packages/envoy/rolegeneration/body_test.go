@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/rolegeneration"
+	"github.com/cybermonklabs/legion/packages/envoy/rolegeneration"
 )
 
 var validPairs = []string{

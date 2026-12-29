@@ -1,6 +1,6 @@
 package main
 
-import "github.com/sjawhar/envoy/internal/dispatch/telemetry"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry"
 
 var _ = declareSettingGroup(settingGroup{
 	Order: 96,

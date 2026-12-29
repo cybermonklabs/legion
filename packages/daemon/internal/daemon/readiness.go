@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/bootprobe"
 )
 
 var readinessRetry = bootprobe.Retry{Initial: time.Second, Max: time.Minute}

@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/going/goingtest"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/going/goingtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 func TestTheShortAnswerOfNoAnswerToAnEmptySeedIsAccepted(t *testing.T) {

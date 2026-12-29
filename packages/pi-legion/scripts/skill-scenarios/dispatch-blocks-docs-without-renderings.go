@@ -1,6 +1,6 @@
 package docs
 
-import "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 
 const SkillScenariosDocsGlue = "SeedText's and ReplaceText's steps"
 

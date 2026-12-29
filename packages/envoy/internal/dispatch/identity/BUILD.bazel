@@ -12,7 +12,7 @@ go_library(
         "person.go",
         "principal.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/identity",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

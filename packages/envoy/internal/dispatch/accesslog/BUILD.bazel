@@ -8,7 +8,7 @@ go_library(
         "metrics.go",
         "shares.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/accesslog",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

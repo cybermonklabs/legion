@@ -3,8 +3,8 @@ package session
 import (
 	"errors"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/store"
 )
 
 type AgentOutcome uint8
