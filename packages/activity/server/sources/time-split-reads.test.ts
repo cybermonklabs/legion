@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { errorKind, type Span, splitSession } from "../model/time-split";
+import { reasons } from "./eval-envoy";
 import { createReader } from "./store";
 import {
   admissionWaiting,
@@ -1276,6 +1277,22 @@ test("a session's calls: an unparsed call makes its input unread for the session
       { at: 5, tool: "eval" },
       { at: 15, tool: "eval" },
     ],
+  });
+});
+
+test("a session's reason names each refused eval cell with its own rule's reason", () => {
+  const evalRow = (id: string, code: string, at: number) => ({
+    call_id: id,
+    newest: ["eval", at, false, cell(code), false] as [string, number, boolean, string, boolean],
+  });
+  const session = sessionCalls([
+    evalRow("e2", "x = 1\nawait tool.envoy_subscribe({'topics': ['a.b']})", 20),
+    evalRow("e1", "await tool.envoy_subscribe({'topics': mine})", 10),
+  ]);
+  expect([reasons.name, reasons.order].map((reason) => reason.length > 0)).toEqual([true, true]);
+  expect(reasons.name).not.toBe(reasons.order);
+  expect(session.envoyCalls).toEqual({
+    missing: `unparsed calls: e1 (${reasons.name}); e2 (${reasons.order})`,
   });
 });
 
