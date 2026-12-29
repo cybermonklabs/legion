@@ -64,6 +64,7 @@ The bytes of the answer are no text to copy: its JSON writer can escape a charac
 
 The service runs only on a NATS server whose auth callout the auth service (`envoy-broker`) answers.
 A hub with no auth callout gets no role service: there each client could speak for another, so no listener takes a hand-over.
+A static user whose rules somebody writes by hand could do the same on any hub: keep `envoy.roles.v1.>` and `_INBOX_envoy.role-service.>` out of such rules.
 
 `BROKER_NATS_SERVICES` of the auth service needs these entries, each `<kind>/<machine id or ->/<scope>=<account>`:
 
@@ -87,6 +88,12 @@ Move in this order, so that each program finds what it uses:
 
 2. The listeners.
    Wait until one has `envoy_listener_role_pass_subscribed` at 1.
+   A listener that ran before the auth service's upgrade gets there when it signs in to NATS again, within 15 minutes, or at once after a restart.
+   An edge listener never gets there, and neither does the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`): the auth service gives them no such right.
+   The listeners write the presence records by which this service judges whether a role's holder is alive.
+   A listener gets that right from the auth service at its next sign-in, and one with a static user once its hub has reloaded the new rules.
+   Until then each registration and each stop waits up to 400 ms for its write, and the NATS server logs each write that it refuses.
+   `envoy_listener_presence_writes_total` counts them under the `outcome` `failed`, and a holder with no record counts as gone here, except in the 5 minutes after the store of these records was made anew.
    The Envoy image's label `org.cybermonklabs.envoy.role-rules` tells a deployment beforehand what the image's listener does with role sends, so that it can refuse one that takes no hand-overs: `0` takes them, and an image with no label does not.
    The release whose listener promises more raises the value (`rolerules.RoleRules`, which lists what each value promises), with the label in `docker/Dockerfile`.
 

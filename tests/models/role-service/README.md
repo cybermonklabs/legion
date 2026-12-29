@@ -87,7 +87,7 @@ The replay leaves two functions to the tables of `rolelease`, because the model 
 - `TidyLease`: no lease of the model ends by its age.
 - `NudgeFor`, except for one thing: a message that the model calls `delivered` gives one push to the holder and nothing else, and no other message does. Just after a mark has ended a silent holder gets a push too, which the replay passes over. The model has no wakes.
 
-The test is a target of its own, `//packages/envoy/modelreplay/roleservice:roleservice_test`, so that the model's target stays within a minute.
+The test is a target of its own, `//packages/envoy/modelreplay/roleservice:roleservice_test`, so that each target of the model stays within a minute.
 
 ## What the model leaves out
 

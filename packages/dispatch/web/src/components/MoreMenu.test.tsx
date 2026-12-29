@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { BarActionProps } from "./BarAction";
 import { MoreMenu } from "./MoreMenu";
 
-const ICON = <svg aria-hidden="true" />;
+const ICON = "funnel";
 
 function action(label: string, more: Partial<BarActionProps> = {}): BarActionProps {
   return { icon: ICON, label, onPress: () => undefined, ...more };
