@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
-	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -251,7 +250,7 @@ func TestOpenStoreLoadsTheAWSConfigurationWithTheBrokersLogger(t *testing.T) {
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "false")
 	t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", imds.URL)
 	logged := captureLog(t)
-	mint, err := databaseSignIn(t.Context(), config.Config{DatabaseIAM: true})
+	mint, err := databaseSignIn(t.Context(), true)
 	if err != nil || mint == nil {
 		t.Fatalf("databaseSignIn(an IAM database) = minter %t, %v; want the RDS IAM token minter", mint != nil, err)
 	}
@@ -262,7 +261,7 @@ func TestOpenStoreLoadsTheAWSConfigurationWithTheBrokersLogger(t *testing.T) {
 	if got := logged.String(); !strings.Contains(got, `msg="`+awssdk.Message+`"`) {
 		t.Fatalf("the broker's log after the IAM database's credentials were read:\n%s\nwant a line of the SDK's, %q", got, awssdk.Message)
 	}
-	if mint, err := databaseSignIn(t.Context(), config.Config{}); err != nil || mint != nil {
+	if mint, err := databaseSignIn(t.Context(), false); err != nil || mint != nil {
 		t.Fatalf("databaseSignIn(a password database) = minter %t, %v; want none", mint != nil, err)
 	}
 }
