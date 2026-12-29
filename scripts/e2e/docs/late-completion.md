@@ -78,7 +78,7 @@ Another start the fact queues, such as a child's architect revival, never sets `
 The route's response body is unchanged.
 The seed is one issue in `implementing` on an open pull request at the implementer's pushed head, which GitHub's stand-in answers mergeable and clean.
 Where no OLD tree is given, the upgrade's own capture imports the implementer's retained launch, and the task engine serves that claim; with an OLD tree the workflow starts its architect and implementer through the ordinary launch path.
-The implementer's completion starts the tester, and the tester's pass starts the reviewer, which the engine requires of a late completion (workflow's `leftItsPhase`); where no OLD tree is given the engine starts each as the step worker of the imported plan, under a claim token of its own.
+With an OLD tree the implementer's completion starts the tester, and the tester's pass starts the reviewer, which the engine requires of a late completion (workflow's `leftItsPhase`); where no OLD tree is given the implementer's completion starts the tester as the step worker of the imported plan, under a claim token of its own, and the proof reads no reviewer after the tester's own completion.
 The panes' working directory is the issue's one jj workspace, which every role of the issue shares, as in a pod.
 Its `@-` is first the implementer's commit, on `legion/<issue>` of an origin of the run's own (a bare git repository), with `legion/<issue>@origin` at that commit, which the implementer's completion in `implementing` is held to;
 that commit is the pull request's head, which every record names.
