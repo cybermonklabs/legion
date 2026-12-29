@@ -2,6 +2,7 @@ package codegraphbases
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -29,9 +30,14 @@ const (
 	gateGeneration = "d2084eda-0f41-4e56-8a59-4f929336ff49"
 	gateNewer      = "94cdec18-faca-40eb-93d7-62db9a23f52e"
 	gateBranch     = "release/main"
+	gateRelease    = "v1.0.0"
 )
 
-var gateBuckets = BucketPair{"central": "example-bases-central", "west": "example-bases-west"}
+var (
+	gateBuckets        = BucketPair{"central": "example-bases-central", "west": "example-bases-west"}
+	gateRepositoryIDs  = map[string]int64{gateRepo: 101, gateNewRepo: 102}
+	gateSettingsDigest = fmt.Sprintf("%x", sha256.Sum256([]byte("{}")))
+)
 
 type gateObjectKey struct {
 	bucket     string
@@ -44,12 +50,16 @@ type gateStorageFixture struct {
 	denied  map[gateObjectKey]bool
 }
 
+func gateEnginePrefix(repo string) string {
+	return "v1/" + repo + "/repositories/" + strconv.FormatInt(gateRepositoryIDs[repo], 10) + "/engines/" + gateHash + "/"
+}
+
 func gateIndexName(repo string) string {
-	return "v1/" + repo + "/engines/" + gateHash + "/index.json"
+	return gateEnginePrefix(repo) + "index.json"
 }
 
 func gateObjectName(repo, generation, file string) string {
-	return "v1/" + repo + "/engines/" + gateHash + "/generations/" + generation + "/" + file
+	return gateEnginePrefix(repo) + "generations/" + generation + "/" + file
 }
 
 func (f gateStorageFixture) setObject(t *testing.T, key gateObjectKey, value any) {
@@ -65,7 +75,7 @@ func (f gateStorageFixture) sources(t *testing.T, bucket string, revision int64,
 	t.Helper()
 	sources := make([]Source, 0, len(repos))
 	for _, repo := range repos {
-		sources = append(sources, Source{Repo: repo, DefaultBranch: gateBranch})
+		sources = append(sources, Source{RepositoryID: gateRepositoryIDs[repo], Repo: repo, DefaultBranch: gateBranch})
 	}
 	f.setObject(t, gateObjectKey{bucket, "v1/sources.json", ""}, Sources{Revision: revision, Sources: sources})
 }
@@ -85,15 +95,16 @@ func (f gateStorageFixture) entry(t *testing.T, bucket, repo, generation, commit
 			"bucket": bucket, "name": ref.Object, "generation": gen, "size": strconv.FormatInt(ref.Size, 10),
 		})
 	}
+	created := time.Now().UTC().Add(-time.Minute)
 	return Entry{
-		Generation: generation, Commit: commit, Tree: gateOld, Created: time.Now().Add(-time.Minute),
+		RepositoryID: gateRepositoryIDs[repo], Generation: generation, Commit: commit, Tree: gateOld, Created: created, PublishedAt: created,
 		Run: "example-run", RunSequence: runSequence, Kind: "full", Manifest: manifest, Database: database,
 		Raw: Digest{Size: 105, SHA256: gateHash},
 	}
 }
 
 func gateTestIndex(entries ...Entry) Index {
-	return Index{Engine: Engine{Hash: gateHash, Release: "v1.0.0", Settings: map[string]string{}},
+	return Index{Engine: Engine{Hash: gateHash, Release: gateRelease, Settings: map[string]string{}},
 		Entries: entries, Withdrawn: []string{}, Retired: []RetiredEntry{}}
 }
 
@@ -173,7 +184,25 @@ func gateTestClients(t *testing.T, fixture gateStorageFixture, githubAvailable b
 	return Store{Client: storageClient}, &lag.Client{GitHub: githubClient}
 }
 
+func gateTestRegistration(t *testing.T) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{
+			"buckets": gateBuckets, "hash": gateHash, "release": gateRelease,
+			"settings_digest": gateSettingsDigest, "state": "active", "test": false,
+		}); err != nil {
+			t.Errorf("write registration response: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("CODEGRAPH_BASES_REGISTRATION_URL", server.URL+"/api/v1/codegraph-engine/registration")
+	t.Setenv("CODEGRAPH_BASES_REGISTRATION_TOKEN", "")
+	t.Setenv("CODEGRAPH_BASES_REGISTRATION_TEST", "false")
+}
+
 func TestReadyChecksEachRepositoryInBothBuckets(t *testing.T) {
+	gateTestRegistration(t)
 	for _, region := range []string{"central", "west"} {
 		for _, test := range []struct {
 			name     string
@@ -187,6 +216,9 @@ func TestReadyChecksEachRepositoryInBothBuckets(t *testing.T) {
 			{name: "entry withdrawn", failure: "withdrawn"},
 			{name: "withdrawal list", failure: "withdrawn"},
 			{name: "wrong index hash", failure: "engine"},
+			{name: "wrong index repository ID", failure: "repository ID"},
+			{name: "missing publication timestamp", failure: "publishedAt"},
+			{name: "conflicting source repository ID", failure: "repository ID", bothFail: true},
 			{name: "manifest generation missing", failure: "manifest"},
 			{name: "database generation missing", failure: "codegraph.db.zst"},
 			{name: "metadata unavailable", failure: "permission denied"},
@@ -218,6 +250,7 @@ func TestReadyChecksEachRepositoryInBothBuckets(t *testing.T) {
 					older := fixture.entry(t, badBucket, gateRepo, gateNewer, gateHead, 1)
 					entry.Commit, entry.RunSequence = gateOld, 2
 					entry.Created = older.Created.Add(time.Second)
+					entry.PublishedAt = older.PublishedAt.Add(time.Second)
 					fixture.index(t, badBucket, gateRepo, gateTestIndex(older, entry))
 				case "entry withdrawn":
 					entry.Withdrawn = true
@@ -230,6 +263,17 @@ func TestReadyChecksEachRepositoryInBothBuckets(t *testing.T) {
 					index := gateTestIndex(entry)
 					index.Engine.Hash = gateOtherHash
 					fixture.index(t, badBucket, gateRepo, index)
+				case "wrong index repository ID":
+					entry.RepositoryID = gateRepositoryIDs[gateNewRepo]
+					fixture.index(t, badBucket, gateRepo, gateTestIndex(entry))
+				case "missing publication timestamp":
+					entry.PublishedAt = time.Time{}
+					fixture.index(t, badBucket, gateRepo, gateTestIndex(entry))
+				case "conflicting source repository ID":
+					fixture.setObject(t, gateObjectKey{badBucket, "v1/sources.json", ""}, Sources{
+						Revision: 1,
+						Sources:  []Source{{RepositoryID: gateRepositoryIDs[gateNewRepo], Repo: gateRepo, DefaultBranch: gateBranch}},
+					})
 				case "manifest generation missing", "database generation missing":
 					ref := entry.Manifest
 					if test.name == "database generation missing" {
@@ -244,6 +288,7 @@ func TestReadyChecksEachRepositoryInBothBuckets(t *testing.T) {
 					older := fixture.entry(t, badBucket, gateRepo, gateNewer, gateHead, 1)
 					entry.RunSequence = 2
 					entry.Created = older.Created.Add(time.Second)
+					entry.PublishedAt = older.PublishedAt.Add(time.Second)
 					fixture.index(t, badBucket, gateRepo, gateTestIndex(older, entry))
 					fixture.denied[gateObjectKey{badBucket, entry.Manifest.Object, "20"}] = true
 				case "source unavailable":
@@ -265,7 +310,7 @@ func TestReadyChecksEachRepositoryInBothBuckets(t *testing.T) {
 					}
 					failedRepo, wantLines = gateNewRepo, 4
 				}
-				store, lagClient := gateTestClients(t, fixture, !test.bothFail, time.Now().Add(-2*time.Hour))
+				store, lagClient := gateTestClients(t, fixture, test.name != "GitHub unavailable", time.Now().Add(-2*time.Hour))
 				var out bytes.Buffer
 				err := Ready(t.Context(), store, gateBuckets, gateHash, lagClient, &out)
 				if (err != nil) != (test.failure != "") {
@@ -305,6 +350,7 @@ func checkGateLine(t *testing.T, lines []string, prefix, detail string) {
 }
 
 func TestReadyFallsBackWithinOneIndex(t *testing.T) {
+	gateTestRegistration(t)
 	for _, failure := range []string{"withdrawn", "missing manifest", "missing database"} {
 		t.Run(failure, func(t *testing.T) {
 			fixture := gateStorageFixture{objects: make(map[gateObjectKey][]byte)}
@@ -313,6 +359,7 @@ func TestReadyFallsBackWithinOneIndex(t *testing.T) {
 				older := fixture.entry(t, bucket, gateRepo, gateGeneration, gateHead, 1)
 				newer := fixture.entry(t, bucket, gateRepo, gateNewer, gateHead, 2)
 				newer.Created = older.Created.Add(time.Second)
+				newer.PublishedAt = older.PublishedAt.Add(time.Second)
 				index := gateTestIndex(older, newer)
 				if bucket == gateBuckets["west"] {
 					switch failure {
@@ -345,8 +392,10 @@ func TestReadyFailsAtExactCutoff(t *testing.T) {
 	fixture.index(t, bucket, gateRepo, gateTestIndex(entry))
 	pushedAt := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
 	store, lagClient := gateTestClients(t, fixture, true, pushedAt)
+	source := readySource{branch: gateBranch, repositoryID: gateRepositoryIDs[gateRepo]}
+	registration := engineRegistration{Hash: gateHash, Release: gateRelease, SettingsDigest: gateSettingsDigest}
 	for _, age := range []time.Duration{time.Hour - time.Nanosecond, time.Hour} {
-		_, _, err := readyBase(t.Context(), store, bucket, gateRepo, gateBranch, gateHash, lagClient, pushedAt.Add(age))
+		_, _, err := readyBase(t.Context(), store, bucket, gateRepo, source, registration, lagClient, pushedAt.Add(age))
 		if (err != nil) != (age == time.Hour) {
 			t.Errorf("readiness at lag %s returned %v", age, err)
 		}

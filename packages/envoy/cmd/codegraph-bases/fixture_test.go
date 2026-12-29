@@ -31,6 +31,7 @@ const (
 
 func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 	const repo = "github.com/example/widget"
+	const repositoryID = 123456789
 	const generation = "00000000-0000-4000-8000-000000000001"
 	const release = "v1.6.7-fork.1"
 	const database = "fixture database bytes"
@@ -41,7 +42,7 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 	}
 	settings := map[string]string{"CODEGRAPH_PARSE_TIMEOUT_MS": "1000", "CODEGRAPH_VALUE_REFS": "1"}
 	engineRow := codegraphbases.Engine{Hash: hash, Release: release, Settings: settings}
-	manifest := codegraphbases.Manifest{Repo: repo, Generation: generation, Engine: engine,
+	manifest := codegraphbases.Manifest{Repo: repo, RepositoryID: repositoryID, Generation: generation, Engine: engine,
 		Commit: strings.Repeat("a", 40), Tree: strings.Repeat("b", 40)}
 	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -69,43 +70,13 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 	rowFile := filepath.Join(engineStore, "engine-row.json")
 	write(rowFile, append(row, '\n'))
 	listFile := filepath.Join(engineStore, "sources.json")
-	write(listFile, []byte(`{"revision":2,"sources":[{"repo":"`+repo+`","defaultBranch":"main"}],"test":true}`))
+	write(listFile, []byte(`{"revision":2,"sources":[{"repo":"github.com/example/widget","repositoryId":123456789,"defaultBranch":"main"}],"test":true}`))
 
-	fake := &commandStorage{markers: make(map[string]bool), objects: make(map[string]commandObject)}
-	server := httptest.NewServer(http.HandlerFunc(fake.serve))
-	t.Cleanup(server.Close)
-	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
-	const pair = "us-west1=" + fixtureWest + ",us-central1=" + fixtureCentral
-	flags := []string{"--test", "--buckets", pair, "--test-buckets", pair, "--production-buckets", "w=example-bases-prod,c=example-bases-prod-central"}
-	command := func(t *testing.T, name string, args ...string) (string, error) {
-		t.Helper()
-		fake.mu.Lock()
-		clear(fake.markers)
-		fake.mu.Unlock()
-		var out bytes.Buffer
-		err := run(t.Context(), append(append([]string{name}, flags...), args...), &out, io.Discard)
-		fake.mu.Lock()
-		defer fake.mu.Unlock()
-		if !fake.markers[fixtureWest] || !fake.markers[fixtureCentral] {
-			t.Fatalf("%s %v did not check both bucket markers: %v", name, args, err)
-		}
-		return out.String(), err
-	}
-	indexName, err := codegraphbases.IndexObjectName(repo, hash)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if output, err := command(t, "publish", "--list", listFile); err != nil {
-		t.Fatalf("publish source list: %v\n%s", err, output)
-	}
-	for _, bucket := range []string{fixtureWest, fixtureCentral} {
-		var list codegraphbases.Sources
-		fake.read(t, bucket, "v1/sources.json", &list)
-		if list.Revision != 2 || len(list.Sources) != 1 || list.Sources[0].Repo != repo || list.Sources[0].DefaultBranch != "main" {
-			t.Fatalf("unexpected list in %s: %+v", bucket, list)
-		}
-	}
-	seed := []string{"--engine-store", engineStore, "--generation", generation}
+	fake := newCommandStorage(t)
+	command := fake.run
+	const enginePrefix = "v1/github.com/example/widget/repositories/123456789/engines/"
+	indexName := enginePrefix + hash + "/index.json"
+	seed := []string{"--repo", repo, "--engine-store", engineStore, "--generation", generation}
 	wrongRowFile := filepath.Join(engineStore, "wrong-engine-row.json")
 	write(wrongRowFile, bytes.Replace(row, []byte(hash), []byte(strings.Repeat("f", 64)), 1))
 	productionRow, err := json.Marshal(struct {
@@ -117,12 +88,6 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 	}
 	productionRowFile := filepath.Join(engineStore, "production-engine-row.json")
 	write(productionRowFile, productionRow)
-	productionListFile := filepath.Join(engineStore, "production-sources.json")
-	write(productionListFile, []byte(`{"revision":3,"sources":[{"repo":"`+repo+`","defaultBranch":"main","test":false,"enabled":true}]}`))
-	projectedListFile := filepath.Join(engineStore, "projected-production-sources.json")
-	write(projectedListFile, []byte(`{"revision":4,"sources":[{"repo":"`+repo+`","defaultBranch":"main"}]}`))
-	unmarkedListFile := filepath.Join(engineStore, "unmarked-test-sources.json")
-	write(unmarkedListFile, []byte(`{"revision":5,"sources":[{"repo":"github.com/example/test-fixture","defaultBranch":"fixture"}]}`))
 	nullSettingFile := filepath.Join(engineStore, "null-setting-engine-row.json")
 	write(nullSettingFile, bytes.Replace(row, []byte(`"CODEGRAPH_VALUE_REFS":"1"`), []byte(`"CODEGRAPH_VALUE_REFS":null`), 1))
 	trailingRowFile := filepath.Join(engineStore, "trailing-engine-row.json")
@@ -135,9 +100,6 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 		{"missing_engine_row", seed, "requires --engine-row"},
 		{"mismatched_hash", append(seed, "--engine-row", wrongRowFile), "does not match sealed generation engine"},
 		{"production_row", append(seed, "--engine-row", productionRowFile), `unknown field "test"`},
-		{"production_list", []string{"--list", productionListFile}, `unknown field "test"`},
-		{"production_list_export", []string{"--list", projectedListFile}, `requires "test": true`},
-		{"missing_list_test_flag", []string{"--list", unmarkedListFile}, `requires "test": true`},
 		{"null_setting", append(seed, "--engine-row", nullSettingFile), `setting "CODEGRAPH_VALUE_REFS" must be a string`},
 		{"source_list_as_engine_row", append(seed, "--engine-row", listFile), `unknown field "revision"`},
 		{"trailing_value", append(seed, "--engine-row", trailingRowFile), "expected one JSON object"},
@@ -169,8 +131,30 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 		var index codegraphbases.Index
 		fake.read(t, bucket, indexName, &index)
 		if index.Engine.Hash != hash || index.Engine.Release != release || !maps.Equal(index.Engine.Settings, settings) ||
-			len(index.Entries) != 1 || index.Entries[0].Generation != generation || index.Entries[0].Withdrawn {
+			len(index.Entries) != 1 || index.Entries[0].Generation != generation ||
+			index.Entries[0].RepositoryID != repositoryID || index.Entries[0].Withdrawn {
 			t.Fatalf("unexpected index in %s: %+v", bucket, index)
+		}
+		generationPrefix := enginePrefix + hash + "/generations/" + generation + "/"
+		entry := index.Entries[0]
+		if entry.Manifest.Object != generationPrefix+"manifest.json" || entry.Database.Object != generationPrefix+"codegraph.db.zst" {
+			t.Fatalf("%s published manifest %q and database %q outside %s", bucket, entry.Manifest.Object, entry.Database.Object, generationPrefix)
+		}
+	}
+	if output, err := command(t, "publish", "--list", listFile); err != nil {
+		t.Fatalf("publish source list: %v\n%s", err, output)
+	}
+	for _, bucket := range []string{fixtureWest, fixtureCentral} {
+		var stored map[string]json.RawMessage
+		fake.read(t, bucket, "v1/sources.json", &stored)
+		if _, ok := stored["test"]; ok {
+			t.Fatalf("stored list in %s includes the input-only test flag", bucket)
+		}
+		var list codegraphbases.Sources
+		fake.read(t, bucket, "v1/sources.json", &list)
+		if list.Revision != 2 || len(list.Sources) != 1 ||
+			list.Sources[0] != (codegraphbases.Source{Repo: repo, RepositoryID: repositoryID, DefaultBranch: "main"}) {
+			t.Fatalf("unexpected list in %s: %+v", bucket, list)
 		}
 	}
 	fetch := func(root string) (string, error) {
@@ -212,6 +196,26 @@ func TestGuardedCommandsPublishFetchAndWithdrawGeneration(t *testing.T) {
 	}
 }
 
+func TestPublishListRejectsUnmarkedFixtures(t *testing.T) {
+	for _, test := range []struct{ name, file, want string }{
+		{"production_list", "scheduler-production-list.json", `unknown field "test"`},
+		{"production_list_export", "published-production-list.json", `requires "test": true`},
+		{"missing_list_test_flag", "unmarked-fixture-list.json", `requires "test": true`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake := newCommandStorage(t)
+			output, err := fake.run(t, "publish", "--list", filepath.Join("testdata", test.file))
+			fake.mu.Lock()
+			writes := fake.writes
+			fake.mu.Unlock()
+			if err == nil || !strings.Contains(err.Error(), test.want) || writes != 0 {
+				t.Fatalf("publication returned %v and attempted %d writes, want %q and zero writes\n%s",
+					err, writes, test.want, output)
+			}
+		})
+	}
+}
+
 type commandObject struct {
 	version string
 	body    []byte
@@ -223,6 +227,33 @@ type commandStorage struct {
 	objects map[string]commandObject
 	next    int
 	writes  int
+}
+
+func newCommandStorage(t *testing.T) *commandStorage {
+	t.Helper()
+	fake := &commandStorage{markers: make(map[string]bool), objects: make(map[string]commandObject)}
+	server := httptest.NewServer(http.HandlerFunc(fake.serve))
+	t.Cleanup(server.Close)
+	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+	t.Setenv("GCE_METADATA_HOST", server.Listener.Addr().String())
+	return fake
+}
+
+func (f *commandStorage) run(t *testing.T, name string, args ...string) (string, error) {
+	t.Helper()
+	const pair = "us-west1=" + fixtureWest + ",us-central1=" + fixtureCentral
+	command := []string{name, "--test", "--buckets", pair, "--test-buckets", pair, "--production-buckets", "w=example-bases-prod,c=example-bases-prod-central"}
+	f.mu.Lock()
+	clear(f.markers)
+	f.mu.Unlock()
+	var out bytes.Buffer
+	err := run(t.Context(), append(command, args...), &out, io.Discard)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.markers[fixtureWest] || !f.markers[fixtureCentral] {
+		t.Fatalf("%s %v did not check both bucket markers: %v", name, args, err)
+	}
+	return out.String(), err
 }
 
 func (f *commandStorage) read(t *testing.T, bucket, name string, value any) {

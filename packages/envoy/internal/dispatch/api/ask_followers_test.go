@@ -53,10 +53,10 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 		{"ask-v2-unfollow", http.MethodDelete, "/api/v2/asks/" + askID + "/followers/" + sessionB, "ask.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
 		{"thread-follow", http.MethodPut, "/api/v1/comments/" + commentID + "/followers/" + sessionB, "thread.follower_added", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
 		{"thread-unfollow", http.MethodDelete, "/api/v1/comments/" + commentID + "/followers/" + sessionB, "thread.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
-		{"issue-v1-unsubscribe", http.MethodDelete, "/api/v1/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.removed", "OAUTH_SCOPE_REQUIRED", http.StatusNoContent},
-		{"issue-v2-unsubscribe", http.MethodDelete, "/api/v2/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.removed", "OAUTH_SCOPE_REQUIRED", http.StatusNoContent},
-		{"document-v1-unsubscribe", http.MethodDelete, "/api/v1/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.removed", "OAUTH_SCOPE_REQUIRED", http.StatusNoContent},
-		{"document-v2-unsubscribe", http.MethodDelete, "/api/v2/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.removed", "OAUTH_SCOPE_REQUIRED", http.StatusNoContent},
+		{"issue-v1-unsubscribe", http.MethodDelete, "/api/v1/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
+		{"issue-v2-unsubscribe", http.MethodDelete, "/api/v2/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
+		{"document-v1-unsubscribe", http.MethodDelete, "/api/v1/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
+		{"document-v2-unsubscribe", http.MethodDelete, "/api/v2/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			listener.mu.Lock()

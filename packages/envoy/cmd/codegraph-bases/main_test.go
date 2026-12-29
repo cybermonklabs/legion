@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"maps"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -118,5 +121,37 @@ func TestGuardChecksBothTestMarkers(t *testing.T) {
 				t.Fatalf("test pair guard: %v (%d marker reads)", err, got)
 			}
 		})
+	}
+}
+
+func TestSourcesPrintBindsTheConfiguredPair(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/v1/sources.json") {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		requests.Add(1)
+		w.Header().Set("X-Goog-Generation", "1")
+		_, _ = io.WriteString(w, `{"revision":15,"sources":[{"repo":"github.com/example/widget","repositoryId":123456789,"defaultBranch":"main"}]}`)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+	var output bytes.Buffer
+	args := []string{"sources", "--print", "--buckets", "west=example-bases-test,central=example-bases-test-central"}
+	if err := run(t.Context(), args, &output, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Revision int64             `json:"revision"`
+		Buckets  map[string]string `json:"buckets"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"west": "example-bases-test", "central": "example-bases-test-central"}
+	if got := requests.Load(); got < 1 || result.Revision != 15 || !maps.Equal(result.Buckets, want) {
+		t.Fatalf("sources --print returned %s after %d storage reads, want revision 15 for %v", &output, got, want)
 	}
 }

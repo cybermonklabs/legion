@@ -28,6 +28,8 @@ import (
 const (
 	objectTestBucket          = "example-bases"
 	objectTestRepo            = "github.com/example/widget"
+	objectTestRepositoryID    = 123456789
+	objectTestPodUID          = "660f80d4-3795-42da-8831-93813afc462f"
 	objectTestGeneration      = "00000000-0000-4000-8000-000000000001"
 	objectTestOtherGeneration = "00000000-0000-4000-8000-000000000002"
 	objectTestCommit          = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -265,7 +267,7 @@ func TestCheckEntryReadsOnlyNamedObjectMetadata(t *testing.T) {
 			if scenario == "wrong length" {
 				fixture.entry.Database.Size++
 			}
-			err := store.CheckEntry(t.Context(), objectTestBucket, objectTestRepo, fixture.engine.Hash, fixture.entry)
+			err := store.CheckEntry(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, fixture.entry)
 			if (err == nil) != (scenario == "older version") || (scenario == "missing version" && !errors.Is(err, storage.ErrObjectNotExist)) {
 				t.Fatalf("CheckEntry: %v", err)
 			}
@@ -286,21 +288,22 @@ func TestReadIndexAndRunResultUseV1Names(t *testing.T) {
 	if err := json.Unmarshal(readObjectGolden(t, "index"), &wantIndex); err != nil {
 		t.Fatal(err)
 	}
-	indexName := "v1/" + objectTestRepo + "/engines/" + wantIndex.Engine.Hash + "/index.json"
+	indexName := objectTestIndexName()
 	wantGeneration := fake.put(indexName, readObjectGolden(t, "index"))
-	index, generation, err := store.ReadIndex(context.Background(), objectTestBucket, objectTestRepo, wantIndex.Engine.Hash)
+	index, generation, err := store.ReadIndex(context.Background(), objectTestBucket, objectTestRepo, objectTestRepositoryID, wantIndex.Engine.Hash)
 	if err != nil || generation != wantGeneration || len(index.Entries) != 2 || len(index.Retired) != 1 {
 		t.Fatalf("ReadIndex: index=%+v generation=%d err=%v", index, generation, err)
 	}
-	const job = "cgb-update-example"
-	readName := "runs/v1/" + objectTestRepo + "/" + wantIndex.Engine.Hash + "/" + job + ".json"
-	_, err = store.ReadRunResult(t.Context(), objectTestBucket, objectTestRepo, wantIndex.Engine.Hash, job)
+	const job = "cgb-update-7f3a9c"
+	readName := "runs/v1/" + objectTestRepo + "/repositories/123456789/" + wantIndex.Engine.Hash + "/" + job + "/" + objectTestPodUID + ".json"
+	_, err = store.ReadRunResult(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, wantIndex.Engine.Hash, job, objectTestPodUID)
 	if !errors.Is(err, storage.ErrObjectNotExist) {
 		t.Fatalf("missing run result: %v", err)
 	}
 	fake.put(readName, readObjectGolden(t, "run-result"))
-	result, err := store.ReadRunResult(t.Context(), objectTestBucket, objectTestRepo, wantIndex.Engine.Hash, job)
-	if err != nil || result.Job != job || result.Outcome != "" || result.Buckets["region-west"].Result != "ok" || result.Parent == nil || len(result.Phases) != 1 {
+	result, err := store.ReadRunResult(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, wantIndex.Engine.Hash, job, objectTestPodUID)
+	if err != nil || result.Job != job || result.PodUID != objectTestPodUID || result.Generation != "0b6f4c1e-2d0a-4f7e-9a51-3c8e7d2b9f10" ||
+		result.Outcome != "" || result.Buckets["us-west1"].Result != "ok" || result.Parent == nil || len(result.Phases) != 1 {
 		t.Fatalf("ReadRunResult: %+v, %v", result, err)
 	}
 }
@@ -308,24 +311,22 @@ func TestReadIndexAndRunResultUseV1Names(t *testing.T) {
 func TestRunResultFetchProbeRecordsWholeJobFailure(t *testing.T) {
 	fake, store := newObjectTestStore(t)
 	const job = "cgb-probe-example"
-	if err := store.WriteRunResult(t.Context(), objectTestBucket, objectTestRepo, "fetch-probe", RunResult{
-		Job: job, Attempt: 1, Outcome: "source", Reason: "checkout failed",
+	if err := store.WriteRunResult(t.Context(), objectTestBucket, objectTestRepo, objectTestEngineHash, RunResult{
+		RepositoryID: objectTestRepositoryID, Job: job, Attempt: 1, PodUID: objectTestPodUID,
+		Generation: objectTestGeneration, Outcome: "source", Reason: "checkout failed",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := store.ReadRunResult(t.Context(), objectTestBucket, objectTestRepo, "fetch-probe", job)
+	got, err := store.ReadRunResult(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash, job, objectTestPodUID)
 	if err != nil || got.Outcome != "source" || got.Reason != "checkout failed" || got.Parent != nil || got.Buckets == nil {
 		t.Fatalf("ReadRunResult = %+v, %v", got, err)
 	}
-	name := "runs/v1/" + objectTestRepo + "/fetch-probe/" + job + ".json"
-	want := []storageTestRequest{{"media", name, ""}, {"upload", name, "0"}, {"media", name, ""}}
+	name := "runs/v1/" + objectTestRepo + "/repositories/123456789/" + objectTestEngineHash + "/" + job + "/" + objectTestPodUID + ".json"
+	want := []storageTestRequest{{"upload", name, "0"}, {"media", name, ""}}
 	if got := fake.history(); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("Cloud Storage requests = %v, want %v", got, want)
 	}
-	if _, err := IndexObjectName(objectTestRepo, "fetch-probe"); err == nil {
-		t.Fatal("fetch-probe was accepted as an index engine hash")
-	}
-	if _, err := ParseTraceObjectName(objectTestRepo, "fetch-probe", job); err == nil {
-		t.Fatal("fetch-probe was accepted as a parse-trace engine hash")
+	if _, err := RunResultObjectName(objectTestRepo, objectTestRepositoryID, "fetch-probe", job, objectTestPodUID); err == nil {
+		t.Fatal("fetch-probe was accepted in place of the test chain engine hash")
 	}
 }

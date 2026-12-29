@@ -45,7 +45,7 @@ func seedPrepareContractBase(t *testing.T, fake *objectTestServer, engine prepar
 	t.Helper()
 	generation := fmt.Sprintf("00000000-0000-4000-8000-%012d", sequence)
 	manifest, err := json.Marshal(Manifest{
-		Repo: objectTestRepo, Generation: generation, Commit: rev.commit, Tree: rev.tree, Engine: engine.manifest, Files: rev.files,
+		Repo: objectTestRepo, RepositoryID: objectTestRepositoryID, Generation: generation, Commit: rev.commit, Tree: rev.tree, Engine: engine.manifest, Files: rev.files,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -58,16 +58,17 @@ func seedPrepareContractBase(t *testing.T, fake *objectTestServer, engine prepar
 	if err := encoder.Close(); err != nil {
 		t.Fatal(err)
 	}
-	prefix := "v1/" + objectTestRepo + "/engines/" + engine.index.Hash + "/generations/" + generation + "/"
+	prefix := "v1/" + objectTestRepo + "/repositories/123456789/engines/" + engine.index.Hash + "/generations/" + generation + "/"
 	put := func(leaf string, body []byte) ObjectRef {
 		name := prefix + leaf
 		digest := objectTestDigest(body)
 		return ObjectRef{Object: name, ObjectGeneration: fake.put(name, body), Size: digest.Size, SHA256: digest.SHA256}
 	}
+	created := time.Unix(1_700_000_000+sequence, 0).UTC()
 	return objectTestGenerationFixture{
 		entry: Entry{
-			Generation: generation, Commit: rev.commit, Tree: rev.tree,
-			Created: time.Unix(1_700_000_000+sequence, 0).UTC(), Run: fmt.Sprintf("fixture-%d", sequence), RunSequence: sequence, Kind: "full",
+			RepositoryID: objectTestRepositoryID, Generation: generation, Commit: rev.commit, Tree: rev.tree,
+			Created: created, PublishedAt: created.Add(time.Minute), Run: fmt.Sprintf("fixture-%d", sequence), RunSequence: sequence, Kind: "full",
 			Manifest: put("manifest.json", manifest), Database: put("codegraph.db.zst", compressed), Raw: objectTestDigest(raw),
 		},
 		engine: engine.index, manifest: manifest, raw: raw, compressed: compressed,
@@ -75,7 +76,7 @@ func seedPrepareContractBase(t *testing.T, fake *objectTestServer, engine prepar
 }
 
 func prepareContractIndexName(engine string) string {
-	return "v1/" + objectTestRepo + "/engines/" + engine + "/index.json"
+	return "v1/" + objectTestRepo + "/repositories/123456789/engines/" + engine + "/index.json"
 }
 
 func prepareContractGit(t *testing.T, checkout string, args ...string) string {
@@ -124,7 +125,7 @@ func prepareContractRepo(c Consumer, engine string) string {
 
 func prepareContractRun(t *testing.T, c Consumer, checkout string, fixture objectTestGenerationFixture, downloaded int64) {
 	t.Helper()
-	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, fixture.engine.Hash, []string{objectTestBucket})
+	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, []string{objectTestBucket})
 	if err != nil || result.Generation != fixture.entry.Generation || result.Store != filepath.Join(c.Root, fixture.engine.Hash) || result.DownloadedBytes != downloaded {
 		t.Fatalf("prepare returned %+v, %v, want generation %s and %d downloaded bytes", result, err, fixture.entry.Generation, downloaded)
 	}
@@ -241,6 +242,38 @@ func TestPrepareTriesAllInvalidCandidatesBeforeInstallingGoodBase(t *testing.T) 
 	assertPrepareContractNoStaging(t, repoDir)
 }
 
+func TestPrepareTriesOtherBucketCopyWhenDownloadFails(t *testing.T) {
+	primary, objects := newObjectTestStore(t)
+	const otherBucket = "example-bases-other"
+	fallback := publicationTimestampBucket(t, primary, otherBucket)
+	checkout, rev := prepareContractCheckout(t)
+	engine := prepareContractIdentity(1000)
+	bad := seedPrepareContractBase(t, primary, engine, 1, rev, []byte("primary graph"))
+	good := seedPrepareContractBase(t, fallback, engine, 1, rev, []byte("fallback graph"))
+	bad.entry.Raw.SHA256 = strings.Repeat("0", 64)
+	key := prepareContractIndexName(engine.index.Hash)
+	primary.putJSON(key, Index{Engine: engine.index, Entries: []Entry{bad.entry}})
+	fallback.putJSON(key, Index{Engine: engine.index, Entries: []Entry{good.entry}})
+	c := prepareContractConsumer(t, objects)
+	c.Buckets["other"] = otherBucket
+	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, []string{objectTestBucket, otherBucket})
+	if err != nil || result.Generation != good.entry.Generation {
+		t.Fatalf("prepare = %+v, %v, want the other bucket's copy of %s", result, err, good.entry.Generation)
+	}
+	if !slices.ContainsFunc(primary.history(), func(req storageTestRequest) bool {
+		return req.kind == "media" && req.name == bad.entry.Database.Object
+	}) {
+		t.Fatal("prepare did not try the regional copy first on the timestamp tie")
+	}
+	dir := filepath.Join(result.Store, objectTestRepo, "bases", result.Generation)
+	if raw, err := os.ReadFile(filepath.Join(dir, "codegraph.db")); err != nil || !bytes.Equal(good.raw, raw) {
+		t.Fatalf("installed database = %q, %v, want %q", raw, err, good.raw)
+	}
+	if bucket, err := os.ReadFile(filepath.Join(dir, "source-bucket")); err != nil || string(bucket) != otherBucket+"\n" {
+		t.Fatalf("installed supplying bucket = %q, %v, want %s", bucket, err, otherBucket)
+	}
+}
+
 func TestPrepareRanksRealGitCheckouts(t *testing.T) {
 	fake, objects := newObjectTestStore(t)
 	checkout, root := prepareContractCheckout(t)
@@ -330,6 +363,7 @@ func TestPrepareDoesNotInstallPreviouslyAbsentGenerationTombstonedByMarks(t *tes
 		t.Fatal(err)
 	}
 	fake.putJSON(indexName, Index{Engine: engine.index, Withdrawn: []string{fixture.entry.Generation}})
+	fake.put(SourcesObjectName, []byte(`{"revision":1,"sources":[{"repo":"github.com/example/widget","repositoryId":123456789,"defaultBranch":"main"}]}`))
 	lifecycleExists(t, base, false)
 	if err := c.Marks(t.Context()); err != nil {
 		t.Fatal(err)
@@ -338,7 +372,7 @@ func TestPrepareDoesNotInstallPreviouslyAbsentGenerationTombstonedByMarks(t *tes
 	lifecycleExists(t, tombstone, true)
 	fake.putJSON(indexName, unmarked)
 	start := len(fake.history())
-	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, engine.index.Hash, []string{objectTestBucket})
+	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, []string{objectTestBucket})
 	if !errors.Is(err, ErrBaseMissing) || result.Generation != "" {
 		t.Fatalf("after marks, prepare returned %+v, %v, want base-missing", result, err)
 	}
@@ -393,7 +427,7 @@ func TestPrepareConcurrentEnginesShareFetchLockAndCountSlots(t *testing.T) {
 	if err := os.MkdirAll(localDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := objects.Download(t.Context(), objectTestBucket, objectTestRepo, two.index.Hash, local.entry, localDir); err != nil {
+	if _, err := objects.Download(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, two.index.Hash, local.entry, localDir); err != nil {
 		t.Fatal(err)
 	}
 	lifecycleFlock(t, filepath.Join(localDir, "lease"), unix.LOCK_SH)
@@ -405,7 +439,7 @@ func TestPrepareConcurrentEnginesShareFetchLockAndCountSlots(t *testing.T) {
 	}
 	first := make(chan outcome, 1)
 	go func() {
-		result, err := c.prepareRepo(ctx, checkout, objectTestRepo, one.index.Hash, []string{objectTestBucket})
+		result, err := c.prepareRepo(ctx, checkout, objectTestRepo, objectTestRepositoryID, one.index.Hash, []string{objectTestBucket})
 		first <- outcome{result, err}
 	}()
 	select {
@@ -420,6 +454,10 @@ func TestPrepareConcurrentEnginesShareFetchLockAndCountSlots(t *testing.T) {
 	if err != nil || strings.TrimSpace(string(stageSize)) != "10" {
 		t.Fatalf("staged size = %q, want 10: %v", stageSize, err)
 	}
+	receipt, err := readJSONFile[Entry](filepath.Join(stage, "selection.json"))
+	if err != nil || receipt.RepositoryID != objectTestRepositoryID || !receipt.PublishedAt.Equal(stageCandidate.entry.PublishedAt) {
+		t.Fatalf("staged receipt = %+v, %v, want the source ID and index publication time", receipt, err)
+	}
 	lifecycleExists(t, filepath.Join(stage, "recovery"), false)
 	if db, err := os.Stat(filepath.Join(localDir, "codegraph.db")); err != nil || db.Size() != 100 || remote.entry.Raw.Size != 10 {
 		t.Fatalf("want a 100-byte held base, a 10-byte stage and a 10-byte candidate, got %v, %v, %d bytes", db, err, remote.entry.Raw.Size)
@@ -430,7 +468,7 @@ func TestPrepareConcurrentEnginesShareFetchLockAndCountSlots(t *testing.T) {
 	}
 	_ = unix.Close(fd)
 
-	second, err := c.prepareRepo(ctx, otherCheckout, objectTestRepo, two.index.Hash, []string{objectTestBucket})
+	second, err := c.prepareRepo(ctx, otherCheckout, objectTestRepo, objectTestRepositoryID, two.index.Hash, []string{objectTestBucket})
 	if err != nil || second.Generation != local.entry.Generation || second.Store != filepath.Join(c.Root, two.index.Hash) || second.DownloadedBytes != 0 {
 		t.Errorf("second prepare returned %+v, %v with two slots occupied and 120 of 200 bytes needed, want local generation %s", second, err, local.entry.Generation)
 	}
@@ -486,7 +524,7 @@ func TestPrepareContinuesAfterOrdinaryStageFails(t *testing.T) {
 				if err := os.MkdirAll(base, 0700); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := objects.Download(t.Context(), objectTestBucket, objectTestRepo, engine.index.Hash, fallback.entry, base); err != nil {
+				if _, err := objects.Download(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.index.Hash, fallback.entry, base); err != nil {
 					t.Fatal(err)
 				}
 				lifecycleFlock(t, filepath.Join(base, "lease"), unix.LOCK_SH)
@@ -535,7 +573,7 @@ func TestPrepareContinuesAfterOrdinaryStageFails(t *testing.T) {
 			consumers.Go(func() {
 				defer ownerLock.Close()
 				best := candidate{id: remote.entry.Generation, entry: remote.entry, bucket: objectTestBucket}
-				prepared, resume, err := c.tryRemote(ctx, checkout, objectTestRepo, engine.index.Hash, best, candidate{}, ownerLock)
+				prepared, resume, err := c.tryRemote(ctx, checkout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, best, candidate{}, ownerLock)
 				owner <- outcome{prepared, resume, err}
 			})
 			select {
@@ -548,7 +586,7 @@ func TestPrepareContinuesAfterOrdinaryStageFails(t *testing.T) {
 			stage := filepath.Join(repoDir, "staging", remote.entry.Generation)
 			lifecycleExists(t, filepath.Join(stage, "recovery"), false)
 			consumers.Go(func() {
-				prepared, err := c.prepareRepo(ctx, otherCheckout, objectTestRepo, engine.index.Hash, []string{objectTestBucket})
+				prepared, err := c.prepareRepo(ctx, otherCheckout, objectTestRepo, objectTestRepositoryID, engine.index.Hash, []string{objectTestBucket})
 				waiter <- outcome{prepared: prepared, err: err}
 			})
 			select {

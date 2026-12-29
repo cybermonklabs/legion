@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -100,6 +102,12 @@ func (c Consumer) Engine(ctx context.Context) (EngineID, error) {
 }
 
 func (c Consumer) bucketOrder(ctx context.Context) []string {
+	if len(c.Buckets) <= 1 {
+		for _, bucket := range c.Buckets {
+			return []string{bucket}
+		}
+		return nil
+	}
 	var order []string
 	zoneCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -124,16 +132,22 @@ func (c Consumer) bucketOrder(ctx context.Context) []string {
 }
 
 type sharedConfig struct {
-	Store        string   `json:"store"`
-	Repositories []Source `json:"repositories"`
-	ListRevision int64    `json:"listRevision"`
+	Store        string     `json:"store"`
+	Repositories []Source   `json:"repositories"`
+	ListRevision int64      `json:"listRevision"`
+	Buckets      BucketPair `json:"buckets"`
+}
+
+type imageSources struct {
+	Sources
+	Buckets BucketPair `json:"buckets"`
 }
 
 // Sources reads the regional list and optionally writes the shared configuration.
 func (c Consumer) Sources(ctx context.Context, printOnly bool) (Sources, error) {
 	order := c.bucketOrder(ctx)
 	if printOnly {
-		sources, _, err := c.readSources(ctx, order)
+		sources, err := c.readSources(ctx, order)
 		return sources, err
 	}
 	identity, err := c.Engine(ctx)
@@ -143,61 +157,87 @@ func (c Consumer) Sources(ctx context.Context, printOnly bool) (Sources, error) 
 	return c.refreshSources(ctx, identity.Hash, order)
 }
 
-func (c Consumer) readSources(ctx context.Context, order []string) (Sources, bool, error) {
+func (c Consumer) readSources(ctx context.Context, order []string) (Sources, error) {
 	var failures []error
-	for i, bucket := range order {
+	for _, bucket := range order {
 		sources, _, err := c.Objects.ReadSources(ctx, bucket)
 		if err == nil {
-			return sources, i == 0, nil
+			return sources, nil
 		}
 		failures = append(failures, fmt.Errorf("%s: %w", bucket, err))
 	}
-	return Sources{}, false, fmt.Errorf("read sources: %w", errors.Join(failures...))
+	return Sources{}, fmt.Errorf("read sources: %w", errors.Join(failures...))
 }
 
 func (c Consumer) refreshSources(ctx context.Context, engine string, order []string) (Sources, error) {
+	fetched, readErr := c.readSources(ctx, order)
 	lock, err := lockFile(ctx, filepath.Join(c.Root, "sources.lock"))
 	if err != nil {
 		return Sources{}, err
 	}
 	defer lock.Close()
-	sources, primary, readErr := c.readSources(ctx, order)
 	filename := filepath.Join(c.Root, "shared.json")
-	held, heldErr := c.heldSources()
-	if readErr != nil && heldErr != nil {
+	installed, store := c.installedSources()
+	sources, conflict := latestSources(installed, c.imageSources(), fetched)
+	if conflict != nil {
+		return installed, conflict
+	}
+	if sources.Sources == nil {
 		return Sources{}, readErr
 	}
-	if !primary && heldErr == nil && (readErr != nil || held.Revision > sources.Revision) {
-		sources = held
-	}
-	if primary && heldErr == nil && held.Revision > sources.Revision {
-		if err := writeJSONFile(filepath.Join(c.Root, "last-sources.json"), held); err != nil {
-			return Sources{}, err
+	engineStore := filepath.Join(c.Root, engine)
+	if sources.Revision != installed.Revision || installed.Sources == nil || store != engineStore {
+		config := sharedConfig{Store: engineStore, Repositories: sources.Sources, ListRevision: sources.Revision, Buckets: c.Buckets}
+		if err := writeJSONFile(filename, config); err != nil {
+			return Sources{}, fmt.Errorf("write shared configuration: %w", err)
 		}
-	}
-	config := sharedConfig{Store: filepath.Join(c.Root, engine), Repositories: sources.Sources, ListRevision: sources.Revision}
-	if err := writeJSONFile(filename, config); err != nil {
-		return Sources{}, fmt.Errorf("write shared configuration: %w", err)
 	}
 	return sources, readErr
 }
 
-func (c Consumer) heldSources() (Sources, error) {
-	paths := []string{filepath.Join(c.Root, "last-sources.json")}
-	image := os.Getenv("CODEGRAPH_BASES_IMAGE_LIST")
-	if image == "" {
-		image = "/etc/codegraph-bases/sources.json"
+func (c Consumer) installedSources() (Sources, string) {
+	config, err := readJSONFile[sharedConfig](filepath.Join(c.Root, "shared.json"))
+	list := Sources{Sources: config.Repositories, Revision: config.ListRevision}
+	if err != nil || !maps.Equal(config.Buckets, c.Buckets) || config.Buckets == nil || validateSources(list) != nil {
+		return Sources{}, ""
 	}
-	paths = append(paths, image)
-	config, readErr := readJSONFile[sharedConfig](filepath.Join(c.Root, "shared.json"))
-	result := Sources{Sources: config.Repositories, Revision: config.ListRevision}
-	for _, filename := range paths {
-		list, err := readJSONFile[Sources](filename)
-		if err == nil && (readErr != nil || list.Revision > result.Revision) {
-			result, readErr = list, nil
+	return list, config.Store
+}
+
+func (c Consumer) imageSources() Sources {
+	filename := os.Getenv("CODEGRAPH_BASES_IMAGE_LIST")
+	if filename == "" {
+		filename = "/etc/codegraph-bases/sources.json"
+	}
+	image, err := readJSONFile[imageSources](filename)
+	if err != nil || !maps.Equal(image.Buckets, c.Buckets) || image.Buckets == nil || validateSources(image.Sources) != nil {
+		return Sources{}
+	}
+	return image.Sources
+}
+
+func latestSources(lists ...Sources) (Sources, error) {
+	var newest Sources
+	var conflict error
+	for _, list := range lists {
+		if list.Sources == nil {
+			continue
+		}
+		if newest.Sources == nil || list.Revision > newest.Revision {
+			newest, conflict = list, nil
+		} else if list.Revision == newest.Revision && !slices.Equal(list.Sources, newest.Sources) {
+			conflict = fmt.Errorf("conflicting source lists at revision %d", list.Revision)
 		}
 	}
-	return result, readErr
+	return newest, conflict
+}
+
+func sourceByRepo(sources Sources, repo string) (Source, bool) {
+	i := slices.IndexFunc(sources.Sources, func(source Source) bool { return source.Repo == repo })
+	if i < 0 {
+		return Source{}, false
+	}
+	return sources.Sources[i], true
 }
 
 func readJSONFile[T any](filename string) (T, error) {

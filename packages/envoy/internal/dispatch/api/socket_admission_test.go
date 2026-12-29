@@ -43,8 +43,13 @@ func (c *statementCounter) record(statements ...sentStatement) {
 	c.sent = append(c.sent, statements...)
 }
 
+type statementCounterHookKey struct{}
+
 func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	c.record(sentStatement{sql: data.SQL, args: data.Args})
+	if hook, ok := ctx.Value(statementCounterHookKey{}).(func(pgx.TraceQueryStartData)); ok {
+		hook(data)
+	}
 	return ctx
 }
 

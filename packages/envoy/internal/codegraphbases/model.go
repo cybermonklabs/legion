@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,6 +29,7 @@ type Sources struct {
 
 // Source identifies a repository and its default branch.
 type Source struct {
+	RepositoryID  int64  `json:"repositoryId"`
 	Repo          string `json:"repo"`
 	DefaultBranch string `json:"defaultBranch"`
 }
@@ -43,16 +45,19 @@ type Index struct {
 // RetiredEntry records when a generation left a bucket's index.
 type RetiredEntry struct {
 	Generation string    `json:"generation"`
+	RunSequence int64     `json:"runSequence"`
 	LeftAt     time.Time `json:"leftAt"`
 }
 
 // Entry locates one sealed base and the object versions that contain it.
 type Entry struct {
+	RepositoryID int64     `json:"repositoryId"`
 	Generation  string    `json:"generation"`
 	Parent      *string   `json:"parent"`
 	Commit      string    `json:"commit"`
 	Tree        string    `json:"tree"`
 	Created     time.Time `json:"created"`
+	PublishedAt time.Time `json:"publishedAt"`
 	Run         string    `json:"run"`
 	RunSequence int64     `json:"runSequence"`
 	Kind        string    `json:"kind"`
@@ -79,11 +84,13 @@ type Digest struct {
 // Manifest reads the identity and tracked file data from an engine-owned manifest.
 type Manifest struct {
 	Repo       string          `json:"repo"`
+	RepositoryID int64         `json:"repositoryId"`
 	Generation string          `json:"generation"`
 	Parent     *string         `json:"parent"`
 	Commit     string          `json:"commit"`
 	Tree       string          `json:"tree"`
 	Engine     json.RawMessage `json:"engine"`
+	ResolutionInputs json.RawMessage `json:"resolutionInputs"`
 	Files      []ManifestFile  `json:"files"`
 }
 
@@ -93,14 +100,16 @@ type ManifestFile struct {
 	Blob *string `json:"blob"`
 }
 
-// RunResult records a single builder Job's results, including whole-Job failures.
+// RunResult records one pod's contribution to a builder attempt.
 type RunResult struct {
+	RepositoryID             int64                   `json:"repositoryId"`
 	Job                      string                  `json:"job"`
 	Attempt                  int                     `json:"attempt"`
 	Cluster                  string                  `json:"cluster"`
 	KubernetesServiceAccount string                  `json:"kubernetesServiceAccount"`
 	GoogleAccount            string                  `json:"googleAccount"`
-	Pods                     []string                `json:"pods"`
+	PodUID                   string                  `json:"podUID"`
+	Generation               string                  `json:"generation"`
 	Parent                   *RunParent              `json:"parent"`
 	Buckets                  map[string]BucketResult `json:"buckets"`
 	Outcome                  string                  `json:"outcome,omitempty"`
@@ -150,14 +159,18 @@ func ValidRepo(s string) bool {
 	return repoPattern.MatchString(s) && !strings.Contains(s+"/", "/./") && !strings.Contains(s+"/", "/../")
 }
 
+func validRepositoryID(id int64) bool {
+	return id > 0 && id <= 1<<53-1
+}
+
 // EntryWithdrawn reports withdrawal by either mark because buckets can list different entries.
 func EntryWithdrawn(index Index, entry Entry) bool {
 	return entry.Withdrawn || slices.Contains(index.Withdrawn, entry.Generation)
 }
 
 // IndexObjectName returns the v1 index name for a validated repository and engine.
-func IndexObjectName(repo, engineHash string) (string, error) {
-	prefix, err := engineObjectPrefix(repo, engineHash)
+func IndexObjectName(repo string, repositoryID int64, engineHash string) (string, error) {
+	prefix, err := engineObjectPrefix(repo, repositoryID, engineHash)
 	if err != nil {
 		return "", err
 	}
@@ -165,8 +178,8 @@ func IndexObjectName(repo, engineHash string) (string, error) {
 }
 
 // GenerationsPrefix returns the v1 object prefix for all generations of a chain.
-func GenerationsPrefix(repo, engineHash string) (string, error) {
-	prefix, err := engineObjectPrefix(repo, engineHash)
+func GenerationsPrefix(repo string, repositoryID int64, engineHash string) (string, error) {
+	prefix, err := engineObjectPrefix(repo, repositoryID, engineHash)
 	if err != nil {
 		return "", err
 	}
@@ -174,8 +187,8 @@ func GenerationsPrefix(repo, engineHash string) (string, error) {
 }
 
 // GenerationPrefix returns the v1 object prefix for a generation, including the final slash.
-func GenerationPrefix(repo, engineHash, generation string) (string, error) {
-	prefix, err := GenerationsPrefix(repo, engineHash)
+func GenerationPrefix(repo string, repositoryID int64, engineHash, generation string) (string, error) {
+	prefix, err := GenerationsPrefix(repo, repositoryID, engineHash)
 	if err != nil {
 		return "", err
 	}
@@ -185,44 +198,85 @@ func GenerationPrefix(repo, engineHash, generation string) (string, error) {
 	return prefix + generation + "/", nil
 }
 
-func engineObjectPrefix(repo, engineHash string) (string, error) {
-	if err := validateObjectChain(repo, engineHash); err != nil {
+// RepositoryObjectPrefix returns the versioned prefix for a verified repository.
+func RepositoryObjectPrefix(area, repo string, repositoryID int64) (string, error) {
+	if !ValidRepo(repo) || !validRepositoryID(repositoryID) {
+		return "", fmt.Errorf("invalid repository identity %q/%d", repo, repositoryID)
+	}
+	switch area {
+	case "":
+	case "runs", "harness":
+		area += "/"
+	default:
+		return "", fmt.Errorf("invalid repository object area %q", area)
+	}
+	return area + "v1/" + repo + "/repositories/" + strconv.FormatInt(repositoryID, 10) + "/", nil
+}
+
+func engineObjectPrefix(repo string, repositoryID int64, engineHash string) (string, error) {
+	prefix, err := RepositoryObjectPrefix("", repo, repositoryID)
+	if err != nil {
 		return "", err
 	}
-	return "v1/" + repo + "/engines/" + engineHash + "/", nil
+	if !ValidEngineHash(engineHash) {
+		return "", fmt.Errorf("invalid engine hash %q", engineHash)
+	}
+	return prefix + "engines/" + engineHash + "/", nil
 }
 
-func validateObjectChain(repo, engineHash string) error {
-	if !ValidRepo(repo) {
-		return fmt.Errorf("invalid repository %q", repo)
+// RunResultObjectName returns the terminal receipt key for one pod.
+func RunResultObjectName(repo string, repositoryID int64, engineHash, job, podUID string) (string, error) {
+	return podObjectName(repo, repositoryID, engineHash, job, podUID, ".json")
+}
+
+// ParseTraceObjectName returns the compressed parse trace key for one pod.
+func ParseTraceObjectName(repo string, repositoryID int64, engineHash, job, podUID string) (string, error) {
+	return podObjectName(repo, repositoryID, engineHash, job, podUID, ".parse-trace.zst")
+}
+
+// PhaseReceiptObjectName returns the numbered phase receipt key for one pod.
+func PhaseReceiptObjectName(repo string, repositoryID int64, engineHash, job, podUID string, sequence int) (string, error) {
+	if sequence <= 0 {
+		return "", fmt.Errorf("invalid phase sequence %d", sequence)
+	}
+	return podObjectName(repo, repositoryID, engineHash, job, podUID, ".phase-"+strconv.Itoa(sequence)+".json")
+}
+
+// MeasurementsObjectName returns the acceptance measurements key for one generation.
+func MeasurementsObjectName(repo string, repositoryID int64, engineHash, job, generation string) (string, error) {
+	prefix, err := runJobPrefix(repo, repositoryID, engineHash, job)
+	if err != nil {
+		return "", err
+	}
+	if !ValidGeneration(generation) {
+		return "", fmt.Errorf("invalid base generation %q", generation)
+	}
+	return prefix + "." + generation + ".measurements.json", nil
+}
+
+func podObjectName(repo string, repositoryID int64, engineHash, job, podUID, suffix string) (string, error) {
+	prefix, err := runJobPrefix(repo, repositoryID, engineHash, job)
+	if err != nil {
+		return "", err
+	}
+	if !ValidGeneration(podUID) {
+		return "", fmt.Errorf("invalid pod UID %q", podUID)
+	}
+	return prefix + "/" + podUID + suffix, nil
+}
+
+func runJobPrefix(repo string, repositoryID int64, engineHash, job string) (string, error) {
+	prefix, err := RepositoryObjectPrefix("runs", repo, repositoryID)
+	if err != nil {
+		return "", err
 	}
 	if !ValidEngineHash(engineHash) {
-		return fmt.Errorf("invalid engine hash %q", engineHash)
-	}
-	return nil
-}
-
-// RunResultObjectName returns the v1 result object name for a builder Job.
-func RunResultObjectName(repo, engineHash, job string) (string, error) {
-	return runObjectName(repo, engineHash, job, ".json")
-}
-
-// ParseTraceObjectName returns the v1 compressed parse trace object name for a builder Job.
-func ParseTraceObjectName(repo, engineHash, job string) (string, error) {
-	return runObjectName(repo, engineHash, job, ".parse-trace.zst")
-}
-
-func runObjectName(repo, engineHash, job, suffix string) (string, error) {
-	if !ValidRepo(repo) {
-		return "", fmt.Errorf("invalid repository %q", repo)
-	}
-	if !ValidEngineHash(engineHash) && (engineHash != "fetch-probe" || suffix != ".json") {
 		return "", fmt.Errorf("invalid run engine hash %q", engineHash)
 	}
 	if !jobPattern.MatchString(job) {
 		return "", fmt.Errorf("invalid Job name %q", job)
 	}
-	return "runs/v1/" + repo + "/" + engineHash + "/" + job + suffix, nil
+	return prefix + engineHash + "/" + job, nil
 }
 
 // ManifestEngineHash hashes compact engine JSON while preserving the engine's property order.
@@ -239,7 +293,8 @@ func ManifestEngineHash(engine json.RawMessage) (string, error) {
 }
 
 func matchManifest(manifest Manifest, repo, engineHash string, entry Entry) error {
-	if manifest.Repo != repo || manifest.Generation != entry.Generation || manifest.Commit != entry.Commit || manifest.Tree != entry.Tree {
+	if manifest.Repo != repo || !validRepositoryID(manifest.RepositoryID) || manifest.RepositoryID != entry.RepositoryID ||
+		manifest.Generation != entry.Generation || manifest.Commit != entry.Commit || manifest.Tree != entry.Tree {
 		return fmt.Errorf("manifest identity does not match index entry for %s/%s", repo, entry.Generation)
 	}
 	if (manifest.Parent == nil) != (entry.Parent == nil) || (manifest.Parent != nil && *manifest.Parent != *entry.Parent) {

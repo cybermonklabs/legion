@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"os"
@@ -33,12 +34,186 @@ func initConsumerGitFixture(t *testing.T, checkout string) {
 	}
 }
 
+func TestRefreshSourcesKeepsNewerRevisionWhenOldReadFinishesLate(t *testing.T) {
+	fake, objects := newObjectTestStore(t)
+	const sourcePath = "/storage/v1/b/example-bases/o/v1/sources.json"
+	fetched, release := make(chan struct{}), make(chan struct{})
+	var requests atomic.Int32
+	fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != sourcePath {
+			return false
+		}
+		switch requests.Add(1) {
+		case 1:
+			close(fetched)
+			select {
+			case <-release:
+				w.Header().Set("X-Goog-Generation", "4")
+				_, _ = w.Write([]byte(`{"revision":4,"sources":[]}`))
+			case <-r.Context().Done():
+			}
+		case 2:
+			w.Header().Set("X-Goog-Generation", "5")
+			_, _ = w.Write([]byte(`{"revision":5,"sources":[{"repo":"github.com/example/widget","repositoryId":123456789,"defaultBranch":"main"}]}`))
+		default:
+			storageTestHTTPError(w, http.StatusForbidden, "source list unavailable")
+		}
+		return true
+	}
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
+	engine := prepareContractIdentity(1000)
+	c := Consumer{
+		Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"test": objectTestBucket},
+		CodeGraph: lifecycleCLI(t, fmt.Sprintf(`printf '%%s\n' '{"engine":%s,"hash":%q}'`, engine.manifest, engine.index.Hash)),
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	type outcome struct {
+		list Sources
+		err  error
+	}
+	delayed := make(chan outcome, 1)
+	go func() {
+		list, err := c.refreshSources(ctx, engine.index.Hash, []string{objectTestBucket})
+		delayed <- outcome{list, err}
+	}()
+	select {
+	case <-fetched:
+	case <-ctx.Done():
+		t.Fatal("old source read never reached fake Cloud Storage")
+	}
+	newer, err := c.refreshSources(ctx, engine.index.Hash, []string{objectTestBucket})
+	close(release)
+	if err != nil || newer.Revision != 5 {
+		t.Fatalf("newer refresh could not install revision 5 while the older read was blocked: %+v, %v", newer, err)
+	}
+	if got := <-delayed; got.err != nil || got.list.Revision != 5 {
+		t.Fatalf("delayed refresh reported %+v, want installed revision 5", got)
+	}
+	checkout, _ := prepareContractCheckout(t)
+	prepareContractGit(t, checkout, "remote", "add", "origin", "https://github.com/example/widget.git")
+	if result, err := c.Prepare(t.Context(), checkout); !errors.Is(err, ErrBaseMissing) {
+		t.Fatalf("prepare during the source outage = %+v, %v, want base-missing for the newly listed checkout", result, err)
+	}
+	config, err := readJSONFile[sharedConfig](filepath.Join(c.Root, "shared.json"))
+	if err != nil || config.ListRevision != 5 {
+		t.Fatalf("installed configuration = %+v, %v, want revision 5", config, err)
+	}
+}
+
+func TestRefreshSourcesRejectsConflictingEqualRevision(t *testing.T) {
+	fake, objects := newObjectTestStore(t)
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
+	c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"test": objectTestBucket}}
+	engine := strings.Repeat("a", 64)
+	fake.put(SourcesObjectName, []byte(`{"revision":5,"sources":[{"repo":"github.com/example/widget","repositoryId":123456789,"defaultBranch":"main"}]}`))
+	if _, err := c.refreshSources(t.Context(), engine, []string{objectTestBucket}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(c.Root, "shared.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.put(SourcesObjectName, []byte(`{"revision":5,"sources":[{"repo":"github.com/example/widget","repositoryId":123456790,"defaultBranch":"main"}]}`))
+	got, err := c.refreshSources(t.Context(), engine, []string{objectTestBucket})
+	if err == nil || got.Revision != 5 || len(got.Sources) != 1 || got.Sources[0].RepositoryID != 123456789 {
+		t.Errorf("conflicting refresh = %+v, %v, want the installed list and a conflict", got, err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("conflicting refresh changed shared.json to %s: %v", after, err)
+	}
+}
+
+func TestRefreshSourcesDoesNotCompareOrUseOtherBucketPairs(t *testing.T) {
+	fake, objects := newObjectTestStore(t)
+	root := t.TempDir()
+	engine := strings.Repeat("a", 64)
+	image := filepath.Join(t.TempDir(), "sources.json")
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", image)
+	lifecycleWrite(t, image, `{"revision":80,"sources":[],"buckets":{"test":"other-image-bucket"}}`)
+	path := filepath.Join(root, "shared.json")
+	oldConfig := `{"listRevision":90,"repositories":[],"buckets":{"test":"other-installed-bucket"}}`
+	lifecycleWrite(t, path, oldConfig)
+	c := Consumer{Root: root, Objects: objects, Buckets: BucketPair{"test": objectTestBucket}}
+	order := []string{objectTestBucket}
+	if _, err := c.refreshSources(t.Context(), engine, order); err == nil {
+		t.Fatal("refresh during an outage accepted a list for another bucket pair")
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != oldConfig {
+		t.Fatalf("refresh without a matching list changed shared.json to %s: %v", after, err)
+	}
+	fake.put(SourcesObjectName, []byte(`{"revision":1,"sources":[]}`))
+	got, err := c.refreshSources(t.Context(), engine, order)
+	if err != nil || got.Revision != 1 {
+		t.Fatalf("refresh = %+v, %v, want revision 1 from the matching pair", got, err)
+	}
+	config, err := readJSONFile[sharedConfig](path)
+	if err != nil || config.ListRevision != 1 {
+		t.Fatalf("installed configuration = %+v, %v, want revision 1", config, err)
+	}
+}
+
+func TestRefreshSourcesUsesNewerMatchingImageListDuringOutage(t *testing.T) {
+	_, objects := newObjectTestStore(t)
+	consumer := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"test": objectTestBucket}}
+	engine := strings.Repeat("a", 64)
+	path := filepath.Join(consumer.Root, "shared.json")
+	lifecycleWrite(t, path, `{"listRevision":4,"repositories":[],"buckets":{"test":"example-bases"}}`)
+	image := filepath.Join(t.TempDir(), "sources.json")
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", image)
+	lifecycleWrite(t, image, `{"revision":5,"sources":[{"repo":"github.com/example/widget","repositoryId":123456789,"defaultBranch":"main"}],"buckets":{"test":"example-bases"}}`)
+	got, err := consumer.refreshSources(t.Context(), engine, []string{objectTestBucket})
+	if err == nil || got.Revision != 5 || len(got.Sources) != 1 || got.Sources[0].RepositoryID != 123456789 {
+		t.Fatalf("refresh during outage = %+v, %v, want the newer image list and the read failure", got, err)
+	}
+	config, err := readJSONFile[sharedConfig](path)
+	if err != nil || config.ListRevision != 5 || config.Buckets["test"] != objectTestBucket {
+		t.Fatalf("installed configuration = %+v, %v, want the newer image revision with its bucket pair", config, err)
+	}
+}
+
+func TestPrepareRejectsLocalBaseForPriorRepositoryIdentity(t *testing.T) {
+	fake, objects := newObjectTestStore(t)
+	checkout, rev := prepareContractCheckout(t)
+	prepareContractGit(t, checkout, "remote", "add", "origin", "https://github.com/example/widget.git")
+	engine := prepareContractIdentity(1000)
+	c := prepareContractConsumer(t, objects)
+	c.CodeGraph = lifecycleCLI(t, fmt.Sprintf(`if [ "$*" = "base engine-id" ]; then printf '%%s\n' '{"engine":%s,"hash":%q}'; else test "$*" = "base gc --repo github.com/example/widget"; fi`, engine.manifest, engine.index.Hash))
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
+	fake.put(SourcesObjectName, []byte(`{"revision":5,"sources":[{"repo":"github.com/example/widget","repositoryId":123456790,"defaultBranch":"main"}]}`))
+
+	for _, tc := range []struct {
+		generation string
+		identity   string
+	}{
+		{objectTestGeneration, `,"repositoryId":123456789`},
+		{objectTestOtherGeneration, ""},
+	} {
+		dir := filepath.Join(c.Root, engine.index.Hash, objectTestRepo, "bases", tc.generation)
+		lifecycleWrite(t, filepath.Join(dir, "manifest.json"), fmt.Sprintf(
+			`{"repo":"github.com/example/widget"%s,"generation":%q,"commit":%q,"tree":%q,"engine":%s}`,
+			tc.identity, tc.generation, rev.commit, rev.tree, engine.manifest))
+		lifecycleWrite(t, filepath.Join(dir, "source-bucket"), objectTestBucket+"\n")
+		lifecycleWrite(t, filepath.Join(dir, "lease"), "")
+		if err := os.WriteFile(filepath.Join(dir, "codegraph.db"), []byte("old graph"), 0400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if result, err := c.Prepare(t.Context(), checkout); !errors.Is(err, ErrBaseMissing) {
+		t.Fatalf("prepare selected a base from an old or missing identity: %+v, %v", result, err)
+	}
+	lifecycleExists(t, filepath.Join(c.Root, engine.index.Hash, objectTestRepo, "overlays"), false)
+}
+
 func prepareFixtureIndex(t *testing.T, fake *objectTestServer, fixture objectTestGenerationFixture, entry Entry) {
 	t.Helper()
 	entry.Run = "fixture"
 	entry.RunSequence = 1
 	entry.Created = time.Now().UTC()
 	entry.Kind = "full"
+	entry.PublishedAt = entry.Created
 	fake.putJSON(objectTestIndexName(), Index{Engine: fixture.engine, Entries: []Entry{entry}})
 }
 
@@ -51,7 +226,7 @@ func TestPrepareInstallsTheVersionNamedByTheIndex(t *testing.T) {
 	checkout := t.TempDir()
 	initConsumerGitFixture(t, checkout)
 	c := Consumer{Root: t.TempDir(), Objects: objects}
-	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, fixture.engine.Hash, []string{objectTestBucket})
+	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, []string{objectTestBucket})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,12 +275,12 @@ func TestPrepareRefusesLocalFallbackWithdrawnInTheOtherBucket(t *testing.T) {
 		}
 		return false
 	}
-	if _, err := objects.Download(t.Context(), objectTestBucket, objectTestRepo, fixture.engine.Hash, fixture.entry, base); err != nil {
+	if _, err := objects.Download(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, fixture.entry, base); err != nil {
 		t.Fatal(err)
 	}
 	checkout := t.TempDir()
 	initConsumerGitFixture(t, checkout)
-	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, fixture.engine.Hash, []string{regionalBucket, objectTestBucket})
+	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, []string{regionalBucket, objectTestBucket})
 	if !errors.Is(err, ErrBaseMissing) {
 		t.Errorf("prepare returned generation %q with %v after reading its withdrawal", result.Generation, err)
 	}
@@ -121,7 +296,12 @@ func TestPrepareDoesNotInstallWhenFinalIndexReadFailsDuringMarks(t *testing.T) {
 	const otherRepo = "github.com/example/zz-other"
 	c := Consumer{Root: t.TempDir(), Objects: objects}
 	repoDir := filepath.Join(c.Root, fixture.engine.Hash, objectTestRepo)
-	lifecycleWrite(t, filepath.Join(c.Root, fixture.engine.Hash, otherRepo, "bases", fixture.entry.Generation, "source-bucket"), objectTestBucket)
+	var manifest Manifest
+	if err := json.Unmarshal(fixture.manifest, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	engine := prepareContractEngine{index: fixture.engine, manifest: manifest.Engine}
+	marksInstalledBase(t, c.Root, engine, otherRepo, fixture.entry.Generation, objectTestBucket, objectTestRepositoryID+1)
 	checkout := t.TempDir()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -142,7 +322,7 @@ func TestPrepareDoesNotInstallWhenFinalIndexReadFailsDuringMarks(t *testing.T) {
 			finalIndexRead.Store(true)
 			storageTestHTTPError(w, http.StatusForbidden, "final supplying index read failed")
 			return true
-		case strings.Contains(r.URL.Path, "/o/v1/"+otherRepo+"/"):
+		case strings.HasSuffix(r.URL.Path, "/o/v1/github.com/example/zz-other/repositories/123456790/engines/"+fixture.engine.Hash+"/index.json"):
 			close(otherIndexStarted)
 			select {
 			case <-releaseOtherIndex:
@@ -167,7 +347,7 @@ func TestPrepareDoesNotInstallWhenFinalIndexReadFailsDuringMarks(t *testing.T) {
 	prepared := make(chan outcome, 1)
 	go func() {
 		best := candidate{id: fixture.entry.Generation, bucket: objectTestBucket, entry: fixture.entry}
-		result, resume, err := c.tryRemote(ctx, checkout, objectTestRepo, fixture.engine.Hash, best, candidate{}, lock)
+		result, resume, err := c.tryRemote(ctx, checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, best, candidate{}, lock)
 		prepared <- outcome{result, resume, err}
 	}()
 	select {
@@ -198,8 +378,8 @@ func TestPrepareDoesNotInstallWhenFinalIndexReadFailsDuringMarks(t *testing.T) {
 	if !finalIndexRead.Load() {
 		t.Fatal("fixture never refused the final supplying index read")
 	}
-	if clock := marksClock(t, c.Root, fixture.engine.Hash); clock[objectTestBucket] == 0 {
-		t.Fatal("the other repository did not advance the shared bucket clock")
+	if clock := marksClock(t, c.Root, fixture.engine.Hash); clock["v1/github.com/example/zz-other/repositories/123456790"][objectTestBucket] == 0 {
+		t.Fatal("the other repository did not advance its own clock")
 	}
 	if got.err == nil || !got.resume || !strings.Contains(got.err.Error(), "final supplying index read failed") {
 		t.Errorf("prepare must try another candidate after the final index read fails: %+v", got)
@@ -221,6 +401,7 @@ func TestFetchLeavesNoGenerationOrStageOnIntegrityError(t *testing.T) {
 				fake.mediaGeneration[entry.Database.Object] = entry.Database.ObjectGeneration + 1
 			}
 			prepareFixtureIndex(t, fake, fixture, entry)
+			fake.put(SourcesObjectName, []byte(`{"revision":1,"sources":[{"repo":"github.com/example/widget","repositoryId":123456789,"defaultBranch":"main"}]}`))
 			c := Consumer{Root: t.TempDir(), Objects: objects, Buckets: BucketPair{"example": objectTestBucket}}
 			if _, err := c.Fetch(t.Context(), objectTestRepo, fixture.engine.Hash, entry.Generation); err == nil {
 				t.Fatal("unverified test generation was accepted")
@@ -250,7 +431,7 @@ func TestPrepareReportsDiskLowBeforeStartingTheDownload(t *testing.T) {
 	checkout := t.TempDir()
 	initConsumerGitFixture(t, checkout)
 	c := Consumer{Root: t.TempDir(), Objects: objects}
-	_, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, fixture.engine.Hash, []string{objectTestBucket})
+	_, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, []string{objectTestBucket})
 	if !errors.Is(err, ErrDiskLow) {
 		t.Fatalf("prepare returned %v, want disk-low", err)
 	}
@@ -266,7 +447,7 @@ func TestSecondRecoveryWaitsAndReusesInstalledBase(t *testing.T) {
 	fixture := seedObjectTestGeneration(t, fake)
 	c := Consumer{Root: t.TempDir(), Objects: objects}
 	repoDir := filepath.Join(c.Root, fixture.engine.Hash, objectTestRepo)
-	first, err := reserve(repoDir, fixture.entry.Generation, fixture.entry.Raw.Size, true)
+	first, err := reserve(repoDir, fixture.entry, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +469,7 @@ func TestSecondRecoveryWaitsAndReusesInstalledBase(t *testing.T) {
 		entry := fixture.entry
 		entry.Generation = objectTestOtherGeneration
 		other := candidate{id: entry.Generation, bucket: objectTestBucket, entry: entry}
-		result, _, err := c.tryRemote(ctx, checkout, objectTestRepo, fixture.engine.Hash, other, candidate{}, second)
+		result, _, err := c.tryRemote(ctx, checkout, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, other, candidate{}, second)
 		finished <- outcome{result, err}
 	}()
 	installationLock, err := lockRepo(ctx, c.Root, objectTestRepo)
@@ -298,7 +479,7 @@ func TestSecondRecoveryWaitsAndReusesInstalledBase(t *testing.T) {
 	if got := fake.history(); len(got) != 0 {
 		t.Errorf("the second prepare started storage traffic while the first held a reservation: %v", got)
 	}
-	if _, err := objects.Download(ctx, objectTestBucket, objectTestRepo, fixture.engine.Hash, fixture.entry, first.dir); err != nil {
+	if _, err := objects.Download(ctx, objectTestBucket, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash, fixture.entry, first.dir); err != nil {
 		installationLock.Close()
 		t.Fatal(err)
 	}

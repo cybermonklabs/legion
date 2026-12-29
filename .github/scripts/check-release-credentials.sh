@@ -30,8 +30,6 @@
 #    tripwire instead of running it): no condition or error tolerance, on the step or on the job,
 #    can gate the tripwire away or let its failure pass, and a shell is what runs it. (A build
 #    that fails before it reaches the tripwire publishes nothing anyway: its publish job needs it.)
-#    Only plan_releases of release-plan-reserve.yaml may put an `if:` on its tripwire: the admission
-#    condition that also gates its checkout and every step that runs dependency code.
 # 3. Every `actions/checkout` (its owner and repository compared lower-cased, as GitHub resolves
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
@@ -46,8 +44,11 @@
 #    (Listener) the queued job. The worker's runs even when a plugin publication failed; the
 #    Listener's queued job runs only on the digest its indexes job pushed. No other job holds a
 #    signer's queue.
-#    Manual test builds run outside every queue. Their publisher reads archives without checking
-#    out their source.
+#    release.yaml's own group covers a whole run. Every push run is in one fixed group, which
+#    never cancels the running run and, without queue: max, keeps only the newest waiting one, so
+#    a run that has started always finishes. Each manual run is in a group of its own, by run id,
+#    and holds no other queue. No other workflow and no job holds that group: a job would wait for
+#    its own run. The publisher of manual builds reads archives without checking out their source.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
@@ -172,6 +173,11 @@ PROVIDER = Path(".github/workflows/aws-provider.yaml")
 TEST_IMAGES = "publish_test_images"
 PRODUCTION = "github.event_name == 'push'"
 PRODUCTION_QUEUE = {"group": "release-production", "cancel-in-progress": False, "queue": "max"}
+RELEASE_GROUP = "release-packages-"
+RELEASE_QUEUE = {
+    "group": RELEASE_GROUP + "${{ github.event_name == 'push' && 'main' || github.run_id }}",
+    "cancel-in-progress": False,
+}
 # Each signer's job 'publish' holds its own queue; the signers never wait for each other or for
 # planning.
 SIGNER_QUEUES = {
@@ -575,28 +581,6 @@ def check_job(
         for index, step in enumerate(steps)
         if (found := dependency_code(step, job, workflow, set()))
     ]
-    admitted_planning = False
-    if path == PLAN_RESERVE and name == "plan_releases" and steps and "if" in steps[-1]:
-        admission = steps[0]
-        admitted_planning = (
-            admission.get("id") == "admission"
-            and isinstance(admission.get("run"), str)
-            and "uses" not in admission
-            and "if" not in admission
-            and "continue-on-error" not in admission
-            and shell_of(admission, job, workflow)[0] in SHELLS
-            and not any(index == 0 for index, _, _ in dependency)
-        )
-        if not admitted_planning:
-            problem(path, line_of(admission, job_line), f"job '{name}' must start with unconditional dependency-free admission before its guarded checkout and tripwire")
-        dependency_steps = {index for index, _, _ in dependency}
-        for index, step in enumerate(steps):
-            if index == 0:
-                continue
-            if "run" in step or is_checkout(step) or index in dependency_steps:
-                if step.get("if") != "steps.admission.outputs.planned == 'true'":
-                    admitted_planning = False
-                    problem(path, step.lines.get("if", line_of(step, job_line)), f"job '{name}' {describe(step, index)} must use the same admission condition as its final credential tripwire")
     if release_build and not dependency:
         dependency = [(0, steps[0], "is a release build")] if steps else []
         if not steps:
@@ -746,8 +730,6 @@ def check_job(
             )
         else:
             for key in ("if", "continue-on-error"):
-                if key == "if" and admitted_planning:
-                    continue
                 if key in last:
                     problem(
                         path, last.lines.get(key, line_of(last, job_line)),
@@ -944,7 +926,7 @@ def check_job_guard(path: Path, name: str, job: Mapping, line: int, required: tu
 
 CREDENTIAL_FREE_BUILDS = {
     "legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build",
-    "worker_image", "worker_image_test", "envoy_image_build", "envoy_image_test",
+    "worker_image", "worker_image_test", "dist_build", "envoy_image_build", "envoy_image_test",
     "merge_window_docker", "intake_receiver_docker", "envoy_archive_build",
     "infra_build", "nats_hub_build", "postgres_fixture_build", "postgres_fixture_test", "loadtest_image_build",
 }
@@ -1002,7 +984,7 @@ def check_atomic_planning() -> None:
         if name not in {"plan_releases", "reserve_releases"}:
             problem(PLAN_RESERVE, jobs.lines.get(name, 1), f"job '{name}' is not part of read-only planning followed by reservation")
     for name, permissions in (
-        ("plan_releases", {"contents": "read", "actions": "read"}),
+        ("plan_releases", {"contents": "read"}),
         ("reserve_releases", {"contents": "write"}),
     ):
         target = required_job(PLAN_RESERVE, name, "plans read-only before reserving exact tags")
@@ -1291,7 +1273,7 @@ def check_release_calls() -> None:
             problem(RELEASE, job.lines.get("needs", line), f"job '{name}' must call its local signer after plan_and_reserve and its applicable builds")
         required = (PRODUCTION, "needs.plan_and_reserve.result == 'success'")
         if signer == INFRA:
-            required += ("needs.plan_and_reserve.outputs.planned == 'true'", "!cancelled()")
+            required += ("!cancelled()",)
             digest = "${{ needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || '' }}"
             if (job.get("with") or {}).get("postgres_digest") != digest:
                 problem(RELEASE, job.lines.get("with", line), f"job '{name}' must forward the PostgreSQL digest only from a successful fixture build")
@@ -1341,8 +1323,8 @@ def check_production() -> None:
         on = doc.get("on", doc.get(True))
         if not isinstance(on, Mapping) or on.get("push") != {"branches": ["main"]}:
             problem(RELEASE, doc.lines.get("on", 1), "production must start with a native push filter for main alone")
-        if "concurrency" in doc:
-            problem(RELEASE, doc.lines["concurrency"], "release.yaml must hold no workflow queue: planning holds release-production and each signer its own queue; builds run outside every queue")
+        if doc.get("concurrency") != RELEASE_QUEUE:
+            problem(RELEASE, doc.lines.get("concurrency", 1), "release.yaml must hold one fixed group for every push run, which never cancels the running one and keeps only the newest waiting one (cancel-in-progress: false, no queue), and a group by run id for each manual run")
         for name in ("plan_releases", "reserve_releases"):
             if name in jobs:
                 problem(RELEASE, jobs.lines.get(name, 1), f"job '{name}' must move into the single reusable planning workflow")
@@ -1384,11 +1366,11 @@ def check_production() -> None:
             job, line = target
             if job.get("uses") != f"./{PLAN_RESERVE}":
                 problem(RELEASE, job.lines.get("uses", line), "job 'plan_and_reserve' must call the local planning workflow directly")
-            if (job.get("permissions") != {"contents": "write", "actions": "read"} or job.get("cache-mode", loaded[RELEASE][0].get("cache-mode")) not in {"read", "write"}
+            if (job.get("permissions") != {"contents": "write"} or job.get("cache-mode", loaded[RELEASE][0].get("cache-mode")) not in {"read", "write"}
                     or any(key in job for key in ("secrets", "needs", "with", "concurrency"))
                     or any(OTHER_SECRET.search(text) for _, _, text in texts_of(job))):
-                problem(RELEASE, line, "job 'plan_and_reserve' must call planning with contents: write and actions: read only, a planning-compatible cache ceiling, no secrets, dependencies, inputs or extra lock")
-            check_job_guard(RELEASE, "plan_and_reserve", job, line, (PRODUCTION, "github.ref == 'refs/heads/main'"))
+                problem(RELEASE, line, "job 'plan_and_reserve' must call planning with contents: write only, a planning-compatible cache ceiling, no secrets, dependencies, inputs or extra lock")
+            check_job_guard(RELEASE, "plan_and_reserve", job, line, (PRODUCTION, "github.ref == 'refs/heads/main'", "!cancelled()"))
 
     for path in Path(".github/workflows").glob("*.y*ml"):
         if path in WORKFLOWS and path not in loaded:
@@ -1407,6 +1389,8 @@ def check_production() -> None:
             problem(path, doc.lines.get("concurrency", 1), "only atomic planning may hold release-production at workflow level")
         if "release-publish-" in str(doc.get("concurrency", "")):
             problem(path, doc.lines.get("concurrency", 1), "a signer's queue is held by its job 'publish' alone, never by a whole workflow")
+        if RELEASE_GROUP in str(doc.get("concurrency", "")) and path != RELEASE:
+            problem(path, doc.lines.get("concurrency", 1), "only release.yaml may hold the group of its runs")
         for name, job in jobs.items():
             if not isinstance(job, Mapping):
                 continue
@@ -1421,6 +1405,8 @@ def check_production() -> None:
                     problem(path, job.lines.get("concurrency", 1), f"job '{name}' must run outside the shared production lock")
             if "release-publish-" in str(job.get("concurrency", "")) and not (path in SIGNER_QUEUES and name == "publish"):
                 problem(path, job.lines.get("concurrency", 1), f"job '{name}' must not hold a signer's queue; each signer's job 'publish' alone holds its own")
+            if RELEASE_GROUP in str(job.get("concurrency", "")):
+                problem(path, job.lines.get("concurrency", 1), f"job '{name}' must not hold the group of release.yaml's runs, which only a whole run holds")
             for signer, names in signer_secrets.items():
                 if not uses.lower().endswith(f"/{signer}"):
                     continue

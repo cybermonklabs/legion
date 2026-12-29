@@ -239,7 +239,7 @@ func TestArchitectSweepStartPendingHoldsTheRowBackWhileOneIsOnItsWay(t *testing.
 				t.Fatalf("ArchitectStartPending holds the row back as %q, want %q: %s", reason, tc.reason, tc.why)
 			}
 			if tc.run.Claim != nil && tc.run.Claim.Pending != task {
-				t.Fatalf("ArchitectStartPending changed the task of the claim it was handed: the caller reads that claim again for the stall arms")
+				t.Fatalf("ArchitectStartPending changed the task of the claim it was handed: the caller reads that claim again")
 			}
 		})
 	}
