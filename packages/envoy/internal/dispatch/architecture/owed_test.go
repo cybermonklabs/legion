@@ -260,7 +260,10 @@ func TestAReadOfAMalformedRepositoryNameRecordsItBacksOffAndAsksGitHubNothing(t 
 	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
-	importer, database := newImporterFixture(t, fake)
+	_, database := newImporterFixture(t, fake)
+	requests := &allRequests{next: fake.handler()}
+	importer := NewImporter(database, newGitHubClient(t, requests), events.NewBroker())
+	t.Cleanup(importer.Close)
 	const malformed = "legion/arch/notes"
 	if _, err := database.Pool.Exec(ctx, `
 		update architecture_sources set repo = $1, read_owed_at = now(), read_marks = read_marks + 1
@@ -268,32 +271,35 @@ func TestAReadOfAMalformedRepositoryNameRecordsItBacksOffAndAsksGitHubNothing(t 
 	`, malformed); err != nil {
 		t.Fatalf("store the repository name %q and mark the source: %v", malformed, err)
 	}
-	before := countsOf(fake)
+	state := func() (owed bool, failures int, retry *float64, lastError string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select read_owed_at is not null, read_failures, extract(epoch from read_retry_at - now())::float8, coalesce(last_error, '-')
+			from architecture_sources where project_key = 'CORE'
+		`).Scan(&owed, &failures, &retry, &lastError); err != nil {
+			t.Fatalf("read CORE's source: %v", err)
+		}
+		return owed, failures, retry, lastError
+	}
+
 	drainOwed(t, importer)
-	if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
-		t.Fatalf("the read of the source named %q made %+v GitHub calls; want none", malformed, made)
+	if sent := requests.requests.Load(); sent != 0 {
+		t.Fatalf("the read of the source named %q sent GitHub %d requests; want none", malformed, sent)
 	}
-	var (
-		owed      bool
-		failures  int
-		retry     *float64
-		lastError string
-	)
-	if err := database.Pool.QueryRow(ctx, `
-		select read_owed_at is not null, read_failures, extract(epoch from read_retry_at - now())::float8, coalesce(last_error, '-')
-		from architecture_sources where project_key = 'CORE'
-	`).Scan(&owed, &failures, &retry, &lastError); err != nil {
-		t.Fatalf("read CORE's source: %v", err)
-	}
+	owed, failures, retry, lastError := state()
 	if !strings.Contains(lastError, malformed) || !strings.Contains(lastError, "not an owner/name GitHub allows") {
 		t.Fatalf("after the read the source records the failure %q; want the failure of the name %q", lastError, malformed)
 	}
 	if !owed || failures != 1 || retry == nil || *retry < (time.Minute-10*time.Second).Seconds() || *retry > time.Minute.Seconds()+1 {
 		t.Fatalf("after the read the source is owed %t with %d failed reads and its retry %v s away; want owed, 1, and about 1m0s", owed, failures, retry)
 	}
+
 	drainOwed(t, importer)
-	if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
-		t.Fatalf("a wake before the retry time made %+v GitHub calls; want none", made)
+	if sent := requests.requests.Load(); sent != 0 {
+		t.Fatalf("a wake before the retry time sent GitHub %d requests; want none", sent)
+	}
+	if owed, failures, _, _ := state(); !owed || failures != 1 {
+		t.Fatalf("after a wake before the retry time the source is owed %t with %d failed reads; want owed and 1: the wake reads nothing before the retry time", owed, failures)
 	}
 }
 
