@@ -105,9 +105,16 @@ func (r *replayRig) deliverBy(by string, bySeq int64) error {
 
 func (r *replayRig) deliverTo(issue, by string, bySeq int64) error {
 	r.t.Helper()
+	r.seq++
+	return r.deliverAt(issue, by, bySeq, r.seq)
+}
+
+func (r *replayRig) deliverAt(issue, by string, bySeq, recipientSeq int64) error {
+	r.t.Helper()
 	r.facts++
 	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "dispatch", fmt.Sprintf("stop-%d", r.facts),
-		intake.StopReached{Issue: issue, By: by, Cause: record.StopBacklog, BySeq: bySeq}, r.engine, admissionStub{})
+		intake.StopReached{Issue: issue, By: by, Cause: record.StopBacklog, BySeq: bySeq, Seq: recipientSeq},
+		r.engine, admissionStub{}, custodyStopNotice{r.engine.store})
 	return err
 }
 
@@ -316,7 +323,8 @@ func (r *replayRig) resumeRoot(key, parent string) {
 	r.t.Helper()
 	recorded := issueRecord(r.t, r.pool, key)
 	r.facts++
-	applyFacts(r.t, r.pool, r.engine)(fmt.Sprintf("root-todo-%d", r.facts), intake.DispatchIssue{Key: key, Seq: recorded.LastDispatchSeq + 1,
+	r.seq = max(r.seq, recorded.LastDispatchSeq) + 1
+	applyFacts(r.t, r.pool, r.engine)(fmt.Sprintf("root-todo-%d", r.facts), intake.DispatchIssue{Key: key, Seq: r.seq,
 		Type: "issue.updated", Status: "todo", Title: recorded.Title, Parent: parent, Rank: recorded.Rank, PersonActor: "smoke", StatusChanged: true})
 	if got := issueRecord(r.t, r.pool, key); got.StoppedBy != "" {
 		r.t.Fatalf("%s after its person's todo is stopped by %q, want no stop", key, got.StoppedBy)
