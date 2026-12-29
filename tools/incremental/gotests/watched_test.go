@@ -684,7 +684,7 @@ func TestTheGoCommandIsKnownByWhatItIs(t *testing.T) {
 // Where go test takes a result from its cache, the test does not run, and nobody sees what it would use. So nothing of the cache is
 // left out for a test below which any go test was, however that was started and whatever else it was told.
 func TestAResultThatGoTestTakesFromItsCacheCounts(t *testing.T) {
-	cache, own, kept := t.TempDir(), t.TempDir(), t.TempDir() // The results of the user's own tests stay as they are.
+	cache, own, kept, built := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir() // The results of the user's own tests stay as they are.
 	program := cacheProgram(t)
 	goroot := madeUpGo(t, func(text []byte) []byte { return text })
 	path := filepath.Dir(goroot)
@@ -708,7 +708,8 @@ func TestAResultThatGoTestTakesFromItsCacheCounts(t *testing.T) {
 		{name: "in a cache of its own", inner: script + "`GOCACHE='" + own + "' exec go test ./in`)", names: filepath.Join(own, expiry), cache: own},
 		{name: "in the cache of a program", inner: script + "`GOCACHEPROG='" + program + " " + kept + "' exec go test ./in`)", names: kept + "/", cache: cache},
 		{name: "by another toolchain", inner: script + "`cd in && PATH='" + path + "':$PATH GOTOOLCHAIN=path exec go test .`)", names: filepath.Join(goroot, "bin", "go"), cache: cache},
-		{name: "built first", inner: script + "`go test -c -o \"$0/in.test\" ./in && cd in && exec \"$0/in.test\"`, t.TempDir())", names: filepath.Join(cache, expiry)},
+		// It links once and leaves the program there. With a new program each time it would run each time.
+		{name: "built first", inner: script + "`go test -c -o '" + built + "/in.test' ./in && cd in && exec '" + built + "/in.test'`)", names: filepath.Join(cache, expiry)},
 	} {
 		t.Run(way.name, func(t *testing.T) {
 			w := watch(t, map[string]string{
@@ -758,9 +759,12 @@ func TestOuter(t *testing.T) {
 				t.Fatalf("the telemetry is %s, want %s, so this shows nothing", said, telemetry)
 			}
 			w.settled()
-			if out, err := exec.Command(w.program, "show", "--store", w.store, root+"TestOuter").Output(); err != nil || !strings.Contains(string(out), `{"file":"`+way.names) {
+			out, err := exec.Command(w.program, "show", "--store", w.store, root+"TestOuter").Output()
+			_, line, found := strings.Cut(string(out), `[{"file":"`+way.names)
+			if err != nil || !found {
 				t.Errorf("the record does not name %s, so something else counts here or this shows another way: %v\n%.2000s", way.names, err, out)
 			}
+			t.Logf("the record has: [{\"file\":\"%s%.180s", way.names, line)
 			w.write("in/said.txt", "bad")
 			if way.cache != "" {
 				// The inner test has its result in the cache from the run before, so the outer one passes.
