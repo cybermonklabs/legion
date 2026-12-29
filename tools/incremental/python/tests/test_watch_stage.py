@@ -2,25 +2,29 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import importlib.util
 import os
 import pathlib
 import pickle
+import posix
 import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import warnings
 from collections.abc import Callable, Iterable, Iterator
 
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _places, _stage
+from incremental_watch import _hooks, _places, _stage
 
 type Finish = Callable[..., watch.Record]
+OF_EACH = {"earlier", "began", "as_of", "wrote_in"}
 
 
 @pytest.fixture
@@ -35,6 +39,7 @@ def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
 def stage(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finish]:
     """Does one stage after the other in this process, and gives the record of each."""
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
+    monkeypatch.setattr(_stage, "_kept", _stage.Kept(_hooks.is_of_project))
     watch.install(own=[root / "host"])
 
     def run(
@@ -61,7 +66,7 @@ def stage(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finis
 
 def used(record: watch.Record) -> dict[str, object]:
     """What is in the record, without what each one has."""
-    found = {key: value for key, value in record.items() if value and key != "earlier"}
+    found = {key: value for key, value in record.items() if value and key not in OF_EACH}
     if found.get("variables") == ["TZ"]:
         del found["variables"]
     return found
@@ -322,27 +327,6 @@ def test_a_copy_of_all_variables_asks_for_no_one_of_them(
     ]
 
 
-def test_a_module_can_keep_what_an_earlier_stage_read(root: pathlib.Path, stage: Finish) -> None:
-    (root / "table.txt").write_text("old")
-    (root / "own.txt").write_text("old")
-    stage((root / "table.txt").read_text)
-    record = stage((root / "own.txt").read_text)
-    assert record["files"] == ["own.txt", "table.txt"]
-    assert record["earlier"] == ["table.txt"]
-
-
-def test_a_stage_that_failed_leaves_what_it_read_too(root: pathlib.Path, stage: Finish) -> None:
-    (root / "table.txt").write_text("old")
-
-    def work() -> None:
-        (root / "table.txt").read_text()
-        raise RuntimeError
-
-    with pytest.raises(RuntimeError):
-        stage(work)
-    assert stage(lambda: None)["earlier"] == ["table.txt"]
-
-
 def test_what_was_used_before_the_first_stage_counts_for_each(
     root: pathlib.Path, stage: Finish
 ) -> None:
@@ -387,7 +371,7 @@ def test_a_parent_counts_as_the_system_goes_there(root: pathlib.Path, stage: Fin
         ("absent/../words.txt", "absent/../words.txt"),
     ):
         record = stage(lambda path=path: os.path.exists(path))
-        assert set(record["links"]) - set(record["earlier"]) == {is_found_as}
+        assert record["links"] == [is_found_as]
 
 
 def test_a_shared_library_that_it_loads_counts(root: pathlib.Path, stage: Finish) -> None:
@@ -403,8 +387,8 @@ def test_a_shared_library_that_it_loads_counts(root: pathlib.Path, stage: Finish
             importlib.util.module_from_spec(spec)
 
     assert stage(lambda: ctypes.CDLL("./fast.so"))["files"] == ["fast.so"]
-    assert stage(imports)["files"] == ["fast.so", "module.so"]
-    assert stage(lambda: ctypes.CDLL("libc.so.6"))["files"] == ["fast.so", "module.so"]
+    assert stage(imports)["files"] == ["module.so"]
+    assert stage(lambda: ctypes.CDLL("libc.so.6"))["files"] == []
 
 
 def test_a_temporary_file_that_it_leaves_does_not_count(
@@ -421,9 +405,147 @@ def test_a_temporary_file_that_it_leaves_does_not_count(
     assert used(stage(work)) == {}
 
 
-def test_a_copy_of_all_variables_is_said_for_later_stages_too(stage: Finish) -> None:
-    first, second = stage(lambda: dict(os.environ)), stage(lambda: None)
-    assert first["missed"] == second["missed"] != []
+def replace(path: pathlib.Path, text: str = "x") -> None:
+    """As a program writes a file that others read: under another name first."""
+    (path.parent / "temporary").write_text(text)
+    (path.parent / "temporary").replace(path)
+
+
+def grow_older(place: pathlib.Path) -> None:
+    os.utime(place, ns=(time.time_ns() - 10**9,) * 2)
+
+
+def test_a_record_says_when_its_stage_began(stage: Finish) -> None:
+    before = time.time_ns()
+    record = stage(lambda: None)
+    assert before <= record["began"] <= time.time_ns()
+    assert record["as_of"] == {}
+    assert record["wrote_in"] == []
+
+
+def test_a_directory_that_it_lists_and_changes_is_as_it_saw_it(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "data").mkdir()
+    (root / "data/given").write_text("x")
+    (root / "data/gone").write_text("x")
+
+    def work() -> None:
+        os.listdir("data")
+        os.path.exists("data/maybe")
+        with contextlib.suppress(FileNotFoundError):
+            open("data/perhaps")
+        replace(root / "data/own")
+        os.remove("data/gone")
+        os.mkdir("data/folder")
+        os.listdir("data")
+
+    for _ in range(2):  # and the second time `own` and `folder` were there before
+        (root / "data/gone").write_text("x")
+        grow_older(root / "data")
+        with contextlib.suppress(FileExistsError):
+            began = time.time_ns()
+            record = stage(work)
+            assert record["dirs"] == ["data"]
+            assert record["wrote_in"] == ["data"]
+            assert set(record["as_of"]) == {"data", "data/maybe", "data/perhaps"}
+            assert all(began < moment <= time.time_ns() for moment in record["as_of"].values())
+            assert (root / "data").stat().st_mtime_ns + 10_000_000 <= record["as_of"]["data"]
+        (root / "data/folder").rmdir()
+
+
+@pytest.mark.parametrize("moment", ["before", "between", "after"])
+def test_a_directory_that_another_one_changes_meanwhile_is_not(
+    moment: str, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "data").mkdir()
+    grow_older(root / "data")
+
+    def other(now: str) -> None:
+        if now == moment:
+            subprocess.run([sys.executable, "-c", "open('data/other', 'w')"], check=True)
+
+    def work() -> None:
+        os.listdir("data")
+        other("before")
+        replace(root / "data/own")
+        other("between")
+        os.listdir("data")
+        other("after")
+
+    record = stage(work)
+    assert record["dirs"] == ["data"]
+    assert record["as_of"] == {}
+
+
+def test_a_name_that_was_there_only_for_one_look_is_seen(root: pathlib.Path, stage: Finish) -> None:
+    (root / "data").mkdir()
+    grow_older(root / "data")
+
+    def work() -> None:
+        os.listdir("data")
+        replace(root / "data/own")
+        subprocess.run(["touch", "data/other"], check=True)
+        os.listdir("data")
+        subprocess.run(["rm", "data/other"], check=True)
+
+    record = stage(work)
+    assert record["dirs"] == ["data"]
+    assert record["as_of"] == {}
+
+
+def test_a_change_during_the_check_is_seen(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (root / "data").mkdir()
+    names, is_over = _stage._names, False
+
+    def and_then_another(folder: str) -> set[str]:
+        found = names(folder)
+        if is_over:
+            subprocess.run(["touch", "data/other"], check=True)
+        return found
+
+    def work() -> None:
+        nonlocal is_over
+        os.listdir("data")
+        replace(root / "data/own")
+        is_over = True
+
+    monkeypatch.setattr(_stage, "_names", and_then_another)
+    grow_older(root / "data")
+    assert stage(work)["as_of"] == {}
+
+
+def test_the_names_of_a_large_directory_are_not_read(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (root / "data").mkdir()
+    grow_older(root / "data")
+    monkeypatch.setattr(_stage, "_LARGE_DIRECTORY", 1)
+    record = stage(lambda: [os.listdir("data"), replace(root / "data/own")])
+    assert record["dirs"] == ["data"]
+    assert record["as_of"] == {}
+
+
+def test_a_removal_is_a_change_of_its_directory(root: pathlib.Path, stage: Finish) -> None:
+    (root / "data").mkdir()
+    (root / "data/gone").write_text("x")
+    assert stage((root / "data/gone").unlink)["wrote_in"] == ["data"]
+
+
+def test_a_file_that_is_there_has_its_own_time(root: pathlib.Path, stage: Finish) -> None:
+    (root / "data").mkdir()
+    (root / "data/given").write_text("x")
+    grow_older(root / "data")
+
+    def work() -> None:
+        (root / "data/given").read_text()
+        replace(root / "data/own")
+
+    record = stage(work)
+    assert record["files"] == ["data/given"]
+    assert record["as_of"] == {}
 
 
 def test_the_hooks_can_be_sent_to_another_process(stage: Finish) -> None:
@@ -444,6 +566,58 @@ def test_a_look_from_a_deleted_directory_finds_nothing(root: pathlib.Path, stage
             os.chdir(root)
 
     stage(work)
+
+
+def test_a_directory_outside_counts(
+    root: pathlib.Path, stage: Finish, tmp_path: pathlib.Path
+) -> None:
+    (tmp_path / "far").mkdir()
+
+    def work() -> None:
+        assert (tmp_path / "far").is_dir()
+        assert tmp_path.is_dir()
+
+    assert used(stage(work)) == {"links": [str(tmp_path / "far")]}
+
+
+def test_a_replaced_function_is_said(stage: Finish, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "stat", posix.stat)
+    assert stage(lambda: None)["missed"] == [
+        "something else stands for os.stat; what was asked there is unknown"
+    ]
+    monkeypatch.undo()
+    monkeypatch.setattr(os, "environ", {"LEVEL": "new"})
+    assert stage(lambda: None)["missed"] == [
+        "something else stands for os.environ; what was asked there is unknown"
+    ]
+    monkeypatch.undo()
+    assert stage(lambda: None)["missed"] == []
+
+
+def test_only_the_projects_own_code_can_make_a_parameter_of_a_variable(stage: Finish) -> None:
+    def work() -> None:
+        shutil.get_terminal_size()
+        tempfile._candidate_tempdir_list()  # pyright: ignore[reportAttributeAccessIssue]
+
+    record = stage(work)
+    assert "COLUMNS" in record["variables"]
+    assert record["of_project"] == record["missed"] == []
+    assert stage(lambda: os.getenv("PWD"))["missed"] == [
+        "it asked for PWD, which is not compared: each session has its own"
+    ]
+
+
+def test_a_variable_with_a_short_name_counts_after_a_copy(
+    stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("A", "1")
+
+    def work() -> None:
+        for name in os.environ:
+            assert name
+        assert os.environ["A"]
+
+    assert "A" in stage(work)["variables"]
 
 
 def test_a_path_is_asked_for_its_text_once(root: pathlib.Path, stage: Finish) -> None:

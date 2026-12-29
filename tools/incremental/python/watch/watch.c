@@ -233,11 +233,13 @@ static int seen_before(uint64_t hash) {
     return table && atomic_exchange_explicit(&table[hash >> 48], hash, memory_order_relaxed) == hash;
 }
 
-// The interpreter's own calls, in the process that called watch_begin. Python's hooks hear a call that Python announces by
+// The interpreter's own calls. In the process that called watch_begin, Python's hooks hear a call that Python announces by
 // an audit event: the event marks the thread, and the next call of its kind from the interpreter there is left out. A look
-// from the interpreter is left out always. Where Python has no audit hooks, so is each call from it.
+// from the interpreter is left out always. Where Python has no audit hooks, so is each call from it. In a started Python,
+// a listing that its import makes is left out: one of a whole path that os.listdir announces while the event import is
+// the last one. So is a listing of a whole path by os.listdir at once after an import that failed: no event comes between.
 
-enum announced { OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64 };
+enum announced { OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64, IMPORTS = 128 };
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
 static int hooked = -1;
 static int in_stage;
@@ -254,7 +256,7 @@ static int hear_python(const char *event, void *args, void *data) {
         if (!strcmp(event, "open")) now = OPENS;
         else if (event[1] == 's' && event[2] == '.') {
             const char *rest = event + 3;
-            if (!strcmp(rest, "listdir")) now = LISTS;
+            if (!strcmp(rest, "listdir")) now = LISTS | (announced & IMPORTS);
             else if (!strcmp(rest, "scandir")) now = SCANS;
             else if (!strcmp(rest, "mkdir")) now = MAKES;
             else if (!strcmp(rest, "rename")) now = RENAMES;
@@ -262,15 +264,11 @@ static int hear_python(const char *event, void *args, void *data) {
         } else if (!strcmp(event, "object.__getattr__")) return 0;
     } else if (event[0] == 's' && (!strcmp(event, "sys._getframe") || !strcmp(event, "sys._getframemodulename"))) {
         return 0;
+    } else if (event[0] == 'i' && !strcmp(event, "import")) {
+        now = IMPORTS;
     }
     if (announced != now) announced = now;
     return 0;
-}
-
-static void hook_python(void) {
-    if (hooked >= 0) return;
-    int (*add)(int (*)(const char *, void *, void *), void *) = (__typeof__(add))dlsym(RTLD_DEFAULT, "PySys_AddAuditHook");
-    hooked = add && add(hear_python, NULL) == 0;
 }
 
 static int find_interpreter(struct dl_phdr_info *info, size_t size, void *first) {
@@ -287,16 +285,34 @@ static int find_interpreter(struct dl_phdr_info *info, size_t size, void *first)
     return 0;
 }
 
+// The hook, and where the interpreter's code is: in the process of a stage always, in a started program where it is Python.
+static void hook_python(int always) {
+    if (hooked < 0) {
+        int (*add)(int (*)(const char *, void *, void *), void *) = (__typeof__(add))dlsym(RTLD_DEFAULT, "PySys_AddAuditHook");
+        hooked = add && add(hear_python, NULL) == 0;
+    }
+    if (interpreters < 0 && (always || hooked == 1)) {
+        int first_one = 1;
+        interpreters = 0;
+        dl_iterate_phdr(find_interpreter, &first_one);
+    }
+}
+
 static int from_interpreter(const void *from) {
     for (int i = 0; i < interpreters; i++)
         if ((uintptr_t)from >= interpreter[i].from && (uintptr_t)from < interpreter[i].to) return 1;
     return 0;
 }
 
-static int left_out(unsigned what, int dir, const void *from) {
-    if (!in_stage || !what || !from_interpreter(from)) return 0;
-    if (what == LOOKS || hooked != 1) return dir == AT_FDCWD;
+static int left_out(unsigned what, int dir, const char *path, const void *from) {
+    if (!what || interpreters <= 0 || !from_interpreter(from)) return 0;
     unsigned had = announced;
+    if (!in_stage) {
+        if (!(what & LISTS) || (had & (IMPORTS | LISTS)) != (IMPORTS | LISTS)) return 0;
+        announced = had & ~LISTS;
+        return dir == AT_FDCWD && path && *path == '/';
+    }
+    if (what == LOOKS || hooked != 1) return dir == AT_FDCWD;
     if (had & what) announced = had & ~what;
     return dir == AT_FDCWD && (had & what);
 }
@@ -330,7 +346,7 @@ static int in_scanned(int dir, const char *path, const void *from) {
 // A note of a path that was named, with the directory before it where it is relative. `from` is who called, `what` the
 // kind of call for left_out.
 static void note_at(char kind, unsigned what, int dir, const char *path, const void *from) {
-    if (!listening() || !path || !*path || left_out(what, dir, from)) return;
+    if (!listening() || !path || !*path || left_out(what, dir, path, from)) return;
     int before = errno;
     char prefix[PATH_MAX];
     struct part parts[3] = {{"", 0}, {"", 0}, {path, strnlen(path, PATH_MAX)}};
@@ -386,7 +402,7 @@ static long answered(int worked, int dir, const char *path, const void *from) {
 
 static long made(long answer, char kind, unsigned what, int dir, const char *path, const void *from) {
     if (answer == 0) note_at(kind, what, dir, path, from);
-    else left_out(what, dir, from);
+    else left_out(what, dir, path, from);
     return answer;
 }
 
@@ -407,7 +423,7 @@ static const char MORE_RIGHTS[] = "it has more rights than its user";
 
 static int known_verdict(struct place *p, uint64_t key) {
     for (unsigned i = 0; i < 16; i++) {
-        uint64_t one = atomic_load_explicit(&p->notes->known[(key + i) % KNOWN], memory_order_relaxed);
+        uint64_t one = atomic_load_explicit(&p->notes->known[((key >> 3) + i) % KNOWN], memory_order_relaxed);
         if (!one) return 0;
         if ((one & ~7ull) == (key & ~7ull)) return (int)(one & 7);
     }
@@ -418,7 +434,7 @@ static void keep_verdict(_Atomic uint64_t *known, uint64_t key, int verdict) {
     uint64_t one = (key & ~7ull) | (uint64_t)verdict;
     for (unsigned i = 0; i < 16; i++) {
         uint64_t there = 0;
-        if (atomic_compare_exchange_strong(&known[(key + i) % KNOWN], &there, one) || (there & ~7ull) == (key & ~7ull)) return;
+        if (atomic_compare_exchange_strong(&known[((key >> 3) + i) % KNOWN], &there, one) || (there & ~7ull) == (key & ~7ull)) return;
     }
 }
 
@@ -518,15 +534,16 @@ static int deaf(const char *path, int depth) {
     return verdict == HEARD ? 0 : verdict;
 }
 
-// Loaded libraries whose machine code calls the kernel itself (L). Each is looked at once in a process; the answer is kept
-// by its build id, or by the stamp of its file where it has none.
+// Loaded libraries whose machine code calls the kernel itself (L), and those that are not installed, whose content the
+// loader read (r). Each is looked at once in a process; the answer about the mark is kept by its build id, or by the stamp
+// of its file where it has none.
 
 static char self[PATH_MAX];
 static size_t self_size;
 static struct {
     uintptr_t base;
     const void *headers;
-    int marked;
+    int marked, project;
 } libraries[1024];
 static int library_count;
 static unsigned long long library_adds;
@@ -563,17 +580,24 @@ static int memory_has_mark(const struct dl_phdr_info *info) {
     return 0;
 }
 
-static void say_library(const char *path) { put('L', &(struct part){path, strlen(path)}, 1); }
+static int installed(const char *path) {
+    return !strncmp(path, "/usr/", 5) || !strncmp(path, "/lib/", 5) || !strncmp(path, "/lib64/", 7);
+}
+
+static void say_library(const char *path, int marked, int project) {
+    if (marked) note_at('L', 0, AT_FDCWD, path, NULL);
+    if (project) note_at('r', 0, AT_FDCWD, path, NULL);
+}
 
 static int look_at_library(struct dl_phdr_info *info, size_t size, void *again) {
     (void)size;
     if (info->dlpi_adds == library_adds && !*(int *)again) return 1;
-    if (!info->dlpi_name[0] || info->dlpi_name[0] != '/' || info->dlpi_addr == (uintptr_t)__ehdr_start ||
+    if (!strchr(info->dlpi_name, '/') || info->dlpi_addr == (uintptr_t)__ehdr_start ||
         info->dlpi_addr == getauxval(AT_BASE) || is_the_c_library(info))
         return 0;
     for (int i = 0; i < library_count; i++)
         if (libraries[i].base == info->dlpi_addr && libraries[i].headers == info->dlpi_phdr) {
-            if (libraries[i].marked && *(int *)again) say_library(info->dlpi_name);
+            if (*(int *)again) say_library(info->dlpi_name, libraries[i].marked, libraries[i].project);
             return 0;
         }
     uint64_t key = build_id_key(info);
@@ -586,9 +610,10 @@ static int look_at_library(struct dl_phdr_info *info, size_t size, void *again) 
         if (p && key) keep_verdict(p->notes->known, key, verdict);
     }
     if (p) leave();
+    int project = !installed(info->dlpi_name);
     if (library_count < (int)(sizeof libraries / sizeof *libraries))
-        libraries[library_count++] = (__typeof__(libraries[0])){info->dlpi_addr, info->dlpi_phdr, verdict == OWN_CALLS};
-    if (verdict == OWN_CALLS) say_library(info->dlpi_name);
+        libraries[library_count++] = (__typeof__(libraries[0])){info->dlpi_addr, info->dlpi_phdr, verdict == OWN_CALLS, project};
+    say_library(info->dlpi_name, verdict == OWN_CALLS, project);
     return 0;
 }
 
@@ -748,24 +773,29 @@ static void proc_fd(char *into, int fd) {
 static int run_execveat(int dir, const char *path, char *const argv[], char *const envp[], int flags) {
     REAL(execveat, -1);
     int before = errno;
-    char whole[PATH_MAX + 40];
+    char whole[PATH_MAX + 40], named[PATH_MAX];
+    const char *said = whole;
+    long me = listening() ? K0(SYS_getpid) : 0;
     if (*path == '/' || dir == AT_FDCWD) {
         snprintf(whole, sizeof whole, "%s", path);
     } else {
         proc_fd(whole, dir);
-        if (*path) snprintf(whole + strlen(whole), sizeof whole - strlen(whole), "/%s", path);
+        long n = me ? K4(SYS_readlinkat, AT_FDCWD, whole, named, sizeof named) : -1;
+        size_t more = strlen(path);
+        if (n > 0 && (size_t)n + more + 2 <= sizeof named) {
+            if (more) named[n++] = '/';
+            memcpy(named + n, path, more + 1);
+            said = named;
+        }
+        if (more) snprintf(whole + strlen(whole), sizeof whole - strlen(whole), "/%s", path);
     }
-    long me = listening() ? K0(SYS_getpid) : 0;
-    char named[PATH_MAX];
-    long n = me && !strncmp(whole, "/proc/self/fd/", 14) ? K4(SYS_readlinkat, AT_FDCWD, whole, named, sizeof named - 1) : -1;
-    if (n > 0) named[n] = 0;
     int verdict = before_start(whole, argv, 0);
-    if (me) say('X', me, n > 0 ? named : whole);
+    if (me) say('X', me, said);
     HAND_ON(envp, verdict, env);
     errno = before;
     real_(dir, path, argv, env, flags);
     before = errno;
-    if (me) say('x', me, n > 0 ? named : whole);
+    if (me) say('x', me, said);
     errno = before;
     return -1;
 }
@@ -919,7 +949,7 @@ OUT FILE *popen(const char *command, const char *mode) {
     }
 
 static void opened(int flags, int dir, const char *path, const void *from) {
-    if ((flags & O_TMPFILE) == O_TMPFILE) left_out(OPENS, dir, from);
+    if ((flags & O_TMPFILE) == O_TMPFILE) left_out(OPENS, dir, path, from);
     else note_at(KIND(flags), OPENS, dir, path, from);
 }
 
@@ -1318,6 +1348,7 @@ __attribute__((constructor)) static void start(void) {
             const char *program = (const char *)getauxval(AT_EXECFN);
             if (program) note_at('r', 0, AT_FDCWD, program, NULL);
             look_at_libraries(0);
+            hook_python(0);
         }
     }
     errno = before;
@@ -1419,13 +1450,8 @@ OUT int watch_begin(const char *notes) {
     memcpy(n->magic, MAGIC, 8);
     _Atomic uint64_t *table = atomic_load(&noted);
     if (table) K6(SYS_mmap, table, NOTED * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
-    hook_python();
+    hook_python(1);
     atomic_store(&scans, 0);
-    if (interpreters < 0) {
-        int first_one = 1;
-        interpreters = 0;
-        dl_iterate_phdr(find_interpreter, &first_one);
-    }
     in_stage = 1;
     atomic_store(&here, p);
     look_at_libraries(1);

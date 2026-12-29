@@ -1,14 +1,16 @@
 """What a stage used and did not declare.
 
-A worker does many stages one after the other. A module that one of them imported can keep what it
-read, and a later one then uses it without a look at the file. So what a stage looked at counts for
-the later ones of its process too.
+A worker does many stages one after the other. A module can keep what it read for one of them, and
+a later one then uses it without a look at the file. So where a stage left something in its
+process, what it looked at counts for the later ones there too.
 """
 
 from __future__ import annotations
 
 import collections
 import os
+import posix
+import sys
 import tempfile
 import time
 from collections.abc import Iterable
@@ -16,6 +18,7 @@ from typing import TypedDict
 
 import incremental_watch._hooks as _hooks
 import incremental_watch._library as _library
+from incremental_watch._kept import Kept
 from incremental_watch._places import Places, normal, on_path, there
 
 
@@ -43,6 +46,13 @@ class Record(TypedDict):
     """Those of `files`, `links` and `dirs` that only an earlier stage of this process used."""
     of_project: list[str]
     """Those of `variables` that the project's own code asked for."""
+    began: int
+    """When, by the system's clock in nanoseconds. What is there now is what the stage found, if it
+    did not change since then."""
+    as_of: dict[str, int]
+    """The same moment for some of `files`, `links` and `dirs`, where it is another one."""
+    wrote_in: list[str]
+    """The directories in which the stage gave something a name, or took one away."""
 
 
 # They are other ones in each session, and say where the user is, not what the project does.
@@ -64,6 +74,8 @@ _ALL_VARIABLES = "it took all variables at once; which of them it used is not co
 _CONTAINERS = {"docker", "podman", "nerdctl"}
 # How much older than its end a write can look: file systems take the time of the last tick.
 _TICK_NS = 10_000_000
+# In bytes. It has some 30,000 names, and to read them takes longer than many a stage.
+_LARGE_DIRECTORY = 1 << 20
 
 
 class Seen:
@@ -85,6 +97,10 @@ class Seen:
         self.searched: set[str] = set()
         self.missed: dict[str, None] = {}
         self.is_deaf = False  # a program ran that nobody heard
+        self.removed: set[str] = set()
+        # The names in a directory before the stage changed them, if they were those of its begin.
+        self.names: dict[str, set[str] | None] = {}
+        self.since: dict[str, int] = {}  # when the stage began that used it, for earlier ones
         self.began = time.time_ns()
 
     def read(self, path: str) -> None:
@@ -92,10 +108,12 @@ class Seen:
             self.again.add(path)
         elif path not in self.reads:
             self.reads[path] = None
+            _find_askers(path)
 
     def write(self, path: str, *, anew: bool) -> None:
         if path in self.wrote:
             return
+        self._changes(path)
         self.wrote.add(path)
         is_first = path not in self.reads
         if (is_first and anew) or there(path, follow=False) is None:
@@ -104,19 +122,57 @@ class Seen:
             self.reads[path] = None
 
     def list(self, path: str) -> None:
-        self.lists[path] = None
+        if path not in self.lists:
+            self.lists[path] = None
+            _find_askers(path)
+        if self.names.get(path) is not None and not self.has_names_of_begin(path):
+            self.names[path] = None
 
     def ask(self, path: str) -> None:
-        self.links[path] = None
+        if path not in self.links:
+            self.links[path] = None
+            _find_askers(path)
 
     def make(self, path: str) -> None:
         if there(path, follow=False) is None:
+            self._changes(path)
             self.folders.add(path)
+
+    def remove(self, path: str) -> None:
+        self._changes(path)
+        self.removed.add(path)
+
+    def _changes(self, path: str) -> None:
+        folder = path.rpartition("/")[0] or "/"
+        if folder not in self.names:
+            found = None if folder == tempfile.tempdir else there(folder)
+            is_known = (
+                found is not None
+                and found.st_mtime_ns < self.began - _TICK_NS
+                and found.st_size < _LARGE_DIRECTORY
+            )
+            self.names[folder] = _names(folder) if is_known else None
+
+    def changed(self) -> set[str]:
+        """What it gave a name, or took one from."""
+        return self.wrote | self.folders | self.removed
+
+    def has_names_of_begin(self, folder: str) -> bool:
+        """Whether nobody but the stage itself changed them."""
+        before = self.names[folder]
+        if before is None:
+            return False
+        own = self.changed()
+        return own.issuperset(f"{folder}/{name}" for name in _names(folder) ^ before)
 
     def variable(self, name: str, *, by_project: bool) -> None:
         self.variables[name] = None
         if by_project:
             self.of_project.add(name)
+            if name in _OF_A_SESSION:
+                self.missed[
+                    f"it asked for {name}, which is not compared: each session has its own"
+                ] = None
 
     def search(self, program: str) -> None:
         self.searched.add(program)
@@ -166,6 +222,8 @@ class _Forked:
     def make(self, path: str) -> None:
         self._tell(b"m", path)
 
+    def remove(self, path: str) -> None: ...
+
     def variable(self, name: str, *, by_project: bool) -> None:
         self._tell(b"f" if by_project else b"v", name)
 
@@ -189,6 +247,7 @@ _dirs: frozenset[str] = frozenset()
 _running: Seen | None = None
 _notes: str | None = None
 _earlier = Seen()
+_kept = Kept(_hooks.is_of_project)
 _knows_forks = False
 
 
@@ -233,7 +292,27 @@ def begin(
     if before is not None:  # what came before the first stage, or a stage that failed
         _leave(before, ())
     _files, _dirs = frozenset(files), frozenset(dirs)
+    _kept.begin()
     _start(root, scratch, aside)
+
+
+def _names(folder: str) -> set[str]:
+    """Nobody is told of this look."""
+    told, _hooks.listener = _hooks.listener, None
+    try:
+        return set(posix.listdir(folder))
+    except OSError:
+        return set()
+    finally:
+        _hooks.listener = told
+
+
+def _find_askers(path: str) -> None:
+    """Not for the notes of the library, which are read when the stage is over."""
+    if _hooks.listener is None or path in _files or path in _dirs:
+        return
+    if not _places.is_installed(path + "/"):
+        _kept.asked_by(sys._getframe(3), _hooks.own)
 
 
 def _start(root: str, scratch: str, aside: Iterable[str]) -> None:
@@ -276,6 +355,10 @@ def _settle() -> Seen | None:
         if _notes is not None:
             _merge(seen, _notes)
         _find_searches(seen)
+        if replaced := _hooks.replaced():
+            seen.missed[
+                f"something else stands for {replaced}; what was asked there is unknown"
+            ] = None
     _notes = None
     return seen
 
@@ -460,7 +543,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         path
         for path in {**seen.links, **before.links}
         if path not in whole_files and path not in _dirs and counts(path)
-        if path.startswith(_places.root) or not os.path.isdir(path)
+        if not _places.root.startswith(path + "/")  # which is there, since the project is
     ]
     dirs = [path for path in {**seen.lists, **before.lists} if path not in _dirs and counts(path)]
     made_in = collections.defaultdict[str, list[str]](list)
@@ -484,7 +567,45 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         "missed": list({**seen.missed, **before.missed}),
         "earlier": sorted(short(path) for path in {*files, *links, *dirs} - own),
         "of_project": sorted((seen.of_project | before.of_project) - _OF_A_SESSION),
+        "began": seen.began,
+        "as_of": {short(path): moment for path, moment in _as_of(seen, files, links, dirs).items()},
+        "wrote_in": sorted({short(_folder(path)) for path in seen.changed()}),
     }
+
+
+def _folder(path: str) -> str:
+    return path.rpartition("/")[0] or "/"
+
+
+def _as_of(
+    seen: Seen, files: Iterable[str], links: Iterable[str], dirs: Iterable[str]
+) -> dict[str, int]:
+    since = _earlier.since
+    found = {path: since[path] for path in (*files, *links, *dirs) if path in since}
+    absent = collections.defaultdict[str, list[str]](list)
+    for path in (*files, *links):
+        if _folder(path) in seen.names and there(path, follow=False) is None:
+            absent[_folder(path)].append(path)
+    for folder in seen.names:
+        asked = [*absent[folder], *([folder] if folder in dirs else [])]
+        if asked and (moment := _when_as_seen(seen, folder)):
+            for path in asked:
+                found.setdefault(path, moment)
+    return found
+
+
+def _when_as_seen(seen: Seen, folder: str) -> int | None:
+    """A moment at which the names there were those that the stage saw, and from which on a change
+    shows in the time of the directory."""
+    before = there(folder)
+    if seen.names[folder] is None or before is None:
+        return None
+    time.sleep(max(0, before.st_mtime_ns + _TICK_NS - time.time_ns()) / 1e9)
+    moment = time.time_ns()
+    is_same = seen.has_names_of_begin(folder)
+    after = there(folder)
+    is_still = after is not None and after.st_mtime_ns == before.st_mtime_ns
+    return moment if is_same and is_still else None
 
 
 class _Counts:
@@ -518,16 +639,19 @@ def _is_newer(path: str, moment: int) -> bool:
 
 
 def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
-    """A module may keep what this stage read, for those that come in the same process."""
+    """What of it counts for the stages that come after this one in its process."""
     counts = _Counts(seen, outs)
-    for into, found in (
-        (_earlier.reads, seen.reads),
-        (_earlier.links, seen.links),
-        (_earlier.lists, seen.lists),
-    ):
-        into.update((path, None) for path in found if counts(path))
-    if _ALL_VARIABLES in seen.missed:
-        _earlier.missed[_ALL_VARIABLES] = None
+    reads, links, lists = (
+        [path for path in found if counts(path)] for found in (seen.reads, seen.links, seen.lists)
+    )
+    if (reads or links or lists or _ALL_VARIABLES in seen.missed) and _kept.is_something():
+        _earlier.reads.update(dict.fromkeys(reads))
+        _earlier.links.update(dict.fromkeys(links))
+        _earlier.lists.update(dict.fromkeys(lists))
+        for path in (*reads, *links, *lists):
+            _earlier.since.setdefault(path, seen.began)
+        if _ALL_VARIABLES in seen.missed:
+            _earlier.missed[_ALL_VARIABLES] = None
     _earlier.searched |= seen.searched
     _earlier.variables.update(seen.variables)
     _earlier.of_project |= seen.of_project

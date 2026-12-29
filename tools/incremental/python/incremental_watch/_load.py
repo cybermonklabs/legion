@@ -15,6 +15,7 @@ import ctypes
 import functools
 import importlib.machinery
 import os
+import posix
 import sys
 import time
 from typing import Any
@@ -26,7 +27,7 @@ from incremental_watch._places import STANDARD_LIBRARY, normal, there
 _INSTALLED = f"{os.sep}site-packages{os.sep}"
 _HERE = os.path.join(os.path.dirname(__file__), "")
 
-type _Stamp = tuple[int, int, int] | None  # None where nothing is there
+type _Stamp = tuple[int | str | None, ...] | None  # None where nothing is there
 type _Read = tuple[str, str, tuple[str, ...]]  # as in `_Load.found`, and the libraries that asked
 
 
@@ -53,7 +54,7 @@ class _Load:
             return
         self.found[kind][path] = None
         if is_python and (by := self._asked_by()):
-            self.by_libraries.setdefault((kind, path, by), _stamp(path))
+            self.by_libraries.setdefault((kind, path, by), _stamp(kind, path))
 
     def _asked_by(self) -> tuple[str, ...]:
         """The source files of the libraries whose code asks now, below the import of the
@@ -83,6 +84,7 @@ class _Load:
         self.note("link", path)
 
     def make(self, path: str) -> None: ...
+    def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
     def search(self, program: str) -> None: ...
     def all_variables(self) -> None: ...
@@ -204,11 +206,17 @@ def kept_by_a_library() -> tuple[str, str] | None:
     if _load is None:
         return None
     for (kind, path, by), stamp in _load.before.items():
-        if (kind, path, by) not in _load.by_libraries and _stamp(path) != stamp:
+        if (kind, path, by) not in _load.by_libraries and _stamp(kind, path) != stamp:
             return by[0], path[len(_load.under) :]
     return None
 
 
-def _stamp(path: str) -> _Stamp:
+def _stamp(kind: str, path: str) -> _Stamp:
+    points = None
+    if kind == "link":
+        with contextlib.suppress(OSError):
+            points = posix.readlink(path)
     found = there(path)
-    return None if found is None else (found.st_ctime_ns, found.st_ino, found.st_size)
+    if found is None:
+        return None if points is None else (points,)
+    return points, found.st_ctime_ns, found.st_ino, found.st_size

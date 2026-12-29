@@ -113,6 +113,15 @@ def test_a_library_that_keeps_what_it_read_is_named(root: pathlib.Path) -> None:
     assert second[1] == [str(root / "site-packages/lib.py"), "data.txt"]
 
 
+def test_a_library_that_keeps_where_a_link_points_is_named(root: pathlib.Path) -> None:
+    (root / "link").symlink_to("data.txt")
+    (root / "site-packages/lib.py").write_text("import os\nPOINTS = os.readlink('link')\n")
+    again = "import os, lib\nos.unlink('link')\nos.symlink('./data.txt', 'link')\n"
+    (root / "project.py").write_text("import lib\n")
+    (_, second), _ = load(root, then={"project.py": again})
+    assert second[1] == [str(root / "site-packages/lib.py"), "link"]
+
+
 def test_a_library_that_reads_again_keeps_nothing(root: pathlib.Path) -> None:
     (root / "site-packages/lib.py").write_text("def text():\n    return open('data.txt').read()\n")
     (root / "project.py").write_text("import lib\nlib.text()\n")

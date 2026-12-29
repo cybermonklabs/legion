@@ -215,11 +215,18 @@ def test_each_stage_has_its_own_record(stages: Stages) -> None:
         "import os; os.system('cat words.txt')", "1", "import os; os.system('cat notes/one.txt')"
     )
     assert one["files"] == ["words.txt"]
-    assert two["files"] == two["earlier"] == ["words.txt"]
+    assert two["files"] == two["links"] == []
     assert two["searched"] == ["cat"]
-    assert two["links"] == []
-    assert three["files"] == ["notes/one.txt", "words.txt"]
-    assert three["earlier"] == ["words.txt"]
+    assert three["files"] == ["notes/one.txt"]
+
+
+def test_what_a_module_keeps_of_a_program_counts_for_a_later_stage(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    (root / "tables.py").write_text("text = None")
+    keep = "import subprocess, tables; tables.text = subprocess.check_output(['cat', 'words.txt'])"
+    _, two = stages(keep, "import tables; tables.text", before="import tables")
+    assert two["files"] == two["earlier"] == ["words.txt"]
 
 
 def test_a_program_that_is_not_linked_to_the_c_library_is_named(
