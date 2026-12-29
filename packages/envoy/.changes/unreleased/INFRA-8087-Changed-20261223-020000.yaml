@@ -10,10 +10,9 @@ body: |-
   bytes, and the bytes `len([]rune(s))` scans. A leaf also fails if its operation starts
   a goroutine. The live check requires one counted start for one `go` statement.
   Standard-library statements are counted across the process during the operation.
-  Coverage follows the full standard-library import closure, including callable packages
-  imported only for constants or interfaces. A selected-build source inventory refuses
-  declarations-only exclusions that acquire executable input. Architecture-specific packages
-  are checked only when selected; every selected package with Go bodies must hold coverage.
+  Coverage follows the list of standard-library packages that the counted tests name. A listed
+  package is checked only when the build selects it, and each selected one with Go bodies must
+  hold coverage.
   For the nine selected non-syscall native compute families, the counted build derives
   the selected architecture's native entry declarations from `go list` and installs
   process-wide invocation and in-flight guards inside the statement reader. Any unaccounted
