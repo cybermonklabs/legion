@@ -69,6 +69,7 @@ func newExcerptSide(t *testing.T, name string, binary twoBuildExecutable, webDis
 
 func soloDatabase(t *testing.T, binary twoBuildExecutable) *store.Store {
 	t.Helper()
+	defer testwait.ProbeSince(t, "setup", "soloDatabase", time.Now())
 	database := storetest.OpenBuilt(t, soloMigrationTemplate(t, binary))
 	ctx := context.Background()
 	var hasLegacyMark bool
@@ -91,6 +92,7 @@ func referenceIndexWakeEnv() map[string]string {
 
 func (s *excerptSide) start(t *testing.T) {
 	t.Helper()
+	defer testwait.ProbeSince(t, "boot", "excerptSide.start", time.Now())
 	s.launch(t)
 	waitTwoBuildHealthy(t, s.process)
 }

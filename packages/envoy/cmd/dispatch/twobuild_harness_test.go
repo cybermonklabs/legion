@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -107,6 +108,7 @@ type twoBuilds struct {
 
 func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecutable) *store.Store { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
+	defer testwait.ProbeSince(t, "setup", "laneDatabaseAfter", time.Now())
 	earlier := build.executable()
 	key := "two builds after " + build.dir + ", migrated by " + current.path
 	return laneDatabaseFromSolo(t, key, earlier, current)
@@ -123,6 +125,7 @@ func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Bu
 	return storetest.Built{
 		Key: key, From: storetest.Template1,
 		Build: func(_ context.Context, url string) error {
+			defer testwait.ProbeSince(t, "setup", "solo template build", time.Now())
 			file.requirePath(t, binary.path)
 			migrateInOrder(t, url, laneStep{binary, "boot"})
 			return nil
@@ -136,6 +139,7 @@ func laneDatabaseFromSolo(t *testing.T, key string, earlier, later twoBuildExecu
 	return storetest.OpenBuilt(t, storetest.Built{
 		Key: key, From: &solo,
 		Build: func(ctx context.Context, url string) error {
+			defer testwait.ProbeSince(t, "setup", "lane template build", time.Now())
 			if err := clearCopiedLaneSteps(ctx, url, earlier.stamp); err != nil {
 				return err
 			}
@@ -218,7 +222,9 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			getJSON(t, p, "/healthz", &health)
 			commit = health.Commit
 			if seed && i == 0 {
+				seedBegan := time.Now()
 				seedThroughTheEarlierBuild(t, p, dsn)
+				testwait.ProbeSince(t, "setup", "seedThroughTheEarlierBuild", seedBegan)
 			}
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
@@ -349,6 +355,7 @@ func (b *twoBuilds) options(env map[string]string) dispatchOptions {
 
 func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
+	defer testwait.ProbeSince(t, "boot", "startPrevious", time.Now())
 	options := b.options(env)
 	options.WebDist = b.build.path("web")
 	b.a = b.build.executable().start(t, b.databaseURL(t), options)
@@ -358,6 +365,7 @@ func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatch
 
 func (b *twoBuilds) startCurrent(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
+	defer testwait.ProbeSince(t, "boot", "startCurrent", time.Now())
 	b.b = b.launchCurrent(t, b.databaseURL(t), env)
 	waitTwoBuildReady(t, b.b)
 	return b.b

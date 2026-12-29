@@ -169,7 +169,11 @@ var (
 
 func TestTwoBuildsAnswerEachOthersCLI(t *testing.T) {
 	t.Parallel()
+	probePGSampler(t, os.Getenv("DISPATCH_TEST_DATABASE_URL")) // PROBE
 	builds := newTwoBuilds(t)
+	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" { // PROBE
+		probePGSampler(t, builds.databaseURL(t))
+	}
 	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)

@@ -443,7 +443,11 @@ func corpusFiles(t *testing.T, dir string) []string {
 
 func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	t.Parallel()
+	probePGSampler(t, os.Getenv("DISPATCH_TEST_DATABASE_URL")) // PROBE
 	builds := newTwoBuilds(t)
+	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" { // PROBE
+		probePGSampler(t, builds.databaseURL(t))
+	}
 	dispatchSlots.reserve(t, 2)
 	env := referenceIndexWakeEnv()
 	builds.startPrevious(t, env)
@@ -581,6 +585,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	type corpusDocument struct{ file, artifactID string }
 	files := corpusFiles(t, writer.corpus)
 	phase := time.Now()
+	t.Logf("PROBE corpus began at %s", probeStamp())
 	created := make([]corpusDocument, len(files))
 	const workers = 3
 	t.Run("write corpus", func(t *testing.T) {
@@ -613,7 +618,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 		}
 	})
 	created = slices.DeleteFunc(created, func(document corpusDocument) bool { return document.artifactID == "" })
-	t.Logf("created the corpus documents in %s", time.Since(phase))
+	t.Logf("created the corpus documents in %s (PROBE at %s)", time.Since(phase), probeStamp())
 	phase = time.Now()
 	ids := make([]string, len(created))
 	for i := range created {
@@ -634,7 +639,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 		`, ids).Scan(&got.Pending)
 		return got, got.Err == nil && got.Pending == 0
 	})
-	t.Logf("settled the corpus documents in %s", time.Since(phase))
+	t.Logf("settled the corpus documents in %s (PROBE at %s)", time.Since(phase), probeStamp())
 	phase = time.Now()
 	sockets := make([]*documentSocket, len(created))
 	scope := admittedScope(writer, reader, fleet)
@@ -668,12 +673,12 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	}) {
 		return
 	}
-	t.Logf("read and edited the corpus and started room sync in %s", time.Since(phase))
+	t.Logf("read and edited the corpus and started room sync in %s (PROBE at %s)", time.Since(phase), probeStamp())
 	phase = time.Now()
 	for _, socket := range sockets {
 		socket.awaitRoomAnswer(t)
 	}
-	t.Logf("received the remaining room answers in %s", time.Since(phase))
+	t.Logf("received the remaining room answers in %s (PROBE at %s)", time.Since(phase), probeStamp())
 	for _, socket := range sockets {
 		if socket.closed() {
 			t.Errorf("the %s closed the socket it admitted for document %s: %v", reader.name, socket.artifactID, socket.endErr)

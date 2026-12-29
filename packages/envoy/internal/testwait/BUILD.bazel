@@ -8,6 +8,7 @@ go_library(
         "clock.go",
         "idle.go",
         "legacy.go",
+        "probe.go",
         "remaining.go",
         "run.go",
         "stacks.go",
