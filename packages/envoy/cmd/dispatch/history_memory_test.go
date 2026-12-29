@@ -138,10 +138,19 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			artifactID := issue.PrimaryArtifactID
 			dispatchSlots.reserve(t, 2)
 
+			// What this catches is a read that retains the history behind the document, and
+			// such a defect costs the read copies of the LOG, so the bound falls with the log
+			// the row stores. Production's 256 MiB request bound stays the ceiling; three
+			// times the row's declared log is tighter for both of the shortened rows, and
+			// tighter at the old sizes too. The measured peaks are 13 to 32 MiB.
+			holdBound := int64(requestMemoryBound)
+			if history.bytes > 0 && int64(history.bytes)*3 < holdBound {
+				holdBound = int64(history.bytes) * 3
+			}
 			recordRead := func(name string, peak int64) {
 				t.Logf("a cold %s: %d MiB above idle", name, peak>>20)
-				if !history.live && peak > requestMemoryBound {
-					t.Errorf("a cold %s held %d MiB above idle, want at most %d MiB", name, peak>>20, requestMemoryBound>>20)
+				if !history.live && peak > holdBound {
+					t.Errorf("a cold %s held %d MiB above idle, want at most %d MiB: production's request bound is %d MiB and this row's log is %d bytes, so a read that holds the history rather than the document it leaves is caught here", name, peak>>20, holdBound>>20, requestMemoryBound>>20, history.bytes)
 				}
 			}
 			group := atOnce(t)

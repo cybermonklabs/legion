@@ -233,8 +233,13 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 			t.Errorf("after the %s fill the cache holds %d entries of %d MiB, past its %d MiB budget", fill.name, held.Entries, held.Bytes>>20, held.Budget>>20)
 		}
 	}
-	if secondPeak > firstPeak+requestMemoryBound {
-		t.Errorf("second cache fill peaked %d MiB above idle after first peak %d MiB, want at most one request (%d MiB) more", secondPeak>>20, firstPeak>>20, requestMemoryBound>>20)
+	// The allowance is one CACHE's worth, not one request's worth, so that it falls with the
+	// budget the reader holds: what this catches is a per-read leak outside the cache's own
+	// accounting, and a leak costs the fill its reads, not its bytes. At 256 MiB over 54 reads
+	// the check caught 4.74 MiB a read; at 96 MiB over 21 it catches 4.57 MiB a read. An
+	// allowance fixed at requestMemoryBound would have caught only 12.2 MiB a read here.
+	if allowance := int64(coldReadCacheBudget); secondPeak > firstPeak+allowance {
+		t.Errorf("second cache fill peaked %d MiB above idle after first peak %d MiB, want at most one cache's worth (%d MiB) more, which over this fill's %d reads is %d MiB a read", secondPeak>>20, firstPeak>>20, allowance>>20, perFill, (allowance/int64(perFill))>>20)
 	}
 }
 
