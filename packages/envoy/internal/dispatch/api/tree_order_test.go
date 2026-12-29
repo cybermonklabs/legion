@@ -138,6 +138,8 @@ func TestACommentPlacedFirstStandsFirstWhileMoreArrive(t *testing.T) {
 	rig.wantOrder("a comment placed first", question, first, earlier)
 	more := []string{rig.post("Arrives later.", question, ""), rig.rule(question, ""), rig.ask(question, "")}
 	rig.wantOrder("a comment placed first, then more", question, append([]string{first, earlier}, more...)...)
+	placedAsk := rig.ask(question, first)
+	rig.wantOrder("an ask placed right after the first", question, append([]string{first, placedAsk, earlier}, more...)...)
 
 	root := rig.post("Placed first in the tree.", "dispatch://"+rig.issue, "dispatch://"+rig.issue)
 	if got := rig.order("dispatch://" + rig.issue); got[0] != root {
@@ -147,6 +149,7 @@ func TestACommentPlacedFirstStandsFirstWhileMoreArrive(t *testing.T) {
 	if got := rig.order("dispatch://" + rig.issue); got[0] != root {
 		t.Fatalf("after another root, the comment placed first stands at %d of %v", slices.Index(got, root), got)
 	}
+	requireTheCensusAgreesOver(t, rig.database, "over asks and comments placed with after")
 }
 
 // If this test fails because it is brittle, delete it.
