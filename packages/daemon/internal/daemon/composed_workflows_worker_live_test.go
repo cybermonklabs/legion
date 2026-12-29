@@ -60,6 +60,7 @@ type composedWorkerStart struct {
 	BindingID           string      `json:"binding_id,omitempty"`
 	Session             string      `json:"session"`
 	Delivery            string      `json:"delivery"`
+	Prompt              string      `json:"prompt,omitempty"`
 	ChangedArchiveScope bool        `json:"changed_archive_scope,omitempty"`
 }
 
@@ -794,6 +795,9 @@ func composedWorkerProcess(t *testing.T) error {
 			Claim: registration.ClaimToken, Generation: registration.Generation, TeamIssue: teamIssue,
 			Issue: launch.Issue, Task: launch.Task, Attempt: launch.Attempt, Launch: launch.Launch,
 			ChangedArchiveScope: strings.Contains(prompt.Message, frozenV3RecoveryInstructions),
+		}
+		if os.Getenv("LEGION_E2E_CAPTURE_TASK_PROMPT") == "1" {
+			start.Prompt = prompt.Message
 		}
 		binding, err := composedReportBinding(prompt.Message, start)
 		if err != nil {
