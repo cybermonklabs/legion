@@ -152,10 +152,10 @@ func TestARespelledApprovedVersionOfThisRendererRestoresNothingAndRendersNothing
 // Each edit renders the version its approval names once, through the block carry.
 func TestACheckMarkCarriesAndAChangedCheckDoesNotWithOneApprovedRenderEach(t *testing.T) {
 	t.Parallel()
-	service, id, approved, room := approvedCarryRoomFixture(t, "Context.\n\n:::check{#k1}\nThe check passes.\n:::\n")
+	service, id, approved, room := approvedCarryRoomFixture(t, "Context.\n\n:::check{#k1 when=\"before_merge\"}\nThe check passes.\n:::\n")
 	agentEdit(t, service, id, model.EditOp{Op: "retype", Block: "k1", Type: "check", Attributes: map[string]any{"subject": "code"}})
 	marked := latestVersionNumber(t, service, id)
-	if stored := latestVersionMarkdown(t, service, id); stored != "Context.\n\n:::check{#k1 subject=\"code\"}\nThe check passes.\n:::\n" {
+	if stored := latestVersionMarkdown(t, service, id); stored != "Context.\n\n:::check{#k1 when=\"before_merge\" subject=\"code\"}\nThe check passes.\n:::\n" {
 		t.Fatalf("the mark edit stored %q, want the check with its subject mark alone added", stored)
 	}
 	if reason, want := approvedReasonAt(t, service, id, marked), fmt.Sprintf(carriedReasonPrefix, approved)+checkMarksCase.change+carriedReasonEnd; reason != want {
