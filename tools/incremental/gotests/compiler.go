@@ -69,13 +69,18 @@ func compilerOf(ctx context.Context, root, keep string, b *analysis.Binary, sett
 	if len(own)+len(foreign) == 0 {
 		return nil, nil
 	}
-	slices.Sort(own)
 	l := &looking{ctx: ctx, root: root, settings: settings, stamps: map[string]string{}, sums: map[string]string{}}
-	c, err := l.kept(slices.Compact(own), more, keep, f)
+	c, err := l.kept(keep, fmt.Sprint("programs ", more), func(l *looking) (*compiler, error) { return l.find(more) })
 	if err != nil {
 		return nil, err
 	}
-	l.rests, l.stamps = c.Rests, c.Stamps
+	for _, name := range own {
+		one, err := l.kept(keep, fmt.Sprint(name, f), func(l *looking) (*compiler, error) { return l.reads(c, name, f) })
+		if err != nil {
+			return nil, err
+		}
+		c.Packages[name] = one.Packages[name]
+	}
 	for _, p := range foreign {
 		var sums []string
 		for _, file := range p.Reads {
@@ -87,7 +92,7 @@ func compilerOf(ctx context.Context, root, keep string, b *analysis.Binary, sett
 		}
 		c.Packages[p.Dir] = digest(sums...)
 	}
-	c.Rests = l.rests
+	c.Rests, c.Stamps = l.rests, l.stamps
 	return c, nil
 }
 
@@ -108,37 +113,51 @@ func languageOf(file string) string {
 // steering are the variables that lead the compiler to other programs and files, besides the settings of the go command.
 var steering = []string{"COMPILER_PATH", "GCC_EXEC_PREFIX", "LD_LIBRARY_PATH", "LIBRARY_PATH", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"}
 
-// kept gives the compiler with what it reads for these packages of Go's own. While no file that it is made of or reads has
-// another stamp, it is that of keep, where an earlier look left it.
-func (l *looking) kept(own []string, more bool, keep string, f flags) (*compiler, error) {
+// kept gives what look finds, which name says. While no file that it rests on has another stamp, it is that of keep, where an
+// earlier look left it. What it rests on counts for l too.
+func (l *looking) kept(keep, name string, look func(*looking) (*compiler, error)) (*compiler, error) {
 	made, err := analysis.Version()
 	if err != nil {
 		return nil, err
 	}
-	of := append([]string{made, l.root, fmt.Sprint(more, f)}, own...)
-	for _, variable := range []string{"CC", "CXX", "CGO_CPPFLAGS", "CGO_CFLAGS", "CGO_CXXFLAGS", "GOROOT", "GOVERSION"} {
+	one := &looking{ctx: l.ctx, root: l.root, settings: l.settings, stamps: map[string]string{}, sums: map[string]string{}}
+	of := []string{made, l.root, name}
+	for _, variable := range []string{"CC", "CXX", "CGO_CPPFLAGS", "CGO_CFLAGS", "CGO_CXXFLAGS", "CGO_LDFLAGS", "GOROOT", "GOVERSION"} {
 		of = append(of, l.settings[variable])
 	}
 	for _, variable := range steering {
-		l.ask("variable", variable)
+		one.ask("variable", variable)
 		of = append(of, os.Getenv(variable))
 	}
+	// What the loader finds for a program of the compiler, besides the libraries that it finds now.
+	one.ask("file", "/etc/ld.so.cache")
+	for _, dir := range filepath.SplitList(os.Getenv("LD_LIBRARY_PATH")) {
+		one.ask("dir", dir)
+	}
 	file := filepath.Join(keep, "compiler-"+digest(of...)+".json")
-	if keep != "" {
-		var c compiler
-		if data, err := os.ReadFile(file); err == nil && json.Unmarshal(data, &c) == nil && c.replaced(l.ctx, l.root) == "" {
-			return &c, nil
+	c := &compiler{}
+	if data, err := os.ReadFile(file); keep == "" || err != nil || json.Unmarshal(data, c) != nil || c.replaced(l.ctx, l.root) != "" {
+		if c, err = look(one); err != nil {
+			return nil, err
+		}
+		c.Rests, c.Stamps = one.rests, one.stamps
+		if keep != "" {
+			data, err := json.Marshal(c)
+			if err != nil {
+				return nil, err
+			}
+			if err := writeWhole(file, data); err != nil {
+				return nil, err
+			}
 		}
 	}
-	c, err := l.find(own, more, f)
-	if err != nil || keep == "" {
-		return c, err
+	for _, q := range c.Rests {
+		if !slices.Contains(l.rests, q) {
+			l.rests = append(l.rests, q)
+		}
 	}
-	data, err := json.Marshal(c)
-	if err != nil {
-		return nil, err
-	}
-	return c, writeWhole(file, data)
+	maps.Copy(l.stamps, c.Stamps)
+	return c, nil
 }
 
 // replaced names a program or a file that is not as it was before it was read, or nothing where each still is.
@@ -187,25 +206,20 @@ func (l *looking) ask(kind, of string) {
 	}
 }
 
-func (l *looking) find(own []string, more bool, f flags) (*compiler, error) {
-	cc, err := l.compiler("CC", "c")
+// find finds the programs of the C compiler, and of the one for C++ where there is more than C.
+func (l *looking) find(more bool) (*compiler, error) {
+	cc, err := l.compiler("CC", "CGO_CFLAGS", "c")
 	if err != nil {
 		return nil, err
 	}
 	c := &compiler{Programs: cc.sum, Says: cc.says, Headers: [][]string{cc.headers}, Packages: map[string]string{}}
 	if more {
-		cxx, err := l.compiler("CXX", "c++")
+		cxx, err := l.compiler("CXX", "CGO_CXXFLAGS", "c++")
 		if err != nil {
 			return nil, err
 		}
 		c.Programs, c.Says, c.Headers = digest(cc.sum, cxx.sum), cc.says+"\n"+cxx.says, append(c.Headers, cxx.headers)
 	}
-	if len(own) > 0 {
-		if err := l.reads(cc, own, f, c.Packages); err != nil {
-			return nil, err
-		}
-	}
-	c.Rests, c.Stamps = l.rests, l.stamps
 	return c, nil
 }
 
@@ -217,8 +231,8 @@ type driver struct {
 	headers   []string
 }
 
-// compiler finds the programs of the compiler that this setting names.
-func (l *looking) compiler(setting, language string) (*driver, error) {
+// compiler finds the programs of the compiler that this setting names, with the flags of the other setting.
+func (l *looking) compiler(setting, flags, language string) (*driver, error) {
 	d := &driver{command: strings.Fields(l.settings[setting])}
 	if len(d.command) == 0 || strings.ContainsAny(l.settings[setting], `'"\`) {
 		return nil, fmt.Errorf("nobody can tell which program the setting %s=%s starts", setting, l.settings[setting])
@@ -233,19 +247,21 @@ func (l *looking) compiler(setting, language string) (*driver, error) {
 		return nil, err
 	}
 	parts := []string{sum}
-	said, err := l.says(d.command, "-###", "-x", language, "-")
+	// These flags can lead to another linker or to other directories.
+	asked := slices.Concat(d.command, strings.Fields(l.settings["CGO_CPPFLAGS"]), strings.Fields(l.settings[flags]), strings.Fields(l.settings["CGO_LDFLAGS"]))
+	said, err := l.says(asked, "-###", "-x", language, "-")
 	if err != nil {
 		return nil, err
 	}
 	d.says = d.command[0] + ": " + versionIn(said)
-	places, err := l.says(d.command, "-print-search-dirs")
+	places, err := l.says(asked, "-print-search-dirs")
 	if err != nil {
 		return nil, err
 	}
 	_, list, _ := strings.Cut(places, "\nprograms: =")
 	list, _, _ = strings.Cut(list, "\n")
 	own := filepath.SplitList(list)
-	starts := 0
+	starts, linkers := 0, []string{"real-ld", "collect-ld", "ld"}
 	for line := range strings.Lines(said) {
 		// A line that begins with a space is a command that the compiler would run.
 		words := strings.Fields(line)
@@ -261,6 +277,9 @@ func (l *looking) compiler(setting, language string) (*driver, error) {
 		}
 		parts = append(parts, sum)
 		for _, word := range words[1:] {
+			if flavor, chosen := strings.CutPrefix(word, "-fuse-ld="); chosen {
+				linkers = append(linkers, "ld."+flavor)
+			}
 			if info, err := os.Stat(word); err != nil || !filepath.IsAbs(word) || !info.Mode().IsRegular() {
 				continue
 			}
@@ -279,7 +298,7 @@ func (l *looking) compiler(setting, language string) (*driver, error) {
 		if err != nil {
 			return nil, err
 		}
-		real, err := l.says(d.command, "-wrapper", self+",parent", "-E", "-x", language, "-")
+		real, err := l.says(asked, "-wrapper", self+",parent", "-E", "-x", language, "-")
 		if err != nil {
 			return nil, err
 		}
@@ -287,8 +306,8 @@ func (l *looking) compiler(setting, language string) (*driver, error) {
 			return nil, err
 		}
 		parts = append(parts, sum)
-		// collect2 runs the first of these that it finds.
-		for _, linker := range []string{"real-ld", "collect-ld", "ld"} {
+		// collect2 runs one of these.
+		for _, linker := range linkers {
 			if sum, err = l.started(linker, own); err != nil {
 				return nil, err
 			}
@@ -296,22 +315,20 @@ func (l *looking) compiler(setting, language string) (*driver, error) {
 		}
 	}
 	d.sum = digest(parts...)
-	said, err = l.says(d.command, "-E", "-v", "-x", language, "-")
+	said, err = l.says(asked, "-E", "-v", "-x", language, "-")
 	if err != nil {
 		return nil, err
 	}
 	inside := false
 	for line := range strings.Lines(said) {
-		line = strings.TrimSpace(line)
-		switch gone, missing := strings.CutPrefix(line, `ignoring nonexistent directory "`); {
-		case missing:
-			d.headers = append(d.headers, filepath.Clean(strings.TrimSuffix(gone, `"`)))
-		case strings.HasSuffix(line, "search starts here:"):
+		dir, missing := strings.CutPrefix(strings.TrimSpace(line), `ignoring nonexistent directory "`)
+		switch {
+		case strings.HasSuffix(dir, "search starts here:"):
 			inside = true
-		case line == "End of search list.":
+		case dir == "End of search list.":
 			inside = false
-		case inside:
-			d.headers = append(d.headers, filepath.Clean(line))
+		case (missing || inside) && filepath.IsAbs(dir):
+			d.headers = append(d.headers, filepath.Clean(strings.TrimSuffix(dir, `"`)))
 		}
 	}
 	return d, nil
@@ -427,35 +444,30 @@ func (l *looking) content(file string) (string, error) {
 	return l.sums[file], nil
 }
 
-// reads asks the compiler what it reads for each file with code of C of these packages of Go's own, and gives for each package
-// the digest of it. What is below GOROOT is fixed by the version of Go.
-func (l *looking) reads(cc *driver, names []string, f flags, sums map[string]string) error {
-	out, err := command(l.ctx, l.root, "go", slices.Concat([]string{"list", "-json=ImportPath,Dir,CgoFiles,CFiles,SFiles,CgoCPPFLAGS,CgoCFLAGS"}, f.args(), names)...)
+// reads asks the compiler what it reads for each file with code of C of this package of Go's own, and gives the digest of it.
+// What is below GOROOT is fixed by the version of Go.
+func (l *looking) reads(c *compiler, name string, f flags) (*compiler, error) {
+	out, err := command(l.ctx, l.root, "go", slices.Concat([]string{"list", "-json=Dir,CgoFiles,CFiles,SFiles,CgoCPPFLAGS,CgoCFLAGS"}, f.args(), []string{name})...)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var p struct {
+		Dir                                              string
+		CgoFiles, CFiles, SFiles, CgoCPPFLAGS, CgoCFLAGS []string
+	}
+	if err := json.Unmarshal([]byte(out), &p); err != nil {
+		return nil, err
+	}
+	command := slices.Concat(strings.Fields(l.settings["CC"]), []string{"-I", p.Dir, "-fPIC", "-pthread"}, strings.Fields(l.settings["CGO_CPPFLAGS"]), p.CgoCPPFLAGS, strings.Fields(l.settings["CGO_CFLAGS"]), p.CgoCFLAGS)
 	type source struct {
-		of, file string
-		command  []string
-		found    []string
-		err      error
+		file  string
+		found []string
+		err   error
 	}
 	var sources []*source
-	for all := json.NewDecoder(strings.NewReader(out)); ; {
-		var p struct {
-			ImportPath, Dir                                  string
-			CgoFiles, CFiles, SFiles, CgoCPPFLAGS, CgoCFLAGS []string
-		}
-		if err := all.Decode(&p); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return err
-		}
-		command := slices.Concat(cc.command, []string{"-I", p.Dir, "-fPIC", "-pthread"}, strings.Fields(l.settings["CGO_CPPFLAGS"]), p.CgoCPPFLAGS, strings.Fields(l.settings["CGO_CFLAGS"]), p.CgoCFLAGS)
-		for _, file := range slices.Concat(p.CgoFiles, p.CFiles, p.SFiles) {
-			if languageOf(file) != "" {
-				sources = append(sources, &source{of: p.ImportPath, file: filepath.Join(p.Dir, file), command: command})
-			}
+	for _, file := range slices.Concat(p.CgoFiles, p.CFiles, p.SFiles) {
+		if languageOf(file) != "" {
+			sources = append(sources, &source{file: filepath.Join(p.Dir, file)})
 		}
 	}
 	var asking sync.WaitGroup
@@ -471,32 +483,29 @@ func (l *looking) reads(cc *driver, names []string, f flags, sums map[string]str
 				}
 			}
 			if s.err == nil {
-				s.found, s.err = analysis.Includes(s.command, languageOf(s.file), s.file, text)
+				s.found, s.err = analysis.Includes(command, languageOf(s.file), s.file, text)
 			}
 		})
 	}
 	asking.Wait()
-	parts := map[string][]string{}
+	var parts []string
 	for _, s := range sources {
 		if s.err != nil {
-			return fmt.Errorf("the C compiler does not say what it reads for %s: %w", s.file, s.err)
+			return nil, fmt.Errorf("the C compiler does not say what it reads for %s: %w", s.file, s.err)
 		}
 		for _, file := range s.found {
 			// The go command makes a header without a directory itself.
 			if !filepath.IsAbs(file) || strings.HasPrefix(filepath.Clean(file), l.settings["GOROOT"]+"/") {
 				continue
 			}
-			sum, err := l.header(filepath.Clean(file), [][]string{cc.headers})
+			sum, err := l.header(filepath.Clean(file), c.Headers[:1])
 			if err != nil {
-				return err
+				return nil, err
 			}
-			parts[s.of] = append(parts[s.of], sum)
+			parts = append(parts, sum)
 		}
 	}
-	for _, name := range names {
-		sums[name] = digest(parts[name]...)
-	}
-	return nil
+	return &compiler{Packages: map[string]string{name: digest(parts...)}}, nil
 }
 
 // header is the digest of a header. The names in the directories that a compiler searches before the one that has it show

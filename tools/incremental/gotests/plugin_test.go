@@ -19,7 +19,8 @@ import (
 
 // TestMain runs the plug-in itself where the test below starts this binary as one.
 func TestMain(m *testing.M) {
-	if os.Getenv("GOTESTS_PLUGIN") != "" {
+	// gcc starts this program with "parent" (compiler.go), and whichever test asked it to is no plug-in.
+	if os.Getenv("GOTESTS_PLUGIN") != "" || len(os.Args) > 1 && os.Args[1] == "parent" {
 		main()
 		os.Exit(0)
 	}

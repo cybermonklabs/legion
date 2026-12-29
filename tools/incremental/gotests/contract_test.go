@@ -49,21 +49,23 @@ int main(int n, char **given) {
 `
 
 // put makes the program at that file, as another file in place of an older one, since one that runs cannot be written to.
-func (c madeCompiler) put(h *host, file, then string) {
-	h.t.Helper()
-	source := filepath.Join(h.t.TempDir(), "starter.c")
+func (c madeCompiler) put(h *host, file, then string) { c.start(h.t, realCompiler, file, then) }
+
+func (c madeCompiler) start(t *testing.T, real, file, then string) {
+	t.Helper()
+	source := filepath.Join(t.TempDir(), "starter.c")
 	if err := os.WriteFile(source, []byte(starter), 0o644); err != nil {
-		h.t.Fatal(err)
+		t.Fatal(err)
 	}
 	args := []string{"-o", file + ".new", source}
-	for name, text := range map[string]string{"REAL": realCompiler, "VERSION_OF": c.version, "WORD_OF": c.word, "THEN": then + ":"} {
+	for name, text := range map[string]string{"REAL": real, "VERSION_OF": c.version, "WORD_OF": c.word, "THEN": then + ":"} {
 		args = append(args, fmt.Sprintf("-D%s=%q", name, text))
 	}
 	if out, err := exec.Command(realCompiler, args...).CombinedOutput(); err != nil {
-		h.t.Fatalf("%v\n%s", err, out)
+		t.Fatalf("%v\n%s", err, out)
 	}
 	if err := os.Rename(file+".new", file); err != nil {
-		h.t.Fatal(err)
+		t.Fatal(err)
 	}
 }
 
