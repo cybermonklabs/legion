@@ -566,16 +566,49 @@ func (r *restartRig) sweeps(t *testing.T, sweep *sessionConsumerSweep) {
 	interval := time.Minute
 	ctx, cancel := context.WithCancel(context.Background())
 	done := startSessionConsumerSweep(ctx, r.fake, r.deps.consumers, r.deps, sweep, interval, 0)
+	pruned := startEndedSessionPrune(ctx, r.fake, r.deps.consumers, interval, 0)
 	defer func() {
 		cancel()
 		testwait.Receive(t, "the sweep's timer to stop", done)
+		testwait.Receive(t, "the prune's timer to stop", pruned)
 	}()
-	loop := &sweepLoop{clock: r.fake}
-	loop.intervals(t, 2)
+	r.passes(t, interval, 2, 2)
 	if !r.relays.looks.remembers(landedCreateSession) {
 		t.Fatal("the listener forgot the session before the second retry of its delete")
 	}
-	loop.intervals(t, 1)
+	r.passes(t, interval, 2, 1)
+}
+
+func (r *restartRig) passes(t *testing.T, interval time.Duration, timers, n int) {
+	t.Helper()
+	at := r.fake.Now().Truncate(interval)
+	for range n {
+		at = at.Add(interval)
+		r.fake.AwaitArmedCountAt(t, "the timers' next pass", at, timers)
+		r.fake.Set(at)
+	}
+	r.fake.AwaitArmedCountAt(t, "the timers to wait again once their last pass returned", at.Add(interval), timers)
+}
+
+func (r *restartRig) prunesAlone(t *testing.T) {
+	t.Helper()
+	r.awaitEnded(t)
+	owes := len(r.recreatedRecords())
+	interval := time.Minute
+	ctx, cancel := context.WithCancel(context.Background())
+	done := startEndedSessionPrune(ctx, r.fake, r.deps.consumers, interval, 0)
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the prune's timer to stop", done)
+	}()
+	r.passes(t, interval, 1, 1)
+	if !r.relays.looks.remembers(landedCreateSession) || len(r.recreatedRecords()) != owes {
+		t.Fatal("UNKNOWN: the listener forgot the ended session, or wrote its record, before the prune was due")
+	}
+	r.passes(t, interval, 1, 2)
+	if got := len(r.recreatedRecords()) - owes; got != 1 {
+		t.Errorf("the prune wrote %d consumer_recreated records two to three intervals after the session's end, want the one it owed", got)
+	}
 }
 
 func (r *restartRig) filtersOn(t *testing.T, filters []string) {
@@ -906,6 +939,13 @@ func restartRows() []restartRow {
 			r.ends(t)
 			r.sweeps(t, nil)
 		}},
+		{name: "a registration makes the consumer after the relay's end, and the session ends at a listener without the lease", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.relays.runExited(r.run, relayCancelTermEnded)
+			r.vanishes(t)
+			r.registers(t)
+			r.ends(t)
+			r.prunesAlone(t)
+		}},
 		{name: "a registration makes the consumer, and the session ends once the hub refuses this listener its consumers", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
 			r.vanishes(t)
 			r.registers(t)
@@ -1201,6 +1241,28 @@ func TestTheRestartCountInEachOrderOfTheLooks(t *testing.T) {
 				r.requireCounted(t, "after the session's end and its consumer's delete", row.want, readings)
 			})
 		}
+	}
+}
+
+// A consumer that a relay's look finds missing is one loss, also where a registration makes it again
+// before the relay decides to look again. Control: a relay that counts the find once more there fails.
+func TestALossThatEndsBeforeTheRelayLooksAgainCountsOnce(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run(fmt.Sprintf("names %s", mode), func(t *testing.T) {
+			t.Parallel()
+			r := newRestartRig(t, mode)
+			missing := seriesValue(t, r.met, consumerMissingMetric)
+			r.vanishes(t)
+			ctx := testwait.Context(t)
+			lost := fmt.Errorf("%w: session %s", bus.ErrSessionConsumerNotFound, landedCreateSession)
+			newLoss := r.relays.looked(ctx, r.run, bus.SessionConsumerStart{}, lost)
+			r.registers(t)
+			if _, pull, outcome := r.relays.restartFailed(ctx, r.run, lost, newLoss); pull != nil || outcome != relayMissing {
+				t.Fatalf("UNKNOWN: the relay that found no consumer ended its restart %v, want it to look again", outcome)
+			}
+			requireCounts(t, r.met, outcomeCounts{consumerMissingMetric: missing + 1, sessionsWithoutConsumerMetric: 0})
+		})
 	}
 }
 

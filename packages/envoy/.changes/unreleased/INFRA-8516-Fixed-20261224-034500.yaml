@@ -128,6 +128,12 @@ body: |-
   messages whose copy is too large with the header that names where they were first published.
   The relay log also records the replaced runs and the end of a relay that never started its
   session's consumer, so a `run_replaced` can come before its relay's `relay_start`.
+  A listener process that takes its machine's lease reads from the lease's record who held it before.
+  Where that was another process, or another build is still subscribed, a process that held the binding
+  before counts each session's relay start as a `binding` move and forgets what it last found of each
+  consumer. A process that takes its own lease back, with its old subscription still shown by NATS,
+  counts no move. A listener without the lease also forgets each session that ended, and writes the
+  relay log records owed for it.
 time: 2026-12-24T03:45:00Z
 custom:
   Issue: INFRA-8516

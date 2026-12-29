@@ -1448,6 +1448,8 @@ func main() {
 	kvLoopsDone = append(kvLoopsDone, startSweep(wakesCtx, clock.Real(), interestRowRecheckInterval,
 		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),
 		func(ctx context.Context) { delivery.recheckHeldRows(ctx, registry, sessions) }))
+	kvLoopsDone = append(kvLoopsDone, startEndedSessionPrune(wakesCtx, clock.Real(), delivery, loops.sessionConsumerSweepInterval,
+		sweepPhase(sweepPhaseSeed("ended session prune"), loops.sessionConsumerSweepInterval)))
 	if mergeStateReady != nil {
 		go mergeStateReady.open(wakesCtx, mergeState, func(ctx context.Context) error {
 			return mergestate.Open(ctx, client, cfg.NATSReplicas)

@@ -1079,6 +1079,7 @@ go_test(
         "reconnect_unsubscribe_test.go",
         "reconnect_writes_test.go",
         "refilling_test.go",
+        "regained_term_test.go",
         "register_stores_moved_test.go",
         "registration_answers_test.go",
         "registration_budget_test.go",

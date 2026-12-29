@@ -737,7 +737,10 @@ func requireBindRecord(t *testing.T, log *relayLog, record map[string]any, branc
 		}
 		return
 	}
-	if record["holder_push_bound"] != holder.PushBound || record["holder_deliver_subject"] != holder.Config.DeliverSubject || !recordTime(t, record, "holder_created").Equal(holder.Created) {
+	if _, created := record["holder_created"]; created == holder.Created.IsZero() {
+		t.Fatalf("the bind record %v names the holder's creation time: %t, want %t", record, created, !created)
+	}
+	if record["holder_push_bound"] != holder.PushBound || record["holder_deliver_subject"] != holder.Config.DeliverSubject || (!holder.Created.IsZero() && !recordTime(t, record, "holder_created").Equal(holder.Created)) {
 		t.Fatalf("the bind record %v, want the holder evidence push_bound=%t, deliver subject %s, created %s", record, holder.PushBound, holder.Config.DeliverSubject, holder.Created)
 	}
 }

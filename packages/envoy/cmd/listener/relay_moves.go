@@ -163,6 +163,7 @@ func (r *registrationMove) refused() {
 const (
 	bindReadConsumerInfo = "consumer_info"
 	bindReadStreamInfo   = "stream_info"
+	bindReadLease        = "lease"
 )
 
 type bindRead struct {
@@ -225,6 +226,7 @@ type bindEvidenceHolder struct {
 	acquisitions uint64
 	bound        bool
 	latest       *bindEvidence
+	judged       *leaseBetween
 }
 
 func (h *bindEvidenceHolder) started(at time.Time) {
@@ -271,6 +273,8 @@ type bindAcquisition struct {
 	holder     *bindEvidenceHolder
 	ordinal    uint64
 	held, last *bindRead
+	otherBuild func(*nats.ConsumerInfo) bool
+	between    *leaseBetween
 }
 
 func (a *bindAcquisition) read(info *nats.ConsumerInfo, at time.Time, own string) {
@@ -284,11 +288,41 @@ func (a *bindAcquisition) read(info *nats.ConsumerInfo, at time.Time, own string
 		return
 	}
 	a.last = read
-	if heldElsewhere(info, own) {
+	if heldElsewhere(info, own) && (a.otherBuild == nil || a.otherBuild(info)) {
 		a.holder.epoch++
-		if a.held == nil {
+		if a.held == nil || a.held.source == bindReadLease {
 			a.held = read
 		}
+		observeBindHolderRead(a.ordinal)
+	}
+}
+
+func (a *bindAcquisition) underLease(between *leaseBetween, otherBuild func(*nats.ConsumerInfo) bool) {
+	if a == nil {
+		return
+	}
+	h := a.holder
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.acquiring != a {
+		return
+	}
+	if between == nil {
+		if h.bound {
+			own := h.latest.deliverSubject
+			a.otherBuild = func(info *nats.ConsumerInfo) bool {
+				return info.Config.DeliverSubject != own || otherBuild(info)
+			}
+		}
+		return
+	}
+	if h.judged != between {
+		h.judged = between
+		h.epoch++
+	}
+	a.between = between
+	if h.bound {
+		a.held = &bindRead{found: true, deliverSubject: between.deliverSubject, readAt: between.readAt, source: bindReadLease}
 		observeBindHolderRead(a.ordinal)
 	}
 }
