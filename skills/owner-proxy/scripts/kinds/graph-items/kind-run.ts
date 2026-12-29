@@ -3,7 +3,6 @@ import { Unreadable } from "../../lib/commands.ts";
 import { effectiveMode, type ProxyConfig } from "../../lib/config.ts";
 import type { ProxyEntry } from "../../lib/entry.ts";
 import { type Ledger, LedgerConflictError, stopIsCurrent } from "../../lib/ledger.ts";
-import { performAct } from "./act.ts";
 import { type AskState, readGraphAsks } from "./asks.ts";
 import { type PullRequest, reviewCoverage } from "./coverage.ts";
 import { inDayRecord } from "./daily-counts.ts";
@@ -11,7 +10,6 @@ import type { GraphDeps } from "./deps.ts";
 import { type GraphEntry, latestEntries } from "./entry.ts";
 import type { JudgingDeps } from "./judging.ts";
 import type { GraphJudgeJob } from "./kind-judge.ts";
-import type { GraphWorkItem } from "./listing.ts";
 import type { PacketDeps } from "./packet.ts";
 import { type ProjectMap, readProjectMap } from "./projects.ts";
 import { appendGraphRecord, readGraphRecords } from "./records.ts";
@@ -100,10 +98,18 @@ export async function whileRunning(ledger: Ledger, what: string): Promise<void> 
 
 // A judgement's in_progress entry stays out of the day document unless it holds an act
 // begun, as the removed runner kept it: the engine's judging entry already says a judge runs.
-function recorder(config: ProxyConfig, deps: GraphDeps, ctx: RunContext, recorded: GraphEntry[]) {
+// While guarded() holds, a stop refuses the record; the record of a write already tried
+// is always kept.
+export function recorder(
+  config: ProxyConfig,
+  deps: GraphDeps,
+  ctx: RunContext,
+  recorded: GraphEntry[],
+  guarded: () => boolean = () => true
+) {
   return async (entry: GraphEntry) => {
     if (inDayRecord(entry)) {
-      await whileRunning(ctx.ledger, "the graph kind recorded its judgement");
+      if (guarded()) await whileRunning(ctx.ledger, "the graph kind recorded its judgement");
       await appendGraphRecord(deps, config.graph.recordsProject, entry);
     }
     recorded.push(entry);
@@ -128,23 +134,4 @@ export function judgingDeps(
     acts: latestEntries(ctx.entries, (entry) => entry.state === "final"),
     now: deps.now,
   };
-}
-
-// The act of a decide judgement, through the act executor and the graph writer.
-export function judgedAct(
-  judged: GraphEntry,
-  work: GraphWorkItem,
-  config: ProxyConfig,
-  deps: GraphDeps,
-  ctx: RunContext,
-  recorded: GraphEntry[]
-): Promise<GraphEntry> {
-  const actDeps = {
-    graph: deps.graphCommand,
-    dispatch: deps.dispatch,
-    appendEntry: recorder(config, deps, ctx, recorded),
-    now: deps.now,
-    repoProjects: ctx.projects.repoProjects,
-  };
-  return performAct(judged, work, config.graph, actDeps, { dryRunAsks: false });
 }

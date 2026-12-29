@@ -8,13 +8,8 @@ import type { GraphDeps } from "./deps.ts";
 import type { GraphEntry } from "./entry.ts";
 import { judgeGraphItem as judgeOne } from "./judging.ts";
 import { graphItemPath } from "./keys.ts";
-import {
-  judgedAct,
-  judgingDeps,
-  type RunContext,
-  readRunContext,
-  whileRunning,
-} from "./kind-run.ts";
+import { judgedAct } from "./kind-act.ts";
+import { judgingDeps, type RunContext, readRunContext } from "./kind-run.ts";
 import { engineRevision } from "./kind-source.ts";
 import { graphCandidates, graphWorkOf } from "./listing.ts";
 
@@ -126,15 +121,21 @@ export async function runGraphJudge(
     const candidate = listed.candidates[0];
     let reason = "the graph kind has no work for this record now";
     if (candidate !== undefined && graph.mode !== "off") {
-      const work = graphWorkOf(candidate, graph.mode, deps.newId);
+      // Decide only when the wake that listed the item and the config read now both say
+      // decide; otherwise the judgement is a shadow one, and its verdict is recorded.
+      const mode = graph.mode === "decide" && job.work.mode === "decide" ? "decide" : "shadow";
+      const work = graphWorkOf(candidate, mode, deps.newId);
       const judged = await judgeOne(work, judgingDeps(job, config, deps, ctx, recorded));
       reason = "the graph kind recorded its judgement";
       if (judged !== null) {
         reason = "shadow performs nothing, and keeps the act an earlier decide judgement began";
-        if (work.mode === "decide" && job.work.mode === "decide") {
-          await whileRunning(ledger, "the graph kind's act");
+        if (work.mode === "decide") {
           const last = await judgedAct(judged, work, config, deps, ctx, recorded);
-          reason = `the graph kind recorded ${last.state} for the act`;
+          reason = !recorded.includes(last)
+            ? "graph_items left decide before the act, so nothing was written"
+            : last.mode === "decide"
+              ? `the graph kind recorded ${last.state} for the act`
+              : "graph_items left decide before the act; its verdict is kept as a shadow one";
         }
       }
     }

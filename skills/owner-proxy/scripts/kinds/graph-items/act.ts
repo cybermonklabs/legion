@@ -12,6 +12,15 @@ export interface ActDeps {
   appendEntry: (entry: GraphEntry) => Promise<void>;
   now: () => Date;
   repoProjects: ReadonlyMap<string, string>;
+  // Runs right before each write in the owner's name: each Dispatch act and the graph write.
+  beforeWrite?: () => Promise<void>;
+}
+
+// The kind no longer runs in decide, found right before a write: nothing was written.
+export class ActHeld extends Error {
+  constructor(readonly mode: string) {
+    super(`graph_items is ${mode} now, so the act was not performed`);
+  }
 }
 
 export const PARKED = "the act Dispatch holds waits for a person";
@@ -85,8 +94,10 @@ export async function performAct(
     return unfinished("the record changed after it was listed");
   }
 
-  const calling = () =>
-    record({ state: "unknown", act: judged, sha_expected: item.revision, reason: CALLED });
+  const calling = async () => {
+    await deps.beforeWrite?.();
+    return record({ state: "unknown", act: judged, sha_expected: item.revision, reason: CALLED });
+  };
   let act = judged;
   try {
     const project = itemProjectOf(
@@ -120,6 +131,7 @@ export async function performAct(
   const change = changeOf(act, answer, read.json.front);
   if (change.length === 0) return record({ state: "final", act });
   const guard = ["--path", item.item, "--expect-sha256", item.revision, "--entry", item.entry_id];
+  await deps.beforeWrite?.();
   const { code, json } = await deps.graph(["write", ...guard, ...change]);
   const reverse = stringField(json, "reverse") || null;
   switch (code) {
