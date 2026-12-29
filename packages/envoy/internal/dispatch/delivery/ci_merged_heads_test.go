@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -537,6 +538,127 @@ func TestALaterSettlementRefreshesTheKeptRunsOfAMergedHead(t *testing.T) {
 	settleChecks(t, client, 108, open)
 	if kept := keptRuns(t, r.ctx, r.pool, open); len(kept) != 0 {
 		t.Fatalf("the settlement of #108, which is open, kept %v, want nothing", kept)
+	}
+}
+
+func TestALateCISettlementCannotSupplyAnUnnamedFinalHead(t *testing.T) {
+	t.Parallel()
+	checkLateCISettlementWithoutAFinalHead(t, sha("a"), sha("b"))
+}
+
+func TestALateCISettlementAtThePriorHeadCannotSupplyAnUnnamedFinalHead(t *testing.T) {
+	t.Parallel()
+	head := sha("a")
+	checkLateCISettlementWithoutAFinalHead(t, head, head)
+}
+
+func checkLateCISettlementWithoutAFinalHead(t *testing.T, previous, settled string) {
+	t.Helper()
+	r := newRecordWatchRig(t, testnats.URL(t))
+	r.openBucket()
+	client, err := envoybustest.ConnectOwningStream([]string{r.url}, envoybustest.WithName(intakeConnectionName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	in := newIntake(tuningFor(t), client, r.pool, deliveryTestLeases(t, r.pool), newFakeGitHub(t).newTestClient(),
+		events.NewBroker(), nil, NewAttributor())
+
+	in.windowRepos = []string{marksRepo}
+
+	const number = 109
+	linkPullRequest(t, r.ctx, r.pool, marksIssue, marksRepo, number)
+	if _, err := r.pool.Exec(r.ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, marksRepo, finalizedMerge); err != nil {
+		t.Fatal(err)
+	}
+	openedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	opened := withTestIDs(closeEnvelope(number, previous, false), marksRepo, number)
+	opened["action"], opened["state"], opened["head_repo"] = "opened", "open", marksRepo
+	opened["updated_at"] = openedAt.Format(time.RFC3339)
+	if _, err := in.route(r.ctx, nil, encodedEnvelope(t, opened)); err != nil {
+		t.Fatalf("record the known open head: %v", err)
+	}
+	if state, head := headState(t, r.ctx, r.pool, number); state != "open" || head != previous {
+		t.Fatalf("open pull #%d = %s at %q, want open at %s", number, state, head, previous)
+	}
+
+	merged := withTestIDs(closeEnvelope(number, "", true), marksRepo, number)
+	delete(merged, "head_sha")
+	merged["head_repo"], merged["merge_commit_sha"] = marksRepo, finalizedMerge
+	merged["updated_at"] = openedAt.Add(time.Second).Format(time.RFC3339)
+	merged["merged_at"] = merged["updated_at"]
+	if _, err := in.route(r.ctx, nil, encodedEnvelope(t, merged)); err != nil {
+		t.Fatalf("record the merge without a final head: %v", err)
+	}
+
+	readMerge := func() (state, head, commit string, proved bool) {
+		t.Helper()
+		if err := r.pool.QueryRow(r.ctx, `select state, head_sha, coalesce(merge_commit_sha, ''),
+			coalesce(head_sha <> '' and verified_head_repository = repo and verified_repository_head_sha = head_sha
+				and verified_repository_event_at = event_at, false)
+			from pull_request_heads where repo = $1 and number = $2`, marksRepo, number).Scan(&state, &head, &commit, &proved); err != nil {
+			t.Fatalf("read the merge and final-head proof of #%d: %v", number, err)
+		}
+		return
+	}
+	state, oldHead, commit, proved := readMerge()
+	if state != "merged" || commit != finalizedMerge || proved || oldHead != "" && oldHead != previous {
+		t.Fatalf("headless merge of #%d = %s, head %q, merge %q, proved %t", number, state, oldHead, commit, proved)
+	}
+	finalized := finalizedPayloads(t, r.ctx, r.pool, marksIssue)
+	if len(finalized) != 1 || finalized[0].Repository != marksRepo || finalized[0].Number != number ||
+		finalized[0].State != "merged" || finalized[0].Merge != finalizedMerge ||
+		finalized[0].Head != "" && finalized[0].Head != previous {
+		t.Fatalf("headless merge appended %+v, want one merge of #%d without a new head", finalized, number)
+	}
+
+	readPriorHead := func() string {
+		t.Helper()
+		var retained string
+		if err := r.pool.QueryRow(r.ctx, `select head_sha from pull_request_window_facts where repo = $1 and number = $2`,
+			marksRepo, number).Scan(&retained); err != nil {
+			t.Fatalf("read the prior head evidence of #%d: %v", number, err)
+		}
+		return retained
+	}
+	if retained := readPriorHead(); retained != previous {
+		t.Fatalf("headless merge left #%d with prior head evidence %q, want %s", number, retained, previous)
+	}
+
+	r.record(number, settled, "acme-unit", 901, "completed", "success")
+	if run := r.settlerRecord(number, settled).Checks["acme-unit"]; run.CheckRunID != 901 || run.Status != "completed" || run.Conclusion != "success" {
+		t.Fatalf("the late CI record for #%d at %s did not hold passing run 901: %+v", number, settled, run)
+	}
+	registry := metrics.New()
+	ctx := withWebhook(r.ctx, timedWebhook{timer: NewProjectionTimer(registry), stored: time.Now()})
+	if _, err := in.route(ctx, nil, &contracts.Envelope{Payload: settlementPayload(marksRepo, number, settled)}); err != nil {
+		t.Fatalf("apply the late CI settlement: %v", err)
+	}
+	if counts, _ := projectionSeries(t, registry); counts[projectionSample{"checks", projectionCheckStatesOwed}] != 1 {
+		t.Fatalf("the late settlement did not reach the check-state handler: %v", counts)
+	}
+	state, head, commit, proved := readMerge()
+	if state != "merged" || head != oldHead || commit != finalizedMerge || proved {
+		t.Errorf("late CI changed merge evidence for #%d: state=%s, head=%q, merge=%q, proved=%t",
+			number, state, head, commit, proved)
+	}
+	if retained := readPriorHead(); retained != previous {
+		t.Errorf("late CI left #%d with prior head evidence %q, want %s", number, retained, previous)
+	}
+	if found := finalizedPayloads(t, r.ctx, r.pool, marksIssue); len(found) != 1 || found[0] != finalized[0] {
+		t.Fatalf("late CI changed the finalization of #%d: got %+v, want %+v", number, found, finalized)
+	}
+	if kept := keptRuns(t, r.ctx, r.pool, settled); len(kept) != 0 {
+		t.Fatalf("late CI at %s was kept as CI of the merged head: %v", settled, kept)
+	}
+	var archived bool
+	if err := r.pool.QueryRow(r.ctx, `select exists (select from ci_merged_head_runs
+		where repo = $1 and pull_request = $2 and check_run_id = 901)`, marksRepo, number).Scan(&archived); err != nil {
+		t.Fatalf("look for the late CI run in the merged archive: %v", err)
+	}
+	if archived {
+		t.Fatal("late CI run 901 was kept in the merged archive")
 	}
 }
 
