@@ -102,10 +102,16 @@ var errCommitAnswerLost = errors.New("commit outcome unknown")
 
 type lostCommitAnswerTx struct {
 	pgx.Tx
-	answer error
+	answer   error
+	atCommit chan struct{}
+	send     chan struct{}
 }
 
 func (tx lostCommitAnswerTx) Commit(ctx context.Context) error {
+	if tx.atCommit != nil {
+		close(tx.atCommit)
+		<-tx.send
+	}
 	if err := tx.Tx.Commit(ctx); err != nil {
 		return err
 	}
