@@ -1316,15 +1316,28 @@ async function runSharedCodexOwner(
           if (state.live.get(thread)?.generation !== slot.generation) slot.runtime.stop()
         }
         backoff.forgetChanged(state.live)
-        const ready = state.live
+        let ready: Iterable<[string, CodexSessionRecord & { generation: string }]> = state.live
           .entries()
           .filter(([thread]) => !threads.has(thread) && backoff.mayStart(thread))
-        const podActive =
+        if (
           options.podSession !== undefined &&
           options.markerFile === undefined &&
-          threads.size > 0
+          threads.size === 0
+        ) {
+          const candidates = [...ready]
+          const registered = new Set(
+            state.liveRegistrations.map(({ record }) => record.session_id),
+          )
+          const selected =
+            candidates.find(([thread]) => registered.has(thread)) ?? candidates[0]
+          ready = selected === undefined ? [] : [selected]
+        } else if (
+          options.podSession !== undefined &&
+          options.markerFile === undefined
+        ) {
+          ready = []
+        }
         for (const [thread, record] of ready) {
-          if (podActive) break
           const startedAt = performance.now()
           const runtime = startCodexThreadRuntime(record, options)
           const slot = { generation: record.generation, runtime }

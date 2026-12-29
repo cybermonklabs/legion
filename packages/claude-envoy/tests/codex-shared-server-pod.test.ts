@@ -210,6 +210,44 @@ test("a pod session activates one thread at a time: the second starts only after
   ).toEqual([A, B])
 })
 
+test("a cold pod scan with both records selects one thread and transfers after it ends", async () => {
+  const { preload, scannedBy } = observeTwoLoadedThreads()
+  const run = await startSharedAppServer(1, { podSession: POD_SESSION, preload })
+  await run.record(A, "alpha")
+  await run.record(B, "beta")
+  await run.until("both threads scanned on the first poll", () => scannedBy().length > 0)
+
+  await run.until("exactly one thread registers", () => run.live(POD_SESSION))
+  const relay = deliverSubject(POD_SESSION)
+  expect(run.hub.openSubscribers(relay)).toHaveLength(1)
+  const dirs = [...new Set(run.registrations.map(({ dir }) => dir))]
+  expect(dirs).toHaveLength(1)
+  const activatedThread = dirs[0] === join(run.root, "alpha") ? A : B
+  const waitingThread = activatedThread === A ? B : A
+
+  await expect(
+    run.settled("the waiting thread rejects", threadWhoami(run, waitingThread)),
+  ).rejects.toThrow("Envoy is not ready")
+
+  run.send(POD_SESSION, 1, "for the first thread", "_INBOX.cold1")
+  await run.until("message queued", () => run.queued().length === 1)
+  expect(run.queued().map((args) => args[2])).toEqual([activatedThread])
+
+  await run.end(activatedThread)
+  await run.until("the waiting thread takes over", () =>
+    run.registrations.some(({ dir }) =>
+      dir === join(run.root, waitingThread === A ? "alpha" : "beta"),
+    ),
+  )
+  expect(run.hub.openSubscribers(relay)).toHaveLength(1)
+
+  run.send(POD_SESSION, 2, "for the second thread", "_INBOX.cold2")
+  await run.until("second message queued", () =>
+    run.queued().some((args) => args[2] === waitingThread),
+  )
+  expect(run.queued().map((args) => args[2]).sort()).toEqual([A, B])
+})
+
 test("the replacement pod owner keeps the previously registered thread", async () => {
   const { preload, scannedBy } = observeTwoLoadedThreads()
   const run = await startSharedAppServer(2, { podSession: POD_SESSION, preload })
