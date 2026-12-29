@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -897,12 +896,7 @@ func searchBM25FilterArguments(parameters searchParameters, engine searchEngine)
 }
 
 func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, names bool) []any {
-	credential := refs.VisibilityArg(parameters.who)
-	if encoded, ok := credential.(json.RawMessage); ok {
-		credential = string(encoded)
-	}
-	arguments := append(append([]any{pgx.QueryExecModeSimpleProtocol}, searchBM25FilterArguments(parameters, engine)...),
-		credential, string(access.VisibilityArgument(parameters.viewer)))
+	arguments := append([]any{pgx.QueryExecModeCacheDescribe}, searchBM25CountArguments(parameters, engine)...)
 	if names {
 		arguments = append(arguments, store.SearchNameWords(engine.ranked))
 	}
@@ -910,10 +904,10 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, n
 }
 
 func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
-	return readBM25By(ctx, tx, parameters, parameters.boundClock().Now().Add(bound))
+	return readBM25By(ctx, tx, parameters, parameters.boundClock().Now().Add(bound), searchBM25ReadPlanReset)
 }
 
-func readBM25By(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time) (searchBM25Read, error) {
+func readBM25By(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time, reset string) (searchBM25Read, error) {
 	boundClock := parameters.boundClock()
 	var engine searchEngine
 	if parameters.engine != nil {
@@ -934,7 +928,7 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters searchParameters, dea
 			return read, err
 		}
 	}
-	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
+	if _, err := tx.Exec(ctx, reset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
 	read.deadline = deadline
@@ -1079,6 +1073,7 @@ var searchBM25PlanSettings = []struct{ name, value string }{
 	{"enable_bitmapscan", "off"},
 	{"enable_sort", "off"},
 	{"default_text_search_config", "'pg_catalog.english'"},
+	{"plan_cache_mode", "force_custom_plan"},
 }
 
 var searchBM25ReadPlanSettings, searchBM25ReadPlanReset = func() (string, string) {
