@@ -141,9 +141,8 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 		t.Fatalf("read source hooks.json: %v", err)
 	}
 	const originalCmd = `bun --no-env-file --config=/dev/null "${PLUGIN_ROOT}/dist/codex-tool-hook.js"`
-	// Embed the probe path as a quoted literal in the shell prefix.
-	// codexFixtureRoot produces paths under /var/tmp with no special
-	// characters, so single-quoting is safe.
+	// Embed the probe path as a single-quoted literal in the shell prefix.
+	// MkdirTemp paths contain no single quotes, so single-quoting is safe.
 	probePrefix := `printf '%s' "$PLUGIN_DATA" > '` + probePath + `' 2>/dev/null; `
 	instrumentedCmd := probePrefix + originalCmd
 	serializedOrig, _ := json.Marshal(originalCmd)
@@ -344,9 +343,15 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			item = fixtureAssistant("done")
 
 		case strings.Contains(latest, "tv-tools"):
-			item = codexFixtureCall(body, "root_subscribe", "envoy_subscribe", "mcp__envoy__envoy_subscribe", map[string]any{"topics": []string{"notifications.guard.test"}})
-			if item == nil || body.output("root_subscribe") != "" {
+			if body.output("root_subscribe") != "" {
+				t.Log("tools phase: envoy_subscribe result received")
 				item = fixtureAssistant("tools ready")
+			} else {
+				item = codexFixtureCall(body, "root_subscribe", "envoy_subscribe", "mcp__envoy__envoy_subscribe", map[string]any{"topics": []string{"notifications.guard.test"}})
+				if item == nil {
+					t.Fatalf("tools phase: envoy_subscribe not offered; available tools: %s", body.toolNames())
+				}
+				t.Log("tools phase: envoy_subscribe call sent")
 			}
 
 		case strings.Contains(latest, "tv-spawn"):
@@ -443,16 +448,24 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	// appears once the first tool phase ends.
 	var pluginData string
 	for tries := 0; tries < 30; tries++ {
-		if data, err := os.ReadFile(dataProbe); err == nil {
+		data, err := os.ReadFile(dataProbe)
+		if err == nil {
 			pluginData = strings.TrimSpace(string(data))
-			break
+			if pluginData != "" {
+				break
+			}
+			// File exists but is empty; PLUGIN_DATA was not set.
+			t.Fatal("PostToolUse hook ran but PLUGIN_DATA was empty")
+		}
+		if !os.IsNotExist(err) {
+			t.Fatalf("probe file unreadable: %v", err)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	if pluginData == "" {
-		t.Fatalf("PostToolUse hook did not record PLUGIN_DATA to %s after tools phase", dataProbe)
+		t.Fatal("PostToolUse hook did not write the probe file after tools phase")
 	}
-	t.Logf("PLUGIN_DATA=%s", pluginData)
+	t.Logf("PLUGIN_DATA length=%d", len(pluginData))
 
 	inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
 	waitingDir := filepath.Join(inboxDir, "waiting")
