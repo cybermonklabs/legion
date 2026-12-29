@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "head": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "rank": {
+      "$ref": "#/components/schemas/MergeBotRankV2"
+    }
+  },
+  "required": [
+    "number",
+    "head",
+    "rank"
+  ],
+  "type": "object"
+}

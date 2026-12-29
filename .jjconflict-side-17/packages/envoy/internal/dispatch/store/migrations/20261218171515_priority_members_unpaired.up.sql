@@ -1,0 +1,23 @@
+-- pgmigrate:non-transactional
+-- 20261218171515_priority_members_unpaired.up.sql
+--
+-- The index of the rows of `priority_members` that hold no `newest_event_hour` (20261218171510),
+-- behind the rest of the newest event under each priority of GET /api/v1/priorities
+-- (priorityReadQuery's `member_unpaired` in internal/dispatch/api/priority_queries.go). Such a
+-- row's stored newest-event pair does not name its last_seq, so its time is the created_at of its
+-- issue's event of last_seq, where the issue has one, which the read probes through the unique
+-- (issue_key, seq) of events, once for each such issue (`member_event`); 20261218171514 indexes
+-- every other row that dates its priority. A row is one only where an append by a release before 20261125143901 advanced its
+-- issue's last_seq and left the pair behind, during a roll or after a rollback, or where its issue
+-- has no event, which dates nothing and which the read leaves out.
+--
+-- The predicate does not name last_seq, and the index does not carry it, because every event of a
+-- member issue moves it (20261218171514). The read takes it from the row.
+--
+-- It is built `concurrently`, outside the runner's transaction, for 20261218171512's reason: a plain
+-- build holds SHARE on priority_members, which the triggers on issues and priority_tuples write in
+-- the transaction of every write of either, and blocks each of those writes until it ends. A failed
+-- build leaves an INVALID index of this name, which the runner drops with DROP INDEX CONCURRENTLY
+-- and builds again on its next attempt or boot.
+create index concurrently if not exists priority_members_unpaired on priority_members (priority_id)
+    include (issue_key, project_key) where newest_event_hour is null;
