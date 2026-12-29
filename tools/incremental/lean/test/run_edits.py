@@ -16,7 +16,11 @@ order of what the module sees is another one. The programs that build:
 - `--program`: any other. COMMAND can begin with assignments to variables, as in a shell. {root} is the project, {store} and
   {cache} are directories of this program alone, and {jobs} is how many compiles may run at once. A program whose name ends
   with `lake` says what it compiled in the log that LAKE_USAGE_DECISIONS names, and any other one as the engine does, in lines;
-- `--control`: as `--program`, but one with a fault. It has to leave something wrong after some edit of each kind.
+- `--control`: as `--program`, but one with a fault. It has to leave something wrong after some edit of each kind. A run with
+  `--faults` needs a control beside them that forgets everything a module gives (the build with the feature `blind`): each
+  fault of `faults.py` makes the program deaf under one kind of key alone, and an edit whose loss is told under more than one
+  kind leaves every one of them right. The eleven edits of the kind `notation` are such edits: each of the ten `deaf-*` faults
+  still compiles the importer after them, and `blind` is caught by all eleven.
 
 Every file that Lean writes for a module, every message and every error has to be the one that a build from nothing gives, which
 `lake build` makes in an empty directory. A module that a program did not compile, though it is another one from nothing, is kept
