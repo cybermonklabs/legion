@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -24,18 +25,26 @@ import (
 // The fault it catches is a ready-slot condition that reads only the slot's own inputs and ignores the
 // current change's unfinished and waiting tasks.
 func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
-	for _, waits := range []bool{true, false} {
-		name := "a current task is unfinished and another waits"
-		if !waits {
-			name = "control: every current task finished"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, test := range []struct {
+		name                             string
+		waiting, openRetro, pendingMerge bool
+	}{
+		{name: "a current task is unfinished and another waits", waiting: true},
+		{name: "only the generated retro is unfinished", openRetro: true},
+		{name: "a standing result still needs its separate merge", pendingMerge: true},
+		{name: "control: every current task finished"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			const repo = mergewindowtest.Repo
+			const pendingPull = settlementPull + 1
 			current := []map[string]any{joinedTask(), reviewOfJoin("review")}
-			if waits {
+			if test.waiting {
 				current = append(current,
 					map[string]any{"id": "c", "role": "reviewer"},
 					map[string]any{"id": "w", "role": "reviewer", "needs": []string{"c"}})
+			}
+			if test.pendingMerge {
+				current = append(current, map[string]any{"id": "pending", "role": "implementer", "merges": true})
 			}
 			f := newTaskSettlementFixture(t, current...)
 			h := mergewindowtest.NewHarness(t, f.database)
@@ -54,29 +63,241 @@ func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
 			if got := taskAttemptIn(t, f.workflow(t), joined); !got.Delivered {
 				t.Fatalf("UNKNOWN: setup did not deliver the join: %+v", got)
 			}
+			var retro, retroBinding string
+			var retroWorker tourCaller
+			if test.openRetro {
+				before := f.workflow(t)
+				retro = takeGeneratedRolesTask(t, f, readyGeneratedRoleFor(t, before, "retro", taskSlotIn(t, before, "join").Key))
+				retroWorker = f.worker(t, "session-next-change-retro")
+				retroBinding = f.confirm(t, retro, f.team, retroWorker)
+			}
 			late := f.reportReview(t, review, binding, reviewer, "fail")
 			closeReportedTask(t, f, "review", review)
+			var pending string
+			if test.pendingMerge {
+				f.serveTaskPullIdentity(repo, pendingPull)
+				writeHead(t, f.database, repo, pendingPull, lifecycleNextHead, "open", f.issue.Key)
+				verifyFixturePullRepository(t, f.database, repo, pendingPull)
+				seedExec(t, f.database, "complete attribution of the open pull", `
+					update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`, repo, pendingPull)
+				pending = f.take(t, "pending", f.team)
+				worker := f.worker(t, "session-merge-still-pending")
+				f.reportFor(t, pending, f.confirm(t, pending, f.team, worker), worker, report.Facts{
+					Summary: "Ready to merge", Body: "{}", Commit: lifecycleNextHead,
+					PullRequest: &report.ResultPullRequest{Repository: repo, Number: pendingPull},
+				})
+			}
 			recorded := f.workflow(t)
 			if !slices.ContainsFunc(recorded.Defects, func(d report.TaskDefect) bool { return d.Attempt == joined && d.Receipt == late.ID }) {
 				t.Fatalf("UNKNOWN: the failed review of delivered work recorded no defect: %+v", recorded.Defects)
 			}
-			if waits {
+			if test.waiting {
 				if c, w := taskSlotIn(t, recorded, "c"), taskSlotIn(t, recorded, "w"); c.Attempt != "" || w.Ready || w.Attempt != "" {
 					t.Fatalf("UNKNOWN: setup wants c unfinished and w waiting, got c %+v, w %+v", c, w)
+				}
+			}
+			if test.openRetro {
+				held := taskAttemptIn(t, recorded, retro)
+				if !held.Current || held.Report != nil || len(held.Launches) != 1 || held.Launches[0].Retired ||
+					held.Launches[0].Session != retroWorker.Token || !slices.Equal(held.Inputs, []report.AttemptInput{{Attempt: joined}}) {
+					t.Fatalf("the defect must leave the post-merge retro running with its original producer: %+v", held)
+				}
+				if reviewSlot := taskSlotIn(t, recorded, "review"); reviewSlot.ClosedAt == nil {
+					t.Fatalf("the reported review must be closed before measuring the retro: %+v", reviewSlot)
+				}
+			}
+			if test.pendingMerge {
+				if work := taskAttemptIn(t, recorded, pending); !work.PassStands || work.Delivered {
+					t.Fatalf("an ordinary task must have a standing report and an undelivered pull: %+v", work)
 				}
 			}
 			f.setPlan(t, append(slices.Clone(current), map[string]any{"id": "x", "role": "reviewer", "fixes_defect": late.ID})...)
 			x := taskSlotIn(t, f.workflow(t), "x")
 			t.Logf("after the next change: x ready %t, launch-ready %t, attempt %q", x.Ready, x.LaunchReady, x.Attempt)
-			if waits && (x.Ready || x.LaunchReady || x.Attempt != "") {
-				t.Errorf("the next change's x is ready %t, launch-ready %t, attempt %q while c is unfinished and w waits; want it held until the current tasks finish (R22)",
-					x.Ready, x.LaunchReady, x.Attempt)
+			if test.waiting || test.openRetro || test.pendingMerge {
+				if x.Ready || x.LaunchReady || x.Attempt != "" {
+					t.Errorf("the next change became ready before the current task finished: %+v", x)
+				}
+			} else if !x.Ready {
+				t.Errorf("control: with every current task finished the next change is not ready: %+v", x)
 			}
-			if !waits && !x.Ready {
-				t.Errorf("control: with every current task finished the next change's x is not ready: %+v", x)
+			if test.openRetro {
+				f.reportFor(t, retro, retroBinding, retroWorker, report.Facts{Summary: "Reviewed the delivered work"})
+				ready := taskSlotIn(t, f.workflow(t), "x")
+				if !ready.Ready || ready.Attempt != "" {
+					t.Errorf("the original retro's report must make the next change ready: %+v", ready)
+				}
+			}
+			if test.pendingMerge {
+				writeKnownMergeOnBase(t, f.database, repo, pendingPull, lifecycleNextHead, f.issue.Key, "main", strings.Repeat("e", 40))
+				verifyFixturePullRepository(t, f.database, repo, pendingPull)
+				after := f.workflow(t)
+				if !taskAttemptIn(t, after, pending).Delivered || !taskSlotIn(t, after, "x").Ready {
+					t.Fatal("the original task's protected delivery must make the next change ready")
+				}
 			}
 		})
 	}
+}
+
+func TestPreMergeRetroHoldsTheNextChangeAfterDelivery(t *testing.T) {
+	t.Parallel()
+	f := newTaskSettlementFixture(t)
+	current := []map[string]any{joinedTask(), reviewOfJoin("review")}
+	selectPlan := func(tasks []map[string]any) {
+		t.Helper()
+		wantStatus(t, "select the plan with production verification", f.call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.daemon,
+			map[string]any{"source": "default", "generation": 1, "production_check_role": "tester", "tasks": tasks}), http.StatusOK)
+	}
+	selectPlan(current)
+	writeTaskCarryHead(t, f, settlementRepo, taskWorkflowHead, "")
+	seedExec(t, f.database, "make the producer UUID sort after the reviewer UUID", `
+		alter table workflow_task_attempts alter column id set default 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid`)
+	join := f.take(t, "join", f.team)
+	seedExec(t, f.database, "restore the attempt UUID default", `
+		alter table workflow_task_attempts alter column id set default gen_random_uuid()`)
+	joiner := f.worker(t, "session-pre-merge-retro-joiner")
+	f.reportFor(t, join, f.confirmAt(t, join, joiner, taskWorkflowHead), joiner, report.Facts{
+		Summary: "Joined work", Commit: taskWorkflowHead,
+		PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull},
+	})
+	review := f.take(t, "review", f.team)
+	reviewer := f.worker(t, "session-pre-merge-retro-reviewer")
+	pass := f.reportReview(t, review, f.confirmAt(t, review, reviewer, taskWorkflowHead), reviewer, "pass")
+	before := f.workflow(t)
+	joined := taskAttemptIn(t, before, join)
+	if standing := taskAttemptIn(t, before, review); joined.Delivered || !standing.PassStands ||
+		standing.Report == nil || standing.Report.ID != pass.ID || !slices.Contains(standing.Independent, joined.TaskKey) {
+		t.Fatalf("the open pull must have a standing independent review: join=%+v review=%+v", joined, standing)
+	}
+	retro := takeGeneratedRolesTask(t, f, readyGeneratedRoleFor(t, before, "retro", joined.TaskKey))
+	retroWorker := f.worker(t, "session-pre-merge-retro")
+	retroBinding := f.confirmAt(t, retro, retroWorker, taskWorkflowHead)
+	wantInputs := []report.AttemptInput{{Attempt: review}, {Attempt: join}}
+	if held := taskAttemptIn(t, f.workflow(t), retro); !held.Current || held.Report != nil ||
+		held.LatestLaunch() == nil || held.LatestLaunch().Session != retroWorker.Token ||
+		!slices.Equal(held.Inputs, wantInputs) {
+		t.Fatalf("the bound retro must save the reviewer UUID before the producer UUID: %+v", held)
+	}
+
+	recordHistoricalDefectTestDelivery(t, f, taskWorkflowHead)
+	delivered := f.workflow(t)
+	if !taskAttemptIn(t, delivered, join).Delivered {
+		t.Fatal("the original join did not reach protected delivery")
+	}
+	production := takeGeneratedRolesTask(t, f, readyGeneratedRoleFor(t, delivered, "tester", joined.TaskKey))
+	tester := f.worker(t, "session-pre-merge-retro-production")
+	defect := f.reportFor(t, production, f.confirmAt(t, production, tester, mergeCommit), tester, report.Facts{
+		Summary: "Production check found a defect", Body: "{}", Verdict: "fail", Commit: mergeCommit, FailedTasks: []string{"join"},
+	})
+	selectPlan(append(slices.Clone(current), map[string]any{"id": "fix", "role": "reviewer", "fixes_defect": defect.ID}))
+	during := f.workflow(t)
+	if !slices.Contains(during.Defects, report.TaskDefect{Attempt: join, Receipt: defect.ID}) {
+		t.Fatalf("the production failure did not record the delivered join's defect: %+v", during.Defects)
+	}
+	if held := taskAttemptIn(t, during, retro); !held.Current || held.Report != nil || !slices.Equal(held.Inputs, wantInputs) {
+		t.Fatalf("delivery and defect selection must preserve the original retro and its inputs: %+v", held)
+	}
+	heldFix := taskSlotIn(t, during, "fix")
+	if heldFix.Ready || heldFix.LaunchReady || heldFix.Attempt != "" {
+		t.Fatalf("the next change became ready before the pre-merge retro reported: %+v", heldFix)
+	}
+	wantStatus(t, "refuse the corrective take before the original retro reports", f.call(t, http.MethodPost, "/tasks/fix/take",
+		f.daemon, takeTaskBody(f.team, uuid.NewString(), heldFix.ReadinessRevision)), http.StatusConflict)
+	f.reportFor(t, retro, retroBinding, retroWorker, report.Facts{Summary: "Reviewed the delivered work"})
+	fix := f.take(t, "fix", f.team)
+	f.confirmRevision(t, fix, f.worker(t, "session-pre-merge-retro-fix"), taskWorkflowHead)
+}
+
+func readyGeneratedRoleFor(t *testing.T, workflow workflowstore.TaskWorkflow, role, serves string) workflowstore.TaskSlot {
+	t.Helper()
+	for _, slot := range workflow.Tasks {
+		if slot.Role == role && slot.Serves != nil && *slot.Serves == serves && slot.Ready {
+			return slot
+		}
+	}
+	t.Fatalf("no ready generated %s serves %s: %+v", role, serves, workflow.Tasks)
+	return workflowstore.TaskSlot{}
+}
+
+func TestARemedyRetroDoesNotHoldAnotherTaskOfTheSameRemedy(t *testing.T) {
+	t.Parallel()
+	f, defect := newRemedyCustodyFixture(t)
+	const generation = 2
+	tasks := []map[string]any{joinedTask(), reviewOfJoin("review"),
+		{"id": "x", "role": "reviewer", "fixes_defect": defect.Receipt},
+		{"id": "fix", "role": "implementer", "merges": true, "fixes_defect": defect.Receipt},
+	}
+	selectPlan := func() {
+		t.Helper()
+		planID := uuid.NewString()
+		wantStatus(t, "select the remedy plan with production verification", f.call(t, http.MethodPut, "/plans/"+planID, f.daemon,
+			map[string]any{"source": "default", "generation": generation, "production_check_role": "tester", "tasks": tasks}), http.StatusOK)
+		view := decodeBody[report.IssueWorkflowSnapshot](t, wantStatus(t, "read the selected remedy plan",
+			f.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+		if got := view.Plan; got == nil || got.ID != planID || got.Generation != generation {
+			t.Fatalf("the new remedy plan must be selected in generation %d: %+v", generation, got)
+		}
+	}
+	selectPlan()
+	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+	const fixPull = settlementPull + 1
+	head, merge := lifecycleNextHead, strings.Repeat("d", 40)
+	f.serveTaskPullIdentity(settlementRepo, fixPull)
+	recordPull := func(state string) {
+		t.Helper()
+		if state == "open" {
+			writeHead(t, f.database, settlementRepo, fixPull, head, "open", f.issue.Key)
+		} else {
+			writeKnownMergeOnBase(t, f.database, settlementRepo, fixPull, head, f.issue.Key, "main", merge)
+		}
+		verifyFixturePullRepository(t, f.database, settlementRepo, fixPull)
+		seedExec(t, f.database, "complete attribution of the corrective pull", `
+			update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`, settlementRepo, fixPull)
+	}
+	recordPull("open")
+	fix := f.take(t, "fix", f.team)
+	worker := f.worker(t, "session-first-fix")
+	f.reportFor(t, fix, f.confirm(t, fix, f.team, worker), worker, report.Facts{
+		Summary: "Delivered part of the repair", Body: "{}", Commit: head,
+		PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: fixPull},
+	})
+	recordPull("merged")
+	delivered := f.workflow(t)
+	if !taskAttemptIn(t, delivered, fix).Delivered || !taskSlotIn(t, delivered, "x").Ready {
+		t.Fatal("the first fix must deliver while the other corrective task is ready")
+	}
+	fixKey := taskAttemptIn(t, delivered, fix).TaskKey
+	retro := takeGeneratedRolesTask(t, f, readyGeneratedRoleFor(t, delivered, "retro", fixKey))
+	retroWorker := f.worker(t, "session-corrective-retro")
+	retroBinding := f.confirm(t, retro, f.team, retroWorker)
+	production := takeGeneratedRolesTask(t, f, readyGeneratedRoleFor(t, f.workflow(t), "tester", fixKey))
+	tester := f.worker(t, "session-corrective-production")
+	failure := f.reportFor(t, production, f.confirm(t, production, f.team, tester), tester, report.Facts{
+		Summary: "Production check found a defect in the delivered fix", Body: "{}", Verdict: "fail", Commit: merge, FailedTasks: []string{"fix"},
+	})
+	tasks = append(tasks, map[string]any{"id": "follow-up", "role": "reviewer", "fixes_defect": failure.ID})
+	selectPlan()
+	during := f.workflow(t)
+	if failure.ID == defect.Receipt || !slices.Contains(during.Defects, report.TaskDefect{Attempt: fix, Receipt: failure.ID}) {
+		t.Fatalf("the production check must record a distinct defect on the first fix: %+v", during.Defects)
+	}
+	if held := taskAttemptIn(t, during, retro); !held.Current || held.Report != nil || len(held.Launches) != 1 {
+		t.Fatalf("before taking the second fix the original retro must still be running: %+v", held)
+	}
+	if next := taskSlotIn(t, during, "x"); !next.Ready || next.Attempt != "" {
+		t.Fatalf("the first fix's retro delayed the other task for the same defect: %+v", next)
+	}
+	next := f.take(t, "x", f.team)
+	sibling := f.worker(t, "session-second-fix")
+	siblingBinding := f.confirmRevision(t, next, sibling, taskWorkflowHead)
+	f.reportReview(t, next, siblingBinding, sibling, "pass")
+	if slot := taskSlotIn(t, f.workflow(t), "follow-up"); slot.Ready || slot.LaunchReady || slot.Attempt != "" {
+		t.Fatalf("the next remedy started while the earlier remedy's retro was unfinished: %+v", slot)
+	}
+	f.reportFor(t, retro, retroBinding, retroWorker, report.Facts{Summary: "Reviewed the first fix"})
+	followUp := f.take(t, "follow-up", f.team)
+	f.confirmRevision(t, followUp, f.worker(t, "session-subsequent-remedy"), taskWorkflowHead)
 }
 
 func TestDefectRemedyCannotBeTakenDuringOutsideTaskRelease(t *testing.T) {

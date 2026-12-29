@@ -158,6 +158,7 @@ type TaskWorkflow struct {
 	verificationVersion   int
 	cancelledClose        bool
 	nextChangeHeld        bool
+	heldRemedies          map[string]bool
 	mergeInclusions       map[MergeInclusion]bool
 }
 
@@ -1918,7 +1919,7 @@ func (w *TaskWorkflow) derive() {
 			}
 		}
 	}
-	w.nextChangeHeld = w.currentChangeUnfinished()
+	w.deriveChangeHolds()
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
 		if w.deriveGeneratedTaskSlot(slot) {
@@ -1940,7 +1941,7 @@ func (w *TaskWorkflow) derive() {
 				slot.Role = task.Role
 			}
 			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task) &&
-				(w.FixesDefect(slot) == "" || !w.nextChangeHeld)
+				!w.defectRemedyHeld(slot)
 		}
 	}
 }
@@ -1951,28 +1952,62 @@ func (w *TaskWorkflow) deriveHeldTaskSlot(slot *TaskSlot, held *TaskAttempt) {
 	slot.ReleaseRequired = w.RevokedByFold(held)
 }
 
-// currentChangeUnfinished reports whether a task of the current change is unfinished (R22: the next
-// change does not start while any current task is unfinished, including a waiting task). The next
-// change is the tasks that fix a defect recorded after delivery; every other selected task is current.
-// Closing a held task starts its release. The task still holds the next change until it has a result.
-func (w *TaskWorkflow) currentChangeUnfinished() bool {
+func (w *TaskWorkflow) deriveChangeHolds() {
+	unfinished := make(map[string]bool)
 	for i := range w.Tasks {
-		slot := &w.Tasks[i]
-		if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" || w.FixesDefect(slot) != "" {
-			continue
-		}
-		if _, generated := generatedTaskOf(slot.Key); generated {
-			continue
-		}
-		task := w.PlanTask(slot.ID)
-		if task == nil || task.TaskKey() != slot.Key || task.Role == "retro" {
-			continue
-		}
-		if a := w.TaskResultAttempt(slot); a == nil || !a.PassStands && !a.Delivered {
-			return true
+		if remedy, pending := w.unfinishedChangeOf(&w.Tasks[i]); pending {
+			unfinished[remedy] = true
 		}
 	}
-	return false
+	w.nextChangeHeld = unfinished[""]
+	w.heldRemedies = nil
+	if w.nextChangeHeld {
+		return
+	}
+	for _, defect := range w.Defects {
+		if source := w.Attempt(defect.Attempt); source != nil {
+			priorRemedy := strings.ToLower(source.Definition.FixesDefect)
+			if priorRemedy != "" && priorRemedy != defect.Receipt && unfinished[priorRemedy] {
+				if w.heldRemedies == nil {
+					w.heldRemedies = make(map[string]bool)
+				}
+				w.heldRemedies[defect.Receipt] = true
+			}
+		}
+	}
+}
+
+func (w *TaskWorkflow) defectRemedyHeld(slot *TaskSlot) bool {
+	remedy := w.FixesDefect(slot)
+	return remedy != "" && (w.nextChangeHeld || w.heldRemedies[remedy])
+}
+
+func (w *TaskWorkflow) unfinishedChangeOf(slot *TaskSlot) (string, bool) {
+	if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" {
+		return "", false
+	}
+	if duty, generated := generatedTaskOf(slot.Key); generated {
+		if duty.role != generatedRetro || w.Plan == nil || duty.generation != w.Plan.Generation {
+			return "", false
+		}
+		retro := w.Attempt(slot.Attempt)
+		if !w.HeldRetro(retro) || retro.Report != nil {
+			return "", false
+		}
+		for _, input := range retro.Inputs {
+			if source := w.Attempt(input.Attempt); source != nil && source.TaskKey == duty.serves {
+				return strings.ToLower(source.Definition.FixesDefect), true
+			}
+		}
+		return "", false
+	}
+	task := w.PlanTask(slot.ID)
+	if task == nil || task.TaskKey() != slot.Key || task.Role == "retro" {
+		return "", false
+	}
+	result := w.TaskResultAttempt(slot)
+	return w.FixesDefect(slot), result == nil || !result.Delivered &&
+		(!result.PassStands || w.SeparatelyMerges(*task) && ResultPullRequest(result) != nil)
 }
 
 func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {
