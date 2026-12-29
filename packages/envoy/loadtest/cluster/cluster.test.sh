@@ -4824,6 +4824,7 @@ part_copy_resumes() {
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-copy-resumes
 export "${dsn_sentinel_env[@]}"
+export FAKE_MIGRATE=carries
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
 ((RC == 0)) || fail "up --database cloudsql exited $RC: $(cat "$tmp/out")"
 export FAKE_COPY_FULL_FAIL_ONCE=1
