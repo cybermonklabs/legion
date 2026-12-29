@@ -475,6 +475,8 @@ func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSour
 // the database refuses) keeps the source owed until read_retry_at. A failure of the database is not
 // recorded (resolve, refusesNotes): the source stays owed, and its claim stays until its lease ends
 // (endRead).
+type personSyncMutant struct{} // MUTANT e
+
 func answered(failure error) bool {
 	var refused *contentFailure
 	_, held := errors.AsType[heldComponentsError](failure)
@@ -520,12 +522,16 @@ func (i *Importer) project(
 	}
 
 	var snapshotID int64
-	err = tx.QueryRow(ctx, `
+	if ctx.Value(personSyncMutant{}) != nil { // MUTANT e: a person's sync reuses a stored snapshot and creates none
+		err = pgx.ErrNoRows
+	} else {
+		err = tx.QueryRow(ctx, `
 		insert into architecture_snapshots (project_key, commit, files)
 		values ($1, $2, $3)
 		on conflict (project_key, commit) do nothing
 		returning id
 	`, source.Project, commit, encoded).Scan(&snapshotID)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = tx.QueryRow(ctx,
 			`select id from architecture_snapshots where project_key = $1 and commit = $2`,

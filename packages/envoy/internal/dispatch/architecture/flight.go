@@ -109,6 +109,7 @@ func (i *Importer) flight(ctx context.Context, project, repo string, claim *read
 	var mark *personMark
 	if claim == nil {
 		defer i.Wake()
+		syncCtx = context.WithValue(syncCtx, personSyncMutant{}, true) // MUTANT e
 		if mark, claim, err = i.claimForPerson(syncCtx, project, repo); err != nil {
 			return flight, err
 		}
