@@ -571,6 +571,7 @@ case $verb in
       *"get volumesnapshots.snapshot.storage.k8s.io "*)
         for a in "$@"; do [ ! -f "$FAKE_DIR/snapshot.$a.json" ] || cat "$FAKE_DIR/snapshot.$a.json"; done
         ;;
+      *"get job runner -o jsonpath={.status.startTime}") printf '2026-12-29T00:00:00Z' ;;
       *"get secret loadtest-run-state "*) [ ! -f "$FAKE_DIR/run-state.json" ] || cat "$FAKE_DIR/run-state.json" ;;
       # sign_in_issuer_place's read of Service stub-identity's cluster IP: FAKE_STUB_IDENTITY_IP, or
       # 10.96.0.77.

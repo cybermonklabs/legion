@@ -325,7 +325,7 @@ held_step_run() {
   exit_on_signal
   tries=$(state ".steps[\"$LOADTEST_TENFOLD_STEP\"].tries // 1")
   case $LOADTEST_TENFOLD_STEP in
-    load) restore_load "$bucket" "$prefix" "$sa" "$jobs" "${OPT[dump-stage-gib]}" ;;
+    load) restore_load "$bucket" "$prefix" "$sa" "$jobs" "${OPT[dump-stage-gib]}" "${OPT[dump-claim]:-}" ;;
     finish) restore_finish ;;
     copy)
       snapshot=$(copy_snapshot tenfold)
@@ -423,7 +423,7 @@ held_exit() {
 }
 
 held_take_over() {
-  local run=$1 lock lock_run holder uid pod kept log patch loadgen_src=${LOADTEST_CLUSTER_LOADGEN:-$INCLUSTER_LOADGEN}
+  local run=$1 lock lock_run holder uid pod kept log patch began runner_seconds loadgen_src=${LOADTEST_CLUSTER_LOADGEN:-$INCLUSTER_LOADGEN}
   valid run "$run" || die "tenfold: --take-over '$run' is not a run id cluster.sh makes"
   [ -n "${POD_UID:-}" ] || die "tenfold: --take-over needs POD_UID, this pod's uid, which the lock names its holder by"
   lock=$(kube_lock_get)
@@ -447,6 +447,9 @@ held_take_over() {
   [ "$(state .run)" = "$run" ] || die "tenfold: --take-over $run: the kept state.json is of run $(state .run); nothing was changed"
   [ -z "${OPT[dispatch-commit]:-}" ] || [ "$(state .dispatch_commit)" = "${OPT[dispatch-commit]}" ] ||
     die "tenfold: --take-over $run: the copy runs Dispatch at $(state .dispatch_commit), not --dispatch-commit ${OPT[dispatch-commit]}; nothing was changed"
+  began=$(kube get job runner -o 'jsonpath={.status.startTime}') && began=$(date -u -d "$began" +%s) ||
+    die "tenfold: --take-over $run: reading when the runner Job started failed; nothing was changed"
+  runner_seconds=$((EPOCHSECONDS - began + ${JOB_DEADLINE_SECONDS:-$RUNNER_DEADLINE_SECONDS}))
   HOLDER_POD=$(hostname)
   # shellcheck disable=SC2016 # $r, $u, $p, $me and $t are jq's variables
   patch=$(jq -nc --arg r "$run" --arg u "$uid" --arg p "$HOLDER_POD" --arg me "$POD_UID" --arg t "$(utc_now)" \
@@ -456,9 +459,11 @@ held_take_over() {
     die "tenfold: --take-over $run: the lock $LOCK changed while this Job took it, so nothing else was changed"
   RUN_TAKEN=1 HELD_KEEP=1
   set_run "$run"
-  # shellcheck disable=SC2016 # $p, $n and $i are jq's variables
-  state_set '.holder_pod = $p | .pid_ns = $n | if $i == "" then . else .github_fake.image = $i end' \
-    --arg p "$HOLDER_POD" --arg n "$(pid_ns)" --arg i "${OPT[github-fake-image]:-}"
+  kube patch job runner --type merge -p "{\"spec\":{\"activeDeadlineSeconds\":$runner_seconds}}" >/dev/null ||
+    die "tenfold: --take-over $run: the runner Job would end with the first Job's deadline, and kubectl could not move it to this Job's"
+  # shellcheck disable=SC2016 # $p, $n, $s and $i are jq's variables
+  state_set '.holder_pod = $p | .pid_ns = $n | .runner_deadline_seconds = $s | if $i == "" then . else .github_fake.image = $i end' \
+    --arg p "$HOLDER_POD" --arg n "$(pid_ns)" --argjson s "$runner_seconds" --arg i "${OPT[github-fake-image]:-}"
   register_command
   install -m 755 -- "$loadgen_src" "$LOADGEN" || die "tenfold: --take-over $run: copying this image's loadgen $loadgen_src failed"
   install -m 755 -- "${LOADTEST_CLUSTER_FIXTUREBUCKETS:-$INCLUSTER_FIXTUREBUCKETS}" "$FIXTUREBUCKETS" ||

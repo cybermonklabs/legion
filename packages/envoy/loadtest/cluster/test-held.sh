@@ -6,6 +6,8 @@ held_loads() { grep -c "/work/loadgen restore -dump " "$fake/restore-runs" || tr
 part_restore_finish() {
 
 pod_up "$tmp/root-restore-finish" --source-size-gib 10 --claim-multiple 7
+run_cluster restore --namespace "$ns" --dump-claim small-dump --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20
+{ ((RC != 0)) && grep -qF -- '--dump-bucket and --dump-claim are two places of one dump' "$tmp/out"; } || fail "restore took a bucket and a claim: exit $RC: $(tail -n 3 "$tmp/out")"
 run_cluster restore --namespace "$ns" --finish
 { ((RC != 0)) && grep -qF 'the database records no finished load of a dump' "$tmp/out"; } ||
   fail "restore --finish took a database no dump was loaded into: exit $RC: $(tail -n 3 "$tmp/out")"
@@ -25,9 +27,13 @@ run_cluster restore --namespace "$ns" --finish
 grep -qF '/work/loadgen restore -finish -dsn-file "$f"' "$fake/runner-starts" || fail "restore --finish did not run loadgen restore -finish: $(cat "$fake/runner-starts")"
 [ "$(jq -r '"\(.restore.bucket) \(.restore.snapshot) \(.restore.dump_prefix) \(.restore.build_started_at) \(.restore.size_bytes)"' "$run_dir/state.json")" = \
   "$restore_bucket $restore_snapshot $restore_prefix $restore_start 10737418240" ] || fail "restore --finish did not record the restore: $(jq -c .restore "$run_dir/state.json")"
+run_cluster restore --namespace "$ns" --dump-claim small-dump --dump-prefix "$restore_prefix" --dump-stage-gib 20
+((RC == 0)) || fail "restore --dump-claim exited $RC: $(tail -n 5 "$tmp/out")"
+{ [ "$(grep -c 'persistentVolumeClaim: {claimName: small-dump, readOnly: true}' "$fake/created.yaml")" = 1 ] && [ "$(grep -c 'gcsfuse.csi.storage.gke.io' "$fake/created.yaml")" = 1 ] &&
+  [ "$(jq -c '.restore | [.claim, .bucket]' "$run_dir/state.json")" = '["small-dump",null]' ]; } || fail "restore --dump-claim did not mount the claim in place of the bucket: $(grep -n -A2 'name: dump$' "$fake/created.yaml") $(jq -c .restore "$run_dir/state.json")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after restore --finish exited $RC: $(cat "$tmp/out")"
-pass "a restore whose analyze fails after the load ends naming its finish; restore --finish then analyzes and records the source without a second load, and refuses a database with no loaded dump and a dump's flags"
+pass "a restore whose analyze fails after the load ends naming its finish; restore --finish then analyzes and records the source without a second load, and refuses a database with no loaded dump and a dump's flags; restore --dump-claim mounts a claim that holds the dump in place of the bucket"
 }
 
 held_args() {
@@ -115,7 +121,7 @@ pass "a hold goes down by itself 1200 s before its Job's deadline"
 
 part_tenfold_take_over() {
 
-local HELD_FLAGS HELD_PID first before commit_other
+local HELD_FLAGS HELD_PID first before moved commit_other
 commit_other=$(printf 'b%.0s' {1..40})
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-take-over-a FAKE_FAST_SLEEP=$replay_fast_sleep
@@ -146,6 +152,8 @@ held_start --take-over "$first" --hold-before-window
 held_until
 [ "$run" = "$first" ] || fail "the take-over made another run, $run"
 [ "$(jq -r '.data."holder-uid"' "$fake/lock.json")" = "$POD_UID" ] || fail "the lock does not name the pod that took the run over: $(cat "$fake/lock.json")"
+moved=$(grep -o 'patch job runner --type merge -p .*' "$fake/kubectl.log" | grep -oE '[0-9]+' | tail -n 1) || moved=0
+((moved >= EPOCHSECONDS - $(date -u -d 2026-12-29T00:00:00Z +%s) + 43000)) || fail "the take-over left the runner Job the first Job's deadline: ${moved:-none}"
 [ "$(held_loads) $(held_starts copy-multiply) $(held_starts copy-rank-make)" = "1 2 1" ] ||
   fail "the take-over did not go on at the failed multiply: $(cat "$fake/runner-starts")"
 run_cluster next --namespace "$ns" -- release

@@ -68,12 +68,8 @@ spec:
           emptyDir:
             sizeLimit: 1Gi
         - name: dump
-          csi:
-            driver: gcsfuse.csi.storage.gke.io
-            readOnly: true
-            volumeAttributes:
-              bucketName: __DUMP_BUCKET__
-              mountOptions: "implicit-dirs,only-dir=__DUMP_PREFIX__"
+          csi: {driver: gcsfuse.csi.storage.gke.io, readOnly: true, volumeAttributes: {bucketName: __DUMP_BUCKET__, mountOptions: "implicit-dirs,only-dir=__DUMP_PREFIX__"}}
+          persistentVolumeClaim: {claimName: __DUMP_CLAIM__, readOnly: true}
         - name: stage
           ephemeral:
             volumeClaimTemplate:

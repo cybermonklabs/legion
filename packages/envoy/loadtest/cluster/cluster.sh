@@ -328,8 +328,9 @@
 #       --rollout-at arm). Its record, <run>/rollout-SHA.json, is replay-mix's rollout.json (Output
 #       files, below). With LOADTEST_CLUSTER_CHECKER set, that file becomes the run's stored-order
 #       checker for SHA (Prebuilt binaries, below).
-#   cluster.sh restore --namespace NS --dump-bucket BUCKET --dump-prefix dumps/<snapshot>/ --dump-stage-gib N
-#                      [--restore-service-account dispatch-copy-restore] [--jobs 4]
+#   cluster.sh restore --namespace NS (--dump-bucket BUCKET | --dump-claim CLAIM) --dump-prefix dumps/<snapshot>/
+#                      --dump-stage-gib N [--restore-service-account dispatch-copy-restore] [--jobs 4]
+#   cluster.sh restore --namespace NS --finish
 #       Only for a run whose database is the copy's Postgres pod. Loads a dump of production's
 #       dispatch database (agent-infra's dump Job writes one prefix of the bucket per snapshot)
 #       into it: stops Dispatch and the listener, makes database dispatch empty, creates the
@@ -349,7 +350,11 @@
 #       records the dump's snapshot, the restore's start, the dump's and the copy's server versions
 #       (dump_server_version, copy_server_version) and the database's size in state.json, prints
 #       both times and the size, and refuses a restored database that the claim up sized
-#       (--source-size-gib, --claim-multiple) cannot hold at that multiple with 30% free. Each
+#       (--source-size-gib, --claim-multiple) cannot hold at that multiple with 30% free.
+#       --dump-claim CLAIM mounts a claim of the namespace whose root holds the dump, in place of the
+#       bucket. The load records itself in the database (loadtest_restore.loaded) before the database
+#       is analyzed; where a step after it fails, restore --finish repeats what follows the load alone
+#       (loadgen restore -finish in the runner, the extension, the record and the size check). Each
 #       step's copy-meta.json, which its meta.json holds as copy, carries both versions in postgres
 #       beside select version(). Its log is <run>/logs/restore.log. A restore that fails leaves
 #       state.json's restore unfinished, which copy refuses.
@@ -825,6 +830,7 @@
 #       (503 SEARCH_ITEMS_NOT_FILLED).
 #   cluster.sh tenfold --namespace NS <up's flags except the checker and browser-typing flags>
 #                  (--dump-bucket BUCKET --dump-prefix dumps/<snapshot>/ --dump-stage-gib N [restore's flags]
+#                    [--snapshot-class CLASS] [--hold-before-window] [--take-over RUN] | --from-snapshot NAME
 #                   --private-projects KEYS|none [copy's --multiple, --baseline-*, --title-check-accept]
 #                   | --seed [--seed-multiple 1] [--seed-image REF@sha256:DIGEST]
 #                   | --database cloudsql ... (--recovery-point RFC3339 --build-start RFC3339
@@ -893,6 +899,32 @@
 #       step of the replay. A run on production's data, or with a pre-window phase, requires
 #       --webhook-rates or --webhook-no-record (replay-mix's help). tenfold --seed with no phase,
 #       a reduced run, may leave both out.
+#       A run on a dump has steps, each a process of its own whose start, end and tries state.json
+#       keeps (steps): load, finish, copy, snapshot (with --snapshot-class), start, window. A load that
+#       fails takes the run down. Where a later step fails, tenfold prints HOLD, keeps the copy, its
+#       pods and the lock, tries nothing by itself and waits for cluster.sh next. The hold takes the run
+#       down 20 minutes before the Job's deadline, or, once a snapshot of the copy is ready, after an
+#       hour without a command. --hold-before-window holds the finished copy in the same way before its
+#       window. A tenfold that ends while it holds a copy (its Job deleted, or next -- release) leaves
+#       the copy and the lock; the run's state.json is kept in the Secret loadtest-run-state, and
+#       tenfold --take-over RUN with the same flags, in a new Job, takes the lock from a holder whose pod
+#       has ended, gives the runner Job its own deadline and goes on at the first step that did not end.
+#       It refuses another --dispatch-commit; its image's loadgen and its --github-fake-image take the
+#       place of the first Job's.
+#       --snapshot-class CLASS (a VolumeSnapshotClass whose deletionPolicy is Delete) takes a snapshot of
+#       the finished copy's disk before its window: copy.json, the rankings and the stage logs are kept
+#       beside the database, Dispatch and Postgres stop, and the window waits until the snapshot is
+#       ready. down never deletes it. tenfold --from-snapshot NAME, in place of the dump's flags, makes
+#       the Postgres claim from it and goes on at the step start.
+#   cluster.sh next --namespace NS -- repeat | go-on | release | down | window NAME [replay-mix flags]
+#                   | restore ... | copy ... | snapshot ... | start ... | replay-mix ...
+#       Gives a held tenfold, in its own pod, its next command: repeat runs the failed step again,
+#       go-on passes over it (or ends --hold-before-window), window NAME runs a window of the run's own
+#       flags with the given ones in their place, release ends the Job and leaves the run, down removes
+#       it; any other is that command of cluster.sh on the run. The Job's log holds its output.
+#   cluster.sh snapshot --namespace NS --snapshot-class CLASS [--name NAME] | --delete NAME
+#       Takes the snapshot of the run's finished copy, as tenfold's step does, under NAME (default
+#       copy-<run>), or deletes one that cluster.sh took.
 #   cluster.sh run-job --name RUN --namespace dispatch-scratch --image REF@sha256:DIGEST
 #                  --active-deadline-seconds N -- <cluster.sh args...>
 #       Prints (never applies) the run's manifest for INFRA's controller to submit from a comment
@@ -2052,7 +2084,7 @@ declare -A PLACEHOLDER_KIND=(
   [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256
   [DSN_HOST]=dsn_host [DSN_PORT]=port [DSN_LOGIN_SECRET]=pod [DSN_SSLMODE]=sslmode [DSN_INSTANCE]=pod
   [DSN_DBNAME]=dbname [DATABASE_URL_KEY]=secret_key [PG_COMPUTE_CLASS]=label_value
-  [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_PREFIX]=dump_prefix [DUMP_STAGE_GIB]=dump_stage_gib
+  [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_CLAIM]=pod [DUMP_PREFIX]=dump_prefix [DUMP_STAGE_GIB]=dump_stage_gib
   [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value [DISPATCH_COMMAND]=command [MIGRATE_COMMAND]=command
   [DISPATCH_MEMORY]=dispatch_memory [RUNNER_CPU]=cpu [RUNNER_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
   [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos
@@ -2072,7 +2104,7 @@ for setting in "${POOL_SETTINGS[@]}"; do PLACEHOLDER_KIND[$setting]=pool_size; d
 unset setting
 
 LABEL_PLACEHOLDERS=" DISPATCH_BUILD PG_COMPUTE_CLASS "
-OPTIONAL_PLACEHOLDERS=" PG_DATA_SNAPSHOT DISPATCH_ROLES DISPATCH_MIGRATE_STEP DISPATCH_FINAL_METRICS_LOG DISPATCH_OUTBOX_LANE_WINDOW ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
+OPTIONAL_PLACEHOLDERS=" PG_DATA_SNAPSHOT DUMP_BUCKET DUMP_CLAIM DISPATCH_ROLES DISPATCH_MIGRATE_STEP DISPATCH_FINAL_METRICS_LOG DISPATCH_OUTBOX_LANE_WINDOW ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
 OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS "
 BILLING_LABEL_MARKER='^([[:blank:]]*)[-A-Za-z0-9_.\/]+: __OMP_SESSION__$'
 
@@ -3831,17 +3863,18 @@ restore_recorded() {
 }
 
 restore_load() {
-  local bucket=$1 prefix=$2 sa=$3 jobs=$4 stage=$5 values=() text job pod log rc=0 recorded
+  local bucket=$1 prefix=$2 sa=$3 jobs=$4 stage=$5 claim=${6:-} values=() text job pod log rc=0 recorded from
+  from=${claim:+the claim $claim} from=${from:-gs://$bucket/$prefix}
   log=$RUN_DIR/logs/restore.log
   text=$(manifest_values) || die "restore: reading state.json's values for manifests/restore.yaml failed, so nothing was changed"
   mapfile -t values <<<"$text"
   job=$(render_manifest "$MANIFESTS/restore.yaml" "${values[@]}" \
-    "RESTORE_SERVICE_ACCOUNT=$sa" "RESTORE_DEADLINE=$(job_pod_deadline "$RESTORE_SECONDS")" "DUMP_BUCKET=$bucket" "DUMP_PREFIX=${prefix%/}" "DUMP_STAGE_GIB=$stage") ||
+    "RESTORE_SERVICE_ACCOUNT=$sa" "RESTORE_DEADLINE=$(job_pod_deadline "$RESTORE_SECONDS")" "DUMP_BUCKET=$bucket" "DUMP_CLAIM=$claim" "DUMP_PREFIX=${prefix%/}" "DUMP_STAGE_GIB=$stage") ||
     die "restore: rendering manifests/restore.yaml failed, so nothing was changed"
   note "restore: stopping Dispatch and the listener, and making database dispatch empty"
   stop_copy
-  # shellcheck disable=SC2016 # $t and $b are jq's variables
-  state_set '.restore = {started_at: $t, bucket: $b}' --arg t "$(utc_now)" --arg b "$bucket"
+  # shellcheck disable=SC2016 # $t, $b and $c are jq's variables
+  state_set '.restore = {started_at: $t} + (if $c != "" then {claim: $c} else {bucket: $b} end)' --arg t "$(utc_now)" --arg b "$bucket" --arg c "$claim"
   psql_write postgres 'drop database if exists dispatch with (force)' >/dev/null ||
     die "restore: dropping database dispatch failed"
   psql_write postgres 'create database dispatch owner dispatch' >/dev/null ||
@@ -3855,13 +3888,13 @@ restore_load() {
     restore_delete
     die "restore: the restore Job's pod did not run (above)"
   }
-  note "restore: the restore Job runs pod $pod as $sa, with gs://$bucket/$prefix at $RESTORE_DUMP_MOUNT"
+  note "restore: the restore Job runs pod $pod as $sa, with $from at $RESTORE_DUMP_MOUNT"
   if ! copy_is_ours "the restore's pod $pod" || ! kube cp "$LOADGEN" "$pod:/work/loadgen" -c restore >/dev/null; then
     restore_delete
     die "restore: copying loadgen into the restore's pod $pod failed"
   fi
 
-  note "restore: loadgen restore of gs://$bucket/$prefix into database dispatch (-jobs $jobs), staged on the Job's own ${stage}Gi claim at $RESTORE_STAGE_MOUNT; log $log"
+  note "restore: loadgen restore of $from into database dispatch (-jobs $jobs), staged on the Job's own ${stage}Gi claim at $RESTORE_STAGE_MOUNT; log $log"
   # shellcheck disable=SC2016 # expanded by the restore pod's sh
   copy_exec "$pod" restore "the restore's pod $pod" -t "$RESTORE_SECONDS" -i sh -c '
 f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
@@ -3899,7 +3932,7 @@ restore_finish() {
   size=$(psql_at dispatch "select pg_database_size('dispatch')") || die "restore: reading database dispatch's size failed"
   gib=$(awk -v b="$size" 'BEGIN { printf "%.1f", b / 1073741824 }')
   # shellcheck disable=SC2016 # $r, $t and $z are jq variables
-  state_set '.restore = {bucket: .restore.bucket, dump_prefix: ($r | fromjson | .dump_prefix), snapshot: ($r | fromjson | .snapshot_time),
+  state_set '.restore = (.restore | {bucket, claim} | with_entries(select(.value != null))) + {dump_prefix: ($r | fromjson | .dump_prefix), snapshot: ($r | fromjson | .snapshot_time),
       build_started_at: ($r | fromjson | .build_started_at), dump_server_version: ($r | fromjson | .dump_server_version),
       copy_server_version: ($r | fromjson | .copy_server_version), restored_at: $t, size_bytes: ($z | tonumber),
       stages: ($r | fromjson | .stages // [])}' \
@@ -7073,6 +7106,17 @@ copy_build_start() {
   printf '%s\n' "$build"
 }
 
+dump_place_check() {
+  local cmd=$1 bucket=$2 claim=$3
+  if [ -n "$claim" ]; then
+    [ -z "$bucket" ] || die "$cmd: --dump-bucket and --dump-claim are two places of one dump; give one"
+    valid pod "$claim" || die "$cmd: --dump-claim '$claim' is no name of a PersistentVolumeClaim"
+    return 0
+  fi
+  [ -n "$bucket" ] || die "$cmd: --dump-bucket <bucket> is required: $4"
+  valid bucket "$bucket" || die "$cmd: --dump-bucket '$bucket' is not a bucket name"
+}
+
 dump_stage_check() {
   local cmd=$1 stage=$2
   [ -n "$stage" ] || die "$cmd: --dump-stage-gib N is required: the GiB of the restore Job's own claim the dump's parts are copied onto, checked and loaded from (500 for production's dump)"
@@ -7087,11 +7131,11 @@ dump_stage_room() {
 }
 
 cmd_restore() {
-  parse "namespace run dump-bucket dump-prefix restore-service-account jobs dump-stage-gib" "finish" "$@"
+  parse "namespace run dump-bucket dump-claim dump-prefix restore-service-account jobs dump-stage-gib" "finish" "$@"
   positional 0 "no positional arguments"
   if [ -n "${OPT[finish]:-}" ]; then
-    [ -z "${OPT[dump-bucket]:-}${OPT[dump-prefix]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}${OPT[dump-stage-gib]:-}" ] ||
-      die "restore: --finish loads nothing, so it takes no --dump-bucket, --dump-prefix, --restore-service-account, --jobs or --dump-stage-gib"
+    [ -z "${OPT[dump-bucket]:-}${OPT[dump-claim]:-}${OPT[dump-prefix]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}${OPT[dump-stage-gib]:-}" ] ||
+      die "restore: --finish loads nothing, so it takes no --dump-bucket, --dump-claim, --dump-prefix, --restore-service-account, --jobs or --dump-stage-gib"
     use_run
     require_own_issuer
     restore_finish
@@ -7099,8 +7143,7 @@ cmd_restore() {
   fi
   local bucket=${OPT[dump-bucket]:-} prefix=${OPT[dump-prefix]:-} sa=${OPT[restore-service-account]:-$RESTORE_SERVICE_ACCOUNT_DEFAULT}
   local jobs=${OPT[jobs]:-4} stage=${OPT[dump-stage-gib]:-}
-  [ -n "$bucket" ] || die "restore: --dump-bucket <bucket> is required: the bucket the dump Job writes"
-  valid bucket "$bucket" || die "restore: --dump-bucket '$bucket' is not a bucket name"
+  dump_place_check restore "$bucket" "${OPT[dump-claim]:-}" "the bucket the dump Job writes"
   [ -n "$prefix" ] || die "restore: --dump-prefix dumps/<snapshot time>/ is required: the dump's prefix in the bucket"
   valid dump_prefix "$prefix" || die "restore: --dump-prefix '$prefix' is not a path of the bucket (for example dumps/2026-12-19T03:00:00Z/)"
   valid pod "$sa" || die "restore: --restore-service-account '$sa' is not a ServiceAccount name"
@@ -7111,7 +7154,7 @@ cmd_restore() {
   [ "$(state '.database // "incluster"')" = incluster ] ||
     die "restore: run $RUN's database is outside the pod (--database cloudsql); restore loads the copy's Postgres pod only"
   dump_stage_room restore "$stage" "$(state .postgres.volume)" "$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI")"
-  restore_load "$bucket" "$prefix" "$sa" "$jobs" "$stage"
+  restore_load "$bucket" "$prefix" "$sa" "$jobs" "$stage" "${OPT[dump-claim]:-}"
   restore_finish
 }
 
@@ -8931,7 +8974,7 @@ reuse_check_complete() {
 
 cmd_tenfold() {
   local args=("$@")
-  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs dump-stage-gib multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name title-check-accept take-over snapshot-class from-snapshot $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed hold-before-window" "$@"
+  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs dump-stage-gib multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name title-check-accept take-over snapshot-class from-snapshot dump-claim $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed hold-before-window" "$@"
   positional 0 "no positional arguments"
   [ -z "${LOADTEST_TENFOLD_WINDOW:-}" ] || held_window_options
   local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} database=${OPT[database]:-incluster}
@@ -8962,8 +9005,8 @@ cmd_tenfold() {
       die "tenfold: --background-multiple ${OPT[background-multiple]} writes each phase item to that many replicas, and --seed copies the seed at --seed-multiple $seed_multiple; give a --seed-multiple of at least ${OPT[background-multiple]}"
     [ -z "$seed_image" ] || valid image "$seed_image" ||
       die "tenfold: --seed-image '$seed_image' is not registry/repository@sha256:<digest>"
-    [ -z "${OPT[from-snapshot]:-}${OPT[snapshot-class]:-}${OPT[take-over]:-}${OPT[hold-before-window]:-}" ] ||
-      die "tenfold: --seed takes no --from-snapshot, --snapshot-class, --take-over or --hold-before-window: its copy is made again in minutes"
+    [ -z "${OPT[dump-claim]:-}${OPT[from-snapshot]:-}${OPT[snapshot-class]:-}${OPT[take-over]:-}${OPT[hold-before-window]:-}" ] ||
+      die "tenfold: --seed takes no --dump-claim, --from-snapshot, --snapshot-class, --take-over or --hold-before-window: its copy is made again in minutes"
     [ -n "${OPT[github-fake]:-}" ] && [ -n "${OPT[merges-per-day]:-}" ] ||
       die "tenfold: --seed stages stored pull requests for delivery reconcile's attribution pass in the window, which runs only on a copy with a GitHub App and delivery settings: give --github-fake and --merges-per-day"
     OPT[multiple]=$seed_multiple
@@ -8971,23 +9014,22 @@ cmd_tenfold() {
     OPT[private-projects]=$private
   else
     [ -z "$seed_multiple$seed_image" ] || die "tenfold: --seed-multiple and --seed-image belong to --seed"
-    [ "$database" = incluster ] || [ -z "${OPT[from-snapshot]:-}${OPT[snapshot-class]:-}${OPT[take-over]:-}${OPT[hold-before-window]:-}" ] ||
-      die "tenfold: --from-snapshot, --snapshot-class, --take-over and --hold-before-window are of a copy in the Postgres pod, not of --database $database"
+    [ "$database" = incluster ] || [ -z "${OPT[dump-claim]:-}${OPT[from-snapshot]:-}${OPT[snapshot-class]:-}${OPT[take-over]:-}${OPT[hold-before-window]:-}" ] ||
+      die "tenfold: --dump-claim, --from-snapshot, --snapshot-class, --take-over and --hold-before-window are of a copy in the Postgres pod, not of --database $database"
     case $database in
       incluster)
         [ -z "$reuse" ] || die "tenfold: --reuse-copy reuses a finished copy on a database outside the pod; the copy's Postgres pod is new in every run"
         [ -z "$recovery" ] || die "tenfold: --recovery-point is for a source no restore loaded; on the copy's Postgres pod the copy reads the restored dump's snapshot"
         [ -z "$build" ] || die "tenfold: --build-start is for a source no restore loaded; on the copy's Postgres pod the restore's start is the start of the copy's build"
         if [ -n "${OPT[from-snapshot]:-}" ]; then
-          [ -z "$bucket$prefix${OPT[restore-service-account]:-}${OPT[jobs]:-}${OPT[dump-stage-gib]:-}${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private${OPT[source-size-gib]:-}${OPT[claim-multiple]:-}${OPT[pg-volume]:-}${OPT[snapshot-class]:-}" ] ||
+          [ -z "$bucket$prefix${OPT[dump-claim]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}${OPT[dump-stage-gib]:-}${OPT[multiple]:-}${OPT[baseline-documents]:-}${OPT[baseline-comments]:-}${OPT[baseline-asks]:-}$private${OPT[source-size-gib]:-}${OPT[claim-multiple]:-}${OPT[pg-volume]:-}${OPT[snapshot-class]:-}" ] ||
             die "tenfold: --from-snapshot starts from a finished copy, so it takes no flag of the dump, the multiple, the private projects, the claim's size or a new snapshot"
           valid pod "${OPT[from-snapshot]}" || die "tenfold: --from-snapshot '${OPT[from-snapshot]}' is no name of a VolumeSnapshot"
           OPT[private-projects]=none
           private=none
         else
           [ -z "${OPT[snapshot-class]:-}" ] || valid pod "${OPT[snapshot-class]}" || die "tenfold: --snapshot-class '${OPT[snapshot-class]}' is no name of a VolumeSnapshotClass"
-          [ -n "$bucket" ] || die "tenfold: --dump-bucket <bucket> is required: the bucket the dump Job writes, unless --seed seeds the copy"
-          valid bucket "$bucket" || die "tenfold: --dump-bucket '$bucket' is not a bucket name"
+          dump_place_check tenfold "$bucket" "${OPT[dump-claim]:-}" "the bucket the dump Job writes, unless --seed seeds the copy"
           [ -n "$prefix" ] || die "tenfold: --dump-prefix dumps/<snapshot time>/ is required: the dump's prefix in the bucket"
           valid dump_prefix "$prefix" || die "tenfold: --dump-prefix '$prefix' is not a path of the bucket (for example dumps/2026-12-19T03:00:00Z/)"
           valid pod "$sa" || die "tenfold: --restore-service-account '$sa' is not a ServiceAccount name"
