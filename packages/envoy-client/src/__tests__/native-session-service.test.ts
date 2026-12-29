@@ -18,6 +18,7 @@ import {
   bench,
   C,
   digest,
+  HOUR,
   lost,
   numbers,
   Program,
@@ -37,6 +38,7 @@ describe("the situations of the calls", () => {
         mailbox_id: "mailbox-1",
         log_id: "log-1",
         list_seq: null,
+        list_read: false,
         newest: new Map([[SESSION, 0n]]),
         taken_off: new Map(),
         gaps: false,
@@ -127,7 +129,7 @@ describe("the situations of the calls", () => {
     });
     expect(await program.page()).toMatchObject({
       mailbox_id: "mailbox-2",
-      gaps: [lost(0, undefined, "mailbox-2")],
+      gaps: [lost(-72 * HOUR, undefined, "mailbox-2")],
       copies: [{ seq: 1n }],
     });
   });
@@ -271,6 +273,15 @@ describe("the heartbeat with mail", () => {
     await program.signIn();
     service.topic(A, { later: 5_000 });
     expect(await program.known()).toMatchObject({ list_seq: 1n, taken_off: new Map() });
+  });
+
+  test("a known heartbeat says whether fan-out copies by its list", async () => {
+    const { program } = bench();
+    expect(await program.known()).toMatchObject({ list_seq: null, list_read: false });
+    const first = await program.signIn();
+    expect(await program.known()).toMatchObject({ list_seq: 1n, list_read: true });
+    await program.end(first.list_id);
+    expect(await program.known()).toMatchObject({ list_seq: null, list_read: false });
   });
 });
 

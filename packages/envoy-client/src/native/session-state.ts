@@ -1,4 +1,3 @@
-import type { Envelope } from "@legion/contracts";
 import type {
   HeartbeatMail,
   SessionCallAnswer,
@@ -16,32 +15,15 @@ import type {
   SessionRefuseRequest,
 } from "@legion/contracts/envoy-native";
 import type { Follows, ListCall } from "./follows";
-import type { HostWord, SessionNotice } from "./host";
+import type { HostWord, SessionItem, SessionMailNotice } from "./host";
 import type { Mailbox, ReadCall } from "./mailbox";
 import type { Row } from "./row";
 import type { SessionNews, TopicChange } from "./session-news";
 import type { Refusals } from "./session-refusals";
 import { type Pace, sent } from "./session-waits";
-import type { SessionWatch, WatchNotice } from "./session-watch";
+import type { SessionWatch } from "./session-watch";
 
-export type SessionItem =
-  | { readonly kind: "message"; readonly mail: SessionMailCopy; readonly envelope: Envelope }
-  | {
-      readonly kind: "unreadable";
-      readonly messageId: string;
-      readonly reason:
-        | { readonly kind: "newer_format"; readonly format?: number }
-        | { readonly kind: "unreadable" };
-    }
-  | { readonly kind: "gap"; readonly gap: SessionMailPageGap; readonly followsSlept?: true };
-
-export type SessionMailNotice =
-  | SessionNotice
-  | WatchNotice
-  | { readonly kind: "last-handled"; readonly messageId: string }
-  | { readonly kind: "call-unfit"; readonly call: "list" | "mail" | "receipt" | "refuse" }
-  | { readonly kind: "sign-in-refused"; readonly differs?: "projects" | "access" | "identity" }
-  | { readonly kind: "project-gone"; readonly project: string };
+export type { SessionItem, SessionMailNotice } from "./host";
 
 export type SessionRequest =
   | {
@@ -80,6 +62,7 @@ export type SessionEvent =
     }
   | { readonly kind: "answer"; readonly call: number; readonly answer: SessionAnswer }
   | { readonly kind: "malformed"; readonly call: number }
+  | { readonly kind: "capabilities"; readonly capabilities: readonly string[] }
   | { readonly kind: "word"; readonly call: number; readonly word: HostWord }
   | { readonly kind: "failure"; readonly call: number; readonly error: unknown }
   | { readonly kind: "changes"; readonly changes: readonly TopicChange[] }
@@ -90,7 +73,6 @@ export type SessionEvent =
       readonly kind: "heartbeat";
       readonly fence: HeartbeatFence;
       readonly mail?: HeartbeatMail;
-      readonly regular?: boolean;
     }
   | { readonly kind: "close" | "end"; readonly withinMs: number };
 

@@ -101,7 +101,7 @@ export class Calls {
     ) {
       if (!this.ledger.state.settings.canNoteGaps)
         return fail({ code: "unavailable", retry_after_ms: 1_000 });
-      this.ledger.note(session);
+      this.ledger.note(session, { open_start: true });
     }
     const answer = this.lists.change(session, request, context, rights);
     return "code" in answer
@@ -204,6 +204,7 @@ export class Calls {
       mailbox_id: state.mailboxes.id,
       log_id: state.log.id,
       list_seq: current === undefined || current.ended ? null : current.list.list_seq,
+      list_read: current !== undefined && !current.ended,
       newest: new Map([[connection.session, this.ledger.newest(connection.session)?.seq ?? 0n]]),
       taken_off: current?.list.taken_off ?? new Map(),
       gaps: record.gaps.length > 0,

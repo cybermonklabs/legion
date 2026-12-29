@@ -7,6 +7,7 @@ import type {
   SessionList,
   SessionMailCopy,
   SessionMailGap,
+  SessionMailPageGap,
   SessionPlace,
   SessionRefuseReason,
 } from "@legion/contracts/envoy-native";
@@ -107,6 +108,7 @@ export interface CopyEntry extends SessionPlace {
   readonly copy: SessionMailCopy;
   readonly message: Message;
   readonly context: string;
+  readonly storedAt: number;
   lost: boolean;
 }
 export interface GapEntry extends SessionPlace {
@@ -120,6 +122,8 @@ export type Entry = CopyEntry | GapEntry;
 export interface LogStore {
   id: string;
   last: bigint;
+  lastAt?: number;
+  recovery?: { readonly before: string; readonly at: number };
   lists: Map<string, StoredList>;
   messages: Map<string, Message>;
 }
@@ -135,7 +139,7 @@ export interface SessionRecord {
     readonly reason: SessionRefuseReason;
     readonly notice: string;
   }[];
-  gaps: SessionMailGap[];
+  gaps: SessionMailPageGap[];
   told: bigint[];
   handled?: SessionHandled;
   context?: string;
@@ -156,7 +160,7 @@ export interface MailboxStore {
   id: string;
   last: bigint;
   entries: Map<string, Entry[]>;
-  recovery?: { readonly before: string; readonly through: bigint };
+  recovery?: { readonly before: string; readonly through: bigint; readonly at: number };
 }
 export interface Moment {
   readonly log: LogStore;

@@ -3,7 +3,14 @@ import type {
   AgentInputRefusalCase,
   RoleMailCopy,
   RoleRefuseRequest,
+  SessionMailCopy,
+  SessionMailPageGap,
 } from "@legion/contracts/envoy-native";
+import type { SessionNews, TopicChange } from "./session-news";
+import type { WatchNotice } from "./session-watch";
+
+export type { SessionMailOptions } from "./follows";
+export type { ListAt, SessionNews, TopicChange } from "./session-news";
 
 export type RefusalReason = RoleRefuseRequest["reason"];
 
@@ -53,8 +60,40 @@ export type SessionNotice =
   | { readonly kind: "presence-unfit"; readonly field: string }
   | { readonly kind: "no-rights" };
 
-export interface RoleHost {
-  give(given: RoleGiven): void | Promise<void>;
+/** The callbacks needed by a host that takes role mail. */
+export interface MailHost<Given = RoleGiven> {
+  give(given: Given): void | Promise<void>;
   tell(role: RoleName, notice: RoleNotice): void;
   tellSession(notice: SessionNotice): void;
+}
+
+/** Session mail is given without a role and in the session mailbox's order. */
+export type SessionItem =
+  | { readonly kind: "message"; readonly mail: SessionMailCopy; readonly envelope: Envelope }
+  | {
+      readonly kind: "unreadable";
+      readonly messageId: string;
+      readonly reason:
+        | { readonly kind: "newer_format"; readonly format?: number }
+        | { readonly kind: "unreadable" };
+    }
+  | { readonly kind: "gap"; readonly gap: SessionMailPageGap; readonly followsSlept?: true };
+
+/** The host answers only after its record is durable. */
+export type SessionGiven = SessionItem & { readonly answer: (word: HostWord) => void };
+
+/** Session notices that need no durable host record. */
+export type SessionMailNotice =
+  | SessionNotice
+  | WatchNotice
+  | { readonly kind: "last-handled"; readonly messageId: string }
+  | { readonly kind: "call-unfit"; readonly call: "list" | "mail" | "receipt" | "refuse" }
+  | { readonly kind: "sign-in-refused"; readonly differs?: "projects" | "access" | "identity" }
+  | { readonly kind: "project-gone"; readonly project: string };
+
+/** The library asks for durable session calls only when session mail is enabled. */
+export interface SessionMailHost extends MailHost<RoleGiven | SessionGiven> {
+  tellSession(notice: SessionMailNotice): void;
+  save(news: SessionNews): Promise<void>;
+  wholeList(): Promise<readonly TopicChange[] | "not-known">;
 }

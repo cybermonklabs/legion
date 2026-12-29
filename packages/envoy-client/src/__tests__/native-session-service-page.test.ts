@@ -12,6 +12,7 @@ import {
   HOUR,
   lost,
   numbers,
+  openLost,
   Program,
   rightsTo,
   SESSION,
@@ -151,7 +152,7 @@ describe("the page", () => {
     expect(await program.known()).toMatchObject({ list_seq: 1n, gaps: false });
     await pass(33 * HOUR);
     expect(await program.page()).toMatchObject({
-      gaps: [lost(113 * HOUR, 2)],
+      gaps: [openLost(113 * HOUR, 2)],
       copies: [],
       through: new Map([[SESSION, at(2, 3)]]),
     });
@@ -166,7 +167,7 @@ describe("the page", () => {
     const base = { log_id, list_seq };
     expect(await program.list({ base })).toEqual({ status: "no_list" });
     await program.stored({ whole: true, base, add: [A] });
-    expect(await program.page()).toMatchObject({ gaps: [lost(73 * HOUR)], copies: [] });
+    expect(await program.page()).toMatchObject({ gaps: [openLost(73 * HOUR)], copies: [] });
     expect(service.broken).toEqual([]);
   });
 
