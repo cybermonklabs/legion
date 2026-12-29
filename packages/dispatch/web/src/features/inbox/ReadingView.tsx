@@ -54,7 +54,9 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
     }
     case "option": {
       const card = view.querySelector(`[data-ask-card="${CSS.escape(askId)}"]`);
-      if (card === null) return null;
+      if (card === null || card.querySelector(`${PANE_CONTENT_SELECTOR}:empty`) !== null) {
+        return null;
+      }
       const option = askOptionForKey(card, target.key);
       return option === null ? scroller() : { press: option };
     }

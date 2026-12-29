@@ -8369,10 +8369,11 @@ test("in the reading column, an address that moves the column to another questio
 
     act(() => screen.getByRole("button", { name: "History back" }).click());
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
-    expect(within(stop).getByTestId("ask-ask-b")).toBeTruthy();
+    expect(within(pane).getByTestId("ask-ask-b")).toBeTruthy();
     expect(draft).not.toBeInTheDocument();
-    expect(stop.isConnected).toBe(true);
-    expect(screen.getByTestId("inbox-pane-scroller")).toBe(stop);
+    expect(pane.isConnected).toBe(true);
+    expect(screen.getByTestId("inbox-pane")).toBe(pane);
+    expect(stop.isConnected).toBe(false);
     await afterFrameAndTasks();
 
     expect(document.activeElement).toBe(document.body);
@@ -10168,6 +10169,7 @@ test("a refused hand-on from the column's decision block keeps the row, with the
     act(() => {
       editor.root.append(construct(askBlockNode("block-a", mine.question)).dom);
     });
+    await afterFrameAndTasks();
     const card = await within(pane).findByTestId("ask-ask-mine");
 
     await handOnFromMenu(user, card, "bob");
