@@ -59,18 +59,15 @@ func decidePostIntentCopy(
 	if err != nil {
 		return false, "", err
 	}
-	seenNewest, seenOfEvent := map[string]bool{}, map[string]bool{}
+	seenOfEvent := map[string]bool{}
 	taken, pending := false, false
 	var failed mentionAttempt
 	for _, read := range attempts {
 		if model.DeliveryTaken(read.state) {
 			taken = true
 		}
-		if !seenNewest[read.target] {
-			seenNewest[read.target] = true
-			if read.state == model.DeliveryStatePending && copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
-				pending = true
-			}
+		if read.state == model.DeliveryStatePending && copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
+			pending = true
 		}
 		if read.ofEvent && !seenOfEvent[read.target] {
 			seenOfEvent[read.target] = true
@@ -144,7 +141,7 @@ func readCopyAttempts(
 ) (attempts []intentCopyAttempt, err error) {
 	err = deps.lanes.statement(func() error {
 		rows, err := deps.Store.Pool.Query(ctx, `
-			select d.target, coalesce(m.delivery, d.delivery), d.attempt, i.dedupe_id, `+intentAttemptStateSQL+`, d.session_id,
+			select d.target, coalesce(m.delivery, d.delivery), d.attempt, i.dedupe_id, `+intentAttemptStateSQL+`, `+model.MentionSessionSQL("d")+`,
 			       `+model.MentionAbandonedSQL("d")+`, `+ofEventSQL("$3")+`, `+model.MentionAttemptStandsSQL("d")+`
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
@@ -317,6 +314,9 @@ func decideRoleIntentCopy(
 		taken := model.DeliveryTaken(read.state)
 		if taken && (read.target == "role:"+role || holder != "" && read.sessionID != nil && *read.sessionID == holder) {
 			return true, nil, nil
+		}
+		if read.sessionID == nil && holder != "" && read.target == "role:"+role && read.state == model.DeliveryStateFailed {
+			read.sessionID = &holder
 		}
 		pending = pending || read.state == model.DeliveryStatePending && read.goesBeforeTheCopy() && !read.abandoned
 		if read.sessionID == nil || (!taken && (read.state != model.DeliveryStateFailed || !read.ofEvent)) {

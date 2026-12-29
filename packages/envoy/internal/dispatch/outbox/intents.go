@@ -165,8 +165,8 @@ func overtakenIntentOf(row string) string {
 // reads (event_seq, event_id, created_at, id). One this same pass reads holds nothing back: the
 // lane relays the two in its order, side by side (chainRelayWindow). That is also every earlier
 // intent past its bound (intentPastBoundOf), which the pass reads whatever its back-off or its
-// event and settles failed without a send, so an earlier intent that can never be sent holds its
-// lane back until that bound and no longer. An intent held behind a newer pending attempt of its
+// event. The relay confirms that bound from its claim before settling without a send, since an
+// unsent try may have cleared the first-try time. An intent held behind a newer pending attempt of its
 // own delivery (newerPendingIntentOf) holds back nothing either: it waits for that attempt, not
 // for its back-off or its event, and a person's Retry, which comes after it in that order, is
 // sent at once beside it. Nor does one whose mention a later attempt delivered (overtakenIntentOf),
@@ -323,8 +323,8 @@ type intentLane struct {
 //     intent when relayOnly (Deps.Publisher == nil) - read in (event_owner, event_seq, event_id)
 //     order, under D2's newest rule, behind every earlier pending intent of its owner and target
 //     that the pass cannot read (earlierUnreadIntentSQL) and, where an outbox publishes events,
-//     under the copy rule (copyrule.Holder); and every pending intent past its bound
-//     (intentPastBoundOf), which settles failed without a send.
+//     under the copy rule (copyrule.Holder); and every pending intent read past its bound
+//     (intentPastBoundOf), whose relay confirms expiry from its claim before settling without a send.
 //
 // The intents it read are split into their lanes, one per (event_owner, destination key), and
 // the lanes are relayed side by side, intentPassWorkers at a time, each lane's sends one after
@@ -590,8 +590,8 @@ var intentPassEligibleSQL = intentPassEligibleOf("d")
 // (event_owner, event_seq, event_id) order, from the first behind last on, or from the first of all
 // where last is nil: every intent past its bound, and the due intents eligible for the pass.
 //   - the bound (intentPastBoundOf): an intent past it is read whatever its back-off, its event's
-//     state, D2's newest rule or the intents ahead of it in its lane, and carries PastBound: the
-//     relay settles it failed with no send, and the lane's later intents go on behind it;
+//     state, D2's newest rule or the intents ahead of it in its lane, and carries PastBound.
+//     The relay confirms the bound from its claim, since an unsent try may have cleared the first-try time;
 //   - D2's newest rule: skips any other intent while a newer pending intent has its place
 //     (newerPendingIntentOf);
 //   - the owner's order across passes and across events recorded published out of their order:

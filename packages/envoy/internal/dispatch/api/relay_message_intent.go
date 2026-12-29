@@ -122,7 +122,7 @@ func (m *messageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		return resolvedDelivery{}, nil, err
 	}
 	if stands {
-		failure := replacedInAnotherModeText(state.firstTry(m.intent) == nil)
+		failure := replacedInAnotherModeText(state.firstTried == nil)
 		return resolvedDelivery{}, &relaySettle{
 			claim: state.claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: &failure, updateAttempt: true,
@@ -155,14 +155,12 @@ func (m *messageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
 		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
-		directSend: directSend, project: project,
+		directSend: directSend, project: project, checked: strings.HasPrefix(m.intent.DedupeID, taskFixFindingIntentPrefix),
 	}, nil, nil
 }
 
 var errStaleFixFinding = errors.New("the recorded session no longer holds the active CI fix for this finding")
 
-// checkFixFinding refuses the finding of a failed CI run (taskFixFindingIntentPrefix) with errStaleFixFinding
-// once target no longer holds the fix that it is about, and passes every other message.
 func (m *messageRelay) checkFixFinding(ctx context.Context, target ResolvedMention) error {
 	key := m.intent.DedupeID
 	finding, isFinding := strings.CutPrefix(key, taskFixFindingIntentPrefix)
@@ -195,8 +193,8 @@ func (m *messageRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 	return err
 }
 
-func (m *messageRelay) undoStopped(ctx context.Context) error {
-	return m.s.unpinStoppedMessageIntent(ctx, m.intent, m.read.SessionID, m.pending)
+func (m *messageRelay) undoStopped(ctx context.Context, fence model.Fence) error {
+	return m.s.unpinStoppedMessageIntent(ctx, m.intent, m.read.SessionID, m.pending, fence)
 }
 
 func (m *messageRelay) createdAt() time.Time { return m.read.CreatedAt }
@@ -415,7 +413,7 @@ func lockMessageAttemptTx(ctx context.Context, tx pgx.Tx, messageID string, atte
 }
 
 func (s *server) unpinStoppedMessageIntent(
-	ctx context.Context, intent model.DeliveryIntent, pinnedBefore string, pending pendingMessageDelivery,
+	ctx context.Context, intent model.DeliveryIntent, pinnedBefore string, pending pendingMessageDelivery, fence model.Fence,
 ) error {
 	pinned := pending.resolved.attemptSessionID
 	if pinnedBefore != "" || pinned == "" {
@@ -436,6 +434,9 @@ func (s *server) unpinStoppedMessageIntent(
 			  and `+intentClaimHeldHere("$4"),
 			intent.PostID, pending.attempt, pinned, intent.ID,
 		); err != nil {
+			return err
+		}
+		if err := fence.Lock(ctx, tx); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)

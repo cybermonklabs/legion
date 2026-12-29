@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestASendThatIsNeverTriedKeepsNoFirstTry(t *testing.T) {
@@ -173,8 +175,6 @@ func TestAFirstTryThatCannotBeWrittenMakesNoSend(t *testing.T) {
 	}
 }
 
-// A look-up of the session that fails is a try: its intent keeps the time of it, so its bound is
-// the end of its first day, and past that no further try is made.
 func TestALookUpThatFailsIsAFirstTry(t *testing.T) {
 	t.Parallel()
 	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{"s-unread": {registry: readAsBeforeUnreadable}}, nil)
@@ -213,53 +213,186 @@ func TestALookUpThatFailsIsAFirstTry(t *testing.T) {
 	}
 }
 
-// A first try that starts inside the intent's first day and fails past its end is the last one,
-// whatever the clock reads by then.
 func TestAFirstTryThatOutlastsTheFirstDayIsTheLast(t *testing.T) {
 	t.Parallel()
 	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
 		"s-outage": {title: "outage", capabilities: []string{"steer"}, answer: readAsBeforeOutage},
 	}, nil)
-	fake, stamp := newFixedStartFake(), storetest.NewStatementGate()
-	rig := newIntentRig(t, "DAY", listener, nil, testServerOptions{clock: fake, tracer: stamp})
+	fake := newFixedStartFake()
+	rig := newIntentRig(t, "DAY", listener, nil, testServerOptions{clock: fake})
 	mention, _ := rig.mention(t, "a mention of s-outage", "session:s-outage")
 	for _, post := range []string{mention, rig.issueMessage(t, "a message to s-outage", "session:s-outage")} {
 		intent := intentsOf(t, rig.database, post)[0]
+		body := "a mention of s-outage"
+		if intent.PostKind == model.IntentPostMessage {
+			body = "a message to s-outage"
+		}
 		fake.Set(intent.DayEnd().Add(-time.Minute))
-		stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) { fake.Set(intent.DayEnd().Add(time.Minute)) })
-		outcome, err := rig.served.background().RelayIntent(t.Context(), intent, nil, model.Fence{})
-		if err != nil || !outcome.Settled || outcome.State != model.IntentFailed {
-			t.Errorf("the relay of the %s that failed past its first day answered %+v, %v; want it failed for good", intent.PostKind, outcome, err)
+		release := listener.stall(t, body, 1)
+		type result struct {
+			outcome model.IntentOutcome
+			err     error
+		}
+		answered := make(chan result, 1)
+		go func() {
+			outcome, err := rig.served.background().RelayIntent(t.Context(), intent, nil, model.Fence{})
+			answered <- result{outcome, err}
+		}()
+		rig.listened.awaitSendOf(t, body)
+		fake.Set(intent.DayEnd().Add(time.Minute))
+		release()
+		got := testwait.Receive(t, "the send that crossed the first day's end to answer", answered)
+		if got.err != nil || !got.outcome.Settled || got.outcome.State != model.IntentFailed {
+			t.Errorf("the relay of the %s that failed past its first day answered %+v, %v; want it failed for good", intent.PostKind, got.outcome, got.err)
+		}
+		stored := intentsOf(t, rig.database, post)[0]
+		if stored.FirstTriedAt == nil || stored.State != model.IntentFailed {
+			t.Errorf("the attempted post left %+v, want its failed send and first try kept", stored)
+		}
+		if sends := rig.listened.sendsOf(body); len(sends) != 1 {
+			t.Errorf("the listener took %v, want the one send that crossed the first day's end", sends)
 		}
 	}
 }
 
-// An attempt that a later release takes between the relay's claim and its send gets no first try
-// and no send.
+func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{model.IntentPostComment, model.IntentPostMessage} {
+		for _, row := range []struct {
+			name, session string
+			start, end    time.Duration
+			connectedOnly bool
+			hours         int
+		}{
+			{"a live session at the first day's end", "s-takes", 23 * time.Hour, 25 * time.Hour, false, 0},
+			{"an unknown session at the first day's end", "s-gone", 23 * time.Hour, 25 * time.Hour, false, 0},
+			{"a live session at the third day's end", "s-takes", 71 * time.Hour, 73 * time.Hour, false, 72},
+			{"only a running session at the first day's end", "s-takes", 23 * time.Hour, 25 * time.Hour, true, 24},
+		} {
+			if row.connectedOnly && kind != model.IntentPostMessage {
+				continue
+			}
+			t.Run(kind+", "+row.name, func(t *testing.T) {
+				t.Parallel()
+				listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+					"s-takes": {title: "takes", capabilities: []string{"steer"}},
+				}, nil)
+				fake, stamp, queued := newFixedStartFake(), storetest.NewStatementGate(), NewAgentPublishRecorder()
+				options := testServerOptions{clock: fake, tracer: stamp}
+				options.agentPublisher = queued
+				rig := newIntentRig(t, "WAIT", listener, nil, options)
+				var post string
+				if kind == model.IntentPostComment {
+					post, _ = rig.mention(t, t.Name(), "session:"+row.session)
+				} else {
+					post = rig.issueMessage(t, t.Name(), "session:"+row.session)
+					if row.connectedOnly {
+						if _, err := rig.database.Pool.Exec(t.Context(),
+							`update message_deliveries set connected_only = $2 where message_id = $1`,
+							post, model.ConnectedOnlyColumn(true)); err != nil {
+							t.Fatalf("make the message only for a running session: %v", err)
+						}
+					}
+				}
+				intent := intentOfPost(t, rig.database, post)
+				before := attemptOfPost(t, rig.database, listenerwire.DispatchPost{Kind: kind, ID: post}, 1)
+				if intent.EventID == nil {
+					t.Fatal("the post has no event to publish before its relay")
+				}
+				if _, err := rig.database.Pool.Exec(t.Context(),
+					`update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+					t.Fatalf("publish the event before relaying its intent: %v", err)
+				}
+				fake.Set(intent.CreatedAt.Add(row.start))
+				var stamped bool
+				stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
+					stamped = true
+					fake.Set(intent.CreatedAt.Add(row.end))
+				})
+				var answered int
+				outcome, err := rig.served.relayIntent(t.Context(), intent, nil, model.Fence{
+					OnAnswered: func() { answered++ },
+				})
+				if !stamped {
+					t.Fatal("the relay did not reach the first-try write")
+				}
+				if sends := rig.listened.sendsOf(t.Name()); len(sends) != 0 {
+					t.Errorf("the listener took %v after the original send limit, want no send", sends)
+				}
+				if envelopes := queued.Published(); len(envelopes) != 0 {
+					t.Errorf("the queue took %+v after the original send limit, want nothing", envelopes)
+				}
+				stored := intentOfPost(t, rig.database, post)
+				if stored.FirstTriedAt != nil || stored.AttemptCount != 0 || stored.NextAttemptAt != nil || answered != 0 {
+					t.Errorf("the unsent post left %+v with %d answered tries, want no first try or retry counted", stored, answered)
+				}
+				if row.hours == 0 {
+					if err != nil || !outcome.Retry || !outcome.AwaitsRoleService || outcome.Settled || outcome.Error == "" ||
+						stored.State != model.IntentPending || stored.LastError != nil {
+						t.Errorf("the never-tried post answered %+v (%v), storing %+v, want it pending in its 72-hour window", outcome, err, stored)
+					}
+				} else {
+					want := fmt.Sprintf("not sent: the relay could not send it within %d hours of its write", row.hours)
+					if err != nil || !outcome.Settled || outcome.State != model.IntentFailed ||
+						stored.State != model.IntentFailed || deref(stored.LastError) != want {
+						t.Errorf("the unsent post answered %+v (%v), storing %+v, want it failed with %q", outcome, err, stored, want)
+					}
+				}
+				attempt := attemptOfPost(t, rig.database, listenerwire.DispatchPost{Kind: kind, ID: post}, 1)
+				if row.hours == 0 && attempt != before {
+					t.Errorf("the unsent attempt is %+v, want its earlier resolution %+v", attempt, before)
+				}
+			})
+		}
+	}
+}
+
 func TestAnAttemptALaterReleaseTakesBeforeItsSendIsLeftToIt(t *testing.T) {
 	t.Parallel()
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		"s-outage": {title: "outage", capabilities: []string{"steer"}, answer: readAsBeforeOutage},
-	}, nil)
-	stamp := storetest.NewStatementGate()
-	rig := newIntentRig(t, "TKN", listener, nil, testServerOptions{tracer: stamp})
-	message := rig.issueMessage(t, "a message to s-outage", "session:s-outage")
-	intent := intentsOf(t, rig.database, message)[0]
-	stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) { laterReleaseTakesTheAttempt(t, rig.database, message) })
-	if outcome, err := rig.served.background().RelayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || outcome != (model.IntentOutcome{LeftToLaterRelease: true}) {
-		t.Errorf("the relay answered %+v, %v; want the attempt left to the later release", outcome, err)
-	}
-	if sends := rig.listened.sendsOf("a message to s-outage"); len(sends) != 0 {
-		t.Errorf("the listener took %v, want no send", sends)
-	}
-	pair := intentsOf(t, rig.database, message)
-	if len(pair) != 2 {
-		t.Fatalf("the message holds the intents %+v, want its own and the later release's", pair)
-	}
-	for _, held := range pair {
-		if held.FirstTriedAt != nil {
-			t.Errorf("the %s intent of the taken attempt keeps the first try %v, want none", held.PostKind, held.FirstTriedAt)
-		}
+	for _, tried := range []bool{false, true} {
+		t.Run(fmt.Sprintf("with an earlier try %t", tried), func(t *testing.T) {
+			t.Parallel()
+			listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+				"s-outage": {title: "outage", capabilities: []string{"steer"}, answer: readAsBeforeOutage},
+			}, nil)
+			stamp := storetest.NewStatementGate()
+			rig := newIntentRig(t, "TKN", listener, nil, testServerOptions{tracer: stamp})
+			message := rig.issueMessage(t, t.Name(), "session:s-outage")
+			if tried {
+				if _, err := rig.database.Pool.Exec(t.Context(),
+					`update delivery_intents set first_tried_at = created_at where post_id = $1`, message); err != nil {
+					t.Fatalf("record the earlier try: %v", err)
+				}
+			}
+			intent := intentOfPost(t, rig.database, message)
+			var taken bool
+			stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
+				taken = true
+				laterReleaseTakesTheAttempt(t, rig.database, message)
+			})
+			if outcome, err := rig.served.background().RelayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || outcome != (model.IntentOutcome{LeftToLaterRelease: true}) {
+				t.Errorf("the relay answered %+v, %v; want the attempt left to the later release", outcome, err)
+			}
+			if !taken {
+				t.Error("the relay did not recheck ownership before the send")
+			}
+			if sends := rig.listened.sendsOf(t.Name()); len(sends) != 0 {
+				t.Errorf("the listener took %v, want no send", sends)
+			}
+			pair := intentsOf(t, rig.database, message)
+			if len(pair) != 2 {
+				t.Fatalf("the message holds the intents %+v, want its own and the later release's", pair)
+			}
+			for _, held := range pair {
+				if held.PostKind == model.IntentPostMessage && tried {
+					if held.FirstTriedAt == nil || !held.FirstTriedAt.Equal(*intent.FirstTriedAt) {
+						t.Errorf("the taken intent's first try is %v, want the earlier %v", held.FirstTriedAt, intent.FirstTriedAt)
+					}
+				} else if held.FirstTriedAt != nil {
+					t.Errorf("the %s intent of the taken attempt keeps the first try %v, want none", held.PostKind, held.FirstTriedAt)
+				}
+			}
+		})
 	}
 }
 
@@ -334,7 +467,7 @@ func readsTheWorkflowOfAnIssue(data pgx.TraceQueryStartData) bool {
 }
 
 func stampsAFirstTry(data pgx.TraceQueryStartData) bool {
-	return strings.Contains(data.SQL, "set first_tried_at = now()")
+	return strings.Contains(data.SQL, "update delivery_intents set first_tried_at") && strings.Contains(data.SQL, "returning first_tried_at")
 }
 
 func laterReleaseTakesTheAttempt(t *testing.T, database *store.Store, message string) {

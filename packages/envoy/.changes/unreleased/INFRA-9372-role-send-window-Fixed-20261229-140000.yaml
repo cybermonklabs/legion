@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Delivery relays recheck their send limit and release ownership after waiting to record a try. An unsent delivery keeps its remaining window when its first-try time is cleared. Where a role sender is set, an unsent role send clears only the time that it wrote, under its publisher hold, and stops at the earlier of that hold's deadline and the delivery's limit. A mention Retry and the role's copy use that Retry's stored key. No production start sets a role sender.
+time: 2026-12-29T14:00:00Z
+custom:
+  Issue: INFRA-9372
