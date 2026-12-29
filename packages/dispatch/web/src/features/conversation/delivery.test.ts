@@ -144,7 +144,7 @@ test("an accepted attempt that failed reads out its stored error, whoever stored
   ).toBe("Accepted as a turn of the live conversation. The attempt failed: it refused");
   expect(
     acceptedAttemptFailure({ ...accepted, envelope_id: null, error: null, state: "failed" })
-  ).toBe(undefined);
+  ).toBe("Accepted as a turn of the live conversation. The attempt failed.");
   expect(
     acceptedAttemptFailure({ ...accepted, envelope_id: null, error: "it refused", state: "sent" })
   ).toBe(undefined);
