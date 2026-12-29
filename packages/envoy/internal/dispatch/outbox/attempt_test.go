@@ -352,3 +352,55 @@ func TestEveryDenialNamesItsDestination(t *testing.T) {
 		}
 	}
 }
+
+// A row follows its destination. What a fast batch's answer alone covered counts only while the
+// batch's take holds the hold; what a send of its own reached counts whoever holds it.
+func TestARowOfABatchsAnswerNeedsTheHold(t *testing.T) {
+	t.Parallel()
+	const session = "session-reached"
+	subject := contracts.LegacyAgentSubject(session)
+	for _, tc := range []struct {
+		name                string
+		batched, lost, kept bool
+	}{
+		{"a batch's answer under the hold", true, false, true},
+		{"a batch's answer after the hold was lost", true, true, false},
+		{"a send of its own after the hold was lost", false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			event := seedRoutedCommentReply(t, database, events.NewBroker())
+			unmark(t, database, event.ID)
+			deps := Deps{Store: database}
+			holder := holding(t, deps).instance
+			if tc.lost {
+				holding(t, deps)
+			}
+			sent := &batchEvent{
+				pendingEvent:   pendingEvent{event: event},
+				destinationsOf: []destination{{subject: subject, reason: model.RecipientReasonRoute}},
+				outcome:        outcome{id: event.ID, state: published, reached: []string{subject}},
+			}
+			if tc.batched {
+				sent.outcome.batched = sent.outcome.reached
+			}
+			sent.outcome.recipients = deps.lookupPathRecipients(sent)
+			if held, err := recordBatch(t.Context(), deps, []outcome{sent.outcome}, holder, graphWrite{}); err != nil || held == tc.lost {
+				t.Fatalf("record the batch: held=%t, err=%v, want held=%t", held, err, !tc.lost)
+			}
+			var want []storetest.RecipientRow
+			var destinations []string
+			if tc.kept {
+				want = []storetest.RecipientRow{{Kind: model.RecipientKindSession, Addressee: session, Reason: model.RecipientReasonRoute, Place: 1, PersonWords: event.Actor.Kind == "user"}}
+				destinations = []string{subject}
+			}
+			row := readEventRow(t, database, event.ID)
+			if rows := storetest.ReadRecipientRows(t, database, []int64{event.ID})[event.ID]; !slices.Equal(rows, want) ||
+				!slices.Equal(row.destinations, destinations) || (row.publishedAt != nil) != tc.kept {
+				t.Errorf("the event has the rows %+v, the destinations %v and published_at %v, want %+v, %v and published %t",
+					rows, row.destinations, row.publishedAt, want, destinations, tc.kept)
+			}
+		})
+	}
+}

@@ -106,7 +106,8 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 		if !recorded && !reachedAddressee(event.outcome.reached, dest) {
 			continue
 		}
-		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread, Place: index + 1}
+		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread, Place: index + 1,
+			Batched: !recorded && slices.Contains(event.outcome.batched, dest.subject)}
 		if dest.role == "" {
 			session, ok := subjectnames.AgentSession(dest.subject)
 			if !ok {

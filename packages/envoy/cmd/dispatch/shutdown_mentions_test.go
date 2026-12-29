@@ -137,7 +137,7 @@ func TestAMentionRelayWithoutNATSObservesItsSendAfterTheListenerAcknowledges(t *
 		}
 		return string(body)
 	}
-	kinds := []string{"owner_topic", "session", "role_forward", "role_kept"}
+	kinds := []string{"owner_topic", "session", "task_dependency", "role_forward", "role_kept"}
 	countSeries := func(kind string) string {
 		return outbox.SendTimeMetric + `_count{destination="` + kind + `"}`
 	}
