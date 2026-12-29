@@ -460,6 +460,10 @@ func deliverySet(name string, value any) directPostChange {
 	return func(_ *model.Event, _, delivery map[string]any) { delivery[name] = value }
 }
 
+func directPostReplyWith(_ *model.Event, payload, _ map[string]any) {
+	payload["reply_with"] = map[string]any{"command": "dispatch message --in-reply-to " + commentID + ` --body "…"`}
+}
+
 func directPostReply(_ *model.Event, payload, _ map[string]any) {
 	payload["reply_to"], payload["answers"], payload["thread_root_id"] = parentID, parentID, parentID
 }
@@ -627,7 +631,8 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		cases = append(cases,
 			verdictCase{frame.name, own, post(frame.frame), framePasses()},
 			verdictCase{frame.name + ", on the session's new-form subject", contracts.AgentSubject("PRIV", payloadSession), post(frame.frame), framePasses()},
-			verdictCase{frame.name + ", on the session's Dispatch form of no project", "notifications.dispatch.agent._." + payloadSession, post(frame.frame), framePasses()})
+			verdictCase{frame.name + ", on the session's Dispatch form of no project", "notifications.dispatch.agent._." + payloadSession, post(frame.frame), framePasses()},
+			verdictCase{frame.name + ", with the command that answers it", own, post(frame.frame, directPostReplyWith), framePasses()})
 		for _, row := range withheld {
 			data := post(frame.frame, row.change)
 			if row.envelope != "" {

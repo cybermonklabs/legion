@@ -53,6 +53,8 @@ var GoingHitOfForTest = goingHitOf
 
 var GoingNamedIssuesForTest = goingNamedIssues
 
+const GoingReplyFrameForTest = goingReplyFrame
+
 type GoingRosterForTest = goingRoster
 
 var GoingRowlessRunsForTest = goingRowlessRuns

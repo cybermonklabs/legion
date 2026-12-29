@@ -392,6 +392,8 @@ var SearchFallbackReasonForTest = searchFallbackReason
 
 type SearchFiltersV2ForTest = searchFiltersV2
 
+const SearchIssueAboveItsDocumentForTest = searchIssueAboveItsDocument
+
 const SearchItemsDrainFailedForTest = searchItemsDrainFailed
 
 const SearchItemsDrainedForTest = searchItemsDrained
