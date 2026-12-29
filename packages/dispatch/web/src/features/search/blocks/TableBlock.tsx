@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import {
@@ -8,7 +9,7 @@ import {
   TableRow,
   TableShell,
 } from "../../../components/TableShell";
-import { borderDefault, linkHoverText, linkText } from "../../../theme/shell-classes";
+import { borderDefault } from "../../../theme/shell-classes";
 import { PriorityValue } from "../../going/PriorityValue";
 import { issuePriorityOf } from "../../issue/issue-priority";
 import { ItemChip } from "../../refs/ItemChip";
@@ -95,14 +96,15 @@ export function TableBlock({
         </div>
       </div>
       {all ? null : (
-        <button
-          className={`text-xs ${linkText} ${linkHoverText}`}
-          data-testid="going-block-show-all"
-          onClick={() => (onShowAll === undefined ? setOpen(true) : onShowAll())}
-          type="button"
-        >
-          Show all {block.rows.length} ›
-        </button>
+        <div className="flex items-center any-pointer-coarse:min-h-11">
+          <Button
+            data-testid="going-block-show-all"
+            onClick={() => (onShowAll === undefined ? setOpen(true) : onShowAll())}
+            variant="link"
+          >
+            {`Show all ${block.rows.length} ›`}
+          </Button>
+        </div>
       )}
     </div>
   );

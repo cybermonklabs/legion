@@ -205,7 +205,8 @@ test("a table shows 8 rows, its statuses in words and its issues as chips, then 
   expect(table.parentElement?.className).toContain("rounded-lg");
   expect(table.querySelector("table")?.className).toContain("text-xs");
   const all = screen.getByTestId("going-block-show-all");
-  expect(all).toHaveTextContent("Show all 10 ›");
+  expect(all).toHaveAccessibleName("Show all 10 ›");
+  expect(all).toHaveAttribute("data-design-focus", "");
   await user.click(all);
   expect(cellWords()).toHaveLength(10);
   expect(screen.queryByTestId("going-block-show-all")).toBeNull();
