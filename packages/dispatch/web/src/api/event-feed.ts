@@ -70,6 +70,12 @@ const INBOX_FOCUS_WAIT_MS = BATCH_WINDOW_MS * 2;
 
 export const WHOLE_CACHE_REFRESH_MS = 5_000;
 
+const GITHUB_CARD_TARGETS: readonly RefreshTarget[] = [
+  { queryKey: ["github-link"] },
+  { queryKey: ["github-link-checks"] },
+  { queryKey: ["github"] },
+];
+
 export function markAskThreadsSeededByAnInFlightInbox(
   queryClient: QueryClient,
   targets: readonly RefreshTarget[],
@@ -140,9 +146,11 @@ export function useEventFeed({
       }
       flush = window.setTimeout(() => {
         flush = undefined;
-        const targets = pendingAll ? undefined : dedupeRefreshTargets(pending);
+        const refreshAll = pendingAll;
+        const targets = refreshAll ? GITHUB_CARD_TARGETS : dedupeRefreshTargets(pending);
         pendingAll = false;
         pending = [];
+        if (refreshAll) refreshQueries(queryClient);
         refreshQueries(queryClient, targets);
       }, BATCH_WINDOW_MS);
     };
