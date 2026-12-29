@@ -159,10 +159,15 @@ def compare(ours, theirs):
     return sorted(name for name in ours.keys() | theirs.keys() if ours.get(name) != theirs.get(name))
 
 
+def of_modules(said):
+    """The lines of the engine about a module itself: not those about its native code, which name it as `Garden.A:dynlib`."""
+    lines = (UNIT.match(line) for line in said.splitlines())
+    return [found for found in lines if found and not re.match(r":\S", found[3])]
+
+
 def has(done):
     """The modules of which the engine says that it has a result."""
-    lines = (UNIT.match(line) for line in done.stdout.splitlines())
-    return {found[2].replace("«", "").replace("»", "") for found in lines if found and found[1] in ("kept", "restored", "ran")}
+    return {found[2].replace("«", "").replace("»", "") for found in of_modules(done.stdout) if found[1] in ("kept", "restored", "ran")}
 
 
 # What a module that begins with `module` sees of an import hangs on what is public there, and on how each import line is written.
@@ -320,7 +325,7 @@ class Program:
             (self.cache / "usage/v1").mkdir(parents=True, exist_ok=True)
             (self.cache / "usage/v1/FOR-TESTS-ONLY.planted-faults-allowed").touch()
         done, took = self.builds.run([word.format(**fields) for word in self.words], self.tree, env)
-        lines = [found for line in done.stdout.splitlines() if (found := UNIT.match(line))]
+        lines = of_modules(done.stdout)
         ran = {found[2].replace("«", "").replace("»", ""): f"{found[1]}: {found[3]}" for found in lines if found[1] in ("ran", "failed")}
         restored = {found[2].replace("«", "").replace("»", "") for found in lines if found[1] == "restored"}
         raw = {"built": built(self.tree), "errors": errors(done, self.tree)}
