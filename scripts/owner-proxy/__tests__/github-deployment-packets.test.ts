@@ -201,7 +201,8 @@ async function packets(table: Record<string, unknown>, work = item) {
   const unexpected: string[] = [];
   const read: GitHubRead = async (_config, repository, path) => {
     expect(repository).toBe(repo);
-    const body = table[path];
+    const value = table[path];
+    const body = typeof value === "function" ? value() : value;
     if (body === undefined) {
       unexpected.push(path);
       return new Response(null, { status: 404 });
@@ -227,6 +228,20 @@ async function packets(table: Record<string, unknown>, work = item) {
     await rm(directory, { recursive: true, force: true });
   }
 }
+
+test("withholds the preview if its workflow run advances to another attempt during the download", async () => {
+  const table = routes();
+  table[`${base}/actions/artifacts/61/zip`] = () => {
+    table[`${base}/actions/runs/40`] = { ...originalRun, run_attempt: 2 };
+    return zip(preview);
+  };
+  const result = await packets(table);
+  expect(result.facts.preview).toBeNull();
+  expect(result.verdict).toMatchObject({
+    verdict: "cannot_judge",
+    cannot_judge_reason: expect.stringContaining("workflow run changed"),
+  });
+});
 
 test("reads a configured artifact and approves via the original reviewed PR head after squash or rebase", async () => {
   const result = await packets(routes());

@@ -21,7 +21,7 @@ export function createDeploymentSource(
   read: GitHubRead,
   projects: () => Promise<ProjectIndex>,
   clock: () => Date = () => new Date()
-): Omit<Source, "kind"> {
+) {
   async function readWaiting(scope: SourceScope): Promise<SourceResult> {
     const items = new Map<string, SourceItem>();
     const gateErrors: Record<string, string> = {};
@@ -86,7 +86,7 @@ export function createDeploymentSource(
     });
   }
 
-  return { readWaiting, readFull: readWaiting, scopeWork };
+  return { readWaiting, readFull: readWaiting, scopeWork } satisfies Omit<Source, "kind">;
 }
 
 export const deploymentSource = createDeploymentSource(readAsGitHubOwner, projectsForGitHub);

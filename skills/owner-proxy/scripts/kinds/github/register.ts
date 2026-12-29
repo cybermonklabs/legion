@@ -6,10 +6,12 @@ import { prepareReviewPackets } from "../code-owner-reviews/packets.ts";
 import { reviewSource } from "../code-owner-reviews/source.ts";
 import { prepareDeploymentPackets } from "../deployments/packets.ts";
 import { deploymentSource } from "../deployments/source.ts";
-import { registerKind, type WorkItem } from "../registry.ts";
-import { projectInScope, projectsForGitHub } from "./projects.ts";
+import { registerKind, type SourceScope, type WorkItem } from "../registry.ts";
 
-function judgeWith(prepare: (work: WorkItem, config: ProxyConfig) => Promise<string>) {
+function judgeWith(
+  scopeWork: (scope: SourceScope) => (item: string, project: string) => Promise<boolean>,
+  prepare: (work: WorkItem, config: ProxyConfig) => Promise<string>
+) {
   return async (raw: WorkItem, config: ProxyConfig) => {
     const work = readWork(raw);
     const entries = await openLedger(config.ledger).readDays();
@@ -19,29 +21,26 @@ function judgeWith(prepare: (work: WorkItem, config: ProxyConfig) => Promise<str
         `No current GitHub work record binds ${work.item} to ${work.project}`
       );
     }
-    const preparePackets = async () => {
-      const [, owner, repo] = new URL(work.item).pathname.split("/");
+    const checkScope = async () => {
       const excludeProjects = Object.keys(config.projects).filter(
         (project) => effectiveMode(config, entries, work.kind, project) === "off"
       );
-      const current = projectInScope(
-        { config, excludeProjects },
-        await projectsForGitHub(),
-        `${owner}/${repo}`
-      );
-      if (current !== work.project) {
+      if (!(await scopeWork({ config, excludeProjects })(work.item, work.project))) {
         throw new LedgerConflictError(`GitHub work no longer belongs to ${work.project}`);
       }
-      return prepare(raw, config);
     };
     if (
       raw.reason === "resume" &&
       ["judging", "verdict_before"].includes(latest.type) &&
       typeof latest.judge_session === "string"
     ) {
-      return await resumeJudge(latest.judge_session, config, preparePackets);
+      await checkScope();
+      return await resumeJudge(latest.judge_session, config, () => prepare(raw, config));
     }
-    return await startJudge({ ...work, packetDir: undefined }, config, preparePackets);
+    return await startJudge({ ...work, packetDir: undefined }, config, async () => {
+      await checkScope();
+      return prepare(raw, config);
+    });
   };
 }
 
@@ -49,11 +48,11 @@ export function registerGitHubKinds() {
   registerKind({
     kind: "code_owner_reviews",
     source: reviewSource,
-    judge: judgeWith(prepareReviewPackets),
+    judge: judgeWith(reviewSource.scopeWork, prepareReviewPackets),
   });
   registerKind({
     kind: "deployments",
     source: deploymentSource,
-    judge: judgeWith(prepareDeploymentPackets),
+    judge: judgeWith(deploymentSource.scopeWork, prepareDeploymentPackets),
   });
 }

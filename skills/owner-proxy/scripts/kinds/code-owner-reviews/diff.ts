@@ -1,7 +1,6 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { field, stringField } from "../../lib/json.ts";
 import type { GitHubRead } from "../github/transport.ts";
-import { type PullTarget, pullPath, reviewRows } from "./review-api.ts";
 
 function diffCount(value: unknown, name: string): number {
   const count = field(value, name);
@@ -50,22 +49,30 @@ function completePatch(patch: string, additions: number, deletions: number): boo
 export async function readFullDiff(
   read: GitHubRead,
   config: ProxyConfig,
-  target: PullTarget,
+  repository: string,
+  base: string,
+  head: string,
   pull: unknown
 ) {
   const fileCount = diffCount(pull, "changed_files");
   const expectedAdditions = diffCount(pull, "additions");
   const expectedDeletions = diffCount(pull, "deletions");
+  const response = await read(
+    config,
+    repository,
+    `/repos/${repository}/compare/${base}...${head}?per_page=1`
+  );
+  if (!response.ok) throw new Error(`GitHub comparison returned HTTP ${response.status}`);
+  const comparison: unknown = await response.json();
+  const rows = field(comparison, "files");
+  if (stringField(field(comparison, "base_commit"), "sha") !== base || !Array.isArray(rows)) {
+    throw new Error("GitHub did not return files for the bound comparison");
+  }
   const names = new Set<string>();
   const files = [];
   let additions = 0;
   let deletions = 0;
-  for await (const row of reviewRows(
-    read,
-    config,
-    target.repository,
-    `${pullPath(target)}/files?per_page=100`
-  )) {
+  for (const row of rows) {
     const filename = stringField(row, "filename");
     const status = stringField(row, "status");
     const previousFilename = stringField(row, "previous_filename");

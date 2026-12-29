@@ -57,7 +57,8 @@ async function exactDecisions(
       link: `dispatch://${issue}/ask/${id}`,
       date,
       quotes,
-      context: stringField(ask, "question"),
+      context:
+        "repository" in work ? `Dispatch answer from ${issue}` : stringField(ask, "question"),
       same_question: false,
     });
     if (exact.length === 8) break;
@@ -146,6 +147,7 @@ export async function decisionContext(
         OWNER_PROXY_READER_CUT: cut,
         OWNER_PROXY_READER_CHECKOUT: checkout,
         OWNER_PROXY_READER_OWNER: owner,
+        OWNER_PROXY_READER_LINKED_DECISIONS: JSON.stringify(field(facts, "linkedDecisions") ?? []),
       },
     },
   });

@@ -1,5 +1,5 @@
 import { field } from "../../lib/json.ts";
-import { type DeploymentReads, instant, positiveId, type Run } from "./api.ts";
+import { type DeploymentReads, instant, positiveId, type Run, runOf } from "./api.ts";
 import { boundedPreviewArchive, decodePreviewArchive } from "./preview-archive.ts";
 import type { Preview } from "./rule.ts";
 
@@ -34,11 +34,20 @@ export async function readPreview(
     if (entry.expired !== false)
       throw new Error("the preview artifact is expired or its retention is unknown");
     const archive = await api.get(`/actions/artifacts/${id}/zip`);
+    const text = decodePreviewArchive(await boundedPreviewArchive(archive));
+    const currentRun = runOf(await api.json(`/actions/runs/${run.id}`));
+    if (
+      currentRun.id !== run.id ||
+      currentRun.head !== run.head ||
+      currentRun.attempt !== run.attempt
+    ) {
+      throw new Error("the workflow run changed while reading the preview");
+    }
     return {
       status: "readable",
       artifact,
       link,
-      text: decodePreviewArchive(await boundedPreviewArchive(archive)),
+      text,
     };
   } catch (error) {
     return {

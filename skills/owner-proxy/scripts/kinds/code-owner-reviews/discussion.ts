@@ -59,9 +59,13 @@ export async function readDecisionWords(
       throw new Error("Dispatch did not return the linked decision");
     }
     const answer = field(ask, "answer");
-    const words = stringField(answer, "text");
-    if (words && stringField(answer, "user").toLowerCase() === config.owner.email.toLowerCase()) {
-      evidence.push({ link: ref, text: words });
+    if (stringField(answer, "user").toLowerCase() === config.owner.email.toLowerCase()) {
+      const selected = field(answer, "selected");
+      const labels = Array.isArray(selected)
+        ? selected.filter((label): label is string => typeof label === "string" && !!label.trim())
+        : [];
+      const text = [stringField(answer, "text"), ...labels].filter(Boolean).join("\n");
+      if (text) evidence.push({ link: ref, text });
     }
     const question = stringField(ask, "question");
     if (question) argument.push({ source: ref, id, field: "question", text: question });

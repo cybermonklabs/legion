@@ -72,7 +72,7 @@ export async function prepareReviewPackets(
 
   let unavailable = "the full pull request diff";
   try {
-    const fullDiff = await readFullDiff(read, config, target, pull);
+    const fullDiff = await readFullDiff(read, config, target.repository, base, head, pull);
     facts.fullDiff = fullDiff;
     evidence.push({ link: diffLink, text: `Complete diff from ${base} to ${head}` });
     unavailable = "CODEOWNERS at the pull request base";

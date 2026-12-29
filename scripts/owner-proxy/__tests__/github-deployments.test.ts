@@ -233,6 +233,19 @@ test("records a readable, unmerged run separately from an unreadable preview", a
   });
 });
 
+test("reports unreadable replacement order for an unmerged run", () => {
+  expect(
+    deploymentVerdict({
+      ...facts,
+      comparison: { status: "not_merged", evidence: [] },
+      order: { status: "unknown", reason: "could not read newer runs" },
+    })
+  ).toMatchObject({
+    verdict: "cannot_judge",
+    cannot_judge_reason: "could not read newer runs",
+  });
+});
+
 test("neither approves nor rejects on truncated comparison evidence", async () => {
   expect(
     deploymentVerdict({
@@ -241,6 +254,10 @@ test("neither approves nor rejects on truncated comparison evidence", async () =
         status: "incomplete",
         evidence: [],
         reason: "pull request file patch is truncated",
+      },
+      order: {
+        status: "newer",
+        replacement: { item: newer, revision: newerRevision, confirmation: "approved" },
       },
     })
   ).toMatchObject({

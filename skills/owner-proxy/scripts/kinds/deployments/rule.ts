@@ -51,7 +51,7 @@ export function deploymentVerdict(facts: DeploymentFacts): DeploymentVerdict {
       act_text: `The owner's proxy rejects this deployment because the preview contains an unreviewed change: ${changed.quote}`,
     };
   }
-  if (order.status === "newer" && order.replacement) {
+  if (comparison.status !== "incomplete" && order.status === "newer" && order.replacement) {
     const { item, revision, confirmation } = order.replacement;
     const waiting = confirmation === "waiting";
     const reason = waiting
@@ -77,7 +77,7 @@ export function deploymentVerdict(facts: DeploymentFacts): DeploymentVerdict {
   const reason =
     comparison.status === "incomplete"
       ? comparison.reason
-      : comparison.status === "covered" && order.status === "unknown"
+      : order.status === "unknown"
         ? order.reason
         : "rule with no clause";
   return {

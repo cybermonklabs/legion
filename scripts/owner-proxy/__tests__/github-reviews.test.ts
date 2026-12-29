@@ -344,11 +344,20 @@ test("the read cap reports an unreadable queue when more scoped search requests 
 async function makePackets(
   files: unknown[],
   detail = pull,
-  codeowners = new Response("* @example/storage\n/infra/ @elsewhere/storage\n")
+  codeowners = new Response("* @example/storage\n/infra/ @elsewhere/storage\n"),
+  mutableFiles = files,
+  answer: { user: string; text: string | null; selected?: string[] } = {
+    user: "reviewer@example.com",
+    text: "Owner decision requires an audit trail",
+  }
 ) {
   const { read } = github({
     [path]: detail,
-    [`${path}/files?per_page=100`]: files,
+    [`${path}/files?per_page=100`]: mutableFiles,
+    [`/repos/${repository}/compare/${base}...${head}?per_page=1`]: {
+      base_commit: { sha: base },
+      files,
+    },
     [`/repos/${repository}/contents/.github/CODEOWNERS?ref=${base}`]: codeowners,
     [`/repos/${repository}/contents/ARCHITECTURE.md?ref=${base}`]: new Response(
       "## Design principles\n- Record changes with an audit trail.\n"
@@ -380,7 +389,7 @@ async function makePackets(
           issue_key: "WORK-5",
           question: "Hidden Dispatch recommendation",
           options: [],
-          answer: { user: "reviewer@example.com", text: "Owner decision requires an audit trail" },
+          answer,
         },
       };
     },
@@ -423,6 +432,30 @@ test("facts preserve the complete hold diff and limit merits to base CODEOWNERS"
   expect(packet.argument).toContain("Hidden title recommendation");
   expect(packet.argument).toContain("Hidden body recommendation");
   expect(packet.argument).toContain("Hidden author follow-up");
+});
+
+test("the judged diff remains at the bound head when the numbered pull request diff changes", async () => {
+  const otherHeadFile = { ...owned, patch: "@@ -1 +1 @@\n-old code\n+different revision" };
+  const packet = await makePackets([owned, outside], pull, undefined, [otherHeadFile, outside]);
+  const { facts } = JSON.parse(packet.facts);
+  expect(facts.cannotRead).toBeUndefined();
+  expect(facts.ownerDiff[0].patch).toContain("+new code");
+  expect(packet.facts).not.toContain("+different revision");
+});
+
+test("the owner's selected option is evidence when the linked Dispatch answer has no text", async () => {
+  const packet = await makePackets([owned, outside], pull, undefined, undefined, {
+    user: "reviewer@example.com",
+    text: null,
+    selected: ["Keep the audit trail"],
+  });
+  const { facts } = JSON.parse(packet.facts);
+  expect(facts.evidence).toContainEqual({
+    link: `dispatch://WORK-5/ask/${decisionId}`,
+    text: "Keep the audit trail",
+  });
+  expect(packet.facts).not.toContain("Hidden Dispatch recommendation");
+  expect(packet.argument).toContain("Hidden Dispatch recommendation");
 });
 
 test("an unreadable CODEOWNERS file still exposes the complete diff for mandatory holds", async () => {
