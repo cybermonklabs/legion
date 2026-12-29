@@ -396,7 +396,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const closing = new AbortController();
   const firstList = Promise.withResolvers<void>();
   let lostAt: number | undefined;
-  let foundNoRecordAt = setup.record === "kept" ? undefined : openedAt;
   let replacedSessions: readonly string[] = [];
   const unhandled = new Map<string, { readonly storedAt: number; readonly project?: string }>();
   const oldestOpen = (done?: string): number | undefined => {
@@ -1206,6 +1205,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     person: DispatchDelivery
   ): Promise<readonly StoppedMessage[]> => {
     const { identity } = entry;
+    await checked;
     const current = await view();
     const isKnown =
       owedAnswer(current, identity) !== undefined ||
@@ -1248,15 +1248,14 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     notices: [{ id: `record-lost:${at}`, text: RECORD_LOST }],
   });
   const lastHandled = async (messageId: string): Promise<void> => {
-    const { messageIds, recordLostAt } = (await view()).native;
-    if (messageIds.has(messageId)) return;
+    if ((await view()).native.messageIds.has(messageId)) return;
     const repeats = [messageId];
-    if (recordLostAt !== undefined && (foundNoRecordAt !== undefined || messageIds.size === 0))
-      await append({ kind: "native-session", payload: { repeats } });
-    else if (foundNoRecordAt !== undefined) {
-      lostAt = foundNoRecordAt;
-      await owe({ repeats, ...lossNews(foundNoRecordAt) });
-    } else await owe({ repeats, notices: [{ id: `put-back:${messageId}`, text: PUT_BACK }] });
+    if (hasHandledOwnMail)
+      await owe({ repeats, notices: [{ id: `put-back:${messageId}`, text: PUT_BACK }] });
+    else {
+      lostAt = firstAt;
+      await owe({ repeats, ...lossNews(firstAt) });
+    }
   };
 
   const silent = new Set<SilentSide>();
@@ -1418,19 +1417,17 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
 
   const before = await view();
   lostAt = before.native.recordLostAt;
-  const { connectedAt: firstOpened, list: oldList, messageIds } = before.native;
-  if (typeof firstOpened === "number" && oldList === undefined && messageIds.size === 0)
-    foundNoRecordAt = firstOpened;
+  const hasHandledOwnMail = before.completions.some(({ logStoredAt }) => logStoredAt !== undefined);
   if (setup.record === "gone-beside-native-lines" && lostAt === undefined) {
     lostAt = openedAt;
     await append({ kind: "native-session", payload: lossNews(openedAt) });
   }
-  const transferred = (setup.handledBefore ?? []).filter((id) => !messageIds.has(id));
+  const transferred = (setup.handledBefore ?? []).filter((id) => !before.native.messageIds.has(id));
   if (transferred.length > 0)
     await append({ kind: "native-session", payload: { repeats: transferred } });
   if (setup.startsFirst && savedFollows(before).state === undefined)
     await append({ kind: "follow-change", payload: { operation: "replace", topics: [] } });
-  if (lostAt === undefined && firstOpened === undefined)
+  if (lostAt === undefined && before.native.connectedAt === undefined)
     await append({ kind: "native-session", payload: { connectedAt: openedAt } });
   const { native, owed } = await view();
   const { connectedAt, list, pathChangeSaved, recordLostAt } = native;

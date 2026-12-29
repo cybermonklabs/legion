@@ -32,8 +32,9 @@ pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code an
   Before any such time it is the one at which the host noticed that its record was lost, or else that at which the session first opened its mail: each can be too early, and never too late.
   The host saves that first time before it opens the mail, and does not open it while the save fails: a program that stopped before its first list would otherwise leave a later time to its next start.
   The host never saves such a time as a confirmed one, so a line on missing mail still says "or earlier" where nothing was confirmed.
-  A record with that first time, but with no list and no handled message, counts as begun after a loss if Envoy names a last handled message: the start that found no record can have stopped before Envoy named it.
-  The loss then has that first time, so a command from between the two starts still runs.
+  If Envoy names a last handled message that the record does not know, the record was lost, from its first time on, unless a completion in it is of the session's own mailbox (`logStoredAt`): then the conversation was put back.
+  Each message of that mailbox waits for this check, also where a Stop takes it back, so a start that stopped before the check leaves no such completion.
+  A saved list, `repeats`, and completions of the relay or of a role can stand without the check, so they do not count.
   The host remembers in memory who told that no messages arrive: the controller, the library's heartbeat or the library's mail.
   The agent reads one line when the first of them tells it, and that messages arrive again once each has told its end: a heartbeat can be answered while the session's mail still stands still.
   The controller tells a silence only while no transport runs, so it also ends what the library told: a library that has stopped tells no end.

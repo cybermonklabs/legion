@@ -1814,6 +1814,7 @@ describe("mail that the session may not see any more", () => {
 
 describe("a record that is gone or older than the mail", () => {
   const lastHandled = { kind: "last-handled", messageId: "m-old" } as const;
+  const stored = { mail: { first_at: T0 - 1 } };
 
   test("of a lost record the agent is told once, and old mail says that it may be a repeat", async () => {
     const world = new World();
@@ -1838,19 +1839,98 @@ describe("a record that is gone or older than the mail", () => {
     expect((await world.start()).mail.options.projectRecord).toBe("fresh");
   });
 
-  test("a lost record is told also where the start that found none stopped before Envoy's first answer", async () => {
-    const world = new World();
-    await world.start({ record: "gone" });
+  const relayed: NewRecord = {
+    kind: "completion",
+    payload: {
+      identity: { sessionId: SESSION, source: "dispatch", eventId: "event-relay" },
+      confirmation: "confirmed",
+      outcome: { kind: "passed-over", shown: false, reason: "it came by the relay" },
+    },
+  };
+  const begun: readonly {
+    readonly after: string;
+    readonly seeds?: readonly NewRecord[];
+    readonly handledBefore?: readonly string[];
+    readonly run?: (process: Process) => unknown;
+  }[] = [
+    { after: "the first time alone" },
+    {
+      after: "the first list",
+      run: ({ mail }) => mail.host.save(news({ list: list("alerts") })),
+    },
+    { after: "ids of a replaced session", handledBefore: ["m-other"] },
+    { after: "messages from the relay", seeds: [relayed] },
+    {
+      after: "a message of a role",
+      run: (process) => process.giveRole(ROLE, roleCopy(message("m-role", "for the role"))),
+    },
+  ];
+  test.each(begun)("a lost record is told at the second start, after $after", async (first) => {
+    const world = new World(...(first.seeds ?? []));
+    const opened = await world.start({ handledBefore: first.handledBefore });
+    await first.run?.(opened);
+    await world.settle();
+    const earlier = world.read.length;
     await world.pass(MINUTE);
     const process = await world.start();
     process.mail.host.tellSession(lastHandled);
-    await process.handle(personsMessage("m-2", "!deploy", { mail: { first_at: T0 - 1 } }));
-    expect([...world.read].sort()).toEqual([RECORD_LOST, `${MAY_BE_A_REPEAT}\n!deploy`].sort());
+    await process.handle(personsMessage("m-2", "!deploy", stored));
+    expect(world.read.slice(earlier).sort()).toEqual(
+      [RECORD_LOST, `${MAY_BE_A_REPEAT}\n!deploy`].sort()
+    );
     expect(world.commands).toEqual([]);
     expect(world.posts.map(({ result }) => result.body)).toEqual([COMMAND_NOT_RUN]);
     await process.handle(personsMessage("m-3", "!status", {}, { post: OTHER_POST }));
     expect(world.commands).toEqual(["!status"]);
     expect((await world.start()).mail.options.listConfirmedAt).toBe(T0);
+  });
+
+  test("a lost record that was told has no second line at the next start", async () => {
+    const world = new World();
+    await world.start({ record: "gone-beside-native-lines", handledBefore: ["m-other"] });
+    const { host } = (await world.start()).mail;
+    host.tellSession(lastHandled);
+    await world.settle();
+    expect(world.read).toEqual([RECORD_LOST]);
+  });
+
+  const holdLoss = (world: World, saved: Promise<void>): void => {
+    world.holdWrite = (batch) =>
+      batch.some(({ kind }) => kind === "native-session") ? saved : undefined;
+  };
+
+  test("a Stop saves nothing of a waiting message before the lost record is saved", async () => {
+    const world = new World();
+    const process = await world.start();
+    holdLoss(world, noWord());
+    process.mail.host.tellSession(lastHandled);
+    process.give(personsMessage("m-1", "look", stored));
+    const cut = endOf(process.mail.stop());
+    await world.settle();
+    expect((await world.view()).completions).toEqual([]);
+    world.holdWrite = () => undefined;
+    const next = await world.start();
+    expect(await cut).toBe("AbortError");
+    next.mail.host.tellSession(lastHandled);
+    await next.handle(personsMessage("m-2", "!deploy", stored, { post: OTHER_POST }));
+    expect([...world.read].sort()).toEqual([RECORD_LOST, `${MAY_BE_A_REPEAT}\n!deploy`].sort());
+    expect(world.commands).toEqual([]);
+  });
+
+  test("a Stop takes a waiting message back once the lost record is saved", async () => {
+    const world = new World();
+    const process = await world.start();
+    const saved = Promise.withResolvers<void>();
+    holdLoss(world, saved.promise);
+    process.mail.host.tellSession(lastHandled);
+    const key = process.give(personsMessage("m-1", "look", stored));
+    const stopping = process.mail.stop();
+    await world.settle();
+    saved.resolve();
+    await world.settle();
+    expect((await stopping).map(({ end }) => end)).toEqual(["not-run"]);
+    expect(process.answerTo(key)).toMatch(/^handled/);
+    expect(world.read).toEqual([RECORD_LOST]);
   });
 
   test("the line on missing mail shows once for each news of it, beside the one on a lost record", async () => {
@@ -1909,14 +1989,15 @@ describe("a record that is gone or older than the mail", () => {
     expect(world.read).toContain(RECORD_LOST);
   });
 
-  test("a record that does not know the last handled message means a conversation that was put back", async () => {
+  test("a record with a message of the session, but not the last handled one, was put back", async () => {
     const world = new World();
+    await (await world.start()).handle(message("m-1", "known"));
     for (let start = 0; start < 2; start += 1) {
       const { host } = (await world.start()).mail;
       host.tellSession(lastHandled);
       await world.settle();
     }
-    expect(world.read).toEqual([PUT_BACK]);
+    expect(world.read).toEqual(["known", PUT_BACK]);
   });
 });
 

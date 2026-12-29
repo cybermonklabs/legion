@@ -263,6 +263,7 @@ export class World {
   takesBack: "as it is" | "not-known" = "as it is";
   mailTimes: MailTimes = {};
   readonly slow = new Map<string, Promise<void>>();
+  holdWrite: (batch: readonly HostRecord[]) => Promise<void> | undefined = () => undefined;
   writes = 0;
   kill: { readonly at: number; readonly when: "before" | "after" } | undefined;
   losesAnswerAt: number | undefined;
@@ -466,6 +467,8 @@ export class Process {
     return {
       ...records,
       append: async (binding, batch) => {
+        const held = world.holdWrite(batch);
+        if (held !== undefined) await held;
         if (!this.#isAlive) return new Promise(() => undefined);
         world.writes += 1;
         if (world.losesAnswerAt === world.writes) {
