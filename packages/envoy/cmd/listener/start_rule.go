@@ -568,7 +568,8 @@ func deliveryLeaseStep(replicas int, logger *logging.Logger, start *natsStart, o
 }
 
 func dialLease(ctx context.Context, urls []string, instance string, environment func(string) (string, bool), extra ...bus.DialOption) (*nats.Conn, error) {
-	options := append([]bus.DialOption{bus.WithSilentCutDetection(), bus.WithPromptReconnect()}, extra...)
+	options := append([]bus.DialOption{bus.WithSilentCutDetection()}, listenerRedialOptions()...)
+	options = append(options, extra...)
 	if listenerSilentCutPingInterval > 0 {
 		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
 	}

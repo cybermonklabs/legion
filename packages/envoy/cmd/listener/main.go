@@ -580,7 +580,31 @@ var (
 )
 
 func listenerDialOptions() []bus.ConnectOption {
-	return append(listenerBuildDialOptions(), bus.WithPromptReconnect())
+	options := listenerBuildDialOptions()
+	for _, option := range listenerRedialOptions() {
+		options = append(options, option)
+	}
+	return options
+}
+
+// listenerRedialMax bounds the first listenerShortRedials waits between two redials of a listener's
+// connection, which would otherwise grow to 2 s (natsconn.PromptRedialWait). A link that is back
+// 2 s after its loss is then in use again before the delivery lease's validity and leaseReceiveLost
+// end. These waits last longer than the lease can be kept, and later ones save it no more.
+const (
+	listenerRedialMax    = 500 * time.Millisecond
+	listenerShortRedials = 12
+)
+
+func listenerRedialOptions() []bus.DialOption {
+	return []bus.DialOption{bus.WithPromptReconnect(), bus.WithRedialWait(listenerRedialWait)}
+}
+
+func listenerRedialWait(pass int, wait time.Duration) time.Duration {
+	if pass > listenerShortRedials {
+		return wait
+	}
+	return min(wait, listenerRedialMax)
 }
 
 func listenerBuildDialOptions() []bus.ConnectOption {
