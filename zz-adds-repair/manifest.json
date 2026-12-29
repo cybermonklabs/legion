@@ -1,0 +1,12 @@
+{
+  "production": "8a9a52b2f0fc0abe6c6c142f3fe7961a11ec60b4",
+  "seams": "9884860aaac6a1217b1eb8f901d35ff8d0f3c8b4",
+  "files": {
+    "packages/envoy/internal/dispatch/docs/edit_read_backs_hooks_test.go": "81d51138ac313e109cb9d0121559c9ac59738cf5c09a105d4553c3b672aee274"
+  },
+  "frozen_oracle": {
+    "path": "packages/envoy/internal/dispatch/docs/guard_coverage_hooks_test.go",
+    "sha256": "f04ffa1bd0de8aef82549955f7ea663e4cb8461d0c2327fa88bcd44472c4a90a"
+  },
+  "earlier_evidence": "/legion/scratch/tmp/legion-remote-test-20261229T113131Z-753a0ceebfb9-450c.log"
+}

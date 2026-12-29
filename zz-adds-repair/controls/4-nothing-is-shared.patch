@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/readback.go
++++ b/packages/envoy/internal/dispatch/pmdoc/readback.go
+@@ -82,7 +82,7 @@
+ }
+ 
+ func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBack, error) {
+-	if kept != nil && kept.Tree != nil && kept.Markdown == markdown {
++	if kept != nil && kept.Tree != nil && kept.Markdown == markdown && len(markdown) == 0 {
+ 		return *kept, nil
+ 	}
+ 	read, err := readStored(doc, markdown)
