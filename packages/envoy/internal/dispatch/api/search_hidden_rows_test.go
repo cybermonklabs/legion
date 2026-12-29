@@ -1115,6 +1115,7 @@ type hiddenRowsStep struct {
 	name          string
 	fixture, twin func(w *hiddenTwinWorld, t *testing.T)
 	copied        func(w *hiddenTwinWorld, t *testing.T)
+	vacuumed      bool
 }
 
 func hiddenRowsSteps() []hiddenRowsStep {
@@ -1123,7 +1124,7 @@ func hiddenRowsSteps() []hiddenRowsStep {
 			copied: func(w *hiddenTwinWorld, t *testing.T) { w.requireAddedVectors(t, false) }},
 		{name: "change their text", fixture: (*hiddenTwinWorld).changeRowsOfAnotherProject,
 			copied: func(w *hiddenTwinWorld, t *testing.T) { w.requireAddedVectors(t, true) }},
-		{name: "take REVK away from the reader",
+		{name: "take REVK away from the reader", vacuumed: true,
 			fixture: func(w *hiddenTwinWorld, t *testing.T) {
 				makeProjectPrivate(t, w.database, w.deps, "REVK")
 				w.hideFromBoth("hidden: a row of REVK, taken away", "issue "+w.base.relayHost, "comment "+w.base.relayComment, "message "+w.base.relayMessage)
@@ -1132,7 +1133,7 @@ func hiddenRowsSteps() []hiddenRowsStep {
 				w.deletePosts(t, []string{w.base.relayComment}, []string{w.base.relayMessage}, true)
 				w.hideFromBoth("hidden: a row of REVK, deleted", "comment "+w.base.relayComment, "message "+w.base.relayMessage)
 			}},
-		{name: "delete them, and a readable comment and message",
+		{name: "delete them, and a readable comment and message", vacuumed: true,
 			fixture: func(w *hiddenTwinWorld, t *testing.T) {
 				w.deleteHiddenRows(t)
 				w.deleteReadablePosts(t)
@@ -1227,6 +1228,16 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 		walk.pastReads = routes.of(hiddenRowsPastReads(func(w *hiddenTwinWorld) asof.Cut { return w.cut }, family))
 	}
 	var drained string
+	vacuum := func(step hiddenRowsStep) {
+		if !step.vacuumed || family != hiddenRowsMeaningReaders || routes != hiddenRowsResultsRoute {
+			return
+		}
+		walk.onBoth(t, step.name+", vacuum the meaning vector partitions", func(t *testing.T, w *hiddenTwinWorld) {
+			vacuumMeaningCopies(t, w.database)
+		})
+		walk.read(t, step.name+", after VACUUM", walk.reads, false)
+		walk.read(t, step.name+", at the cut after VACUUM", walk.pastReads, false)
+	}
 	for index, step := range hiddenRowsSteps() {
 		walk.onBoth(t, step.name, func(t *testing.T, w *hiddenTwinWorld) {
 			write := step.fixture
@@ -1243,9 +1254,11 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 		})
 		if stopped {
 			walk.read(t, step.name+", with the search items worker stopped", walk.reads, false)
+			vacuum(step)
 			continue
 		}
 		walk.read(t, step.name+", before the search items worker takes it", walk.reads, false)
+		vacuum(step)
 		walk.onBoth(t, step.name+", the search items worker takes it", func(t *testing.T, w *hiddenTwinWorld) {
 			drainSearchItems(t, t.Context(), w.database)
 		})
