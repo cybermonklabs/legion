@@ -533,7 +533,9 @@ func (a readAsk) spentDue(due readDue) bool {
 // dueAfter answers the first due of the plan after t that the asks have not spent.
 func (a readAsk) dueAfter(t int64) (readDue, bool) {
 	for _, due := range a.dues {
-		if due.at > t && !a.spentDue(due) {
+		// MUTANT t5-laterbackstop (never merge): once the record has asked, a later backstop is no
+		// deadline; only the doubling wait asks again.
+		if due.at > t && !a.spentDue(due) && !(due.why == readBackstopped && a.asks > 0) {
 			return due, true
 		}
 	}
