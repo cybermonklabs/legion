@@ -441,7 +441,7 @@ func TestKeptReadsAndClaimsRespectTheHoldingClaimsTree(t *testing.T) {
 
 		decisions, gotApproval, err := s.UnclaimedKept(ctx, tx, "LEGION-5")
 		must(t, err)
-		if len(decisions) != 2 || decisions[0].Ref != "free" || decisions[1].Ref != "moved" || gotApproval != (KeptApproval{}) {
+		if len(decisions) != 2 || decisions[0].Ref != "free" || decisions[1].Ref != "moved" || len(gotApproval) != 0 {
 			t.Fatalf("UnclaimedKept = %+v, %+v; want free and moved decisions, no held approval", decisions, gotApproval)
 		}
 		held := KeptDecisions{Decisions: []DecisionMark{{Ref: "held", At: at}}}
@@ -459,13 +459,13 @@ func TestKeptReadsAndClaimsRespectTheHoldingClaimsTree(t *testing.T) {
 		must(t, err)
 		decisions, gotApproval, err = s.UnclaimedKept(ctx, tx, "LEGION-5")
 		must(t, err)
-		if len(decisions) != 1 || decisions[0].Ref != "free" || gotApproval != approval {
+		if len(decisions) != 1 || decisions[0].Ref != "free" || !slices.Equal(gotApproval, []KeptApproval{approval}) {
 			t.Fatalf("UnclaimedKept after claim = %+v, %+v; want free decision and moved approval %+v", decisions, gotApproval, approval)
 		}
 		must(t, s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{KeptApproval: approval}, row))
 		decisions, gotApproval, err = s.UnclaimedKept(ctx, tx, "LEGION-5")
 		must(t, err)
-		if len(decisions) != 1 || decisions[0].Ref != "free" || gotApproval != (KeptApproval{}) {
+		if len(decisions) != 1 || decisions[0].Ref != "free" || len(gotApproval) != 0 {
 			t.Fatalf("UnclaimedKept after approval claim = %+v, %+v; want free decision and no approval", decisions, gotApproval)
 		}
 	})
