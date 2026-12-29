@@ -682,7 +682,7 @@ fn outputs_in_place(
         let of = |unit: &String| {
             let record = store.records(unit).first()?;
             let has = |kept: &Kept| match kept {
-                Kept::Path(path, content) => world.has(path, content),
+                Kept::Path(path, content) => matches!(world.has(path, content), Ok(true)),
                 Kept::Text(_) => true,
             };
             Some(record.outputs.values().all(has))

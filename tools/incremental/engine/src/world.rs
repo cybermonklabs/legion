@@ -988,9 +988,22 @@ impl World {
         question_of(&at.strip_prefix(self.root()).unwrap_or(&at).to_string_lossy(), content)
     }
 
-    /// Whether this content is where the output has to be.
-    pub fn has(&self, output: &Below, content: &str) -> bool {
-        self.answer(&self.question(output, content)) == Some(Answer::Found(content.to_owned()))
+    /// Whether this content is where the output has to be. Fails where what is there can't be read for another reason than
+    /// that it is not there, naming the part that can't be read: nobody can tell what would be put over it.
+    pub fn has(&self, output: &Below, content: &str) -> std::result::Result<bool, Unread> {
+        match self.answer(&self.question(output, content)) {
+            Some(Answer::Found(found)) if found == content => return Ok(true),
+            Some(Answer::Found(found)) if found != REFUSED => return Ok(false),
+            Some(Answer::Absent) => return Ok(false),
+            _ => {}
+        }
+        // The answer keeps no error: it is read again, to name the part and say why.
+        let at = self.places.at(output).unwrap_or_default();
+        match content_where(&at, &mut |object| object.digest()) {
+            Ok(found) => Ok(found == content),
+            Err(unread) if matches!(unread.error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+            Err(unread) => Err(unread),
+        }
     }
 
     fn file(&self, path: &Path) -> io::Result<String> {
@@ -1237,24 +1250,47 @@ impl Object<'_> {
 
 /// The content of the file or directory at a path. `digest` gives the digest of each part.
 pub fn content(path: &Path, digest: &mut dyn FnMut(Object) -> io::Result<String>) -> io::Result<String> {
-    let there = fs::metadata(path)?;
+    content_where(path, digest).map_err(|unread| unread.error)
+}
+
+/// A part of a file or directory that can't be read, and why.
+#[derive(Debug)]
+pub struct Unread {
+    /// The path of the part, as the error of the system names it.
+    pub path: PathBuf,
+    /// Why it can't be read.
+    pub error: io::Error,
+}
+
+/// [`content`], and where it fails, the part at which it does.
+fn content_where(
+    path: &Path,
+    digest: &mut dyn FnMut(Object) -> io::Result<String>,
+) -> std::result::Result<String, Unread> {
+    let there = fs::metadata(path).map_err(unread(path))?;
     if there.is_file() {
-        return Ok(digest(Object::File(path))? + if runs(&there) { " x" } else { "" });
+        return Ok(digest(Object::File(path)).map_err(unread(path))? + if runs(&there) { " x" } else { "" });
     }
     if !there.is_dir() {
-        return Err(io::Error::other(format!("{} is no file and no directory", path.display())));
+        return Err(unread(path)(io::Error::other(format!("{} is no file and no directory", path.display()))));
     }
     let mut list = Vec::new();
-    for entry in names(path)? {
-        let content = if entry.file_type()?.is_symlink() {
-            [LINK, fs::read_link(entry.path())?.as_os_str().as_bytes()].concat()
+    for entry in names(path).map_err(unread(path))? {
+        let part = entry.path();
+        let content = if entry.file_type().map_err(unread(&part))?.is_symlink() {
+            [LINK, fs::read_link(&part).map_err(unread(&part))?.as_os_str().as_bytes()].concat()
         } else {
-            content(&entry.path(), digest)?.into_bytes()
+            content_where(&part, digest)?.into_bytes()
         };
         add(&mut list, &entry.file_name().into_vec());
         add(&mut list, &content);
     }
-    Ok(format!("tree {}", digest(Object::List(&list))?))
+    Ok(format!("tree {}", digest(Object::List(&list)).map_err(unread(path))?))
+}
+
+/// Names the part where an error is.
+fn unread<'a>(path: &'a Path) -> impl FnOnce(io::Error) -> Unread + 'a {
+    move |error| Unread { path: path.to_owned(), error }
 }
 
 /// The name and the content of each entry of a list, or `None` where the bytes are no list.
