@@ -63,7 +63,7 @@ import {
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
-import { crumbTrail, zoomAbove, zoomedItems } from "./tree-zoom";
+import { crumbTrail, zoomedItems } from "./tree-zoom";
 import { useConversationTree } from "./useConversationTree";
 import { type EditSession, type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
@@ -473,7 +473,8 @@ export default function ConversationTreeTab({
    *  it cannot go there. The server moves a requirement or a check; a post or a question stays. */
   const movePlaces = useCallback(
     (row: TreeRow, way: "indent" | "outdent"): MovePlaces | string => {
-      if (!isProposalKind(row.kind)) return TREE_WORDS.reports.writeMoveHeld;
+      const kind = row.kind;
+      if (kind !== "requirement" && kind !== "check") return TREE_WORDS.reports.writeMoveHeld;
       if (!mayWrite || isRemoved(row.state) || row.address === undefined) {
         return TREE_WORDS.reports.notYours;
       }
@@ -502,7 +503,7 @@ export default function ConversationTreeTab({
       if (way === "indent") {
         if (above === null) return TREE_WORDS.reports.firstUnderIt;
         const target = tree.rows.get(above);
-        if (target === undefined || !kindsUnder(target).includes(row.kind)) {
+        if (target === undefined || !kindsUnder(target).includes(kind)) {
           return TREE_WORDS.reports.standsNowhere;
         }
         const last = target.children.at(-1) ?? null;
@@ -514,7 +515,7 @@ export default function ConversationTreeTab({
       if (parent === undefined) return TREE_WORDS.reports.standsNowhere;
       const over = parent.parent === null ? undefined : tree.rows.get(parent.parent);
       if (parent.parent !== null && over === undefined) return TREE_WORDS.reports.standsNowhere;
-      if (!kindsUnder(over).includes(row.kind)) return TREE_WORDS.reports.standsNowhere;
+      if (!kindsUnder(over).includes(kind)) return TREE_WORDS.reports.standsNowhere;
       const to = placeIn(parent.parent, parent.id);
       return to === undefined ? TREE_WORDS.reports.standsNowhere : { back, to };
     },
@@ -958,6 +959,7 @@ export default function ConversationTreeTab({
                   >
                     {crumbs.map((crumb) => (
                       <span className="flex min-w-0 items-baseline gap-1" key={crumb.id ?? ""}>
+                        {/* biome-ignore lint/plugin/native-control: a breadcrumb step drawn as an inline link that takes no focus; the design Button draws a control box */}
                         <button
                           className="dispatch-inline-link max-w-[14rem] min-h-0! min-w-0! truncate py-1 text-left underline"
                           data-tree-crumb={crumb.id ?? ""}

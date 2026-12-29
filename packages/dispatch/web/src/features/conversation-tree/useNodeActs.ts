@@ -182,12 +182,12 @@ export function useNodeActs({
     [client, issueKey]
   );
 
-  const write = useKeyedWrite({
+  const write = useKeyedWrite<NodeOperationsAnswer | null, Press>({
     inline: true,
     issue: issueKey,
     label: (press: Press) => TREE_WORDS.writeLabel[press.act],
     method: "POST",
-    write: (press: Press, bounds) =>
+    write: (press: Press, bounds): Promise<NodeOperationsAnswer | null> =>
       press.request === undefined
         ? sendNodeOperations(issueKey, press.ops, bounds)
         : api.send(press.request, bounds).then(() => null),

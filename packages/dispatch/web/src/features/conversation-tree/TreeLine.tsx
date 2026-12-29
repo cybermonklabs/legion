@@ -168,6 +168,7 @@ function TreeLineView({
           </span>
         )}
         {line.kind !== "check" || !live ? null : (
+          // biome-ignore lint/plugin/native-control: the check's Fails-when line written as plain row text; the design Input draws a box around it
           <input
             aria-label={TREE_WORDS.fields.failsWhen}
             className={`${LINE_LOOK} basis-full pt-1 text-xs`}

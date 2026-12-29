@@ -46,6 +46,7 @@ export function TreeBulletMenu({
     return () => document.removeEventListener("pointerdown", pressed, true);
   }, [onClose]);
   return (
+    // biome-ignore lint/plugin/native-control: the bullet menu's own popup frame, which keeps the keys of a menu; the design popup takes no menu role
     <div
       aria-label={`${TREE_WORDS.menu.label}: ${head}`}
       className={`${pageMenu} left-0 min-w-[14rem] max-w-[20rem] ${above ? "bottom-full mb-1 top-auto" : ""}`}
@@ -71,6 +72,7 @@ export function TreeBulletMenu({
         {head}
       </p>
       {items.map((item) => (
+        // biome-ignore lint/plugin/native-control: a menu item with its key beside its words; the design Button takes only a string child
         <button
           className={ITEM}
           data-tree-menu-act={item.act}

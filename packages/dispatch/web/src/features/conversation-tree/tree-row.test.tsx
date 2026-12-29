@@ -13,8 +13,11 @@ import { AGENT, answered, askReadOf, IDS, sampleAsks, treeNode } from "./tree-fi
 
 const HANDS: RowHands = {
   act: () => undefined,
+  closeMenu: () => undefined,
   draft: () => undefined,
   leave: () => undefined,
+  menuAct: () => undefined,
+  quote: () => undefined,
   stopAnswer: () => undefined,
 };
 
@@ -38,7 +41,10 @@ function drawn(
           folded={false}
           hands={HANDS}
           asked={false}
+          depth={0}
           here={false}
+          menuItems={[]}
+          menuOpen={false}
           issueKey="CORE-1"
           maySettle={false}
           mayWrite={answering}
@@ -75,11 +81,14 @@ function kindWords(nodes: ReturnType<typeof treeNode>[], id: string): readonly [
         <TreeRowItem
           answering={false}
           asked={false}
+          depth={0}
           draft=""
           editing={false}
           folded={false}
           hands={HANDS}
           here={false}
+          menuItems={[]}
+          menuOpen={false}
           issueKey="CORE-1"
           maySettle={false}
           mayWrite={false}

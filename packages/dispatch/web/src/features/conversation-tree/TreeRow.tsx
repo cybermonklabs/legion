@@ -699,6 +699,7 @@ function TreeRowView({
       {...(here ? { "data-tree-here": "" } : {})}
     >
       {hasChildren ? (
+        // biome-ignore lint/plugin/native-control: the fold mark is an icon that takes no focus; the design Button takes only a string child
         <button
           aria-expanded={!folded}
           aria-label={folded ? TREE_WORDS.menu.unfold : TREE_WORDS.menu.fold}
@@ -714,6 +715,7 @@ function TreeRowView({
         <span className="col-start-1 row-start-1" />
       )}
       <span className="relative col-start-2 row-start-1">
+        {/* biome-ignore lint/plugin/native-control: the bullet is an icon that opens the row's menu; the design Button takes only a string child */}
         <button
           aria-haspopup="menu"
           aria-expanded={menuOpen}
