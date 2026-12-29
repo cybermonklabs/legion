@@ -36,3 +36,20 @@ test("RD3: an unreadable answer keeps its growing pause, and a break ends it", (
   expect(canGo(reconnect(bad, 10), 10)).toBe(true);
   expect(sent(bad, 2, 5000, () => 0).wait?.until).toBe(15_000);
 });
+
+test("FO24 v34: the shared growing retry preserves its quarter jitter", () => {
+  let pace = {};
+  let now = 0;
+  for (const [call, pause] of [
+    [1, 5_000],
+    [2, 10_000],
+    [3, 20_000],
+    [4, 30_000],
+    [5, 30_000],
+  ]) {
+    pace = sent(pace, call, now, () => 0.999);
+    expect(canGo(pace, now + pause * 1.24 - 1)).toBe(false);
+    expect(canGo(pace, now + pause * 1.25)).toBe(true);
+    now += pause * 1.25;
+  }
+});

@@ -297,3 +297,31 @@ test("LO1: a late receipt answer of the old mailbox settles nothing in the new o
   expect(rig.calls("receipt")).toHaveLength(2);
   expect(currentReceipt(rig)).toMatchObject({ mailbox_id: "m2", handled: { message_id: "m1" } });
 });
+
+test("FO27 v34: changed rights preserve a nonempty whole recovery through its retry", () => {
+  const rig = withOptions({
+    changes: [],
+    isNew: false,
+    savedList: { at: { logId: "l1", listSeq: 1n }, topics: ["T", "U"] },
+  })
+    .event({ kind: "up" })
+    .run()
+    .answer("list", { ...STORED, list: { ...list, topics: ["T", "U"] } })
+    .answer("mail", page());
+  saveAll(rig);
+  const mail = { ...known(), list_seq: 2n };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.answer("list", { status: "no_list" });
+  saveAll(rig);
+  const before = rig.last("list").request;
+  expect(before).toMatchObject({
+    request: { start: true, whole: true, base: { log_id: "l1", list_seq: 1n }, add: ["T", "U"] },
+  });
+  rig.event({ kind: "rights" }).event({ kind: "up" }).run();
+  expect(rig.last("list").request).toEqual(before);
+  const lists = rig.calls("list").length;
+  rig.advance(5_000);
+  expect(rig.calls("list")).toHaveLength(lists + 1);
+  expect(rig.last("list").request).toEqual(before);
+  expect(rig.acts.filter(({ kind }) => kind === "whole")).toEqual([]);
+});
