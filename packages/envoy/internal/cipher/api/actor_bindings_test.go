@@ -139,3 +139,29 @@ func TestThePilotTokensIntrospectionOmitsOtherCredentialKinds(t *testing.T) {
 		}
 	}
 }
+
+// TestActorBindingRegistrationUnderAnotherAccountsHoldIs409 registers the pilot's binding, names
+// another pilot account on it, as a replica configured for that account registered it, and sends
+// the same registration again. The store refuses it, since a registration never re-points a
+// holder another registration recorded, and the route answers that refusal as a conflict the
+// caller can read, not as a fault of the broker's.
+func TestActorBindingRegistrationUnderAnotherAccountsHoldIs409(t *testing.T) {
+	t.Parallel()
+	r := newPilotRig(t)
+	if status, body := r.register(t, testPilot.Person); status != http.StatusOK {
+		t.Fatalf("register the pilot's binding = %d %s, want 200", status, body)
+	}
+	const other = "google:other-pilot@example.com"
+	named, err := r.Store.Pool.Exec(t.Context(), `update oauth_actor_bindings set holder = $2 where session = $1 and ended_at is null`,
+		testPilot.Session, other)
+	if err != nil || named.RowsAffected() != 1 {
+		t.Fatalf("name another pilot account on the binding: %d rows, %v", named.RowsAffected(), err)
+	}
+	status, body := r.register(t, testPilot.Person)
+	if status != http.StatusConflict || decode[wireError](t, body).Code != "ACTOR_SESSION_HELD" {
+		t.Fatalf("the registration under another account's hold = %d %s, want 409 ACTOR_SESSION_HELD", status, body)
+	}
+	if !strings.Contains(decode[wireError](t, body).Error, testPilot.Session) {
+		t.Errorf("the refusal reads %s; want it to name the session %s", body, testPilot.Session)
+	}
+}

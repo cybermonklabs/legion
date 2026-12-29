@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func registeredActorBinding(t *testing.T, s *oauthstore.Store) oauthstore.ActorBinding {
@@ -604,10 +605,12 @@ func TestAFixedClaimOfTheHoldingAccountKeepsItsNameUnderAnyLiveBinding(t *testin
 
 // TestTheRegistrarsRetryTakesBackANamePermanentlyHeldByAnotherAccount gives another account the
 // pilot's name with no expiry, the state a pass of a replica configured for that account left
-// behind before this release, and retries the pilot's own registration. Both rows must name the
-// pilot again: the binding's holder and the hold. The second row is the binding an earlier
-// release registered, which names no holder until a registration names one, and the registration
-// repairs it on the way.
+// behind before this release, and retries the pilot's own registration. Where the binding names
+// the pilot, both rows name the pilot again: the binding's holder and the hold. Where it names
+// none, as an earlier release registered it, the retry is refused and nothing moves: the row
+// names no account, so it is evidence for none, and this retry reads the same to the store as
+// the same grant retried through a replica configured for the account that holds the name. The
+// registrar's way back is the next generation, below.
 func TestTheRegistrarsRetryTakesBackANamePermanentlyHeldByAnotherAccount(t *testing.T) {
 	ctx := context.Background()
 	const session, holder = "pilot-session", "google:pilot@example.com"
@@ -631,10 +634,17 @@ func TestTheRegistrarsRetryTakesBackANamePermanentlyHeldByAnotherAccount(t *test
 				session, other); err != nil || changed.RowsAffected() != 1 {
 				t.Fatalf("give the name to another account with no expiry: %d rows, %v", changed.RowsAffected(), err)
 			}
-			if _, _, err := s.RegisterActorBinding(ctx, oauthstore.ActorBinding{
+			_, _, err := s.RegisterActorBinding(ctx, oauthstore.ActorBinding{
 				Session: session, ActorUID: "actor-uid", Generation: 1, Registrar: registrarA, Owner: "example-session",
 				Thumbprint: "key-thumbprint", Person: "ada@example.com", ProjectScope: "named", Projects: []string{"ACME"},
-			}, holder); err != nil {
+			}, holder)
+			want := holder
+			if row.legacy {
+				want = ""
+				if !errors.Is(err, oauthstore.ErrSessionHeld) {
+					t.Fatalf("the registrar's own registration again = %v; want ErrSessionHeld under a binding that names no holder", err)
+				}
+			} else if err != nil {
 				t.Fatalf("the registrar's own registration again: %v", err)
 			}
 			var named, holding string
@@ -643,8 +653,174 @@ func TestTheRegistrarsRetryTakesBackANamePermanentlyHeldByAnotherAccount(t *test
 				where actor.session = $1 and actor.ended_at is null and binding.expires_at = 'infinity'::timestamptz`, session).Scan(&named, &holding); err != nil {
 				t.Fatalf("after the registration the binding and its hold read %v", err)
 			}
+			if row.legacy {
+				if named != "" || holding != other {
+					t.Fatalf("after the refused registration the binding names %q and the name is held by %q; want no holder named and %s holding it", named, holding, other)
+				}
+				return
+			}
 			if named != holder || holding != holder {
-				t.Fatalf("after the registration the binding names %q and the name is held by %q; want %s in both, with no expiry", named, holding, holder)
+				t.Fatalf("after the registration the binding names %q and the name is held by %q; want %s in both, with no expiry", named, holding, want)
+			}
+		})
+	}
+}
+
+// TestTheNextGenerationTakesBackANameUnderALegacyBinding is the registrar's way back from the
+// refusal above, and the one the operator guide names: end the generation an earlier release
+// registered, which names no holder, and register the next one. The new binding names the
+// pilot's account, since every registration from this release names its holder, and holds the
+// name with no expiry again, which the account that took it while the binding named none loses.
+func TestTheNextGenerationTakesBackANameUnderALegacyBinding(t *testing.T) {
+	ctx := context.Background()
+	const session, holder = "pilot-session", "google:pilot@example.com"
+	const other = "account:system:serviceaccount:example-ns:example-other"
+	s, pool := newStore(t)
+	b := registeredActorBinding(t, s)
+	if changed, err := pool.Exec(ctx, `update oauth_actor_bindings set holder = null where id = $1`, b.ID); err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("model the binding an earlier release registered: %d rows, %v", changed.RowsAffected(), err)
+	}
+	if changed, err := pool.Exec(ctx, `update oauth_session_bindings set principal = $2, expires_at = 'infinity'::timestamptz where session = $1`,
+		session, other); err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("give the name to another account with no expiry: %d rows, %v", changed.RowsAffected(), err)
+	}
+	if err := s.EndActorBinding(ctx, b); err != nil {
+		t.Fatalf("end the generation an earlier release registered: %v", err)
+	}
+	if _, _, err := s.RegisterActorBinding(ctx, oauthstore.ActorBinding{
+		Session: session, ActorUID: "actor-uid", Generation: 2, Registrar: registrarA, Owner: "example-session",
+		Thumbprint: "key-thumbprint", Person: "ada@example.com", ProjectScope: "named", Projects: []string{"ACME"},
+	}, holder); err != nil {
+		t.Fatalf("register the next generation: %v", err)
+	}
+	var named, holding string
+	if err := pool.QueryRow(ctx, `select coalesce(actor.holder, ''), hold.principal from oauth_actor_bindings actor
+		join oauth_session_bindings hold on hold.session = actor.session
+		where actor.session = $1 and actor.ended_at is null and hold.expires_at = 'infinity'::timestamptz`, session).Scan(&named, &holding); err != nil {
+		t.Fatalf("after the next generation the binding and its hold read %v", err)
+	}
+	if named != holder || holding != holder {
+		t.Fatalf("after the next generation the binding names %q and the name is held by %q; want %s in both, with no expiry", named, holding, holder)
+	}
+}
+
+// TestARetryThroughAReplicaOfAnotherAccountNamesNoHolderOnALegacyBinding retries the registration
+// of a binding an earlier release registered — the same registrar, actor, generation, key and
+// grant — through a replica whose settings name another pilot account. The binding names no
+// holder, and an empty holder column says nothing about which account registered it, so the
+// retry is no proof that the name is that replica's: the name's hold, which the first
+// registration made, names the account that registered it, and that is the only evidence of it
+// the store holds. The retry is refused, the binding still names no holder, and the first
+// account keeps the name with no expiry.
+func TestARetryThroughAReplicaOfAnotherAccountNamesNoHolderOnALegacyBinding(t *testing.T) {
+	ctx := context.Background()
+	s, pool := newStore(t)
+	const session, holder = "pilot-session", "google:pilot@example.com"
+	const other = "google:other-pilot@example.com"
+	b := registeredActorBinding(t, s)
+	if changed, err := pool.Exec(ctx, `update oauth_actor_bindings set holder = null where id = $1`, b.ID); err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("model the binding an earlier release registered: %d rows, %v", changed.RowsAffected(), err)
+	}
+	if _, _, err := s.RegisterActorBinding(ctx, oauthstore.ActorBinding{
+		Session: session, ActorUID: "actor-uid", Generation: 1, Registrar: registrarA, Owner: "example-session",
+		Thumbprint: "key-thumbprint", Person: "ada@example.com", ProjectScope: "named", Projects: []string{"ACME"},
+	}, other); !errors.Is(err, oauthstore.ErrSessionHeld) {
+		t.Fatalf("the retry through a replica configured for another account = %v; want ErrSessionHeld", err)
+	}
+	var named, holding string
+	var forever bool
+	if err := pool.QueryRow(ctx, `select coalesce(actor.holder, ''), hold.principal, hold.expires_at = 'infinity'::timestamptz
+		from oauth_actor_bindings actor join oauth_session_bindings hold on hold.session = actor.session
+		where actor.session = $1 and actor.ended_at is null`, session).Scan(&named, &holding, &forever); err != nil {
+		t.Fatalf("after the retry the binding and its hold read %v", err)
+	}
+	if named != "" || holding != holder || !forever {
+		t.Fatalf("after the retry the binding names %q and the name is held by %q, with no expiry = %t; want no holder named and %s holding it with no expiry",
+			named, holding, forever, holder)
+	}
+}
+
+// TestARegistrationHoldsTheBindingsRowLockThroughItsClaim ends the binding after the registration
+// has read it and before the registration claims the session name. The end holds the binding's
+// row lock while the lock of the name's hold holds the registration at the claim, so the end
+// commits between the two steps of a registration that reads the binding under no lock. Such a
+// registration claims the name under a binding that has ended, which bars no claim any longer:
+// it holds the name with no expiry, for the account of the replica that ran it, and answers its
+// caller the ended binding's id as a live registration. Reading the binding under its row lock
+// joins the read and the claim: the end either waits for the whole registration, or ends the
+// binding before the read, which answers the registration that the binding is gone.
+func TestARegistrationHoldsTheBindingsRowLockThroughItsClaim(t *testing.T) {
+	ctx := context.Background()
+	const session, holder = "pilot-session", "google:pilot@example.com"
+	const other = "google:other-pilot@example.com"
+	for _, row := range []struct {
+		name, registering string
+		legacy            bool
+	}{
+		{name: "the registrar's own exact retry", registering: holder},
+		{name: "a replica of another account under a binding an earlier release registered", registering: other, legacy: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s, pool := newStore(t)
+			b := registeredActorBinding(t, s)
+			if row.legacy {
+				if changed, err := pool.Exec(ctx, `update oauth_actor_bindings set holder = null where id = $1`, b.ID); err != nil || changed.RowsAffected() != 1 {
+					t.Fatalf("model the binding an earlier release registered: %d rows, %v", changed.RowsAffected(), err)
+				}
+			}
+			claim, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = claim.Rollback(ctx) }()
+			if _, err := claim.Exec(ctx, `select 1 from oauth_session_bindings where session = $1 for update`, session); err != nil {
+				t.Fatalf("hold the lock of the name's hold, where the claim waits: %v", err)
+			}
+			end, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = end.Rollback(ctx) }()
+			if ended, err := end.Exec(ctx, `update oauth_actor_bindings set ended_at = now() where id = $1`, b.ID); err != nil || ended.RowsAffected() != 1 {
+				t.Fatalf("end the binding under its row lock: %d rows, %v", ended.RowsAffected(), err)
+			}
+			type answer struct {
+				stored oauthstore.ActorBinding
+				err    error
+			}
+			registered := make(chan answer, 1)
+			go func() {
+				stored, _, err := s.RegisterActorBinding(ctx, oauthstore.ActorBinding{
+					Session: session, ActorUID: "actor-uid", Generation: 1, Registrar: registrarA, Owner: "example-session",
+					Thumbprint: "key-thumbprint", Person: "ada@example.com", ProjectScope: "named", Projects: []string{"ACME"},
+				}, row.registering)
+				registered <- answer{stored: stored, err: err}
+			}()
+			testwait.UntilBeforeAnswer(t, "the registration waits on the end's row lock or on the lock of the name's hold", "the registration", registered,
+				func() ([]int32, bool) {
+					waiting := append(storetest.LockWaitersBehind(t, pool, end.Conn().PgConn().PID()),
+						storetest.LockWaitersBehind(t, pool, claim.Conn().PgConn().PID())...)
+					return waiting, len(waiting) > 0
+				})
+			if err := end.Commit(ctx); err != nil {
+				t.Fatalf("commit the end: %v", err)
+			}
+			if err := claim.Commit(ctx); err != nil {
+				t.Fatalf("release the lock of the name's hold: %v", err)
+			}
+			got := <-registered
+			if !errors.Is(got.err, oauthstore.ErrActorBindingUnavailable) || got.stored.ID != "" {
+				t.Fatalf("the registration that raced the end = %+v, %v; want no binding and ErrActorBindingUnavailable", got.stored, got.err)
+			}
+			var holding string
+			var forever bool
+			if err := pool.QueryRow(ctx, `select principal, expires_at = 'infinity'::timestamptz from oauth_session_bindings where session = $1`,
+				session).Scan(&holding, &forever); err != nil {
+				t.Fatalf("read the hold after the registration: %v", err)
+			}
+			if holding != holder {
+				t.Fatalf("after the registration %s is held by %q, with no expiry = %t; want %s, the account of the binding that ended",
+					session, holding, forever, holder)
 			}
 		})
 	}

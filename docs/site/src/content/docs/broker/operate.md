@@ -2189,13 +2189,18 @@ nobody's: the pass leaves such a name alone, and no trade takes it either, which
 to the account that holds it until the binding ends. A hold written before this release, or while
 the gap this release closes was open, may name an account the registration did not, and that
 account keeps the name, and holds it with no expiry where the settings fix it for that account:
-the broker cannot tell such a hold from the registration's own while the binding names no holder. Its
-registrar's own registration of the same generation and key again is the repair, and the one claim
-that proves the name is that account's:
-it names the holder, holds the name with no expiry, and brings both rules back into force. A
-registration names the holder only where the binding names none: a replica whose settings name
-another pilot account cannot re-point a holder another registration recorded, and its
-registration of the same grant is refused while that binding is live. The
+the broker cannot tell such a hold from the registration's own while the binding names no holder.
+A registration names the holder on such a binding only where the name's hold already names the
+account that registration runs for, which is the one account an unnamed row is evidence for; that
+registration also holds the name with no expiry again, and brings both rules back into force. A
+registration for any other account is refused with `409 ACTOR_SESSION_HELD` and changes nothing:
+the same grant sent again through a replica whose settings name another pilot account reads the
+same to the broker as the registrar's own retry, and whichever arrived first would hold the name
+for its own account for good. Where another account holds the name under such a binding, the
+registrar's way back is to end that generation and register the next one, which names its holder
+and takes the name with no expiry. A registration never re-points a holder another registration
+recorded either: a replica whose settings name another pilot account is refused the same way
+while that binding is live. The
 pass leaves the name and logs `broker: the token exchange left a session name the
 configuration fixes with its holder until the entry claims it`, with the holder it read and an
 empty `holder` where no hold row is left. Settings that move a session name from the pilot to

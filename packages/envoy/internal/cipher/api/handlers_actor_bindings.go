@@ -105,6 +105,11 @@ func writeActorBindingError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "ACTOR_BINDING_INVALID", err.Error())
 	case errors.Is(err, oauthstore.ErrActorBindingUnavailable):
 		writeError(w, http.StatusConflict, "ACTOR_BINDING_UNAVAILABLE", err.Error())
+	case errors.Is(err, oauthstore.ErrSessionHeld):
+		// A registration never re-points a holder another registration recorded, so a retry
+		// through a replica configured for another account is refused while that binding is
+		// live. That is a conflict the caller reads, not a fault of the broker's.
+		writeError(w, http.StatusConflict, "ACTOR_SESSION_HELD", err.Error())
 	default:
 		writeInternal(w, "write the actor binding", err)
 	}

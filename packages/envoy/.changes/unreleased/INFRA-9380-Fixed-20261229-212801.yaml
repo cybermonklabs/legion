@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Every actor binding registration names on the row the account it took the session name for, in the write that stores the row. A binding an earlier release registered names none, and an empty holder names no account, so the secrets broker names one there only where the name's hold already names the account that registration runs for: the same grant sent again through a replica whose settings name another pilot account reads the same to the broker as the registrar's own retry, and whichever arrived first would otherwise hold the name for its own account for good. Any other registration under such a binding is refused, and the registrar ends that generation and registers the next one to move the name. The registration also reads the binding under its row lock and holds that lock through its claim of the session name, so an end of the binding either waits for the whole registration or ends the binding before that read: an end between the read and the claim left the claim no live binding to refuse it, so the registration held the name with no expiry under a binding that had ended and answered its caller that binding's id. `POST /v1/oauth/exchange/actor-bindings` answers a refused registration `409 ACTOR_SESSION_HELD`, where it answered `500 INTERNAL`.
+time: 2026-12-29T21:28:01Z
+custom:
+  Issue: INFRA-9380

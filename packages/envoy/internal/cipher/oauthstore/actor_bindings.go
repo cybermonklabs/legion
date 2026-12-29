@@ -40,12 +40,25 @@ func readActorBinding(row pgx.Row) (ActorBinding, error) {
 // first takes the name's hold lock (lockSessionHold), so a pane's registration of the name that
 // holds the lock commits first, and one that waits for it reads this binding and its hold.
 //
-// It also names holder on the row where the row names none, so a reservation pass can tell the
-// hold this registration took from one another principal took after it (ReserveSessions). A row
-// an earlier build registered names no holder until a registration names one. It never re-points
-// a holder another registration recorded: a registration of the same grant through a replica
-// configured for another account would otherwise take the name for that account, so instead the
-// claim below refuses it and the name moves only after the binding ends.
+// Every registration names holder on the row it writes, so a reservation pass can tell the hold
+// this registration took from one another principal took after it (ReserveSessions). It reads
+// the row under its row lock and holds that lock to the end of the transaction, so an end of the
+// binding (EndActorBinding) either waits for the whole registration or ends the binding before
+// this read, which answers ErrActorBindingUnavailable: an end that committed between the read and
+// the claim would leave the claim no live binding to refuse it, and the registration would hold
+// the name with no expiry under a binding that has ended and answer its caller that binding's id.
+//
+// It never re-points a holder another registration recorded: a registration of the same grant
+// through a replica configured for another account would otherwise take the name for that
+// account, so instead the claim below refuses it and the name moves only after the binding ends.
+// A row an earlier build registered names no holder, and an empty holder column names no account,
+// so it is no warrant to write any account there: an exact retry through a replica configured for
+// another account is the same request as the registrar's own, and whichever arrives first would
+// take the name for its own account for good. The one account such a row is evidence for is the
+// one the name's hold already names, which that row's registration took the name for, so the
+// repair names holder only there. A hold another account took before this release, and a name
+// whose hold the sweep deleted, leave the row no evidence at all: the claim then refuses the
+// registration, and the registrar ends the generation and registers the next one to move the name.
 func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder string) (ActorBinding, string, error) {
 	ctx, err := s.BeginTX(ctx)
 	if err != nil {
@@ -57,16 +70,16 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder
 	}
 	// The live-session index serializes simultaneous registrations, including the first one.
 	db := s.db(ctx)
-	_, err = db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects)
-		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10 where not exists (
+	_, err = db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects, holder)
+		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11 where not exists (
 			select 1 from oauth_actor_bindings where session = $2 and generation >= $4)
 		on conflict do nothing`, uuid.New(), b.Session, b.ActorUID, b.Generation, b.Registrar, b.Owner, b.Thumbprint,
-		b.Person, b.ProjectScope, b.Projects)
+		b.Person, b.ProjectScope, b.Projects, holder)
 	if err != nil {
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
 	}
 	// Read and compare the row even on a retry. A conflicting write never changes its key or grant.
-	stored, err := s.ActorBindingForSession(ctx, b.Session)
+	stored, err := s.lockedActorBindingForSession(ctx, b.Session)
 	if err != nil {
 		return ActorBinding{}, "", err
 	}
@@ -74,8 +87,9 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder
 		stored.Thumbprint != b.Thumbprint || stored.Person != b.Person || stored.ProjectScope != b.ProjectScope || !slices.Equal(stored.Projects, b.Projects) {
 		return ActorBinding{}, "", ErrActorBindingUnavailable
 	}
-	if _, err := db.Exec(ctx, `update oauth_actor_bindings set holder = $2 where id = $1 and holder is null`,
-		stored.ID, holder); err != nil {
+	if _, err := db.Exec(ctx, `update oauth_actor_bindings set holder = $2 where id = $1 and holder is null
+		and exists (select 1 from oauth_session_bindings hold where hold.session = $3 and hold.principal = $2)`,
+		stored.ID, holder, b.Session); err != nil {
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: name the holder of the session name: %w", err)
 	}
 	take, err := s.bindSession(ctx, ExchangeClaim{Session: b.Session, Principal: holder, Fixed: true})
@@ -92,6 +106,13 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder
 func (s *Store) ActorBindingForSession(ctx context.Context, session string) (ActorBinding, error) {
 	return readActorBinding(s.db(ctx).QueryRow(ctx, `select `+actorBindingColumns+`
 		from oauth_actor_bindings where session = $1 and ended_at is null`, session))
+}
+
+// lockedActorBindingForSession reads the session's live binding under its row lock, which the
+// transaction holds to its end, as EndActorBinding's own write of the row takes it.
+func (s *Store) lockedActorBindingForSession(ctx context.Context, session string) (ActorBinding, error) {
+	return readActorBinding(s.db(ctx).QueryRow(ctx, `select `+actorBindingColumns+`
+		from oauth_actor_bindings where session = $1 and ended_at is null for update`, session))
 }
 
 // LiveActorBinding reads the live binding id names and takes no lock.
