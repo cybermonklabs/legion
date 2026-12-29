@@ -2071,6 +2071,9 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobOutboxPublisher, wait: 6 * time.Second, seed: (*workerAloneRig).seedOutbox, check: (*workerAloneRig).checkOutbox},
 	{job: jobEmbeddingQueue, wait: 5 * time.Second, check: workerAloneSQL(`select exists (
 		select from embeddings where kind = 'issue' and id = 'ACME-1' and embedding is not null and model <> '' and embedded_at is not null)`)},
+	{job: jobItemClaimMarks, seed: (*workerAloneRig).seedItemClaimMarks, check: workerAloneSQL(`select
+		exists (select from pull_request_heads where repo = 'acme/alone' and number = 41 and item_claims_unread is false)
+		and not exists (select from pull_request_item_claim_marks where repo = 'acme/alone' and number = 41)`)},
 	{job: jobMeaningVectorsFill, seed: (*workerAloneRig).seedMeaningVectorsFill, check: workerAloneSQL(`select done from meaning_vectors_fill`)},
 	{job: jobMeaningVectorIndexBuild, unitTests: []string{
 		"TestMeaningVectorIndexPassBuildsAfterPartitionListFailure",
@@ -2135,6 +2138,10 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},
 	{job: jobDeliveryReconcile, seed: (*workerAloneRig).seedDeliverySettings, check: (*workerAloneRig).checkDeliveryReconcile},
+	{job: jobUnreadWords, unitTests: []string{
+		"TestTheReaderOfUnreadWordsStartsWithWhatIsUnread",
+		"TestANewHeadsWordsAreReadAfterItsEventIsStored",
+	}},
 	{job: jobDeployFanOut, seed: (*workerAloneRig).seedDeployFanOut, check: workerAloneSQL(`select
 		(select count(*) from events where type = 'deploy.recorded' and issue_key = 'ACME-9'
 			and payload->>'repo' = 'acme/fan-out' and payload->>'program' = 'worker-alone') = 1
@@ -2726,6 +2733,11 @@ func (r *workerAloneRig) seedRefsForms() {
 
 func (r *workerAloneRig) checkRefsForms() {
 	r.waitSQL(`select not exists (select from refs_forms_owed where kind = 'artifact' and id = $1)`, r.refsForms)
+}
+
+func (r *workerAloneRig) seedItemClaimMarks() {
+	r.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at)
+		values ('acme/alone', 41, repeat('4', 40), 'open', 'ACME-1', now())`)
 }
 
 func (r *workerAloneRig) seedKeptCount() {

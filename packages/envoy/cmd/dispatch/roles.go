@@ -40,6 +40,7 @@ const (
 	jobGitHubRateReading
 	jobOutboxPublisher
 	jobEmbeddingQueue
+	jobItemClaimMarks
 	jobMeaningVectorsFill
 	jobMeaningVectorIndexBuild
 	jobSearchItemsWorker
@@ -72,6 +73,7 @@ const (
 	jobMergeGroupCancel
 	jobArchitectureImport
 	jobDeliveryReconcile
+	jobUnreadWords
 	jobDeployFanOut
 	jobPushSender
 	jobDeliveryIntakes
@@ -121,6 +123,7 @@ var jobs = [...]struct {
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, nil, nil},
+	jobItemClaimMarks:                 {"pull request claim marks", workerRole, nil, nil},
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
 	jobMeaningVectorIndexBuild:        {"meaning vector index build", workerRole, nil, nil},
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker"}},
@@ -153,6 +156,7 @@ var jobs = [...]struct {
 	jobMergeGroupCancel:               {"merge-group cancel", workerRole, nil, nil},
 	jobArchitectureImport:             {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
 	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile"}},
+	jobUnreadWords:                    {"unread pull request words", workerRole, nil, nil},
 	jobDeployFanOut:                   {"deploy fan-out", workerRole, nil, nil},
 	jobPushSender:                     {"push sender", workerRole, push.LeaseCallers(), push.Duties()},
 	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
