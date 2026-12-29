@@ -17,8 +17,8 @@ const history = await Bun.file(new URL("./cold-process-ledger.md", import.meta.u
 const originalRows = history.split("\n").filter((line) => line.startsWith("{"));
 assert.equal(originalRows.length, 13);
 const run = await mkdtemp(join(tmpdir(), "owner-proxy-cold-processes-"));
-const judgeSession = "d37aceed-38ef-4ea7-a7ee-ba5ffecf4159";
-const judgeItem = "dispatch://EXAMPLE-1/ask/a7d0960f-f18b-4124-b16d-be7b886dd402";
+const judgeSession = "77792ab5-31e7-4756-b431-083bd4530020";
+const judgeItem = "dispatch://EXAMPLE-3/ask/54e1acf7-2641-4276-9310-f04f2b0e59ca";
 const actItem = "dispatch://EXAMPLE-2/ask/ba82cd11-cf8f-4ffb-a9d0-9221ae3694ed";
 const actId = "01MB000000000000000000000A";
 
@@ -106,7 +106,7 @@ for (const route of routes) {
             project: "EXAMPLE",
             revision: null,
             mode: "shadow",
-            arrived: "2026-06-01T01:07:00Z",
+            arrived: "2026-06-01T01:06:45Z",
             free_at: null,
           },
         })
@@ -159,7 +159,7 @@ for (const route of routes) {
         const claims = readRows(saved).filter((row) => row.item === judgeItem);
         assert.deepEqual(
           claims.map((row) => row.type),
-          ["judging", "cancelled"]
+          ["verdict_before", "cancelled"]
         );
         assert.equal(claims[1].judge_session, judgeSession);
       } else {
