@@ -497,7 +497,7 @@ func (q *turnQueue) wakeFree(t *turn) {
 func (q *turnQueue) admit(t *turn) (full turnLock, admitted bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	limited := q.limits.Requests > 0 && t.request.limited()
+	limited := q.limits.Requests > 0 && t.request.limited() && !t.aged
 	for _, lock := range t.order {
 		if t.waits[lock] {
 			continue
@@ -513,7 +513,7 @@ func (q *turnQueue) admit(t *turn) (full turnLock, admitted bool) {
 func (q *turnQueue) requestsFor(lock turnLock) int {
 	waiting := 0
 	for _, t := range q.byLock[lock] {
-		if t.waits[lock] && t.state != turnWorking && t.request.limited() {
+		if t.waits[lock] && t.state != turnWorking {
 			waiting++
 		}
 	}
