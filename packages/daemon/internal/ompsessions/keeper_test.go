@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
-const keeperRecords = "/claude/envoy-host-records-session.jsonl"
+const keeperRecords = "/claude/envoy-host-records-session.ndjson"
 
 var keeperFiles = KeeperFiles{Transcript: claudeTranscript, Phase: claudeRecord, Records: keeperRecords}
 
@@ -20,11 +23,11 @@ func opening(generation uint64, owner string) KeeperFence {
 
 func acquire(t *testing.T, conn *Conn, fence KeeperFence, files KeeperFiles) KeeperState {
 	t.Helper()
-	state, err := AcquireKeeper(context.Background(), conn, fence, files)
+	opening, err := AcquireKeeper(context.Background(), conn, fence, files, nil)
 	if err != nil {
 		t.Fatalf("acquire generation %d: %v", fence.Generation, err)
 	}
-	return state
+	return opening.KeeperState
 }
 
 func wantMoved(t *testing.T, what string, err error) {
@@ -52,7 +55,7 @@ func TestKeeperAcquisitionFencesEveryOldWritableRowBeforeRestore(t *testing.T) {
 		wantMoved(t, "an old binary's first write of "+path, Replace(ctx, conn, path, Absent, []byte(`{"count":2}`), time.Now()))
 	}
 	for _, other := range []KeeperFence{opening(1, "lower"), opening(2, "another opener")} {
-		if _, err := AcquireKeeper(ctx, conn, other, keeperFiles); !errors.Is(err, ErrStaleKeeper) {
+		if _, err := AcquireKeeper(ctx, conn, other, keeperFiles, nil); !errors.Is(err, ErrStaleKeeper) {
 			t.Errorf("acquire by generation %d of %s = %v, want ErrStaleKeeper", other.Generation, other.Owner, err)
 		}
 	}
@@ -70,7 +73,7 @@ func TestKeeperAcquisitionFencesEveryOldWritableRowBeforeRestore(t *testing.T) {
 	}
 	moved := keeperFiles
 	moved.Transcript = "/elsewhere/projects/p/session.jsonl"
-	if _, err := AcquireKeeper(ctx, conn, opening(4, "opening-c"), moved); !errors.Is(err, ErrKeeperFiles) {
+	if _, err := AcquireKeeper(ctx, conn, opening(4, "opening-c"), moved, nil); !errors.Is(err, ErrKeeperFiles) {
 		t.Errorf("acquire naming another transcript = %v, want ErrKeeperFiles", err)
 	}
 }
@@ -113,6 +116,48 @@ func TestKeeperChecksItsOwnerInTheTransactionOfTheWrite(t *testing.T) {
 		if sent, _ := trace.take(); len(openings(sent)) != 1 {
 			t.Errorf("the write (append %t) and its check of the owner took %d transactions, want one: %q", appended, len(openings(sent)), texts(sent))
 		}
+	}
+}
+
+func TestKeeperTakesASessionWhoseKeeperVanishedInsideASave(t *testing.T) {
+	t.Parallel()
+	_, dsn := connectWithTables(t)
+	trace := &tracer{}
+	vanishing := tracedConn(t, dsn, trace)
+	fence := opening(1, "vanishes")
+	saved := acquire(t, vanishing, fence, keeperFiles).TranscriptBytes
+	inside, back := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	trace.mu.Lock()
+	trace.before = func(_ *pgx.Conn, sql string) {
+		if strings.HasPrefix(sql, "INSERT INTO public.omp_session_files_parts") {
+			once.Do(func() {
+				close(inside)
+				<-back
+			})
+		}
+	}
+	trace.mu.Unlock()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := WriteKeeper(context.Background(), vanishing, fence, claudeTranscript, saved, []byte("{\"n\":1}\n"), time.Now(), true)
+		ended <- err
+	}()
+	<-inside
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	next, err := ConnectURL(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = next.Close(context.Background()) })
+	if _, err := AcquireKeeper(ctx, next, opening(2, "next"), keeperFiles, nil); err != nil {
+		t.Errorf("the next start waited for a keeper that vanished with the row locked: %v", err)
+	}
+	close(back)
+	if err := <-ended; !errors.Is(err, ErrStaleKeeper) {
+		t.Errorf("the save of the keeper that came back = %v, want ErrStaleKeeper", err)
 	}
 }
 
@@ -277,8 +322,8 @@ func TestKeeperReadsManyRangesInAsManyQueriesAsOneAndChecksEachByItself(t *testi
 		}
 		sent, _ := trace.take()
 		work := slices.DeleteFunc(texts(sent), func(sql string) bool { return !isWork(sql) })
-		if len(work) != 3 {
-			t.Errorf("%d ranges took %d queries, want 3: the owner, the stored length and the parts: %q", rows, len(work), work)
+		if len(work) != 4 {
+			t.Errorf("%d ranges took %d statements, want 4: the idle limit, the owner, the stored length and the parts: %q", rows, len(work), work)
 		}
 	}
 

@@ -290,7 +290,15 @@ A fact passes through one pipeline:
   Each of its saves reads that row in the transaction of the write, and is refused where another opening owns the session.
   A new opening adds an empty line to the row of each of its files, or makes the row, so a launcher that compares only a row's byte length with the one it last saved finds that the row moved.
   For the same reason each of its saves leaves the row longer than it was.
+  After a shorter rewrite of the file that takes one empty line for each byte that is missing, about 60,000 after a rewrite that cut out 60 kB: fewer and longer lines would do only if every reader of the row, Claude Code's own included, skipped them too.
+  A launcher of a release without this ownership that starts late, and reads the rows only after a later opening took them, can still save over them.
+  In the same transaction the opening adds each whole line of the transcript and of the host-record file that the row lacks, and before the agent starts it writes the row to the file.
+  So the file begins with the exact bytes of its row, and no later start can take an older file for one that differs from the row.
+  Where a transcript and its row really differ, each with a line that the other lacks in that place, the one whose file was written later is taken: after a rewrite, the disk of a lost node can come back as it was before it.
+  The launcher logs both lengths, both times and which one it took; the local file stays where the times are equal or the row has none.
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
+  The names of its three files are part of that ownership: an opening that names other files is refused, so the names are fixed from the first release on.
+  The host-record file ends in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.
   The row of the host-record file is replaced only while it holds no record, because each record says that something was handled.
   A start writes the saved records back where the local file is missing or does not begin with them.
   A running keeper neither saves nor confirms a file that is shorter than the saved records or differs from their last 4096 bytes.

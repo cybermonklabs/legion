@@ -140,12 +140,12 @@ func (k *claudeKeeper) acquire(ctx context.Context, conn *ompsessions.Conn) erro
 	if k.fence == nil {
 		return nil
 	}
-	state, err := ompsessions.AcquireKeeper(ctx, conn, *k.fence,
-		ompsessions.KeeperFiles{Transcript: k.transcript.path, Phase: k.record.path, Records: k.hostRecords.path})
+	opening, err := ompsessions.AcquireKeeper(ctx, conn, *k.fence,
+		ompsessions.KeeperFiles{Transcript: k.transcript.path, Phase: k.record.path, Records: k.hostRecords.path}, k.unsaved)
 	if err != nil {
 		return err
 	}
-	k.transcript.path, k.unfenced = state.Files.Transcript, state.Unfenced
+	k.transcript.path, k.unfenced, k.claimed = opening.Files.Transcript, opening.Unfenced, opening.Rows
 	return nil
 }
 

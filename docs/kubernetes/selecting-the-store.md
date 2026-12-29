@@ -315,13 +315,15 @@ Each file is a row of `omp_session_files`, keyed by its absolute path and writte
 
 - the phase reminder's record, `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<id>.json`;
 
-- the handled-message record, `<CLAUDE_CONFIG_DIR>/envoy-host-records-<id>.jsonl`.
+- the handled-message record, `<CLAUDE_CONFIG_DIR>/envoy-host-records-<id>.ndjson`.
 
 Every row has a `byte_len` and a `mtime_ms`, the file's mtime when it was saved, so the rows never stop an Oh My Pi process from loading its index.
 
 **One keeper owns a session.**
 Before the keeper reads any of the three rows, it writes the claim that the start command names, the launch generation and an id of its own into a row of the same table, `.legion-keeper/<claim>/<id>` (`AcquireKeeper`, `internal/ompsessions/keeper.go`).
 In the same transaction it adds an empty line to each row, or makes a missing one with an empty line, or `{}` for the phase reminder's record.
+It also adds each whole line of the transcript and of the handled-message record that the local file holds and the row lacks; a last line without its newline stays only in the file.
+A keeper's transaction that hears nothing from its launcher for 10 seconds ends, so the rows that a vanished node had locked are free for the next start.
 The transcript of a fresh session has no path yet, so the keeper makes its row when it first finds the file.
 Every read and save checks that ownership in its own transaction.
 So the launcher of an earlier pod can neither save nor confirm anything once a later generation has started, and a launcher that compares only a row's length finds that the row moved.
@@ -350,7 +352,7 @@ On one connection it reads back only the records behind those that it confirmed 
 A saved record is never replaced by a local file that does not begin with it, so one that is shorter or holds other bytes there:
 
 - At a start, the launcher writes the saved record back over such a file.
-  It keeps a local file that begins with the saved record, so records that were not saved yet are saved then.
+  The records that such a file holds behind the saved ones go into the table in the same transaction as the ownership.
 
 - While the generation runs, the keeper compares the file's length and the last 4096 bytes of the saved record.
   Where the file is shorter or those bytes differ, it saves nothing of the file, logs it and refuses the plugin's requests about the record.
@@ -359,10 +361,16 @@ A saved record is never replaced by a local file that does not begin with it, so
 Where the table holds no record either, the launcher leaves a file with an empty line, and the plugin makes the record again from the transcript and its older state files.
 
 A resume takes the ownership first, then looks up when the transcript's row was last written, which decides the recreated-workspace notice below.
-The launcher writes the row of the transcript or of the phase reminder's record to its path only where the file is missing or holds part of the row:
-a longer file, which a relaunch into the same pod leaves, is not shortened.
-The launcher reads a file there only as a regular file, and no further than one byte past its row, which is all that decision needs;
-it opens a file it saves, and writes the marker below, the same way.
+Then the launcher writes each row to its path, and behind it what the local file holds more: a last line without its newline, or lines that the table cannot store.
+So after every start the file begins with the exact bytes of its row, its empty lines included.
+The launcher compares the two without their empty lines, wherever those stand, since a start adds one and a save over a longer row can add more.
+A file that holds only the beginning of its row, also one that ends inside a line, gets the rest back from the row.
+Where a transcript and its row really differ, each with a line that the other lacks in that place, the launcher takes the one that was written later, by the file's own time and the `mtime_ms` of the row.
+So a disk that comes back as it was before Claude Code rewrote the file does not undo a rewrite that was saved.
+The local file stays where the two times are equal or the row has none; the first save then replaces the row.
+The launcher logs the length and the time of both, and which one it took.
+It does the same for the phase reminder's record, and a session whose plugin has written none gets no file.
+The launcher reads a file there only as a regular file; it opens a file it saves, and writes the marker below, the same way.
 So a link, a fifo or anything else that is no regular file at one of those paths is refused at once in words naming it:
 a start over it fails, and a save is tried again at the next save.
 Then Claude Code starts.
