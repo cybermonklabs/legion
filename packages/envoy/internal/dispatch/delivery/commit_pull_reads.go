@@ -316,11 +316,14 @@ var CommitPullHeldForGood = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 // stays at or under about 3,000 of the installation's 15,000 (INFRA-3663).
 //
 // Each send takes its permit before it goes, the sends net/http makes again of a request included
-// (githubapp.WithRESTInstallationPermit), and goes under githubapp.InstallationPermitSpan, under a
-// minute, after each permit its attempt took, so in the permit's minute or the next. Each permit
-// counts for two minutes more than an hour (TakeCommitPullRead), so no 60 minutes hold more sends
-// than this, also across a forward step of the database's clock of up to a minute. A send that
-// failed before it wrote anything can still hold its permit.
+// (githubapp.WithRESTInstallationPermit), and an attempt asks no permit once its context has
+// recorded its end, githubapp.InstallationPermitSpan (under a minute) after its first ask. Each
+// permit counts for two minutes more than an hour (TakeCommitPullRead), so no 60 minutes hold more
+// sends than this while each send goes within 120 s of the moment its take read the database's
+// clock, on a steady clock, or within 60 s across an isolated forward step of up to a minute. A send
+// net/http began to write before its attempt's end can go later and can fall outside; nothing
+// enforces that bound on a send. A send that failed before it wrote anything can still hold its
+// permit.
 const CommitPullReadsPerHour = 2000
 
 // CommitPullRereadsPerHour is how many stored answers of each account the backstop reads again an
@@ -432,10 +435,11 @@ type CommitPullReread struct {
 // for good and answered a day or more ago, of commits with a result of their repository (or of no
 // named repository) recorded within CommitPullRereadHorizon, the answer read longest ago first. It
 // orders the picks by place, each account's oldest first, then each account's second, and so on,
-// and within a place takes first the accounts it took an answer of longest ago (the newest
-// commit_pull_reads.reread_at of each account, an account never taken first), so an account a turn
-// did not reach comes first at the next turn. The caller reads each from GitHub and marks each as
-// it begins to (MarkCommitPullReread). Outside its hour it picks nothing.
+// and within a place takes first the accounts it took an answer of longest ago
+// (commit_pull_account_rereads, an account never taken first), so an account a turn did not reach
+// comes first at the next turn, also where a head stored since ended the answers it took of the
+// others. The caller reads each from GitHub and marks each as it begins to (MarkCommitPullReread).
+// Outside its hour it picks nothing.
 func TakeCommitPullRereads(ctx context.Context, pool *store.Pool, perAccount int) ([]CommitPullReread, error) {
 	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
 	if err != nil {
@@ -456,13 +460,8 @@ func TakeCommitPullRereads(ctx context.Context, pool *store.Pool, perAccount int
 		return nil, fmt.Errorf("take the backstop's turn: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
-		with taken as (
-			select lower(split_part(repo, '/', 1)) as account, max(reread_at) as last_taken
-			from commit_pull_reads where reread_at is not null
-			group by 1
-		)
 		select repo, sha, issue from (
-			select held.repo, held.sha, latest.check_issue_key as issue, taken.last_taken, row_number() over (
+			select held.repo, held.sha, latest.check_issue_key as issue, taken.reread_at as last_taken, row_number() over (
 				partition by lower(split_part(held.repo, '/', 1))
 				order by greatest(held.answered_at, held.reread_at), held.repo, held.sha
 			) as place
@@ -474,7 +473,7 @@ func TakeCommitPullRereads(ctx context.Context, pool *store.Pool, perAccount int
 				order by result.created_at desc
 				limit 1
 			) latest
-			left join taken on taken.account = lower(split_part(held.repo, '/', 1))
+			left join commit_pull_account_rereads taken on taken.account = lower(split_part(held.repo, '/', 1))
 			where held.answered and held.not_before = $1 and held.answered_at < now() - interval '24 hours'
 		) oldest where place <= $2
 		order by place, last_taken nulls first, lower(split_part(repo, '/', 1)), repo, sha
@@ -499,9 +498,16 @@ func TakeCommitPullRereads(ctx context.Context, pool *store.Pool, perAccount int
 // MarkCommitPullReread marks the stored answer of repoFull at sha taken by the backstop now
 // (commit_pull_reads.reread_at), as the backstop begins to read it again, so an answer whose read
 // fails or is paced goes behind the others at the next turn, and one a turn never reached keeps
-// its place.
+// its place. In the same transaction it marks the answer's account taken now
+// (commit_pull_account_rereads), which a head stored at the commit, ending the answer, leaves.
 func MarkCommitPullReread(ctx context.Context, pool *store.Pool, repoFull, sha string) error {
-	if err := execDiscoveryWrite(ctx, pool, `update commit_pull_reads set reread_at = now() where repo = $1 and sha = $2`, repoFull, sha); err != nil {
+	if err := execDiscoveryWrite(ctx, pool, `
+		with answer as (
+			update commit_pull_reads set reread_at = now() where repo = $1 and sha = $2
+		)
+		insert into commit_pull_account_rereads (account, reread_at) values (lower(split_part($1, '/', 1)), now())
+		on conflict (account) do update set reread_at = excluded.reread_at
+	`, repoFull, sha); err != nil {
 		return fmt.Errorf("mark the stored answer of %s at %s read again: %w", repoFull, sha, err)
 	}
 	return nil

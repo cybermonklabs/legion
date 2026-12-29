@@ -143,6 +143,7 @@ const tables = [
   "commit_pull_reads",
   "commit_pull_read_minutes",
   "commit_pull_answer_rereads",
+  "commit_pull_account_rereads",
   "deploys",
   "delivery_reconcile_progress",
   "delivery_run_warnings",

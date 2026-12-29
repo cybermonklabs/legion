@@ -6,6 +6,11 @@
 -- commit_pull_reads.reread_at: when the backstop last began to read the answer again
 --   (delivery.MarkCommitPullReread), so an answer whose read failed or was paced goes behind the
 --   others at the next turn.
+-- commit_pull_account_rereads: when the backstop last began to read an answer of each account (the
+--   repository owner, lowercased) again (delivery.MarkCommitPullReread). The backstop takes first
+--   the accounts it took longest ago. It is kept apart from commit_pull_reads, whose rows a head
+--   stored at the commit deletes, so that time outlives the answer it was taken for: one row per
+--   account the backstop has taken.
 -- An answer naming no pull request headed at its commit, made while pull request events arrive, is
 --   stored until 9999-12-31 00:00Z (delivery.CommitPullHeldForGood): a head stored at the commit ends
 --   it. It is held so only while its commit has a result recorded in the last 30 days; otherwise it
@@ -18,7 +23,7 @@
 --   fewer than 2,000.
 -- commit_pull_answer_rereads: when the backstop last took a turn, so it runs once an hour.
 -- The index on check_results(commit_sha, created_at) that both reads use is built CONCURRENTLY by
---   20261229034401, outside a transaction, so this migration's short lock on commit_pull_reads
+--   20261229052001, outside a transaction, so this migration's short lock on commit_pull_reads
 --   does not wait on a scan of check_results.
 --
 -- The release before this one neither reads nor writes the new columns or tables. It holds a
@@ -39,12 +44,18 @@ create table commit_pull_answer_rereads (
     released_at timestamptz not null
 );
 
+create table commit_pull_account_rereads (
+    account text primary key,
+    reread_at timestamptz not null
+);
+
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (answered_at, reread_at) on public.commit_pull_reads to dispatch_reader;
     grant select (installation, minute, used) on public.commit_pull_read_minutes to dispatch_reader;
     grant select (name, released_at) on public.commit_pull_answer_rereads to dispatch_reader;
+    grant select (account, reread_at) on public.commit_pull_account_rereads to dispatch_reader;
   end if;
 end
 $$;

@@ -117,13 +117,15 @@ type restInstallationPermitKey struct{}
 // permit, so the budget can count a send that never went, never a send that went without a permit.
 //
 // Each attempt's end is set before its first permit is asked for, InstallationPermitSpan after it or
-// at the call's own end. Each ask for a permit checks the end first, so a GetBody asked once the end
-// has passed refuses the send again; a permit asked for before the end can still be granted after
-// it. net/http checks the end only before it writes: HTTP/1 hands the request to its writer, which
-// writes and flushes without checking again, and HTTP/2 checks under its write mutex and then
-// encodes and flushes the headers. So a send can go after the end. The budget counts each permit
-// for up to 120 s between its grant and its send on a steady clock (a forward step of up to a minute
-// uses the second of those minutes); nothing enforces that bound on a send.
+// at the call's own end. Each ask for a permit first checks whether the attempt's context has
+// recorded its end (Go's timer records it asynchronously; the ask does not read the clock itself),
+// so a GetBody asked after that refuses the send again; a permit asked for before then can still be
+// granted after the end. net/http checks the context only before it writes: HTTP/1 hands the
+// request to its writer, which writes and flushes without checking again, and HTTP/2 checks under
+// its write mutex and then encodes and flushes the headers. So a send can go after the end. The
+// budget counts each permit for sends up to 120 s after its take read the database's clock, on a
+// steady clock, or up to 60 s across an isolated forward step of up to a minute
+// (delivery.TakeCommitPullRead); a later send can fall outside, and nothing enforces that bound.
 func WithRESTInstallationPermit(ctx context.Context, permit func(ctx context.Context, installation int64) error) context.Context {
 	return context.WithValue(ctx, restInstallationPermitKey{}, permit)
 }
@@ -133,11 +135,12 @@ func restInstallationPermit(ctx context.Context) func(context.Context, int64) er
 	return permit
 }
 
-// InstallationPermitSpan bounds how long the permits of one attempt (WithRESTInstallationPermit)
-// authorize its sends: a charged attempt ends this long after it began to ask for its first
-// permit, or at the call's own end where that comes first. A budget that charges each permit to
-// the minute it was taken in holds each send of it in that minute or the next, and counts it for
-// two minutes more than an hour to bound the sends in each 60 minutes.
+// InstallationPermitSpan bounds how long one attempt (WithRESTInstallationPermit) asks for
+// permits: a charged attempt ends this long after it began to ask for its first permit, or at the
+// call's own end where that comes first, and asks for none once its context has recorded that end.
+// A send net/http began before the end can still go after it. A budget that charges each permit to
+// the minute it was taken in and counts it for two minutes more than an hour counts each send that
+// goes within 120 s of its permit on a steady clock.
 const InstallationPermitSpan = 50 * time.Second
 
 // askedBeforeResends is req as the transport below it gets it, with each send of req again asked

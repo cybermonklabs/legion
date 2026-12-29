@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// The stored-answers migration (20261229034400) leaves each hold the release before it stored as it
+// The stored-answers migration (20261229052000) leaves each hold the release before it stored as it
 // was: a finite hold keeps its end and gets no answered_at, so a read after that end asks GitHub as
 // that release's read would, and only a read that answers again stores a hold for good. Moving
 // such a hold to the moment no clock reaches renewed the answer of a commit with only an old result
@@ -14,7 +14,7 @@ import (
 func TestTheStoredAnswersMigrationKeepsEachHoldsEnd(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	const version = 20261229034400
+	const version = 20261229052000
 	const sha = "3535353535353535353535353535353535353535"
 	migrated := openMigratedTestStore(t, migrationBefore(t, version))
 	var seeded time.Time
