@@ -460,13 +460,27 @@ class PackageResultsTest(LocalBuildStep):
         self.assertIn(diagnostic, ran.stdout)
         self.assertEqual(diagnostic + "\n", summary_path.read_text())
 
+    def test_required_reports_unknown_when_the_selector_never_wrote_a_file(self):
+        runner = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
+        summary_path = runner / "summary.md"
+        ran = self.step("Record failed targets and how Bazel ended", runner, LEGION_PACKAGE_TESTS="required",
+                        GITHUB_STEP_SUMMARY=str(summary_path))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        diagnostic = "UNKNOWN labels not run (cannot read affected-targets.txt: No such file or directory)"
+        self.assertIn(diagnostic, ran.stdout)
+        self.assertEqual(diagnostic + "\n", summary_path.read_text())
+
     def test_package_check_accepts_a_cold_bazel_stream(self):
         summary_path = self.temp / "cold-package-summary"
-        _, ran = self.build_and_test(
+        runner, ran = self.build_and_test(
             "cold-package", labels=COLD_LABEL, LEGION_PACKAGE_TESTS="required",
             BAZEL_TEST_STREAM=COLD_STREAM.read_text().rstrip("\n"), GITHUB_STEP_SUMMARY=str(summary_path))
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertIn("0 labels not run", ran.stdout)
+        recorded = self.step("Record failed targets and how Bazel ended", runner, LEGION_PACKAGE_TESTS="required",
+                             GITHUB_STEP_SUMMARY=str(summary_path))
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        self.assertNotIn("labels not run", recorded.stdout)
         self.assertEqual("0 labels not run\n", summary_path.read_text())
 
     def test_package_check_rejects_missing_start_and_premature_evidence(self):

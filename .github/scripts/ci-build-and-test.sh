@@ -12,15 +12,9 @@ ci_bazel_prepare() {
   "$script_dir/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
   ci_bazel_started=$SECONDS
   ci_bazel_deadline=$((ci_bazel_started + deadline_seconds))
-  if [[ ${LEGION_PACKAGE_TESTS:-} == required && -z ${LEGION_PACKAGE_PARTS:-} ]]; then
-    local selected="$RUNNER_TEMP/affected-targets.txt"
-    if [[ ! -f "$selected" ]]; then
-      ci_bazel_report_not_run "$selected" "$BEP_DIR/bep.json"
-    elif [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" ]]; then
-      ci_bazel_report_not_run --unknown "$selected" 'selection did not complete for the tested commit'
-    elif [[ ! -s "$selected" ]]; then
-      ci_bazel_report_not_run "$selected" "$BEP_DIR/bep.json"
-    fi
+  if [[ ${LEGION_PACKAGE_TESTS:-} == required && -z ${LEGION_PACKAGE_PARTS:-} ]] &&
+    [[ ! -s "$RUNNER_TEMP/affected-targets.txt" || "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" ]]; then
+    ci_bazel_report_required
   fi
 }
 
@@ -69,7 +63,7 @@ ci_bazel_run() {
 }
 
 ci_bazel_report_not_run() {
-  python3 -I - "$@" <<'PY' || echo '::warning::The labels not run report could not be written.' || :
+  if python3 -I - "$@" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -157,15 +151,22 @@ if summary := os.environ.get('GITHUB_STEP_SUMMARY'):
     with Path(summary).open('a', encoding='utf-8') as output:
         print(line, file=output)
 PY
+  then
+    if [[ -d "$state" ]]; then : > "$state/not-run-reported" || :; fi
+  else
+    echo '::warning::The labels not run report could not be written.' || :
+  fi
 }
 
-ci_bazel_report_package_parts() {
+ci_bazel_report_required() {
   local selected="$RUNNER_TEMP/affected-targets.txt" results="$RUNNER_TEMP/package-results" checked folder
   local -a inputs=()
   if [[ ! -s "$selected" ]]; then
     ci_bazel_report_not_run "$selected" "$BEP_DIR/bep.json"
   elif [[ "${LEGION_SELECTION_COMPLETE:-}" != "${TESTED_SHA:-}" ]]; then
     ci_bazel_report_not_run --unknown "$selected" 'selection did not complete for the tested commit'
+  elif [[ -z ${LEGION_PACKAGE_PARTS:-} ]]; then
+    ci_bazel_report_not_run "$selected" "$BEP_DIR/bep.json"
   elif ! checked=$(python3 -I "$script_dir/ci-package-parts.py" check) || [[ -z "$checked" ]]; then
     ci_bazel_report_not_run --unknown "$results" 'could not verify the test parts against affected-targets.txt'
   else
@@ -221,8 +222,8 @@ record_phase() {
 record() {
   local build_bep=$BEP_DIR/build.json test_bep=$BEP_DIR/bep.json status=0
   mkdir -p "$BEP_DIR"
-  if [[ ${GITHUB_JOB:-} == ci && ${LEGION_PACKAGE_TESTS:-} == required && -n ${LEGION_PACKAGE_PARTS:-} ]]; then
-    ci_bazel_report_package_parts
+  if [[ ${GITHUB_JOB:-} == ci && ${LEGION_PACKAGE_TESTS:-} == required && ! -e "$state/not-run-reported" ]]; then
+    ci_bazel_report_required
   fi
   # After a build that let no test start, the one record and the one event file are the build's.
   if ! phase_started test && ! phase_started test-build && [[ -s "$state/command" && $(<"$state/command") == build ]]; then
