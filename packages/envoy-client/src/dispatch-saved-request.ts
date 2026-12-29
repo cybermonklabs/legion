@@ -67,12 +67,6 @@ export interface SavedAnswer {
   readonly at: string;
 }
 
-/**
- * A saved key must be a flat filename component: no slashes, no `..`,
- * no null bytes and no empty string. newIdempotencyKey() produces a UUID
- * but the parser reads keys from disk and must reject anything that
- * could escape the saved-request directory via path.join.
- */
 const SAFE_KEY_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
 export function isSafeKey(key: string): boolean {
