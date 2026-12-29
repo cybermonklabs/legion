@@ -308,6 +308,11 @@ The host is asked for its whole list only where the service's list cannot be com
 After such an answer the sign-in waits for the `save` of the new list, in this recovery alone: a program that stops before that `save` starts the same way again, with the same notice for the agent.
 A stored copy becomes an item for the host, or the reason of its refusal, in `read-session-copy.ts` alone.
 
+`step` (`session.ts`) joins them: an event changes what is known, and calls, saves and items for the host go out only at the next `time` event, so a second word that the host says inside a callback counts before anything is sent.
+Each kind of call has one lane with its own wait, and an answer ends only the try that it names, so an answer to an older try never frees a newer one.
+A wait that the service named holds for the service; a wait that a page named ends with that page's mailbox.
+A finished receipt and refusal go out before the end of the session's presence, and nothing goes out after it.
+
 The tests of session mail have a stand-in of the read service of their own (`test/native/session-mail/`).
 It takes encoded requests, gives encoded answers and imports nothing of `src/native`, so the library and its stand-in cannot share a mistake about the wire.
 It also judges its callers, by the calls and by what the test tells it of the host (`callers.ts`), and never by the state of the library.
