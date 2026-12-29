@@ -632,7 +632,9 @@ const MOUNTS: readonly Mount[] = [
     name: "AskHandOnPicker, the assignee first and the person asked now ticked",
     node: () => {
       stubs.listUsers.mockResolvedValue([{ login: ASKED_OF }, { login: ASSIGNEE }]);
-      return <HandOnPickerOpen assignee={ASSIGNEE} waitingOn={ASKED_OF} />;
+      return (
+        <HandOnPickerOpen ask={openAsk({ waiting_on_person: ASKED_OF })} assignee={ASSIGNEE} />
+      );
     },
   },
   {

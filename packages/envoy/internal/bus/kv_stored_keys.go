@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to one list")
@@ -36,6 +37,7 @@ func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (StreamState, [
 		defer cancel()
 	}
 	state, err := kv.ReadStreamState(ctx)
+	eventline.APIError("KeyValue.HeldEntries", "STREAM.INFO", err)
 	if err != nil {
 		return StreamState{}, nil, err
 	}
@@ -128,18 +130,6 @@ func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) 
 	return listed, nil
 }
 
-// StoredBucketKeys lists stored keys without opening a handle that could write to the bucket.
-func (c *Client) StoredBucketKeys(ctx context.Context, bucket, keys string) ([]string, error) {
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = clock.WithShownTimeout(c.ownClock(), ctx, c.ownBucketReadTimeout())
-		defer cancel()
-	}
-	return storedKeys(subjectsPrefix(bucket), 0, func(offset int) (subjectsPage, error) {
-		return readSubjectsPage(ctx, c.requestConfirmed, bucket, keys, offset)
-	})
-}
-
 func subjectsPrefix(bucket string) string {
 	return "$KV." + bucket + "."
 }
@@ -156,24 +146,22 @@ func subjectsRequest(bucket, keys string, offset int) (string, []byte, error) {
 }
 
 func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) (subjectsPage, error) {
+	subject, request, err := subjectsRequest(kv.Bucket(), keys, offset)
+	if err != nil {
+		return subjectsPage{}, err
+	}
+	var answer *nats.Msg
 	if kv.owner != nil {
-		return readSubjectsPage(ctx, kv.owner.requestConfirmed, kv.Bucket(), keys, offset)
+		answer, err = kv.owner.requestConfirmed(ctx, subject, request)
+	} else {
+		answer, err = RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
 	}
-	return readSubjectsPage(ctx, func(ctx context.Context, subject string, request []byte) (*nats.Msg, error) {
-		return RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
-	}, kv.Bucket(), keys, offset)
-}
-
-func readSubjectsPage(ctx context.Context, request func(context.Context, string, []byte) (*nats.Msg, error), bucket, keys string, offset int) (subjectsPage, error) {
-	subject, body, err := subjectsRequest(bucket, keys, offset)
 	if err != nil {
 		return subjectsPage{}, err
 	}
-	answer, err := request(ctx, subject, body)
-	if err != nil {
-		return subjectsPage{}, err
-	}
-	return decodeSubjectsPage(answer.Data)
+	page, err := decodeSubjectsPage(answer.Data)
+	eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
+	return page, err
 }
 
 func decodeSubjectsPage(data []byte) (subjectsPage, error) {
