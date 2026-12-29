@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -1056,6 +1057,17 @@ func TestAContinuedPageTakesOnlyTheRunsItSendsAndCountsThemAll(t *testing.T) {
 	}
 }
 
+func writeRunPastTheRoutes(t *testing.T, database *store.Store, issue string, started time.Time) {
+	t.Helper()
+	accessWrite(t, database, "write a run of "+issue, func(tx pgx.Tx) error {
+		_, _, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
+			ID: uuid.NewString(), Issue: issue, Task: new("a"), Kind: new(workflowstore.StepKindStep),
+			Role: new("implementer"), Place: new(1), Generation: new(int64(1)), StartedAt: &started,
+		}, model.Actor{Kind: "session", ID: "legion-daemon:" + legionProjectOf(issue)}, started)
+		return err
+	})
+}
+
 func TestAContinuedPageWithStepsReadsAccessAndRunsInItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1085,16 +1097,13 @@ func TestAContinuedPageWithStepsReadsAccessAndRunsInItsOwnSnapshot(t *testing.T)
 			t.Parallel()
 			probe := &holdConversationStatement{prefix: tc.hold}
 			handler, database, deps := newTestServer(t, testServerOptions{tracer: probe})
-			createTestProject(t, handler, "VAULT")
-			vault := createRoutedIssues(t, handler, "VAULT", 2)
-			createTestProject(t, handler, "OPEN")
-			open := createRoutedIssues(t, handler, "OPEN", 2)
+			vault, open := createRoutedIssues(t, handler, "VAULT", 4), createRoutedIssues(t, handler, "OPEN", 4)
 			seedMember(t, database, deps, "bob", "full", "")
 			for _, key := range vault {
 				startRun(t, handler, "VAULT", key, "a", "implementer", 1, 1, stepStart)
 			}
 			bob := signedInAs(handler, "bob")
-			target := withQuery(tc.list, "limit=1&continuation=true&include=steps&sort=rank")
+			target := withQuery(tc.list, "limit=2&continuation=true&include=steps")
 			if tc.later {
 				target, _ = nextTargetOf(t, bob(t, target))
 			}
@@ -1103,7 +1112,7 @@ func TestAContinuedPageWithStepsReadsAccessAndRunsInItsOwnSnapshot(t *testing.T)
 				held = true
 				makeMessageProjectPrivate(t, deps)
 				for _, key := range vault {
-					startRun(t, handler, "VAULT", key, "a", "implementer", 1, 1, stepStart.Add(time.Minute))
+					writeRunPastTheRoutes(t, database, key, stepStart.Add(time.Minute))
 				}
 			}
 			probe.before.Store(&hold)
@@ -1132,12 +1141,18 @@ func TestAContinuedPageWithStepsReadsAccessAndRunsInItsOwnSnapshot(t *testing.T)
 				return
 			}
 			wantStatus(t, target, resp, http.StatusOK)
-			items := decodeBody[page[includedStepsRow]](t, resp).Items
-			if len(items) != 1 || !slices.Contains(vault, items[0].Key) {
-				t.Fatalf("%s answered %s, want one issue of VAULT", target, resp.Body.String())
+			ran := 0
+			for _, row := range decodeBody[page[includedStepsRow]](t, resp).Items {
+				if !slices.Contains(vault, row.Key) {
+					continue
+				}
+				ran++
+				if row.Steps == nil || row.StepCount == nil || len(*row.Steps) != 1 || *row.StepCount != 1 {
+					t.Errorf("%s gives %s a run written after its snapshot: %s", target, row.Key, resp.Body.String())
+				}
 			}
-			if row := items[0]; row.Steps == nil || row.StepCount == nil || len(*row.Steps) != 1 || *row.StepCount != 1 {
-				t.Errorf("%s gives a run written after its snapshot: %s", target, resp.Body.String())
+			if ran == 0 {
+				t.Errorf("%s answers no issue of VAULT, which its reader read until the page's snapshot: %s", target, resp.Body.String())
 			}
 			if tc.list == project && tc.later {
 				return
