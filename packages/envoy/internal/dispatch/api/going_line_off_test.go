@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// countedAnswerer says whether the card called the chat model.
 type countedAnswerer struct{ calls atomic.Int64 }
 
 func (c *countedAnswerer) Run(context.Context, going.Request, func(going.Event) error) error {
