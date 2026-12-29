@@ -554,6 +554,7 @@ type Client struct {
 
 	mu                sync.Mutex
 	tokens            map[int64]cachedToken
+	tokenMints        singleflight.Group
 	installationOf    map[string]mintedToken
 	holds             map[holdView]*rememberedHold
 	repositories      *ttlCache[string, int64]
@@ -1384,12 +1385,48 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	if c == nil || c.key == nil {
 		return cachedToken{}, ErrNoAppKey
 	}
+	key := strconv.FormatInt(installationID, 10)
+	for {
+		if cached, ok := c.freshToken(installationID); ok {
+			return cached, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return cachedToken{}, err
+		}
+		led := false
+		results := c.tokenMints.DoChan(key, func() (any, error) {
+			led = true
+			if cached, ok := c.freshToken(installationID); ok {
+				return cached, nil
+			}
+			shared, cancel := c.sharedFetchContext(context.WithoutCancel(ctx), 2)
+			defer cancel()
+			return c.mintToken(shared, installationID)
+		})
+		select {
+		case <-ctx.Done():
+			return cachedToken{}, ctx.Err()
+		case result := <-results:
+			var refused *restPermitRefusal
+			if !led && errors.As(result.Err, &refused) {
+				continue
+			}
+			if result.Err != nil {
+				return cachedToken{}, result.Err
+			}
+			return result.Val.(cachedToken), nil
+		}
+	}
+}
+
+func (c *Client) freshToken(installationID int64) (cachedToken, bool) {
 	c.mu.Lock()
 	cached, ok := c.tokens[installationID]
 	c.mu.Unlock()
-	if ok && c.now().Before(cached.expires.Add(-tokenExpirySlack)) {
-		return cached, nil
-	}
+	return cached, ok && c.now().Before(cached.expires.Add(-tokenExpirySlack))
+}
+
+func (c *Client) mintToken(ctx context.Context, installationID int64) (cachedToken, error) {
 	jwt, err := c.appJWT()
 	if err != nil {
 		return cachedToken{}, err
