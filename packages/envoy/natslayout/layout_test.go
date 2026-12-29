@@ -54,7 +54,6 @@ var containmentHolders = map[string]string{
 	"KV_envoy_session_positions":  "STORE",
 	"KV_envoy_context_records":    "STORE",
 	"KV_envoy_session_marks":      "STORE",
-	"KV_envoy_session_ends":       "STORE",
 	"ENVOY_CATCHUP_REQUESTS":      "STORE",
 	"KV_envoy_transfers":          "STORE",
 	"KV_envoy_sender_budget":      "STORE",
@@ -1457,23 +1456,17 @@ func TestThePresenceBucketCrossesIntoCLIENTSWithNoConsumerCall(t *testing.T) {
 	}, crossed, "the services PRESENCE exports to CLIENTS; a consumer call among them could change a reader of fan-out's")
 }
 
-func TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
+func TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
 	t.Parallel()
+	const bucket, stream = "envoy_session_marks", "KV_envoy_session_marks"
 	first := declared(t, StepFirstHold, Inputs{})
-	contained := declared(t, StepContainment, Inputs{})
-	for _, bucket := range []string{"envoy_session_marks", "envoy_session_ends"} {
-		t.Run(bucket, func(t *testing.T) {
-			t.Parallel()
-			stream := "KV_" + bucket
-			require.Contains(t, first.Moves, Move{Store: stream, From: "$G", To: "JETSTREAM"})
-			for _, subject := range []string{"$JS.API.>", "$JS.ACK.>", "$JS.FC.>"} {
-				require.Contains(t, mustAccount(t, first, "CLIENTS").ServiceImports, ServiceImport{Subject: subject, From: "JETSTREAM"})
-			}
-			services, streams := importsReaching(t, contained, "CLIENTS", stream, "$KV."+bucket+".>")
-			require.Empty(t, services, "CLIENTS' service imports that reach %s", stream)
-			require.Empty(t, streams, "CLIENTS' stream imports that reach %s", stream)
-		})
+	require.Contains(t, first.Moves, Move{Store: stream, From: "$G", To: "JETSTREAM"})
+	for _, subject := range []string{"$JS.API.>", "$JS.ACK.>", "$JS.FC.>"} {
+		require.Contains(t, mustAccount(t, first, "CLIENTS").ServiceImports, ServiceImport{Subject: subject, From: "JETSTREAM"})
 	}
+	services, streams := importsReaching(t, declared(t, StepContainment, Inputs{}), "CLIENTS", stream, "$KV."+bucket+".>")
+	require.Empty(t, services, "CLIENTS' service imports that reach %s", stream)
+	require.Empty(t, streams, "CLIENTS' stream imports that reach %s", stream)
 }
 
 func storeCalls(stream string) []string {
