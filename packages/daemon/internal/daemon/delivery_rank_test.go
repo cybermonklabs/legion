@@ -3,8 +3,10 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -149,6 +151,73 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 				id, decision := w.admission.RankDecision()
 				return id != 0 && decision.ReadAt.Equal(secondAt)
 			})
+		})
+	}
+}
+
+func TestAFailedChangeOfTheRankProjectsIsTriedUntilOneSucceeds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		reads int
+		needs func(read int) bool
+		fails func(projects []string, failed int) bool
+		last  string
+	}{
+		{"the next decision needs the projects of before", 3, func(read int) bool { return read != 2 }, func(projects []string, _ int) bool { return len(projects) == 0 }, "Q"},
+		{"the next decision needs no more than before", 3, func(read int) bool { return read == 1 }, func(projects []string, _ int) bool { return len(projects) != 0 }, ""},
+		{"no further decision comes", 2, func(read int) bool { return read == 1 }, func(projects []string, failed int) bool { return len(projects) == 0 && failed < 3 }, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := rankReaderAtBoot(t)
+			clock := clocktest.New(time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC))
+			w.rankClock = clock
+			w.admission.UseClock(clock.Now)
+			var mu sync.Mutex
+			var reads, failed int
+			var last string
+			var unknown bool
+			w.setRankProjects = func(_ context.Context, projects []string) error {
+				mu.Lock()
+				defer mu.Unlock()
+				last, unknown = strings.Join(projects, ","), row.fails(projects, failed)
+				if unknown {
+					failed++
+					return errors.New("test: NATS did not answer")
+				}
+				if _, decision := w.admission.RankDecision(); decision != nil {
+					for _, project := range projects {
+						if _, taken := decision.ReadSet.Projects[project]; taken {
+							t.Errorf("a decision that needs %s was taken before a change that lets the reader hear it succeeded", project)
+						}
+					}
+				}
+				return nil
+			}
+			w.dispatch = rankReaderDispatch{read: func(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				reads++
+				decision := fixtureRank(project, returned, starting, holding, waiting, nil)
+				decision.HiddenInputs = reads < row.reads
+				if row.needs(reads) {
+					decision.ReadSet.Projects["Q"] = 1
+				}
+				return dispatch.DeliveryRankAnswer{Decision: decision}, nil
+			}}
+			startFixtureRankReader(t, w)
+			testwait.Until(t, "a change of the rank projects that succeeds after the last read", func() (string, bool) {
+				clock.Advance(rankRetryBase)
+				mu.Lock()
+				defer mu.Unlock()
+				return fmt.Sprintf("%d reads, %d failed changes, the last one to %q, unknown %t", reads, failed, last, unknown), reads >= row.reads && failed > 0 && !unknown
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			if last != row.last {
+				t.Errorf("the last change that succeeded was to %q, want %q", last, row.last)
+			}
 		})
 	}
 }

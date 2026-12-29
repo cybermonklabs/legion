@@ -16,7 +16,7 @@ import (
 // led at that moment.
 type DispatchSource string
 
-func dispatchSource(generation uint64, consumers ...*jetstream.ConsumerInfo) DispatchSource {
+func dispatchSource(selection uint64, consumers ...*jetstream.ConsumerInfo) DispatchSource {
 	if len(consumers) == 0 {
 		return ""
 	}
@@ -25,7 +25,20 @@ func dispatchSource(generation uint64, consumers ...*jetstream.ConsumerInfo) Dis
 		parts[i] = fmt.Sprintf("%s@%d%q", info.Name, info.Created.UnixNano(), slices.Sorted(slices.Values(consumerFilters(info))))
 	}
 	slices.Sort(parts)
-	return DispatchSource(strconv.FormatUint(generation, 10) + " " + strings.Join(parts, " "))
+	return DispatchSource(strconv.FormatUint(selection, 10) + " " + strings.Join(parts, " "))
+}
+
+type dispatchFence struct {
+	attempt, selection uint64
+}
+
+func (c *Consumers) fenceDispatch() dispatchFence {
+	attempt := c.dispatchGen.Load()
+	return dispatchFence{attempt: attempt, selection: c.selections.Load()}
+}
+
+func (c *Consumers) dispatchFenceHolds(fence dispatchFence) bool {
+	return fence.attempt%2 == 0 && fence.attempt == c.dispatchGen.Load()
 }
 
 type barrierState uint8
