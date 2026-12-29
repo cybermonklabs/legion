@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -383,6 +384,111 @@ func ownCIPullRequest(number int, head, headRef, baseRef string) mergewindow.Pul
 	return mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: headRef, BaseRef: baseRef,
 		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{"private-names"}, SuccessfulChecks: []string{"private-names"},
 		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
+}
+
+func TestOwnCILateDraftRuns(t *testing.T) {
+	t.Parallel()
+	const (
+		head     = "a835b906c371dc09916b3f6b4e1afe173a394d26"
+		number   = 15188
+		realRun  = 52336673749
+		draftRun = 52336976012
+	)
+	realCreated := time.Date(2026, 12, 28, 16, 26, 46, 0, time.UTC)
+	draftCreated := time.Date(2026, 12, 28, 16, 28, 27, 0, time.UTC)
+	run := func(id int64, attempt int, status, conclusion string, created time.Time) map[string]any {
+		return ownCIRunOf(id, attempt, head, "draft-run-test", status, conclusion, created, number)
+	}
+	addDraft := func(t *testing.T, w *ownCIWorld, id int64, editJobs func(map[string]any)) map[string]any {
+		t.Helper()
+		var jobs map[string]any
+		path := "testdata/own-ci-run-52336976012/jobs-attempt-1.json"
+		if err := json.Unmarshal(mustRead(t, path), &jobs); err != nil {
+			t.Fatal(err)
+		}
+		listed := run(id, 1, "completed", "skipped", draftCreated)
+		if editJobs != nil {
+			editJobs(jobs)
+		}
+		w.finished(listed, jobs)
+		return listed
+	}
+	passed := mergebot.OwnCI{State: mergebot.OwnCIPassed, Run: realRun}
+	draftOnly := mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: draftRun, Why: "no_ci_job"}
+	for _, row := range []struct {
+		name, status, conclusion string
+		attempt                  int
+		olderPass, secondDraft   bool
+		checkCache               bool
+		editDraftJobs            func(map[string]any)
+		want                     mergebot.OwnCI
+	}{
+		{name: "draft_after_green_rerun", status: "completed", conclusion: "success", attempt: 2, checkCache: true, want: passed},
+		{name: "draft_after_red", status: "completed", conclusion: "failure", attempt: 1, olderPass: true,
+			want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: realRun, Why: "no_timeout"}},
+		{name: "draft_after_cancelled", status: "completed", conclusion: "cancelled", attempt: 1, olderPass: true,
+			want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: realRun, Why: "cancelled"}},
+		{name: "draft_after_running", status: "in_progress", attempt: 2, olderPass: true,
+			want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: realRun, Why: "unfinished"}},
+		{name: "draft_only", want: draftOnly},
+		{name: "two_drafts_after_green", status: "completed", conclusion: "success", attempt: 2, secondDraft: true, want: passed},
+		{name: "skipped_run_with_no_jobs", olderPass: true, want: draftOnly, editDraftJobs: func(jobs map[string]any) {
+			jobs["total_count"], jobs["jobs"] = 0, []any{}
+		}},
+		{name: "skipped_ci_job", olderPass: true, want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: draftRun, Why: "skipped"},
+			editDraftJobs: func(jobs map[string]any) {
+				jobs["jobs"].([]any)[0].(map[string]any)["name"] = mergebot.CICheck
+			}},
+		{name: "skipped_run_with_a_job_that_ran", olderPass: true, want: draftOnly, editDraftJobs: func(jobs map[string]any) {
+			listed := jobs["jobs"].([]any)
+			finished := maps.Clone(listed[0].(map[string]any))
+			finished["name"], finished["conclusion"] = "a second job", "success"
+			jobs["total_count"], jobs["jobs"] = 2, append(listed, finished)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newOwnCIWorld()
+			if row.olderPass {
+				w.finished(run(realRun-1, 1, "completed", "success", realCreated.Add(-time.Minute)), ciJobs(1, head, "success", 161869143537, passedSteps...))
+			}
+			if row.status == "completed" {
+				check, steps := int64(161874226933), passedSteps
+				switch row.conclusion {
+				case "failure":
+					check, steps = 161848033409, onlyBuildFailed
+					w.annotations[check] = []any{}
+				case "cancelled":
+					check, steps = 161869143538, nil
+				}
+				w.finished(run(realRun, row.attempt, row.status, row.conclusion, realCreated), ciJobs(row.attempt, head, row.conclusion, check, steps...))
+			} else if row.status == "in_progress" {
+				w.runs = append(w.runs, run(realRun, row.attempt, row.status, "", realCreated))
+			}
+			draft := addDraft(t, w, draftRun, row.editDraftJobs)
+			if row.secondDraft {
+				addDraft(t, w, draftRun+1, nil)
+			}
+
+			reads := ownCIReads(t, w)
+			read := func() mergebot.OwnCI { return reads.OwnCI(t.Context(), ownCIRepo, number, head, "main") }
+			if got := read(); got != row.want {
+				t.Fatalf("OwnCI = %+v, want %+v", got, row.want)
+			}
+			if row.checkCache {
+				before := w.count("jobs")
+				if got := read(); got != passed || w.count("jobs") != before {
+					t.Fatalf("reread = %+v with %d more job requests, want the kept pass", got, w.count("jobs")-before)
+				}
+				w.mu.Lock()
+				w.runs = []map[string]any{draft}
+				w.mu.Unlock()
+				if got := read(); got != draftOnly {
+					t.Fatalf("after the real run left the listing, OwnCI = %+v, want %+v", got, draftOnly)
+				}
+			}
+		})
+	}
 }
 
 // TestMergeBotReadyCIStoppedAtItsLimit is c-timeout-ready's test of the bot (INFRA-7964's R16):
@@ -860,9 +966,149 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 	}
 }
 
+func TestMergeBotViewAsksGitHubForTheOwnCIOnceWhileItReadsTheResultsAgain(t *testing.T) {
+	t.Parallel()
+	w := newOwnCIWorld()
+	w.finished(ownCIRunOf(1001, 1, ownCIHead, ownCIHeadBranch, "completed", "success", ownCIStart, ownCINumber), ciJobs(1, ownCIHead, "success", 1008, passedSteps...))
+	created := w.runs[0]["created_at"]
+	delete(w.runs[0], "created_at")
+	pr := ownCIPullRequest(ownCINumber, ownCIHead, ownCIHeadBranch, "main")
+	pr.Rank.HasIssue, pr.Rank.IssueKey = true, "ACME-1"
+	resultsReads := 0
+	var failing []string
+	view := mergebot.View{Takes: new(mergebot.TakeCache), Bot: &mergebot.Bot{
+		Modes: mergebot.Modes{ownCIRepo: mergebot.ModePrint}, OwnCI: ownCIReads(t, w).OwnCI,
+		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+			resultsReads++
+			return mergebot.IssueResults{Read: true, DependsOnCI: true, Failing: failing}, nil
+		}}}
+	pass := func(what, revision string, take, unread bool, wantResults, wantRuns int) {
+		t.Helper()
+		got := view.WouldTake(t.Context(), mergewindow.Snapshot{Repo: ownCIRepo, DefaultBranch: "main", RequiredChecks: []string{"private-names"},
+			EventCIEvidence: true, PullRequests: []mergewindow.PullRequest{pr}, Bot: &mergewindow.BotFacts{Revisions: map[int]string{pr.Number: revision}}}, pr)
+		if got.Take != take || (got.Unread != "") != unread {
+			t.Fatalf("%s: WouldTake answered %+v; want take %t, unread %t", what, got, take, unread)
+		}
+		if runs := w.count("runs"); resultsReads != wantResults || runs != wantRuns {
+			t.Fatalf("%s: %d reads of the issue's results and %d of the head's runs at GitHub in all; want %d and %d", what, resultsReads, runs, wantResults, wantRuns)
+		}
+	}
+
+	pass("the own ci is unread", "1", false, true, 1, 1)
+	w.mu.Lock()
+	w.runs[0]["created_at"] = created
+	w.mu.Unlock()
+	pass("the own ci is read", "1", true, false, 2, 2)
+	pass("nothing moved", "1", true, false, 3, 2)
+	failing = []string{"c-build"}
+	pass("a check that rests on CI fails", "1", false, false, 4, 2)
+	failing = nil
+	pass("the check passes again", "1", true, false, 5, 2)
+	pass("the issue's revision moved", "2", true, false, 6, 3)
+}
+
 func ownCIReadiness(t *testing.T, reads mergebotgithub.Reads, pr mergewindow.PullRequest, required []string, results mergebot.IssueResults) mergebot.Readiness {
 	t.Helper()
 	fact := reads.OwnCI(t.Context(), ownCIRepo, pr.Number, pr.Head, pr.BaseRef)
 	results.CI = &fact
 	return mergebot.Ready(pr, mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free}, results, required, nil, "main", mergewindow.ApprovalCheck{})
+}
+
+// The bot's view keeps no WouldTake answer that rests on a ci stopped at its limit (R16,
+// dispatch://INFRA-7964/spec#b-r-timeout-ready). The take digest holds each check's name and
+// conclusion at the head, not its run or attempt, so ci stopped at its limit and a later attempt of
+// ci that failed for a test look the same to it: failure both times. When a later attempt of the
+// run fails, so that the fact no longer passes, the next pass must read the fact again and not take
+// the pull request. A view that keeps the first answer takes it on the stale fact. The control: an
+// answer that rests on ci's pass is kept, and the next pass reads no fact. In the event serving mode
+// the answer rests on CI, and the fact alone is kept and dropped by the same rule.
+func TestMergeBotViewKeepsNoTakeThatRestsOnCIStoppedAtItsLimit(t *testing.T) {
+	t.Parallel()
+	for _, event := range []bool{false, true} {
+		t.Run(fmt.Sprintf("event serving mode %t", event), func(t *testing.T) {
+			t.Parallel()
+			pr := ownCIPullRequest(ownCINumber, ownCIHead, ownCIHeadBranch, "main")
+			pr.Rank.HasIssue, pr.Rank.IssueKey = event, "ACME-1"
+			pr.FailedChecks = []string{mergebot.CICheck}
+			pr.CheckRuns = []mergewindow.CheckRun{{Name: mergebot.CICheck, Conclusion: "failure", Failed: true}}
+			snapshot := mergewindow.Snapshot{Repo: ownCIRepo, DefaultBranch: "main", RequiredChecks: []string{"private-names"}, EventCIEvidence: event,
+				PullRequests: []mergewindow.PullRequest{pr}, Bot: &mergewindow.BotFacts{Revisions: map[int]string{pr.Number: "revision-1"}}}
+			var mu sync.Mutex
+			fact := mergebot.OwnCI{State: mergebot.OwnCIStoppedAtLimit, Run: 1001}
+			reads := 0
+			bot := &mergebot.Bot{Modes: mergebot.Modes{ownCIRepo: mergebot.ModePrint},
+				OwnCI: func(context.Context, string, int, string, string) mergebot.OwnCI {
+					mu.Lock()
+					defer mu.Unlock()
+					reads++
+					return fact
+				},
+				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+					return mergebot.IssueResults{Read: true, DependsOnCI: event}, nil
+				}}
+			setFact := func(f mergebot.OwnCI) {
+				mu.Lock()
+				defer mu.Unlock()
+				fact = f
+			}
+			readCount := func() int {
+				mu.Lock()
+				defer mu.Unlock()
+				return reads
+			}
+			view := mergebot.View{Bot: bot, Takes: new(mergebot.TakeCache)}
+			if got := view.WouldTake(t.Context(), snapshot, pr); !got.Take || got.Unread != "" {
+				t.Fatalf("with ci stopped at its limit and ci not required, WouldTake answered %+v; want a take", got)
+			}
+			setFact(mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: 1001, Why: "failure"})
+			if got := view.WouldTake(t.Context(), snapshot, pr); got.Take || readCount() != 2 {
+				t.Fatalf("after a later attempt of ci failed, WouldTake answered %+v with %d reads of the fact; want no take, from a second read", got, readCount())
+			}
+
+			passed := pr
+			passed.FailedChecks, passed.PassedChecks = nil, append(slices.Clone(pr.PassedChecks), mergebot.CICheck)
+			passed.CheckRuns = []mergewindow.CheckRun{{Name: mergebot.CICheck, Conclusion: "success"}}
+			snapshot.PullRequests = []mergewindow.PullRequest{passed}
+			setFact(mergebot.OwnCI{State: mergebot.OwnCIPassed, Run: 1002})
+			if got := view.WouldTake(t.Context(), snapshot, passed); !got.Take || readCount() != 3 {
+				t.Fatalf("control: with ci passed, WouldTake answered %+v after %d reads of the fact; want a take from a third read", got, readCount())
+			}
+			if got := view.WouldTake(t.Context(), snapshot, passed); !got.Take || readCount() != 3 {
+				t.Fatalf("control: the next pass with nothing changed answered %+v after %d reads of the fact; want the kept take and no new read", got, readCount())
+			}
+		})
+	}
+}
+
+// The same rule with the GitHub reader's own answer to a second attempt of the run: the reader keys
+// its kept facts on run, attempt and conclusion, and a timeout of a rerun is unread ("rerun"). The
+// view must read that answer and not take the pull request on the first attempt's stop.
+func TestMergeBotViewReadsARerunOfCIStoppedAtItsLimitAgain(t *testing.T) {
+	t.Parallel()
+	pr := ownCIPullRequest(ownCINumber, ownCIHead, ownCIHeadBranch, "main")
+	pr.FailedChecks = []string{mergebot.CICheck}
+	pr.CheckRuns = []mergewindow.CheckRun{{Name: mergebot.CICheck, Conclusion: "failure", Failed: true}}
+	snapshot := mergewindow.Snapshot{Repo: ownCIRepo, DefaultBranch: "main", RequiredChecks: []string{"private-names"},
+		PullRequests: []mergewindow.PullRequest{pr}, Bot: &mergewindow.BotFacts{Revisions: map[int]string{pr.Number: "revision-1"}}}
+	var mu sync.Mutex
+	fact := mergebot.OwnCI{State: mergebot.OwnCIStoppedAtLimit, Run: 1001}
+	bot := &mergebot.Bot{Modes: mergebot.Modes{ownCIRepo: mergebot.ModePrint},
+		OwnCI: func(context.Context, string, int, string, string) mergebot.OwnCI {
+			mu.Lock()
+			defer mu.Unlock()
+			return fact
+		},
+		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+			return mergebot.IssueResults{Read: true}, nil
+		}}
+	view := mergebot.View{Bot: bot, Takes: new(mergebot.TakeCache)}
+	if got := view.WouldTake(t.Context(), snapshot, pr); !got.Take {
+		t.Fatalf("with ci stopped at its limit and ci not required, WouldTake answered %+v; want a take", got)
+	}
+	mu.Lock()
+	fact = mergebot.OwnCI{State: mergebot.OwnCIUnread, Run: 1001, Why: "rerun"}
+	mu.Unlock()
+	if got := view.WouldTake(t.Context(), snapshot, pr); got.Take || got.Unread == "" {
+		t.Fatalf("after a rerun's timeout at the same head, WouldTake answered %+v; want unread and no take", got)
+	}
 }

@@ -55,6 +55,32 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_POD_VIEW_PROJECT": podViewProject, "DISPATCH_POD_VIEW_DISK_VOLUME": `work"}`}, "not a Kubernetes volume name")
 		refusedWith(t, map[string]string{"DISPATCH_POD_VIEW_DISK_VOLUME": "work"}, "DISPATCH_POD_VIEW_DISK_VOLUME: read only beside the pod view's project")
 	},
+	"DISPATCH_POD_VIEW_GUEST_DISK_USED": func(t *testing.T) {
+		boot := resolveWith(t, map[string]string{"DISPATCH_POD_VIEW_PROJECT": podViewProject, "DISPATCH_POD_VIEW_DISK_VOLUME": "work",
+			"DISPATCH_POD_VIEW_GUEST_DISK_USED": " example:guest_used "})
+		if boot.PodView.GuestDiskUsed != "example:guest_used" {
+			t.Errorf("DISPATCH_POD_VIEW_GUEST_DISK_USED: distribution = %q, want the trimmed name", boot.PodView.GuestDiskUsed)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_POD_VIEW_PROJECT": podViewProject, "DISPATCH_POD_VIEW_DISK_VOLUME": "work",
+			"DISPATCH_POD_VIEW_GUEST_DISK_USED": "used[5m]"}, "not a Prometheus metric name")
+		refusedWith(t, map[string]string{"DISPATCH_POD_VIEW_PROJECT": podViewProject, "DISPATCH_POD_VIEW_GUEST_DISK_USED": "example_guest_used"},
+			"DISPATCH_POD_VIEW_GUEST_DISK_USED: read only beside the disk volume")
+		refusedWith(t, map[string]string{"DISPATCH_POD_VIEW_GUEST_DISK_USED": "example_guest_used"}, "DISPATCH_POD_VIEW_GUEST_DISK_USED: read only beside the pod view's project")
+	},
+	"DISPATCH_POD_VIEW_GUEST_DISK_TOTAL": func(t *testing.T) {
+		boot := resolveWith(t, map[string]string{"DISPATCH_POD_VIEW_PROJECT": podViewProject, "DISPATCH_POD_VIEW_DISK_VOLUME": "work",
+			"DISPATCH_POD_VIEW_GUEST_DISK_USED": "example:guest_used", "DISPATCH_POD_VIEW_GUEST_DISK_TOTAL": " example:guest_total "})
+		if boot.PodView.GuestDiskTotal != "example:guest_total" {
+			t.Errorf("DISPATCH_POD_VIEW_GUEST_DISK_TOTAL: distribution = %q, want the trimmed name", boot.PodView.GuestDiskTotal)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_POD_VIEW_PROJECT": podViewProject, "DISPATCH_POD_VIEW_DISK_VOLUME": "work",
+			"DISPATCH_POD_VIEW_GUEST_DISK_TOTAL": `total{pod_name=~".*"}`}, "not a Prometheus metric name")
+		refusedWith(t, map[string]string{"DISPATCH_POD_VIEW_PROJECT": podViewProject, "DISPATCH_POD_VIEW_GUEST_DISK_TOTAL": "example_guest_total"},
+			"DISPATCH_POD_VIEW_GUEST_DISK_TOTAL: read only beside the disk volume")
+		refusedWith(t, map[string]string{"DISPATCH_POD_VIEW_PROJECT": podViewProject, "DISPATCH_POD_VIEW_DISK_VOLUME": "work",
+			"DISPATCH_POD_VIEW_GUEST_DISK_TOTAL": "example_guest_total"}, "DISPATCH_POD_VIEW_GUEST_DISK_TOTAL: read only beside the guest's used bytes")
+		refusedWith(t, map[string]string{"DISPATCH_POD_VIEW_GUEST_DISK_TOTAL": "example_guest_total"}, "DISPATCH_POD_VIEW_GUEST_DISK_TOTAL: read only beside the pod view's project")
+	},
 	"DISPATCH_POD_VIEW_SPEND_TABLE": func(t *testing.T) {
 		boot := resolveWith(t, map[string]string{"DISPATCH_POD_VIEW_PROJECT": podViewProject, "DISPATCH_POD_VIEW_SPEND_TABLE": "example-project.spend.why_v"})
 		if boot.PodView.SpendTable != "example-project.spend.why_v" {

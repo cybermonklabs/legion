@@ -12,8 +12,7 @@ body: |-
 
   The listener reads a repeated send's stored copy by its sequence too, so a repeat whose copy left
   the stream no longer searches it. A repeat whose kept copy the server holds and cannot read is no
-  longer kept a second time where a later message is kept, and such a message no longer counts as one
-  `stream_removed`.
+  longer kept a second time where a later message is kept.
 time: 2026-12-27T23:30:00Z
 custom:
   Issue: INFRA-7052

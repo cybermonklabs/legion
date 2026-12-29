@@ -212,13 +212,16 @@ func (l *Loop) sessionStore(ctx context.Context, conv store.AgentConversation) (
 		if err != nil {
 			return answer.Store{}, "", fmt.Errorf("read the session row of %s: %w", conv.Session, err)
 		}
-		path, found, err := ompsessions.FindByID(lookup, conn, conv.Session)
+		path, found, unlisted, err := ompsessions.FindByID(lookup, conn, conv.Session)
 		_ = conn.Close(context.Background())
 		switch {
 		case err != nil:
 			return answer.Store{}, "", fmt.Errorf("read the session row of %s: %w", conv.Session, err)
 		case !found:
 			return answer.Store{}, ReasonNoConversation, nil
+		case unlisted:
+			l.cfg.Log.Warn("answers: the id table leads to no file of the session, which was found by its name",
+				"session", conv.Session, "sessionFile", path)
 		}
 		return answer.Store{DSNFile: dsnFile, SessionFile: path}, "", nil
 	}
@@ -797,7 +800,7 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 	}
 	payload.Text = text.String()
 	summary := fmt.Sprintf("A question for the %s of %s from %s", q.Role, q.Issue, origin.Asker)
-	taken, err := l.cfg.Envoy.Publish(ctx, notify.RoleTopicPrefix+string(q.Token), summary, payload, record.AfterRefusals(answerDedupePrefix+q.ID, q.ForwardRefusals))
+	taken, err := l.cfg.Envoy.Publish(ctx, notify.RoleTopicPrefix+string(q.Token), summary, payload, record.AfterRefusals(record.AnswerKeyPrefix+q.ID, q.ForwardRefusals))
 	if errors.Is(err, notify.ErrPublishRefused) {
 		if noted := l.cfg.Store.NoteForwardRefusal(ctx, q.ID); noted != nil {
 			return fmt.Errorf("forward the question to %s: %w; counting the refusal did not confirm its commit: %w", q.Token, err, noted)

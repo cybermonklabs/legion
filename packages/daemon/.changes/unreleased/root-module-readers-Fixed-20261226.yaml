@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Resolve the Go module that owns an unchanged source directory when test builds and proof
+  runners use either a multi-module checkout or a repository-root module. Selected-release
+  builds retain their own module requirements, local replacements and command identities.
+custom:
+  Issue: INFRA-7486
