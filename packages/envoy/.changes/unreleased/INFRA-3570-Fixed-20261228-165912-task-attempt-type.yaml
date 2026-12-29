@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An issue's workflow read now gives each task attempt its type before and after its launches. A launch reads
+  the type its binding recorded, else its task's type, and the attempt reads its latest launch's type, else its
+  task's type. Before, an attempt whose launch sent no type, such as a task with a type and no repository role
+  type, read with an empty type on the attempt and on its launches.
+time: 2026-12-28T16:59:12Z
+custom:
+  Issue: INFRA-3570
