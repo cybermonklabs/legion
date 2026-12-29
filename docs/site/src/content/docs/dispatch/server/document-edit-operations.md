@@ -16,3 +16,22 @@ Keep the weight of an element that costs more memory than an inline node above o
 An emptied list, list item or quote that no operation names needs no separate guard once its contents are covered, because only its wrapper attributes remain.
 Where an attribute declares the block types that it may point at, the server checks the target of each pointer that a structured write adds: this write, or the last settled version of another document, must hold the block, its type must be one that the attribute allows, and it must stand where the pointer may reach.
 It does not check a browser edit, so a stored document can hold a pointer that breaks these rules, and a reader must test the target's type.
+
+## Incremental block rendering
+
+A resident room renders changed top-level blocks against the document's footnote-label set and remaining table-span budget.
+Changing list markers can also render kept lists whose marker changes.
+Moving a leading U+FEFF into or out of the first position renders that block again.
+Changing a footnote definition's text, adding or removing a definition that repeats an existing label in the same spelling, and deleting a table that charged span cells do not require a whole render.
+
+The layout records definition labels in two forms: the node's label and the exact spelling of its rendered definition.
+A label added to or removed from either set requires a whole render.
+Two spellings that the parser folds to one label make the layout nonincremental.
+
+The layout checks verbatim writers against a parse of their own rendering at their document position, with the document's source-spelled labels and the next nonempty block.
+A writer is flagged when that parse refuses, does not read the block back as written, or changes the following block's reading.
+An edit that changes the following block checks the predecessor again.
+Unclosed first front matter and later front-matter nodes cannot pass this block-local check.
+A browser splice records these flags; an agent splice declines a document holding one.
+The flags are not a read-back admission: an unmarked block can still contain syntax that the whole parser refuses.
+The existing whole-document write and stored-version verdicts remain authoritative.

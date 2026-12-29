@@ -1,11 +1,6 @@
 package pmdoc
 
-import (
-	"errors"
-
-	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/yuin/goldmark/ast"
-)
+import "errors"
 
 type blockMeasure struct {
 	weight, nodes, padding int
@@ -21,32 +16,12 @@ func blockReadingBudget() *WriteBudget {
 }
 
 func readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, blockMeasure) {
-	if markdown == "" {
-		return nil, blockMeasure{counted: true}
-	}
-	if first {
-		markdown, _ = text.WithoutLeadingMark(markdown)
-	}
-	source := nulAsReplacement(markdown)
-	full := source
 	budget := blockReadingBudget()
-	if standIns != "" {
-		rest := 0
-		if first {
-			_, rest, _ = parseFrontmatterBlock([]byte(source + standIns))
-		}
-		if len(source) > rest {
-			full = source + standIns
-			budget.elements.standIn = len(source) - rest
-		}
+	nodes, _, _, noBlock, err := readBlockAtItsPlaceBudget(markdown, first, standIns, budget)
+	measure := blockMeasure{
+		nodes: budget.elements.nodes, padding: budget.cells, read: err,
+		paddingRefused: errors.Is(err, ErrTablePadding),
 	}
-	var starts []int
-	noBlock := false
-	doc, err := parseMarkdown(blockReader, full, fromStart, keepLeadingMark, first, "", budget, func(doc *Node, root ast.Node, _ []byte, rest int, _ markdownOffsets) {
-		starts = sourceStarts(doc, root, rest)
-		noBlock = root.FirstChild() == nil && rest == 0
-	})
-	measure := blockMeasure{nodes: budget.elements.nodes, padding: budget.cells, read: err, paddingRefused: errors.Is(err, ErrTablePadding)}
 	if err != nil {
 		return nil, measure
 	}
@@ -55,7 +30,7 @@ func readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, 
 	if noBlock {
 		return nil, measure
 	}
-	return nodesBefore(doc.Children, starts, len(source)), measure
+	return nodes, measure
 }
 
 func blockPaddingCounts(block *Node) (spanless, written int) {

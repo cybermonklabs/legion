@@ -208,7 +208,7 @@ func (l *Layout) TasksRecorded() (TaskProgress, bool) {
 // Measure returns the parser counts of the rendering, using measured blocks where they decide.
 func (l *Layout) Measure(markdown string) (weight, nodes, padding int, size DocumentSize) {
 	if !l.BlocksMeasured() || !l.blocksReadAlone() || l.measurements().totals.uncounted != 0 {
-		return 0, 0, 0, MeasureDocument(markdown)
+		return measureMarkdown(markdown)
 	}
 	totals := l.measurements().totals
 	weight, nodes, padding = int(totals.weight), int(totals.nodes), int(totals.padding)

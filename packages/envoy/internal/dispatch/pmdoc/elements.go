@@ -211,22 +211,29 @@ func (s DocumentSize) TooLong() bool { return s.Bytes > MaxDocumentBytes }
 func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDocumentElements }
 
 func MeasureDocument(markdown string) DocumentSize {
-	size := DocumentSize{Bytes: len(markdown)}
+	_, _, _, size := measureMarkdown(markdown)
+	return size
+}
+
+func measureMarkdown(markdown string) (weight, nodes, padding int, size DocumentSize) {
+	size.Bytes = len(markdown)
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	source := []byte(unmarked)
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
-	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, NewWriteBudget(), 0)
+	budget := NewWriteBudget()
+	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, budget, 0)
+	nodes, padding = budget.elements.nodes, budget.cells
 	if err != nil || count.passed() {
-		return size
+		return 0, nodes, padding, size
 	}
 	if refused, _ := pc.Get(tablePaddingErrorKey).(error); refused != nil {
-		return size
+		return 0, nodes, padding, size
 	}
 	for node := root; node != nil; node = nextInTree(root, node) {
-		size.Elements += nodeWeight(node, source[rest:])
+		weight += nodeWeight(node, source[rest:])
 	}
-	size.Counted = true
-	return size
+	size.Elements, size.Counted = weight, true
+	return weight, nodes, padding, size
 }
 
 func (p *parseCount) weigh(root ast.Node, source []byte) {

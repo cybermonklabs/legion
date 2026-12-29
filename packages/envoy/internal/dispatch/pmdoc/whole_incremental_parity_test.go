@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"maps"
-	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
@@ -25,7 +24,7 @@ var (
 type parityOp struct {
 	kind, quote, with, block, retype string
 	occurrence *int
-	heading, after, creatable bool
+	heading, after, creatable, mid bool
 	index int
 	attrs map[string]any
 }
@@ -42,6 +41,8 @@ type parityAnswer struct {
 
 type parityCase struct {
 	name string
+	attrs Attrs
+	creatable bool
 	blocks []*Node
 	ops []parityOp
 }
@@ -327,12 +328,12 @@ func (s *incrementalParitySide) read(after *SparseDocument) func(int) (*Node, er
 
 type sparseParityValid struct { ValidSparseDocument; side *incrementalParitySide }
 func (v sparseParityValid) move(id string, target Range, after bool) (*SparseDocument, error) {
-	out, err := v.MoveBlock(id, target, after, nil)
+	out, err := v.MoveBlock(id, target, after)
 	if !errors.Is(err, ErrStandIn) { return out, err }
 	if err := v.side.fillAll(); err != nil { return nil, err }
 	valid, err := v.side.layout.ValidateSparseDocument(v.side.doc, "MoveBlock")
 	if err != nil { return nil, err }
-	return valid.MoveBlock(id, target, after, nil)
+	return valid.MoveBlock(id, target, after)
 }
 
 func parityToken(tree *Node) (string, error) {
@@ -363,15 +364,16 @@ func (c parityCase) run(t *testing.T, schema [2]BlockSchema) (written, spliced, 
 	defer wholeDoc.Destroy()
 	defer incrementalDoc.Destroy()
 	wholeFragment, incrementalFragment := wholeDoc.GetXmlFragment("prosemirror"), incrementalDoc.GetXmlFragment("prosemirror")
-	seed := &Node{Type: "doc", Children: c.blocks}
+	seed := &Node{Type: "doc", Attrs: c.attrs, Children: c.blocks}
 	for _, pair := range []struct{ doc *crdt.Doc; fragment *crdt.YXmlFragment }{{wholeDoc, wholeFragment}, {incrementalDoc, incrementalFragment}} {
 		if err := pair.doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, pair.fragment, seed) }); err != nil { t.Fatal(err) }
 	}
 	var heldMarkdown string
 	var heldOffsets []BlockOffset
 	var heldLayout *Layout
-	if err := Install(schema[0]); err != nil { t.Fatal(err) }
-	creatable := false
+	if err := Install(schema[boolInt(c.creatable)]); err != nil { t.Fatal(err) }
+	var pending *bool
+	creatable := c.creatable
 	for step, op := range c.ops {
 		if op.kind == "install" {
 			if err := Install(schema[boolInt(op.creatable)]); err != nil { t.Fatal(err) }
@@ -382,21 +384,32 @@ func (c parityCase) run(t *testing.T, schema [2]BlockSchema) (written, spliced, 
 			if err := Install(schema[boolInt(!op.creatable)]); err != nil { t.Fatal(err) }
 			other, err := Render(before)
 			if err != nil || other == old { t.Fatalf("install did not respell generated minutes: %v", err) }
-			if err := Install(schema[boolInt(op.creatable)]); err != nil { t.Fatal(err) }
-			creatable = op.creatable
+			if op.mid {
+				target := op.creatable
+				pending = &target
+				if err := Install(schema[boolInt(creatable)]); err != nil { t.Fatal(err) }
+			} else {
+				creatable = op.creatable
+				if err := Install(schema[boolInt(creatable)]); err != nil { t.Fatal(err) }
+			}
 			installs++
 			continue
 		}
 		if err := Install(schema[boolInt(creatable)]); err != nil { t.Fatal(err) }
 		mintPrefix := fmt.Sprintf("case-%s-step-%d", c.name, step)
 		mint := func() func() string { count := 0; return func() string { count++; return fmt.Sprintf("%s-%d", mintPrefix, count) } }
+		mid := func() {}
+		if pending != nil {
+			target := *pending
+			mid = func() { if err := Install(schema[boolInt(target)]); err != nil { t.Fatal(err) } }
+		}
 		var want, got parityAnswer
 		var wholeAfter *Node
-		SetBlockIDGenerator(mint())
-		if err := wholeDoc.TransactE(func(txn *crdt.Transaction) error {
+		if err := paritySchemaTransaction(wholeDoc, &want, mint, mid, func(txn *crdt.Transaction, check func() bool) error {
 			before, err := ReadInTransaction(txn, wholeFragment)
 			if err != nil { want.refusal = parityError(err); return nil }
 			out, err := parityApply(&wholeParitySide{before}, op, &want)
+			if check() { return nil }
 			if err != nil { want.refusal = parityError(err); return nil }
 			wholeAfter, err = out.Whole()
 			if err != nil { want.refusal = parityError(err); return nil }
@@ -415,8 +428,8 @@ func (c parityCase) run(t *testing.T, schema [2]BlockSchema) (written, spliced, 
 			parityLayoutOf(markdown, offsets, layout, &want)
 			return nil
 		}); err != nil { t.Fatal(err) }
-		SetBlockIDGenerator(mint())
-		if err := incrementalDoc.TransactE(func(txn *crdt.Transaction) error {
+		if err := Install(schema[boolInt(creatable)]); err != nil { t.Fatal(err) }
+		if err := paritySchemaTransaction(incrementalDoc, &got, mint, mid, func(txn *crdt.Transaction, check func() bool) error {
 			if heldLayout == nil || heldLayout.Schema() != ServedSchema() {
 				before, err := ReadInTransaction(txn, incrementalFragment)
 				if err != nil { got.refusal = parityError(err); return nil }
@@ -425,6 +438,7 @@ func (c parityCase) run(t *testing.T, schema [2]BlockSchema) (written, spliced, 
 			side := &incrementalParitySide{txn: txn, fragment: incrementalFragment, layout: heldLayout, markdown: heldMarkdown, offsets: heldOffsets}
 			if err := side.begin(); err != nil { got.refusal = parityError(err); return nil }
 			out, err := parityApply(side, op, &got)
+			if check() { return nil }
 			if err != nil { got.refusal = parityError(err); return nil }
 			runs, _ := out.Runs(len(side.elements))
 			markdown, offsets, layout, ok, _, _ := side.layout.AgentSplice(side.markdown, side.offsets, runs, side.read(out))
@@ -463,6 +477,7 @@ func (c parityCase) run(t *testing.T, schema [2]BlockSchema) (written, spliced, 
 			if fromBlocks { decided++ }
 			return nil
 		}); err != nil { t.Fatal(err) }
+		if pending != nil { creatable, pending = *pending, nil }
 		if got.refusal != "" || got.verdict != "" {
 			if !reflect.DeepEqual(want, got) { t.Fatalf("%s step %d %s: whole %+v, incremental %+v", c.name, step, op.kind, want, got) }
 			continue
@@ -502,79 +517,6 @@ func paritySchemas(t *testing.T) [2]BlockSchema {
 	return schemas
 }
 
-func parityDocument(rng *rand.Rand) (*Node, error) {
-	pieces := []string{":::plan_task{#task}\nWork.\n:::"}
-	for index := range 3 + rng.IntN(9) {
-		switch rng.IntN(12) {
-		case 0: pieces = append(pieces, fmt.Sprintf("Ship it %d.&#32;", index))
-		case 1: pieces = append(pieces, fmt.Sprintf("Plain %d with **strong** and _emphasis_ and [link](https://example.com) and `code`.", index))
-		case 2: pieces = append(pieces, fmt.Sprintf("## Heading %d", index))
-		case 3: pieces = append(pieces, fmt.Sprintf(":::callout{#callout%d kind=\"note\" title=\"Note\"}\nBody %d.\n:::", index, index))
-		case 4: pieces = append(pieces, fmt.Sprintf("- one %d\n- two %d", index, index))
-		case 5: pieces = append(pieces, fmt.Sprintf("* loose %d\n\n* spread %d", index, index))
-		case 6: pieces = append(pieces, fmt.Sprintf("1. first %d\n2. second %d", index, index))
-		case 7: pieces = append(pieces, fmt.Sprintf("- [ ] open %d\n- [x] done %d", index, index))
-		case 8: pieces = append(pieces, fmt.Sprintf("+ item %d\n\n  more %d\n\n+ other %d", index, index, index))
-		case 9: pieces = append(pieces, fmt.Sprintf("| head %d | col |\n| --- | --- |\n| x%d | y%d |\n| z%d | w%d |", index, index, index, index, index))
-		case 10: pieces = append(pieces, fmt.Sprintf("Text[^a] here %d.", index), fmt.Sprintf("[^a]: Note %d.", index))
-		default: pieces = append(pieces, fmt.Sprintf("Words %d as they stand.", index))
-		}
-	}
-	tree, err := ParseRendering(strings.Join(pieces, "\n\n") + "\n")
-	if err != nil { return nil, err }
-	tree.Children[0].Attrs.Block["size"] = float64(30)
-	EnsureBlockIDs(tree)
-	return tree, nil
-}
-
-type parityFacts struct { texts, headings, markers, tops, items, typed, tables []string }
-func parityFactsOf(tree *Node) parityFacts {
-	var facts parityFacts
-	for _, block := range tree.Children {
-		if block.Type != "plan_task" && block.ID() != "" { facts.tops = append(facts.tops, block.ID()) }
-		if IsTypedBlock(block.Type) && block.Type != "plan_task" { facts.typed = append(facts.typed, block.ID()) }
-		if block.Type == "table" { facts.tables = append(facts.tables, block.ID()) }
-	}
-	Walk(tree, func(node *Node) bool {
-		if node.Type == "list_item" { facts.items = append(facts.items, node.ID()) }
-		if !isTextblock(node.Type) { return true }
-		if text := TextContent(node); text != "" {
-			facts.texts = append(facts.texts, text)
-			if node.Type == "heading" { facts.headings = append(facts.headings, text) }
-		}
-		return true
-	})
-	return facts
-}
-func parityPick(rng *rand.Rand, values []string) string { return values[rng.IntN(len(values))] }
-func (facts parityFacts) operation(rng *rand.Rand, kind string) (parityOp, bool) {
-	op := parityOp{kind: kind, after: rng.IntN(2) == 0}
-	if len(facts.texts) == 0 || len(facts.tops) == 0 { return op, false }
-	switch kind {
-	case "replace", "insert", "delete_text", "move":
-		op.quote = parityPick(rng, facts.texts)
-		if rng.IntN(3) == 0 { op.quote = strings.TrimRight(op.quote, " ") + "\n" }
-		if len(facts.headings) > 0 && kind != "replace" && kind != "delete_text" && rng.IntN(4) == 0 { op.quote, op.heading = parityPick(rng, facts.headings), true }
-		if rng.IntN(2) == 0 { occurrence := rng.IntN(3); op.occurrence = &occurrence }
-	}
-	switch kind {
-	case "replace": op.with = parityPick(rng, []string{"Shipped", "**bold** words", "`code`", "[link](https://example.com/x)", "_emphasis_", "two words"})
-	case "insert": op.with = parityPick(rng, []string{"## New heading", "New paragraph.", "- new item", "| a | b |\n| --- | --- |\n| 1 | 2 |", "[^a]: Added.", "> Quoted.", "Ship it.&#32;"})
-	case "insert_into":
-		if len(facts.typed) == 0 { return op, false }
-		op.block, op.with = parityPick(rng, facts.typed), "Inserted into."
-	case "delete_block", "retype":
-		op.block = parityPick(rng, facts.tops)
-		op.retype, op.attrs = "callout", map[string]any{"kind": "warning", "title": "Retyped"}
-	case "move":
-		op.block = parityPick(rng, slices.Concat(facts.tops, facts.items))
-	case "delete_row", "delete_column":
-		if len(facts.tables) == 0 { return op, false }
-		op.block, op.index = parityPick(rng, facts.tables), rng.IntN(3)
-	case "install": op.creatable = rng.IntN(2) == 0
-	}
-	return op, true
-}
 
 //nolint:paralleltest // It installs process-wide schemas and assigns deterministic block IDs.
 func TestTheIncrementalPathAnswersWhatTheWholePathAnswers(t *testing.T) {
@@ -582,23 +524,10 @@ func TestTheIncrementalPathAnswersWhatTheWholePathAnswers(t *testing.T) {
 	t.Cleanup(previous.install)
 	t.Cleanup(func() { SetBlockIDGenerator(nil) })
 	schemas := paritySchemas(t)
-	kinds := []string{"replace", "insert", "insert_into", "delete_block", "delete_text", "move", "retype", "delete_row", "delete_column", "install"}
 	var written, spliced, decided, installs int
 	for trial := range *parityCases {
-		rng := rand.New(rand.NewPCG(*paritySeed, uint64(trial)))
-		if err := Install(schemas[0]); err != nil { t.Fatal(err) }
-		count := 0
-		SetBlockIDGenerator(func() string { count++; return fmt.Sprintf("g-%d", count) })
-		tree, err := parityDocument(rng)
-		if err != nil { t.Fatal(err) }
-		facts := parityFactsOf(tree)
-		c := parityCase{name: fmt.Sprint(trial), blocks: tree.Children}
-		for step := range 1 + rng.IntN(6) {
-			kind := kinds[(trial+step)%len(kinds)]
-			op, ok := facts.operation(rng, kind)
-			if ok { c.ops = append(c.ops, op) }
-		}
-		if len(c.ops) > 0 && c.ops[len(c.ops)-1].kind == "install" { c.ops = append(c.ops, parityOp{kind: "replace", quote: "Work.", with: "Work done."}) }
+		c, err := generateParityCase(t, schemas, *paritySeed, trial)
+		if err != nil { t.Fatalf("generate case %d of seed %d: %v", trial, *paritySeed, err) }
 		t.Run(fmt.Sprintf("generated/%d", trial), func(t *testing.T) {
 			w, s, d, i := c.run(t, schemas)
 			written, spliced, decided, installs = written+w, spliced+s, decided+d, installs+i

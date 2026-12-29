@@ -179,11 +179,11 @@ func (l *Layout) blocksDecideWithLayout(next *Layout, before, after *Node, runs 
 			continue
 		}
 		if run.Edit != BlockKept {
-			for _, block := range after.Children[index : index+run.Blocks] {
+			for at, block := range after.Children[index : index+run.Blocks] {
 				if block == nil || block.unfilled() {
 					return false
 				}
-				if next == nil && VerbatimTextCause(block, index == 0) != "" {
+				if next == nil && VerbatimTextCause(block, index+at == 0) != "" {
 					return false
 				}
 				touchesLabels = touchesLabels || holdsFootnoteDefinition(block)
