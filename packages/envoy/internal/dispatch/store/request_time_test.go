@@ -259,11 +259,20 @@ func TestARequestCountsAPreSendBatchFailureOnce(t *testing.T) {
 			if got := requestTimingsOf(t, logged)[1]; got != row.calls {
 				t.Errorf("db_calls = %d, want %d for the opening, failed batch and any rollback", got, row.calls)
 			}
-			if got := database.Pool.Stat().AcquiredConns(); got != 0 {
-				t.Errorf("the failed batch retained %d pooled connections", got)
+			if row.close {
+				if got := database.Pool.Stat().AcquiredConns(); got != 0 {
+					t.Errorf("the failed batch retained %d pooled connections", got)
+				}
+				if after := snapshotBackendPID(t, database.Pool); after != before {
+					t.Errorf("the next read used backend %d, want the released backend %d", after, before)
+				}
+				return
 			}
-			if after := snapshotBackendPID(t, database.Pool); after != before {
-				t.Errorf("the next read used backend %d, want the released backend %d", after, before)
+			testwait.Eventually(t, "the pool to destroy the connection whose begin was queued and never sent", func() bool {
+				return database.Pool.Stat().AcquiredConns() == 0
+			})
+			if after := snapshotBackendPID(t, database.Pool); after == before {
+				t.Errorf("the next read used backend %d again, whose queued begin pgx never sent: want another", after)
 			}
 		})
 	}
