@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -59,6 +60,9 @@ func TestADumpTheCommandWritesIsOneTheRestoreLoads(t *testing.T) {
 		raw, err := os.ReadFile(path)
 		if bytes.Contains(raw, []byte(restoreTestSecret)) || bytes.Contains(raw, []byte(hex.EncodeToString([]byte(restoreTestSecret)))) {
 			t.Errorf("%s holds a seeded credential", path)
+		}
+		if filepath.Ext(path) == ".sql" && regexp.MustCompile(`(?m)OWNER TO|^(GRANT|REVOKE) `).Match(raw) {
+			t.Errorf("%s names a role of the source, which the restore's server need not have:\n%s", path, raw)
 		}
 		return err
 	}); err != nil {

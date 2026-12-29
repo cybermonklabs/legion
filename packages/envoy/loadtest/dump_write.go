@@ -144,7 +144,7 @@ func writeDump(ctx context.Context, dsn, dir string, snapshot time.Time, logger 
 		include = append(include, "--table=public."+table)
 	}
 	pgDump := func(part string, args ...string) error {
-		if err := source.run(ctx, logger, "pg_dump", append(args, "--snapshot="+exported, "--file="+filepath.Join(dir, part))...); err != nil {
+		if err := source.run(ctx, logger, "pg_dump", append(args, "--no-owner", "--no-privileges", "--snapshot="+exported, "--file="+filepath.Join(dir, part))...); err != nil {
 			return err
 		}
 		logger.Printf("wrote part %s", part)
