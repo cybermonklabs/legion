@@ -86,6 +86,7 @@ import {
   routeHasMargin,
   routeIsInbox,
   routeProjectOf,
+  threadsTabRoute,
   unknownToShell,
 } from "./features/refs/page-routes";
 import { RefPreviewHost } from "./features/refs/RefPreview";
@@ -684,10 +685,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             ? shellRightRailInset
             : "";
   const inboxFillsViewport = useInboxFillsViewport();
+  const phoneViewport = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
+  const threadsTab = !issueFrame && threadsTabRoute(location.pathname, location.search);
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
+    (threadsTab && !phoneViewport) ||
     (routeIsInbox(location.pathname) && inboxFillsViewport);
-  const inboxOnPhone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
+  const inboxOnPhone = phoneViewport && routeIsInbox(location.pathname);
   const [pageNavigation, setPageNavigation] = useState(0);
   const holdNavigation = useCallback(() => {
     setPageNavigation((count) => count + 1);
@@ -702,7 +706,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       : "px-5 pb-32"
     : fillsViewport
       ? pageInset
-      : `${pageInset} pb-32 xl:pb-6`;
+      : threadsTab
+        ? `${pageInset} pb-0`
+        : `${pageInset} pb-32 xl:pb-6`;
   const { pathname } = location;
   const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {
@@ -768,7 +774,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const [createOpen, setCreateOpen] = useState(false);
-  const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
+  const unknownRoute = unknownToShell(
+    location.pathname,
+    issuePageChoice === "outline",
+    location.search
+  );
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
   useKeymap("global", [
     {

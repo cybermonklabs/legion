@@ -3,10 +3,12 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func removedRestoreAsk(id, question string) string {
@@ -365,6 +368,120 @@ func TestAPersonsUnsettledBrowserDeletionOfAnAnsweredAskStaysThroughAnAgentsVers
 				t.Fatalf("the spec holds q-own again:\n%s", spec)
 			}
 		})
+	}
+}
+
+func TestARefusedWritesAnsweredAskRemovalsStandWhereTheBaseHeldThem(t *testing.T) {
+	t.Parallel()
+	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	agent := model.Actor{Kind: "session", ID: "session-refused-removal"}
+	edited := strings.Replace(head, "holds the corpus", "holds the whole corpus", 1)
+	for _, row := range []struct {
+		name         string
+		browser      bool
+		write        func(ctx context.Context, issue *restoreIssue) error
+		refused      bool
+		edit         bool
+		beforeMarker bool
+	}{
+		{
+			name: "a person's batch drop refused after its write", refused: true, edit: true, beforeMarker: true,
+			write: func(ctx context.Context, issue *restoreIssue) error {
+				_, err := issue.service.ApplyOps(ctx, issue.spec, []model.EditOp{{Op: "delete", Block: "q-own"}, insertRefusedAfterItsText}, alice, nil)
+				return err
+			},
+		},
+		{
+			name: "a person's upload drop refused after its write", refused: true, edit: true, beforeMarker: true,
+			write: func(ctx context.Context, issue *restoreIssue) error {
+				_, err := issue.service.ReplaceText(ctx, issue.spec, head+insertRefusedAfterItsText.Markdown, alice, nil)
+				return err
+			},
+		},
+		{
+			name: "an upload refused after deciding the room's removal", browser: true, refused: true,
+			write: func(ctx context.Context, issue *restoreIssue) error {
+				_, err := issue.service.ReplaceText(ctx, issue.spec, head+insertRefusedAfterItsText.Markdown, agent, nil)
+				return err
+			},
+		},
+		{
+			name: "an upload taken after deciding the room's removal", browser: true, beforeMarker: true,
+			write: func(ctx context.Context, issue *restoreIssue) error {
+				_, err := issue.service.ReplaceText(ctx, issue.spec, edited, agent, nil)
+				return err
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			issue := newRestoreIssue(t, head+removedRestoreAsk("q-own", "Which store holds the corpus?"))
+			ask := issue.answer(issue.spec, "q-own", "The database we run.")
+			if row.browser {
+				browserReplaceText(t, issue.service, issue.spec, head, alice)
+			}
+			var between time.Time
+			if err := joinedWrite(issue.service, func(ctx context.Context) error {
+				err := row.write(ctx, issue)
+				if refused := errors.As(err, new(*ErrInvalidCICheck)); refused != row.refused || !refused && err != nil {
+					t.Fatalf("the write answered %v, want the written tree's ci_check refusal %t", err, row.refused)
+				}
+				between = time.Now()
+				versionActor := agent
+				if row.edit {
+					if _, err := issue.service.ApplyOps(ctx, issue.spec, []model.EditOp{{Op: "replace", Find: "The store holds the corpus.", With: "The store holds the whole corpus."}}, alice, nil); err != nil {
+						return err
+					}
+					versionActor = alice
+				}
+				written, err := issue.service.SnapshotVersion(ctx, issue.spec, versionActor)
+				if err != nil {
+					return err
+				}
+				if !written.Wrote {
+					t.Fatal("the write's snapshot wrote no version, so no removal is stated")
+				}
+				tx, _ := txFromContext(ctx)
+				return causeInWritePhase(ctx, tx, written.Blocks, graphstore.NoEvent)
+			}); err != nil {
+				t.Fatalf("the write: %v", err)
+			}
+			held := heldRemovalsOf(t, issue, ask)
+			if len(held) != 1 || !held[0].Asserted || held[0].ToID != "alice" || held[0].At.Before(between) != row.beforeMarker {
+				t.Errorf("the ask %s holds the removals %+v, want one asserted to alice decided before %s %t", ask, held, between, row.beforeMarker)
+			}
+		})
+	}
+}
+
+func TestAnUploadRefusedAtItsRecordHoldsNoRoomRemovalItDecided(t *testing.T) {
+	t.Parallel()
+	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
+	issue := newRestoreIssue(t, head+removedRestoreAsk("q-own", "Which store holds the corpus?"))
+	ask := issue.answer(issue.spec, "q-own", "The database we run.")
+	browserReplaceText(t, issue.service, issue.spec, head, model.Actor{Kind: "user", ID: "alice"})
+	failed := false
+	issue.service.OnWriteSchemaCheckForTest(func() {
+		if !failed {
+			failed = true
+			issue.service.failRoom(issue.spec, errors.New("test: the room fails between the upload's step and its record"))
+		}
+	})
+	testcleanup.Add(t, func() { issue.service.OnWriteSchemaCheckForTest(nil) })
+	ctx := context.Background()
+	tx, err := issue.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := issue.service.Join(ctx, tx)
+	defer ledger.Discard()
+	agent := model.Actor{Kind: "session", ID: "session-record-refusal"}
+	if _, err := issue.service.ReplaceText(joined, issue.spec, strings.Replace(head, "holds the corpus", "holds the whole corpus", 1), agent, nil); err == nil || !failed {
+		t.Fatalf("the upload whose room failed before its record answered %v (room failed %t), want it refused", err, failed)
+	}
+	if ledger.holdsRemoval(issue.spec, ask) {
+		t.Errorf("the upload refused at its record holds the room's removal of %s, want none", ask)
 	}
 }
 

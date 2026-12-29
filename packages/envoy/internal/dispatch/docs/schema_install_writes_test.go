@@ -111,39 +111,65 @@ func TestASeedsVersionQueuedAfterATighteningInstallKeepsTheSeedsStamp(t *testing
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestARebuildAcrossAWaitingTypesInstallStatesNoRemovalItsFirstRunStaged(t *testing.T) {
-	pmdoctest.UseBlockSchema(t, installedSchema(t))
-	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
-	issue := newRestoreIssue(t, head+removedRestoreAsk("q-gone", "Which store holds the corpus?"))
-	ask := issue.answer(issue.spec, "q-gone", "The database we run.")
-	reconcileBlockIndex(t, issue.service, "")
-	var waiting int
-	if err := issue.database.Pool.QueryRow(context.Background(), `
-		select count(*) from document_blocks where artifact_id = $1 and block_id = 'q-gone' and type = any($2::text[])
-	`, issue.spec, pmdoc.WaitingTypes()).Scan(&waiting); err != nil || waiting != 1 {
-		t.Fatalf("the spec's block index holds %d waiting blocks q-gone (%v), want the answered ask's block", waiting, err)
-	}
-	closeDocumentRoom(t, issue.service, issue.spec)
-	corruptStoredHistory(t, issue.database, issue.spec)
-	installed := false
-	issue.service.OnWriteSchemaCheckForTest(func() {
-		if !installed {
-			installed = true
-			if err := pmdoc.Install(pmdoctest.WaitingCopySchema("poll")); err != nil {
-				t.Errorf("install the schema in which poll and not ask waits: %v", err)
-			}
+	schema := installedSchema(t)
+	pmdoctest.UseBlockSchema(t, schema)
+	for _, install := range []bool{false, true} {
+		name := "no install"
+		if install {
+			name = "waiting types install"
 		}
-	})
-	testcleanup.Add(t, func() { issue.service.OnWriteSchemaCheckForTest(nil) })
-	markdown := head
-	if _, _, err := rebuildDocument(t, issue.service, issue.spec, &markdown); err != nil || !installed {
-		t.Fatalf("a rebuild an install overtook answered %v, installed %t; want it taken", err, installed)
-	}
-	held, err := graphstore.History(context.Background(), issue.database.Pool, graphstore.KindAsk, ask, graphstore.TupleRemovedBy)
-	if err != nil {
-		t.Fatalf("read the removals of the ask: %v", err)
-	}
-	if len(held) != 0 {
-		t.Errorf("the rebuild stated the removals %+v of an ask whose type no longer waits, want none", held)
+		t.Run(name, func(t *testing.T) {
+			if err := pmdoc.Install(schema); err != nil {
+				t.Fatal(err)
+			}
+			const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
+			issue := newRestoreIssue(t, head+removedRestoreAsk("q-gone", "Which store holds the corpus?"))
+			ask := issue.answer(issue.spec, "q-gone", "The database we run.")
+			reconcileBlockIndex(t, issue.service, "")
+			var waiting int
+			if err := issue.database.Pool.QueryRow(context.Background(), `
+				select count(*) from document_blocks where artifact_id = $1 and block_id = 'q-gone' and type = any($2::text[])
+			`, issue.spec, pmdoc.WaitingTypes()).Scan(&waiting); err != nil || waiting != 1 {
+				t.Fatalf("the spec's block index holds %d waiting blocks q-gone (%v), want the answered ask's block", waiting, err)
+			}
+			closeDocumentRoom(t, issue.service, issue.spec)
+			corruptStoredHistory(t, issue.database, issue.spec)
+			installed := false
+			issue.service.OnWriteSchemaCheckForTest(func() {
+				if install && !installed {
+					installed = true
+					if err := pmdoc.Install(pmdoctest.WaitingCopySchema("poll")); err != nil {
+						t.Errorf("install the schema in which poll and not ask waits: %v", err)
+					}
+				}
+			})
+			testcleanup.Add(t, func() { issue.service.OnWriteSchemaCheckForTest(nil) })
+			markdown := head
+			if err := joinedWrite(issue.service, func(ctx context.Context) error {
+				tx, _ := txFromContext(ctx)
+				_, written, err := issue.service.RebuildDocument(ctx, issue.spec, &markdown, model.Actor{Kind: "user", ID: "alice"}, nil)
+				if err != nil {
+					return err
+				}
+				if !written.Wrote {
+					t.Error("the rebuild wrote no replacement version")
+				}
+				return causeInWritePhase(ctx, tx, written.Blocks, graphstore.NoEvent)
+			}); err != nil || installed != install {
+				t.Fatalf("a rebuild an install overtook answered %v, installed %t; want it taken, install %t", err, installed, install)
+			}
+			held, err := graphstore.History(context.Background(), issue.database.Pool, graphstore.KindAsk, ask, graphstore.TupleRemovedBy)
+			if err != nil {
+				t.Fatalf("read the removals of the ask: %v", err)
+			}
+			if !install {
+				if len(held) != 1 || !held[0].Asserted || held[0].ToKind != graphstore.KindPerson || held[0].ToID != "alice" {
+					t.Errorf("the no-install rebuild stated the removals %+v, want one asserted removal by alice", held)
+				}
+			} else if len(held) != 0 {
+				t.Errorf("the rebuild stated the removals %+v of an ask whose type no longer waits, want none", held)
+			}
+		})
 	}
 }
 
@@ -178,51 +204,73 @@ func TestAnEditATighteningInstallOvertakesAfterItsChangeAnswersTheEditsOwnRefusa
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestANamedVersionAcrossAWaitingTypesInstallJudgesTheRoomsRemovalsInItsStep(t *testing.T) {
-	pmdoctest.UseBlockSchema(t, installedSchema(t))
-	const question = "Which store holds the corpus?"
-	service, id := newResidentReadService(t, "Outside paragraph.\n\n:::ask{#q-gone urgency=\"med\" multiple=\"false\"}\n"+question+"\n:::\n")
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	peer := newRoomPeer(t, service, id, 1, alice, nil)
-	settleCurrentGeneration(t, service, id)
-	ask := blockAskOn(t, service, id, "q-gone")
-	answer, at := "The database we run.", time.Now().UTC()
-	change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{}, Text: &answer, At: at})
-	change.Who, change.At = alice, at
-	settleAskAs(t, service, id, "q-gone", ask.ID, alice, change)
-	reconcileBlockIndex(t, service, "")
-	var waiting int
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select count(*) from document_blocks where artifact_id = $1 and block_id = 'q-gone' and type = any($2::text[])
-	`, id, pmdoc.WaitingTypes()).Scan(&waiting); err != nil || waiting != 1 {
-		t.Fatalf("the document's block index holds %d waiting blocks q-gone (%v), want the answered ask's block", waiting, err)
-	}
-	peer.sync()
-	peer.send(func(tx *crdt.Transaction) { peer.fragment.Delete(tx, 1, 1) })
-	waitForLandedAppends(t, service, id)
-	steps := 0
-	service.OnWriteStepForTest(func(*Ledger) {
-		if steps++; steps == 1 {
-			if err := pmdoc.Install(pmdoctest.WaitingCopySchema("poll")); err != nil {
-				t.Errorf("install the schema in which poll and not ask waits: %v", err)
-			}
+	schema := installedSchema(t)
+	pmdoctest.UseBlockSchema(t, schema)
+	for _, install := range []bool{false, true} {
+		name := "no install"
+		if install {
+			name = "waiting types install"
 		}
-	})
-	testcleanup.Add(t, func() { service.OnWriteStepForTest(nil) })
-	if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
-		_, err := service.NamedVersion(ctx, id, "Named after the drop", reuseAgent)
-		return err
-	}); err != nil || steps == 0 {
-		t.Fatalf("a named version an install overtook answered %v after %d steps, want it taken", err, steps)
-	}
-	if stored := latestVersionMarkdown(t, service, id); strings.Contains(stored, question) {
-		t.Fatalf("the named version stored %q, want the person's drop of the ask's block", stored)
-	}
-	held, err := graphstore.History(context.Background(), service.store.Pool, graphstore.KindAsk, ask.ID, graphstore.TupleRemovedBy)
-	if err != nil {
-		t.Fatalf("read the removals of the ask: %v", err)
-	}
-	if len(held) != 0 {
-		t.Errorf("the named version stated the removals %+v of an ask whose type no longer waits, want none", held)
+		t.Run(name, func(t *testing.T) {
+			if err := pmdoc.Install(schema); err != nil {
+				t.Fatal(err)
+			}
+			const question = "Which store holds the corpus?"
+			service, id := newResidentReadService(t, "Outside paragraph.\n\n:::ask{#q-gone urgency=\"med\" multiple=\"false\"}\n"+question+"\n:::\n")
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			peer := newRoomPeer(t, service, id, 1, alice, nil)
+			settleCurrentGeneration(t, service, id)
+			ask := blockAskOn(t, service, id, "q-gone")
+			answer, at := "The database we run.", time.Now().UTC()
+			change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{}, Text: &answer, At: at})
+			change.Who, change.At = alice, at
+			settleAskAs(t, service, id, "q-gone", ask.ID, alice, change)
+			reconcileBlockIndex(t, service, "")
+			var waiting int
+			if err := service.store.Pool.QueryRow(context.Background(), `
+				select count(*) from document_blocks where artifact_id = $1 and block_id = 'q-gone' and type = any($2::text[])
+			`, id, pmdoc.WaitingTypes()).Scan(&waiting); err != nil || waiting != 1 {
+				t.Fatalf("the document's block index holds %d waiting blocks q-gone (%v), want the answered ask's block", waiting, err)
+			}
+			peer.sync()
+			peer.send(func(tx *crdt.Transaction) { peer.fragment.Delete(tx, 1, 1) })
+			waitForLandedAppends(t, service, id)
+			steps := 0
+			service.OnWriteStepForTest(func(*Ledger) {
+				if steps++; steps == 1 && install {
+					if err := pmdoc.Install(pmdoctest.WaitingCopySchema("poll")); err != nil {
+						t.Errorf("install the schema in which poll and not ask waits: %v", err)
+					}
+				}
+			})
+			testcleanup.Add(t, func() { service.OnWriteStepForTest(nil) })
+			if err := joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
+				written, err := service.NamedVersion(ctx, id, "Named after the drop", reuseAgent)
+				if err != nil {
+					return err
+				}
+				if !written.Wrote {
+					t.Error("the named version wrote no replacement version")
+				}
+				return causeInWritePhase(ctx, tx, written.Blocks, graphstore.NoEvent)
+			}); err != nil || steps == 0 {
+				t.Fatalf("a named version an install overtook answered %v after %d steps, want it taken", err, steps)
+			}
+			if stored := latestVersionMarkdown(t, service, id); strings.Contains(stored, question) {
+				t.Fatalf("the named version stored %q, want the person's drop of the ask's block", stored)
+			}
+			held, err := graphstore.History(context.Background(), service.store.Pool, graphstore.KindAsk, ask.ID, graphstore.TupleRemovedBy)
+			if err != nil {
+				t.Fatalf("read the removals of the ask: %v", err)
+			}
+			if !install {
+				if len(held) != 1 || !held[0].Asserted || held[0].ToKind != graphstore.KindPerson || held[0].ToID != "alice" {
+					t.Errorf("the no-install named version stated the removals %+v, want one asserted removal by alice", held)
+				}
+			} else if len(held) != 0 {
+				t.Errorf("the named version stated the removals %+v of an ask whose type no longer waits, want none", held)
+			}
+		})
 	}
 }
 
@@ -285,5 +333,75 @@ func TestAVersionStoresOnlyTheMetadataItsCheckedStepMade(t *testing.T) {
 	}
 	if declared != made.since || token == nil || renderer == nil || *token != *made.stamp.Token || *renderer != *made.stamp.Renderer {
 		t.Errorf("the version stored since %d, token %v, renderer %v, want checked since %d and stamp %+v", declared, token, renderer, made.since, made.stamp)
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnUploadTwoInstallsOvertakeHoldsNoRemovalItDecided(t *testing.T) {
+	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	agent := model.Actor{Kind: "session", ID: "session-overtaken-removal"}
+	for _, row := range []struct {
+		name    string
+		browser bool
+		actor   model.Actor
+		stated  bool
+	}{
+		{name: "a person's drop of the answered ask", actor: alice},
+		{name: "the room's removal of the answered ask", browser: true, actor: agent, stated: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			useCalloutKindUncreatable(t)
+			issue := newRestoreIssue(t, head+removedRestoreAsk("q-own", "Which store holds the corpus?"))
+			ask := issue.answer(issue.spec, "q-own", "The database we run.")
+			if row.browser {
+				browserReplaceText(t, issue.service, issue.spec, head, alice)
+			}
+			checks := 0
+			issue.service.OnWriteSchemaCheckForTest(func() {
+				checks++
+				switch checks {
+				case 1:
+					installRespellingSchema(t)
+				case 2:
+					if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+						t.Errorf("install the first schema again: %v", err)
+					}
+				}
+			})
+			testcleanup.Add(t, func() { issue.service.OnWriteSchemaCheckForTest(nil) })
+			var between time.Time
+			if err := joinedWrite(issue.service, func(ctx context.Context) error {
+				upload := strings.Replace(head, "holds the corpus", "holds the whole corpus", 1)
+				if _, err := issue.service.ReplaceText(ctx, issue.spec, upload, row.actor, nil); !errors.Is(err, ErrSchemaChangedDuringWrite) || checks != 2 {
+					t.Fatalf("the upload two installs overtook answered %v after %d checks, want %v after 2", err, checks, ErrSchemaChangedDuringWrite)
+				}
+				between = time.Now()
+				if _, err := issue.service.ApplyOps(ctx, issue.spec, []model.EditOp{{Op: "replace", Find: "The store holds the corpus.", With: "The store holds the whole corpus."}}, alice, nil); err != nil {
+					return err
+				}
+				written, err := issue.service.SnapshotVersion(ctx, issue.spec, alice)
+				if err != nil {
+					return err
+				}
+				if !written.Wrote {
+					t.Fatal("the write's snapshot wrote no version, so no removal is stated")
+				}
+				tx, _ := txFromContext(ctx)
+				return causeInWritePhase(ctx, tx, written.Blocks, graphstore.NoEvent)
+			}); err != nil {
+				t.Fatalf("the write: %v", err)
+			}
+			held := heldRemovalsOf(t, issue, ask)
+			if !row.stated {
+				if len(held) != 0 {
+					t.Errorf("the ask %s holds the removals %+v, want none: only the overtaken upload dropped it", ask, held)
+				}
+				return
+			}
+			if len(held) != 1 || !held[0].Asserted || held[0].ToID != "alice" || held[0].At.Before(between) {
+				t.Errorf("the ask %s holds the removals %+v, want one asserted to alice that the version decided after %s", ask, held, between)
+			}
+		})
 	}
 }
