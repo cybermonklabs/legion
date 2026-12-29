@@ -144,6 +144,14 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 	if err := sweepPassError(ctx, err); err != nil {
 		slog.Warn("dispatch: embeddings write counts sweep failed", "error", err)
 	}
+	if !sweepStopped(ctx) {
+		err := fillSearchVectorsPass(ctx, pool, searchVectorsPassTime, searchVectorsPassWAL)
+		if errors.Is(err, store.ErrSearchVectorsFillHeld) {
+			slog.Info("dispatch: the fill of the search vectors gave way; the next maintenance pass tries again", "error", err)
+		} else if err := sweepPassError(ctx, err); err != nil {
+			slog.Error("dispatch: the fill of the search vectors failed", "error", err)
+		}
+	}
 }
 
 func RunDeliveryResume(ctx context.Context, interval time.Duration, leases duty.Leases, settle func(context.Context) error) {

@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -263,7 +262,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 join `+searchAsOfVersionAt("issue", "i.key", "n.body, n.spec_artifact_id, n.spec_version", cut)+` on v.body = i.present_title
                 left join public.artifacts present_spec on present_spec.issue_key = i.key and present_spec.is_primary
                where v.spec_artifact_id is not distinct from present_spec.id
-                 and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)`, "limit $7") + `
+                 and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)`, "$7") + `
 ),
 ` + searchMeaningIssueProjection
 	askProject := searchAsOfAsksOfEveryProject
@@ -274,57 +273,85 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name`,
 		searchAsOfPostWindows("ask_part", cut, scope,
-			searchAsOfVisibleItem("ask", windowItemUUID+"::text", seen), `
+			searchAsOfVisibleItem("ask", windowItemUUIDOf("x")+"::text", seen), `
                 select jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)
                 from public.asks k
                 join `+searchAsOfVersionThen("ask", "k", cut)+`
                   on v.body = k.question || ' ' || ask_search_suffix(k.options, k.answer), q
                where k.id = `+windowItemUUID+` and `+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")+searchAsOfPostFilters("asks", "k", cut),
-			searchAsOfAskWindowProject(cut, scope), searchWindowLimit)) + `,
+			searchAsOfAskWindowProject(cut, scope), strconv.Itoa(searchWindowCandidates))) + `,
 ` + searchMeaningAskProjection
 	message := searchAsOfWalkedIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
 		searchAsOfPostWindows("message_block", cut, scope,
-			searchAsOfVisibleItem("message", windowItemUUID+"::text", seen), `
+			searchAsOfVisibleItem("message", windowItemUUIDOf("x")+"::text", seen), `
                 select jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)
                 from public.messages m
                 join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
                where m.id = `+windowItemUUID+` and m.deleted_at is null and m.created_at <= `+cut+`
                  `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
-			searchAsOfEntryIssueAtCut(cut), searchWindowLimit)) + `,
+			searchAsOfEntryIssueAtCut(cut), strconv.Itoa(searchWindowCandidates))) + `,
 ` + searchMeaningMessageProjection
 	arms := kinds | searchMeaningUnindexedKinds
 	return joinMeaningSearchArms(arms, [...]string{issue, "", "", ask, message}) +
 		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
 }
 
-func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, limit string) string {
-	project, filter := "null", ""
+const searchComparedDistance = "(x.embedding <=> $9::vector) + 0"
+
+func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, depth string) string {
+	project, walk, filter := "null", "", ""
 	if scope == meaningOneProject {
-		project = "$2"
+		project, walk = "$2", " and x.project_key = $2"
 	}
 	if windowFilter != "" {
-		filter = `
-           where ` + windowFilter
+		filter = " and " + windowFilter
 	}
-	return `(
+	tested := func(windows, limit string) string {
+		return `
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
           select e.id as window_id, e.covers, ` + item + ` as item, e.distance,
                  case when ` + visible + ` then (select ` + kept + check + `
                    limit 1) end as kept
-            from public.search_texts_nearest('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector) e` + filter + `
+            from (` + windows + `
+            ) e
+           where e.distance < 'NaN'
           offset 0
         ) tested
        where tested.kept is not null
-       ` + limit + `
+       limit ` + limit
+	}
+	return `(
+      with near as materialized (
+        select n.*, row_number() over (order by n.distance) as place from (` + tested(`
+              select x.id, x.covers, x.distance
+                from public.search_vectors_nearest('`+kind+`', $11, `+cut+`, `+project+`, $9::vector) x
+               where (select public.search_vectors_ready())`+filter+`
+              offset 0`, depth+"::bigint + 1") + `) n
+      ),
+      whole as materialized (
+        select public.search_vectors_ready() and not exists (
+          select from near kept_last join near past_it on past_it.distance = kept_last.distance
+           where kept_last.place = ` + depth + ` and past_it.place = ` + depth + `::bigint + 1) as holds
+      )
+      select near.window_id, near.covers, near.item, near.distance, near.kept
+        from near where near.place <= ` + depth + ` and (select whole.holds from whole)
+      union all
+      select compared.* from (` + tested(`
+              select x.id, x.covers, `+searchComparedDistance+` as distance
+                from embeddings x
+               where x.kind = '`+kind+`' and x.embedding is not null and x.model = $11 and x.embedded_at <= `+cut+walk+filter+`
+               order by `+searchComparedDistance+`
+              offset 0`, depth) + `) compared
+       where not (select whole.holds from whole)
     ) w`
 }
 
-func searchAsOfPostWindows(kind, cut string, scope meaningProjectScope, windowFilter, item, held, limit string) string {
+func searchAsOfPostWindows(kind, cut string, scope meaningProjectScope, windowFilter, item, held, depth string) string {
 	return searchAsOfWindows(kind, cut, windowItemUUID, scope, windowFilter, "true", "entry.kept", `
                   from (select (`+item+`
                  limit 1) as kept offset 0) entry, q
-                 where case when entry.kept is null then false else `+held+` end`, limit)
+                 where case when entry.kept is null then false else `+held+` end`, depth)
 }
 
 func searchAsOfWalkedIssues(arm, cut, columns, walk string) string {

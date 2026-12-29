@@ -213,7 +213,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 		label := c.label()
 		kinds := searchKindsAsked(searchMeaningUnindexedKinds)
 		cutWalksHold(t, database, raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
-		headReads, mainReads := cutReadsHold(t, sampler, live, main, label)
+		headReads, mainReads := cutReadsHold(t, sampler, live, main, label, "")
 		if c.every == 0 && !c.few {
 			cutControlReadsMainAsHead(t, sampler, main, mainReads, label)
 			cutControlReadsExtraScan(t, sampler, live, mainReads, label, false)
@@ -459,7 +459,11 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 			cutKeepsEventlessIssuePosts(t, arms, eventless, label)
 			cutControlEventlessIssue(t, database, scoped, arms, cut, label)
 		}
-		headReads, mainReads := cutReadsHold(t, sampler, scoped.live, scoped.main, label)
+		amongEquals := ""
+		if crossing {
+			amongEquals = "message"
+		}
+		headReads, mainReads := cutReadsHold(t, sampler, scoped.live, scoped.main, label, amongEquals)
 		if controls {
 			cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
 			cutControlReadsMainAsHead(t, sampler, scoped.main, mainReads, label)
@@ -487,7 +491,7 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 			if controls && statusFiltered {
 				cutControlReadsVersion(t, sampler, other.live, cut, caseLabel)
 			}
-			headReads, _ := cutReadsHold(t, sampler, other.live, other.main, caseLabel)
+			headReads, _ := cutReadsHold(t, sampler, other.live, other.main, caseLabel, "")
 			if statusFiltered {
 				cutReadsVersionHolds(t, headReads, "issue", caseLabel)
 			}
@@ -1726,8 +1730,8 @@ func cutKeepsEventlessIssuePosts(t *testing.T, arms map[string]cutWalkArm, row c
 func cutControlEventlessIssue(t *testing.T, database *store.Store, search cutSearch, arms map[string]cutWalkArm, cut asof.Cut, label string) {
 	t.Helper()
 	test := searchAsOfEntryIssueAtCut(cut.Literal())
-	if count := strings.Count(search.live.SQL, test); count != 2 {
-		t.Fatalf("%s: the head's statement holds %d of the post windows' test that the issue exists at the cut, want 2, one in the ask arm and one in the message arm: the control has nothing to plant on",
+	if count := strings.Count(search.live.SQL, test); count != 4 {
+		t.Fatalf("%s: the head's statement holds %d of the post windows' test that the issue exists at the cut, want 4, one in each comparison of the ask arm and of the message arm: the control has nothing to plant on",
 			label, count)
 	}
 	planted := search.live
@@ -1743,11 +1747,11 @@ func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch
 	planted := search.live
 	for _, of := range []struct{ kind, table, post string }{{"ask", "asks", "k"}, {"message", "messages", "m"}} {
 		filters := searchAsOfPostFilters(of.table, of.post, at)
-		if count := strings.Count(planted.SQL, filters); count != 1 {
-			t.Fatalf("%s: the head's statement holds %d of the %s arm's status and updated_since filters %q, want 1: the control has nothing to plant on",
+		if count := strings.Count(planted.SQL, filters); count != 2 {
+			t.Fatalf("%s: the head's statement holds %d of the %s arm's status and updated_since filters %q, want one in each comparison: the control has nothing to plant on",
 				label, count, of.kind, filters)
 		}
-		planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
+		planted.SQL = strings.ReplaceAll(planted.SQL, filters, "")
 	}
 	cutControlPostArms(t, database, search, arms, planted, label, func(kind string) string {
 		return "took the status and updated_since filters out of the " + kind + " arm"
@@ -1870,13 +1874,18 @@ func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 	return cutReadsSampler{database: database, inputsHeld: true}
 }
 
-func cutReadsHold(t *testing.T, sampler cutReadsSampler, live, main explaintest.Statement, label string) (headReads, mainReads map[string]cutReadsArm) {
+const cutReadsOfBothComparisons = 1.4
+
+func cutReadsHold(t *testing.T, sampler cutReadsSampler, live, main explaintest.Statement, label, amongEquals string) (headReads, mainReads map[string]cutReadsArm) {
 	t.Helper()
 	mainReads = sampler.armBlocks(t, main)
 	headReads = sampler.armBlocks(t, live)
 	problems := cutReadsCostProblems(t, headReads, mainReads, label)
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
-		if problem, found := problems[kind]; found {
+		arm := searchMeaningArmKinds[kind]
+		// A list that ends among equals is read from search_vectors and then from embeddings.
+		both := kind == amongEquals && headReads[arm].blocks > 0 && headReads[arm].blocks <= cutReadsOfBothComparisons*mainReads[arm].blocks
+		if problem, found := problems[kind]; found && !both {
 			t.Errorf("%s: %s", label, problem)
 		}
 	}
@@ -1952,7 +1961,7 @@ func cutControlReadsExtraScan(t *testing.T, sampler cutReadsSampler, head explai
 	planted := head
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 		window := "'" + searchMeaningArmKinds[kind] + "'"
-		walk := searchTextsNearest + "(" + window
+		walk := searchVectorsNearest + "(" + window
 		if count := strings.Count(planted.SQL, walk); count != 1 {
 			t.Fatalf("%s: the head's statement holds %d of the %s arm's comparison %q, want 1: the control has nothing to plant on", label, count, kind, walk)
 		}
@@ -1960,7 +1969,7 @@ func cutControlReadsExtraScan(t *testing.T, sampler cutReadsSampler, head explai
 		if n := scans(kind); n > 1 {
 			probe = "(select sum(extra.count) from (" + strings.Repeat(cutReadsPlantedScan+" union all ", n-1) + cutReadsPlantedScan + ") extra) >= 0"
 		}
-		planted.SQL = strings.Replace(planted.SQL, walk, searchTextsNearest+"(case when "+probe+" then "+window+" end", 1)
+		planted.SQL = strings.Replace(planted.SQL, walk, searchVectorsNearest+"(case when "+probe+" then "+window+" end", 1)
 	}
 	reads := sampler.armBlocks(t, planted)
 	problems := cutReadsCostProblems(t, reads, mainReads, label)
@@ -2015,10 +2024,10 @@ func cutReadsCheckAnchor(visibility string) string {
 func cutReadsPlantBeforeCheck(t *testing.T, sql, visibility, probe, label string) string {
 	t.Helper()
 	anchor := cutReadsCheckAnchor(visibility)
-	if count := strings.Count(sql, anchor); count != 1 {
-		t.Fatalf("%s: the statement holds %d of the arm's test of a window's visibility before its check, want 1: the control has nothing to plant on", label, count)
+	if count := strings.Count(sql, anchor); count != 2 {
+		t.Fatalf("%s: the statement holds %d of the arm's test of a window's visibility before its check, want one in each comparison: the control has nothing to plant on", label, count)
 	}
-	return strings.Replace(sql, anchor, strings.TrimSuffix(anchor, " then ")+" and (select count(*) from "+probe+") >= 0 then ", 1)
+	return strings.ReplaceAll(sql, anchor, strings.TrimSuffix(anchor, " then ")+" and (select count(*) from "+probe+") >= 0 then ")
 }
 
 func cutControlReadsFound(t *testing.T, label, kind, fault string, reads, mainReads map[string]cutReadsArm, problems map[string]string) {

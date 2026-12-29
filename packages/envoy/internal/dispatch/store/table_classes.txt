@@ -367,6 +367,8 @@ search_term_totals server content
 search_text_versions link content
 search_text_versions_fill none content
 search_text_versions_spec project content
+search_vectors link content
+search_vectors_fill none content
 search_word_counts server content
 search_word_projects server content
 server_build_announcements none issues

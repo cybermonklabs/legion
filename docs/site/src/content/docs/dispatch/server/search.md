@@ -217,14 +217,19 @@ The count's matching-row cap does not bound the work of building its bitmap.
 
 Search's meaning statements inline `q`, the one-row query-parameter CTE, and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
 A search by meaning at a past time takes the embedded texts nearest first, and tests whether an ask or a message stood then only when it reaches one of its texts (`searchAsOfPostWindows`).
-It compares every embedded text of the kinds it searches, in one project or in all (`search_texts_nearest`): it orders by the distance plus 0, which no vector index can serve.
+It compares every embedded text of the kinds it searches, in one project or in all: over `embeddings` it orders by the distance plus 0, which no vector index can serve.
 The walk of a vector index is approximate and can miss a text, and PostgreSQL would choose it wherever the estimated cost of the tests hides the difference between the walk and the sort.
 A text whose distance is not a number, as that of a zero vector, is left out, as a vector index leaves it out.
-The comparison is a function so that PostgreSQL plans it by itself and gives it up to two parallel workers: the search's own statement gets none, because it calls functions that no worker may run.
-The function lowers the planner's costs of a worker, because the planner does not count that each vector is read from outside its row, which is most of the work.
+It compares the copy of the vectors in `search_vectors`, where each vector lies in its row, because reading a vector outside its row is most of the comparison's work.
+Where that copy is not whole (`search_vectors_ready()` is false), it compares `embeddings`.
+Each list keeps a fixed number of the nearest texts, and nothing says which of two equally near texts belongs in it.
+So the search reads one text more than the list keeps, and where that text is as near as the last one in the list, it takes the list from `embeddings` instead: the order of the rows in the copy must not decide an answer.
+Both comparisons stand in one statement, and PostgreSQL runs one of them (`searchAsOfWindows`).
+The comparison of the copy is a function (`search_vectors_nearest`), so that PostgreSQL plans it by itself and gives it up to two parallel workers: in the search's own statement it was given none.
 A search by meaning at a past time with no status, author or `updated_since` ranks the texts by their words in a statement of its own (`searchAsOfWordsQuery`), which it sends while its query is embedded.
 The page's statement takes that ranking as a parameter, and reads an issue or a document only when its rank can put it on the page.
 So the search holds its connection while it waits for the embedding, as a search of the present does.
+Its transaction is `REPEATABLE READ`: with a snapshot for each statement, a write between the two would give an answer that was right at no moment.
 A search that names a project its reader may not see searches by keywords alone, so that its time does not tell how many texts the project holds.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.

@@ -312,7 +312,7 @@ func newSearchPlanTree(t testing.TB, plan json.RawMessage) searchPlanTree {
 func (tree searchPlanTree) relationOf(t *testing.T, at int, catalog *planIndexCatalog) string {
 	t.Helper()
 	node := tree.nodes[at]
-	if node.FunctionName == searchTextsNearest {
+	if node.FunctionName == searchVectorsNearest {
 		return "embeddings"
 	}
 	if node.Relation == "" && node.Index != "" {
@@ -361,9 +361,9 @@ func (tree searchPlanTree) kindsArms() ([]int, bool) {
 	return nil, false
 }
 
-const searchTextsNearest = "search_texts_nearest"
+const searchVectorsNearest = "search_vectors_nearest"
 
-var embeddingsKind = regexp.MustCompile(`(?:kind = |^(?:public\.)?` + searchTextsNearest + `\(.*?)'([a-z_]+)'`)
+var embeddingsKind = regexp.MustCompile(`(?:kind = |^(?:public\.)?` + searchVectorsNearest + `\(.*?)'([a-z_]+)'`)
 
 func (tree searchPlanTree) meaningArms(t *testing.T, catalog *planIndexCatalog) (map[string][]int, bool) {
 	t.Helper()
