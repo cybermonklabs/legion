@@ -60,6 +60,10 @@ No line reaches 16 KiB, at which containerd splits one.
 
 One for each audit event that answers a stream's create, update, delete or restore, from any client.
 
+The hub also answers for itself, when it moves a stream to another server or when a user of its system account purges the account.
+Such an answer names the stream's last writer, with that client's `client.start`, or nobody, with an empty `client.user` and no `client.start`.
+It names nobody once the hub's meta layer has restarted from a snapshot.
+
 | Key | Value |
 | --- | --- |
 | `event_id` | the event's id; two replicas that read one event write the same id |
@@ -125,17 +129,19 @@ One for each clock minute, from the first that the reader reads whole, also for 
 | `makers_digest` | the digest of the reader's makers |
 
 A minute counts as read when `events_read` is above 0 and `events_dropped` is 0.
-
+An event is counted in the oldest minute not yet decided when the reader takes it from the channel, not by its `event_time`, also during catch-up or on a replacement connection.
 The first settled event with a readable answer uses the connection's liveness at consumption, before clock sampling or decoding, to establish its reading epoch.
 An event whose answer cannot be read never starts reading, but the event ID still counts for delivery comparison and duplicate protection.
 An overlapping replacement must have read such a readable answer before a handover, and starts its epoch no earlier than its promotion to the current connection.
+This includes a subscription whose confirmation or adoption is pending: its available events and drops are accounted before a minute is decided or the subscription is closed, even when confirmation fails.
+Its first drop interval starts before local subscription delivery can begin, not at confirmation.
 The reader uses the pinned, unmodified NATS client.
 It registers the subscription's slow-consumer and active status changes before its initial drop sample.
 If the client refuses a count after close, a successful sample with no open overflow episode and no later slow-consumer status proves that the saved count still applies.
 Otherwise the reader subtracts taken and queued messages from that connection's received total, reporting only a previously unreported increase as a conservative bound.
 An empty status drain preserves the episode state; a drain of at least ten events is incomplete until a later nonempty, shorter drain ends active.
 Every undecided minute since the last successful sample receives a positive drop count when that bound rises.
-
+A failed sample never advances the interval's start, and its end includes the actual observation time.
 A successful sample taken after a minute's end does not advance it either while that minute is undecided: events of the minute can still be on their way to the buffer, so an overflow that follows counts in that minute too.
 Before closing a minute, the reader accounts for each connection that was current during it, also one that delivered no event.
 For the connection that is still current, it sends a new PING after the minute's end and waits at most 2 seconds for the matching PONG, then reads the finite snapshot of queued events and the cumulative drop count.
@@ -150,6 +156,8 @@ A live flush that finds such an independent close follows the same rule, and an 
 A replacement owes this proof from just before the reader stops the retired connection's subscription, also for a minute that ends before the replacement becomes the current connection.
 One that becomes current because the other connection closed on its own owes none for a minute that had ended by then: the gap line shows that loss, and accounting still discovers any backdated losses it delivered.
 
+Overlapping connections share event-ID protection until each surviving connection proves and accounts for its duplicate-bearing prefix, or closes and has its remaining prefix accounted.
+Failed fences and later overlaps do not release that protection, and later unique IDs do not join the completed overlap's frozen set.
 If the fence fails, a zero-read or dropped-event heartbeat still reports its actual counts.
 Only a heartbeat that would claim positive, zero-drop coverage is withheld.
 The reader logs the affected minute, connection and failed fence on stderr and clears readiness.
@@ -173,7 +181,12 @@ One or more for each disconnect, and one for each minute and cause in which even
 | `start`, `end` | the span |
 | `events_dropped` | how many events were lost; absent on a disconnect, whose count nobody knows |
 
+Every audit answer must carry a nonempty string `type`, even for a request that does not write a stream.
 A missing or unreadable type counts as an undecoded event; an unfamiliar readable type alone does not.
+Once the type is readable, the request subject decides whether it is a stream write.
+Of any other answer the reader reads the type and the error's code alone.
+An error whose code it cannot read counts as an undecoded event too, but not in an answer to `STREAM.MSG.GET` or in one with no subject.
+An error with no code is no such event and gives no line.
 A disconnect's gap starts when the connection closed.
 Where the connection had gone silent, or the last event read was sent more than 5 seconds before the close, the gap starts at that event's time.
 It ends at the first event with a readable answer read 2 seconds or more after the hub confirmed the new subscription, which gives the hub's other servers time to learn of it.
