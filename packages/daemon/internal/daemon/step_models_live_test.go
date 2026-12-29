@@ -961,7 +961,7 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	r.note("the run writes its evidence to %s", r.evidence)
 	r.note("probe_interval_seconds %d: the daemon finds a dead worker within a probe, so a relaunch after a stop would come within the %s the stop check watches; the wait for each stopped launch's retirement keeps its bound of %s",
 		int(stepModelsProbeInterval/time.Second), stepModelsLaunchWindow, stepModelsWait)
-	r.note("the daemon sweeps its outbox every %s: a stopped worker's end is queued with no wake of its lane, so it reaches Dispatch at the next sweep", stepModelsOutboxSweep)
+	r.note("the daemon sweeps its outbox every %s: a stopped worker's end is queued with no wake of its lane and reaches Dispatch at the next sweep, 30s apart in production; the INFRA-3570 owner accepts that later delivery, so the short sweep tests the eventual accounting, and the stop itself is checked on the daemon's own record within %s", stepModelsOutboxSweep, stepModelsLocalStopBound)
 	for _, binary := range []string{omp, claudeCode} {
 		version, err := exec.Command(binary, "--version").Output()
 		if err != nil {
@@ -1493,6 +1493,7 @@ func (r *stepModelsLive) driveChain() {
 		r.openGate(issue)
 	}
 	r.driveTurns()
+	r.awaitStopRecordedLocally()
 	r.awaitStopEnded()
 	r.stopLeftNoLaunch()
 	for _, issue := range r.issues {
@@ -1845,6 +1846,60 @@ type stepModelsLaunchKey struct {
 	number  uint64
 }
 
+const stepModelsLocalStopBound = 10 * time.Second
+
+func (r *stepModelsLive) awaitStopRecordedLocally() {
+	r.t.Helper()
+	var deadline time.Time
+	for _, stop := range r.stops {
+		if at := stop.asked.Add(stepModelsLocalStopBound); at.After(deadline) {
+			deadline = at
+		}
+	}
+	ended := map[string]time.Time{}
+	testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
+		for _, stop := range r.stops {
+			if _, seen := ended[stop.issue.name]; seen {
+				continue
+			}
+			if at, recorded := r.localStopEnd(stop); recorded {
+				ended[stop.issue.name] = at
+			}
+		}
+		return len(ended) == len(r.stops)
+	})
+	for _, stop := range r.stops {
+		at, recorded := ended[stop.issue.name]
+		if !recorded {
+			r.fails("the stop's local end", "within %s of the stop request at %s, the daemon's own store holds no end of launch %d of %s's attempt %s bound to session %s",
+				stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano), stop.launch, stop.issue.key, stop.attempt, stop.session)
+		}
+		if at.Before(stop.asked) || at.After(stop.asked.Add(stepModelsLocalStopBound)) {
+			r.fails("the stop's local end", "the daemon's own store records the end of launch %d of %s's attempt %s at %s; want an end within %s after the stop request at %s",
+				stop.launch, stop.issue.key, stop.attempt, at.UTC().Format(time.RFC3339Nano), stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano))
+		}
+		r.note("the daemon's own store records the end of launch %d of %s's stopped attempt %s %s after the stop request; no outbox sweep stands between the stop and that record",
+			stop.launch, stop.issue.key, stop.attempt, at.Sub(stop.asked).Round(time.Millisecond))
+	}
+}
+
+func (r *stepModelsLive) localStopEnd(stop stepModelsStop) (time.Time, bool) {
+	r.t.Helper()
+	var ended *time.Time
+	if err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select execution_ended_at from task_agent_launches
+			where issue = $1 and attempt = $2::uuid and launch = $3 and session = $4`,
+			stop.issue.key, stop.attempt, int64(stop.launch), stop.session).Scan(&ended)
+	}); err != nil {
+		r.fails("the stop's local end", "read the daemon's own record of launch %d of %s's attempt %s bound to session %s: %v",
+			stop.launch, stop.issue.key, stop.attempt, stop.session, err)
+	}
+	if ended == nil {
+		return time.Time{}, false
+	}
+	return *ended, true
+}
+
 func (r *stepModelsLive) awaitStopEnded() {
 	r.t.Helper()
 	began := time.Now()
@@ -1939,7 +1994,7 @@ func stepModelsStoppedLaunch(stop stepModelsStop, snapshot stepModelsTaskLaunche
 	return seen, state, "", ""
 }
 
-func TestStepModelsStopJudgesOutsideWork(t *testing.T) {
+func TestStepModelsStopJudgesSyntheticOutsideWork(t *testing.T) {
 	asked := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 	ended, early := asked.Add(time.Second), asked.Add(-time.Second)
 	issue := &stepModelsIssue{key: "SRC-1"}
@@ -1950,19 +2005,19 @@ func TestStepModelsStopJudgesOutsideWork(t *testing.T) {
 	live := stepModelsLaunchRead{Number: 1, Session: "session-1", BindingID: "binding-1"}
 	stopping, binding, outside, why := stepModelsStopNamed(issue.key, before, workflow("TEAM-7", live))
 	if why != "" || !outside || binding != "binding-1" || stopping.TeamIssue != "TEAM-7" {
-		t.Errorf("the stop's read of an outside launch bound to binding-1 = team issue %q, binding %q, outside %t, refusal %q; want TEAM-7, binding-1, outside, no refusal",
+		t.Errorf("the stop's read of a synthetic outside launch bound to binding-1 = team issue %q, binding %q, outside %t, refusal %q; want TEAM-7, binding-1, outside, no refusal",
 			stopping.TeamIssue, binding, outside, why)
 	}
 	unbound := live
 	unbound.BindingID = ""
 	if _, _, _, why := stepModelsStopNamed(issue.key, before, workflow("TEAM-7", unbound)); why == "" {
-		t.Error("the stop's read accepted an outside launch that Dispatch serves no binding for")
+		t.Error("the stop's read accepted a synthetic outside launch that Dispatch serves no binding for")
 	}
 	if _, binding, outside, why := stepModelsStopNamed(issue.key, before, workflow("", unbound)); why != "" || outside || binding != "" {
-		t.Errorf("the stop's read of a same-issue launch = binding %q, outside %t, refusal %q; want no binding, not outside, no refusal", binding, outside, why)
+		t.Errorf("the stop's read of a synthetic same-issue launch = binding %q, outside %t, refusal %q; want no binding, not outside, no refusal", binding, outside, why)
 	}
 	if _, binding, outside, why := stepModelsStopNamed(issue.key, before, workflow(issue.key, unbound)); why != "" || outside || binding != "" {
-		t.Errorf("the stop's read of a launch whose team issue is its own source issue = binding %q, outside %t, refusal %q; want no binding, not outside, no refusal", binding, outside, why)
+		t.Errorf("the stop's read of a synthetic launch whose team issue is its own source issue = binding %q, outside %t, refusal %q; want no binding, not outside, no refusal", binding, outside, why)
 	}
 	away := stepModelsStop{issue: issue, task: stepModelsTask, attempt: "attempt-1", launch: 1, session: "session-1", binding: "binding-1", outside: true, asked: asked}
 	home := away
@@ -1983,23 +2038,23 @@ func TestStepModelsStopJudgesOutsideWork(t *testing.T) {
 		launches         []stepModelsLaunchRead
 		state, assertion string
 	}{
-		{name: "the outside launch ended, scope ended and retired", team: "TEAM-7", stop: away,
+		{name: "synthetic: the outside launch ended, scope ended and retired", team: "TEAM-7", stop: away,
 			launches: []stepModelsLaunchRead{stopped(away, keep)}, state: "retired"},
-		{name: "the outside launch retired with no scope end", team: "TEAM-7", stop: away,
+		{name: "synthetic: the outside launch retired with no scope end", team: "TEAM-7", stop: away,
 			launches: []stepModelsLaunchRead{stopped(away, func(l *stepModelsLaunchRead) { l.ScopeEndedAt = nil })}, state: "retired, no scope end"},
-		{name: "the outside launch ended, not retired", team: "TEAM-7", stop: away,
+		{name: "synthetic: the outside launch ended, not retired", team: "TEAM-7", stop: away,
 			launches: []stepModelsLaunchRead{stopped(away, func(l *stepModelsLaunchRead) { l.Retired = false })}, state: "ended"},
-		{name: "the outside launch under another binding", team: "TEAM-7", stop: away,
+		{name: "synthetic: the outside launch under another binding", team: "TEAM-7", stop: away,
 			launches: []stepModelsLaunchRead{stopped(away, func(l *stepModelsLaunchRead) { l.BindingID = "binding-2" })}, assertion: "the stopped launch's identity"},
-		{name: "the outside launch with its binding no longer served", team: "TEAM-7", stop: away,
+		{name: "synthetic: the outside launch with its binding no longer served", team: "TEAM-7", stop: away,
 			launches: []stepModelsLaunchRead{stopped(away, func(l *stepModelsLaunchRead) { l.BindingID = "" })}, assertion: "the stopped launch's identity"},
-		{name: "a later launch on the stopped attempt", team: "TEAM-7", stop: away,
+		{name: "synthetic: a later launch on the stopped attempt", team: "TEAM-7", stop: away,
 			launches: []stepModelsLaunchRead{stopped(away, keep), later}, assertion: "the stopped launch's identity"},
-		{name: "an outside end before the stop request", team: "TEAM-7", stop: away,
+		{name: "synthetic: an outside end before the stop request", team: "TEAM-7", stop: away,
 			launches: []stepModelsLaunchRead{stopped(away, func(l *stepModelsLaunchRead) { l.EndedAt = &early })}, assertion: "the stopped launch's end"},
-		{name: "the same-issue launch ended and retired, with no scope end", stop: home,
+		{name: "synthetic: the same-issue launch ended and retired, with no scope end", stop: home,
 			launches: []stepModelsLaunchRead{stopped(home, keep)}, state: "retired"},
-		{name: "the same-issue launch with a binding it did not have at the stop", stop: home,
+		{name: "synthetic: the same-issue launch with a binding it did not have at the stop", stop: home,
 			launches: []stepModelsLaunchRead{stopped(home, func(l *stepModelsLaunchRead) { l.BindingID = "binding-2" })}, assertion: "the stopped launch's identity"},
 	} {
 		_, state, assertion, why := stepModelsStoppedLaunch(c.stop, workflow(c.team, c.launches...))
