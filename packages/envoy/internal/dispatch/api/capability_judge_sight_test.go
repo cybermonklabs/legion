@@ -27,7 +27,7 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 	}
 	routeOf := func(name, auth string, reaches func(apiRoute) bool) apiRoute {
 		route, held := mounted[name]
-		if !held || route.Caller.auth() != auth || !reaches(route) || route.Sight != sightPath {
+		if !held || callerRuleAuth(route.Caller) != auth || !reaches(route) || route.Sight != sightPath {
 			t.Fatalf("%s is not mounted as this test reads it: held %v, %+v", name, held, route)
 		}
 		return route

@@ -1200,3 +1200,36 @@ func TestTheVerifiedCloseReadTakesNoTransactionOfItsCaller(t *testing.T) {
 		t.Errorf("readVerifiedCloseChecks is %s, want func(*server, context.Context, string) …: copylockorder.OwnTransactionFunctions lists it as writing only in transactions of its own, which holds only while its caller can hand it nothing but the context and the issue key; take it off that list, or read through the pool alone", read)
 	}
 }
+
+func TestACloseUnderAParentAtTheDepthCapIsRefusedAsTheMoveIs(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Closes under a deep parent").Key
+	filed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CLOSE", "title": "Root", "force": true}, "alice")
+	requireTaken(t, "file the root", filed, http.StatusCreated)
+	root := decodeBody[model.Issue](t, filed).Key
+	deepest := createChain(t, handler, "CLOSE", root, parentDepthCap)[parentDepthCap-1]
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	for _, route := range []struct {
+		name, method, path, code string
+		dryRun                   bool
+	}{
+		{"v1 PATCH", http.MethodPatch, "/api/v1/issues/" + issue, "PARENT_INPUT", false},
+		{"v2 PATCH", http.MethodPatch, "/api/v2/issues/" + issue, "PARENT_TOO_DEEP", false},
+		{"v1 status change preview", http.MethodPost, legionStatusChangePath(issue), "PARENT_INPUT", true},
+		{"v2 PATCH preview", http.MethodPatch, "/api/v2/issues/" + issue, "PARENT_TOO_DEEP", true},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			fields := map[string]any{"status": "done", "parent": deepest}
+			if route.dryRun {
+				fields["dry_run"] = true
+			}
+			answer := dispatchRequest(t, handler, route.method, route.path, fields, "alice")
+			closeCheckRefusal(t, answer, http.StatusConflict, route.code, issue, deepest)
+			if route.dryRun {
+				closeCheckNoChanges(t, answer)
+			}
+		})
+	}
+	closeCheckStatus(t, database, issue, "triage", false)
+}

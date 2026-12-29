@@ -155,17 +155,6 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 	return viewerReads(viewer, project), nil
 }
 
-func (s *server) unreadAsMissing(ctx context.Context, caller model.Actor, project string, err error) error {
-	if err != nil || project == "" {
-		return err
-	}
-	reads, err := s.callerReads(ctx, caller, project)
-	if err == nil && !reads {
-		return pgx.ErrNoRows
-	}
-	return err
-}
-
 const documentProjectsByID = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`
 
 func (s *server) hiddenDocuments(ctx context.Context, documents []string) (map[string]bool, error) {

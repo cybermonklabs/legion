@@ -77,7 +77,7 @@ func (s *server) controllerAdmissionFor(ctx context.Context, q queryer, route *a
 }
 
 func (s *server) gateControllerRule(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if route.Caller.alternative() != controllerRule {
+	if callerRuleAlternative(route.Caller) != controllerRule {
 		return handler
 	}
 	mounted := route
@@ -100,7 +100,7 @@ func (s *server) gateControllerRule(route apiRoute, handler http.HandlerFunc) ht
 }
 
 func (s *server) controllerScopeRefusal(ctx context.Context, q queryer, caller model.Actor, route *apiRoute, path pathValues) (*controllerAdmission, error) {
-	for _, scope := range route.Caller.scopes() {
+	for _, scope := range callerRuleScopes(route.Caller) {
 		if caller.Credential.Holds(scope) {
 			continue
 		}
@@ -157,8 +157,8 @@ func controllerRuleFaults(routes []apiRoute) []string {
 	}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if route.Caller.alternative() == controllerRule {
-			if fault := placed(route, route.Caller.scopes()); fault != "" {
+		if callerRuleAlternative(route.Caller) == controllerRule {
+			if fault := placed(route, callerRuleScopes(route.Caller)); fault != "" {
 				faults = append(faults, name+": "+fault)
 			}
 		}

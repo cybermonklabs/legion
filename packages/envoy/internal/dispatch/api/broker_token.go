@@ -47,7 +47,7 @@ func hasDispatchJudgeShape(credential *model.Credential) bool {
 		credential.ProjectScope == ciphertoken.ProjectScopeNone && len(credential.Projects) == 0
 }
 
-func (admission *JudgeAdmission) admits(method string, path pathValues) bool {
+func judgeAdmits(admission *JudgeAdmission, method string, path pathValues) bool {
 	if admission == nil || method != http.MethodGet {
 		return false
 	}

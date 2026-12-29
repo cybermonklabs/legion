@@ -133,7 +133,6 @@ var subcommands = []subcommand{
 		return writeRouteDeclarations(args, stdout, stderr)
 	}},
 	{name: "mounted-paths", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
-
 		return writeMountedPaths(args, stdout, stderr)
 	}},
 	{name: "operating-limits", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {

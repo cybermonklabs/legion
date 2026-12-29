@@ -24,7 +24,7 @@ type layerJudgement struct {
 }
 
 func routeUsesControllerRule(route apiRoute) bool {
-	return routeWrites(route) && route.Caller.alternative() == controllerRule
+	return routeWrites(route) && callerRuleAlternative(route.Caller) == controllerRule
 }
 
 func (*server) judgesNothing(context.Context, queryer, ruleCaller, *ruleStep, []byte) (layerJudgement, error) {
@@ -60,7 +60,7 @@ func (*server) judgeCallerScopes(_ context.Context, _ queryer, caller ruleCaller
 			return layerJudgement{refusal: err}, nil
 		}
 	}
-	return layerJudgement{refusal: callerScopesRefusal(caller.actor, step.route.Caller.Kind.facts())}, nil
+	return layerJudgement{refusal: callerScopesRefusal(caller.actor, callerKindFactsOf(step.route.Caller.Kind))}, nil
 }
 
 func (s *server) judgeCallerRule(_ context.Context, _ queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
@@ -76,7 +76,7 @@ func (s *server) judgeCallerRule(_ context.Context, _ queryer, caller ruleCaller
 	default:
 		return layerJudgement{}, fmt.Errorf("the capability check judges no caller rule %s, which %s %s states", rule.Kind, step.route.Method, step.route.Pattern)
 	}
-	if !rule.Kind.facts().refuses(s, nil, caller.actor, caller.human) {
+	if !callerKindFactsOf(rule.Kind).refuses(s, nil, caller.actor, caller.human) {
 		return layerJudgement{}, nil
 	}
 	return layerJudgement{refusal: refusal}, nil
@@ -89,7 +89,7 @@ func (*server) judgeCallerRuleLate(_ context.Context, _ queryer, caller ruleCall
 	}
 	named, _ := step.decoded.body.(actorInput)
 	if rule.writesAnotherSession(caller.actor, step.path, func() (model.Actor, error) { return sessionActorOf(caller.actor, named.Actor) }) {
-		return layerJudgement{refusal: errorf(rule.refusalCode(), "%s", rule.Kind.facts().message)}, nil
+		return layerJudgement{refusal: errorf(callerRuleRefusalCode(rule), "%s", callerKindFactsOf(rule.Kind).message)}, nil
 	}
 	return layerJudgement{}, nil
 }
