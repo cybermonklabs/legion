@@ -4420,8 +4420,8 @@ runner_start() {
   name=$1
   shift
   # shellcheck disable=SC2016 # expanded by the runner's sh
-  runner_exec "${stdin[@]}" sh -c 'name=$1; shift; secrets='"'$dir'"'; mkdir -p /work/logs; rm -f "/work/logs/$name.rc"; '"$creds"'
-    ( '"$on_exit"'cd /work || exit 1; "$@" >"/work/logs/$name.log" 2>&1 & child=$!; echo "$child" >"/work/logs/$name.pid"; wait "$child"; echo "$?" >"/work/logs/$name.rc" ) </dev/null >/dev/null 2>&1 &' \
+  runner_exec "${stdin[@]}" sh -c 'name=$1; shift; secrets='"'$dir'"'; mkdir -p /work/logs; rm -f "/work/logs/$name.rc" "/work/logs/$name.shell"; '"$creds"'
+    ( '"$on_exit"'cd /work || exit 1; "$@" >"/work/logs/$name.log" 2>&1 & child=$!; echo "$child" >"/work/logs/$name.pid"; wait "$child"; echo "$?" >"/work/logs/$name.rc" ) </dev/null >/dev/null 2>&1 & echo "$!" >"/work/logs/$name.shell"' \
     sh "$name" "$@" <<<"$input" || die "$name was not started in the runner pod of $NS"
 }
 
@@ -4446,6 +4446,18 @@ pod_ended() {
   esac
 }
 
+# runner_unrecorded NAME: the shell that waits for the runner job NAME ended with no exit status in
+# NAME.rc, so none will ever be there. The runner's first process reaps no child, so a shell that
+# ended stays a zombie, which kill -0 takes for a live one. The status is looked for last, since the
+# shell can write it and end between two reads.
+runner_unrecorded() {
+  local said
+  # shellcheck disable=SC2016 # expanded by the runner's sh
+  said=$(kube exec "$RUNNER_POD" -c runner -- sh -c 'f=/work/logs/$1; read -r pid <"$f.shell" || exit 1; stat=""; [ ! -e "/proc/$pid/stat" ] || read -r stat <"/proc/$pid/stat"
+    case ${stat##*) } in "" | Z*) [ -s "$f.rc" ] || echo unrecorded ;; esac' sh "$1" 2>/dev/null) || return 1
+  [ "$said" = unrecorded ]
+}
+
 runner_wait() {
   local name=$1 deadline log_dir=${3:-$RUN_DIR/logs} pid=${4:-} start=${5:-} rc guard NOW
   timer_now "wait $name start"
@@ -4462,6 +4474,10 @@ runner_wait() {
     fi
     if ended=$(runner_ended); then
       note "job $name: the runner pod $RUNNER_POD has ended ($ended), so the wait ends now and gives no exit status"
+      return 1
+    fi
+    if runner_unrecorded "$name"; then
+      note "job $name: the shell that records its exit status in the runner pod $RUNNER_POD is gone and recorded none, so the wait ends now and gives none; the job itself may still run (its pid is in /work/logs/$name.pid, its log in /work/logs/$name.log)"
       return 1
     fi
     timer_now "wait $name poll signal=${signal:-none} due=$due"
@@ -7466,7 +7482,8 @@ replay_dispatch_pods() {
 # replay_log_lines POD STARTED NEWEST [CONTAINER ROLE SINCE]: the log of POD's CONTAINER from SINCE on,
 # for the life of the container that started at STARTED, or that runs where STARTED is empty, and until
 # the file NEWEST.stop is there. With no CONTAINER it is a Dispatch pod's whole log. NEWEST names the
-# file that holds the newest line's second, and NEWEST.again gets how often a follow was started again.
+# file that holds the newest line's second, NEWEST.again gets how often a follow was started again, and
+# NEWEST.unread is there once the last read, for the lines that no follow brought, failed.
 replay_log_lines() {
   : >"$3"
   # Without -W interactive, mawk reads no line of a pipe before its buffer is full.
@@ -7500,7 +7517,7 @@ replay_log_follows() {
     started=${started:-$running}
     if [ -z "$running" ] || [ "$running" != "$started" ]; then
       replay_log_follow_end
-      [ -n "$running" ] || kube_for 60 "${log[@]}" --since-time="${at}Z" --timestamps 2>/dev/null
+      [ -n "$running" ] || kube_for 60 "${log[@]}" --since-time="${at}Z" --timestamps 2>/dev/null || : >"$newest.unread"
       printf '\001\n'
       return 0
     fi
@@ -7973,6 +7990,10 @@ pg_log_follow_stop() {
   fi
   if [ "$after" != "$before" ]; then
     PG_LOG_WHY="postgres-0 restarted during the stage (restartCount $before to $after), so its log holds only the new container's lines"
+    return 1
+  fi
+  if [ -e "$file.newest.unread" ]; then
+    PG_LOG_WHY="the last read of postgres-0's log, for the lines its follow had not brought, failed, so the log may lack the stage's end"
     return 1
   fi
 }

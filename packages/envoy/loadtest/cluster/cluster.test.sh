@@ -1523,6 +1523,12 @@ case $verb in
       # The runner jobs that have recorded no exit status (hub_store_stop), one name a line from
       # FAKE_DIR/runner-running, none where it is absent.
       'sh -c for p in /work/logs/*.pid; '*) cat -- "$FAKE_DIR/runner-running" 2>/dev/null || true ;;
+      # Whether a runner job's shell ended with no status recorded (runner_unrecorded): the script
+      # itself, on the fake runner's /work.
+      'sh -c f=/work/logs/$1; read -r pid <"$f.shell"'*)
+        sh -c "${cmd[2]//\/work/$FAKE_DIR/runner/work}" sh "${cmd[4]}"
+        exit $?
+        ;;
       # browsertype's exit status (FAKE_TYPING_RC, default 0) and its peer lines: with exit 1, a
       # third peer that failed to connect.
       "cat /work/logs/typing-"*.rc) echo "${FAKE_TYPING_RC:-0}" ;;
@@ -1698,7 +1704,8 @@ case $verb in
       # With no livelog the log is one line, and a follow ends once it is printed. The Postgres pod's
       # follow then goes on until its TERM, or past it under FAKE_PG_LOG_FOLLOW_KEEPS, and pg-log-follows
       # holds its start, with its --since-time, and its TERM; under FAKE_PG_LOG_FOLLOW_DIES it ends at
-      # once, as its container has (the pod listing above).
+      # once, as its container has (the pod listing above), and under FAKE_PG_LOG_END_FAILS a read of
+      # that log that is no follow fails.
       *" -c envoy-dispatch -f "* | *" -c envoy-dispatch --tail=1 --timestamps "* | *" -c envoy-dispatch --since-time="* | *" logs postgres-0 -c postgres "*"--timestamps"*)
         pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
         live=$FAKE_DIR/livelog.$pod role=dispatch since="" tail=0 times=false follows=false most=0 how=""
@@ -1716,18 +1723,26 @@ case $verb in
             echo 'error: unexpected EOF' >&2
             exit 1
           fi
-          early=""
-          trap 'early=true' TERM
+          if [ -n "${FAKE_PG_LOG_END_FAILS:-}" ] && ! "$follows"; then
+            echo 'Unable to connect to the server: net/http: TLS handshake timeout' >&2
+            exit 1
+          fi
+          # bash drops the rest of a trap that ran inside a read once that read's time is up, so the
+          # trap only marks the TERM, and the loop answers it outside the read.
+          termed=""
+          trap 'termed=true' TERM
           ! "$follows" || printf 'start %s %s\n' "$$" "${*: -1}" >>"$FAKE_DIR/pg-log-follows"
           echo "${since%Z}.000000000Z 2026-12-20 10:00:00.000 UTC [70] LOG:  duration: 1500.000 ms  statement: commit"
           "$follows" || exit 0
-          if [ -n "${FAKE_PG_LOG_FOLLOW_KEEPS:-}" ]; then
-            trap 'printf "kept %s %s\n" "$$" "$(job_line)" >>"$FAKE_DIR/pg-log-follows"' TERM
-          else
-            trap 'printf "stop %s %s\n" "$$" "$(job_line)" >>"$FAKE_DIR/pg-log-follows"; exit 143' TERM
-          fi
-          [ -z "$early" ] || kill -TERM "$$"
-          while [ -d "$FAKE_DIR" ]; do read -r -t 1 || :; done <>"$FAKE_DIR/sample-hold"
+          while [ -d "$FAKE_DIR" ]; do
+            if [ -n "$termed" ]; then
+              termed="" said=stop
+              [ -z "${FAKE_PG_LOG_FOLLOW_KEEPS:-}" ] || said=kept
+              printf '%s %s %s\n' "$said" "$$" "$(job_line)" >>"$FAKE_DIR/pg-log-follows"
+              [ "$said" = kept ] || exit 143
+            fi
+            read -r -t 1 || :
+          done <>"$FAKE_DIR/sample-hold"
           exit 0
         fi
         if "$follows" && [ -s "$live.follows" ]; then
@@ -3989,6 +4004,37 @@ kill_tries() { grep -c -- 'kill -KILL' "$fake/kubectl.log" || true; }
   printf '%s\n' "$clock_start" >"$fake/clock"
   export FAKE_FAST_SLEEP="2 15"
   RUNNER_STOP_GRACE_SECONDS=3
+  (
+    # The runner's first process reaps no child, and neither does the sleep each start becomes here,
+    # so a shell that ends stays a zombie, as it does in the runner.
+    runner_exec() {
+      dash -c "${3//\/work/$fake/runner/work}"$'\n'"exec $real_sleep 600" "${@:4}" &
+      starter=$!
+    }
+    # shellcheck disable=SC2317 # wait_for calls it by name
+    job_started() { [ -s "$job_file.pid" ] && [[ $(tr '\0' ' ' <"/proc/$starter/cmdline") == "$real_sleep "* ]]; }
+    for job in step-lives step-ended step-orphan; do
+      job_file=$fake/runner/work/logs/$job
+      command=("$real_sleep" 600)
+      [ "$job" != step-ended ] || command=(true)
+      runner_start "$job" "${command[@]}"
+      wait_for "the start of the runner job $job" job_started
+      [ "$job" != step-ended ] || wait_for "$job's exit status" test -s "$job_file.rc"
+      [ "$job" != step-orphan ] || kill -KILL "$(cut -d' ' -f4 "/proc/$(<"$job_file.pid")/stat")"
+      rm -f -- "$fake/runner-stops" "$fake/rc-polls"
+      rc=0
+      FAKE_RC_UNTIL_STOP=1 runner_wait "$job" 30 "$RUN_DIR/logs" >"$unreach_print" 2>"$unreach_out" || rc=$?
+      if [ "$job" = step-orphan ]; then
+        { ((rc != 0)) && [ ! -s "$unreach_print" ] && grep -qF "job $job: the shell that records its exit status in the runner pod $RUNNER_POD is gone" "$unreach_out" &&
+          [ "$(grep -c "^wait $job poll" "$tmp/timer-unreach")" = 0 ]; } ||
+          fail "a wait on a job whose shell was killed before it recorded a status did not end at its first poll with an error naming the job (exit $rc, printed '$(cat "$unreach_print")'): $(cat "$unreach_out")"
+      else
+        { ((rc == 0)) && [ "$(cat "$unreach_print")" = timeout ]; } ||
+          fail "a wait took $job, whose shell runs or recorded a status, for one that can record none (exit $rc): $(cat "$unreach_out")"
+      fi
+    done
+  )
+  rm -f -- "$fake/rc-polls"
   export FAKE_RUNNER_EXEC_FAIL=$unreach_fail
   rm -f -- "$fake/runner-stops" "$fake/runner-kills"
   : >"$unreach_fail"
@@ -4196,7 +4242,7 @@ unreach_patches_after=$(grep -c "patch configmap dispatch-loadtest-lock" "$fake/
 rm -f -- "$unreach_fail"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
-pass "a runner pod that ended by itself ends a wait at its first poll, naming why, and a runner pod that stops answering exec bounds the wait past its deadline, after its TERM, after the SIGKILL it could not send and after the SIGKILL the pod took before it went, each end naming the runner pod and giving no exit status, so the step command ends and its heartbeat stops renewing the lock, while a TERM between the disk watcher's failed act and its next nap leaves it without a second act, and one inside its read of the volume leaves it without acting at all"
+pass "a runner pod that ended by itself ends a wait at its first poll, naming why, as does a job whose shell ended with no status recorded, naming the job, and a runner pod that stops answering exec bounds the wait past its deadline, after its TERM, after the SIGKILL it could not send and after the SIGKILL the pod took before it went, each end naming the runner pod and giving no exit status, so the step command ends and its heartbeat stops renewing the lock, while a TERM between the disk watcher's failed act and its next nap leaves it without a second act, and one inside its read of the volume leaves it without acting at all"
 
 ln -s -- ../jq-stand-in "$bin/jq"
 hash -r
@@ -7454,8 +7500,12 @@ done
   [ "$PG_LOG_WHY" = "postgres-0 restarted during the stage (restartCount 0 to 1), so its log holds only the new container's lines" ] ||
     fail "a stage in which postgres-0 restarted is unmeasured for '$PG_LOG_WHY', not its restart"
   all_gone "$follower" || fail "pg_log_follow_stop left its follower $follower running"
+  FAKE_PG_LOG_END_FAILS=1 pg_log_follow_start "$tmp/restart/postgres-end.log" 2026-12-20T10:00:00Z
+  ! pg_log_follow_stop "$tmp/restart/postgres-end.log" || fail "pg_log_follow_stop measured a stage whose log's last read failed"
+  [ "$PG_LOG_WHY" = "the last read of postgres-0's log, for the lines its follow had not brought, failed, so the log may lack the stage's end" ] ||
+    fail "a stage whose log's last read failed is unmeasured for '$PG_LOG_WHY', not that read"
 )
-pass "in-cluster tenfold --seed runs up, the seed (loadgen seed, seed-refs, seed-finish) and no restore, follows postgres-0's log through the seed, the copy and the replay's window, each from its start, before its first job, to its end, after its last, and saves each log with its span, makes database dispatch again from it with loadgen trigger-sql's commit trigger, copies at multiple 1 with no private project from the seed's own created_at, then replay-mix, whose run stages the attribution pass as its window opens, and down, leaving no follower running; a follower that ends early, or a restart of postgres-0, leaves its stage unmeasured with the reason in its span and no log in the runner; it refuses the dump's flags, --database cloudsql and copy's flags beside it, --seed-image without it, --seed with no --github-fake or no --merges-per-day, and a --background-multiple above --seed-multiple, before anything is created"
+pass "in-cluster tenfold --seed runs up, the seed (loadgen seed, seed-refs, seed-finish) and no restore, follows postgres-0's log through the seed, the copy and the replay's window, each from its start, before its first job, to its end, after its last, and saves each log with its span, makes database dispatch again from it with loadgen trigger-sql's commit trigger, copies at multiple 1 with no private project from the seed's own created_at, then replay-mix, whose run stages the attribution pass as its window opens, and down, leaving no follower running; a follower that ends early, a restart of postgres-0 or a failed last read of its log leaves its stage unmeasured with the reason in its span and no log in the runner; it refuses the dump's flags, --database cloudsql and copy's flags beside it, --seed-image without it, --seed with no --github-fake or no --merges-per-day, and a --background-multiple above --seed-multiple, before anything is created"
 }
 
 part_tenfold_seed_stops() {
