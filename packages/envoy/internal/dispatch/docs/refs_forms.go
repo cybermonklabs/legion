@@ -37,7 +37,7 @@ func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Le
 // pass that could not run: BlockIndexReconcileInterval, unless a test set Service.formsDutyIdle.
 // Production leaves that field zero.
 func (s *Service) formsDutyIdleWait() time.Duration {
-	return cmp.Or(s.formsDutyIdle, BlockIndexReconcileInterval)
+	return cmp.Or(s.formsDutyIdle, 31*time.Second)
 }
 
 type formsDrain struct {
