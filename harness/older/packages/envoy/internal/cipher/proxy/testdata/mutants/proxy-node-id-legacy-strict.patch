@@ -1,0 +1,21 @@
+# proxy-node-id-legacy-strict: the App chooser reads a legacy repository id only padded and with no
+# byte outside base64's alphabet, so one written with dots, a "=" GitHub drops or a trailing byte,
+# which GitHub reads as the plain id, names no repository and the create is refused unnamed.
+# must fail: TestCreatePullRequestByRepositoryIDGoesToItsInstallation
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index fd387499899..2311b457cb9 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -851,6 +851,10 @@ func repositoryIDOfNodeID(id string) (int64, bool) {
+ 	if repository, read := currentRepositoryIDOfNodeID(id); read {
+ 		return repository, true
+ 	}
++	// MUTANT: a legacy repository id is read only padded and with no other byte, as before.
++	if _, err := base64.StdEncoding.DecodeString(id); err != nil {
++		return 0, false
++	}
+ 	repository, _ := legacyNodeID(id)
+ 	return repository, repository > 0
+ }

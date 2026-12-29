@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    An earlier release kept a pod after a project pause for the sessions it stopped. That
+    release protected such a pod's unpushed work with an all-heads read and held update rounds
+    until the pause no longer needed it. The current pause holds no pod after its resume; the
+    release of a pod no claim owns and update rounds follow their own workspace-read rules.
+time: 2026-11-29T08:46:10Z
+custom:
+    Issue: INFRA-6576

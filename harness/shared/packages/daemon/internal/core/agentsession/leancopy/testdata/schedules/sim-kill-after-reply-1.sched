@@ -1,0 +1,6 @@
+# TestSimulation/saved/kill-after-reply: what driver d1 fed Step after its acquire.
+opened ""
+input 1 wake
+recovered live exited missing
+checkpoint 2 0
+turn_started 3 1

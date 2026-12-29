@@ -1,0 +1,125 @@
+{
+  "metadata": {
+    "annotations": {
+      "envoy-infra.sjawhar.dev/keeper-config": "SHA-256 of eventstore.KeeperConfigXML(keeper hosts)"
+    },
+    "labels": {
+      "app.kubernetes.io/component": "event-store-keeper",
+      "app.kubernetes.io/instance": "event-store",
+      "app.kubernetes.io/name": "clickhouse-keeper"
+    }
+  },
+  "spec": {
+    "automountServiceAccountToken": false,
+    "containers": [
+      {
+        "command": [
+          "/bin/bash",
+          "-c",
+          "export KEEPER_SERVER_ID=$(( ${HOSTNAME##*-} + 1 )) \u0026\u0026 exec clickhouse keeper --config-file=/etc/clickhouse-keeper/keeper.xml"
+        ],
+        "image": "example.invalid/clickhouse-server@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "name": "keeper",
+        "ports": [
+          {
+            "containerPort": 9181,
+            "name": "client"
+          },
+          {
+            "containerPort": 9234,
+            "name": "raft"
+          }
+        ],
+        "readinessProbe": {
+          "exec": {
+            "command": [
+              "/bin/bash",
+              "-c",
+              "exec 3\u003c\u003e\"/dev/tcp/$1/9181\" \u0026\u0026 printf mntr \u003e\u00263 \u0026\u0026 grep -qE \"^zk_server_state[[:space:]]+(leader|follower)$\" \u003c\u00263",
+              "keeper-ready",
+              "127.0.0.1"
+            ]
+          },
+          "failureThreshold": 3,
+          "periodSeconds": 5,
+          "timeoutSeconds": 5
+        },
+        "resources": {
+          "limits": {
+            "cpu": "1",
+            "memory": "1Gi"
+          },
+          "requests": {
+            "cpu": "250m",
+            "memory": "1Gi"
+          }
+        },
+        "securityContext": {
+          "allowPrivilegeEscalation": false,
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          }
+        },
+        "volumeMounts": [
+          {
+            "mountPath": "/var/lib/clickhouse-keeper",
+            "name": "raft"
+          },
+          {
+            "mountPath": "/etc/clickhouse-keeper",
+            "name": "config",
+            "readOnly": true
+          }
+        ]
+      }
+    ],
+    "enableServiceLinks": false,
+    "securityContext": {
+      "fsGroup": 101,
+      "fsGroupChangePolicy": "OnRootMismatch",
+      "runAsGroup": 101,
+      "runAsNonRoot": true,
+      "runAsUser": 101,
+      "seccompProfile": {
+        "type": "RuntimeDefault"
+      }
+    },
+    "topologySpreadConstraints": [
+      {
+        "labelSelector": {
+          "matchLabels": {
+            "app.kubernetes.io/component": "event-store-keeper",
+            "app.kubernetes.io/instance": "event-store",
+            "app.kubernetes.io/name": "clickhouse-keeper"
+          }
+        },
+        "maxSkew": 1,
+        "minDomains": 3,
+        "topologyKey": "topology.kubernetes.io/zone",
+        "whenUnsatisfiable": "DoNotSchedule"
+      },
+      {
+        "labelSelector": {
+          "matchLabels": {
+            "app.kubernetes.io/component": "event-store-keeper",
+            "app.kubernetes.io/instance": "event-store",
+            "app.kubernetes.io/name": "clickhouse-keeper"
+          }
+        },
+        "maxSkew": 1,
+        "topologyKey": "kubernetes.io/hostname",
+        "whenUnsatisfiable": "DoNotSchedule"
+      }
+    ],
+    "volumes": [
+      {
+        "configMap": {
+          "name": "event-store-keeper"
+        },
+        "name": "config"
+      }
+    ]
+  }
+}

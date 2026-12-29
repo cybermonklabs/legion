@@ -1,0 +1,16 @@
+# nats-verify-containment-ignores-denies: containment-account reads a creator's allows and not its denies, so a user denied a capture beside its consumers' stream counts as its writer.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/creator-denied-a-capture-beside-its-stream
+# must fail: TestTheVerifierRefuses/creator-denied-one-key-beside-its-stream
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -604,8 +604,7 @@
+ }
+ 
+ func publishesAll(grant natsgrant.Permissions, pattern string) bool {
+-	return slices.ContainsFunc(grant.Publish, func(allow string) bool { return subjectUnder(pattern, allow) }) &&
+-		!slices.ContainsFunc(grant.PublishDeny, func(deny string) bool { return natsgrant.SubjectsOverlap(pattern, deny) })
++	return slices.ContainsFunc(grant.Publish, func(allow string) bool { return subjectUnder(pattern, allow) })
+ }
+ 
+ func containmentAccount(j *judge) {

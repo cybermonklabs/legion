@@ -1,0 +1,15 @@
+diff --git a/packages/dispatch/web/src/features/agents/AgentsPage.tsx b/packages/dispatch/web/src/features/agents/AgentsPage.tsx
+--- a/packages/dispatch/web/src/features/agents/AgentsPage.tsx
++++ b/packages/dispatch/web/src/features/agents/AgentsPage.tsx
+@@ -994,11 +994,6 @@
+       label: `Group: ${AGENT_GROUP_LABELS[value]}`,
+       remove: () => onFilters({ groups: filters.groups.filter((one) => one !== value) }),
+     })),
+-    ...filters.machines.map((value) => ({
+-      key: `machine:${value}`,
+-      label: `Machine: ${value}`,
+-      remove: () => onFilters({ machines: filters.machines.filter((one) => one !== value) }),
+-    })),
+     ...filters.roles.map((value) => ({
+       key: `role:${value}`,
+       label: `Role: ${value}`,

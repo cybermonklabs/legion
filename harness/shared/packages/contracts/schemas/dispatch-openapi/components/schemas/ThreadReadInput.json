@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "read_through": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "read_through"
+  ],
+  "type": "object"
+}

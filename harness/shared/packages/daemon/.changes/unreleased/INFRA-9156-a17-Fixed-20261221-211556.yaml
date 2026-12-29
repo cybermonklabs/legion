@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  The harness rejects blank-only prompts and prompts with embedded binary files, URI-only
+  images, corrupt images, or unsupported image formats before logging them. Animated GIFs are
+  not supported. Inline images must fit within 8000 pixels per side and 10 MB of base64.
+  Sequential grayscale or YCbCr JPEG and opaque lossy WebP may contain up to 50 megapixels.
+  Progressive grayscale or YCbCr JPEG and lossless WebP may contain up to 16 megapixels,
+  lossy WebP with alpha up to 12 megapixels, and JPEG that requires color conversion up to
+  10 megapixels. Later prompts in the same session can still run. Embedded text resources
+  reach the model together with their URI.
+time: 2026-12-21T21:15:56Z
+custom:
+    Issue: INFRA-9156
