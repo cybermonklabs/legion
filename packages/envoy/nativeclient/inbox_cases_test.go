@@ -2336,3 +2336,21 @@ func TestInbox_RI5_AListStoredOnTheClosedConnectionStartsNoRead(t *testing.T) {
 	w.pump()
 	w.sees("", "")
 }
+
+func TestInbox_LO1_AHandledCopyIsKnownUnderItsLaterNumberInTheNewMailbox(t *testing.T) {
+	w := newInboxCase(t, 16)
+	w.page(pageOf(5, 5))
+	w.says(5, boxHandled)
+	w.b.moves(storeTwo, w.now)
+	w.pump()
+	p := pageOf(6, 6)
+	p.MailboxID = storeTwo
+	w.page(p)
+	w.confirms()
+	w.says(6, boxHandled)
+	w.receiptsAt(spotOf(6))
+	w.confirms()
+	w.b.live(liveCopy{seenCopy: seenCopy{spotOf(7), nameOf(5)}, store: storeTwo, before: 6, list: w.b.first}, copyOf(5), w.now)
+	w.pump()
+	w.hears("copy 5; copy 6")
+}
