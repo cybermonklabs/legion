@@ -358,11 +358,14 @@ export function perProofOf(
  * issue come from its Legion membership; a session with none keeps the role its transcript names.
  * `configuration` gives the project of the scoped merge facts read. The canonical cost carries
  * the amount used by the item and the exact micro-dollars available to server consumers.
+ * `sessions: "prepared"` reads the population a caller built for a window holding this one,
+ * instead of building it again: a comparison reads one selection over five windows.
  */
 export function readExperimentWithCost(
   db: Database,
   read: ExperimentRead,
-  configuration: ExperimentConfiguration
+  configuration: ExperimentConfiguration,
+  options: { sessions?: "prepared" } = {}
 ) {
   const { scope } = read.receipt;
   if (scope.kind !== "experiments" && scope.kind !== "label")
@@ -389,20 +392,28 @@ export function readExperimentWithCost(
   // The scoped sessions, each with its Legion role and issue, are built once into a temporary
   // table for every statement of this read; as a CTE, each statement derived them again (about
   // 90 ms each, ten times a read). `memberships` is keyed by issue, so one grouped pass over it
-  // gives each session its role and issue. A read that failed midway leaves the table, so the
-  // next read drops it first.
-  db.run("DROP TABLE IF EXISTS temp.experiment_read_sessions");
-  db.query(
-    `CREATE TEMP TABLE experiment_read_sessions AS WITH ${members}, legion AS (
-      SELECT host, session_id, min(role) AS role, min(issue_key) AS issue_key FROM memberships
-      WHERE (host, session_id) IN (SELECT host, session_id FROM scoped_experiment_members)
-      GROUP BY host, session_id
-    )
-    SELECT e.host, e.session_id, e.from_at, e.to_at, e.title,
-      coalesce(l.role, e.role, 'unknown') AS role, l.issue_key
-    FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)`
-  ).run(bindings);
-  const sessions = "WITH sessions AS (SELECT * FROM temp.experiment_read_sessions)";
+  // gives each session its role and issue. The table outlives this call so that the rest of the
+  // read, the v2 seam's own session queries, reads the same population instead of deriving it a
+  // second time; every read drops it first, so a read that failed midway leaves nothing behind.
+  if (options.sessions !== "prepared") {
+    db.run("DROP TABLE IF EXISTS temp.experiment_read_sessions");
+    db.query(
+      `CREATE TEMP TABLE experiment_read_sessions AS WITH ${members}, legion AS (
+        SELECT host, session_id, min(role) AS role, min(issue_key) AS issue_key FROM memberships
+        WHERE (host, session_id) IN (SELECT host, session_id FROM scoped_experiment_members)
+        GROUP BY host, session_id
+      )
+      SELECT e.host, e.session_id, e.from_at, e.to_at, e.title,
+        coalesce(l.role, e.role, 'unknown') AS role, l.issue_key
+      FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)`
+    ).run(bindings);
+  }
+  // Every statement reads the population through the window, so one table built for a wider
+  // window serves a read of any window inside it. The table a single read builds holds exactly
+  // these rows (`windowedExperimentMembers`), so the filter costs nothing and changes nothing.
+  const scopedSessions = `SELECT * FROM temp.experiment_read_sessions
+    WHERE from_at < $to AND to_at > $from`;
+  const sessions = `WITH sessions AS (${scopedSessions})`;
   const counts = new Map(
     db
       .query<{ role: string; sessions: number }, Bindings>(
@@ -429,8 +440,9 @@ export function readExperimentWithCost(
   const unmeasuredByRole = new Map<string, number>();
   for (const { role } of unmeasured)
     unmeasuredByRole.set(role, (unmeasuredByRole.get(role) ?? 0) + 1);
-  const periods = "SELECT host, session_id, from_at, to_at FROM temp.experiment_read_sessions";
-  const workGapRows = readWorkGaps(db, "SELECT * FROM temp.experiment_read_sessions", bindings);
+  const periods = `SELECT host, session_id, from_at, to_at FROM temp.experiment_read_sessions
+    WHERE from_at < $to AND to_at > $from`;
+  const workGapRows = readWorkGaps(db, scopedSessions, bindings);
   const workGapsBySession = new Map<string, Set<WorkGap>>();
   const workGapsByRole = new Map<string, WorkGaps>();
   const totalWorkGaps = noWorkGaps();
@@ -854,7 +866,7 @@ export function readExperimentWithCost(
     ...readHostCoverage(
       db,
       { from: read.from, to: read.to },
-      { sql: "SELECT host, session_id FROM temp.experiment_read_sessions", periods, bindings }
+      { sql: `SELECT host, session_id FROM (${scopedSessions})`, periods, bindings }
     ).map<Coverage>((entry) => {
       if (entry.source !== "intervals" || entry.host === null) return entry;
       const sessions = shortByHost.get(entry.host) ?? 0;
@@ -873,7 +885,6 @@ export function readExperimentWithCost(
       };
     })
   );
-  db.run("DROP TABLE temp.experiment_read_sessions");
   const workReason = workGapText(totalWorkGaps);
   const totalWork: Total =
     workReason !== null
@@ -926,9 +937,10 @@ export function readExperimentWithCost(
 export function readExperiment(
   db: Database,
   read: ExperimentRead,
-  configuration: ExperimentConfiguration
+  configuration: ExperimentConfiguration,
+  options: { sessions?: "prepared" } = {}
 ): Experiment {
-  return readExperimentWithCost(db, read, configuration).item;
+  return readExperimentWithCost(db, read, configuration, options).item;
 }
 
 /**

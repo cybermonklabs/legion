@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import { nanosPerMs } from "../../../shared/experiment-window";
 import { workTimeClassification } from "../../../shared/timeline";
 import { createHandler, HttpError } from "../../http";
 import type { Model } from "../../model";
+import { sessionSpans } from "../../model/session-spans";
 import { withSelection } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { exactWindow } from "../../v2-query";
@@ -23,6 +25,7 @@ import {
 import { experimentSurface } from "./storage";
 import { listTotal } from "./v2";
 import { type Known, perProof, publishedHours, sentUsd } from "./v2-item";
+import { readItemFromExperimentReader, readPeriodItems } from "./v2-reader";
 
 const caller = { "Tailscale-User-Login": "operator@example.com" };
 const window = { from: "2026-12-26T00:00:00Z", to: "2026-12-27T00:00:00Z" };
@@ -727,6 +730,103 @@ test("work, states and tool time keep each nanosecond a window bound cuts, in th
       expect([level, row.states]).toEqual([level, { model: 3_599_999.999999 }]);
   }
   expect(served.body.sessions[0].open_ms).toBe(3_600_000);
+});
+
+/**
+ * A read model whose sessions and hour rows cross every quarter boundary of `crossingWindow`: each
+ * quarter cuts an hour row of each session, so a period that read the whole window's rows
+ * unclipped, or clipped them by a millisecond, differs from the period read on its own. The third
+ * session belongs to the experiment inside the third quarter alone, so a period that takes the
+ * whole window's sessions counts a session the period does not hold.
+ */
+function crossingModel() {
+  const model = experimentModel();
+  const spans = sessionSpans(model.db, "g");
+  const third = { from: day.from + 13 * hour, to: day.from + 14 * hour };
+  for (const [host, session, role, belongs] of [
+    ["host-a", "exp-a-1", "prover", day],
+    ["host-b", "exp-a-2", "reviewer", day],
+    ["host-c", "exp-a-3", "prover", third],
+  ] as const) {
+    model.db.run("INSERT INTO experiment_memberships VALUES ('exp-a', ?, ?, NULL, ?, ?, ?, ?)", [
+      host,
+      session,
+      role,
+      belongs.from,
+      belongs === day ? null : belongs.to,
+      '["experiment_path"]',
+    ]);
+    model.db.run(`INSERT INTO ${spans} VALUES (?, ?, ?, ?)`, [
+      host,
+      session,
+      belongs.from,
+      belongs.to,
+    ]);
+    model.db.run("INSERT INTO experiment_read_hosts VALUES (?)", [host]);
+    model.db.run("INSERT INTO coverage VALUES ('transcripts', ?, ?, 'complete', NULL, ?)", [
+      host,
+      day.to,
+      day.to,
+    ]);
+    model.db.run("INSERT INTO session_work_coverage VALUES (?, ?, ?)", [host, session, day.to]);
+    // Every hour holds a different work time, so each quarter's sum is its own.
+    for (let index = 0; belongs.from + index * hour < belongs.to; index += 1) {
+      const start = belongs.from + index * hour;
+      workHour(model, [host, session], start, hour - 1 - 1_000 * index);
+      toolHour(model, [host, session], start);
+      costHour(model, [host, session], start, 0.25);
+    }
+  }
+  return model;
+}
+
+const crossingWindow = {
+  fromNs: BigInt(day.from) * nanosPerMs + 250_000n,
+  toNs: BigInt(day.to) * nanosPerMs - 250_000n,
+};
+
+const windowOf = (fromNs: bigint, toNs: bigint) => ({
+  fromNs,
+  toNs,
+  from: Number(fromNs / nanosPerMs),
+  to: Number(toNs / nanosPerMs),
+});
+
+test("a period read in one pass with its window holds the numbers of that period read alone", () => {
+  using model = crossingModel();
+  const length = crossingWindow.toNs - crossingWindow.fromNs;
+  // The quarters of `quartersOf`, as nanoseconds: 6 hours less an eighth of a millisecond each,
+  // so every bound but the window's own falls inside a millisecond.
+  const quarters = [0n, 1n, 2n, 3n].map((k) =>
+    windowOf(
+      crossingWindow.fromNs + (k * length) / 4n,
+      crossingWindow.fromNs + ((k + 1n) * length) / 4n
+    )
+  );
+  expect(quarters.map(({ fromNs }) => fromNs % nanosPerMs)).toEqual([
+    250_000n,
+    125_000n,
+    0n,
+    875_000n,
+  ]);
+  const selection = {
+    project: null,
+    experiment: "exp-a",
+    label: null,
+    window: windowOf(crossingWindow.fromNs, crossingWindow.toNs),
+  };
+  const onePass = readPeriodItems(model, selection, quarters);
+  expect(onePass.window).toEqual(readItemFromExperimentReader(model, selection));
+  for (const [k, quarter] of quarters.entries())
+    expect([k, onePass.periods[k]]).toEqual([
+      k,
+      readItemFromExperimentReader(model, { ...selection, window: quarter }),
+    ]);
+  // The periods must differ from each other and from the whole window, or equality proves nothing.
+  const work = [onePass.window, ...onePass.periods].map((facts) =>
+    "reason" in facts.read ? facts.read.reason : facts.read.total.parts.work
+  );
+  expect(new Set(work).size).toBe(5);
 });
 
 // A cut note says that a session's work figure is not trustworthy without producing a work gap,

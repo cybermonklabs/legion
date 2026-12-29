@@ -8,13 +8,7 @@ import type { ReadModel } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
 import { readWorkNs, type WorkNs, workSumsCurrentSql } from "../../model/work-sums";
 import { ProblemError } from "../../problem";
-import {
-  type Bindings,
-  experimentScopeSql,
-  iso,
-  windowedExperimentMembers,
-  withSelection,
-} from "../../selection";
+import { type Bindings, experimentScopeSql, iso, withSelection } from "../../selection";
 import type { ExactWindow } from "../../v2-query";
 import { costRowsSql, toolRowsSql } from "./call-window";
 import type { Experiment, ExperimentList } from "./contract";
@@ -343,32 +337,32 @@ function readSessions(
   window: ExactWindow
 ): SeamSession[] {
   const generation = read.receipt.generation;
-  const scope = { kind: "experiments" as const, ids: [experiment] };
-  const { members, bindings } = experimentScopeSql(db, generation, scope, read.from, read.to);
+  const { bindings } = experimentScopeSql(
+    db,
+    generation,
+    { kind: "experiments", ids: [experiment] },
+    read.from,
+    read.to
+  );
   const trims = read.trims ?? { fromTrimNs: 0, toTrimNs: 0 };
   const callBindings: Bindings = { ...bindings, ...trims };
   const spans = sessionSpans(db, generation);
-  const legion = `legion AS (
-      SELECT host, session_id, min(role) AS role, min(issue_key) AS issue_key FROM memberships
-      WHERE (host, session_id) IN (SELECT host, session_id FROM scoped_experiment_members)
-      GROUP BY host, session_id
-    )`;
-  const ids = `WITH ${members}, ${legion}, ids AS (
-      SELECT e.host, e.session_id, coalesce(min(l.role), min(e.role), 'unknown') AS role
-      FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)
-      GROUP BY e.host, e.session_id
+  // The sessions of this read, with their Legion role and issue, as `readExperimentWithCost`
+  // built them on this connection for a window holding this one. Deriving them again here cost
+  // more than every other statement of the read together.
+  const sessions = `(SELECT * FROM temp.experiment_read_sessions
+    WHERE from_at < $to AND to_at > $from)`;
+  const ids = `WITH ids AS (
+      SELECT host, session_id, min(role) AS role FROM ${sessions} GROUP BY host, session_id
     )`;
   const rows = db
     .query<MemberRow, Bindings>(
-      `WITH ${members}, ${legion}
-       SELECT e.host, e.session_id AS sessionId, coalesce(l.role, e.role, 'unknown') AS role,
-         l.issue_key AS issueKey, e.from_at AS fromAt, e.to_at AS toAt,
-         s.from_at AS spanFrom, s.to_at AS spanTo
-       FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)
-       LEFT JOIN ${spans} s USING (host, session_id)
+      `SELECT e.host, e.session_id AS sessionId, e.role, e.issue_key AS issueKey,
+         e.from_at AS fromAt, e.to_at AS toAt, s.from_at AS spanFrom, s.to_at AS spanTo
+       FROM ${sessions} e LEFT JOIN ${spans} s USING (host, session_id)
        ORDER BY e.host, e.session_id, e.from_at`
     )
-    .all(bindings);
+    .all({ from: read.from, to: read.to });
 
   const workCurrent =
     db.query<{ current: number }, []>(`SELECT ${workSumsCurrentSql} AS current`).get()?.current ===
@@ -376,9 +370,9 @@ function readSessions(
   const work = new Map<string, WorkNs[]>();
   for (const entry of readWorkNs(
     db,
-    `WITH ${members}, population AS (
+    `WITH population AS (
       SELECT json_array(host, session_id) AS rowKey, host, session_id, from_at, to_at
-      FROM scoped_experiment_members
+      FROM ${sessions}
     )`,
     bindings,
     read.trims
@@ -389,15 +383,7 @@ function readSessions(
     work.set(sessionKey(host, sessionId), list);
   }
   const workGaps = new Map<string, Set<keyof typeof sessionGapText>>();
-  for (const { host, sessionId, gap } of readWorkGaps(
-    db,
-    windowedExperimentMembers(
-      db,
-      generation,
-      "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))"
-    ),
-    bindings
-  )) {
+  for (const { host, sessionId, gap } of readWorkGaps(db, `SELECT * FROM ${sessions}`, bindings)) {
     const gaps = workGaps.get(sessionKey(host, sessionId)) ?? new Set();
     gaps.add(gap);
     workGaps.set(sessionKey(host, sessionId), gaps);
@@ -681,6 +667,8 @@ function requireExperiment(db: Database, experiment: string) {
  * The experiment reader's numbers for one experiment, as the item mapper takes them: the label's
  * project and experiment ID, or the ID alone for the top-level item, over the exact window. The
  * one place where the item routes read the read model.
+ * `sessions: "prepared"` reads a population a caller built for a window holding this one
+ * (`readPeriodItems`); only a caller that knows the population is this selection's may give it.
  */
 export function readItemFromExperimentReader(
   model: ReadModel,
@@ -689,7 +677,8 @@ export function readItemFromExperimentReader(
     experiment: string;
     label: string | null;
     window: ExactWindow;
-  }
+  },
+  options: { sessions?: "prepared" } = {}
 ): ItemFacts {
   const { experiment, label } = selection;
   // A project's label holds the membership rows of `<KEY>/experiment:<id>`, and the top-level ID
@@ -708,7 +697,7 @@ export function readItemFromExperimentReader(
     { scope, window: windowText(selection.window) },
     (read) => {
       const window = admittedWindow(selection.window, read);
-      const item = readExperiment(model.db, read, { project });
+      const item = readExperiment(model.db, read, { project }, options);
       const sessions = readSessions(model.db, read, member, item, window);
       if (sessions.length === 0 && item.total.sessions === 0) requireExperiment(model.db, member);
       const callsReason = item.tools.state === "costed" ? null : item.tools.reason;
@@ -835,6 +824,41 @@ export function readItemFromExperimentReader(
       return uncoveredItem(selection, coverage);
     }
   );
+}
+
+/**
+ * One selection's whole window and the periods inside it, read as one pass over the sessions: the
+ * periods read the population the whole window built, which holds every session any of them can
+ * hold (`windowedExperimentMembers` takes the sessions that overlap the window, and a period lies
+ * inside it). Building it again for each period costs as much as the rest of a period's read.
+ *
+ * A period that the whole window does not hold, or a whole window that read no sessions, reads its
+ * own population: the numbers are the period's either way.
+ */
+export function readPeriodItems(
+  model: ReadModel,
+  selection: {
+    project: string | null;
+    experiment: string;
+    label: string | null;
+    window: ExactWindow;
+  },
+  periods: readonly ExactWindow[]
+): { window: ItemFacts; periods: ItemFacts[] } {
+  const window = readItemFromExperimentReader(model, selection);
+  const read = "reason" in window.read ? null : selection.window;
+  return {
+    window,
+    periods: periods.map((period) =>
+      readItemFromExperimentReader(
+        model,
+        { ...selection, window: period },
+        read !== null && period.fromNs >= read.fromNs && period.toNs <= read.toNs
+          ? { sessions: "prepared" }
+          : {}
+      )
+    ),
+  };
 }
 
 function summedCalls(calls: readonly CallFacts[]): CallFacts {
