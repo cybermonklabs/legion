@@ -436,6 +436,18 @@ spec:
             periodSeconds: __READY_PERIOD__
             timeoutSeconds: __READY_TIMEOUT__
             failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: [curl, -sS, -o, /dev/null, --max-time, "8", http://127.0.0.1:8766/livez]
+            periodSeconds: 10
+            timeoutSeconds: 9
+            failureThreshold: 3
+          startupProbe:
+            exec:
+              command: __STARTUP_COMMAND__
+            periodSeconds: __STARTUP_PERIOD__
+            timeoutSeconds: __STARTUP_TIMEOUT__
+            failureThreshold: __STARTUP_FAILURES__
           lifecycle:
             preStop:
               exec:

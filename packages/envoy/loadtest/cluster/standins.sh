@@ -633,7 +633,7 @@ session_list_start() {
   fi
   apply_manifest session-list.yaml
   runner_start "session-list-$name" /work/loadgen roster-front -listen 0.0.0.0:8783 \
-    -upstream "http://${P}listener.$NS.svc:9020" -sessions "$dir/roster-sessions.json"
+    -upstream "http://${P}dispatch-listener.$NS.svc:9020" -sessions "$dir/roster-sessions.json"
   stand_in_wait roster-front http 40 "session-list-$name" "replay-mix $name: the session-list stand-in"
   state_set '.session_list = {answer_time: "listener", sessions: $s} | .session_list_job = $j' --argjson s "$rec" --arg j "session-list-$name"
   REPLAY_SESSION_FLAGS=(-roster-sessions "$dir/roster-sessions.json")

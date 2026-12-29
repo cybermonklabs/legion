@@ -27,7 +27,7 @@ var copyHubSizeExceptions = map[string]string{
 		"a run writes them at --background-multiple M over its pre-window phase T and at --rate-multiple R over the window's 30 s warm-up and its --duration W, " +
 		"so cluster.sh sizes each claim ⌈364,140 × (R × (30 + W) + M × T) / 0.8⌉ bytes in whole GiB under the store watch's 80% stop line, " +
 		"never below 20 GiB for NATS's own state, the KV buckets and the Raft logs; up alone makes the 31 GiB default (R = M = 10, T = W = 1 h: 24.5 GiB of writes); " +
-		"tenfold sizes the claims from its own inputs, up refuses claims the namespace's quota cannot hold beside the Postgres claim, " +
+		"tenfold sizes the claims from its own inputs, --nats-volume asks either for larger ones, up refuses claims the namespace's quota cannot hold beside the Postgres claim, " +
 		"and replay-mix refuses a run its copy's claims cannot hold. " +
 		"With max_file_store above the claim the disk can fill before a stream's limit holds, so the store watch stops the run, naming the pod, its use and its claim, once a claim passes 80%",
 }

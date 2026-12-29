@@ -31,6 +31,7 @@ type mixTargetSpec struct {
 	once           bool
 	noRefusal      bool
 	held           string
+	heldWithin     func(from, to time.Time) string
 	refused        string
 	needsProof     string
 	decode         func(t *mixTarget, extra string) error
@@ -79,11 +80,18 @@ func mixRoleDocument(role string) string {
 	return `coalesce(a.role = '` + role + `' or (a.role is null and a.slug = '` + role + `-md'), false)`
 }
 
+func mixEditedDocuments(within string) string {
+	return `select a.id::text, '', '', '' from public.artifacts a where ` + mixLiveDocument + `
+			and (a.issue_key is null or ` + mixOpenIssueDocument + `)
+			and exists (select 1 from public.artifact_versions v where v.artifact_id = a.id and v.number > 1` + within + `)`
+}
+
 var mixTargetSpecs = map[string]mixTargetSpec{
 	"POST /api/v1/artifacts/{id}/edits": {hole: "id", what: "a document of two versions or more whose owner is open and the shared token reads",
-		held: `select a.id::text, '', '', '' from public.artifacts a where ` + mixLiveDocument + `
-			and (a.issue_key is null or ` + mixOpenIssueDocument + `)
-			and exists (select 1 from public.artifact_versions v where v.artifact_id = a.id and v.number > 1)`},
+		held: mixEditedDocuments(""),
+		heldWithin: func(from, to time.Time) string {
+			return mixEditedDocuments(" and " + mixWithin("v.created_at", from, to))
+		}},
 	"POST /api/v1/artifacts/{id}/plan-reviews": {hole: "id", what: "a plan document of an open issue", decode: decodeVersion,
 		held: `select a.id::text, '', '', ` + mixNewestVersion + ` from public.artifacts a where ` + mixLiveDocument + `
 			and ` + mixOpenIssueDocument + ` and ` + mixPlanDocument + ` and ` + mixHasVersion,

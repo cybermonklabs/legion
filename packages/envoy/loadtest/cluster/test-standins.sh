@@ -487,8 +487,8 @@ replay_mix_setup "$tmp/root-session-list"
 run_cluster replay-mix --namespace "$ns" plain --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "plain replay failed: $(cat "$tmp/out")"
 dispatch=$(doc_of Deployment dispatch)
-grep -A1 -- '- name: ENVOY_URL' <<<"$dispatch" | grep -qF "http://listener.$ns.svc:9020" ||
-  fail "a replay that registers all sessions changed Dispatch's listener"
+grep -A1 -- '- name: ENVOY_URL' <<<"$dispatch" | grep -qF "http://dispatch-listener.$ns.svc:9020" ||
+  fail "a replay that registers all sessions does not call Dispatch's own listener"
 ! grep -q '^session-list-' "$fake/runner-starts" || fail "a replay that registers all sessions started the front"
 run_cluster replay-mix --namespace "$ns" padded --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --registered-session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "padded replay failed: $(cat "$tmp/out")"
@@ -496,8 +496,8 @@ dispatch=$(doc_of Deployment dispatch)
 grep -A1 -- '- name: ENVOY_URL' <<<"$dispatch" | grep -qF "http://session-list.$ns.svc:9020" ||
   fail "Dispatch does not call session-list"
 start=$(grep '^session-list-padded ' "$fake/runner-starts") || fail "the front was not started"
-[[ $start == *" -upstream http://listener.$ns.svc:9020 -sessions /work/steps/padded/roster-sessions.json"* ]] ||
-  fail "the front has no upstream setting and shared ids: $start"
+[[ $start == *" -upstream http://dispatch-listener.$ns.svc:9020 -sessions /work/steps/padded/roster-sessions.json"* && $start != *" -upstream http://listener.$ns.svc:9020 "* ]] ||
+  fail "the front does not call Dispatch's own listener with the shared ids: $start"
 start=$(grep '^replay-mix-padded ' "$fake/runner-starts") || fail "the driver was not started"
 [[ $start == *" -roster-sessions /work/steps/padded/roster-sessions.json "* && $start == *" -listener http://listener.$ns.svc:9020 "* ]] ||
   fail "the driver does not keep the real listener and the front's id file: $start"
@@ -505,5 +505,5 @@ jq -e '.session_list.sessions | .registered == 2289 and .added == 20601 and .add
   fail "stand-ins.json does not state the population and shortfall"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down failed: $(cat "$tmp/out")"
-pass "a smaller registered population puts Dispatch behind session-list and keeps the driver on the real listener with the same added ids; registering all changes neither"
+pass "a smaller registered population puts Dispatch behind session-list, whose upstream is dispatch-listener, and keeps the driver on the sessions' listener with the same added ids; registering all calls dispatch-listener directly"
 }

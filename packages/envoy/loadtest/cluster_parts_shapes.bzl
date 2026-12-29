@@ -69,6 +69,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "shape-after-hour-lost",
     "shape-after-hour-base",
     "shape-connection-memory",
+    "shape-connection-memory-split",
     "shape-connection-memory-lost",
     "shape-swap-index",
     "shape-swap-index-first",

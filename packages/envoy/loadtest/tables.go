@@ -191,13 +191,14 @@ var tableDefinitions = []tableDefinition{
 		render: resourcesTable,
 		about: fmt.Sprintf("The sampler reads every %s from the window start through %s after the end.\n"+
 			"  Cores are CPU-seconds per second. Process CPU comes from /proc ticks (%g per second).\n"+
-			"  On a cluster copy, cgroup.json replaces the Dispatch, Postgres, listener, NATS and loadgen cores. NATS sums the nats-* roles.\n"+
+			"  On a cluster copy, cgroup.json replaces the Dispatch, Postgres, listener, NATS and loadgen cores and gives dispatch-listener's. NATS sums the nats-* roles.\n"+
 			"  Without stack process IDs (-allow-foreign), the sampler measures only loadgen's cores.", seconds(sampleInterval), seconds(sampleInterval), clkTck),
 		columns: []tableColumn{
 			stepColumn(" events.commits_error adds " + commitsUnreadMark + ". resources.pg_read_errors and resources.pprof_read_errors count failures. A failed or incomplete cluster reading adds a mark from cgroup.json."),
 			{fmt.Sprintf("Dispatch cores mean / peak %s", seconds(sampleInterval)), "Mean cores over the window, then peak cores in a sampling interval (resources.cpu_cores_mean.dispatch and resources.cpu_cores_peak_5s.dispatch, or cgroup.json: roles.dispatch.cores_mean and .cores_peak_5s)."},
 			{"Postgres cores", "Mean cores for the Postgres postmaster, live children and time reaped from exited children (resources.cpu_cores_mean.postgres, or cgroup.json: roles.postgres.cores_mean)."},
 			{"listener cores", "Mean listener cores (resources.cpu_cores_mean.listener, or cgroup.json: roles.listener.cores_mean)."},
+			{dispatchListenerCoresH, "Mean cores of the listener that Dispatch alone calls (cgroup.json: roles.dispatch-listener.cores_mean). This column needs cgroup.json in at least one step."},
 			{"NATS cores", "Mean nats-server cores (resources.cpu_cores_mean.nats, or cgroup.json: roles.nats-*.cores_mean summed)."},
 			{"loadgen cores", "Mean cores of the generators, sessions and samplers (resources.cpu_cores_mean.loadgen, or cgroup.json: roles.runner.cores_mean for the runner pod)."},
 			{"proxy cores", "Mean cores of the latency proxy (resources.cpu_cores_mean.proxy)."},
@@ -911,7 +912,7 @@ func resourcesTable(md *markdown, steps []stepData, table tableDefinition) {
 	if withCgroup {
 		table.header(md)
 	} else {
-		table.header(md, cgroupWorkingSetH)
+		table.header(md, cgroupWorkingSetH, dispatchListenerCoresH)
 	}
 	marked, unread, cgFailed, cgUnmeasured, memStats := false, false, false, false, false
 	for _, s := range steps {
@@ -958,10 +959,10 @@ func resourcesTable(md *markdown, steps []stepData, table tableDefinition) {
 				throttled = num(float64(*r.CPUThrottledPeriods), 0) + " / " + num(*r.CPUThrottledMs, 0)
 			}
 		}
-		workingSet := "-"
+		dispatchListener, workingSet := "-", "-"
 		if s.cgroup != nil {
 			c := s.cgroup.resources()
-			dispatch, pgCores, listener, nats, loadgen, workingSet = c.dispatch, c.postgres, c.listener, c.nats, c.loadgen, c.workingSet
+			dispatch, pgCores, listener, dispatchListener, nats, loadgen, workingSet = c.dispatch, c.postgres, c.listener, c.dispatchListener, c.nats, c.loadgen, c.workingSet
 			ops := s.sum.Events.Committed + s.sum.Requests.Sent
 			if (r == nil || r.DispatchCPUSPerOp == nil) && c.dispatchCPUS != nil && !s.sum.Events.commitsUnread() && ops > 0 {
 				perOp = num(*c.dispatchCPUS/float64(ops), 4)
@@ -972,7 +973,11 @@ func resourcesTable(md *markdown, steps []stepData, table tableDefinition) {
 				label += " " + m
 			}
 		}
-		cells := []string{label, dispatch, pgCores, listener, nats, loadgen, proxy, busy, busyBefore, rss}
+		cells := []string{label, dispatch, pgCores, listener}
+		if withCgroup {
+			cells = append(cells, dispatchListener)
+		}
+		cells = append(cells, nats, loadgen, proxy, busy, busyBefore, rss)
 		if withCgroup {
 			cells = append(cells, workingSet)
 		}

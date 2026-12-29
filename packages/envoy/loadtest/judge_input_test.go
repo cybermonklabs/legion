@@ -155,6 +155,56 @@ func TestJudgeInputReadsTheVoidReadings(t *testing.T) {
 	}
 }
 
+func TestTheReportPostsBothListenersCPUWithoutVoidingTheRun(t *testing.T) {
+	dir := judgeInputFixture(t)
+	var samples strings.Builder
+	for s := -5; s <= 30*60+5; s += 5 {
+		for _, p := range []struct {
+			role, limit string
+			cores       float64
+		}{{"listener", "100000 100000", 0.2}, {"dispatch-listener", "50000 100000", 0.5}} {
+			fmt.Fprintf(&samples, `{"at":%q,"role":%q,"pod":%q,"container":"envoy-listener","usage_usec":%d,"throttled_usec":0,"cpu_max":%q,"memory_current":1000,"inactive_file":0,"error":""}`+"\n",
+				winStart.Add(time.Duration(s)*time.Second).Format(time.RFC3339Nano), p.role, p.role+"-a", int64(float64(s+100)*p.cores*1e6), p.limit)
+		}
+	}
+	path := filepath.Join(dir, "cgroup.jsonl")
+	if err := os.WriteFile(path, []byte(samples.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runJudgeInput([]string{"-step", dir}); err != nil {
+		t.Fatal(err)
+	}
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	measures := runJudgeMeasures(in)
+	for id, want := range map[string]float64{
+		"listener.listener.cores.mean": 0.2, "listener.listener.cores.limit": 1, "listener.listener.limit_share": 0.2,
+		"listener.dispatch-listener.cores.mean": 0.5, "listener.dispatch-listener.cores.limit": 0.5, "listener.dispatch-listener.limit_share": 1,
+	} {
+		m := measureByID(t, measures, id)
+		if m.Gated || m.State != measurePass || m.Value == nil || math.Abs(*m.Value-want) > 1e-9 {
+			t.Errorf("%s = %+v, want ungated pass at %g", id, m, want)
+		}
+	}
+	md := renderReportMarkdown(report{Measures: measures})
+	for _, want := range []string{"| listener.listener.limit_share | pass | 0.2 ratio |", "| listener.dispatch-listener.limit_share | pass | 1 ratio |"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("REPORT.md lacks %q", want)
+		}
+	}
+	if strings.Contains(md, "void.listener") {
+		t.Error("listener saturation adds a void rule")
+	}
+	if err := os.WriteFile(path, []byte("not JSON\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runJudgeInput([]string{"-step", dir}); err == nil || !strings.Contains(err.Error(), "line 1") {
+		t.Errorf("a malformed cgroup sample was not refused by its line: %v", err)
+	}
+}
+
 // The Auth Proxies of the servers and of the driver, each its own pod's container in cgroup.jsonl,
 // reach the run's report: minute i of the 30 uses i/10 cores, and the last ten are throttled for 3 s
 // each. One whose image has no shell, so that no read of it is good, is posted with why.

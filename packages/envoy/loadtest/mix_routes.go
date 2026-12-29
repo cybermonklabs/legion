@@ -158,9 +158,11 @@ func routeHoles(route string) []string {
 }
 
 type mixBodyIn struct {
-	marker  string
-	session string
-	target  *mixTarget
+	marker   string
+	session  string
+	issue    string
+	sessions []string
+	target   *mixTarget
 }
 
 type mixBodyGen func(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (body any, target string)
