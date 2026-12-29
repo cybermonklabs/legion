@@ -5949,6 +5949,7 @@ function installAgentStream(
       ring.setSubagents(agentStreamFramesSubject(session), subagents);
     },
     sessionFile,
+    hostMoved: () => !sessionOpen(vars.sessionID),
     failed: (action, error) =>
       logger.warn(
         action === "read"

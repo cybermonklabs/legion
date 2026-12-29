@@ -998,6 +998,29 @@ func (p *adviceCountProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 
 func (*adviceCountProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+type adviceLimitProbe struct {
+	read    string
+	last    sync.Map
+	started atomic.Int64
+}
+
+func (p *adviceLimitProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	last, _ := p.last.Swap(conn, data.SQL)
+	if last == store.StatementTimeoutSetting(adviceBound) && strings.Contains(data.SQL, p.read) {
+		p.started.Add(1)
+	}
+	return ctx
+}
+
+func (*adviceLimitProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (p *adviceLimitProbe) requireLimitedRead(t *testing.T) {
+	t.Helper()
+	if started := p.started.Load(); started != 1 {
+		t.Fatalf("%d reads with %q started under the server's limit of %s, want 1", started, p.read, adviceBound)
+	}
+}
+
 func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor string, count int) {
 	t.Helper()
 	ctx := testwait.Context(t)
