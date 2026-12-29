@@ -61,8 +61,8 @@ An approved call takes it first in a separate guard transaction (`serializeGoing
 The recorder, which sees one connection's holds, can see the reversal's order but not the approved call's holds across those connections.
 
 A verified close takes its deploy advisory keys before any owner or row lock and locks no deploy row.
-A named live check takes the shared key of each named program, in Go string order.
-A live check with no program takes the repository's program-set key exclusively, then the shared key of the sampled program if the repository has exactly one program.
+Where every live check of a repository names its program, the close takes the shared key of each, in Go string order.
+Where one names no program, the close takes the repository's program-set key exclusively, then the shared key of the sampled program if the repository has exactly one program.
 Such a check has no standing pass when the repository has no program or several programs.
 The program keys exclude recorders that take only a program key until the close commits; the close still compares every sampled row's id, commit and deployment time.
 An older recorder's insert of a program never recorded before is outside this exclusion.

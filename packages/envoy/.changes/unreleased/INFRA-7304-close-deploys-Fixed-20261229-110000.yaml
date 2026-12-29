@@ -1,12 +1,12 @@
 kind: Fixed
 body: |-
-  An issue no longer closes on a deploy that is not the current one any more. While a
-  server of the preceding release still ran, it could record a newer deploy between a
-  close's comparison and its commit, if the issue's live check names no program. A close
-  now holds back a deploy of the repository's one program until the close is stored.
-  A close also no longer waits for a deploy that is being announced, and the announcement
-  no longer skips a deploy because a close holds it. What a close answers and how often it
-  tries again have not changed.
+  Beside a server of the preceding release, an issue whose live check names no program
+  could close on a deploy that was no longer the current one: that server could record a
+  newer deploy between the close's comparison and its commit. A close now holds back a
+  deploy of the repository's one program until the close is stored. A close also no longer
+  waits for a deploy that is being announced, and the announcement no longer skips a deploy
+  because a close holds it. What a close answers and how often it tries again have not
+  changed.
 time: 2026-12-29T11:00:00Z
 custom:
   Issue: INFRA-7304
