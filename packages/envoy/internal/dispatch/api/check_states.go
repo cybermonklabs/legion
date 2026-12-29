@@ -570,7 +570,7 @@ type checkStateAt struct {
 	version                       int
 	roles, results                []string
 	failedCIRunIDs                []int64
-	deferred                     bool
+	deferred                      bool
 }
 
 type checkStatesComputed struct {
