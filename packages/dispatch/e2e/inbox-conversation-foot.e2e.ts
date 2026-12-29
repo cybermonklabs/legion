@@ -41,6 +41,7 @@ type Kind = "approval" | "decision" | "question" | "thread";
 
 interface Seeded {
   readonly card: string;
+  readonly key?: string;
   readonly row: string;
 }
 
@@ -85,7 +86,7 @@ async function seedApproval(project = true): Promise<Seeded> {
   );
   await createComment(issue.key, { ask_id: ask.id, body: ALICE_ASKS }, reader);
   await createComment(issue.key, { ask_id: ask.id, body: AGENT_ANSWERS }, agent);
-  return { card: "article[data-ask-card]", row: ask.id };
+  return { card: "article[data-ask-card]", key: issue.key, row: ask.id };
 }
 
 async function seedDecision(replies: number): Promise<Seeded> {
@@ -828,3 +829,61 @@ for (const kind of ["question", "thread"] as const) {
     await expect(line(card), "the closed line names the newest reply").toContainText("Reply 3");
   });
 }
+
+const ARRIVES = "The mirror hands a refused lease back after 60 seconds, and the ledger logs it.";
+
+// SLOW(>=2s): one long approval seeded and read in its middle, then a reply posted to it.
+test("S4 at 1440 px: a reply that arrives while the approval is open changes its line in place with the unread mark, and the line, the box, Reply and the reader's line stay where they are", async ({
+  page,
+}) => {
+  const seeded = await seedApproval();
+  const card = await openItem(page, WINDOWS[0] as Config, seeded);
+  await readToTheMiddle(page, card);
+  await expect(conversation(card), "a long document leaves no room: one line").toHaveAttribute(
+    "data-foot-conversation",
+    "line"
+  );
+  await line(card).click();
+  await expect(foot(card).getByText(AGENT_ANSWERS), "the read reply").toBeVisible();
+  await line(card).click();
+  await expect(conversation(card)).toHaveAttribute("data-foot-conversation", "line");
+  const mark = line(card).locator("[data-foot-line-unread-mark]");
+  await expect(mark, "the conversation the reader has read carries no mark").toHaveCount(0);
+  await expect(line(card).locator("[data-foot-line-count]")).toContainText("2");
+  await expect(line(card)).toContainText(AGENT_ANSWERS.slice(0, 24));
+
+  const send = foot(card).getByRole("button", { exact: true, name: "Reply" });
+  const before = {
+    box: await boxOf(answerBox(card), "the box"),
+    line: await boxOf(line(card), "the line"),
+    send: await boxOf(send, "Reply"),
+  };
+  const place = await readersLine(card);
+  expect(place?.text, "a line of the document under the reader").toBeTruthy();
+  const scrolled = await scroller(card).evaluate((column) => column.scrollTop);
+
+  await createComment(seeded.key ?? "", { ask_id: seeded.row, body: ARRIVES }, agent);
+
+  await expect(line(card), "the line names the reply that arrived").toContainText(
+    ARRIVES.slice(0, 24)
+  );
+  await expect(mark, "the arriving reply marks the line unread").toHaveCount(1);
+  await expect(line(card).locator("[data-foot-line-count]")).toContainText("3");
+  await expect(conversation(card), "the conversation stays one line").toHaveAttribute(
+    "data-foot-conversation",
+    "line"
+  );
+  await twoFrames(page);
+  expect(await readersLine(card), "the reader's line does not move").toEqual(place);
+  expect(
+    await scroller(card).evaluate((column) => column.scrollTop),
+    "the document does not scroll"
+  ).toBe(scrolled);
+  expect((await boxOf(line(card), "the line")).top, "the line stays where it is").toBe(
+    before.line.top
+  );
+  expect((await boxOf(answerBox(card), "the box")).bottom, "the box stays where it is").toBe(
+    before.box.bottom
+  );
+  expect((await boxOf(send, "Reply")).top, "Reply stays where it is").toBe(before.send.top);
+});
