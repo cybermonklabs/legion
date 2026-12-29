@@ -42,7 +42,7 @@ type agentsV2Query struct {
 	Before *string `query:"before"`
 }
 
-var lastSeenPosition = positionField{Field: "last_seen,session_id", Type: PositionTimeAndID, Moves: true}
+var lastSeenPosition = PositionField{Field: "last_seen,session_id", Type: PositionTimeAndID, Moves: true}
 
 type agentPosition struct {
 	lastSeen  int64

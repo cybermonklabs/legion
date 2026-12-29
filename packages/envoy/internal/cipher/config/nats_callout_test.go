@@ -228,6 +228,10 @@ func TestNATSCalloutSettings(t *testing.T) {
 		{"the shared Envoy bearer", func(e map[string]string) { e["BROKER_ENVOY_TOKEN"] = "shared" }, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE"},
 		{"the shared Envoy bearer's file", func(e map[string]string) { e["BROKER_ENVOY_TOKEN_FILE"] = "/run/token" }, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE"},
 		{"an Envoy URL with no account token", func(e map[string]string) { e["BROKER_ENVOY_URL"] = "https://listener.example" }, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE"},
+		{"a wake lane with no token to publish on it", func(e map[string]string) { e["BROKER_ENVOY_WAKE_LANE"] = "brokerwake" }, "BROKER_ENVOY_WAKE_TOKEN_FILE"},
+		{"a wake lane that is no lane of the broker's", func(e map[string]string) {
+			e["BROKER_ENVOY_WAKE_LANE"], e["BROKER_ENVOY_WAKE_TOKEN_FILE"] = "true", "/run/wake-token"
+		}, "BROKER_ENVOY_WAKE_LANE must be brokerwake"},
 		{"only the account", func(e map[string]string) {
 			for _, name := range []string{"BROKER_NATS_URLS", "BROKER_NATS_SEED_FILE", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE", "BROKER_NATS_SERVICES"} {
 				delete(e, name)
@@ -311,6 +315,32 @@ func TestNATSCalloutSettings(t *testing.T) {
 		}
 		if cfg.EnvoyAccountTokenFile != "/var/run/secrets/tokens/envoy" {
 			t.Fatalf("read %q", cfg.EnvoyAccountTokenFile)
+		}
+	})
+	for _, row := range []struct {
+		name, lane string
+		onLane     bool
+	}{
+		{"a wake lane and its token file", "brokerwake", true},
+		{"a wake token file whose lane was cleared", "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			e := full()
+			e["BROKER_ENVOY_WAKE_LANE"], e["BROKER_ENVOY_WAKE_TOKEN_FILE"] = row.lane, "/run/wake-token"
+			cfg, err := Load(env(e))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.EnvoyWakeOnLane != row.onLane || cfg.EnvoyWakeTokenFile != "/run/wake-token" {
+				t.Fatalf("read on lane %t with token file %q; want %t with /run/wake-token", cfg.EnvoyWakeOnLane, cfg.EnvoyWakeTokenFile, row.onLane)
+			}
+		})
+	}
+	t.Run("a wake token file with no hub", func(t *testing.T) {
+		e := validEnv()
+		e["BROKER_ENVOY_WAKE_TOKEN_FILE"] = "/run/wake-token"
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_NATS_URLS") {
+			t.Fatalf("Load = %v; want the missing BROKER_NATS_URLS named", err)
 		}
 	})
 }
