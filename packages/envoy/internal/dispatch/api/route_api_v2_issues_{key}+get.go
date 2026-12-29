@@ -56,10 +56,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"before any issue lookup. A server that predates exclude names that key in the refusal.",
 		Handler:  s.getIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
-		Query:    issueReadV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: issueReadV2{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal},
-
+		Query:       issueReadV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: issueReadV2{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal},
 		RefusalForm: RefusalProblem,
 	}
 })

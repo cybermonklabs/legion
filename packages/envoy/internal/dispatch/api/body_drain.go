@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -123,11 +124,13 @@ func (bodyReadFailure) Error() string { return "could not read the request body"
 
 func (f bodyReadFailure) Unwrap() error { return f.cause }
 
-func unreadableBody(form apirefusal.Form, err error) *apiError {
-	if form == apirefusal.V2Problem {
-		return errorf(apicode.RequestBodyUnreadable, "could not read the request body")
+func unreadableBody(r *http.Request, err error) *apiError {
+	if requestRefusalForm(r) != apirefusal.V2Problem {
+		return errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
 	}
-	return errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
+	slog.Warn("dispatch: a request body could not be read",
+		append([]any{"code", apicode.RequestBodyUnreadable.Name(), "operation", routeName(r.Context())}, apirefusal.LogFields(err)...)...)
+	return errorf(apicode.RequestBodyUnreadable, "could not read the request body")
 }
 
 type drainingWriter struct {

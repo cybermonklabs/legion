@@ -35,7 +35,6 @@ var routeDeleteArtifactsId = declareRow(func(s *server) routeRow {
 			{Condition: apicode.ProjectDocumentRemoved, Code: apicode.ArtifactProjectDocument},
 			transactionPastBoundRefusal, commitPastBoundRefusal,
 		},
-
 		RefusalForm: RefusalProblem,
 	}
 })

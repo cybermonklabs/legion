@@ -147,7 +147,6 @@ var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
 		)...),
-
 		RefusalForm: RefusalProblem,
 	}
 })

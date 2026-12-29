@@ -20,7 +20,7 @@ const (
 	resultsPlantedUpstreamText = "upstream-only diagnostic: " + resultsPlantedCredential
 )
 
-func captureResultsLog(t *testing.T) *logtest.Buffer {
+func captureServerLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	logged := new(logtest.Buffer)
 	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -68,7 +68,7 @@ type planted struct {
 	fired func(*testing.T) bool
 }
 
-//nolint:paralleltest // it swaps the default logger (captureResultsLog, logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (captureServerLog, logtest.SetDefault).
 func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 	for _, row := range []struct {
 		name, verification, logs string
@@ -129,7 +129,7 @@ func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			gitHub := new(failingGitHub)
-			logged := captureResultsLog(t)
+			logged := captureServerLog(t)
 			options := resultsGitHubOptions(t, map[string]bool{failedReadRepo: true}, nil, "main",
 				func(string, string) (int, string) { return http.StatusOK, "diverged" }, gitHub.routes()...)
 			options.logger = slog.Default()
@@ -292,4 +292,48 @@ func firedBySequence(rig failedReadRig, what, sequence string) planted {
 		}
 		return fired
 	}}
+}
+
+// A record whose linked-repository read GitHub failed is refused 502 GITHUB_UNREADABLE on /api/v1
+// and /api/v2 in Dispatch's own words: GitHub's message, which can hold whatever GitHub echoed,
+// reaches neither the answer nor the API's log, and the log records the code, the operation and
+// the error's fields.
+//
+//nolint:paralleltest // it swaps the default logger (captureServerLog, logtest.SetDefault).
+func TestALinkedReadGitHubFailedNamesNoneOfGitHubsWords(t *testing.T) {
+	const canary = "ghs_" + "canaryOfAFailedLinkedRead"
+	linkedCommit := strings.Repeat("9f", 20)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			logged := captureServerLog(t)
+			linked := &linkedGitHub{
+				held:         map[string][]string{"acme/widgets": {headCommit}, "acme/tools": {linkedCommit}},
+				pulls:        map[string]string{"acme/tools#7": "open"},
+				erroring:     []string{"acme/tools"},
+				errorMessage: "Server Error: " + canary,
+			}
+			handler, _ := linkedRepositoriesGitHub(t, linked)
+			issue := issueInRepository(t, handler, "RELC", "acme/widgets", "A linked read GitHub failed").Key
+			uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
+			linkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/7")
+
+			path := "/api/" + version + "/issues/" + issue + "/results"
+			recorded := dispatchRequest(t, handler, http.MethodPost, path, resultBody("k1", "pass", linkedCommit, nil), "alice")
+			if code, _ := refusalOf(t, recorded); recorded.Code != http.StatusBadGateway || code != "GITHUB_UNREADABLE" {
+				t.Fatalf("POST %s: status=%d body=%s, want 502 GITHUB_UNREADABLE", path, recorded.Code, recorded.Body.String())
+			}
+			if strings.Contains(recorded.Body.String(), canary) {
+				t.Errorf("the refusal names GitHub's words: %s", recorded.Body.String())
+			}
+			logs := logged.String()
+			if strings.Contains(logs, canary) {
+				t.Errorf("the API's log names GitHub's words: %s", logs)
+			}
+			for _, field := range []string{"code=GITHUB_UNREADABLE", fmt.Sprintf("operation=%q", "POST /api/"+version+"/issues/{key}/results")} {
+				if !strings.Contains(logs, field) {
+					t.Errorf("the API's log lacks %s: %s", field, logs)
+				}
+			}
+		})
+	}
 }

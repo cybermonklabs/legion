@@ -29,10 +29,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"answers this method 404 NO_ROUTE.",
 		Handler:  s.getCommentBodyV2,
 		Resource: "body", Kind: kindSingleton,
-		Shape:    routeShape{Status: http.StatusOK, Response: commentBodyV2{}},
-		IDs:      v2CommentIDs(),
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, commentMissingRefusal},
-
+		Shape:       routeShape{Status: http.StatusOK, Response: commentBodyV2{}},
+		IDs:         v2CommentIDs(),
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, commentMissingRefusal},
 		RefusalForm: RefusalProblem,
 	}
 })

@@ -13,8 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: carryCheckResultInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: checkResultDryRun{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Refusals: carryResultRefusals(),
-
+		Refusals:    carryResultRefusals(),
 		RefusalForm: RefusalProblem,
 	}
 })

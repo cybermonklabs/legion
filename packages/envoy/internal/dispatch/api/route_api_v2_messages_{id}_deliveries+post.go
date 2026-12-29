@@ -27,7 +27,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageMissingRefusal, messageInputRefusal, postDeletedRefusal,
 		},
-
 		RefusalForm: RefusalProblem,
 	}
 })

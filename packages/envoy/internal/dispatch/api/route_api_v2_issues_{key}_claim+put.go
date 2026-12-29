@@ -25,7 +25,6 @@ var routePutIssuesKeyClaim = declareRow(func(s *server) routeRow {
 			issueClosedRefusal,
 			apicode.Refusal{Condition: apicode.ForceWithoutPersonScope, Code: apicode.OAuthScopeRequired},
 		),
-
 		RefusalForm: RefusalProblem,
 	}
 })

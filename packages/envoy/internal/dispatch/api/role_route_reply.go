@@ -72,7 +72,8 @@ func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemp
 	case "role":
 		holder, err := s.deps.Envoy.Role(ctx, parsed.ID)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			slog.Warn("dispatch: the Envoy listener did not say who holds a role", apirefusal.LogFields(err)...)
+			slog.Warn("dispatch: the Envoy listener did not say who holds a role",
+				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", routeName(ctx)}, apirefusal.LogFields(err)...)...)
 			return verdict, errorf(apicode.EnvoyUnavailable,
 				"the Envoy listener did not say who holds %s, so Dispatch cannot tell whether this session may answer this delivery", route)
 		}
@@ -83,7 +84,8 @@ func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemp
 		}
 		successors, err := s.deps.Envoy.Successors(ctx, *attemptSession)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			slog.Warn("dispatch: the Envoy listener did not say which sessions replaced a session", apirefusal.LogFields(err)...)
+			slog.Warn("dispatch: the Envoy listener did not say which sessions replaced a session",
+				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", routeName(ctx)}, apirefusal.LogFields(err)...)...)
 			return verdict, errorf(apicode.EnvoyUnavailable,
 				"the Envoy listener did not say which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery", *attemptSession)
 		}

@@ -21,10 +21,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"{items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  s.listIssueStepsV2,
 		Resource: "steps", Kind: kindCollection, Key: "{id}",
-		Query:    issueStepsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[model.StepRecord]{}},
-		Refusals: listRefusals(issueMissingRefusal),
-
+		Query:       issueStepsV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[model.StepRecord]{}},
+		Refusals:    listRefusals(issueMissingRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })

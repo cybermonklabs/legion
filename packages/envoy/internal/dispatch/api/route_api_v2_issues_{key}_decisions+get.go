@@ -23,10 +23,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"block is in its spec, oldest first, each as GET /api/v2/asks answers it. 404 ISSUE_NOT_FOUND.",
 		Handler:  s.listIssueDecisionsV2,
 		Resource: "decisions", Kind: kindCollection, Key: "{block_id}",
-		Query:    issueDecisionsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: issueDecisionsV2{}},
-		Refusals: documentRefusals(listRefusals(issueMissingRefusal)...),
-
+		Query:       issueDecisionsV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: issueDecisionsV2{}},
+		Refusals:    documentRefusals(listRefusals(issueMissingRefusal)...),
 		RefusalForm: RefusalProblem,
 	}
 })

@@ -19,11 +19,10 @@ var _ = declareRow(func(s *server) routeRow {
 			". 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.listArtifactReviewsV2,
 		Resource: "reviews", Kind: kindCollection, Key: "{id}",
-		Query:    artifactReviewsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[artifactReviewRead]{}},
-		IDs:      v2DocumentIDs(),
-		Refusals: listRefusals(documentMissingRefusal),
-
+		Query:       artifactReviewsV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[artifactReviewRead]{}},
+		IDs:         v2DocumentIDs(),
+		Refusals:    listRefusals(documentMissingRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })

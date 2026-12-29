@@ -70,7 +70,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			documentPastSizeBoundRefusal,
 		),
-
 		RefusalForm: RefusalProblem,
 	}
 })

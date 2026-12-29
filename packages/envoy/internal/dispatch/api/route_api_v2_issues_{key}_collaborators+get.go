@@ -20,10 +20,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"unavailable when its listener did not answer, the rest still answered). 404 ISSUE_NOT_FOUND.",
 		Handler:  s.listIssueCollaboratorsV2,
 		Resource: "collaborators", Kind: kindCollection,
-		Query:    issueCollaboratorsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: issueCollaboratorsV2{}},
-		Refusals: listRefusals(issueMissingRefusal),
-
+		Query:       issueCollaboratorsV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: issueCollaboratorsV2{}},
+		Refusals:    listRefusals(issueMissingRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })

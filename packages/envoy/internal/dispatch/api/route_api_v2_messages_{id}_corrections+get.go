@@ -20,12 +20,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"message has.",
 		Handler:  s.listMessageCorrectionsV2,
 		Resource: "corrections", Kind: kindLog, Position: correctionPosition,
-		Query:    postCorrectionsV2Query{},
-		List:     listBounds{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
-		Shape:    routeShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
-		IDs:      v2MessageIDs(),
-		Refusals: listRefusals(positionRefusal, messageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, envoyUnreachableRefusal),
-
+		Query:       postCorrectionsV2Query{},
+		List:        listBounds{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
+		Shape:       routeShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
+		IDs:         v2MessageIDs(),
+		Refusals:    listRefusals(positionRefusal, messageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, envoyUnreachableRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })

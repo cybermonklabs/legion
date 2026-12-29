@@ -24,7 +24,6 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			apicode.Refusal{Condition: apicode.VersionSummaryBlank, Code: apicode.InvalidVersion},
 		),
-
 		RefusalForm: RefusalProblem,
 	}
 })

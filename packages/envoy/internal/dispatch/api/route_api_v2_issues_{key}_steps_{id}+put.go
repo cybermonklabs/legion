@@ -35,9 +35,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: stepWriteInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.StepRecord{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		IDs:      &idRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
-		Refusals: stepWriteRefusals(),
-
+		IDs:         &idRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
+		Refusals:    stepWriteRefusals(),
 		RefusalForm: RefusalProblem,
 	}
 })

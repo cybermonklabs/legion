@@ -49,11 +49,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"edges: GET /api/v2/references reads one node's edges.", referenceTargetsMax, referenceTargetsMax, referenceTargetsMax),
 		Handler:  s.listReferenceTargetsV2,
 		Resource: "reference-targets", Kind: kindCollection,
-		Query:    referenceTargetsV2Query{},
-		List:     listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[displaymodel.ReferenceTarget]{}},
-		Refusals: listRefusals(referenceInvalidRefusal, valuePastBoundRefusal),
-
+		Query:       referenceTargetsV2Query{},
+		List:        listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[displaymodel.ReferenceTarget]{}},
+		Refusals:    listRefusals(referenceInvalidRefusal, valuePastBoundRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })

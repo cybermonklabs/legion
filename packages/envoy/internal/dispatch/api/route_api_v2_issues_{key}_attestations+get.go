@@ -22,9 +22,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"An issue with no matching evidence answers []. Closed issues can be read; an unknown issue is 404 ISSUE_NOT_FOUND.",
 		Handler:  s.listIssueAttestations,
 		Resource: "attestations", Kind: kindReport,
-		Shape:    routeShape{Status: http.StatusOK, Response: model.IssueAttestations{}},
-		Refusals: []apicode.Refusal{issueMissingRefusal},
-
+		Shape:       routeShape{Status: http.StatusOK, Response: model.IssueAttestations{}},
+		Refusals:    []apicode.Refusal{issueMissingRefusal},
 		RefusalForm: RefusalProblem,
 	}
 })

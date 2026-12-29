@@ -32,7 +32,6 @@ var routePostIssuesKeyArtifacts = declareRow(func(s *server) routeRow {
 			documentDeletedRefusal, earlierPageRefusedRefusal, deletedSinceReadRefusal,
 			apicode.Refusal{Condition: apicode.IssueDocumentNamedDecisions, Code: apicode.DecisionsAreNodes}, retiredDecisionsWrittenRefusal,
 			apicode.Refusal{Condition: apicode.UploadedIssueMissing, Code: apicode.NotFound}),
-
 		RefusalForm: RefusalProblem,
 	}
 })

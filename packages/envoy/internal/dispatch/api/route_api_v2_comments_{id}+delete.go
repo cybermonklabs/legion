@@ -40,7 +40,6 @@ var routeDeleteCommentsId = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, postDeletedRefusal, deleteRacedSendRefusal,
 			editLostRefusal, documentPastSizeBoundRefusal,
 		),
-
 		RefusalForm: RefusalProblem,
 	}
 })

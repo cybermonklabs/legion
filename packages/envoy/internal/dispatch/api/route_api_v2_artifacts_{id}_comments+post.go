@@ -21,10 +21,9 @@ var routePostArtifactsIdComments = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: commentInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: commentWriteResponse{}, Advice: writeAdvice{}, Refusals: anchorRefusalAnswers()},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
-		IDs:      v2DocumentIDs(),
-		Replay:   replayRecovered(s, s.replayComment),
-		Refusals: commentWriteRefusals(projectDocumentRefusals()...),
-
+		IDs:         v2DocumentIDs(),
+		Replay:      replayRecovered(s, s.replayComment),
+		Refusals:    commentWriteRefusals(projectDocumentRefusals()...),
 		RefusalForm: RefusalProblem,
 	}
 })

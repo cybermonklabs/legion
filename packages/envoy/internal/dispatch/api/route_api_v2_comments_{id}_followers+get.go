@@ -37,7 +37,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.CommentInAskThread, Code: apicode.AskThread},
 			{Condition: apicode.ThreadWithoutRoot, Code: apicode.ThreadRootless},
 		},
-
 		RefusalForm: RefusalProblem,
 	}
 })

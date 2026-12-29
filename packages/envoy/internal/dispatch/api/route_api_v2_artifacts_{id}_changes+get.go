@@ -36,7 +36,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured},
 			{Condition: apicode.ChangeSetVersionsInvalid, Code: apicode.InvalidQuery},
 		},
-
 		RefusalForm: RefusalProblem,
 	}
 })

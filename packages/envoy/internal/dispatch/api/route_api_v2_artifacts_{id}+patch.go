@@ -34,7 +34,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.ArtifactNameInvalid, Code: apicode.InvalidArtifact},
 			{Condition: apicode.IssueDocumentNamedDecisions, Code: apicode.DecisionsAreNodes},
 		},
-
 		RefusalForm: RefusalProblem,
 	}
 })

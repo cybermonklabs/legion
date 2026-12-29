@@ -241,7 +241,8 @@ func (s *server) keptRoleHolder(ctx context.Context, target string) (keptRoleRep
 		return keptRoleReplier{}, nil
 	}
 	if err != nil {
-		slog.Warn("dispatch: the Envoy listener did not say who holds a role", append([]any{"role", role}, apirefusal.LogFields(err)...)...)
+		slog.Warn("dispatch: the Envoy listener did not say who holds a role",
+			append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", routeName(ctx), "role", role}, apirefusal.LogFields(err)...)...)
 		return keptRoleReplier{}, errorf(apicode.EnvoyUnavailable, "the Envoy listener did not say who holds %s", role)
 	}
 	if holder.State != dispatchenvoy.StateLive {

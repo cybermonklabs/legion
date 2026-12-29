@@ -18,8 +18,7 @@ var routeDeleteIssuesKeyClaim = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusOK, Response: claimAnswer{}, Refusals: v2ClaimRefusals},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Refusals: claimCycleRefusals(),
-
+		Refusals:    claimCycleRefusals(),
 		RefusalForm: RefusalProblem,
 	}
 })

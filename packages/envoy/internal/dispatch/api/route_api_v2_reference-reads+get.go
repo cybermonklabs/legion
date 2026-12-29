@@ -39,7 +39,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.ReferenceReadsUnnamed, Code: apicode.InvalidQuery},
 			valuePastBoundRefusal,
 		),
-
 		RefusalForm: RefusalProblem,
 	}
 })

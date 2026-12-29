@@ -31,7 +31,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: markdownWriteRefusals(undeclaredKeyRefusal,
 			apicode.Refusal{Condition: apicode.RoundTripTextHoldsNUL, Code: apicode.NULCharacter},
 			apicode.Refusal{Condition: apicode.RoundTripFileNotUTF8, Code: apicode.InvalidUTF8}),
-
 		RefusalForm: RefusalProblem,
 	}
 })

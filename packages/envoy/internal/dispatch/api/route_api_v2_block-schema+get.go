@@ -19,8 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Opaque:             "the block schema is pre-rendered JSON bytes (pmdoc.SchemaJSON), written as they stand",
 			OpaqueContentTypes: []string{"application/json"},
 		},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal},
-
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal},
 		RefusalForm: RefusalProblem,
 	}
 })

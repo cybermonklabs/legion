@@ -16,9 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"not exist.",
 		Handler:  s.getIssueRoleHolders,
 		Resource: "role-holder-set", Kind: kindSingleton,
-		Shape:    routeShape{Status: http.StatusOK, Response: issueRoleHolders{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal},
-
+		Shape:       routeShape{Status: http.StatusOK, Response: issueRoleHolders{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal},
 		RefusalForm: RefusalProblem,
 	}
 })

@@ -21,9 +21,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"spec (spec_artifact_id \"\") or a spec that marks none. Nothing is ever refused for a gap. 404 ISSUE_NOT_FOUND.",
 		Handler:  s.getIssueCoverageV2,
 		Resource: "coverage", Kind: kindReport,
-		Shape:    routeShape{Status: http.StatusOK, Response: displaymodel.IssueCoverage{}},
-		Refusals: documentRefusals(undeclaredKeyRefusal, issueMissingRefusal),
-
+		Shape:       routeShape{Status: http.StatusOK, Response: displaymodel.IssueCoverage{}},
+		Refusals:    documentRefusals(undeclaredKeyRefusal, issueMissingRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })

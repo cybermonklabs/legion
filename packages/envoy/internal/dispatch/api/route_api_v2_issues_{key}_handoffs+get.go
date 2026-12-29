@@ -26,11 +26,10 @@ var _ = declareRow(func(s *server) routeRow {
 			contracts.HandoffPhasePattern, includedPageLimitText(v2HandoffList, issueHandoffsV2Query{})),
 		Handler:  s.listIssueHandoffsV2,
 		Resource: "handoffs", Kind: kindCollection, Key: "{id}",
-		Query:    issueHandoffsV2Query{},
-		List:     v2HandoffList,
-		Shape:    routeShape{Status: http.StatusOK, Response: page[handoffV2]{}},
-		Refusals: listRefusals(issueMissingRefusal, handoffInputRefusal),
-
+		Query:       issueHandoffsV2Query{},
+		List:        v2HandoffList,
+		Shape:       routeShape{Status: http.StatusOK, Response: page[handoffV2]{}},
+		Refusals:    listRefusals(issueMissingRefusal, handoffInputRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })

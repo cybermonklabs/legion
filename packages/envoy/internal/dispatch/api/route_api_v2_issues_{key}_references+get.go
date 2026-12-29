@@ -32,10 +32,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"ISSUE_NOT_FOUND.",
 		Handler:  s.listIssueReferencesV2,
 		Resource: "references", Kind: kindCollection,
-		Query:    issueReferencesV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[referenceRowV2]{}},
-		Refusals: listRefusals(issueMissingRefusal, apicode.Refusal{Condition: apicode.ReferencesBudgetSpent, Code: apicode.ReferencesTimeout}),
-
+		Query:       issueReferencesV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[referenceRowV2]{}},
+		Refusals:    listRefusals(issueMissingRefusal, apicode.Refusal{Condition: apicode.ReferencesBudgetSpent, Code: apicode.ReferencesTimeout}),
 		RefusalForm: RefusalProblem,
 	}
 })

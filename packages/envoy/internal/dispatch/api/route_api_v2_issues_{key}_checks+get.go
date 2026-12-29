@@ -178,10 +178,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  s.listIssueChecksV2,
 		Resource: "checks", Kind: kindCollection,
-		Query:    issueChecksV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: issueChecksV2{}},
-		Refusals: documentRefusals(listRefusals(issueMissingRefusal, issueChecksAtRefusal)...),
-
+		Query:       issueChecksV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: issueChecksV2{}},
+		Refusals:    documentRefusals(listRefusals(issueMissingRefusal, issueChecksAtRefusal)...),
 		RefusalForm: RefusalProblem,
 	}
 })

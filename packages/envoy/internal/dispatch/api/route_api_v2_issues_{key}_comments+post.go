@@ -34,7 +34,6 @@ var routePostIssuesKeyComments = declareRow(func(s *server) routeRow {
 			issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal, retiredDecisionsWrittenRefusal,
 			documentPreconditionRefusal,
 		),
-
 		RefusalForm: RefusalProblem,
 	}
 })

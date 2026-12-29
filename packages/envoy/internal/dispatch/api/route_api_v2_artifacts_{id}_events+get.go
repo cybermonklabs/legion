@@ -17,12 +17,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"an agent's conversation 400 ARTIFACT_AGENT_OWNED." + limitedEventAudience,
 		Handler:  s.listArtifactEventsV2,
 		Resource: "events", Kind: kindLog, Position: seqPosition,
-		Query:    ownerEventsV2Query{},
-		List:     listBounds{Default: maxEventPage, Max: maxEventPage},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[scopedEvent]{}},
-		IDs:      &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-		Refusals: listRefusals(projectDocumentRefusals(positionRefusal, eventIDsPastCapRefusal)...),
-
+		Query:       ownerEventsV2Query{},
+		List:        listBounds{Default: maxEventPage, Max: maxEventPage},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[scopedEvent]{}},
+		IDs:         &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+		Refusals:    listRefusals(projectDocumentRefusals(positionRefusal, eventIDsPastCapRefusal)...),
 		RefusalForm: RefusalProblem,
 	}
 })

@@ -24,7 +24,6 @@ var routePostProjectsKeyArtifacts = declareRow(func(s *server) routeRow {
 		Replay:        replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
 		Refusals: documentUploadRefusals(projectMissingRefusal, documentPreconditionRefusal,
 			documentDeletedRefusal, earlierPageRefusedRefusal, deletedSinceReadRefusal),
-
 		RefusalForm: RefusalProblem,
 	}
 })

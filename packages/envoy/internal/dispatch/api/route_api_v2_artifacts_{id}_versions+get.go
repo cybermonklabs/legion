@@ -18,11 +18,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"/api/v2/artifacts/{id}/versions/{number} reads one. 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.listArtifactVersionsV2,
 		Resource: "versions", Kind: kindCollection, Key: "{number}",
-		Query:    artifactVersionsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[model.Version]{}},
-		IDs:      v2DocumentIDs(),
-		Refusals: listRefusals(documentMissingRefusal, documentDeletedRefusal),
-
+		Query:       artifactVersionsV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[model.Version]{}},
+		IDs:         v2DocumentIDs(),
+		Refusals:    listRefusals(documentMissingRefusal, documentDeletedRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })

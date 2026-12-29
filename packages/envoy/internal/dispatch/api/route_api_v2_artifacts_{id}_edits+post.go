@@ -52,7 +52,6 @@ var routePostArtifactsIdEdits = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition},
 			apicode.Refusal{Condition: apicode.ConditionalEditsQueued, Code: apicode.EditQueueFull},
 		),
-
 		RefusalForm: RefusalProblem,
 	}
 })

@@ -21,11 +21,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"carries it (409 ID_AMBIGUOUS where two or more do). 404 COMMENT_NOT_FOUND for an id no comment has.",
 		Handler:  s.getCommentV2,
 		Resource: "comments", Kind: kindItem, Key: "{id}",
-		Query:    commentReadV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: commentReadV2{}},
-		IDs:      v2CommentIDs(),
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, commentMissingRefusal},
-
+		Query:       commentReadV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: commentReadV2{}},
+		IDs:         v2CommentIDs(),
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, commentMissingRefusal},
 		RefusalForm: RefusalProblem,
 	}
 })

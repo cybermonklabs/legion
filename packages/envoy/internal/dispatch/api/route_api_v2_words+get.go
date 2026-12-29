@@ -20,10 +20,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"another person's are 403 READER_WORDS_FORBIDDEN.",
 		Handler:  s.getReaderWords,
 		Resource: "words", Kind: kindCollection,
-		Query:    readerWordsQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[store.ReaderWord]{}},
-		Refusals: listRefusals(readerUnnamedRefusal, readerWordsForbiddenRefusal),
-
+		Query:       readerWordsQuery{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[store.ReaderWord]{}},
+		Refusals:    listRefusals(readerUnnamedRefusal, readerWordsForbiddenRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })

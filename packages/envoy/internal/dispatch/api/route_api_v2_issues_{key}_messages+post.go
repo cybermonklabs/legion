@@ -23,9 +23,8 @@ var routePostIssuesKeyMessages = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: createMessageInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: writeAdvice{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Replay:   replayRecovered(s, s.replayIssueMessage),
-		Refusals: messageWriteRefusals(issueMissingRefusal, recoveryUnreadableRefusal),
-
+		Replay:      replayRecovered(s, s.replayIssueMessage),
+		Refusals:    messageWriteRefusals(issueMissingRefusal, recoveryUnreadableRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })

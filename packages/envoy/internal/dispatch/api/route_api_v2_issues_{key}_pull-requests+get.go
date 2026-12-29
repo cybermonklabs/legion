@@ -18,10 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  s.listIssuePullRequestsV2,
 		Resource: "pull-requests", Kind: kindCollection,
-		Query:    pageQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: pageOfIssuePullRequestV2{}},
-		Refusals: listRefusals(issueMissingRefusal),
-
+		Query:       pageQuery{},
+		Shape:       routeShape{Status: http.StatusOK, Response: pageOfIssuePullRequestV2{}},
+		Refusals:    listRefusals(issueMissingRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })

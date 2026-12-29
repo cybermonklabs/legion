@@ -23,8 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: &idRoute{
 			Kind: "artifact", Blocks: true, NotFound: apicode.ArtifactNotFound, BlockNotFound: apicode.BlockNotFound,
 		},
-		Refusals: documentRefusals(undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal, blockMissingRefusal, artifactNotDocumentRefusal),
-
+		Refusals:    documentRefusals(undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal, blockMissingRefusal, artifactNotDocumentRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })

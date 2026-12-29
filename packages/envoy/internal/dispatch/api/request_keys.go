@@ -275,7 +275,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, prepared.err, nil)
 			return
 		case prepared.err != nil:
-			s.refuseKeyed(w, r, route, unreadableBody(requestRefusalForm(r), prepared.err), nil)
+			s.refuseKeyed(w, r, route, unreadableBody(r, prepared.err), nil)
 			return
 		case prepared.size > mounted.BodyLimit.Bytes:
 			s.refuseKeyed(w, r, route, bodyLimitRefusal(mounted.BodyLimit), nil)

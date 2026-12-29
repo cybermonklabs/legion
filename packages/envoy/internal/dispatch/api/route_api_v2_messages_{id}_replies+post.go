@@ -47,7 +47,6 @@ var routePostMessagesIdReplies = declareRow(func(s *server) routeRow {
 			messageInputRefusal, messageInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal,
 			targetMissingRefusal, quoteAmbiguousRefusal,
 		},
-
 		RefusalForm: RefusalProblem,
 	}
 })

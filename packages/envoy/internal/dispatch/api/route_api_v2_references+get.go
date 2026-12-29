@@ -40,7 +40,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
 			apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 			refPrefixAmbiguousRefusal, documentDeletedRefusal),
-
 		RefusalForm: RefusalProblem,
 	}
 })

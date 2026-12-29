@@ -24,8 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: issueMapResponse{}, Refusals: []routeAnswer{
 			{Status: http.StatusUnprocessableEntity, Body: issueMapTooLarge{}},
 		}},
-		Refusals: []apicode.Refusal{issueMissingRefusal, {Condition: apicode.MapWalkTooLarge, Code: apicode.MapTooLarge}},
-
+		Refusals:    []apicode.Refusal{issueMissingRefusal, {Condition: apicode.MapWalkTooLarge, Code: apicode.MapTooLarge}},
 		RefusalForm: RefusalProblem,
 	}
 })

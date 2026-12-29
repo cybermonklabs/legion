@@ -22,9 +22,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: createCommentDeliveryInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: model.CommentDelivery{}},
 		Scope: scopeProject, ProjectOf: projectPathComment,
-		IDs:      v2CommentIDs(),
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, commentMissingRefusal, mentionInvalidRefusal, postDeletedRefusal},
-
+		IDs:         v2CommentIDs(),
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, commentMissingRefusal, mentionInvalidRefusal, postDeletedRefusal},
 		RefusalForm: RefusalProblem,
 	}
 })

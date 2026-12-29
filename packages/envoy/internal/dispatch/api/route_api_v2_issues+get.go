@@ -20,7 +20,6 @@ var _ = declareRow(func(s *server) routeRow {
 		List:        v2IssueList,
 		Authorities: []authorityRule{issuePinnedAuthority, issueUnreadAuthority},
 		Refusals:    issueListRefusals(issueRefInvalidRefusal),
-
 		RefusalForm: RefusalProblem,
 	}
 })

@@ -17,10 +17,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"INVALID_REFERENCE, and one naming a document that does not exist 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.getBlockLinksV2,
 		Resource: "block-links", Kind: kindCollection,
-		Query:    blockLinksV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: blockLinksV2{}},
-		Refusals: listRefusals(documentMissingRefusal, referenceInvalidRefusal),
-
+		Query:       blockLinksV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: blockLinksV2{}},
+		Refusals:    listRefusals(documentMissingRefusal, referenceInvalidRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })

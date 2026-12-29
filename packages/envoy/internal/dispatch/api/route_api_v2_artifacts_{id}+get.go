@@ -14,11 +14,10 @@ var _ = declareRow(func(s *server) routeRow {
 			artifactRowText + " " + artifactIncludeText + " 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.getArtifactV2,
 		Resource: "artifacts", Kind: kindItem, Key: "{id}",
-		Query:    artifactReadV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: artifactV2{}},
-		IDs:      v2DocumentIDs(),
-		Refusals: documentRefusals(undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal),
-
+		Query:       artifactReadV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: artifactV2{}},
+		IDs:         v2DocumentIDs(),
+		Refusals:    documentRefusals(undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })

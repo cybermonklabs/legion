@@ -30,7 +30,6 @@ var routePatchMessagesId = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, messageMissingRefusal, notAuthorRefusal, correctionOfDirectRefusal, messageInvalidRefusal,
 			valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal,
 		},
-
 		RefusalForm: RefusalProblem,
 	}
 })

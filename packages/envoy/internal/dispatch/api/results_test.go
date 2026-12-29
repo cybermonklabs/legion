@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -1203,6 +1204,7 @@ type linkedGitHub struct {
 	refusing                           []string
 	rateLimited                        []string
 	erroring                           []string
+	errorMessage                       string
 	hidden                             []string
 	stateReads, readThroughs, compares map[string]int
 	served                             []string
@@ -1330,7 +1332,7 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 			return
 		case slices.Contains(linked.erroring, repo):
 			w.WriteHeader(http.StatusInternalServerError)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, cmp.Or(linked.errorMessage, "Server Error"))
 			return
 		}
 		key := repo + "#" + number

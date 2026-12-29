@@ -39,7 +39,6 @@ var routePostIssuesKeyLenses = declareRow(func(s *server) routeRow {
 			{Condition: apicode.LensVisibilityInvalid, Code: apicode.InvalidAttributeValue},
 			{Condition: apicode.AuthorProvedByNobody, Code: apicode.AuthorNamesNobody},
 		},
-
 		RefusalForm: RefusalProblem,
 	}
 })

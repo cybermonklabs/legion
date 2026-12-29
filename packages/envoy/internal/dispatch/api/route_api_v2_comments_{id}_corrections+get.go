@@ -19,12 +19,11 @@ var _ = declareRow(func(s *server) routeRow {
 			postCorrectionsText + " 404 COMMENT_NOT_FOUND for an id no comment has.",
 		Handler:  s.listCommentCorrectionsV2,
 		Resource: "corrections", Kind: kindLog, Position: correctionPosition,
-		Query:    postCorrectionsV2Query{},
-		List:     listBounds{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
-		Shape:    routeShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
-		IDs:      v2CommentIDs(),
-		Refusals: listRefusals(positionRefusal, commentMissingRefusal),
-
+		Query:       postCorrectionsV2Query{},
+		List:        listBounds{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
+		Shape:       routeShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
+		IDs:         v2CommentIDs(),
+		Refusals:    listRefusals(positionRefusal, commentMissingRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })

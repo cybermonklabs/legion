@@ -31,7 +31,6 @@ var routePatchCommentsId = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, commentInvalidRefusal, valuePastBoundRefusal,
 			bodyDecisionBlockRefusal, postDeletedRefusal, documentPastSizeBoundRefusal,
 		),
-
 		RefusalForm: RefusalProblem,
 	}
 })

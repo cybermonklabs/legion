@@ -53,7 +53,6 @@ var routePutCommentsIdState = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.AcceptRefused, Code: apicode.InvalidOp},
 			retiredDecisionsWrittenRefusal,
 		),
-
 		RefusalForm: RefusalProblem,
 	}
 })

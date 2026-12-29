@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  The `/api/v2` routes of issues and their items (`/api/v2/issues` and its sub-paths but an issue's
+  asks, subscribers and Legion run reports; `/api/v2/artifacts` and its sub-paths but a document's
+  asks and subscribers; a project's `artifacts`; `/api/v2/comments`, `/api/v2/messages`,
+  `/api/v2/handoffs/{id}`, `/api/v2/results/{id}/state`, `/api/v2/references`,
+  `/api/v2/reference-reads`, `/api/v2/reference-targets`, `/api/v2/block-links`,
+  `/api/v2/block-schema`, `/api/v2/words` and the markdown round trips) now answer each refusal the
+  API writes as an RFC 9457 problem under `application/problem+json`: `type`, `title`, `status` and
+  `detail` (equal to `error`), then `code`, `error` and every member the refusal carried before, in
+  the same order. The router's own refusals at those paths stay `{code, error}` under
+  `application/json` until every route answers problems: the cookie-origin 403 `ORIGIN_REFUSED`,
+  the 400 `FORWARDED_FOR_INVALID` of an invalid `X-Forwarded-For` and the dev-host 421
+  `HOST_MISMATCH`. Every `/api/v1` route and every other `/api/v2` route keeps `{code, error}`.
+
+  These refusals no longer carry an upstream's words: a GitHub read of a linked repository that did
+  not answer, the Envoy listener's error on a role-holder reply or delivery, and, on those
+  `/api/v2` routes, a request body whose read failed answer in fixed words, and Dispatch logs the
+  failure's fields.
+time: 2026-12-29T10:00:00Z

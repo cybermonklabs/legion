@@ -48,7 +48,6 @@ var _ = declareRow(func(s *server) routeRow {
 		BodyLimit: markdownRoundTripBodyLimit,
 		Refusals: markdownWriteRefusals(undeclaredKeyRefusal,
 			apicode.Refusal{Condition: apicode.RoundTripTextHoldsNUL, Code: apicode.NULCharacter}),
-
 		RefusalForm: RefusalProblem,
 	}
 })

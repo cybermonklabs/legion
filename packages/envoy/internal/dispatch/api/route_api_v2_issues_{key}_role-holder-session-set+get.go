@@ -18,9 +18,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  s.getIssueRoleHolderSessionSet,
 		Resource: "role-holder-session-set", Kind: kindSingleton,
-		Shape:    routeShape{Status: http.StatusOK, Response: issueRoleHolderSet{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal},
-
+		Shape:       routeShape{Status: http.StatusOK, Response: issueRoleHolderSet{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal},
 		RefusalForm: RefusalProblem,
 	}
 })

@@ -16,8 +16,7 @@ var routePostIssuesKeyResultCarries = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: carryCheckResultInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: checkResultRecorded{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Refusals: carryResultRefusals(issueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
-
+		Refusals:    carryResultRefusals(issueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
 		RefusalForm: RefusalProblem,
 	}
 })

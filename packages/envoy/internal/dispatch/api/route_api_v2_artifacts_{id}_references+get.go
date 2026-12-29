@@ -18,11 +18,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"GET /api/v2/references reads the edge kinds of one node, a page by position. 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.listArtifactReferencesV2,
 		Resource: "references", Kind: kindCollection,
-		Query:    artifactReferencesV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[artifactReferenceV2]{}},
-		IDs:      v2DocumentIDs(),
-		Refusals: listRefusals(documentMissingRefusal),
-
+		Query:       artifactReferencesV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[artifactReferenceV2]{}},
+		IDs:         v2DocumentIDs(),
+		Refusals:    listRefusals(documentMissingRefusal),
 		RefusalForm: RefusalProblem,
 	}
 })
