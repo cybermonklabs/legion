@@ -14,7 +14,11 @@ import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
-import type { HandledIdentity, PersonIdentity } from "@legion/envoy-client/host/identity"
+import {
+  digestOfWords,
+  type HandledIdentity,
+  type PersonIdentity,
+} from "@legion/envoy-client/host/identity"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled as settledBeforeDeadline, until } from "@legion/test-fixtures/wait"
 import {
@@ -132,7 +136,7 @@ describe("the Codex inbox", () => {
       })
       return addCardMarks(
         renderInbound(payload, sessionId, subject).content,
-        { sessionId, source: "agent", sender, words: `${index}`, eventId },
+        { sessionId, source: "agent", sender, wordsDigest: digestOfWords(`${index}`), eventId },
         "secret",
       )
     })

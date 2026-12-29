@@ -14,6 +14,7 @@ import {
   writeFile,
 } from "node:fs/promises"
 import { join } from "node:path"
+import { digestOfWords } from "@legion/envoy-client/host/identity"
 import type { RowReference } from "@legion/envoy-client/host/records"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { unreadRowPrompt } from "../hooks/mod-protocol"
@@ -164,7 +165,7 @@ test("completed queued command uses rendered words and source UUID", () => {
     sessionMail: true,
     eventId: "retained-mail",
     sender: "sender",
-    words: JSON.stringify([null, "exact words"]),
+    wordsDigest: digestOfWords(JSON.stringify([null, "exact words"])),
   })
 })
 

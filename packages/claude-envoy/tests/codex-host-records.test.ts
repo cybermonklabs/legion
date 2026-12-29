@@ -14,7 +14,7 @@ import {
 } from "node:fs"
 import * as fs from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
-import type { HandledIdentity } from "@legion/envoy-client/host/identity"
+import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import type { HostRead, RowReference } from "@legion/envoy-client/host/records"
 import {
   recordsConformance,
@@ -90,7 +90,7 @@ function mail(thread: string, words: string): HandledIdentity {
     sessionMail: true,
     eventId: "evt-mail",
     sender: "ses_peer",
-    words: JSON.stringify([null, words]),
+    wordsDigest: digestOfWords(JSON.stringify([null, words])),
   }
 }
 

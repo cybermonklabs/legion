@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { digestOfWords } from "@legion/envoy-client/host/identity"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -607,7 +608,7 @@ test("restart after the row before completion does not hand over again", async (
     source: "agent",
     sessionMail: true,
     sender: "sender",
-    words: JSON.stringify(["recover"]),
+    wordsDigest: digestOfWords(JSON.stringify(["recover"])),
     eventId: "recover",
   }
   const prepared = await f.records.prepareCard(

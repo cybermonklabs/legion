@@ -22,6 +22,7 @@ import { type AnswerNotice, sendDispatchAnswer } from "@legion/envoy-client/host
 import { deliveryTarget, frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import {
   decideDelivery,
+  digestOfWords,
   type HandledIdentity,
   type Held,
   heldAs,
@@ -203,7 +204,7 @@ const noticeIdentity = (
   source: "envoy",
   sessionMail: true,
   sender: "envoy",
-  words,
+  wordsDigest: digestOfWords(words),
   eventId,
 })
 

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { appendFile, mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { addCardMarks, personInputUuid } from "@legion/envoy-client/host/card-correlation"
-import type { HandledIdentity } from "@legion/envoy-client/host/identity"
+import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createDeliveryCoordinator } from "@legion/envoy-client/host/record-delivery"
 import {
   type DurableReceipt,
@@ -32,7 +32,7 @@ const identity: HandledIdentity = {
   source: "agent",
   eventId: "mail-a",
   sender: "sender",
-  words: JSON.stringify([null, "exact words"]),
+  wordsDigest: digestOfWords(JSON.stringify([null, "exact words"])),
 }
 const card = "envoy:\n  id: mail-a\n  from: sender\n  message: exact words"
 const user = (uuid: string, content: string, extra: object = {}) =>
@@ -225,7 +225,7 @@ test("a card that a fork brings after its records began is a row of its conversa
     user("inherited", marked.value, at(-1_000)) + user("own-prompt", "Go on.", at(5_000)),
   )
   expect((await fork.findRow(binding, identity)).kind).toBe("found")
-  const other = { ...identity, words: "other words" }
+  const other = { ...identity, wordsDigest: digestOfWords("other words") }
   expect((await fork.findRow(binding, other)).kind).toBe("absent")
 })
 
