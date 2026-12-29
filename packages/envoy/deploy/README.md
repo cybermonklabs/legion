@@ -480,6 +480,8 @@ So give every hub the bucket and the grants before you deploy a listener of this
    Then read each deployed listener's grant and check that it holds the read of the bucket and, unless it is an edge listener or a host's, the subscription of `_INBOX_envoy._privacy_answer.>`.
 
 4. Deploy the listeners, and check that each reports `envoy_privacy_answer_unknown 0`.
+   Before any Dispatch process stores `restricted`, every Dispatch process that answers session-access questions must support payload-free issue and event authorization for expired mail.
+   An older responder cannot judge those questions, so a mixed deployment leaves identified loss notices waiting.
 
 To go back, follow [the rollback page](../../../docs/rollbacks/sections/rolling-back-dispatch-session-access.md): no listener goes back while the stored answer is `restricted`.
 
