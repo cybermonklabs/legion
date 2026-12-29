@@ -266,17 +266,20 @@ def toolchainFile (cache root : FilePath) (man : Toolchain.Manifest) (compilerDi
 
 /-- The modules below the directory `dir` of the sources of a module `n`, with their whole names, as
 `Lean.forEachModuleInDir` gives them and in its order, and whether the file of each is there: a link can lead to nothing.
-One look at each file says that and whether it is a directory. -/
-partial def modulesBelow (dir : FilePath) (n : Name) (found : Array (Name × Bool)) : IO (Array (Name × Bool)) := do
-  let mut found := found
-  for entry in ← dir.readDir do
+One look at each file says that and whether it is a directory. The directories down to the depth `threads` have a thread
+each. -/
+partial def modulesBelow (dir : FilePath) (n : Name) (threads : Nat) : IO (Array (Name × Bool)) := do
+  let parts ← (← dir.readDir).mapM fun entry => do
     let is ← entry.path.metadata.toBaseIO
     if is matches .ok {type := .dir, ..} then
-      found ← modulesBelow entry.path (n ++ Name.mkSimple entry.fileName) found
+      let below := modulesBelow entry.path (n ++ Name.mkSimple entry.fileName) (threads - 1)
+      if threads > 0 then IO.asTask below else return .pure (.ok (← below))
     else if entry.path.extension == some "lean" then
       let name := Name.mkSimple (FilePath.withExtension entry.fileName "").toString
-      found := found.push (n ++ name, is matches .ok _)
-  return found
+      return .pure (.ok #[(n ++ name, is matches .ok _)])
+    else
+      return .pure (.ok #[])
+  parts.foldlM (init := #[]) fun found part => return found ++ (← IO.ofExcept part.get)
 
 /-- The modules that `lake build` could reach: those that the default targets name, with the library of that target,
 and below each root and pattern of each library every source file whose module Lake finds in that library. -/
@@ -296,7 +299,7 @@ def modulesOf (ws : Workspace) (named : Array Lake.Module) : IO (Array Lake.Modu
       for n in (lib.config.roots ++ patterns).toList.eraseDups do
         found := found.push (n, none)
         let dir := modToFilePath lib.srcDir n ""
-        if ← dir.isDir then found := found ++ (← modulesBelow dir n #[]).map fun (m, isThere) => (m, some isThere)
+        if ← dir.isDir then found := found ++ (← modulesBelow dir n (threads := 2)).map fun (m, isThere) => (m, some isThere)
       for (n, isThere?) in found do
         if seen.contains n then continue
         let some m := ws.findModule? n | continue
