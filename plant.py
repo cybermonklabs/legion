@@ -26,7 +26,7 @@ def texts(some, common, new):
 planted = topped = kept = 0
 for (query, project, kinds, want, mode), some in groups.items():
     have = [count[r['n']]['total_by_words'] or 0 for r in some]; held = state.get(some[0]['n'], {}).get('word'); size = some[0]['words']
-    lack = max([0] + [r['matching'] - (count[r['n']]['total'] or 0) for r in some if r['union_known']]) if len(sys.argv) > 6 and int(sys.argv[6]) >= 4 else 0
+    lack = max([0] + [r['matching'] - (count[r['n']]['total'] or 0) for r in some if r['union_known']]) if len(sys.argv) > 6 and int(sys.argv[6]) >= 2 else 0
     if not want or lack > max(5, some[0]['matching'] / 20): lack = 0  # words close a small gap that no vector closes, and never give one to a search that matches none
     if held or lack: extra = max(want - min(have), lack, 0) if held else want + lack; extra += extra // 10
     elif min(have) < want or max(have) > (max(1.5 * want, want + 20) if want else 0) or ' OR ' in query or len(query.split()) != size: extra = want
