@@ -1247,7 +1247,7 @@ The four grants:
 - `natsgrant.RolePassListener()` adds to a `listener` or `webhook-listener` entry of every project the subscribe of `envoy.roles.v1.pass.send`, in the queue `envoy-role-pass` alone, and the publish of `_INBOX_envoy.role-service.>`, where it answers.
 
 - `natsgrant.WithinProjects` adds to a `daemon/-/-` entry, for each project of the daemon's account, the publish of its send subject, `envoy.roles.v1.send.daemon.<project token>`, and of its question who holds a role, `envoy.roles.v1.read.daemon.<project token>`, and the subscribe of its role replies, `_INBOX_envoy.daemon.<project token>.roles.>`.
-  This release of the role service answers no such question.
+  For a role that a listener serves the role service answers that question with `unavailable`.
 
 A `daemon/-/*` entry gets none of these grants, so its daemon cannot send to the role service.
 Two `dispatch` entries may name one machine id, for example while Dispatch moves to another account: both accounts are that Dispatch, and each sends as it.
