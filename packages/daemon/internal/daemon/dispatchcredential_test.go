@@ -39,6 +39,7 @@ const (
 type credentialBroker struct {
 	url    string
 	trades atomic.Int64
+	server *httptest.Server
 }
 
 func newCredentialBroker(t *testing.T, answer func(n int64) (int, map[string]any)) *credentialBroker {
@@ -54,7 +55,7 @@ func newCredentialBroker(t *testing.T, answer func(n int64) (int, map[string]any
 		_ = json.NewEncoder(w).Encode(body)
 	}))
 	t.Cleanup(server.Close)
-	broker.url = server.URL
+	broker.url, broker.server = server.URL, server
 	return broker
 }
 

@@ -832,8 +832,9 @@ func (r *msgidRig) answersCopy(t *testing.T, step string, e msgidExchange, c msg
 // field refused, and the listener's own record of the call is a capability refusal of that
 // caller's credential under the enforced Legion key policy, whose verdict on the key is refuse (the
 // listener writes those two fields only where it decides a daemon key, api.go's publish handler).
-// Each call adds no frame to the server. It returns the bytes of the request that was not kept, to
-// compare with the daemon's own.
+// Each call adds no frame to the server. The kept call must send the request that was not kept,
+// member by member, payload included, apart from keep. It returns the bytes of the request that
+// was not kept, which the caller compares with the daemon's own.
 func (r *msgidRig) refused(t *testing.T, l *msgidListener, caller msgidCaller, send msgidSend, when string) []byte {
 	t.Helper()
 	other := r.caller(l, caller)
@@ -867,14 +868,30 @@ func (r *msgidRig) refused(t *testing.T, l *msgidListener, caller msgidCaller, s
 		if json.Unmarshal([]byte(got[0].body), &answer) != nil || !slices.Contains(answer.Expected, "dedupe_key") {
 			t.Errorf("%s was answered %d %s; want the reserved-key refusal, which names dedupe_key in expected", step, got[0].status, got[0].body)
 		}
-		if sent := readPublish(t, got[0].request); sent.key != send.key || sent.topic != send.topic || sent.message != send.message || sent.keep == nil || *sent.keep != keep {
-			t.Errorf("%s sent %s, want the key %s to %s with the message %q and keep %t", step, got[0].request, send.key, send.topic, send.message, keep)
+		if sent := readPublish(t, got[0].request); sent.key != send.key || sent.topic != send.topic || sent.keep == nil || *sent.keep != keep {
+			t.Errorf("%s sent %s, want the key %s to %s with keep %t", step, got[0].request, send.key, send.topic, keep)
 		}
 		if !keep {
 			notKept = got[0].request
+		} else if notKept != nil && !sameButKeep(t, got[0].request, notKept) {
+			t.Errorf("%s sent %s and the call that was not kept sent %s; want the same request apart from keep, payload included, so the kept call too gives the daemon's exact inputs", step, got[0].request, notKept)
 		}
 	}
 	return notKept
+}
+
+// sameButKeep reports whether the publish requests a and b have the same members with the same
+// values, apart from keep.
+func sameButKeep(t *testing.T, a, b []byte) bool {
+	t.Helper()
+	var members [2]map[string]json.RawMessage
+	for i, body := range [][]byte{a, b} {
+		if err := json.Unmarshal(body, &members[i]); err != nil {
+			t.Fatalf("decode the publish request %s: %v", body, err)
+		}
+		delete(members[i], "keep")
+	}
+	return reflect.DeepEqual(members[0], members[1])
 }
 
 // ordinary publishes from caller through l under a fresh ordinary key, kept or not, and checks that

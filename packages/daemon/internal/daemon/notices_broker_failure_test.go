@@ -71,9 +71,10 @@ func publishesIn(requests []listenerRequest) []listenerRequest {
 // TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails sends both of the daemon's
 // publishes, Publish and PublishKept, through the listener credential its boot settled, after its
 // broker credential fails in each way it can: the listener says the token is no longer active, the
-// token expires and the broker refuses the next trade, the broker's answer cannot be read, or the
-// pod's identity token is gone. Each failure must give an error and leave the listener without a
-// publish; no request may carry the worker bearer the boot was handed, or no credential at all.
+// token expires and the broker refuses the next trade, the broker's answer cannot be read, the
+// pod's identity token is gone, or the broker cannot be reached. Each failure must give an error
+// and leave the listener without a publish; no request may carry the worker bearer the boot was
+// handed, or no credential at all.
 func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T) {
 	t.Parallel()
 	minted := func(lifetime int) func(n int64) (int, map[string]any) {
@@ -91,17 +92,19 @@ func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T
 		return http.StatusOK, map[string]any{"access_token": 7, "token_type": "DPoP", "expires_in": "soon"}
 	}
 	for name, tc := range map[string]struct {
-		lifetime  int
-		notActive bool
-		after     func(n int64) (int, map[string]any)
-		noPodID   bool
-		stored    bool
-		says      string
+		lifetime    int
+		notActive   bool
+		after       func(n int64) (int, map[string]any)
+		noPodID     bool
+		unreachable bool
+		stored      bool
+		says        string
 	}{
 		"the listener says the token is not active, and the broker refuses the next trade": {lifetime: 3600, notActive: true, after: refused, says: "invalid_grant"},
 		"the token expired, and the broker refuses the next trade":                         {lifetime: 1, after: refused, says: "invalid_grant"},
 		"the token expired, and the broker's answer cannot be read":                        {lifetime: 1, after: unreadable},
 		"the token expired, and the pod's identity token is gone":                          {lifetime: 1, after: minted(3600), noPodID: true},
+		"the token expired, and the broker cannot be reached":                              {lifetime: 1, after: refused, unreachable: true, says: "connection refused"},
 		"control: the token expired, and the broker trades again":                          {lifetime: 1, after: minted(3600), stored: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -114,6 +117,12 @@ func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T
 				}
 				return boot(n)
 			})
+			if tc.unreachable {
+				// The broker closes each connection after its answer, so the daemon's client holds no
+				// connection to it open: each trade after the close below must dial. A held connection
+				// that the close shut would fail the trade with EOF instead of the refused dial.
+				broker.server.Config.SetKeepAlivesEnabled(false)
+			}
 			listener := newNoticeTap(t)
 			pod := podIdentity(t, broker.url)
 			credentials, err := settleCredentials(t.Context(), listenerBrokerConfig(listener.URL), workerEnvoyBearer, "",
@@ -130,6 +139,13 @@ func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T
 			if tc.lifetime < 10 {
 				// The boot's token, and any its renewal traded before the break, lives tc.lifetime seconds.
 				time.Sleep(time.Duration(tc.lifetime)*time.Second + 200*time.Millisecond)
+			}
+			if tc.unreachable {
+				// Nothing listens at the broker's address from here on, so the next trade's dial is
+				// refused. It closes just before the publishes, which leaves the freed port the least
+				// time for another listener to take. A broker that was reached would refuse the trade
+				// (after is refused), and the error would then say invalid_grant, not the refused dial.
+				broker.server.Close()
 			}
 			publisher := credentials.listener.publisher(listener.URL)
 			topic := notify.RoleTopicPrefix + "legion-example-architect"
