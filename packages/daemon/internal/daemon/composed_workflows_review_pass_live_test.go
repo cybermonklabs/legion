@@ -478,10 +478,8 @@ func composedReviewFailure(t *testing.T, name string, checkGitHubReviews bool) c
 		map[string]any{"permission": "write", "user": map[string]string{"login": "fixture-writer"}})
 	f.workerRuntimes[f.home].ScriptPodRepository(f.home.architectToken(issue.Key), composedSourceRepo)
 	f.home.boot()
-	f.admitWithApprovedSpec(f.home, issue)
-	var ownerPrompts <-chan composedOwnerAcceptance
-	if name != "review-pass-first" {
-		ownerPrompts = f.watchOwnerPrompts(issue.Key)
+	if checkGitHubReviews {
+		f.admitWithApprovedSpec(f.home, issue)
 	}
 	pull := f.openDeliveryPull(listener, issue.Key, claim.IssueBranch(issue.Key), "main")
 	f.reviewPassRequireMergeWindow(pull)
@@ -506,14 +504,24 @@ func composedReviewFailure(t *testing.T, name string, checkGitHubReviews bool) c
 	technical["attests"] = []string{"a"}
 	owner := composedTaskAs(composedReviewOwner, "acceptance")
 	owner["agent"], owner["attests"] = "owner", []string{"review"}
-	team := f.planTeam(f.home, issue.Key)
-	plan := f.publishPlan("review-pass-plan-document", team, issue.Key, composedPlanMarkdown("a", "review", composedReviewOwner))
-	f.selectAs("review-pass-selected-plan", team, issue.Key, uuid.NewString(),
-		composedPlanBody("owner", plan, 1, build, technical, owner), http.StatusOK)
+	if checkGitHubReviews {
+		team := f.planTeam(f.home, issue.Key)
+		plan := f.publishPlan("review-pass-plan-document", team, issue.Key, composedPlanMarkdown("a", "review", composedReviewOwner))
+		f.selectAs("review-pass-selected-plan", team, issue.Key, uuid.NewString(),
+			composedPlanBody("owner", plan, 1, build, technical, owner), http.StatusOK)
+	} else {
+		plan := f.document(issue.Key, "a", "review", composedReviewOwner)
+		f.ownerPlan("review-pass-selected-plan", issue.Key, plan, 1, build, technical, owner)
+		f.admitWithApprovedSpec(f.home, issue)
+	}
 	if !slices.ContainsFunc(f.workflow("bound-pull", issue.Key).PullRequests, func(observed composedOutsidePull) bool {
 		return observed.Repository == composedSourceRepo && observed.Number == pull.number && observed.Head == pull.head
 	}) {
 		t.Fatalf("the selected plan did not bind %s#%d at head %s", composedSourceRepo, pull.number, pull.head)
+	}
+	var ownerPrompts <-chan composedOwnerAcceptance
+	if name != "review-pass-first" {
+		ownerPrompts = f.watchOwnerPrompts(issue.Key)
 	}
 	work := f.worker(f.home, issue.Key, claim.RoleImplementer)
 	f.assertStart(work, issue.Key, f.workflow("first-implementation", issue.Key).slot(t, "a"))
