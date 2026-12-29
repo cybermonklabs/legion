@@ -1942,7 +1942,8 @@ export function githubHeadChangeTargets(
     typeof head !== "string"
   ) return [];
   const refs = [{ repo, number }];
-  recordPullNotice(client, refs, state === undefined ? { head } : { head, state }, whole ? head : undefined);
+  recordPullNotice(client, refs, state === undefined ? { head } : { head, state },
+    state === undefined || whole ? { head, whole: whole === true } : undefined);
   const checks: RefreshTarget = {
     queryKey: ["github-link-checks"],
     match: pullRequestLinkMatch(refs, head),
@@ -1973,16 +1974,11 @@ function githubCardTargets(event: DispatchEvent, client?: QueryClient): RefreshT
         return [];
       }
       const refs = pull_request_refs ?? pull_requests.map((number) => ({ repo, number }));
-      if (client !== undefined) {
-        recordPullNotice(client, refs);
-        for (const query of client.getQueryCache().findAll({ queryKey: ["github-link"], predicate: pullRequestLinkMatch(refs) })) {
-          recordCheckEvent(client, query, head);
-        }
-      }
-      return [
-        { queryKey: ["github-link"], match: pullRequestLinkMatch(refs) },
-        { queryKey: ["github-link-checks"], match: pullRequestLinkMatch(refs, head) },
-      ];
+      return [{
+        queryKey: ["github-link"],
+        match: pullRequestLinkMatch(refs),
+        when: (_, query, current) => current !== undefined && recordCheckEvent(current, query, head),
+      }];
     }
     case "issue.pull_request_attribution_changed":
       expectPulls(client, [event.payload], {});

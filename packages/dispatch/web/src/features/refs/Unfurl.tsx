@@ -1,9 +1,9 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { referenceSpans, trimReference } from "@legion/contracts/reference-spans";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useMemo } from "react";
-import { acceptGitHubPull, githubRetryAt, pullAnswerNeedsRevalidation, useGitHubRecovery } from "../../api/github-recovery";
+import { acceptGitHubPull, githubRetryAt, useGitHubRecovery } from "../../api/github-recovery";
 import { dispatchOrigins } from "../../api/origins";
 import { GITHUB, readGitHubQuery } from "../../api/queries";
 import { cardHoverBorder } from "../../theme/classes";
@@ -118,12 +118,10 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
 }
 
 function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode {
-  const client = useQueryClient();
   const queryKey = ["github", path] as const;
   const issue = useQuery({
     ...GITHUB,
     queryKey,
-    refetchOnMount: () => pullAnswerNeedsRevalidation(client, queryKey) ? "always" : true,
     queryFn: async (context) => {
       const response = await readGitHubQuery(context, path, false, parseGitHubAddress(href)?.kind === "pull");
       const body = (await response.json()) as GitHubIssue;

@@ -1,15 +1,13 @@
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { api, isFinalGitHubProxyError } from "../../api/client";
+import { ApiError, api, isFinalGitHubProxyError } from "../../api/client";
 import {
   acceptGitHubPull,
-  acceptVerifiedWhole,
   githubRetryAt,
-  pullAnswerNeedsRevalidation,
+  githubRecordNotice,
   takeGitHubGap,
-  wholeHeadToVerify,
   useGitHubRecovery,
 } from "../../api/github-recovery";
 import { GITHUB, GITHUB_REVALIDATION_HEADERS, readGitHubQuery } from "../../api/queries";
@@ -63,7 +61,7 @@ const GITHUB_SOURCE = "github";
 async function readEveryPage<T>(
   path: string,
   field: string,
-  answer: { sources: Set<string>; kept: boolean; retryAt: number },
+  answer: { sources: Set<string>; kept: boolean },
   headers: Readonly<Record<string, string>>
 ): Promise<T[]> {
   const items: T[] = [];
@@ -74,7 +72,10 @@ async function readEveryPage<T>(
     });
     answer.sources.add(response.headers.get(SOURCE_HEADER) ?? "");
     answer.kept ||= response.headers.has("Age");
-    answer.retryAt = Math.max(answer.retryAt, githubRetryAt(response) ?? 0);
+    const retryAt = githubRetryAt(response);
+    if (retryAt !== undefined && retryAt > Date.now()) {
+      throw new ApiError(503, { code: "GITHUB_RATE_LIMITED" }, retryAt - Date.now());
+    }
     const pageItems = ((await response.json()) as Record<string, unknown>)[field];
     if (!Array.isArray(pageItems)) {
       throw new Error(`GitHub answered ${path} with no ${field} list`);
@@ -88,7 +89,7 @@ interface HeadLists {
   readonly checkRuns: CheckRun[];
   readonly kept: boolean;
   readonly mixed: boolean;
-  readonly retryAt: number;
+  readonly stored: boolean;
   readonly workflowRuns: WorkflowRun[];
 }
 
@@ -97,7 +98,7 @@ async function readHeadLists(
   headSHA: string,
   headers: Readonly<Record<string, string>>
 ): Promise<HeadLists> {
-  const answer = { sources: new Set<string>(), kept: false, retryAt: 0 };
+  const answer = { sources: new Set<string>(), kept: false };
   const checkRuns = await readEveryPage<CheckRun>(
     `${repositoryPath}/commits/${headSHA}/check-runs`,
     "check_runs",
@@ -110,7 +111,7 @@ async function readHeadLists(
     answer,
     headers
   );
-  return { checkRuns, kept: answer.kept, mixed: answer.sources.size > 1, retryAt: answer.retryAt, workflowRuns };
+  return { checkRuns, kept: answer.kept, mixed: answer.sources.size > 1, stored: answer.sources.has("stored"), workflowRuns };
 }
 
 async function readHeadChecks(
@@ -124,12 +125,12 @@ async function readHeadChecks(
     headSHA,
     { ...(revalidate ? GITHUB_REVALIDATION_HEADERS : {}), ...(verifyWhole ? { [SOURCE_HEADER]: GITHUB_SOURCE } : {}) }
   );
-  return head.mixed
-    ? readHeadLists(repositoryPath, headSHA, {
-        ...GITHUB_REVALIDATION_HEADERS,
-        [SOURCE_HEADER]: GITHUB_SOURCE,
-      })
-    : head;
+  if (!head.mixed && !head.stored) return head;
+  const verified = await readHeadLists(repositoryPath, headSHA, {
+    ...GITHUB_REVALIDATION_HEADERS,
+    [SOURCE_HEADER]: GITHUB_SOURCE,
+  });
+  return { ...verified, stored: head.stored && !head.mixed };
 }
 
 const evaluatedEvents: Record<string, true> = {
@@ -176,7 +177,6 @@ export function isPullRequestLink(link: ExternalLink): boolean {
 
 export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const tooltips = useTooltips();
-  const client = useQueryClient();
   const page = usePageWords();
   const href = safeExternalHref(link.url);
   const address = parseGitHubAddress(link.url);
@@ -184,9 +184,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const referenceKey = ["github-link", link.url] as const;
   const githubReference = useQuery({
     ...GITHUB,
-    enabled: address !== undefined,
     queryKey: referenceKey,
-    refetchOnMount: () => pullAnswerNeedsRevalidation(client, referenceKey) ? "always" : true,
     queryFn: async (context) => {
       const response = await readGitHubQuery(
         context,
@@ -216,21 +214,20 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const checksKey = ["github-link-checks", link.url, headSHA] as const;
   const checks = useQuery({
     ...GITHUB,
-    enabled: headSHA !== undefined,
     queryKey: checksKey,
-    refetchOnMount: () => pullAnswerNeedsRevalidation(client, checksKey) ? "always" : true,
     queryFn: async ({ client, queryKey }) => {
-      const previous = client.getQueryState<{ kept: boolean }>(queryKey);
-      const revalidate =
-        previous !== undefined &&
-        (previous.data?.kept === true || previous.errorUpdatedAt > previous.dataUpdatedAt);
-      const query = client.getQueryCache().find({ queryKey, exact: true });
-      const whole = wholeHeadToVerify(client, query);
+      const previous = client.getQueryState<{ kept: boolean; whole: boolean }>(queryKey);
+      const gap = takeGitHubGap(client, queryKey);
+      const notice = githubRecordNotice(client, queryKey);
+      const freshNotice = notice !== undefined && notice.at >= (previous?.dataUpdatedAt ?? 0);
+      const knownWhole = freshNotice ? notice.whole : previous?.data?.whole === true && !gap;
+      const revalidate = gap || (freshNotice && knownWhole) ||
+        (previous !== undefined && (previous.data?.kept === true || previous.errorUpdatedAt > previous.dataUpdatedAt));
       const head = await readHeadChecks(
         `repos/${address?.owner}/${address?.name}`,
         headSHA ?? "",
-        takeGitHubGap(client, queryKey) || revalidate,
-        whole !== undefined
+        revalidate,
+        knownWhole
       );
       const checkRuns = newestCheckRuns(head.checkRuns, head.workflowRuns);
       const pending = checkRuns.some(
@@ -246,16 +243,13 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
           : checkRuns.length > 0
             ? "success"
             : "no checks yet";
-      if (query !== undefined && whole !== undefined && !head.kept && verdict !== "pending") {
-        acceptVerifiedWhole(query, whole);
-      }
-      return { verdict, kept: head.kept, retryAt: head.retryAt };
+      return { verdict, kept: head.kept, whole: knownWhole || head.stored };
     },
     retry: false,
   });
   useGitHubRecovery(referenceKey, address !== undefined);
   useGitHubRecovery(checksKey, headSHA !== undefined);
-  const checksVerdict = checks.isError ? "unavailable" : checks.data?.verdict;
+  const checksVerdict = checks.data?.verdict ?? (checks.isError ? "unavailable" : undefined);
 
   if (href === null) {
     return page === null ? (

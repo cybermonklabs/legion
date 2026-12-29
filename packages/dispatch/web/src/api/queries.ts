@@ -587,6 +587,7 @@ const LIVE = {
 } as const;
 
 const GITHUB = {
+  enabled: false,
   refetchOnWindowFocus: false,
   meta: { github: true },
   refetchOnReconnect: false,

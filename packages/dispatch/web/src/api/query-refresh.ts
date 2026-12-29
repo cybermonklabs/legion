@@ -8,6 +8,7 @@ import {
 
 import { queryScreenState } from "../features/shell/useQueriesOnScreen";
 import { ApiError } from "./client";
+import { refreshMountedGitHubRead } from "./github-recovery";
 import { heldAfterSearchTimeout } from "./query-client";
 
 /** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
@@ -179,7 +180,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       state.deferred.delete(hash);
       const data = query.state.data;
       if (data !== undefined && check?.when.some((when) => when(data, query)) === true) {
-        owe(state, query, check.requestedAt);
+        owe(queryClient, state, query, check.requestedAt);
       }
     }
     if (action.type === "success" && action.manual !== true) {
@@ -189,7 +190,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
         const started = state.started.get(hash);
         const composedAfter = started !== undefined && started > check.requestedAt;
         if (!composedAfter && check.when.some((when) => when(query.state.data, query))) {
-          owe(state, query, check.requestedAt);
+          owe(queryClient, state, query, check.requestedAt);
         }
       }
     }
@@ -265,8 +266,9 @@ export function ownQuery(
  *  owes a fetch begun after `requestedAt`. A fetch out settles by clearing the stale mark, so the
  *  debt is what keeps the query stale when nothing renders it once that fetch lands (`drive`). A
  *  static query and a search held after its timeout (`heldAfterSearchTimeout`) owe nothing. */
-function owe(state: SchedulerState, query: Query, requestedAt: number): void {
+function owe(client: QueryClient, state: SchedulerState, query: Query, requestedAt: number): void {
   query.invalidate();
+  if (refreshMountedGitHubRead(client, query)) return;
   if (
     query.isStatic() ||
     heldAfterSearchTimeout(query) ||
@@ -383,7 +385,7 @@ export function refreshOnFocus(queryClient: QueryClient, queryKey: QueryKey, del
   const state = schedulerFor(queryClient);
   const hash = query.queryHash;
   if (state.owed.has(hash)) return;
-  owe(state, query, Date.now());
+  owe(queryClient, state, query, Date.now());
   if (state.owed.has(hash)) driveAfter(state, queryClient, hash, delay);
 }
 
@@ -449,7 +451,7 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
       Number(queryScreenState(queryClient, first.queryHash) === "on")
   );
   for (const query of accepted) {
-    owe(state, query, requestedAt);
+    owe(queryClient, state, query, requestedAt);
     drive(state, queryClient, query.queryHash);
     for (const listener of [...(state.owners.get(query.queryHash) ?? [])]) {
       listener();

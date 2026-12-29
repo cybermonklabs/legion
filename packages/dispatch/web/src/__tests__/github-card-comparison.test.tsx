@@ -376,18 +376,16 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         intermediate = inspect();
         break;
       case 'rate-limit': {
-        const path = `repos/${REPO}/commits/${A}/check-runs?per_page=100&page=1`;
         await at(1_000);
-        fake.fail.set(path, 'rate');
-        await at(32_000);
-        const rate = fake.hits.find((hit) => hit.upstream === 503);
-        expect(rate).toBeDefined();
-        await at(11 * MINUTE);
-        if (filterNotices) {
-          expect(fake.hits.filter((hit) => hit.path === path && hit.at > (rate?.at ?? 0))).toHaveLength(0);
-        }
+        fake.fail.set(checkPath, 'rate');
+        await at(302_000);
+        const rate = listReads().find((hit) => hit.upstream === 503);
+        if (rate === undefined) throw Error('the periodic check did not reach the rate-limit control');
+        firstRateAt = rate.at - started;
+        await at(firstRateAt + 12 * MINUTE - 1_000);
+        if (filterNotices) expect(fake.hits.filter((hit) => hit.at > rate.at)).toHaveLength(0);
         fake.result(A, 'failure');
-        await at(13 * MINUTE);
+        await at(firstRateAt + 12 * MINUTE + 40_000);
         break;
       }
       case 'retry-with-notice': {
@@ -396,7 +394,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         // This first notice prompts a read before the rate-limited interval starts.
         notice(A);
         await at(52_000);
-        firstRateAt = listReads().find((hit) => hit.upstream === 503)?.at;
+        const rate = listReads().find((hit) => hit.upstream === 503);
         fake.result(A, 'failure');
         notice(A);
         check(A);
@@ -406,10 +404,11 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         await at(72_000);
         view.rerender(cards(true));
         await at(74_000);
-        earlyRetryReads = firstRateAt === undefined ? undefined :
-          listReads().filter((hit) => hit.at > firstRateAt! && hit.at < firstRateAt! + 12 * MINUTE).length;
         await at(13 * MINUTE);
-        if (firstRateAt !== undefined) firstRateAt -= started;
+        if (rate !== undefined) {
+          firstRateAt = rate.at - started;
+          earlyRetryReads = fake.hits.filter((hit) => hit.at > rate.at && hit.at < rate.at + 12 * MINUTE).length;
+        }
         break;
       }
       case 'hidden':
