@@ -102,7 +102,8 @@ function takeChanged(
 }
 
 export function wholeList(state: Follows, words: readonly TopicChange[] | "not-known"): Follows {
-  if (state.whole !== "wanted") return state;
+  if (state.whole !== "wanted")
+    return words === "not-known" ? state : { ...state, changes: withWhole(state, words) };
   const { firstPageHadGap, recovery, ...rest } = state;
   const isKnown = words !== "not-known";
   const next: Follows = {
