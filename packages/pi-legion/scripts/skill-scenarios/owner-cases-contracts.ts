@@ -3,7 +3,7 @@ import { DeploymentRoles } from "./deployment-roles";
 import { RunFeatures } from "./label-features-contracts";
 import { StoredText } from "./plan-tasks";
 import { absolutePath, commitId, issueKey, nonEmpty, taskId } from "./record-values";
-import { OWNER_CASES_ARMS } from "./run-name-parts";
+import { OWNER_CASES_ARMS, OWNER_CASES_SETS, ownerCaseName } from "./run-name-parts";
 import {
   approvalPath,
   DispatchCodeRefusal,
@@ -17,12 +17,9 @@ import {
   positive,
 } from "./scored-runs-contracts";
 
-export { OWNER_CASES_ARMS };
+export { OWNER_CASES_ARMS, OWNER_CASES_SETS };
 export type OwnerCasesArm = (typeof OWNER_CASES_ARMS)[number];
-export const OWNER_CASES_SETS = ["twelve", "b2", "b3", "split"] as const;
 export type OwnerCasesSet = (typeof OWNER_CASES_SETS)[number];
-const ownerCaseName = (key: string, set: OwnerCasesSet) =>
-  `${key.toLowerCase().replace("-", "")}${set === "b3" ? "b3" : ""}`;
 
 export const OwnerCase = z
   .strictObject({

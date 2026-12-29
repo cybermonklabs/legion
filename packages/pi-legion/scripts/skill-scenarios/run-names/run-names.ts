@@ -1,7 +1,6 @@
-import { readFileSync } from "node:fs";
 import { type OwnerCase, OwnerCases } from "../owner-cases-contracts";
 import { isScoredScenario, SCORED_SCENARIOS, type ScoredScenario } from "../scored-scenarios";
-import { OWNER_CASES_LIST, runFields } from "./run-fields";
+import { OWNER_CASES_TEXT, runFields } from "./run-fields";
 
 export {
   BATCH_SCENARIOS,
@@ -13,9 +12,7 @@ export {
   runFields,
 } from "./run-fields";
 
-export const OWNER_CASES: readonly OwnerCase[] = OwnerCases.parse(
-  JSON.parse(readFileSync(OWNER_CASES_LIST, "utf8"))
-);
+export const OWNER_CASES: readonly OwnerCase[] = OwnerCases.parse(JSON.parse(OWNER_CASES_TEXT));
 
 export function scoredRunScenario(name: string): ScoredScenario {
   const fields = runFields(name);

@@ -4,8 +4,10 @@ import {
   FAMILIES,
   type FORWARD_SCENARIOS,
   OWNER_CASES_ARMS,
+  OWNER_CASES_SETS,
   OWNER_WALK_FORMS,
   OWNER_WALK_KINDS,
+  ownerCaseName,
   SEPARATE_POD_KINDS,
 } from "../run-name-parts";
 import { SCORED_SCENARIOS } from "../scored-scenarios";
@@ -26,24 +28,43 @@ export function isBatchScenario(scenario: string): scenario is BatchScenario {
 const OWNER_WALK_CASES = OWNER_WALK_KINDS.flatMap((kind) =>
   OWNER_WALK_FORMS.flatMap((form) => FAMILIES.map((family) => `${kind}-${form}-${family}`))
 );
-export const OWNER_CASES_LIST =
+const OWNER_CASES_LIST =
   process.env.SKILL_SCENARIOS_OWNER_CASES_LIST ||
   path.join(import.meta.dir, "..", "worlds", "owner-cases", "cases.json");
+export const OWNER_CASES_TEXT = readFileSync(OWNER_CASES_LIST, "utf8");
+
+const isOwnerCasesSet = (set: unknown): set is (typeof OWNER_CASES_SETS)[number] =>
+  (OWNER_CASES_SETS as readonly unknown[]).includes(set);
 
 export function ownerCaseNames(list: string, text: string): string[] {
   const cases: unknown = JSON.parse(text);
-  if (!Array.isArray(cases)) throw new Error(`${list} is no list of owner cases`);
-  return cases.map((kase: unknown, at) => {
-    const name =
-      typeof kase === "object" && kase !== null && "case" in kase ? kase.case : undefined;
+  if (!Array.isArray(cases) || cases.length === 0)
+    throw new Error(`${list} is no list of owner cases with one case at least`);
+  const names = cases.map((kase: unknown, at) => {
+    const fields = typeof kase === "object" && kase !== null ? kase : {};
+    const name = "case" in fields ? fields.case : undefined;
+    const issue = "issue" in fields ? fields.issue : undefined;
+    const set = "set" in fields ? fields.set : undefined;
     if (typeof name !== "string" || !/^[a-z][a-z0-9]*$/.test(name))
       throw new Error(`${list}: owner case ${at} has no name of lowercase letters and digits`);
+    if (typeof issue !== "string" || !isOwnerCasesSet(set))
+      throw new Error(
+        `${list}: owner case ${at} names no issue, or no set of ${OWNER_CASES_SETS.join(", ")}`
+      );
+    const named = ownerCaseName(issue, set);
+    if (name !== named)
+      throw new Error(
+        `${list}: owner case ${at} is named ${name}, but the case of ${issue} in ${set} is named ${named}`
+      );
     return name;
   });
+  const twice = names.find((name, at) => names.indexOf(name) !== at);
+  if (twice !== undefined) throw new Error(`${list}: two owner cases are named ${twice}`);
+  return names;
 }
 export const OWNER_CASE_NAMES: readonly string[] = ownerCaseNames(
   OWNER_CASES_LIST,
-  readFileSync(OWNER_CASES_LIST, "utf8")
+  OWNER_CASES_TEXT
 );
 const OWNER_CASES_CASES = OWNER_CASE_NAMES.flatMap((name) =>
   OWNER_CASES_ARMS.flatMap((arm) => FAMILIES.map((family) => `${name}-${arm}-${family}`))

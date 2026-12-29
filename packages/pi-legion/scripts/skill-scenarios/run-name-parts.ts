@@ -4,3 +4,6 @@ export const OWNER_WALK_KINDS = ["root", "child"] as const;
 export const FAMILIES = ["claude", "gpt"] as const;
 export const SEPARATE_POD_KINDS = ["root", "child", "implementer", "tester"] as const;
 export const OWNER_CASES_ARMS = ["h", "n", "d", "e", "r", "a"] as const;
+export const OWNER_CASES_SETS = ["twelve", "b2", "b3", "split"] as const;
+export const ownerCaseName = (key: string, set: (typeof OWNER_CASES_SETS)[number]) =>
+  `${key.toLowerCase().replace("-", "")}${set === "b3" ? "b3" : ""}`;

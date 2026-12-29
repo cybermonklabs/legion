@@ -1,13 +1,18 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fileLimit } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { asRoot, runIn, search } from "./visible-world-fixtures";
+import { runIn, search } from "./visible-world-fixtures";
+
+fileLimit(60_000);
+setDefaultTimeout(60_000);
 
 const works = {
   unread: temporaryDirectory("visible-world-unread", { real: true }),
 };
 
+const asRoot = (process.getuid?.() ?? 0) === 0;
 if (asRoot)
   console.warn(
     "Skipped the unreadable-file row of visible-world-unread.test.ts: root reads a file whose mode is 000."

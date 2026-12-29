@@ -37,8 +37,6 @@ export const withMemoryView = hostGate({
   reason: [reason, memoryReason].filter(Boolean).join(" "),
 });
 
-export const asRoot = (process.getuid?.() ?? 0) === 0;
-
 export const RUNS: readonly (readonly [string, string])[] = [
   ["forward-only-merge-defect-ablate-head-1", "0123456789abcdef"],
   ["forward-only-retro-thread-head-2", "fedcba9876543210"],
