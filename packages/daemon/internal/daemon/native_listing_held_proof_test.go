@@ -61,6 +61,14 @@ func (s *listedProofSnapshots) at(seq int64, handed bool) {
 	s.snapshot.Revision, s.snapshot.Labeled = seq, handed
 }
 
+// listedProofLog is the rig's Dispatch, which also pages each issue's stored events: the issue worker
+// reads the history between a record and the revision it takes.
+type listedProofLog struct{ *eventLogDispatch }
+
+func (d listedProofLog) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	return storedEventsPage(issue, after, d.logs[issue])
+}
+
 type listedProofRig struct {
 	t     *testing.T
 	w     *workflowRuntime
@@ -70,7 +78,8 @@ type listedProofRig struct {
 
 func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, roots ...record.Issue) listedProofRig {
 	t.Helper()
-	w, _, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
+	w, client, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
+	w.dispatch = listedProofLog{client}
 	for _, root := range roots {
 		putOutboxIssue(t, w.pool, w.records, root)
 	}
