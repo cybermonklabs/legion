@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -60,6 +62,497 @@ func TestClosingAWaitingIssueReleasesItsAdmissionSlot(t *testing.T) {
 
 func TestNativeReturnWithEarlierRankWinsAdmission(t *testing.T) {
 	testReturnedTaskCapacity(t, returnBeforeFresh)
+}
+
+func TestChildrenWaitForDispatchEligibilityInTheirAdoptedTree(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	natsURL := testnats.URL(t)
+	github := blockersGitHub(t)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
+	cfg := workflowConfigOn(t, natsURL, func(*testing.T, string) string { return board.base })
+	cfg.AdmissionCap = 4
+	cfg.Gates.Design = config.DesignGateOff.Steps()
+	listener := httptest.NewServer(newNoticeListener())
+	t.Cleanup(listener.Close)
+	cfg.EnvoyURL = listener.URL
+	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": cfg.Project, "name": "Child eligibility"}, nil)
+	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
+		map[string]string{"repo": "acme/widgets"}, nil)
+	root := createBlockersIssue(t, board.base, cfg.Project, "The live parent", "", nil)
+	setDispatchStatus(t, board.base, root, "in_progress")
+	blocker := createUnhandedIssue(t, board.base, cfg.Project, "The unfinished blocker")
+	adopted := createBlockersIssue(t, board.base, cfg.Project, "The previously queued root", root, []string{blocker})
+	fresh := createBlockersIssue(t, board.base, cfg.Project, "The newly recorded child", root, []string{blocker})
+	free := createBlockersIssue(t, board.base, cfg.Project, "The child with no blocker", root, nil)
+	const eligibilityChanged = "issue.eligibility_changed"
+	const observation = testwait.Span(time.Minute)
+	js := workflowJetStream(t, natsURL)
+	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventOn := func(t *testing.T, subject string, event scratchEvent) *jetstream.RawStreamMsg {
+		t.Helper()
+		return testwait.Until(t, "read "+event.factID()+" on "+subject, func() (*jetstream.RawStreamMsg, bool) {
+			msg, err := stream.GetLastMsgForSubject(t.Context(), subject)
+			if errors.Is(err, jetstream.ErrMsgNotFound) {
+				return nil, false
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var envelope struct {
+				ID string `json:"event_id"`
+			}
+			if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+				t.Fatal(err)
+			}
+			return msg, envelope.ID == event.factID()
+		}, observation)
+	}
+	losePublication := func(t *testing.T, key string, event scratchEvent) {
+		t.Helper()
+		for _, subject := range []string{dispatchSubject(key, event.Type), dispatchSubject(cfg.Project+"."+key, event.Type)} {
+			msg := eventOn(t, subject, event)
+			if err := stream.DeleteMsg(t.Context(), msg.Sequence); err != nil {
+				t.Fatalf("lose %s on %s: %v", event.factID(), subject, err)
+			}
+			if _, err := stream.GetMsg(t.Context(), msg.Sequence); !errors.Is(err, jetstream.ErrMsgNotFound) {
+				t.Fatalf("lost publication of %s is still on %s at %d: %v", event.factID(), subject, msg.Sequence, err)
+			}
+		}
+	}
+	blockerEvents := scratchEventsOf(t, board.base, blocker)
+	if len(blockerEvents) != 1 || blockerEvents[0].Type != "issue.created" {
+		t.Fatalf("the unhanded blocker must have only its creation event before intake starts: %+v", blockerEvents)
+	}
+	losePublication(t, blocker, blockerEvents[0])
+	client := typedPlanDispatchClient(t, cfg)
+	todoRevision := make(map[string]int64)
+	for _, key := range []string{fresh, free} {
+		setDispatchStatus(t, board.base, key, "backlog")
+		row, err := client.IssueRow(ctx, key)
+		if err != nil || row.Status != "backlog" {
+			t.Fatalf("read the committed backlog placement of %s: %+v (%v)", key, row, err)
+		}
+	}
+	for _, key := range []string{adopted, fresh, free} {
+		setDispatchStatus(t, board.base, key, "todo")
+		row, err := client.IssueRow(ctx, key)
+		if err != nil || row.Status != "todo" || row.LastSeq == 0 {
+			t.Fatalf("read the committed todo of %s: %+v (%v)", key, row, err)
+		}
+		todoRevision[key] = row.LastSeq
+	}
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+adopted,
+		map[string]any{"rank": map[string]string{"before": free}}, nil)
+	plan := func(issue string, tasks ...dispatch.WorkflowTask) {
+		t.Helper()
+		if _, err := client.PutTaskPlan(ctx, issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{
+			Generation: 1, Source: "default", Group: "owner", Tasks: tasks,
+		}); err != nil {
+			t.Fatalf("select the native plan for %s: %v", issue, err)
+		}
+	}
+	var delegates []dispatch.WorkflowTask
+	for i, key := range []string{adopted, fresh, free} {
+		plan(key, dispatch.WorkflowTask{ID: "check", Role: "tester", Type: "testing", Agent: "tester", Needs: []string{}, Merges: new(false)})
+		delegates = append(delegates, dispatch.WorkflowTask{ID: "child-" + string(rune('a'+i)), ChildIssue: key,
+			Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)})
+	}
+	plan(root, delegates...)
+	origin, err := url.Parse(board.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rankReads := make(chan dispatch.RankOrder, 1)
+	proxy := httputil.NewSingleHostReverseProxy(origin)
+	toDispatch := proxy.Director
+	proxy.Director = func(req *http.Request) {
+		toDispatch(req)
+		req.Header.Del("Accept-Encoding")
+	}
+	proxy.ModifyResponse = func(res *http.Response) error {
+		if res.Request.Method != http.MethodGet || res.Request.URL.Path != "/api/v2/projects/"+cfg.Project+"/rank-order" ||
+			res.StatusCode != http.StatusOK {
+			return nil
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			return err
+		}
+		res.Body = io.NopCloser(bytes.NewReader(body))
+		var order dispatch.RankOrder
+		if err := json.Unmarshal(body, &order); err != nil {
+			return err
+		}
+		select {
+		case rankReads <- order:
+		default:
+		}
+		return nil
+	}
+	front := httptest.NewServer(proxy)
+	t.Cleanup(front.Close)
+	board.acceptProofsAt(front.URL)
+	cfg.DispatchURL = front.URL
+	type todoDelivery struct {
+		event scratchEvent
+		wire  *jetstream.RawStreamMsg
+	}
+	todos := make(map[string]todoDelivery)
+	for _, key := range []string{fresh, free} {
+		events := scratchEventsOf(t, board.base, key)
+		at := slices.IndexFunc(events, func(event scratchEvent) bool {
+			return event.Seq == todoRevision[key] && event.Type == "issue.updated" && event.status() == "todo"
+		})
+		if at < 0 || events[at].ID == 0 {
+			t.Fatalf("no committed todo event for %s at revision %d", key, todoRevision[key])
+		}
+		event := events[at]
+		todos[key] = todoDelivery{event: event, wire: eventOn(t, dispatchSubject(key, event.Type), event)}
+	}
+	projectTopic := "notifications.dispatch.project." + cfg.Project + "."
+	if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
+		Durable:        "legion-go-" + cfg.Project + "-dispatch",
+		DeliverPolicy:  jetstream.DeliverByStartSequencePolicy,
+		OptStartSeq:    min(todos[fresh].wire.Sequence, todos[free].wire.Sequence),
+		AckPolicy:      jetstream.AckExplicitPolicy,
+		AckWait:        cfg.WorkerRPCTimeout,
+		FilterSubjects: []string{"notifications.dispatch.issue.>", projectTopic + "project.updated", projectTopic + "project.access_changed"},
+	}); err != nil {
+		t.Fatalf("retain the Dispatch cursor at the first committed child todo: %v", err)
+	}
+	waitingRank := readTypedPlan(t, client, adopted).Admission.Rank
+	freeRank := readTypedPlan(t, client, free).Admission.Rank
+	if waitingRank == nil || freeRank == nil || *waitingRank >= *freeRank {
+		t.Fatalf("Dispatch must rank the blocked child %s ahead of the free child %s", adopted, free)
+	}
+	parentIsBound := func(view dispatch.WorkflowSnapshot) bool {
+		return view.Parent != nil && view.Parent.Issue == root && view.Parent.TaskKey != ""
+	}
+	for _, key := range []string{adopted, fresh, free} {
+		view := readTypedPlan(t, client, key)
+		if !parentIsBound(view) || view.Status != "todo" || view.Admission.Eligible != (key == free) ||
+			key != free && !slices.Equal(view.Admission.BlockedBy, []string{blocker}) {
+			t.Fatalf("%s does not have the intended Dispatch binding and eligibility: %+v", key, view)
+		}
+	}
+	retained := func(key, status string, revision int64) record.Issue {
+		return record.Issue{Key: key, Project: cfg.Project, Tree: key, Repo: "acme/widgets", GitHubRepo: "acme/widgets",
+			DefaultBranch: "main", Title: key, Generation: 1, Phase: phase.Admitted, Status: status,
+			DispatchStatus: status, Rank: "A", LastDispatchSeq: revision, HandedOver: true}
+	}
+	putPreviousRun(t, cfg, previousRun{
+		issues: []record.Issue{retained(root, "in_progress", readTypedPlan(t, client, root).Revision), retained(adopted, "todo", 1)},
+		slots:  []string{root}, claims: []supervise.Claim{previousClaim(t, cfg, root, root, claim.RoleArchitect, supervise.StateQueued)},
+	})
+	previous, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(previous.Close)
+	if err := store.Transact(ctx, previous.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := record.NewStore().PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: "approved-spec",
+			LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `create table tested_child_slot_grants (issue text not null);
+			create function observe_child_slot_grant() returns trigger language plpgsql as $$
+			begin
+				insert into tested_child_slot_grants values (new.issue);
+				return null;
+			end $$;
+			create trigger observe_child_slot_grant after insert on slots
+				for each row execute function observe_child_slot_grant()`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `create table tested_dispatch_mirror_writes (issue text not null);
+			create function observe_dispatch_mirror_write() returns trigger language plpgsql as $$
+			begin
+				insert into tested_dispatch_mirror_writes values (new.key);
+				return null;
+			end $$;
+			create trigger observe_dispatch_mirror_write after insert or update on dispatch_issues
+				for each row execute function observe_dispatch_mirror_write()`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recordOutboxWrites(t, previous.Pool())
+	stored := func(t *testing.T, st *store.Store, key string) *record.Issue {
+		t.Helper()
+		row, err := store.ReadOnly(t.Context(), st.Pool(), "read the recorded child",
+			func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+				return record.NewStore().Issue(ctx, tx, key)
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	if row := stored(t, previous, adopted); row == nil || row.Tree != adopted || row.Parent != nil || row.Generation != 1 || row.Status != "todo" {
+		t.Fatalf("the previous run must record %s as a queued root at generation one: %+v", adopted, row)
+	}
+	for _, key := range []string{fresh, free, blocker} {
+		if row := stored(t, previous, key); row != nil {
+			t.Fatalf("the previous run already recorded %s: %+v", key, row)
+		}
+	}
+
+	rt := fake.NewRuntime()
+	rt.InPod = true
+	built := &built{}
+	opts := fakeRuntime(rt, built)
+	opts.githubAPI, opts.workflowTokens = github, &workflowTokenRecorder{}
+	opts.outboxSweep = 100 * time.Millisecond
+	d := startDaemon(t, cfg, opts)
+	starts := func(key string, role claim.Role) []fake.Call {
+		var started []fake.Call
+		for _, call := range rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == key && (role == "" || call.Spec.Role == role) {
+				started = append(started, call)
+			}
+		}
+		return started
+	}
+	grants := func(t *testing.T, key string) int {
+		t.Helper()
+		count, err := store.ReadOnly(t.Context(), built.store.Pool(), "read committed child slot grants",
+			func(ctx context.Context, tx pgx.Tx) (int, error) {
+				var count int
+				err := tx.QueryRow(ctx, `select count(*) from tested_child_slot_grants where issue = $1`, key).Scan(&count)
+				return count, err
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	member := func(row *record.Issue, generation uint64, status string) bool {
+		return row != nil && row.Tree == root && row.Parent != nil && *row.Parent == root &&
+			row.Generation == generation && row.Status == status
+	}
+	assertHeld := func(t *testing.T, key string, generation uint64) {
+		t.Helper()
+		testwait.Eventually(t, "record the waiting child "+key, func() bool { return stored(t, built.store, key) != nil })
+		row, view := stored(t, built.store, key), readTypedPlan(t, client, key)
+		if !member(row, generation, "todo") || row.Phase != phase.Admitted || !parentIsBound(view) || view.Admission.Eligible ||
+			view.Status != "todo" || !slices.Equal(view.Admission.BlockedBy, []string{blocker}) || len(view.Attempts) != 0 {
+			t.Fatalf("waiting child %s has wrong custody or eligibility: record=%+v Dispatch=%+v", key, row, view)
+		}
+		if granted, launched := grants(t, key), len(starts(key, "")); granted != 0 || launched != 0 {
+			t.Fatalf("waiting child %s got %d grants and %d process starts; want zero of each", key, granted, launched)
+		}
+	}
+	assertStarted := func(t *testing.T, key string, generation uint64) runtime.Locator {
+		t.Helper()
+		project, err := claim.ProjectToken(cfg.Project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := claim.NewToken(project, key, claim.RoleArchitect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		started := testwait.Until(t, "record the admitted architect's process for "+key, func() (supervise.Claim, bool) {
+			c, found, err := built.store.ReadClaim(t.Context(), token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c, found && c.Locator != nil && len(starts(key, claim.RoleArchitect)) != 0
+		}, observation)
+		row, view := stored(t, built.store, key), readTypedPlan(t, client, key)
+		if !member(row, generation, "in_progress") || !parentIsBound(view) || view.Status != "in_progress" ||
+			!view.Admission.Eligible || len(view.Admission.BlockedBy) != 0 {
+			t.Fatalf("started child %s has wrong custody or admission: record=%+v Dispatch=%+v", key, row, view)
+		}
+		launches := starts(key, claim.RoleArchitect)
+		if granted := grants(t, key); granted != 1 || len(launches) != 1 {
+			t.Fatalf("child %s got %d grants and %d architect starts; want one of each", key, granted, len(launches))
+		}
+		if launch := launches[0].Spec; launch.Claim != token || launch.Generation != started.Generation ||
+			(launch.Tree != key && launch.Tree != root) || started.Issue != key || started.Role != claim.RoleArchitect ||
+			started.Locator.Claim != token {
+			t.Fatalf("start of %s used claim %s/%d in %s; stored architect is %s/%d, locator %+v, parent %s",
+				key, launch.Claim, launch.Generation, launch.Tree, token, started.Generation, started.Locator, root)
+		}
+		return *started.Locator
+	}
+	requireOriginalTodo := func(t *testing.T, key string) {
+		t.Helper()
+		todo := todos[key]
+		eventID := todo.event.factID()
+		dispatchHandled(t, js, cfg.Project, todo.wire.Sequence)
+		testwait.Eventually(t, "intake to apply the original "+eventID, func() bool {
+			seen, err := intake.Applied(t.Context(), built.store.Pool(), "dispatch", []string{eventID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return seen[eventID]
+		}, observation)
+	}
+	assertReplay := func(t *testing.T, key string, generation uint64) {
+		t.Helper()
+		locator := assertStarted(t, key, generation)
+		todo := todos[key]
+		eventID := todo.event.factID()
+		fact, err := intake.ReadTaskIssueFact(t.Context(), client.IssueEvent, intake.IssueHint{
+			Issue: key, Kind: todo.event.Type, Event: todo.event.ID, Revision: todo.event.Seq,
+		})
+		moved, ok := fact.(intake.DispatchIssue)
+		if err != nil || !ok || !moved.StatusChanged || moved.Key != key || moved.Seq != todo.event.Seq || moved.Status != "todo" || moved.Parent != root {
+			t.Fatalf("read the exact committed todo move of %s at revision %d: %+v (%v)", key, todo.event.Seq, fact, err)
+		}
+		requireOriginalTodo(t, key)
+		before := stored(t, built.store, key)
+		if before.LastDispatchSeq < todo.event.Seq {
+			t.Fatalf("intake marked %s applied, but %s is only at revision %d", eventID, key, before.LastDispatchSeq)
+		}
+		type effects struct{ starts, childStatus, statusWrites int }
+		outboxEffects := func() effects {
+			var got effects
+			err := built.store.Pool().QueryRow(t.Context(), `select
+				count(*) filter (where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'),
+				count(*) filter (where kind = 'notice' and payload->>'kind' = 'child-status' and
+					(issue = $1 or issue = $2 and position($1 in payload->>'reason') > 0)),
+				count(*) filter (where issue = $1 and kind = 'dispatch_status')
+				from outbox_written`, key, root).Scan(&got.starts, &got.childStatus, &got.statusWrites)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		original := outboxEffects()
+		if original.starts == 0 || original.childStatus == 0 {
+			t.Fatalf("the initial admission of %s left no start request or child-status notice in the outbox audit: %+v", key, original)
+		}
+		for delivery := 1; delivery <= 2; delivery++ {
+			ack, err := js.Publish(t.Context(), todo.wire.Subject, todo.wire.Data)
+			if err != nil || ack.Duplicate {
+				t.Fatalf("publish delivery %d of %s to intake: %+v (%v)", delivery, eventID, ack, err)
+			}
+			dispatchHandled(t, js, cfg.Project, ack.Sequence)
+			if after := outboxEffects(); after != original {
+				t.Fatalf("delivery %d of %s changed start requests, child-status notices or Dispatch status writes from %+v to %+v",
+					delivery, eventID, original, after)
+			}
+		}
+		after := stored(t, built.store, key)
+		if after == nil || after.LastDispatchSeq < before.LastDispatchSeq {
+			t.Fatalf("replayed todo moved the recorded revision of %s back from %d: %+v", key, before.LastDispatchSeq, after)
+		}
+		if current := assertStarted(t, key, generation); current.Claim != locator.Claim || current.Incarnation != locator.Incarnation {
+			t.Fatalf("replayed todo changed the architect process of %s from %+v to %+v", key, locator, current)
+		}
+		t.Logf("%s remained at one slot grant and one architect process after both replays of %s; outbox effects stayed %+v", key, eventID, original)
+	}
+
+	t.Run("later-ranked-free-child-starts", func(t *testing.T) {
+		order := testwait.Receive(t, "the daemon's committed Dispatch rank read", rankReads, observation)
+		waiting, available := slices.Index(order.Keys, adopted), slices.Index(order.Keys, free)
+		if order.Project != cfg.Project || order.Revision <= 0 || waiting < 0 || available < 0 || waiting >= available {
+			t.Fatalf("the daemon read rank order %+v, want blocked child %s ahead of free child %s", order, adopted, free)
+		}
+		assertStarted(t, free, 1)
+		for _, key := range []string{adopted, fresh} {
+			if got := grants(t, key); got != 0 {
+				t.Fatalf("child %s got %d grants before the blocker closed while its free sibling started", key, got)
+			}
+		}
+	})
+	t.Run("adopted-root-waits-in-parent-tree", func(t *testing.T) {
+		testwait.Eventually(t, "adopt the previous queued root under "+root, func() bool {
+			row := stored(t, built.store, adopted)
+			return row != nil && row.Tree == root
+		})
+		assertHeld(t, adopted, 2)
+	})
+	t.Run("fresh-child-waits-on-dispatch-only-blocker", func(t *testing.T) {
+		assertHeld(t, fresh, 1)
+		if row := stored(t, built.store, blocker); row != nil {
+			t.Fatalf("the blocker %s is already a managed issue: %+v", blocker, row)
+		}
+		rows, err := store.ReadOnly(t.Context(), built.store.Pool(), "read the native children's local blocker links",
+			func(ctx context.Context, tx pgx.Tx) ([]record.DispatchIssueRow, error) {
+				return record.NewStore().DispatchIssuesOf(ctx, tx, []string{adopted, fresh, blocker})
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 2 {
+			t.Fatalf("want both children in the local mirror with no blocker links: %+v", rows)
+		}
+		for _, row := range rows {
+			if len(row.Blockers) != 0 {
+				t.Fatalf("Dispatch's blocker on %s already appears in the local mirror: %+v", row.Key, row)
+			}
+		}
+		var writes int
+		if err := built.store.Pool().QueryRow(t.Context(),
+			`select count(*) from tested_dispatch_mirror_writes where issue = $1`, blocker).Scan(&writes); err != nil || writes != 0 {
+			t.Fatalf("the daemon wrote the unobserved blocker %s to its mirror %d times (%v)", blocker, writes, err)
+		}
+	})
+	t.Run("backlog-child-todo-replays-once", func(t *testing.T) {
+		assertReplay(t, free, 1)
+	})
+
+	t.Run("a-completed-blocker-releases-both-children", func(t *testing.T) {
+		assertHeld(t, adopted, 2)
+		assertHeld(t, fresh, 1)
+		requireOriginalTodo(t, fresh)
+		d.stop()
+		closed := movedByPerson(t, board.base, blocker, "done")
+		closedEvents := scratchEventsOf(t, board.base, blocker)
+		at := slices.IndexFunc(closedEvents, func(event scratchEvent) bool {
+			return event.Seq == closed.LastSeq && event.Type == "issue.closed"
+		})
+		if at < 0 {
+			t.Fatalf("Dispatch recorded no close of blocker %s at revision %d", blocker, closed.LastSeq)
+		}
+		losePublication(t, blocker, closedEvents[at])
+		for _, key := range []string{adopted, fresh} {
+			view := readTypedPlan(t, client, key)
+			if !parentIsBound(view) || view.Status != "todo" || !view.Admission.Eligible || len(view.Admission.BlockedBy) != 0 {
+				t.Fatalf("Dispatch did not clear the blocker of %s while leaving the child in todo: %+v", key, view)
+			}
+			events := scratchEventsOf(t, board.base, key)
+			at := slices.IndexFunc(events, func(event scratchEvent) bool {
+				return event.Seq == view.Revision && event.Type == eligibilityChanged
+			})
+			if at < 0 {
+				t.Fatalf("Dispatch committed no eligibility wake for %s at revision %d", key, view.Revision)
+			}
+			losePublication(t, key, events[at])
+		}
+		rebindHeldPorts(t, &cfg)
+		startDaemon(t, cfg, opts)
+		t.Run("adopted", func(t *testing.T) { assertStarted(t, adopted, 2) })
+		t.Run("fresh", func(t *testing.T) { assertReplay(t, fresh, 1) })
+		t.Run("parent-stop-reaches-the-adopted-child-process", func(t *testing.T) {
+			locator := assertStarted(t, adopted, 2)
+			if before, err := rt.Probe(t.Context(), locator); err != nil || before.Kind != runtime.Alive {
+				t.Fatalf("the adopted child's process was not running before the parent stopped: %+v (%v)", before, err)
+			}
+			setDispatchStatus(t, board.base, root, "backlog")
+			testwait.Eventually(t, "the parent's stop to end the adopted child's process", func() bool {
+				row := stored(t, built.store, adopted)
+				seen, err := rt.Probe(t.Context(), locator)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return row != nil && row.StoppedBy == root && seen.Kind == runtime.Gone
+			}, observation)
+		})
+	})
 }
 
 func TestHigherRankedFreshChildWinsAdmission(t *testing.T) {
