@@ -4,12 +4,15 @@ import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
 import type { Actor } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { type NearCards, useCardNear } from "../../lib/near-cards";
+import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { isProposalKind, type TreeRow as Row, type RowKind } from "./assemble";
 import { checkFields, fieldLabel } from "./check-fields";
+import type { NodePlace } from "./conversation-wire";
 import { TREE_WORDS } from "./tree-words";
 
 export type RowAct = "accept" | "edit" | "reject";
@@ -23,6 +26,25 @@ export interface RowHands {
 export interface ServedRow {
   readonly id: string;
   readonly words: string;
+}
+
+function DocumentQuote({ on }: { readonly on: NodePlace }): ReactNode {
+  const key = /^dispatch:\/\/([^/]+)\//.exec(on.document)?.[1];
+  const href =
+    key === undefined ? undefined : referenceHref({ key, kind: "artifact", slug: on.slug });
+  return (
+    <span
+      className={`mb-1 flex min-w-0 items-baseline gap-2 border-l-2 pl-2 text-xs ${quoteAccentBorder} ${quoteBodyText}`}
+      data-tree-quote=""
+    >
+      <span className="min-w-0 truncate">{on.quote}</span>
+      {href === undefined ? null : (
+        <a className="dispatch-inline-link shrink-0 text-page-muted underline" href={href}>
+          {on.slug}
+        </a>
+      )}
+    </span>
+  );
 }
 
 export interface TreeRowProps {
@@ -431,6 +453,7 @@ function TreeRowView({
         {row.kind === "answer" && row.chosen.length > 0 ? (
           <div className="font-semibold text-page-decision">{row.chosen.join(", ")}</div>
         ) : null}
+        {row.node.on === undefined ? null : <DocumentQuote on={row.node.on} />}
         {editing ? (
           <Editor draft={draft} hands={hands} id={row.id} />
         ) : (

@@ -11,6 +11,12 @@ export interface NodeAnswer {
   readonly text_tree?: DisplayTree;
 }
 
+export interface NodePlace {
+  readonly document: string;
+  readonly slug: string;
+  readonly quote: string;
+}
+
 export type ConversationNode = Omit<
   IssueTreeNode,
   "text_tree" | "answer" | "revision" | "serves"
@@ -19,6 +25,7 @@ export type ConversationNode = Omit<
   readonly answer?: NodeAnswer;
   readonly revision?: string;
   readonly serves?: readonly string[];
+  readonly on?: NodePlace;
 };
 
 export type ConversationPage = Omit<

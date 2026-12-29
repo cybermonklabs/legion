@@ -319,3 +319,32 @@ test("an issue with no question or post shows the empty state", async () => {
     get.mockRestore();
   }
 });
+
+test("a comment on a document's text shows the quoted words on one line above its own, with a link to the document", async () => {
+  const page = samplePage();
+  const given = server({
+    ...page,
+    nodes: page.nodes.map((node) =>
+      node.id === IDS.post
+        ? {
+            ...node,
+            on: {
+              document: `dispatch://${KEY}/notes-md`,
+              quote: "The map stays quiet.",
+              slug: "notes-md",
+            },
+          }
+        : node
+    ),
+  });
+  await withTree(given, async ({ row }) => {
+    const post = row(`${page.nodes.find((node) => node.id === IDS.post)?.kind}/${IDS.post}`);
+    const quotes = document.querySelectorAll("[data-tree-quote]");
+    expect(quotes).toHaveLength(1);
+    const quote = within(post).getByText("The map stays quiet.");
+    expect(quote.closest("[data-tree-quote]")).not.toBeNull();
+    expect(within(post).getByRole("link", { name: "notes-md" }).getAttribute("href")).toBe(
+      `/issues/${KEY}/artifacts/notes-md`
+    );
+  });
+});
