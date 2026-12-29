@@ -118,6 +118,11 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 `RoleMail` holds one `RoleActor` for each role of the session, and the session's heartbeat.
 An actor carries out what `step` (`role.ts`) says, and `step` joins two parts: the lease (who holds the role) and the hand-over (what the host has of its mail).
+Three parts know nothing of a role, so that session mail can use them as they are.
+The row (`row.ts`) alone decides which item the host gets next and when: 16 open at most, in the order that its caller names, and again 5 seconds after a "not now".
+The loop (`actor.ts`) decides nothing: it takes one event at a time, carries out the acts in order, holds one timer and drops the requests that nobody waits for any more.
+The watch (`standstill.ts`) alone decides when a wait counts as a standstill, when the host hears of it and when the log gets its line.
+What ends a message is not shared: the hand-over keeps the pages, the order by stored number and a receipt or a refusal for each copy.
 The lease imports nothing of the hand-over: `step` tells it in `Beside` whether the host is done, whether something is owed, and by when a release has to go.
 An event only changes what is known, and calls go out at the next `time` event, so a second word that the host says inside a callback counts before anything is sent.
 `step` and what it joins get the time and the random numbers as arguments and reach nothing outside, so a test can play any order of events.
