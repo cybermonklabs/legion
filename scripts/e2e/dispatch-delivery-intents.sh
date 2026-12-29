@@ -268,12 +268,12 @@ else
       fail "no worktree of $build_from could be made from $base_repo; see $work/logs/base-worktree.log (set DELIVERY_INTENTS_E2E_BASE_REPO to a repository that holds the commit)"
     dispatch_bin=$work/bin/envoy-dispatch-base
     dispatch_source="$base_tree/packages/envoy, the worktree of $build_from"
-    go -C "$base_tree/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch ||
+    go -C "$base_tree/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch ||
       fail "./cmd/dispatch of $build_from did not build"
   else
     dispatch_bin=$work/bin/envoy-dispatch
     dispatch_source="$root/packages/envoy"
-    go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch ||
+    go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch ||
       fail "./cmd/dispatch did not build"
   fi
   note "envoy-listener, natsd and fixturebuckets built from $root/packages/envoy, $(basename "$dispatch_bin") from $dispatch_source"

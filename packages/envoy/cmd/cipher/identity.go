@@ -53,7 +53,7 @@ func keyDirName() string {
 func keyDirFile(name string) string { return name + " in " + keyDirName() }
 
 func brokerBaseURL() cipheraddr.Address {
-	return cipheraddr.New(cipherclient.WithoutTrailingSlashes(clientGetenv(brokerURLVar)))
+	return cipheraddr.New(cipherclient.WithoutTrailingSlashes(strings.TrimSpace(clientGetenv(brokerURLVar))))
 }
 
 func helperSocket() (sock string, named bool) {
