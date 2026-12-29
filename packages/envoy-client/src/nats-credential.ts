@@ -566,7 +566,7 @@ export function keepNatsCredential(
 	const renew = async () => {
 		let landed = Date.now();
 		try {
-			await credential.renew(AbortSignal.timeout(TRADE_DEADLINE_MS));
+			await credential.renew(AbortSignal.timeout(RENEWAL_DEADLINE_MS));
 			landed = Date.now();
 			if (stopped) return;
 			if (credential.needsReconnect()) {

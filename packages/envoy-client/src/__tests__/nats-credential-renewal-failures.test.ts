@@ -356,6 +356,7 @@ describe("keepNatsCredential's renewal failures", () => {
 				expect.stringContaining(
 					`(2 renewals failed since ${keeper.at(450_000)})`,
 				),
+				expect.stringContaining("renewal recovered after 2 failure"),
 			]);
 			expect(keeper.logged[0]).toStartWith(
 				"the NATS connection's broker token could not be renewed (",
@@ -364,7 +365,7 @@ describe("keepNatsCredential's renewal failures", () => {
 			await keeper.run(450_000);
 			expect(keeper.renewals()).toBe(4);
 			expect(keeper.warnings).toEqual([]);
-			expect(keeper.logged[2]).toContain(
+			expect(keeper.logged[3]).toContain(
 				`(1 renewal failed since ${keeper.at(906_000)})`,
 			);
 		} finally {
