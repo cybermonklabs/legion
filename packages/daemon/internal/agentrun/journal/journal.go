@@ -378,6 +378,9 @@ func (j *Journal) Stop(turn string) error {
 // stopped, whatever reason the caller gives. A turn that completed or was stopped clears the count
 // of failed tries, a failed one adds to it, and an interrupted one leaves it.
 //
+// Only an end that failed carries the error and the new try: EndTurn drops both from each other end,
+// because the line to the daemon refuses them there.
+//
 // After a turn that saved a report or a wait there is no new try. When ending asks for one, EndTurn
 // records the end without it, and returns that end with ErrNoNewTry.
 func (j *Journal) EndTurn(turn string, ending Ending) (End, error) {
@@ -392,7 +395,7 @@ func (j *Journal) EndTurn(turn string, ending Ending) (End, error) {
 			ending.Reason = launcherwire.EndReasonStopped
 		}
 		if ending.Reason != launcherwire.EndReasonFailed {
-			ending.NextTry = time.Time{}
+			ending.Error, ending.NextTry = TurnError{}, time.Time{}
 		}
 		if !ending.NextTry.IsZero() && len(open.Saved) > 0 {
 			ending.NextTry = time.Time{}
@@ -419,8 +422,9 @@ func (j *Journal) EndTurn(turn string, ending Ending) (End, error) {
 }
 
 // Confirm records that the daemon has confirmed the end of turn, and can come again. The journal
-// keeps the newest 1,000 confirmed ends. It returns ErrUnknownTurn for a turn that has not ended, and
-// for one whose confirmed end it has dropped.
+// keeps the newest 1,000 confirmed ends, and the newest end of the present conversation beside them.
+// It returns ErrUnknownTurn for a turn that has not ended, and for one whose confirmed end it has
+// dropped.
 func (j *Journal) Confirm(turn string) error {
 	return j.change(func(s *state, _ time.Time) error {
 		i := slices.IndexFunc(s.Ends, func(end End) bool { return end.Turn == turn })
@@ -434,8 +438,9 @@ func (j *Journal) Confirm(turn string) error {
 				surplus++
 			}
 		}
+		newest := s.Ended[s.Conversation.ID]
 		s.Ends = slices.DeleteFunc(s.Ends, func(end End) bool {
-			if !end.Confirmed || surplus <= 0 {
+			if !end.Confirmed || surplus <= 0 || (end.Conversation == s.Conversation.ID && end.Number == newest) {
 				return false
 			}
 			surplus--
