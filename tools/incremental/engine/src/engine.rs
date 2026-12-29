@@ -106,6 +106,10 @@ pub struct Engine<'a> {
     settled_since: Vec<String>,
     /// The unit that each output in the project is of.
     made: Makers,
+    /// The unit that wrote at each path that no output stands for ([`Ran::touched`]), for the reads alone.
+    touched: Makers,
+    /// Those paths by the unit that wrote them, for [`Engine::reads`]. A unit that ran twice has them once.
+    touched_by: BTreeMap<String, Vec<PathBuf>>,
     /// How many decisions there were.
     turn: u64,
     /// The units that run whatever holds.
@@ -430,6 +434,8 @@ impl<'a> Engine<'a> {
             settled: HashMap::new(),
             settled_since: Vec::new(),
             made: Makers::default(),
+            touched: Makers::default(),
+            touched_by: BTreeMap::new(),
             turn: 0,
             forced: BTreeSet::new(),
             forces_all: false,
@@ -1012,7 +1018,7 @@ impl<'a> Engine<'a> {
         let _span = profile::Span::new(profile::Class::Reads);
         // It follows each path, and the decision after it looks at the same ones.
         self.begin_looks()?;
-        Ok(self.reads.of(&self.store, &self.world, units, makers))
+        Ok(self.reads.of(&self.store, &self.world, units, makers, &self.touched_by))
     }
 
     /// How many paths were followed to see whose output they lead to ([`World::followed`]).
@@ -1035,7 +1041,9 @@ impl<'a> Engine<'a> {
         let Some(record) = record else { return true };
         let is_theirs = |at: At| {
             let mut places = at.places();
-            places.any(|(place, _)| self.made.around(place).into_iter().any(|unit| others.contains(unit)))
+            let around =
+                |makers: &Makers, place: &Path| makers.around(place).into_iter().any(|unit| others.contains(unit));
+            places.any(|(place, _)| around(&self.made, place) || around(&self.touched, place))
         };
         let mut ways = Ways::new(&self.world);
         let mut notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| self.store.facts.notes.get(*note));
@@ -1941,6 +1949,27 @@ impl<'a> Engine<'a> {
     }
 
     /// Notes that this unit makes what is at the paths of these outputs.
+    /// Notes the paths that a run of this unit wrote and that no output stands for. They are no outputs: the engine keeps
+    /// nothing of them and lets two units write the same one. They say only that whoever asks about such a path reads from
+    /// this unit, so [`crate::drive`] decides that one again once this one has ended.
+    fn note_touched(&mut self, unit: &str, touched: &[Below]) {
+        let paths = touched.iter().filter_map(|path| self.world.places().at(path));
+        let mut ways = Ways::new(&self.world);
+        let paths: Vec<PathBuf> =
+            paths.flat_map(|at| ways.of_output(&at).as_output().map(Path::to_owned).collect::<Vec<_>>()).collect();
+        if paths.is_empty() {
+            return;
+        }
+        let name: Rc<str> = unit.into();
+        paths.iter().for_each(|path| self.touched.insert(path, &name));
+        let mine = self.touched_by.entry(unit.to_owned()).or_default();
+        for path in paths {
+            if !mine.contains(&path) {
+                mine.push(path);
+            }
+        }
+    }
+
     fn note_made(&mut self, unit: &str, outputs: &BTreeMap<String, Kept>) {
         let unit: Rc<str> = unit.into();
         let mut ways = Ways::new(&self.world);
@@ -2588,6 +2617,7 @@ impl<'a> Engine<'a> {
             self.out.remove(&unit);
             self.settle_with(&unit, outputs.clone());
         }
+        self.note_touched(&unit, &ran.touched);
         let (ended, word) = (ran.ended, ran.word.clone());
         self.ran.insert(unit.clone(), (ran, outputs, used));
         Ok(Heard::Ended { unit, ended, word })

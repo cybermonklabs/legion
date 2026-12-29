@@ -2792,6 +2792,40 @@ fn a_unit_kept_while_another_ran_is_decided_again_by_what_that_one_then_made() {
     assert!(ran_for(&ends["b"], &Question::Dir("d".to_owned())), "b was kept on the list from before: {ends:?}");
 }
 
+/// The same, with the one difference that counts: the file is no output of `a`, as compile-time code of a language writes
+/// one that the plug-in names in no record. `a` says it in `touched`, and `b` has to be decided again at `a`'s end all the
+/// same: it was kept on a listing that the run itself made wrong, and the build would end with other files than a build
+/// from nothing leaves.
+#[test]
+fn a_unit_kept_while_another_wrote_in_the_directory_that_it_lists_without_an_output() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    scratch.write("d/one", "one");
+    let is_late = Cell::new(false);
+    let run = |name: &str| {
+        if name == "b" {
+            return done(name, vec![Asked::Alone(Question::Dir("d".to_owned()))]);
+        }
+        scratch.write("other/a.out", &scratch.read("in"));
+        let mut ran = with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "other/a.out");
+        if is_late.get() {
+            // A file that no output of `a` stands for, in any run.
+            scratch.write("d/new", "new");
+            ran.touched.push(incremental::place::Below { place: String::new(), path: "d/new".to_owned() });
+        }
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit("a"), unit("b")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("in", "2");
+    is_late.set(true);
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["a"], End::Ran(..)), "{ends:?}");
+    assert!(ran_for(&ends["b"], &Question::Dir("d".to_owned())), "b was kept on the list from before: {ends:?}");
+    // And a run after it keeps both: nothing changed, and what `a` wrote is no output that anybody puts back.
+    assert!(scratch.drive(&mut plugin).values().all(|end| *end == KEPT), "the run after it did not keep all");
+}
+
 /// A circle of needs is refused before anything runs: `w` is ready at once, and a build that cannot end is no reason to
 /// compile anything.
 #[test]

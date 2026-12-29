@@ -102,8 +102,10 @@ impl Reads {
         world: &World,
         units: &[Unit],
         makers: impl Iterator<Item = &'u str>,
+        touched: &BTreeMap<String, Vec<PathBuf>>,
     ) -> BTreeMap<String, BTreeSet<String>> {
         makers.for_each(|maker| self.take(store, world, maker));
+        touched.iter().for_each(|(unit, paths)| self.take_touched(unit, paths));
         let mut reads = BTreeMap::new();
         if self.made.is_empty() {
             return reads;
@@ -171,6 +173,18 @@ impl Reads {
                     self.of.values_mut().for_each(|one| one.add(maker, at));
                     self.above.clear();
                 }
+            }
+        }
+    }
+
+    /// Takes the paths that a run of this unit wrote and that no output stands for ([`Ran::touched`](crate::message::Ran)).
+    /// They are already as [`Ways::of_output`] gives them.
+    fn take_touched(&mut self, unit: &str, paths: &[PathBuf]) {
+        let maker = self.makers.number(unit.to_owned());
+        for path in paths {
+            if self.made.entry(path.clone()).or_default().insert(maker) {
+                self.of.values_mut().for_each(|one| one.add(maker, path));
+                self.above.clear();
             }
         }
     }

@@ -457,6 +457,7 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         asked,
         parts: Vec::new(),
         used: None,
+        touched: Vec::new(),
         sets: Vec::new(),
         shared: Vec::new(),
         complete: Complete::Yes,
