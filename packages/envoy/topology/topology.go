@@ -239,6 +239,16 @@ func Declared() []Store {
 		},
 		{
 			Bucket: &nats.KeyValueConfig{
+				Bucket:   "envoy_new_feature",
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "dispatch://INFRA-9444",
+			Source: "cmd/listener/main.go, main: the tester's new feature",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
 				Bucket:   WebhookRedeliveryBucket,
 				History:  1,
 				TTL:      72 * time.Hour,
