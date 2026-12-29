@@ -529,29 +529,6 @@ func mergeBotStacksWithoutRepos(env settingValues) error {
 	return nil
 }
 
-func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.ApprovalCheck, error) {
-	appID, _, err := integerSetting(env, "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
-	if err != nil {
-		return mergewindow.ApprovalCheck{}, err
-	}
-	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), appID, repos)
-	if err != nil {
-		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
-	}
-	return check, nil
-}
-
-func mergeWindowApprovalCheckWithoutRepos(env settingValues) error {
-	appID, _, err := integerSetting(env, "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
-	if err != nil {
-		return err
-	}
-	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), appID); err != nil {
-		return fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
-	}
-	return nil
-}
-
 func mergeWindowWorkerURL(env settingValues, repos []string) (string, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_WORKER_URL"))
 	if raw == "" {

@@ -20,7 +20,7 @@ func TestPendingHalfBlockedOnlyByCooldownIsNotConsumed(t *testing.T) {
 				if ok, err := r.s.StartStaging(t.Context(), st, nil); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
-				if ok, err := r.s.EndStalledStaging(t.Context(), stagingRepo, st.ID, st.Progress(), "temporary worker outage", mergebot.ModeStage); err != nil || !ok {
+				if ok, err := r.s.EndStalledStaging(t.Context(), stagingRepo, st.ID, st.Progress(), "temporary worker outage", mergebot.ModeStage, nil); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
 			}

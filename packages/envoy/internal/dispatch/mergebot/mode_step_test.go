@@ -161,7 +161,7 @@ func TestMergeBotBuildReadsExclusionsOnlyForStageAndLand(t *testing.T) {
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s,
 				Stagings: s, GitHub: newFakeReads(t), Writes: &modeWritePaths{}, Builder: &modeWritePaths{}, Tokens: &modeWritePaths{},
 				Now: func() time.Time { return botPassAt }, Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true}, nil
+					return acceptedIssueResults(), nil
 				}}
 			in := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)
 			in.Evaluation.Judgement = 1
@@ -196,5 +196,39 @@ func TestMergeBotBuildWaitsWhenExclusionsAreUnreadable(t *testing.T) {
 	bot.Step(t.Context())
 	if len(s.groups) != 0 {
 		t.Fatal("unread exclusions admitted a group")
+	}
+}
+
+func TestMergeBotAdmitsOnACompletedReadOfAnyAge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		complete *time.Time
+		groups   int
+	}{
+		{"completed 20 minutes before", new(botPassAt.Add(-20 * time.Minute)), 1},
+		{"completed a day before", new(botPassAt.Add(-24 * time.Hour)), 1},
+		{"never completed", nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := new(modeStepStore)
+			bot := &mergebot.Bot{
+				Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: store, GitHub: newFakeReads(t),
+				GroupSizes: mergebot.GroupSizes{botRepo: 4}, Now: func() time.Time { return botPassAt },
+				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+					return acceptedIssueResults(), nil
+				},
+			}
+			in := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)
+			in.Evaluation.Judgement = 1
+			in.Evaluation.InputFingerprint = "unchanged-window"
+			in.Snapshot.GitHubReadinessCompleteAt = tc.complete
+			bot.OnEvaluation(t.Context(), botRepo, in.Snapshot, in.Evaluation)
+			bot.Step(t.Context())
+			if len(store.groups) != tc.groups {
+				t.Fatalf("groups %+v; want %d", store.groups, tc.groups)
+			}
+		})
 	}
 }

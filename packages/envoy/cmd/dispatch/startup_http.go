@@ -100,14 +100,13 @@ func (state *startupState) registerBeforeLoops() bool {
 
 func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
 	return joinRegistry(state.ctx, state.database, processes.Instance{
-		Commit:             buildCommit,
-		DashboardBuild:     state.release.DashboardBuild,
-		SigningKeys:        state.signingKey.Fingerprints(),
-		SchemaVersion:      pmdoc.SchemaVersion(),
-		SchemaCreatable:    pmdoc.SchemaCreatable(),
-		EmbedderIdentity:   state.embedderIdentity(),
-		FileStore:          state.fileStore != nil,
-		MergeableReadSince: state.mergeableReadSince,
+		Commit:           buildCommit,
+		DashboardBuild:   state.release.DashboardBuild,
+		SigningKeys:      state.signingKey.Fingerprints(),
+		SchemaVersion:    pmdoc.SchemaVersion(),
+		SchemaCreatable:  pmdoc.SchemaCreatable(),
+		EmbedderIdentity: state.embedderIdentity(),
+		FileStore:        state.fileStore != nil,
 	}, state.release.DashboardAssets, state.gate)
 }
 

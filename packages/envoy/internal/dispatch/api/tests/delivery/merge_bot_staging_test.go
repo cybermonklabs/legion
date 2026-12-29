@@ -77,6 +77,8 @@ func TestMergeBotStagingRouteRedactsAMemberOfAnUnseenProject(t *testing.T) {
 	apitest.SeedPeople(t, db, "alice", "bob")
 	apitest.CreateTestProject(t, handler, "PRIV")
 	apitest.SeedExec(t, db, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
+	apitest.SeedExec(t, db, "private issue", `insert into issues(key,project_key,number,title,status,created_by,rank)
+		values ('PRIV-7','PRIV',7,'Staged issue','todo','{"kind":"user","id":"alice"}','U')`)
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	members := []mergebot.Member{{Number: 7, Head: "head-seven", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", BoardRank: "a0"}}}
 	id := stagingDayRow(t, db, "acme/widgets", day, members)
@@ -97,6 +99,69 @@ func TestMergeBotStagingRouteRedactsAMemberOfAnUnseenProject(t *testing.T) {
 		} else if rank["issue_key"] != "" || rank["project"] != "" || rank["board_rank"] != "" || left["test"] != "" || left["comment"] != "" {
 			t.Fatalf("unseen project leaked: rank=%+v left=%+v", rank, left)
 		}
+	}
+}
+
+func TestMergeBotStagingRouteUsesDepartureIssueVisibilityAfterRelink(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	apitest.SeedPeople(t, db, "alice", "bob")
+	apitest.CreateTestProject(t, handler, "OLD", "NEXT")
+	apitest.SeedExec(t, db, "independent private projects", `update projects
+		set owner=case key when 'NEXT' then 'alice' else 'bob' end, visibility='private'
+		where key in ('OLD','NEXT')`)
+	apitest.SeedExec(t, db, "departure issue", `insert into issues(key,project_key,number,title,status,created_by,rank)
+		values ('NEXT-1','NEXT',1,'New issue','todo','{"kind":"user","id":"alice"}','U')`)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{{
+		Number: 7, Head: "head-seven",
+		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "OLD-7", Project: "OLD"},
+	}})
+	apitest.SeedExec(t, db, "relinked departure", `insert into merge_bot_staging_left values
+		('acme/widgets',$1,7,'head-seven','NEXT-1','not_ready',41,'issue_acceptance_not_passed')`, id)
+	apitest.SeedExec(t, db, "departure tell", `insert into merge_bot_tells(repo,staging,number,head,comment_id)
+		values ('acme/widgets',$1,7,'head-seven','comment-seven')`, id)
+	for _, tc := range []struct{ login, test, comment string }{
+		{"alice", "issue_acceptance_not_passed", "dispatch://NEXT-1/comment/comment-seven"},
+		{"bob", "", ""},
+	} {
+		t.Run(tc.login, func(t *testing.T) {
+			report := botDayJSON(t, handler, "staging", tc.login, "repo=Acme/Widgets&day=2026-12-07")
+			row := report["stagings"].([]any)[0].(map[string]any)
+			left := row["left"].([]any)[0].(map[string]any)
+			if left["told"] != true || left["test"] != tc.test || left["comment"] != tc.comment {
+				t.Fatalf("departure = %+v; want told with test %q and comment %q", left, tc.test, tc.comment)
+			}
+		})
+	}
+}
+
+func TestMergeBotStagingRouteKeepsTheStagedReadersOfADepartureWithNoIssue(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	apitest.SeedPeople(t, db, "alice", "bob")
+	apitest.CreateTestProject(t, handler, "OLD")
+	apitest.SeedExec(t, db, "private staged project", `update projects set owner='bob', visibility='private' where key='OLD'`)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{
+		{Number: 7, Head: "head-seven", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "OLD-7", Project: "OLD"}},
+		{Number: 8, Head: "head-eight", Rank: mergewindow.DeliveryRank{Known: true}},
+	})
+	apitest.SeedExec(t, db, "departures that name no issue", `insert into merge_bot_staging_left values
+		('acme/widgets',$1,7,'head-seven','','not_ready',41,'issue_acceptance_not_passed'),
+		('acme/widgets',$1,8,'head-eight','','own_failure',41,'//public:test')`, id)
+	for _, tc := range []struct{ login, cleared string }{
+		{"bob", "issue_acceptance_not_passed"},
+		{"alice", ""},
+	} {
+		t.Run(tc.login, func(t *testing.T) {
+			report := botDayJSON(t, handler, "staging", tc.login, "repo=Acme/Widgets&day=2026-12-07")
+			left := report["stagings"].([]any)[0].(map[string]any)["left"].([]any)
+			cleared, unclaimed := left[0].(map[string]any), left[1].(map[string]any)
+			if cleared["test"] != tc.cleared || cleared["comment"] != "" || unclaimed["test"] != "//public:test" {
+				t.Fatalf("departures = %+v; want #7's test %q and #8's test for every reader", left, tc.cleared)
+			}
+		})
 	}
 }
 
