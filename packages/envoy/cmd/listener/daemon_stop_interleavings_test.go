@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -126,8 +127,8 @@ func (e stopEnding) String() string {
 		endsFoundNone:              "row 1, a read found no registration",
 		endsDeleted:                "row 2, its delete was answered as done",
 		endsRefused:                "row 3, a read found a revision the daemon may not stop",
-		endsKeptForItsTime:         "row 4, a try's read found a revision written after the stop's moment",
-		endsKeptForAnotherInstance: "row 4, a try's read found a revision of another client instance",
+		endsKeptForItsTime:         "row 4, a read found a revision written after the stop's moment",
+		endsKeptForAnotherInstance: "row 4, a read found a revision of another client instance",
 		endsContended:              "row 5, a write changed the registration after the stop read it, then the deadline",
 		endsAtTheDeadline:          "rows 6 and 8, the deadline before the stop could delete, with no change found",
 		endsDeleteUnanswered:       "row 7, a delete sent with no answer",
@@ -161,7 +162,7 @@ var stopAnswerRule = map[stopEnding]daemonStopAnswer{
 	endsKeptForItsTime:         {code: http.StatusOK, body: `{"deleted":false,"reason":"the registration was written after the moment the delete belongs to"}`},
 	endsKeptForAnotherInstance: {code: http.StatusOK, body: `{"deleted":false,"reason":"the registration belongs to another client instance"}`},
 	endsContended:              {code: http.StatusConflict, says: []string{"nothing was deleted"}},
-	endsAtTheDeadline:          {code: http.StatusServiceUnavailable, says: []string{"deadline ended before", "nothing was deleted"}, never: []string{"did not answer"}},
+	endsAtTheDeadline:          {code: http.StatusServiceUnavailable, says: []string{"deadline ended before", "nothing was deleted"}, never: []string{"may have landed"}},
 	endsDeleteUnanswered:       {code: http.StatusServiceUnavailable, says: []string{"may have landed"}},
 	endsFailed:                 {code: http.StatusServiceUnavailable, says: []string{errStopWalkRefusal.Error()}},
 }
@@ -186,18 +187,17 @@ type stopStep struct {
 	call stopCall
 	// revision is the revision a read of the registration found, or the one the bucket held when
 	// a delete was called.
-	revision uint64
-	// found is whether a read found a registration, or a record read a record; done is whether a
-	// delete removed the registration, and lost whether it lost on its revision.
+	revision          uint64
 	found, done, lost bool
-	// deadline is whether the request's deadline passed at this call, and refused whether the case
-	// refused it; either way the call failed without reaching the bucket.
+	sent              bool
 	deadline, refused bool
 	err               error
 }
 
 func (s stopStep) String() string {
 	switch {
+	case s.call == callDelete && s.deadline && s.sent:
+		return fmt.Sprintf("delete(held %d, reply withheld, removed %t)", s.revision, s.done)
 	case s.deadline:
 		return s.call.String() + "(deadline)"
 	case s.refused:
@@ -212,6 +212,8 @@ func (s stopStep) String() string {
 		return fmt.Sprintf("delete(%d)", s.revision)
 	case s.call == callDelete:
 		return fmt.Sprintf("lost-delete(held %d)", s.revision)
+	case s.call == callRecordWrite && s.lost:
+		return "lost-record-write"
 	}
 	return s.call.String()
 }
@@ -233,18 +235,18 @@ type stopAct struct {
 // known-session bucket, under a request marked with stopCaseKey while armed. Before each it asks
 // the case what to do there (at, with the call's place among all the stop's calls and among those
 // of its kind, each counted from 1), lands the case's writes, and records the call with what it
-// answered. A call the deadline passes at, or that the case refuses, fails without reaching the
-// bucket: the deadline's call with the request context's error, as one that got no answer before
-// the deadline, and a refused one with errStopWalkRefusal.
+// answered. For a deadline at a delete, the probe lets JetStream take the delete and withholds
+// the reply from the stop. A deadline at any other call prevents it from reaching the bucket.
 type stopProbe struct {
-	mu     sync.Mutex
-	gen    int
-	target string
-	armed  bool
-	steps  []stopStep
-	counts map[stopCall]int
-	at     func(n int, call stopCall, nth int) stopAct
-	end    func(ctx context.Context)
+	mu                sync.Mutex
+	gen               int
+	target            string
+	armed             bool
+	steps             []stopStep
+	counts            map[stopCall]int
+	at                func(n int, call stopCall, nth int) stopAct
+	end               func(ctx context.Context)
+	beforeSessionConn atomic.Pointer[func()]
 }
 
 func (p *stopProbe) arm(target string, at func(n int, call stopCall, nth int) stopAct) {
@@ -261,13 +263,11 @@ func (p *stopProbe) disarm() []stopStep {
 	return slices.Clone(p.steps)
 }
 
-// begin starts the stop's call on key: it records the call, lands the case's writes for it and
-// answers the error the call fails with, or -1 for a call that is not the stop's.
-func (p *stopProbe) begin(ctx context.Context, key string, call stopCall) (int, int, error) {
+func (p *stopProbe) begin(ctx context.Context, key string, call stopCall) (int, int, bool, error) {
 	p.mu.Lock()
 	if !p.armed || key != p.target || ctx.Value(stopCaseKey{}) == nil {
 		p.mu.Unlock()
-		return 0, -1, nil
+		return 0, -1, false, nil
 	}
 	p.steps = append(p.steps, stopStep{call: call})
 	i := len(p.steps) - 1
@@ -280,16 +280,15 @@ func (p *stopProbe) begin(ctx context.Context, key string, call stopCall) (int, 
 	}
 	p.finish(gen, i, func(step *stopStep) { step.deadline, step.refused = act.deadline, act.refuse })
 	switch {
+	case act.deadline && call == callDelete:
+		return gen, i, true, nil
 	case act.deadline:
 		end(ctx)
-		if err := ctx.Err(); err != nil {
-			return gen, i, err
-		}
-		return gen, i, context.DeadlineExceeded
+		return gen, i, false, ctx.Err()
 	case act.refuse:
-		return gen, i, errStopWalkRefusal
+		return gen, i, false, errStopWalkRefusal
 	}
-	return gen, i, nil
+	return gen, i, false, nil
 }
 
 // finish records what call i of the run gen answered, unless the run has answered since.
@@ -310,7 +309,20 @@ type stopSessions struct {
 
 func (s *stopSessions) wrap(kv bus.KeyValue) bus.KeyValue {
 	s.KeyValue, s.inner = kv.Legacy(), kv
-	return bus.NewKeyValue(s, watchHandleFor(s, kv.WatchHandle()), kv.Streams())
+	streams := stopSessionStreams{JetStream: kv.Streams(), probe: s.probe}
+	return bus.NewKeyValue(s, watchHandleFor(s, kv.WatchHandle()), streams)
+}
+
+type stopSessionStreams struct {
+	jetstream.JetStream
+	probe *stopProbe
+}
+
+func (s stopSessionStreams) Conn() *nats.Conn {
+	if before := s.probe.beforeSessionConn.Swap(nil); before != nil {
+		(*before)()
+	}
+	return s.JetStream.Conn()
 }
 
 func (s *stopSessions) watching(inner jetstream.KeyValue) jetstream.KeyValue {
@@ -318,7 +330,7 @@ func (s *stopSessions) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 }
 
 func (s *stopSessions) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
-	gen, i, err := s.probe.begin(ctx, key, callRead)
+	gen, i, _, err := s.probe.begin(ctx, key, callRead)
 	switch {
 	case i < 0:
 		return s.inner.NewestFromLeader(ctx, key)
@@ -343,7 +355,7 @@ type stopSessionsJS struct {
 }
 
 func (j *stopSessionsJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
-	gen, i, err := j.s.probe.begin(ctx, key, callDelete)
+	gen, i, dropReply, err := j.s.probe.begin(ctx, key, callDelete)
 	if i < 0 {
 		return j.KeyValue.Delete(ctx, key, opts...)
 	}
@@ -360,14 +372,22 @@ func (j *stopSessionsJS) Delete(ctx context.Context, key string, opts ...jetstre
 		step.revision = held
 		switch {
 		case err == nil:
-			step.done = true
-		case bus.IsCASConflict(err) || errors.Is(err, jetstream.ErrKeyRevisionMismatch) || errors.Is(err, jetstream.ErrKeyExists):
-			step.lost = true
+			step.sent, step.done = true, true
+		case stopCASConflict(err):
+			step.sent, step.lost = true, true
 		default:
 			step.err = err
 		}
 	})
+	if dropReply {
+		j.s.probe.end(ctx)
+		return ctx.Err()
+	}
 	return err
+}
+
+func stopCASConflict(err error) bool {
+	return bus.IsCASConflict(err) || errors.Is(err, jetstream.ErrKeyRevisionMismatch) || errors.Is(err, jetstream.ErrKeyExists)
 }
 
 // stopKnown wraps the known-session bucket under the listener's known-session store for
@@ -388,7 +408,7 @@ func (k *stopKnown) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 }
 
 func (k *stopKnown) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
-	gen, i, err := k.probe.begin(ctx, key, callRecordRead)
+	gen, i, _, err := k.probe.begin(ctx, key, callRecordRead)
 	switch {
 	case i < 0:
 		return k.inner.NewestFromLeader(ctx, key)
@@ -413,7 +433,7 @@ type stopKnownJS struct {
 }
 
 func (j *stopKnownJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
-	gen, i, err := j.k.probe.begin(ctx, key, callRecordWrite)
+	gen, i, _, err := j.k.probe.begin(ctx, key, callRecordWrite)
 	switch {
 	case i < 0:
 		return j.KeyValue.Update(ctx, key, value, revision)
@@ -421,7 +441,13 @@ func (j *stopKnownJS) Update(ctx context.Context, key string, value []byte, revi
 		return 0, err
 	}
 	written, err := j.KeyValue.Update(ctx, key, value, revision)
-	j.k.probe.finish(gen, i, func(step *stopStep) { step.err = err })
+	j.k.probe.finish(gen, i, func(step *stopStep) {
+		if stopCASConflict(err) {
+			step.lost = true
+		} else {
+			step.err = err
+		}
+	})
 	return written, err
 }
 
@@ -459,8 +485,7 @@ type stopRun struct {
 
 // endings reads the stop's last observation from the calls the probe saw and answers the endings
 // the answer rule allows for it, or why the calls break the rule. The route's first read sets the
-// scope each later read must keep. A try's read judges the conditions; a read made while the stop
-// holds a revision its try judged (Stopping.Stands) finds that revision standing or changed.
+// scope each later read must keep. A read may settle the answer regardless of when it was made.
 func (r *stopRun) endings() ([]stopEnding, string) {
 	if len(r.steps) == 0 || r.steps[0].call != callRead {
 		return nil, "the stop's first call was not a read of the registration"
@@ -482,23 +507,19 @@ func (r *stopRun) endings() ([]stopEnding, string) {
 		return r.after(1, endsRefused)
 	}
 	scope := stopWrites[initial].scope
-	// judged is the revision a try's read judged, which the stop may delete, 0 for none; changed is
-	// whether a write changed the registration after the stop read it.
-	var judged uint64
-	changed := false
+	var previous uint64
+	deadlineAnswer := endsAtTheDeadline
 	for n := 2; n <= len(r.steps); n++ {
 		step := r.steps[n-1]
 		switch {
-		case step.deadline && step.call == callDelete:
-			return r.after(n, endsDeleteUnanswered)
-		case step.deadline && changed:
-			return r.after(n, endsContended)
-		case step.deadline:
-			return r.after(n, endsAtTheDeadline)
-		case step.refused:
-			return r.after(n, endsFailed)
 		case step.err != nil:
 			return nil, fmt.Sprintf("call %d, a %s, failed with no event of the case: %v", n, step.call, step.err)
+		case step.deadline && step.call == callDelete && step.sent:
+			return r.after(n, endsDeleteUnanswered)
+		case step.deadline:
+			return r.after(n, deadlineAnswer)
+		case step.refused:
+			return r.after(n, endsFailed)
 		}
 		switch step.call {
 		case callRead:
@@ -510,22 +531,23 @@ func (r *stopRun) endings() ([]stopEnding, string) {
 				return nil, fmt.Sprintf("call %d read revision %d, which the case did not write", n, step.revision)
 			case !stopWrites[variant].passes || stopWrites[variant].scope != scope:
 				return r.after(n, endsRefused)
-			case judged == 0:
-				if kept := r.kept(step.revision); len(kept) > 0 {
-					return r.after(n, kept...)
-				}
-				judged, changed = step.revision, false
-			case step.revision != judged:
-				judged, changed = 0, true
+			}
+			if kept := r.kept(step.revision); len(kept) > 0 {
+				return r.after(n, kept...)
+			}
+			if previous != 0 && step.revision != previous {
+				previous, deadlineAnswer = 0, endsContended
+			} else {
+				previous, deadlineAnswer = step.revision, endsAtTheDeadline
 			}
 		case callDelete:
 			switch {
-			case judged == 0:
-				return nil, fmt.Sprintf("call %d deleted with no revision its try's read judged", n)
+			case previous == 0:
+				return nil, fmt.Sprintf("call %d deleted without an admitted, unchanged read", n)
 			case step.done:
 				return r.after(n, endsDeleted)
 			case step.lost:
-				judged, changed = 0, true
+				previous, deadlineAnswer = 0, endsContended
 			default:
 				return nil, fmt.Sprintf("call %d, a delete, neither removed the registration nor lost on its revision", n)
 			}
@@ -544,8 +566,7 @@ func (r *stopRun) after(n int, endings ...stopEnding) ([]stopEnding, string) {
 	return endings, ""
 }
 
-// kept answers the conditions' endings for a revision a try's read found: one of another client
-// instance than the stop names is kept for it, and one written after the stop's moment for its time.
+// kept returns the reasons a read's revision satisfies a keep condition.
 func (r *stopRun) kept(revision uint64) []stopEnding {
 	var kept []stopEnding
 	if instance := stopWrites[r.variant[revision]].instance; instance != "" && instance != stopInstance {
@@ -627,6 +648,7 @@ type daemonStopRig struct {
 	rig       *privateRig
 	probe     *stopProbe
 	raw       nats.KeyValue
+	rawKnown  nats.KeyValue
 	templates map[string]map[string]json.RawMessage
 	t0        int64
 	tokens    int
@@ -687,6 +709,7 @@ func newStopRig(t *testing.T) *daemonStopRig {
 	if err != nil {
 		t.Fatalf("open %s: %v", bus.KnownSessionBucket, err)
 	}
+	s.rawKnown = records
 	if _, err := records.Get(stopTarget); err != nil {
 		t.Fatalf("UNKNOWN: read %s's known-session record: %v", stopTarget, err)
 	}
@@ -753,6 +776,17 @@ func (s *daemonStopRig) write(run *stopRun, variant int, at int64) {
 	run.written, run.variant[revision], run.at[revision] = revision, variant, at
 }
 
+func (s *daemonStopRig) rewriteKnown(target string) {
+	record, err := s.rawKnown.Get(target)
+	if err != nil {
+		s.t.Errorf("read the known-session record for a competing write: %v", err)
+		return
+	}
+	if _, err := s.rawKnown.Update(target, record.Value(), record.Revision()); err != nil {
+		s.t.Errorf("make the competing known-session write: %v", err)
+	}
+}
+
 // endBudget moves the route clock past the request's budget from inside one of the stop's calls,
 // so that call and any later one finds the request's context ended. The run moves the clock back.
 func (s *daemonStopRig) endBudget(ctx context.Context) {
@@ -807,10 +841,11 @@ const (
 	stopDeadlinePasses
 	// stopCallRefused refuses the call.
 	stopCallRefused
+	stopKnownWriteLands
 )
 
 func (k stopEventKind) String() string {
-	return [...]string{"write", "deadline", "refusal"}[k]
+	return [...]string{"write", "deadline", "refusal", "known-session write"}[k]
 }
 
 // stopEvent is one event of a case: at the stop's call number at, counted from 1, or, where nth is
@@ -895,6 +930,8 @@ func (s *daemonStopRig) runCase(c stopCase) (*stopRun, []bool) {
 			case stopWriteLands:
 				variant, at := e.variant, s.t0+stopWrittenAt(w)
 				writes = append(writes, func() { s.write(run, variant, at) })
+			case stopKnownWriteLands:
+				writes = append(writes, func() { s.rewriteKnown(run.target) })
 			case stopDeadlinePasses:
 				act.deadline = true
 			case stopCallRefused:
@@ -912,11 +949,7 @@ func (s *daemonStopRig) runCase(c stopCase) (*stopRun, []bool) {
 }
 
 // expectedCalls is the schedule's guess at the calls a stop makes under the writes of c, by the
-// rule: the route's first read; then, in each try, a read, a read of the known-session record and,
-// where the stopped session has one, the read just before the delete and the write of the scope
-// onto the record, then the delete. It only places a case's events: where the guess is wrong, an
-// event goes to a call the stop does not make and lands nowhere, and the oracles judge each run by
-// the calls the probe saw, never by this guess.
+// rule. It places events without using the stop's trace. The oracles use only the calls observed.
 func expectedCalls(c stopCase) []stopCall {
 	type held struct {
 		revision, variant int
@@ -945,23 +978,32 @@ func expectedCalls(c stopCase) []stopCall {
 		return calls
 	}
 	scope := stopWrites[h.variant].scope
-	refused := func(h held) bool {
-		return !h.present || !stopWrites[h.variant].passes || stopWrites[h.variant].scope != scope
+	cannotRemove := func(h held) bool {
+		write := stopWrites[h.variant]
+		return !h.present || !write.passes || write.scope != scope ||
+			h.at > stopCutoffs[c.cutoff].offset || (write.instance != "" && write.instance != stopInstance)
 	}
+nextTry:
 	for {
 		h := step(callRead)
-		if refused(h) || h.at > stopCutoffs[c.cutoff].offset || (stopWrites[h.variant].instance != "" && stopWrites[h.variant].instance != stopInstance) {
+		if cannotRemove(h) {
 			return calls
 		}
 		judged := h.revision
-		step(callRecordRead)
-		if !c.start.noRecord {
-			if h := step(callRead); refused(h) {
+		for {
+			step(callRecordRead)
+			if c.start.noRecord {
+				break
+			}
+			if h := step(callRead); cannotRemove(h) {
 				return calls
 			} else if h.revision != judged {
-				continue
+				continue nextTry
 			}
 			step(callRecordWrite)
+			if !slices.ContainsFunc(c.events, func(e stopEvent) bool { return e.kind == stopKnownWriteLands && e.at == len(calls) }) {
+				break
+			}
 		}
 		if h := step(callDelete); h.present && h.revision == judged {
 			return calls
@@ -976,6 +1018,8 @@ func expectedCalls(c stopCase) []stopCall {
 //     the guess names and at the one after them, and a refusal at each call the guess names;
 //   - one more write of start's own scope at the call after those the guess names, where a stop
 //     that read the registration once more than the rule lets it would find it.
+//
+// Competing known-session writes get their own cases so the registration write depth stays fixed.
 //
 // Nothing but these inputs fixes the schedule: no run of the stop, no clock and no load.
 func stopSchedule(start stopStart) []stopCase {
@@ -1024,6 +1068,34 @@ func stopSchedule(start stopStart) []stopCase {
 	}
 	for cutoff := range stopCutoffs {
 		walk(cutoff, nil)
+		cases = append(cases, stopRecordRetrySchedule(start, cutoff)...)
+	}
+	return cases
+}
+
+func stopRecordRetrySchedule(start stopStart, cutoff int) []stopCase {
+	c := stopCase{start: start, cutoff: cutoff}
+	firstWrite := slices.Index(expectedCalls(c), callRecordWrite)
+	if firstWrite < 0 {
+		return nil
+	}
+	c.events = []stopEvent{{kind: stopKnownWriteLands, at: firstWrite + 1}}
+	cases := []stopCase{c}
+	add := func(event stopEvent) {
+		cases = append(cases, stopCase{start: start, cutoff: cutoff, events: append(slices.Clone(c.events), event)})
+	}
+	calls := expectedCalls(c)
+	for i := firstWrite + 1; i < len(calls); i++ {
+		add(stopEvent{kind: stopDeadlinePasses, at: i + 1})
+		add(stopEvent{kind: stopCallRefused, at: i + 1})
+		switch calls[i] {
+		case callRead, callDelete:
+			for _, variant := range start.writes[0] {
+				add(stopEvent{kind: stopWriteLands, variant: variant, at: i + 1})
+			}
+		case callRecordWrite:
+			add(stopEvent{kind: stopKnownWriteLands, at: i + 1})
+		}
 	}
 	return cases
 }
@@ -1261,6 +1333,148 @@ func TestADaemonsCleanStopFromARegistrationOfAnotherInstanceOrOneTheDaemonMayNot
 	walkDaemonStops(t, "ARegistrationOfAnotherInstanceOrOneTheDaemonMayNotStop", 2)
 }
 
+func TestADaemonsCleanStopDeadlineBeforeDeleteStarts(t *testing.T) {
+	t.Parallel()
+	s := newStopRig(t)
+	var expired atomic.Bool
+	end := func() {
+		expired.Store(true)
+		s.rig.harness.sessionClock.Advance(listenerSendRequestBudget)
+	}
+	run := s.run(stopTarget, writeINFRARecorded, cutoffAfterEveryWrite, func(_ *stopRun, _ int, call stopCall, nth int) stopAct {
+		if call == callRecordWrite && nth == 1 {
+			return stopAct{land: func() { s.probe.beforeSessionConn.Store(&end) }}
+		}
+		return stopAct{}
+	})
+	if !expired.Load() || slices.ContainsFunc(run.steps, func(step stopStep) bool { return step.call == callDelete }) || run.final != run.written {
+		t.Fatalf("want the deadline before invoking the delete, with the registration unchanged; expired %t, calls %v, final revision %d, written %d", expired.Load(), run.steps, run.final, run.written)
+	}
+	if !stopAnswerRule[endsAtTheDeadline].matches(run.code, run.body) {
+		t.Errorf("the stop answered %d %s before invoking the delete; want the answer of %s", run.code, run.body, endsAtTheDeadline)
+	}
+}
+
+func TestADaemonsCleanStopKeepsARegistrationFoundAtRecheck(t *testing.T) {
+	t.Parallel()
+	s := newStopRig(t)
+	for _, row := range []struct {
+		name            string
+		variant, cutoff int
+		want            stopEnding
+	}{
+		{"a later registration", writeINFRARecorded, cutoffBetween, endsKeptForItsTime},
+		{"another instance", writeINFRAOfAnotherInstance, cutoffAfterEveryWrite, endsKeptForAnotherInstance},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var replaced bool
+			run := s.run(stopTarget, writeINFRARecorded, row.cutoff, func(run *stopRun, _ int, call stopCall, nth int) stopAct {
+				switch {
+				case call == callRead && nth == 3:
+					return stopAct{land: func() {
+						s.write(run, row.variant, s.t0+stopWrittenAt(0))
+						replaced = true
+					}}
+				case call == callRead && nth == 4:
+					return stopAct{deadline: true}
+				}
+				return stopAct{}
+			})
+			if !replaced || run.final != run.written {
+				t.Fatalf("want the replacement still registered; wrote replacement %t, final revision %d, written %d", replaced, run.final, run.written)
+			}
+			if !stopAnswerRule[row.want].matches(run.code, run.body) {
+				t.Errorf("the stop answered %d %s after reading the kept revision at recheck (calls %v); want the answer of %s", run.code, run.body, run.steps, row.want)
+			}
+		})
+	}
+}
+
+func TestADaemonsCleanStopWalkExercisesKnownSessionRetry(t *testing.T) {
+	t.Parallel()
+	start := stopWalks["ARecordedINFRARegistration"].starts[0]
+	s := newStopRig(t)
+	type position struct {
+		kind stopEventKind
+		call stopCall
+		nth  int
+	}
+	required := []position{
+		{stopKnownWriteLands, callRecordWrite, 1},
+		{stopKnownWriteLands, callRecordWrite, 2},
+		{stopDeadlinePasses, callRecordRead, 2},
+		{stopWriteLands, callRead, 4},
+		{stopCallRefused, callRecordWrite, 2},
+	}
+	seen := map[position]bool{}
+	var deletedAfterConflict bool
+	for _, c := range stopSchedule(start) {
+		if c.cutoff != cutoffAfterEveryWrite || !slices.ContainsFunc(c.events, func(e stopEvent) bool { return e.kind == stopKnownWriteLands }) {
+			continue
+		}
+		run, landed := s.runCase(c)
+		if verdict := run.verdict(); verdict != "" {
+			t.Errorf("%s: %s; got %d %s (calls %v)", c, verdict, run.code, run.body, run.steps)
+		}
+		counts := map[stopCall]int{}
+		conflict := false
+		for i, step := range run.steps {
+			if step.call == callDelete {
+				deletedAfterConflict = deletedAfterConflict || (conflict && step.done && !step.deadline)
+				break
+			}
+			counts[step.call]++
+			if step.call == callRecordWrite && step.lost {
+				conflict = true
+			}
+			for j, event := range c.events {
+				if !conflict || !landed[j] || !event.lands(i+1, step.call, counts[step.call]) {
+					continue
+				}
+				if event.kind == stopKnownWriteLands && !step.lost {
+					t.Errorf("%s: the competing write at %s %d did not defeat the stop's update", c, step.call, counts[step.call])
+					continue
+				}
+				seen[position{event.kind, step.call, counts[step.call]}] = true
+			}
+		}
+	}
+	for _, p := range required {
+		if !seen[p] {
+			t.Errorf("the walk never landed a %s at %s %d in a stop whose known-session update lost on its revision", p.kind, p.call, p.nth)
+		}
+	}
+	if !deletedAfterConflict {
+		t.Error("no stop deleted the registration after its known-session update lost on its revision")
+	}
+}
+
+func TestADaemonsCleanStopAnswerOracleUsesTheLastObservation(t *testing.T) {
+	initial := stopStep{call: callRead, revision: 1, found: true}
+	for _, row := range []struct {
+		name string
+		tail []stopStep
+		want stopEnding
+	}{
+		{"unsent delete at deadline", []stopStep{{call: callDelete, deadline: true}}, endsAtTheDeadline},
+		{"recheck finds a later registration", []stopStep{{call: callRead, revision: 2, found: true}}, endsKeptForItsTime},
+		{"recheck finds another instance", []stopStep{{call: callRead, revision: 3, found: true}}, endsKeptForAnotherInstance},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			run := stopRun{
+				steps:   append([]stopStep{initial, initial, {call: callRecordRead, found: true}}, row.tail...),
+				variant: map[uint64]int{1: writeINFRARecorded, 2: writeINFRARecorded, 3: writeINFRAOfAnotherInstance},
+				at:      map[uint64]int64{1: 100, 2: 300, 3: 100},
+				cutoff:  200,
+			}
+			endings, why := run.endings()
+			if !slices.Equal(endings, []stopEnding{row.want}) {
+				t.Errorf("answer oracle gave %v (%s); want %s", endings, why, row.want)
+			}
+		})
+	}
+}
+
 // TestADaemonsCleanStopAnswersByItsLastObservation runs one stop for each row of the answer rule's
 // table, and for the cases the diagnosis named that no walk reached before: a session with no
 // known-session record, a malformed value or a refused read after the first read, a stop that names
@@ -1326,9 +1540,9 @@ func TestADaemonsCleanStopAnswersByItsLastObservation(t *testing.T) {
 			[]stopEvent{deadline(callRecordWrite, 1)}, endsAtTheDeadline},
 		{"row 6: after a lost delete and the next try's read, the deadline passes at the known-session record's read", writeINFRARecorded, false, cutoffAfterEveryWrite,
 			[]stopEvent{write(writeINFRARecorded, callDelete, 1), deadline(callRecordRead, 2)}, endsAtTheDeadline},
-		{"row 7: the deadline passes at the first delete", writeINFRARecorded, false, cutoffAfterEveryWrite,
+		{"row 7: the first delete lands but the stop gets no reply", writeINFRARecorded, false, cutoffAfterEveryWrite,
 			[]stopEvent{deadline(callDelete, 1)}, endsDeleteUnanswered},
-		{"row 7: the deadline passes at the delete after a lost delete", writeINFRARecorded, false, cutoffAfterEveryWrite,
+		{"row 7: after losing one delete, the next lands but the stop gets no reply", writeINFRARecorded, false, cutoffAfterEveryWrite,
 			[]stopEvent{write(writeINFRARecorded, callDelete, 1), deadline(callDelete, 2)}, endsDeleteUnanswered},
 		{"row 8: the deadline passes at the route's first read", writeINFRARecorded, false, cutoffAfterEveryWrite,
 			[]stopEvent{deadline(callRead, 1)}, endsAtTheDeadline},
@@ -1351,7 +1565,7 @@ func TestADaemonsCleanStopAnswersByItsLastObservation(t *testing.T) {
 			[]stopEvent{write(writeINFRARecorded, callDelete, 1), deadline(callRead, 3)}, endsContended},
 		{"no known-session record, row 6: the deadline passes at the known-session record's read", writeINFRARecorded, true, cutoffAfterEveryWrite,
 			[]stopEvent{deadline(callRecordRead, 1)}, endsAtTheDeadline},
-		{"no known-session record, row 7: the deadline passes at the delete", writeINFRARecorded, true, cutoffAfterEveryWrite,
+		{"no known-session record, row 7: the delete lands but the stop gets no reply", writeINFRARecorded, true, cutoffAfterEveryWrite,
 			[]stopEvent{deadline(callDelete, 1)}, endsDeleteUnanswered},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1364,6 +1578,11 @@ func TestADaemonsCleanStopAnswersByItsLastObservation(t *testing.T) {
 			}
 			if row.noRecord && slices.ContainsFunc(run.steps, func(step stopStep) bool { return step.call == callRecordWrite }) {
 				t.Fatalf("UNKNOWN: the stop of a session with no known-session record wrote one (calls %v)", run.steps)
+			}
+			if row.want == endsDeleteUnanswered && (run.final != 0 || !slices.ContainsFunc(run.steps, func(step stopStep) bool {
+				return step.call == callDelete && step.deadline && step.sent && step.done
+			})) {
+				t.Fatalf("want JetStream to apply the delete whose reply the stop misses; final revision %d, calls %v", run.final, run.steps)
 			}
 			if verdict := run.verdict(); verdict != "" {
 				t.Errorf("%s; it answered %d %s (calls %v)", verdict, run.code, run.body, run.steps)

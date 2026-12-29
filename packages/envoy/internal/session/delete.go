@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -216,14 +217,14 @@ const (
 	// stopFoundAdmitted: a read found a revision the stop may delete, and no later call found it
 	// changed.
 	stopFoundAdmitted
-	// stopFoundChanged: a write changed the registration after the stop read it: a delete lost on
-	// its revision, or the read just before the delete found another revision admits admits.
+	// stopFoundChanged: a delete lost on its revision, or a recheck found a different revision
+	// the stop may remove.
 	stopFoundChanged
 	// stopFoundAbsent: a read found no registration.
 	stopFoundAbsent
-	// stopFoundRefused: a read found a revision admits refuses.
+	// stopFoundRefused: a read found a revision the stopper may not remove.
 	stopFoundRefused
-	// stopFoundKept: a try's first read found a revision the conditions keep.
+	// stopFoundKept: a read found a revision the conditions keep.
 	stopFoundKept
 	// stopDeleted: the stop's delete was answered as done.
 	stopDeleted
@@ -240,11 +241,10 @@ func (o stopObservation) ends() bool {
 // registration's newest revision at the leader: no registration is EntryDeleted; a revision admits
 // refuses is ErrStopNotAdmitted, whatever the conditions would answer, and a malformed value is
 // judged as an empty entry; a revision the conditions keep is their answer; any other goes to
-// beforeDelete, and the delete takes it as its precondition. Stopping.Stands reads the registration
-// again and answers no registration and a revision admits refuses as the try's first read does;
-// another revision starts the next try, as a delete that loses to a write does. A delete answered
-// as done is EntryDeleted. No count bounds the tries, only ctx: each try that loses follows a write
-// that won, so the stop's calls grow only with the writes it meets.
+// beforeDelete, and the delete takes it as its precondition. Stopping.Stands reads and judges
+// the registration again. A different revision the stop may remove starts the next try, as a
+// delete that loses to a write does. A delete answered as done is EntryDeleted. No count bounds
+// the tries, only ctx: each try that loses follows a write that won.
 //
 // A call that fails ends the stop. A delete that was sent and got no answer is
 // ErrStopDeleteUnanswered, since it may have landed. Any other error the bus answered, or a read it
@@ -260,15 +260,13 @@ func (r *SessionRegistry) StopWithinAdmitted(ctx context.Context, sessionID stri
 	r.mu.Unlock()
 	defer r.endOwnDelete(sessionID)
 	var (
-		last stopObservation
-		kept DeleteOutcome
-		// failure is the error of the call that failed, which ends the stop, and sent marks it as
-		// a delete's that was sent.
+		last    stopObservation
+		kept    DeleteOutcome
 		failure error
-		sent    bool
+		// sent marks a failed delete that started and received no answer.
+		sent bool
 	)
-	// read reads the registration's newest revision at the leader and sets last, or failure, by
-	// its answer. It answers the revision and its entry where admits admits that revision.
+	// read returns a revision only if the scope and conditions allow the stop to remove it.
 	read := func(ctx context.Context) (uint64, SessionEntry, bool, bool) {
 		entry, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, sessionID) })
 		switch {
@@ -292,27 +290,27 @@ func (r *SessionRegistry) StopWithinAdmitted(ctx context.Context, sessionID stri
 			last = stopFoundRefused
 			return 0, SessionEntry{}, false, false
 		}
+		if kept = conditions.keeps(stored); kept != EntryDeleted {
+			last = stopFoundKept
+			return 0, SessionEntry{}, false, false
+		}
 		return entry.Revision(), stored, err == nil, true
 	}
 	for !last.ends() && failure == nil {
-		revision, stored, record, admitted := read(ctx)
-		if !admitted {
-			continue
-		}
-		if kept = conditions.keeps(stored); kept != EntryDeleted {
-			last = stopFoundKept
+		revision, stored, record, removable := read(ctx)
+		if !removable {
 			continue
 		}
 		last = stopFoundAdmitted
 		if beforeDelete != nil {
 			stands := func(ctx context.Context) (bool, error) {
-				held, _, _, admitted := read(ctx)
+				held, _, _, removable := read(ctx)
 				switch {
 				case failure != nil:
 					return false, failure
 				case last == stopFoundRefused:
 					return false, ErrStopNotAdmitted
-				case !admitted:
+				case !removable:
 					return false, nil
 				case held != revision:
 					last = stopFoundChanged
@@ -332,12 +330,18 @@ func (r *SessionRegistry) StopWithinAdmitted(ctx context.Context, sessionID stri
 			failure = err
 			continue
 		}
+		var deleteClaimed atomic.Bool
 		_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
+			// The waiter can return before the closure runs. Prevent a late delete in that case.
+			if deleteClaimed.Swap(true) {
+				return struct{}{}, context.Canceled
+			}
 			return struct{}{}, kv.DeleteWithin(ctx, sessionID, jetstream.LastRevision(revision))
 		})
 		switch {
 		case !answered || (ctx.Err() != nil && errors.Is(err, ctx.Err())):
-			failure, sent = fmt.Errorf("delete session %s from the bucket at revision %d: %w", sessionID, revision, err), true
+			failure = fmt.Errorf("delete session %s from the bucket at revision %d: %w", sessionID, revision, err)
+			sent = deleteClaimed.Swap(true)
 		case err == nil:
 			r.reconcileDeleted(ctx, kv, epoch, sessionID, max(fence, revision))
 			last = stopDeleted

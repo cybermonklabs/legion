@@ -631,7 +631,10 @@ Other failed reads keep the last successful listing for 30 seconds.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private.
 Without a list it may act on, a request for a project the broker token does not name gets `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list is given back to its consumer; an act for the token's own project or no project and every service credential's request are served.
 A session or a Legion agent that the listener does not find gets the same `503` on `GET /v1/registry/{session_id}`, `GET /v1/legion/agents/sessions/{session_id}`, `GET /v1/sessions/{session_id}/successors`, `GET /v1/interests/{session_id}` and `POST /v1/messages/send`, a task subagent's address included, since a `404` or an empty list would say that no other project has it.
-While the list is unknown, a registration made with a broker token still renews the role claims its session holds, since a renewal keeps the holder and acts for no project, so another process of the same session cannot take them; one that states a holder epoch for a role of a project the token does not name gets that `503`, and a failed list read frees no claim.
+While the list is unknown, a registration that reaches renewal can still renew the holding process's role claims, and a failed list read frees no claim.
+A registration that needs the list to check a stated holder epoch or a stored role lane gets the same `503` before renewal.
+The listener that records a renewal failure refuses a soft claim by a second process of that session while the failure is within the live window.
+Another listener can grant the soft claim after the last renewal ages out if its role view is healthy, it can read the list, and it has no recent renewal failure for that role and session.
 While it holds no usable list, the listener reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` at WARN every 30 seconds.
 Alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes.
 The compatibility gauge `envoy_private_projects_absent` always reads 0.

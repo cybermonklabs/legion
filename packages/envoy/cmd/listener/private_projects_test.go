@@ -708,10 +708,16 @@ func TestASecondProcessOfASessionCannotTakeARoleItsFirstProcessHoldsThroughAPriv
 			if err != nil {
 				t.Fatalf("read the claim of %s: %v", role, err)
 			}
-			taken := answer.Code == http.StatusOK && after.HolderSessionID == privIntruder && after.ClientInstanceID == secondProcess
-			if taken != !row.heartbeat {
-				t.Errorf("once the list read again, the second process's claim answered %d %s and the claim names %q's process %q; want the role taken: %t",
-					answer.Code, strings.TrimSpace(answer.Body.String()), after.HolderSessionID, after.ClientInstanceID, !row.heartbeat)
+			wantProcess := secondProcess
+			if row.heartbeat {
+				wantProcess = holdingProcess
+			}
+			if after.HolderSessionID != privIntruder || after.ClientInstanceID != wantProcess {
+				t.Errorf("once the list read again, the second process's claim answered %d %s and the claim names %q's process %q; want %q's process %q",
+					answer.Code, strings.TrimSpace(answer.Body.String()), after.HolderSessionID, after.ClientInstanceID, privIntruder, wantProcess)
+			}
+			if !row.heartbeat {
+				requireStatus(t, answer, http.StatusOK, "the second process's claim without a heartbeat from the first process")
 			}
 		})
 	}
@@ -992,13 +998,15 @@ func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
 
 func TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute(t *testing.T) {
 	t.Parallel()
+	const missingBucket = "the private projects bucket is missing: KV_envoy_private_projects is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: " +
+		"the topology Job makes it from its table, and a change to the Job's pod template runs the Job again (nats: bucket not found)"
 	for _, row := range []struct {
 		name     string
 		unsynced bool
 		cause    string
 	}{
-		{"a missing bucket", false, bus.MissingStore("KV_"+bus.PrivateProjectsBucket, true, false, nil).Error()},
-		{"a bucket with no completion marker", true, "completion marker"},
+		{"a missing bucket", false, missingBucket},
+		{"a bucket with no completion marker", true, `the bucket holds no "synced" completion marker`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1015,8 +1023,8 @@ func TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute(t *testing.T
 			for lines := 0; now.Sub(start) <= 2*time.Minute; now = now.Add(privateProjectsRefresh) {
 				rig.private.refresh(t.Context())
 				got := 0
-				for line := range strings.Lines(logs.String()) {
-					if strings.Contains(line, documentedUnknownLine) && strings.Contains(line, row.cause) {
+				for _, line := range logtest.JSONLines(t, logs.String()) {
+					if line["level"] == "WARN" && line["msg"] == documentedUnknownLine && line["error"] == row.cause {
 						got++
 					}
 				}
