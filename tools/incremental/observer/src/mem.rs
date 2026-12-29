@@ -331,6 +331,31 @@ fn status(pid: i32, key: &str) -> Option<i32> {
     s.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.trim().parse().ok())
 }
 
+/// Whether this thread may do less with files than this process may, so that it can be refused where this one is not. One
+/// that has no capability has nothing that a program below it could give away.
+pub fn may_less(tid: i32) -> bool {
+    static ME: std::sync::LazyLock<Option<(String, bool)>> = std::sync::LazyLock::new(|| who("self"));
+    match &*ME {
+        Some((_, false)) => false,
+        Some((me, true)) => who(&tid.to_string()).is_none_or(|(it, _)| it != *me) && !is_dead(tid),
+        None => true,
+    }
+}
+
+/// By what the kernel tells what a thread may do with files, and whether it has any capability.
+fn who(it: &str) -> Option<(String, bool)> {
+    let status = std::fs::read_to_string(format!("/proc/{it}/status")).ok()?;
+    let mut said: Vec<&str> = status
+        .lines()
+        .filter(|line| ["Uid:", "Gid:", "Groups:", "CapEff:"].iter().any(|one| line.starts_with(one)))
+        .collect();
+    let has_any =
+        said.iter().any(|line| line.strip_prefix("CapEff:").is_some_and(|all| all.trim().bytes().any(|b| b != b'0')));
+    let space = std::fs::read_link(format!("/proc/{it}/ns/user")).ok()?;
+    said.push(space.to_str()?);
+    Some((said.join("; "), has_any))
+}
+
 /// The process that a thread belongs to.
 pub fn group(tid: i32) -> i32 {
     status(tid, "Tgid").unwrap_or(tid)

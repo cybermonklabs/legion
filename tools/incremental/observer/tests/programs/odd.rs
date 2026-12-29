@@ -166,8 +166,9 @@ unsafe fn loses(shape: &str, said: &str) {
     }
 }
 
-/// Makes this very call, whatever the C library would make in its place, and then uses what it did.
-fn raw(call: &str, one: &str, two: &str) {
+/// Makes this very call, whatever the C library would make in its place, and then uses what it did. The kernel may refuse
+/// it only where `is_try` says so.
+fn raw(call: &str, one: &str, two: &str, is_try: bool) {
     let here = AT_FDCWD;
     let (a, b) = (c(one), c(two));
     let (a, b) = (a.as_ptr(), b.as_ptr());
@@ -187,6 +188,7 @@ fn raw(call: &str, one: &str, two: &str) {
             "readlink" => syscall(SYS_readlink, a, out, 4096),
             "readlinkat" => syscall(SYS_readlinkat, here, a, out, 4096),
             "chdir" => syscall(SYS_chdir, a),
+            "fchdir" => syscall(SYS_fchdir, open(a, O_RDONLY | O_DIRECTORY)),
             "inotify_add_watch" => syscall(SYS_inotify_add_watch, syscall(SYS_inotify_init1, 0), a, IN_MODIFY),
             "getdents" => syscall(SYS_getdents, open(a, O_RDONLY | O_DIRECTORY), out, 4096),
             "execveat" => {
@@ -246,7 +248,7 @@ fn raw(call: &str, one: &str, two: &str) {
         println!("{call}: {r}");
         if r < 0 && !matches!(call, "lgetxattr" | "readlink" | "readlinkat") {
             println!("{}", std::io::Error::last_os_error());
-            std::process::exit(3);
+            std::process::exit(if is_try { 0 } else { 3 });
         }
         // What was made is used, by another call. A call that only looks is alone, or that one would hide it.
         if !two.is_empty() {
@@ -331,8 +333,15 @@ fn own_priority(way: &str) -> i64 {
     }
 }
 
-fn main() {
-    let a: Vec<String> = std::env::args().skip(1).collect();
+/// Does what its words say.
+pub fn main() {
+    let mut a: Vec<String> = std::env::args().skip(1).collect();
+    // Gives up the rights of root first.
+    if a.first().is_some_and(|word| word == "powerless") {
+        let (head, none) = ([0x2008_0522u32, 0], [0u32; 6]);
+        must(unsafe { syscall(SYS_capset, head.as_ptr(), none.as_ptr()) }, "capset");
+        a.remove(0);
+    }
     let s = |i: usize| a.get(i).map(|s| s.as_str()).unwrap_or("");
     let own = std::env::current_exe().unwrap();
     match s(0) {
@@ -670,7 +679,30 @@ fn main() {
             wait(std::ptr::null_mut());
         },
         "shm" => unsafe { println!("{}", shmget(0x6f6273, 4096, 0)) },
-        "raw" => raw(s(1), s(2), s(3)),
+        "raw" => raw(s(1), s(2), s(3), false),
+        "tries" => raw(s(1), s(2), s(3), true),
+        // Opens a path with these flags.
+        "opens" => {
+            let at = c(s(2));
+            let opened = unsafe { open(at.as_ptr(), s(1).parse().unwrap(), 0o644) };
+            println!("{}", if opened < 0 { std::io::Error::last_os_error().to_string() } else { "opened".to_owned() });
+        }
+        // The names in a directory, or why it does not get them.
+        "names" => println!("{:?}", std::fs::read_dir(s(1)).map(|all| all.count())),
+        // A server at this address, in a line of its own since an address is short.
+        "serves" => println!("{:?}", std::os::unix::net::UnixListener::bind(s(1)).map(drop)),
+        // Asks by this call whether it may do this with a path.
+        "may" => unsafe {
+            let (at, how) = (c(s(3)), s(2).parse::<c_int>().unwrap());
+            println!(
+                "{}",
+                match s(1) {
+                    "access" => syscall(SYS_access, at.as_ptr(), how),
+                    "faccessat" => syscall(SYS_faccessat, AT_FDCWD, at.as_ptr(), how),
+                    _ => syscall(SYS_faccessat2, AT_FDCWD, at.as_ptr(), how, AT_EACCESS),
+                }
+            );
+        },
         // The kernel refuses each of these here. What counts is that the recorder sees that it was tried.
         "try" => unsafe {
             let call = match s(1) {

@@ -420,6 +420,41 @@ fn a_unit_that_lists_the_directory_that_it_made_for_its_result_has_a_question_fo
     worker.end();
 }
 
+/// Whoever runs a unit makes room for its results, and can lock them once they are made. So that one of them may no more be
+/// written to is no reason to make it again. For everybody else its right is a question, and so is that of the directory.
+#[test]
+fn whether_a_unit_may_write_to_its_own_result_is_no_question() {
+    use std::os::unix::fs::PermissionsExt;
+    let (scratch, settings) = ready("own-result-right");
+    scratch.write("out/a", "before");
+    let mut worker = start(&settings, &scratch.at);
+    let orders = ["begin one", "make out/a", "make d.txt", "take out/b", "make out/b", "end one"];
+    scratch.write("out/b", "before");
+    for order in orders.into_iter().chain(["begin two", "make out/a", "end two"]) {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    let may = |path: &str| Ask::May(path.to_owned(), "write".to_owned());
+    let yes = Some(Got::Found("yes".to_owned()));
+    let one = worker.watched.seen("one", &[scratch.at.join("out/a"), scratch.at.join("out/b")], &[]);
+    assert_eq!(one.gaps, Vec::<String>::new());
+    for (path, wants) in [("out/a", None), ("out/b", None), ("out", yes.clone()), ("d.txt", yes.clone())] {
+        assert_eq!(asked(&one.asked, &may(path)), wants, "{path}: {:?}", one.asked);
+    }
+    let two = worker.watched.seen("two", &[], &[]);
+    assert_eq!(asked(&two.asked, &may("out/a")), yes, "{:?}", two.asked);
+    // They are locked. Nothing that `one` asked about a right is another now.
+    for name in ["out/a", "out/b"] {
+        std::fs::set_permissions(scratch.at.join(name), std::fs::Permissions::from_mode(0o444)).unwrap();
+    }
+    for (ask, got) in &one.asked {
+        if let Ask::May(path, what) = ask {
+            let now = answer::now(&Ask::May(scratch.at.join(path).display().to_string(), what.clone()));
+            assert_eq!(now, *got, "{path}");
+        }
+    }
+    worker.end();
+}
+
 #[test]
 fn what_others_have_beside_the_own_is_nothing_where_nothing_is() {
     let scratch = Scratch::new("others");

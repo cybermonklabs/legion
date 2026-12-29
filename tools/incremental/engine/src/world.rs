@@ -9,7 +9,7 @@ use crate::hidden::{self, Hidden, Key};
 use crate::message::{Answer, Question};
 use crate::place::{Below, Places};
 use crate::profile::{self, Class, Span};
-use crate::start::{ACCEPTED, accepts, arguments, environment, host, is_open_for_writing, variables};
+use crate::start::{ACCEPTED, accepts, arguments, environment, host, is_open_for_writing, may, variables};
 use crate::stays::Stays;
 use crate::{Error, On, Result};
 use sha2::{Digest, Sha256};
@@ -679,6 +679,7 @@ impl World {
                 Err(error) if error.kind() == ErrorKind::NotFound && !self.place(path).is_symlink() => Ok(digest(&[])),
                 found => found,
             },
+            Question::May(path, what) => return Some(may(&self.place(path), what)),
             Question::Tree(path) => content(&self.place(path), &mut |object| self.object(object)),
             Question::Variable(name) => {
                 return Some(self.hide(question, self.variable(name)).unwrap_or(Answer::Unknown));
@@ -812,6 +813,7 @@ impl World {
             | Question::Dir(path)
             | Question::DirWithout(path, _)
             | Question::OthersIn(path, _)
+            | Question::May(path, _)
             | Question::Tree(path) => (path, true),
             Question::Link(path) => (path, false),
             Question::Program(name) | Question::OnPath(name) => {
@@ -840,6 +842,9 @@ impl World {
             Reach::Disk(at) if foreseen.above(at).next().is_none() => Overlay::Disk,
             // A directory on the way to an output that is put back, which the run makes where it is not there.
             Reach::Disk(at) => match question {
+                // The run makes it, or makes it writable, to put something there.
+                Question::May(..) if !foreseen.writable.contains(at) && self.there(at, false).is_ok() => Overlay::Disk,
+                Question::May(..) => Overlay::Is(Answer::Found("yes".to_owned())),
                 Question::File(_) | Question::Link(_) if self.there(at, false).is_ok() => Overlay::Disk,
                 Question::File(_) | Question::Link(_) => Overlay::Is(Answer::Found("directory".to_owned())),
                 Question::Dir(_) | Question::DirWithout(..) | Question::OthersIn(..) => {
@@ -929,12 +934,13 @@ impl World {
         | Question::Dir(path)
         | Question::DirWithout(path, _)
         | Question::OthersIn(path, _)
+        | Question::May(path, _)
         | Question::Tree(path)) = question
         else {
             return;
         };
         let place = self.place(path);
-        let is_in_a_dir = matches!(question, Question::Link(_) | Question::File(_));
+        let is_in_a_dir = matches!(question, Question::Link(_) | Question::File(_) | Question::May(..));
         let way = if is_in_a_dir { place.parent().unwrap_or(&place) } else { &place };
         if self.stays.borrow().has_way(way) {
             return;
@@ -985,6 +991,7 @@ impl World {
             | Question::Dir(path)
             | Question::DirWithout(path, _)
             | Question::OthersIn(path, _)
+            | Question::May(path, _)
             | Question::Tree(path) => {
                 if let Some(at) = walk.follow(self.root().to_owned(), Path::new(path), true) {
                     self.look(question, &at, &mut walk);
@@ -1014,7 +1021,7 @@ impl World {
             there.is_some_and(|there| there.created().is_ok_and(|created| created < moment.time))
         };
         self.since(question, moment, false) != Since::Same
-            && !matches!(question, Question::File(path) | Question::Link(path) if is_older(path))
+            && !matches!(question, Question::File(path) | Question::Link(path) | Question::May(path, _) if is_older(path))
     }
 
     fn look(&self, question: &Question, at: &Path, walk: &mut Walk) {
@@ -1029,6 +1036,9 @@ impl World {
             match question {
                 Question::DirWithout(..) | Question::OthersIn(..) => walk.see(Since::CannotTell),
                 Question::File(_) | Question::Program(_) | Question::OnPath(_) if there.is_dir() => {}
+                // A name that comes or goes moves the same time as another mode.
+                Question::May(..) if there.is_dir() && walk.is_known => {}
+                Question::May(..) if there.is_dir() => walk.see(Since::CannotTell),
                 _ => walk.see(Since::Changed),
             }
         }

@@ -27,6 +27,10 @@ pub const NO_DIRECTORY: &str = "no directory";
 pub const HOST: &[&str] =
     &["uname", "hostname", "cpus", "memory", "identity", "limits", "nice", "interfaces", "terminal"];
 
+/// What can be asked for with [`Ask::May`]: to read a file or to list a directory, to write to a file or to change the names
+/// in a directory, and to run a file or to go through a directory.
+pub const RIGHTS: [(&str, c_int); 3] = [("read", R_OK), ("write", W_OK), ("run", X_OK)];
+
 /// The identity of a file's content for as long as nothing writes to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Stamp {
@@ -99,9 +103,10 @@ pub fn kind(mode: u32) -> &'static str {
     }
 }
 
-/// Whether a file may be run.
+/// Whether a file is a program: the execute bit of its owner, as the engine and git count it. What this user may run is
+/// what [`may`] says.
 pub fn runs(mode: u32) -> bool {
-    mode & 0o111 != 0
+    mode & 0o100 != 0
 }
 
 /// What an error at a look or a read comes to.
@@ -112,6 +117,52 @@ pub fn from(error: i32) -> Got {
         EACCES | EPERM => Got::Found(REFUSED.to_owned()),
         _ => Got::Unknown,
     }
+}
+
+/// Whether this process may do this with what is at a path: the answer to [`Ask::May`].
+///
+/// The kernel says it and not the mode, which tells nothing of what root may, of a list of rights beside it (ACL), or of a
+/// file system that nobody can write to. It says it in words where a program would get another error each. `open` goes by
+/// the effective user with its capabilities, and `access` by the real one, so the answer has both where they can differ.
+pub fn may(path: &[u8], what: &str) -> Got {
+    let Some(((_, right), path)) = RIGHTS.iter().find(|(name, _)| *name == what).zip(cstr(path)) else {
+        return Got::Unknown;
+    };
+    let ask = |flags: c_int| {
+        let mut done = unsafe { syscall(SYS_faccessat2, AT_FDCWD, path.as_ptr(), *right, flags) };
+        // Before Linux 5.8 only the real user can be asked for.
+        if done != 0 && errno() == ENOSYS {
+            done = unsafe { syscall(SYS_faccessat, AT_FDCWD, path.as_ptr(), *right) };
+        }
+        match if done == 0 { 0 } else { errno() } {
+            0 => Got::Found("yes".to_owned()),
+            EACCES => Got::Found("no".to_owned()),
+            EPERM => Got::Found("nobody may".to_owned()),
+            EROFS => Got::Found("nobody may there".to_owned()),
+            error => from(error),
+        }
+    };
+    if is_one_user() {
+        return ask(AT_EACCESS);
+    }
+    match (ask(AT_EACCESS), ask(0)) {
+        (one, other) if one == other => one,
+        (Got::Found(one), Got::Found(other)) => Got::Found(format!("{one}, and for the real user {other}")),
+        _ => Got::Unknown,
+    }
+}
+
+/// Whether the kernel gives the real user of this process what it gives the effective one: they are the same, and it has no
+/// capability that `access` leaves out. It leaves out those of each user but root.
+fn is_one_user() -> bool {
+    static IS_ONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let (user, group) = unsafe { (getuid(), getgid()) };
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let may = status.lines().find_map(|line| line.strip_prefix("CapEff:"));
+        let has_none = may.is_some_and(|may| may.trim().bytes().all(|digit| digit == b'0'));
+        (user, group) == unsafe { (geteuid(), getegid()) } && (user == 0 || has_none)
+    });
+    *IS_ONE
 }
 
 /// Whether a file has any extended attribute that this process may know of.
@@ -458,6 +509,7 @@ pub fn now(ask: &Ask) -> Got {
                 Ok(_) => dir(path.as_bytes(), &own),
             }
         }
+        Ask::May(path, what) => may(path.as_bytes(), what),
         Ask::Variable(name) => variable(name),
         Ask::Host(what) => host(what),
     }

@@ -171,6 +171,11 @@ impl Foreseen {
                 Entry::Link(to) => format!("link {}", String::from_utf8(to.clone()).ok()?),
                 Entry::File(_) | Entry::Tree(..) => entry.kind().to_owned(),
             }),
+            // The run makes each directory for this user. A host can take the right to write from a file that is put back.
+            (Question::May(..), Found::Is(Entry::Tree(..))) => Answer::Found("yes".to_owned()),
+            (Question::May(_, what), Found::Is(Entry::File(content))) if what == "run" => {
+                Answer::Found(if content.ends_with(" x") { "yes" } else { "no" }.to_owned())
+            }
             (Question::Tree(_), Found::Is(Entry::File(content) | Entry::Tree(content, _))) => {
                 Answer::Found(content.clone())
             }
