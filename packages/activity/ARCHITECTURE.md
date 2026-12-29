@@ -377,11 +377,12 @@ Ask runs each question as a job.
 `POST /api/ask` refuses a period or an all-projects request with 409, starts one Ask `surfaceProcess` per question, and answers at once.
 The child checks project, issue and session names against the snapshot before any model call, then plans, reads and answers.
 Each of its read model reads uses one generation in one transaction, and a newer generation restarts that read once.
-When a question copies issue events, the child records their projects, public issue witnesses, withdrawal identifiers and copied rows in the same transaction.
-Ask retains at most the result byte limit of event rows for replay.
+When a question copies issue events, the child records their identities, a digest of their fields, project witnesses and withdrawal identifiers in the same transaction.
+The answer byte limit applies only to the result.
+Ask checks holds for the original projects, the current projects of the copied issues and the current certified origins of the copied marks.
 A held project returns 503 `source_unavailable`.
-A changed withdrawal identifier requires revalidation against one read-only snapshot.
-The saved answer can be replayed when every witness matches and every copied event is still visible.
+An Ask child revalidates the original witnesses and the digest of the original rows against one committed read-only snapshot.
+The main process checks that the snapshot and holds are still current before replay.
 Missing or changed proof returns 409 `answer_visibility_unverified` and leaves the saved job complete.
 The name checks and the answer's reads are separate reads, so a publish between them can change the generation the answer reports.
 Model-written SQL runs in the child on an in-memory copy of the tables that SQLite's plan for it opens.

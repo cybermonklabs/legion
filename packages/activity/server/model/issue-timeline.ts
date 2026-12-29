@@ -74,13 +74,17 @@ export function issueTimelineVisibility(
 
 export type IssueTimelineReplayProof = {
   revision: string;
+  issueKeys: string[];
   witnesses: VisibleProject[] | null;
-  eventRows: string | null;
+  events: { keys: [issueKey: string, id: string][]; digest: string } | null;
 };
 
 export type IssueTimelineReplayVisibility = IssueTimelineVisibility & {
+  generation: string | null;
   witnesses: VisibleProject[] | null;
-  restored: boolean;
+  needsRevalidation: boolean;
+  possibleOriginHold: boolean;
+  witnessesMatch: boolean;
 };
 
 function sameWitnesses(saved: VisibleProject[] | null, current: VisibleProject[] | null) {
@@ -95,49 +99,74 @@ function sameWitnesses(saved: VisibleProject[] | null, current: VisibleProject[]
   );
 }
 
-function confirmsIssueEvents(db: Database, rows: string) {
-  return (
-    db
-      .query<{ confirmed: number }, [string]>(
-        `SELECT NOT EXISTS (
-       SELECT 1 FROM json_each(?) saved
-       WHERE NOT EXISTS (
-         SELECT 1 FROM ${issueTimelineMarkerTable(db)} m
-         WHERE m.issue_key = saved.value ->> '$.issue_key' AND m.id = saved.value ->> '$.id'
-           AND strftime('%Y-%m-%dT%H:%M:%fZ', m.at / 1000.0, 'unixepoch') IS saved.value ->> '$.at'
-           AND m.kind IS saved.value ->> '$.kind' AND m.label IS saved.value ->> '$.label'
-           AND m.href IS saved.value ->> '$.href' AND m.host IS saved.value ->> '$.host'
-           AND m.session_id IS saved.value ->> '$.session_id'
-       )
-     ) AS confirmed`
-      )
-      .get(rows)?.confirmed === 1
-  );
-}
-
-/** Checks committed witnesses and copied events inside the caller's snapshot. */
+/** Checks committed project authorization before replaying an Ask answer. */
 export function issueTimelineReplayVisibility(
   db: Database,
   projects: readonly string[],
   saved?: IssueTimelineReplayProof
 ): IssueTimelineReplayVisibility {
-  const visibility = issueTimelineVisibility(db, projects);
+  const recorded = new Set(projects);
+  const current = saved?.issueKeys.length
+    ? db
+        .query<{ project: string | null }, [string]>(
+          `SELECT DISTINCT i.project FROM json_each(?) k LEFT JOIN issues i ON i.issue_key = k.value`
+        )
+        .all(JSON.stringify(saved.issueKeys))
+    : [];
+  const missingIssue = current.some(({ project }) => project === null);
+  const addedProjects = current.flatMap(({ project }) =>
+    project !== null && !recorded.has(project) ? [project] : []
+  );
+  const replayProjects = [...recorded, ...addedProjects];
+  const generation = db.query<{ id: string }, []>("SELECT id FROM generation").get()?.id ?? null;
+  const scoped = issueTimelineVisibility(db, replayProjects);
+  // A certified refresh may give a copied mark a new origin without moving its issue.
+  const extraHolds =
+    saved?.issueKeys.length && hasModelObject(db, "issue_timeline_project_holds")
+      ? db
+          .query<{ project: string; withdrawal: string }, [string, string]>(
+            `SELECT DISTINCT h.project, h.withdrawal
+           FROM json_each(?) k JOIN issue_timeline_versions v ON v.issue_key = k.value
+           JOIN issue_timeline_project_holds h ON h.project = v.project
+           WHERE h.active = 1 AND h.project NOT IN (SELECT value FROM json_each(?)) ORDER BY h.project`
+          )
+          .all(JSON.stringify(saved.issueKeys), JSON.stringify(replayProjects))
+      : [];
+  const possibleOriginHold = extraHolds.length > 0;
+  // A full restoration can remove an entire origin history, including its link to this issue.
+  const restorations = hasModelObject(db, "issue_timeline_project_holds")
+    ? db
+        .query(
+          "SELECT project, withdrawal FROM issue_timeline_project_holds WHERE active = 0 ORDER BY project"
+        )
+        .all()
+    : [];
+  const revision = JSON.stringify([scoped.revision, restorations, extraHolds]);
+  const needsRevalidation =
+    saved !== undefined &&
+    (saved.revision !== revision || missingIssue || addedProjects.length > 0);
+  const visibility = {
+    held: scoped.held,
+    revision,
+    generation,
+    possibleOriginHold,
+    needsRevalidation,
+  };
   if (visibility.held || !hasModelObject(db, "visible_projects"))
-    return { ...visibility, witnesses: null, restored: false };
+    return { ...visibility, witnesses: null, witnessesMatch: false };
   const rows = db
     .query<VisibleProject, [string]>(
       `SELECT project, issue_key AS issueKey FROM visible_projects
        WHERE project IN (SELECT value FROM json_each(?)) ORDER BY project`
     )
-    .all(JSON.stringify(projects));
-  const witnesses = rows.length === new Set(projects).size ? rows : null;
-  const restored =
-    saved !== undefined &&
-    saved.revision !== visibility.revision &&
-    sameWitnesses(saved.witnesses, witnesses) &&
-    saved.eventRows !== null &&
-    confirmsIssueEvents(db, saved.eventRows);
-  return { ...visibility, witnesses, restored };
+    .all(JSON.stringify(replayProjects));
+  const witnesses =
+    rows.length === replayProjects.length
+      ? rows.filter(({ project }) => recorded.has(project))
+      : null;
+  const witnessesMatch =
+    saved !== undefined && !missingIssue && sameWitnesses(saved.witnesses, witnesses);
+  return { ...visibility, witnesses, witnessesMatch };
 }
 
 /** `selected` names the issues whose saved evidence the caller reads. */

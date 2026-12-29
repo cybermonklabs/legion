@@ -26,7 +26,7 @@ import {
   requireExperimentCoverage,
   shown,
 } from "./evidence";
-import { type JobUpdate, type RunMessage, runJob, updateSchema } from "./job";
+import { type JobUpdate, type RunMessage, replayResultSchema, runJob, updateSchema } from "./job";
 import { checkQuestion, parseQuestion } from "./question";
 import { type IssueEventsProof, issueEventsUnavailable } from "./read";
 
@@ -67,6 +67,7 @@ type Job = {
   /** Whether "Show the evidence." or "Show the transcript." may follow this job's answer. */
   followable: boolean;
   issueEventsProof?: IssueEventsProof;
+  replayCheck?: z.infer<typeof replayResultSchema>;
   child?: SurfaceChild;
   timer?: Timer;
   watchdog?: Timer;
@@ -163,8 +164,81 @@ async function readInput(request: Request, signal: AbortSignal): Promise<AskInpu
 /** The job table lives in the main process, so a question's status and cancel reach the same job. */
 export function mainRoutes(deps: MainRouteDependencies) {
   const jobs = new Map<string, Job>();
+  let replaying = 0;
 
-  function find(id: string | null, caller: string) {
+  function replayUnknown() {
+    return new HttpError(
+      409,
+      "answer_visibility_unverified",
+      "Visibility for this saved answer is unknown. Start a new conversation and ask again."
+    );
+  }
+
+  function sourceUnavailable() {
+    return new HttpError(503, "source_unavailable", issueEventsUnavailable);
+  }
+
+  function replayBusy() {
+    return new HttpError(503, "busy", "Activity could not check the saved question. Try again.", 2);
+  }
+
+  function visibilityOf(proof: IssueEventsProof) {
+    let visibility: ReturnType<MainRouteDependencies["issueTimelineVisibility"]>;
+    try {
+      visibility = deps.issueTimelineVisibility(proof.projects, proof);
+    } catch {
+      throw sourceUnavailable();
+    }
+    if (visibility.held) throw sourceUnavailable();
+    return visibility;
+  }
+
+  async function checkReplay(proof: IssueEventsProof, signal: AbortSignal) {
+    const running = [...jobs.values()].filter(({ finished }) => finished === undefined).length;
+    if (replaying + running >= maxRunning) throw replayBusy();
+    signal.throwIfAborted();
+    replaying++;
+    const done = Promise.withResolvers<z.infer<typeof replayResultSchema>>();
+    const stop = () => done.reject(signal.reason);
+    signal.addEventListener("abort", stop, { once: true });
+    let child: SurfaceChild | undefined;
+    let watchdog: Timer | undefined;
+    try {
+      child = deps.spawnSurface("ask", (raw) => {
+        const replay = replayResultSchema.safeParse(raw);
+        if (replay.success) {
+          done.resolve(replay.data);
+          return;
+        }
+        const update = updateSchema.safeParse(raw);
+        if (!update.success || update.data.type !== "ready") {
+          done.reject(replayBusy());
+          return;
+        }
+        try {
+          child?.send({ type: "replay", proof });
+        } catch {
+          done.reject(replayBusy());
+        }
+      });
+      const replayChild = child;
+      watchdog = setInterval(() => {
+        if ((replayChild.residentBytes() ?? 0) > memoryLimitBytes) done.reject(replayBusy());
+      }, memoryCheckMs);
+      void child.exited.then(() => done.reject(replayBusy()));
+      return await done.promise;
+    } catch {
+      signal.throwIfAborted();
+      throw replayBusy();
+    } finally {
+      clearInterval(watchdog);
+      signal.removeEventListener("abort", stop);
+      child?.kill("SIGKILL");
+      replaying--;
+    }
+  }
+
+  function ownedJob(id: string | null, caller: string) {
     const job = id === null ? undefined : jobs.get(id);
     if (
       !job ||
@@ -173,22 +247,33 @@ export function mainRoutes(deps: MainRouteDependencies) {
     ) {
       throw new HttpError(404, "ask_not_found", "This question is no longer available.");
     }
-    if (job.issueEventsProof) {
-      const { projects, revision } = job.issueEventsProof;
-      let visibility: ReturnType<MainRouteDependencies["issueTimelineVisibility"]>;
-      try {
-        visibility = deps.issueTimelineVisibility(projects, job.issueEventsProof);
-      } catch {
-        throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
-      }
-      if (visibility.held) throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
-      if (visibility.revision !== revision && !visibility.restored)
-        throw new HttpError(
-          409,
-          "answer_visibility_unverified",
-          "Visibility for this saved answer is unknown. Start a new conversation and ask again."
-        );
+    return job;
+  }
+
+  async function find(id: string | null, caller: string, signal: AbortSignal) {
+    const job = ownedJob(id, caller);
+    const proof = job.issueEventsProof;
+    if (!proof) return job;
+    const visibility = visibilityOf(proof);
+    if (!visibility.needsRevalidation && !visibility.possibleOriginHold) return job;
+    if (proof.events === null || (!visibility.possibleOriginHold && !visibility.witnessesMatch))
+      throw replayUnknown();
+    let check = job.replayCheck;
+    if (
+      !check ||
+      check.generation !== visibility.generation ||
+      check.revision !== visibility.revision
+    ) {
+      check = await checkReplay(proof, signal);
+      ownedJob(id, caller);
+      const current = visibilityOf(proof);
+      if (!current.needsRevalidation && !current.possibleOriginHold) return job;
+      if (check.generation !== current.generation || check.revision !== current.revision)
+        throw replayBusy();
+      if (check.state !== "held") job.replayCheck = check;
     }
+    if (check.state === "held") throw sourceUnavailable();
+    if (check.state !== "confirmed") throw replayUnknown();
     return job;
   }
 
@@ -290,7 +375,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
   function admit(caller: string) {
     const now = performance.now();
     let active = 0;
-    let running = 0;
+    let running = replaying;
     let oldest: Job | undefined;
     for (const job of jobs.values()) {
       if (job.finished === undefined) {
@@ -321,7 +406,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
         const input = await readInput(request, signal);
         let prior: RunMessage["prior"];
         if (input.previous) {
-          const previous = find(input.previous, caller);
+          const previous = await find(input.previous, caller, signal);
           if (previous.state.status !== "complete")
             throw new HttpError(409, "answer_not_ready", "Wait for the previous answer first.");
           if (!sameSelection(selection, previous.selection))
@@ -369,7 +454,8 @@ export function mainRoutes(deps: MainRouteDependencies) {
       parameters: idParameter,
       schema: askJobSchema,
       summary: "Read the progress, answer or error of your question.",
-      handle: ({ caller, url }) => jobView(find(requestedId(url), caller)),
+      handle: async ({ caller, url, signal }) =>
+        jobView(await find(requestedId(url), caller, signal)),
     }),
     defineRoute({
       path: "/api/ask/cancel",
@@ -380,9 +466,9 @@ export function mainRoutes(deps: MainRouteDependencies) {
       schema: askJobSchema,
       summary:
         "Cancel your question. The service stops the question's process, which ends its model and store requests.",
-      handle: ({ caller, request, url }) => {
+      handle: async ({ caller, request, url, signal }) => {
         requireJson(request);
-        const job = find(requestedId(url), caller);
+        const job = await find(requestedId(url), caller, signal);
         finish(job, { status: "cancelled" });
         return jobView(job);
       },

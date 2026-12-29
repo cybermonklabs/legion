@@ -63,10 +63,18 @@ async function readModel() {
   return model;
 }
 
-type Child = SurfaceChild & { killed: boolean; rss: number; message?: RunMessage };
+type Child = SurfaceChild & {
+  killed: boolean;
+  rss: number;
+  message?: RunMessage;
+};
 
 /** Runs the Ask child process in this process, so a test can see what each side sent. */
-async function service(query: typeof runQuery, store: StoreReader = async function* () {}) {
+async function service(
+  query: typeof runQuery,
+  store: StoreReader = async function* () {},
+  beforeReplay?: () => Promise<void>
+) {
   const model = await readModel();
   const childDeps: SurfaceDependencies = { model, sources: createSources({}, store), store };
   const children: Child[] = [];
@@ -93,7 +101,18 @@ async function service(query: typeof runQuery, store: StoreReader = async functi
     void runJob(
       childDeps,
       {
-        send: (message) => queueMicrotask(() => child.killed || receive(message)),
+        send: (message) => {
+          queueMicrotask(async () => {
+            if (
+              message &&
+              typeof message === "object" &&
+              "type" in message &&
+              message.type === "replayed"
+            )
+              await beforeReplay?.();
+            if (!child.killed) receive(message);
+          });
+        },
         receive: (next) => {
           handler = next;
         },
@@ -151,11 +170,17 @@ type EventEvidence = Record<string, string | number | null>;
 async function issueEventsService({
   withdrawProject = "DEMO",
   recordInitialWitness = true,
+  demoLabel = demoEvent.label,
+  includeFormerPull = true,
   onRows,
+  beforeReplay,
 }: {
-  withdrawProject?: "DEMO" | "FORMER";
+  withdrawProject?: "DEMO" | "FORMER" | "OPEN";
   recordInitialWitness?: boolean;
+  demoLabel?: string;
+  includeFormerPull?: boolean;
   onRows?: (rows: EventEvidence[]) => Promise<void>;
+  beforeReplay?: () => Promise<void>;
 } = {}) {
   const query = createQuery({
     complete: async (_prompt, input) => {
@@ -176,7 +201,7 @@ async function issueEventsService({
       };
     },
   });
-  const { handle, children, model } = await service(query);
+  const { handle, children, model } = await service(query, undefined, beforeReplay);
   const observedAt = model.current()?.observedAt ?? time;
   const cut = { from: time - 86_400_000, to: time, observedAt, previous: null };
   const nextCut = { ...cut, observedAt: observedAt + 1 };
@@ -189,12 +214,18 @@ async function issueEventsService({
   ];
   let withdrawn = false;
   let witnessRecorded = recordInitialWitness;
-  let formerPullVisible = true;
+  let formerPullVisible = includeFormerPull;
+  let demoProject = "DEMO";
+  let demoOrigin: string | undefined;
+  let demoEventVisible = true;
   let pauseIssues: (() => Promise<void>) | undefined;
   const data = {
     async *issues() {
       await pauseIssues?.();
-      for (const { project, issueKey } of [{ project: "DEMO", issueKey: "DEMO-1" }, ...witnesses])
+      for (const { project, issueKey } of [
+        { project: demoProject, issueKey: "DEMO-1" },
+        ...witnesses,
+      ])
         yield { key: issueKey, project, title: issueKey, status: null, ancestors: [] };
     },
     async visibleProjects() {
@@ -219,10 +250,12 @@ async function issueEventsService({
         checkpoint: { cursor: `events-${observedAt}`, visibilityGeneration: "public", observedAt },
         replacements: [
           {
-            project: "DEMO",
+            project: demoOrigin ?? demoProject,
             issueKey: "DEMO-1",
             version: "demo",
-            marks: [{ ...demoEvent, at: time - 1000, kind: "stage.review" }],
+            marks: demoEventVisible
+              ? [{ ...demoEvent, label: demoLabel, at: time - 1000, kind: "stage.review" }]
+              : [],
           },
           {
             project: "OPEN",
@@ -317,12 +350,26 @@ async function issueEventsService({
   }
 
   return {
+    children,
+    handle,
     completed,
     model,
     replay,
     start,
     withdraw,
     refuseReceipt,
+    moveDemoToOpen() {
+      demoProject = "OPEN";
+    },
+    publishDemoFromFormer() {
+      demoOrigin = "FORMER";
+    },
+    publishDemoFromOriginal() {
+      demoOrigin = undefined;
+    },
+    omitDemoEvent() {
+      demoEventVisible = false;
+    },
     omitFormerPull() {
       formerPullVisible = false;
     },
@@ -624,6 +671,162 @@ test.each(["identical", "changed witness", "missing pull"] as const)(
     }
   }
 );
+
+test("saved Ask replay checks a hold on the current project of a copied issue", async () => {
+  const fixture = await issueEventsService({ withdrawProject: "OPEN" });
+  try {
+    const saved = await fixture.completed(demoEventsQuestion);
+    expectEventAnswer(saved, [demoEvent], "DEMO review");
+    fixture.moveDemoToOpen();
+    await fixture.publish();
+    expect(
+      fixture.model.db.query("SELECT project FROM issues WHERE issue_key = 'DEMO-1'").get()
+    ).toEqual({ project: "OPEN" });
+    expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
+    await fixture.withdraw(async () => {
+      expect(
+        fixture.model.db.query("SELECT id FROM visible_markers WHERE issue_key = 'DEMO-1'").all()
+      ).toEqual([]);
+      for (const route of answerRoutes)
+        await expectUnknownEvents(await fixture.replay(saved.id, route));
+    });
+    fixture.returnWitness();
+    await fixture.publish();
+    expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
+  } finally {
+    fixture.model.close();
+  }
+});
+
+test.each(["identical", "missing mark"] as const)(
+  "saved Ask replay checks a copied mark's new certified origin after %s restoration",
+  async (restoration) => {
+    const fixture = await issueEventsService({
+      withdrawProject: "FORMER",
+      includeFormerPull: false,
+    });
+    try {
+      const saved = await fixture.completed(demoEventsQuestion);
+      expectEventAnswer(saved, [demoEvent], "DEMO review");
+      fixture.publishDemoFromFormer();
+      await fixture.publish();
+      expect(
+        fixture.model.db.query("SELECT project FROM issues WHERE issue_key = 'DEMO-1'").get()
+      ).toEqual({ project: "DEMO" });
+      expect(
+        fixture.model.db
+          .query("SELECT project FROM issue_timeline_marker_projects WHERE id = ?")
+          .all(demoEvent.id)
+      ).toEqual([{ project: "FORMER" }]);
+      expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
+      await fixture.withdraw(async () => {
+        expect(
+          fixture.model.db.query("SELECT id FROM visible_markers WHERE issue_key = 'DEMO-1'").all()
+        ).toEqual([]);
+        for (const route of answerRoutes)
+          await expectUnknownEvents(await fixture.replay(saved.id, route));
+      });
+      fixture.returnWitness();
+      if (restoration === "missing mark") {
+        fixture.publishDemoFromOriginal();
+        fixture.omitDemoEvent();
+      }
+      await fixture.publish();
+      const replay = await fixture.replay(saved.id);
+      if (restoration === "identical") expect(await readAskJob(replay)).toEqual(saved);
+      else await expectUnknownEvents(replay, "answer_visibility_unverified");
+    } finally {
+      fixture.model.close();
+    }
+  }
+);
+
+test("saved Ask replay retains complete evidence for an aggregate with large inputs", async () => {
+  const label = "x".repeat(1_000_001);
+  const fixture = await issueEventsService({ demoLabel: label });
+  try {
+    expect(
+      fixture.model.db
+        .query("SELECT length(label) AS bytes FROM markers WHERE id = ?")
+        .get(demoEvent.id)
+    ).toEqual({ bytes: 1_000_001 });
+    const saved = await fixture.completed(mixedEventCountQuestion);
+    expectEventAnswer(saved, [{ n: 2 }], "Recorded events: 2.");
+    await fixture.withdraw();
+    await expectUnknownEvents(await fixture.replay(saved.id));
+    fixture.returnWitness();
+    await fixture.publish();
+    expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
+    fixture.omitDemoEvent();
+    await fixture.publish();
+    expectEventAnswer(
+      await fixture.completed(mixedEventCountQuestion),
+      [{ n: 1 }],
+      "Recorded events: 1."
+    );
+    await expectUnknownEvents(await fixture.replay(saved.id), "answer_visibility_unverified");
+  } finally {
+    fixture.model.close();
+  }
+});
+
+test("a verified replay checks for a hold published while the verification was running", async () => {
+  const checked = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const fixture = await issueEventsService({
+    async beforeReplay() {
+      checked.resolve();
+      await release.promise;
+    },
+  });
+  try {
+    const saved = await fixture.completed(demoEventsQuestion);
+    await fixture.withdraw();
+    fixture.returnWitness();
+    await fixture.publish();
+    const replay = fixture.replay(saved.id);
+    await checked.promise;
+    await fixture.withdraw(async () => {
+      release.resolve();
+      await expectUnknownEvents(await replay);
+    });
+  } finally {
+    release.resolve();
+    fixture.model.close();
+  }
+});
+
+test("aborting a replay kills its child and leaves the saved answer available", async () => {
+  const checked = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const fixture = await issueEventsService({
+    async beforeReplay() {
+      checked.resolve();
+      await release.promise;
+    },
+  });
+  try {
+    const saved = await fixture.completed(demoEventsQuestion);
+    await fixture.withdraw();
+    fixture.returnWitness();
+    await fixture.publish();
+    const abort = new AbortController();
+    const replay = fixture.handle(
+      new Request(request(`/status?id=${saved.id}`, alice), { signal: abort.signal })
+    );
+    await checked.promise;
+    const replayChild = fixture.children.at(-1);
+    expect(replayChild?.killed).toBe(false);
+    abort.abort();
+    expect((await replay).status).toBe(499);
+    expect(replayChild?.killed).toBe(true);
+    release.resolve();
+    expect(await readAskJob(await fixture.replay(saved.id))).toEqual(saved);
+  } finally {
+    release.resolve();
+    fixture.model.close();
+  }
+});
 
 const neverQuery: typeof runQuery = () => {
   throw new Error("generation must not run");
@@ -1239,7 +1442,10 @@ test("a question whose process cannot start fails at once and frees its place", 
         held: false,
         revision: "unused",
         witnesses: null,
-        restored: false,
+        generation: null,
+        needsRevalidation: false,
+        possibleOriginHold: false,
+        witnessesMatch: false,
       }),
       spawnSurface: () => {
         throw new Error("spawn failed");

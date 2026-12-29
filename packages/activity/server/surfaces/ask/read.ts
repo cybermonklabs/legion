@@ -8,6 +8,7 @@ import {
   issueTimelineProjects,
   issueTimelineReplayVisibility,
 } from "../../model/issue-timeline";
+import { captureIssueEvents } from "./replay";
 
 export type Value = string | number | null;
 export type ReadStatement = {
@@ -124,14 +125,6 @@ function bounded(
     kept.push(map(row));
   }
   return { rows: kept, truncated: false };
-}
-
-function captureIssueEvents(memory: Database): string | null {
-  const query = memory.query<Record<string, unknown>, []>("SELECT * FROM issue_events");
-  const { rows, truncated } = bounded(query.iterate(), Number.POSITIVE_INFINITY, resultBytes);
-  if (truncated) return null;
-  const receipt = JSON.stringify(rows);
-  return Buffer.byteLength(receipt) <= resultBytes ? receipt : null;
 }
 
 function quote(name: string): string {
@@ -393,7 +386,7 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
       );
       const { held, revision, witnesses } = issueTimelineReplayVisibility(model.db, projects);
       if (held) throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
-      issueEventsProof = { projects, revision, witnesses, eventRows: null };
+      issueEventsProof = { projects, issueKeys: [], revision, witnesses, events: null };
     }
     // A rolled-back writer leaves session spans from an older generation; a session read over
     // them would silently miss or add sessions.
@@ -428,7 +421,7 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
       counts[table.name] = build(memory, table.name, table.columns, table.read(model.db));
     memory.run("COMMIT");
     if (issueEventsProof && issueEvents?.issueScope)
-      issueEventsProof.eventRows = captureIssueEvents(memory);
+      Object.assign(issueEventsProof, captureIssueEvents(memory));
     if (!explore) return { generation: request.generation, results };
     memory.run("PRAGMA query_only = ON");
     const tables = [...explore.rows, ...built];

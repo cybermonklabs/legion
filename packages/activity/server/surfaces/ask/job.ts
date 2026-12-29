@@ -29,7 +29,8 @@ import {
 } from "./evidence";
 import { canBeFollowed, runQuery, SqlPlanRefusal, withPrior } from "./query";
 import { checkQuestion, parseQuestion } from "./question";
-import type { IssueEventsProof } from "./read";
+import { type IssueEventsProof, issueEventsUnavailable } from "./read";
+import { checkReplayEvidence } from "./replay";
 
 /** The main process sends one question to a fresh Ask child process after it reports ready. */
 export const runMessageSchema = z.strictObject({
@@ -50,6 +51,31 @@ export const runMessageSchema = z.strictObject({
 });
 export type RunMessage = z.infer<typeof runMessageSchema>;
 
+const issueEventsProofSchema = z.strictObject({
+  projects: z.array(z.string()),
+  revision: z.string(),
+  issueKeys: z.array(issueKeySchema),
+  witnesses: z
+    .array(z.strictObject({ project: projectKeySchema, issueKey: issueKeySchema }))
+    .nullable(),
+  events: z
+    .strictObject({
+      keys: z.array(z.tuple([issueKeySchema, z.string()])),
+      digest: z.hash("sha256"),
+    })
+    .nullable(),
+});
+const replayMessageSchema = z.strictObject({
+  type: z.literal("replay"),
+  proof: issueEventsProofSchema,
+});
+export const replayResultSchema = z.strictObject({
+  type: z.literal("replayed"),
+  generation: z.string().nullable(),
+  revision: z.string(),
+  state: z.enum(["held", "confirmed", "unverified"]),
+});
+
 export const updateSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("ready") }),
   z.strictObject({ type: z.literal("reading") }),
@@ -59,16 +85,7 @@ export const updateSchema = z.discriminatedUnion("type", [
     sessions: z.array(z.string().min(1)),
     sessionHost: z.string().min(1).nullable(),
     followable: z.boolean(),
-    issueEventsProof: z
-      .strictObject({
-        projects: z.array(z.string()),
-        revision: z.string(),
-        witnesses: z
-          .array(z.strictObject({ project: projectKeySchema, issueKey: issueKeySchema }))
-          .nullable(),
-        eventRows: z.string().nullable(),
-      })
-      .optional(),
+    issueEventsProof: issueEventsProofSchema.optional(),
   }),
   z.strictObject({
     type: z.literal("failed"),
@@ -251,6 +268,19 @@ export async function runJob(
 ): Promise<void> {
   const send = (update: JobUpdate) => channel.send(update);
   channel.receive((message) => {
+    const replay = replayMessageSchema.safeParse(message);
+    if (replay.success) {
+      try {
+        const result = checkReplayEvidence(deps.model.db, replay.data.proof);
+        channel.send({ type: "replayed", ...result });
+      } catch {
+        send({
+          type: "failed",
+          error: { code: "source_unavailable", message: issueEventsUnavailable },
+        });
+      }
+      return;
+    }
     const run = runMessageSchema.safeParse(message);
     if (!run.success) {
       send({
