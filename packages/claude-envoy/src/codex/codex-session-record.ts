@@ -465,9 +465,9 @@ export function sharedAppServerExit(
   return namesSharedAppServer(args) ? "running" : "exited"
 }
 
-type ProcessArguments = { readonly argv: readonly string[] } | { readonly line: string }
+export type ProcessArguments = { readonly argv: readonly string[] } | { readonly line: string }
 
-function commandLine(
+export function commandLine(
   pid: number,
   psTimeoutMs?: number,
   why: (failure: string) => void = () => {},

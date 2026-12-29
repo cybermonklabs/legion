@@ -148,6 +148,7 @@ export function running(
       | "paneCards"
       | "tagFor"
       | "transcript"
+      | "transcriptSources"
       | "turnStop"
     >
   >,

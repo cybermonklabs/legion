@@ -30,7 +30,9 @@ import {
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
 import { threadIdShape } from "../src/codex/codex-thread-id"
+import { codexSources } from "../src/codex/codex-transcript-sources"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { keepTranscriptSources } from "../src/transcript-sources"
 import {
   AFTER_READS_MS,
   HOOK_WRITES_MS,
@@ -102,6 +104,25 @@ async function sessionEnd(raw: unknown): Promise<void> {
   }
 }
 
+async function keepSources(
+  transcript: string,
+  { session_id, source }: z.infer<typeof SessionStartInput>,
+  home: string,
+): Promise<void> {
+  try {
+    await keepTranscriptSources({
+      from: () => codexSources(home, transcript, source),
+      session: registeredCodexSession(process.env) ?? session_id,
+      source,
+      transcript,
+    })
+  } catch (error) {
+    process.stderr.write(
+      `envoy: could not record from which sessions this transcript comes — ${messageFor(error)}\n`,
+    )
+  }
+}
+
 async function sessionStart(raw: unknown): Promise<void> {
   const input = SessionStartInput.parse(raw)
   const deadline = hookDeadline(SESSION_START_HOOK_TIMEOUT_MS)
@@ -128,9 +149,11 @@ async function sessionStart(raw: unknown): Promise<void> {
           `envoy: this session was not recorded, because the start of codex process ${pid} cannot be read (${failure}); it gets no Envoy messages\n`,
         )
       } else {
+        const home = codexHome(process.env)
+        await keepSources(input.transcript_path, input, home)
         const record = {
           codex_executable: codexExecutable(pid) ?? null,
-          codex_home: codexHome(process.env),
+          codex_home: home,
           codex_started: started,
           cwd: input.cwd,
           session_id: input.session_id,

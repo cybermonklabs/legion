@@ -1,5 +1,5 @@
 import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
 import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
@@ -48,10 +48,13 @@ import {
 import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
+import { claudeSources } from "../src/claude-transcript-sources"
+import { commandLine } from "../src/codex/codex-session-record"
 import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { recordChosenTitle } from "../src/session-state"
 import { shorterInterval } from "../src/shorter-interval"
 import { readTakenMessages } from "../src/taken-messages"
+import { keepTranscriptSources, pruneKeptSources } from "../src/transcript-sources"
 import { updateAnsweredMarked } from "../src/update-answered-marker"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -84,6 +87,8 @@ const OpenAsksInput = z.object({
   session_id: z.string().min(1),
   cwd: z.string().optional(),
   session_title: z.string().optional(),
+  source: z.string().optional(),
+  transcript_path: z.string().optional(),
 })
 const DispatchFirstInput = z.object({
   hook_event_name: z.enum(["SessionStart", "SubagentStart"]),
@@ -175,6 +180,24 @@ function replaceOnce(envFile: string, prefix: string, line: string): void {
   writeAtomically(envFile, lines.join("\n"))
 }
 
+async function keepSources(input: z.infer<typeof OpenAsksInput>): Promise<void> {
+  const { source, transcript_path: transcript } = input
+  if (transcript === undefined) return
+  try {
+    await keepTranscriptSources({
+      from: () => claudeSources({ launch: () => commandLine(process.ppid), source, transcript }),
+      session: configuredValue(process.env["ENVOY_SESSION_ID"]) ?? input.session_id,
+      source,
+      transcript,
+    })
+    await pruneKeptSources(dirname(transcript))
+  } catch (error) {
+    process.stderr.write(
+      `envoy: could not record from which sessions this transcript comes — ${messageFor(error)}\n`,
+    )
+  }
+}
+
 async function openAsks(raw: unknown): Promise<void> {
   const input = OpenAsksInput.parse(raw)
   const envFile = process.env["CLAUDE_ENV_FILE"]
@@ -207,6 +230,7 @@ async function openAsks(raw: unknown): Promise<void> {
       }
     }
   }
+  await keepSources(input)
   const pluginData = process.env["CLAUDE_PLUGIN_DATA"]
   if (pluginData !== undefined && pluginData.trim().length > 0) {
     try {

@@ -14,6 +14,7 @@ import {
   compareAgentStreamHistoryPosition,
   isAgentStreamTurnFrame,
   parseAgentStreamInterruptAnswer,
+  type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
@@ -2315,6 +2316,27 @@ test("a replay before any viewer attached answers an empty history", async () =>
     transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
     v: AGENT_STREAM_PROTOCOL,
   })
+  live.runner.stop()
+})
+
+test("a watch sends the state again only once the sources of the transcript changed", async () => {
+  let sources: TranscriptSources = UNKNOWN_TRANSCRIPT_SOURCES
+  const live = running(undefined, SESSION, { transcriptSources: () => sources })
+  const stated = () =>
+    live
+      .frames(SESSION)
+      .map((frame) => ("transcriptSources" in frame ? frame.transcriptSources : undefined))
+  await live.control(SESSION, watchRequest)
+  const armed = stated().length
+  expect(armed).toBeGreaterThan(0)
+  await live.control(SESSION, watchRequest)
+  expect(stated()).toHaveLength(armed)
+
+  sources = { kind: "none" }
+  await live.control(SESSION, watchRequest)
+  expect(stated().slice(armed)).toEqual(Array(armed).fill({ kind: "none" }))
+  await live.control(SESSION, watchRequest)
+  expect(stated()).toHaveLength(2 * armed)
   live.runner.stop()
 })
 

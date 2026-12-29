@@ -4,7 +4,11 @@ import { rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { DELIVERY_CAPABILITIES } from "@legion/contracts"
+import {
+  DELIVERY_CAPABILITIES,
+  type TranscriptSources,
+  UNKNOWN_TRANSCRIPT_SOURCES,
+} from "@legion/contracts"
 import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
 import {
   type ActiveDispatchConfig,
@@ -91,6 +95,7 @@ import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { StartupDeferral } from "../startup-deferral"
 import { gatedStderr } from "../stop-gates"
+import { readKeptSourcesSync, statedSources } from "../transcript-sources"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
 import {
   askSideQuestion,
@@ -1820,6 +1825,13 @@ function startCodexThreadRuntime(
     const deliver = codexDelivery.deliver
     if (recordEnded) codexDelivery.sessionEnded()
 
+    const transcriptSources = (session: string): TranscriptSources => {
+      const { session_id: thread, transcript_path: rollout } = record
+      return rollout !== null && (podSession !== undefined || thread === session)
+        ? statedSources(readKeptSourcesSync(rollout), session)
+        : UNKNOWN_TRANSCRIPT_SOURCES
+    }
+
     const follow = (sessionId: string, path: string | null): void => {
       follower?.stop()
       follower = undefined
@@ -1901,6 +1913,7 @@ function startCodexThreadRuntime(
         liveView: dialled.liveView,
         sessionId: id.id,
         warn,
+        transcriptSources,
         ...(admission === undefined
           ? {}
           : { admitted: (next: string) => admission.admitted(next) }),
@@ -2001,6 +2014,7 @@ function startCodexThreadRuntime(
         startSignal: stopping.signal,
         stateDirectory,
         title,
+        transcriptSources,
         userAgent: CODEX_ENVOY_USER_AGENT,
         ...(dispatch.enabled ? { stampTitle } : {}),
       })

@@ -12,6 +12,7 @@ import {
   MOVED_ACCEPTED_SEND_REPLY,
   normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
+  type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
   zodSchemaApi,
 } from "@legion/contracts"
@@ -164,6 +165,7 @@ import {
 } from "./claude-session"
 import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
 import { claudeTimelineRow } from "./claude-transcript-events"
+import { claudeTranscriptSources } from "./claude-transcript-sources"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
@@ -943,6 +945,7 @@ interface ChannelSessionOptionsOf<Notification, Router, Title> {
   readonly stampTitle?: (sessionId: string, title: string) => void
   readonly pluginVersion: string
   readonly pluginName: string
+  readonly transcriptSources?: (session: string) => TranscriptSources
 }
 
 type DispatchSessionOptions = ChannelSessionOptionsOf<
@@ -2866,7 +2869,7 @@ function installRelay(
           selfSubscribed: true,
           clientInstanceID: options.clientInstanceID,
           plugin: { name: options.pluginName, version: options.pluginVersion },
-          transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
+          transcriptSources: options.transcriptSources?.(sessionID) ?? UNKNOWN_TRANSCRIPT_SOURCES,
           delivery: deliveryRequest,
           fenced: sent.fenced,
         }),
@@ -4033,6 +4036,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
     sessionId: () => identity.id,
     signal: booting.signal,
   })
+  const transcriptSources = (session: string): TranscriptSources =>
+    claudeTranscriptSources(
+      receiptConfigDir,
+      configuredValue(overrideSessionId) === undefined
+        ? session
+        : (modLink?.sessionId() ?? claudeRuntimeId),
+      session,
+    )
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
 
@@ -4211,6 +4222,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           title,
           pluginVersion: installedPluginVersion(bundlePath) ?? "source",
           pluginName: packageName,
+          transcriptSources,
           ...(stamping ? { stampTitle } : {}),
           ...(configuredValue(overrideSessionId) === undefined ? { handoffPid: process.ppid } : {}),
           ...(followSession === undefined ? {} : { followSession }),
@@ -4260,6 +4272,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           runsCommandRow: (row) => claude.runsCommandRow(row),
           runsUnreadPrompt: (row) => claude.runsUnreadPrompt(row),
           tagFor: (row) => live.messageOf(row),
+          transcriptSources,
         })
         link.onSessionId(() => live.capabilitiesChanged())
         link.onConnected(() => {

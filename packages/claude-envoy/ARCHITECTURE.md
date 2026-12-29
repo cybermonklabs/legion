@@ -111,8 +111,32 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - No permission relay: no reply path here authenticates its sender, so one would let an unauthenticated Envoy payload approve tool use.
 
-- Every registration and agent stream answer of a Claude Code or Codex session says that the plugin cannot tell from which sessions the transcript comes (`UNKNOWN_TRANSCRIPT_SOURCES`), first sessions included.
-  It must not say `none` before it can tell a fork from a first session, since a reader takes `none` as proof.
+- The SessionStart hook of each host keeps, in `<transcript>.envoy-sources.json` beside the transcript, which Envoy sessions wrote it and which ones it comes from (`src/transcript-sources.ts`), and the server reads that file for every registration and agent stream answer.
+  It lies beside the transcript and not in the plugin's data directory, since a session can be resumed or forked under another install of the plugin, such as a Legion role's.
+  It names Envoy sessions, so a transcript that is served under another id later, as `ENVOY_SESSION_ID` and a Codex pod allow, still names the session that wrote it first.
+  Claude Code can start the server before its hook has run, so the first statements of a session can be `incomplete`; the hook's handoff makes the server register again, and the next watch has the state sent again.
+  A list is complete only if the plugin saw every transcript in it begin.
+  So a session from before the plugin kept the file, and every fork of one, stays `incomplete`, and a reader must not take that for `none`.
+
+- The hook takes a fork's parent only from what the host shows at SessionStart, as Claude Code 2.1.311 and 2.1.358 and Codex 0.171.0 and 0.180.0 do it.
+  Codex writes `forked_from_id` into the rollout's first line.
+  Claude Code's `/branch` stamps `forkedFrom.sessionId` on each row that it copied.
+  A fork by `--resume <id> --fork-session` shows its parent only in the process's arguments, since Claude Code writes the copy after the hook.
+  That copy keeps the `forkedFrom` of an older `/branch`, which then names a grandparent, so the mark counts only while the hook sees the copy already written.
+
+- These forks do not say which session they copied, so they stay `incomplete`:
+
+  - `claude --continue --fork-session`.
+
+  - `--fork-session` with the session picker or with a session's title.
+
+  - The background copy that `/fork` makes in Claude Code 2.1.358, whose process shows no session.
+
+  - A Codex thread that a client resumes with a history of its own.
+
+  - A Claude Code session that the daemon restored in a new pod, and every fork of it: the launcher's session store keeps the transcript and not the file beside it (`packages/daemon/internal/launcher/claude.go`).
+
+  Once such a session is resumed, the list also has the ids that its rows name (`requestSessionId`, which Claude Code 2.1.311 does not write).
 
 - `.omp-plugin/plugin.json` declares an empty `mcpServers`, so Oh My Pi starts no server from this plugin: the server needs Claude Code's session identity, and Oh My Pi gets Envoy from pi-envoy.
 
