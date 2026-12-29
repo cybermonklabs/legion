@@ -140,9 +140,6 @@ func ruleHeaders(header http.Header) LimitKind {
 // Retry-After, else the limit its messages name, else unclassified. On a 422 alone, a message that
 // says it was submitted too quickly (quick) names the secondary limit (POLL efb4438d).
 func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
-	if status == http.StatusUnprocessableEntity && body.read && body.quick {
-		body.said = SecondaryLimit
-	}
 	if body.read && body.topNonRate != "" && body.said == NoLimit && status == http.StatusForbidden {
 		return NoLimit
 	}
