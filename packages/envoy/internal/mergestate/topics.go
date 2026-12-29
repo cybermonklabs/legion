@@ -11,21 +11,13 @@ import (
 
 // ResolveTopics looks once for the pull requests of each topic that is due, and owes each a read.
 func (r *Reader) ResolveTopics(ctx context.Context) {
-	r.resolveTopics(ctx)
+	r.resolveTopics(ctx, false)
 }
 
-func (r *Reader) resolveTopics(ctx context.Context) time.Time {
+func (r *Reader) resolveTopics(ctx context.Context, report bool) time.Time {
 	now := r.now()
 	soon := now.Add(PassInterval)
-	next := soon
-	if r.Wake != nil {
-		next = now.Add(IdleInterval)
-	}
-	sooner := func(at time.Time) {
-		if r.Wake != nil && at.Before(next) {
-			next = at
-		}
-	}
+	var next time.Time
 	b, err := r.Bucket()
 	if err != nil {
 		return soon
@@ -35,6 +27,9 @@ func (r *Reader) resolveTopics(ctx context.Context) time.Time {
 		r.log().Warn("merge state topics not listed", slog.String("error", err.Error()))
 		return soon
 	}
+	if report || r.Wake != nil && len(topics) == 0 {
+		r.logEnumeration("topics", topics, now)
+	}
 	var resolve RepositoryResolver
 	for _, topic := range topics {
 		if !validNumber(topic.Number) || r.NewResolver == nil {
@@ -42,7 +37,7 @@ func (r *Reader) resolveTopics(ctx context.Context) time.Time {
 		}
 		if !topic.Due(r.now()) {
 			if at, ok := topic.dueAt(now); ok {
-				sooner(at)
+				next = earlierDeadline(next, at)
 			}
 			continue
 		}
@@ -72,19 +67,20 @@ func (r *Reader) resolveTopics(ctx context.Context) time.Time {
 			r.log().Warn("merge state topic not written", slog.String("error", err.Error()))
 			return soon
 		}
-		sooner(r.now().Add(wait))
+		next = earlierDeadline(next, r.now().Add(wait))
 	}
 	return next
 }
 
 func (r *Reader) resolveWhile(ctx context.Context) {
+	report := r.Wake != nil
 	for ctx.Err() == nil {
 		woken := r.woken()
-		next := r.resolveTopics(ctx)
+		next := r.resolveTopics(ctx, report)
 		if r.Wake == nil {
 			next = r.now().Add(PassInterval)
 		}
-		r.waitFor(ctx, next, woken)
+		report = r.waitFor(ctx, next, woken)
 	}
 }
 

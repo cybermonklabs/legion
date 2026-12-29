@@ -15,10 +15,6 @@ const (
 	// PassInterval is how old a listing of the records may be, and the longest wait between passes,
 	// for a reader that no write wakes.
 	PassInterval = 5 * time.Second
-	// IdleInterval is how old a listing of the records may be, and the longest wait between passes,
-	// for a reader that Wake wakes. A write owes the read, so the reader waits for the write; this
-	// bounds what a wake the bus never delivers costs, at a read of the records a minute.
-	IdleInterval = time.Minute
 	// QuerySpacing is the least time between the starts of two queries of one installation: at most
 	// 901 in any hour.
 	QuerySpacing = 4 * time.Second
@@ -45,10 +41,8 @@ type RepositoryResolver func(context.Context, PullRequest) ([]PullRequest, error
 // Installation answers the App installation that covers a repository, and ErrNoInstalledRepository
 // where none does.
 //
-// Wake answers a channel that is closed once a record is written, as bus.Client.ConnectionChanged
-// does for a connection. Only a write makes a record owe a read that the reader cannot already date,
-// so a reader with Wake waits for the write instead of listing the records every PassInterval. A nil
-// Wake keeps the reader on PassInterval.
+// Wake answers a channel closed when the bucket has new work or a watch attaches. The reader
+// also wakes at the next deadline in its records. A nil Wake keeps PassInterval for direct callers.
 type Reader struct {
 	Bucket       func() (Bucket, error)
 	GitHub       GitHub
@@ -79,7 +73,7 @@ type try struct {
 
 func (t try) failed() bool { return t.most > 0 || t.alone > 0 || !t.next.IsZero() }
 
-// Pass sends at most one query, and answers when to call it again.
+// Pass sends at most one query and returns the next deadline, or the zero time if it awaits a write.
 func (r *Reader) Pass(ctx context.Context) time.Time {
 	next, found := r.pass(ctx)
 	r.failures.count(found, r.now())
@@ -103,6 +97,9 @@ func (r *Reader) pass(ctx context.Context) (next time.Time, found health) {
 		if err != nil {
 			r.log().Warn("merge state pass could not list the records", slog.String("error", err.Error()))
 			return soon, bucketLost
+		}
+		if r.Wake != nil && (r.listed.IsZero() || len(recs) == 0) {
+			r.logEnumeration("pull requests", recs, now)
 		}
 		r.recs, r.listed = recs, now
 		r.forget()
@@ -143,16 +140,9 @@ func (r *Reader) pass(ctx context.Context) (next time.Time, found health) {
 }
 
 func (r *Reader) idle(now, rested time.Time) time.Time {
-	longest := PassInterval
-	if r.Wake != nil {
-		longest = IdleInterval
-	}
-	next := now.Add(longest)
-	if !rested.IsZero() && rested.Before(next) {
-		next = rested
-	}
+	next := rested
 	if r.Wake == nil {
-		return next
+		return earlierDeadline(next, now.Add(PassInterval))
 	}
 	for i := range r.recs {
 		rec := &r.recs[i]
@@ -166,11 +156,31 @@ func (r *Reader) idle(now, rested time.Time) time.Time {
 		} else if !at.After(now) {
 			at = now.Add(PassInterval)
 		}
-		if at.Before(next) {
-			next = at
-		}
+		next = earlierDeadline(next, at)
 	}
 	return next
+}
+
+func earlierDeadline(a, b time.Time) time.Time {
+	if a.IsZero() || b.Before(a) {
+		return b
+	}
+	return a
+}
+
+func (r *Reader) logEnumeration(kind string, recs []Record, now time.Time) {
+	due := 0
+	for i := range recs {
+		if readable(&recs[i], now) {
+			due++
+		}
+	}
+	result := "enumerated"
+	if len(recs) == 0 {
+		result = "UNKNOWN"
+	}
+	r.log().Info("merge state records enumerated", slog.String("kind", kind),
+		slog.Int("records", len(recs)), slog.Int("due", due), slog.String("result", result))
 }
 
 func (r *Reader) pick(now time.Time) (pulls []PullRequest, rested time.Time) {

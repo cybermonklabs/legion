@@ -1,6 +1,7 @@
 package mergestate
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -20,65 +21,124 @@ import (
 )
 
 type countingBucket struct {
-	*loadBucket
+	Bucket
 	counts string
 	scans  atomic.Int64
 }
 
 func (b *countingBucket) Scan(ctx context.Context, filter string, visit func(string, []byte) error) error {
-	if filter == b.counts {
+	err := b.Bucket.Scan(ctx, filter, visit)
+	if err == nil && filter == b.counts {
 		b.scans.Add(1)
 	}
-	return b.loadBucket.Scan(ctx, filter, visit)
+	return err
 }
 
 func wakeRig(t *testing.T, filter string, pulls ...PullRequest) (*runRig, *countingBucket, *Writes) {
 	t.Helper()
 	r := newRunRig(t, pulls...)
-	return r, &countingBucket{loadBucket: r.bucket, counts: filter}, &Writes{}
+	return r, &countingBucket{Bucket: r.bucket, counts: filter}, &Writes{}
 }
 
-const wakeRuns = 10 * time.Minute
-
-// A reader that Wake wakes stops listing the records on PassInterval: an hour of an idle bucket
-// costs the listings of IdleInterval, not of PassInterval.
-func TestAWokenReaderListsTheRecordsOnlyOnItsIdleInterval(t *testing.T) {
+func TestAnIdleReaderOnlyListsWhenWoken(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		wakes bool
-		most  int64
-	}{
-		{"on its PassInterval with no Wake", false, int64(wakeRuns/PassInterval) + 2},
-		{"on its IdleInterval with Wake", true, int64(wakeRuns/IdleInterval) + 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, filter := range []string{pullKeys, topicKeys} {
+		t.Run(filter, func(t *testing.T) {
 			inBubble(t, func(t *testing.T, ctx context.Context) {
-				r, bucket, writes := wakeRig(t, pullKeys)
+				r, bucket, writes := wakeRig(t, filter)
 				go r.run(ctx, 0, func(paced *Reader, _ *runGitHub) {
 					paced.Bucket = func() (Bucket, error) { return bucket, nil }
-					if tc.wakes {
-						paced.Wake = writes.Changed
-					}
+					paced.Wake = writes.Changed
 				})
-				_ = loadWait(ctx, wakeRuns)
-				least := int64(wakeRuns/IdleInterval) - 1
-				if !tc.wakes {
-					least = int64(wakeRuns/PassInterval) - 1
+				const quiet = 10 * time.Minute
+				_ = loadWait(ctx, quiet)
+				if listed := bucket.scans.Load(); listed != 1 {
+					t.Errorf("listed %d times in %s before the wake, want just the initial listing", listed, quiet)
 				}
-				if listed := bucket.scans.Load(); listed < least || listed > tc.most {
-					t.Errorf("the records were listed %d times in %s, want %d to %d", listed, wakeRuns, least, tc.most)
+				writes.Wrote()
+				_ = loadWait(ctx, quiet)
+				if listed := bucket.scans.Load(); listed != 2 {
+					t.Errorf("listed %d times after one wake, want the initial listing and one after the wake", listed)
 				}
 				if sent := r.queries(func(runQuery) bool { return true }); len(sent) != 0 {
-					t.Errorf("%d queries were sent with no record owing a read", len(sent))
+					t.Errorf("sent %d queries with no record owing a read", len(sent))
 				}
 			})
 		})
 	}
 }
 
-// The write that owes the read answers for the pace: a woken reader asks GitHub within wakeGap and
-// a pass of it, not at its IdleInterval.
+func TestMergeStateEnumerationDistinguishesEmptyFromNothingDue(t *testing.T) {
+	t.Parallel()
+	for _, count := range []int{0, 1} {
+		bucket := &loadBucket{values: map[string]memValue{}}
+		if count > 0 {
+			pull := PullRequest{Owner: "acme", Repo: "site", Number: "1"}
+			data, err := encode(Record{PullRequest: pull})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := bucket.Create(Key(pull), data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var output bytes.Buffer
+		writes := &Writes{}
+		r := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, Wake: writes.Changed,
+			Log: slog.New(slog.NewTextHandler(&output, nil))}
+		r.Pass(t.Context())
+		if !bytes.Contains(output.Bytes(), fmt.Appendf(nil, "records=%d due=0", count)) {
+			t.Errorf("enumerating %d records did not report the number listed and due: %s", count, &output)
+		}
+		if unknown := bytes.Contains(output.Bytes(), []byte("result=UNKNOWN")); unknown != (count == 0) {
+			t.Errorf("enumerating %d records reported UNKNOWN=%t: %s", count, unknown, &output)
+		}
+	}
+}
+
+func TestAnEmptyEnumerationAtADeadlineReportsUnknown(t *testing.T) {
+	t.Parallel()
+	for _, topic := range []bool{false, true} {
+		pull := PullRequest{Owner: "acme", Repo: "site", Number: "1", TopicOnly: topic}
+		now := time.Unix(1_000, 0)
+		deadline := now.Add(time.Minute)
+		data, err := encode(Record{PullRequest: pull, Owed: true, NextReadAt: ms(deadline)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bucket := &loadBucket{values: map[string]memValue{}}
+		revision, err := bucket.Create(Key(pull), data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var output bytes.Buffer
+		writes := &Writes{}
+		r := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, Wake: writes.Changed,
+			Now: func() time.Time { return now }, Log: slog.New(slog.NewTextHandler(&output, nil)),
+			NewResolver: func() RepositoryResolver {
+				t.Fatal("the reader tried to resolve a record before its deadline or after deletion")
+				return nil
+			}}
+		next := func() time.Time { return r.Pass(t.Context()) }
+		if topic {
+			next = func() time.Time { return r.resolveTopics(t.Context(), false) }
+		}
+		if got := next(); !got.Equal(deadline) {
+			t.Fatalf("topic=%t: scheduled %s, want %s", topic, got, deadline)
+		}
+		if err := bucket.Delete(Key(pull), revision); err != nil {
+			t.Fatal(err)
+		}
+		output.Reset()
+		now = deadline
+		next()
+		if !bytes.Contains(output.Bytes(), []byte("records=0 due=0 result=UNKNOWN")) {
+			t.Errorf("topic=%t: empty deadline enumeration did not report UNKNOWN: %s", topic, &output)
+		}
+	}
+}
+
+// A write that owes a read wakes the reader within a pass of the write.
 func TestAWriteWakesTheReaderAtOnce(t *testing.T) {
 	t.Parallel()
 	inBubble(t, func(t *testing.T, ctx context.Context) {
@@ -99,7 +159,7 @@ func TestAWriteWakesTheReaderAtOnce(t *testing.T) {
 		}
 		asked := r.queries(func(runQuery) bool { return true })
 		if len(asked) == 0 {
-			t.Fatalf("the write woke no query in %s; the reader waits for its IdleInterval of %s", wakeGap+PassInterval, IdleInterval)
+			t.Fatalf("the write woke no query in %s", wakeGap+PassInterval)
 		}
 		if late := asked[0].start - quiet; late > wakeGap+PassInterval {
 			t.Errorf("the first query came %s after the write, want no more than %s", late, wakeGap+PassInterval)
@@ -146,9 +206,7 @@ func TestAWriteAtTheDeadlineWakesTheReaderWithNoGap(t *testing.T) {
 	})
 }
 
-// A wake nobody delivers costs IdleInterval, not a stall: the reader lists the records again and
-// finds the record that was written while it waited.
-func TestAReaderWhoseWakeIsLostStillReadsWithinItsIdleInterval(t *testing.T) {
+func TestAReaderWhoseWakeIsLostStillReadsWhenTheWatchReattaches(t *testing.T) {
 	t.Parallel()
 	inBubble(t, func(t *testing.T, ctx context.Context) {
 		pull := PullRequest{Owner: "acme", Repo: "site", Number: "1"}
@@ -162,17 +220,81 @@ func TestAReaderWhoseWakeIsLostStillReadsWithinItsIdleInterval(t *testing.T) {
 			return
 		}
 		r.owe(pull)
-		if loadWait(ctx, IdleInterval+PassInterval) != nil {
+		_ = loadWait(ctx, 10*time.Minute)
+		if asked := r.queries(func(runQuery) bool { return true }); len(asked) != 0 {
+			t.Fatalf("the reader polled records with the watch detached: %d queries", len(asked))
+		}
+		writes.Wrote()
+		if loadWait(ctx, wakeGap+PassInterval) != nil {
 			return
 		}
 		if asked := r.queries(func(runQuery) bool { return true }); len(asked) == 0 {
-			t.Fatalf("a write with no wake was never read; the reader stalls")
+			t.Fatal("the reader did not recover the owed read when the watch reattached")
 		}
 	})
 }
 
-// A record that falls due by the clock alone, after an unknown answer, is read at its own time and
-// not at the reader's IdleInterval, because no write says when that moment comes.
+func TestTheHeldReaderStopsAtTheGitHubFailureDeadline(t *testing.T) {
+	t.Parallel()
+	inBubble(t, func(t *testing.T, ctx context.Context) {
+		pull := PullRequest{Owner: "acme", Repo: "site", Number: "1"}
+		r, bucket, writes := wakeRig(t, pullKeys, pull)
+		go r.run(ctx, 0, func(reader *Reader, github *runGitHub) {
+			reader.Bucket = func() (Bucket, error) { return bucket, nil }
+			reader.Wake = writes.Changed
+			github.answer = func([]PullRequest) (Read, error) { return Read{}, errors.New("GitHub 502") }
+		})
+		const deadline = QueryTimeout + brokenLongest
+		_ = loadWait(ctx, deadline+time.Second)
+		calls := r.queries(func(runQuery) bool { return true })
+		if len(calls) != 4 {
+			t.Fatalf("the fixture made %d failed requests before the recheck deadline, want 4", len(calls))
+		}
+		ended := r.noted(&r.ended)
+		if len(ended) != 1 || ended[0].start != deadline {
+			t.Fatalf("the failed holder released at %v, want one release at %s", ended, deadline)
+		}
+	})
+}
+
+func TestRenewedInterestWakesAnOwedReadWithAnExpiredClaim(t *testing.T) {
+	t.Parallel()
+	inBubble(t, func(t *testing.T, ctx context.Context) {
+		pull := PullRequest{Owner: "acme", Repo: "site", Number: "1"}
+		r, bucket, writes := wakeRig(t, pullKeys, pull)
+		r.bucket.writes = writes
+		if _, _, err := update(bucket, pull, false, func(rec *Record) error {
+			rec.InterestUntil = ms(time.Now().Add(10 * time.Second))
+			rec.Take(time.Now())
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		go r.run(ctx, 0, func(reader *Reader, github *runGitHub) {
+			reader.Bucket = func() (Bucket, error) { return bucket, nil }
+			reader.Wake = writes.Changed
+			github.answer = func(pulls []PullRequest) (Read, error) {
+				return readEach(pulls, Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: Mergeable}), nil
+			}
+		})
+		_ = loadWait(ctx, time.Minute)
+		if asked := r.queries(func(runQuery) bool { return true }); len(asked) != 0 {
+			t.Fatalf("the expired subscription produced %d queries", len(asked))
+		}
+		if _, _, err := update(bucket, pull, false, func(rec *Record) error {
+			rec.InterestUntil = ms(time.Now().Add(time.Minute))
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_ = loadWait(ctx, wakeGap+time.Second)
+		if asked := r.queries(func(runQuery) bool { return true }); len(asked) != 1 || !asked[0].names(pull) {
+			t.Fatalf("renewed interest left the owed read behind its expired claim: %v", asked)
+		}
+	})
+}
+
+// An unknown answer is read again when it falls due without another write.
 func TestAWokenReaderKeepsTheLadderOfAnUnknownAnswer(t *testing.T) {
 	t.Parallel()
 	inBubble(t, func(t *testing.T, ctx context.Context) {
@@ -206,7 +328,7 @@ func TestAWriteThatOwesNoReadWakesNobody(t *testing.T) {
 		wakes bool
 	}{
 		{"a record that owes a read", owed, true},
-		{"a record a reader has claimed", Record{PullRequest: pull, Owed: true, Claim: &Claim{Until: 1}}, false},
+		{"a record a reader still holds", Record{PullRequest: pull, Owed: true, Claim: &Claim{Until: ms(time.Now().Add(time.Hour))}}, false},
 		{"a closed record", Record{PullRequest: pull, Owed: true, Closed: true}, false},
 		{"a resolved topic", Record{PullRequest: pull, Owed: true, Resolved: true}, false},
 		{"a record that owes nothing", Record{PullRequest: pull}, false},
@@ -367,20 +489,32 @@ func (g *wakeGitHub) queries() []PullRequest {
 	return slices.Clone(g.asked)
 }
 
-// The whole path, over a real NATS bucket: a pull_request webhook reaches the listener, the listener
-// writes the record, the watch of the bucket wakes the reader, and the reader asks GitHub. The
-// reader's own interval is an hour here, so only the write can have woken it.
 func TestAWebhookWakesTheReaderThroughTheBucket(t *testing.T) {
 	ctx := testwait.Context(t)
 	client := bustest.HeldClient(t, testnats.URL(t))
 	if err := Open(ctx, client, 1); err != nil {
 		t.Fatalf("open the merge-state bucket: %v", err)
 	}
-	bucket := &Bound{Client: client, Log: slog.New(slog.DiscardHandler)}
+	log := slog.New(slog.DiscardHandler)
+	bucket := &countingBucket{Bucket: &Bound{Client: client, Log: log}, counts: pullKeys}
 	writes := &Writes{}
-	watching, stopWatch := context.WithCancel(ctx)
-	defer stopWatch()
-	go WatchWrites(watching, client, slog.New(slog.DiscardHandler), writes.Wrote)
+	startWatch := func() func() {
+		watching, stop := context.WithCancel(ctx)
+		attached, ended := writes.Changed(), make(chan struct{})
+		stopWatch := sync.OnceFunc(func() { stop(); <-ended })
+		t.Cleanup(stopWatch)
+		go func() {
+			defer close(ended)
+			WatchWrites(watching, client, log, writes.Wrote)
+		}()
+		select {
+		case <-attached:
+		case <-ctx.Done():
+			t.Fatal("the NATS write watch did not attach")
+		}
+		return stopWatch
+	}
+	stopWatch := startWatch()
 	github := &wakeGitHub{answer: Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: Mergeable}}
 	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Installation: byOwner,
 		Log: slog.New(slog.DiscardHandler), Wake: writes.Changed}
@@ -394,22 +528,102 @@ func TestAWebhookWakesTheReaderThroughTheBucket(t *testing.T) {
 		reader.Run(reading, func(context.Context) (Hold, error) { return wakeHold{lost: make(chan struct{})}, nil })
 	}()
 	defer func() { stopReading(); <-done }()
-	testwait.Until(t, "the reader to take the hold and finish its first pass", func() (string, bool) {
-		return "no query yet", len(github.queries()) == 0
+	testwait.Until(t, "the reader's first completed enumeration", func() (int64, bool) {
+		scans := bucket.scans.Load()
+		return scans, scans > 0
 	})
+	if asked := github.queries(); len(asked) != 0 {
+		t.Fatalf("the reader asked GitHub before anything was owed: %v", asked)
+	}
 	if err := listener.Observe(ctx, "pull_request", pullRequestBody("synchronize", "open", "main")); err != nil {
 		t.Fatalf("observe the pull_request webhook: %v", err)
 	}
-	testwait.Until(t, "the write of the webhook to wake a query of GitHub", func() (string, bool) {
-		asked := github.queries()
-		return fmt.Sprintf("%d pull requests asked", len(asked)), slices.Contains(asked, testPR)
-	})
-	rec, err := readOne(bucket, testPR)
-	if err != nil {
-		t.Fatalf("read the record the query answered: %v", err)
+	waitForAnswer := func(count uint64) {
+		rec := testwait.Until(t, "the reader to discharge the owed read", func() (Record, bool) {
+			record, err := readOne(bucket, testPR)
+			return record, err == nil && record.OwedSeq == count && !record.Owed
+		})
+		if asked := github.queries(); uint64(len(asked)) != count || !slices.Contains(asked, testPR) {
+			t.Fatalf("record %s had %d answered reads, but GitHub saw %v", Key(rec.PullRequest), count, asked)
+		}
 	}
-	if rec.Owed {
-		t.Errorf("the record still owes a read after GitHub answered it: %+v", rec)
+	waitForAnswer(1)
+
+	stopWatch()
+	if err := listener.Observe(ctx, "push", map[string]any{
+		"ref":        "refs/heads/main",
+		"repository": map[string]any{"name": testPR.Repo, "owner": map[string]any{"login": testPR.Owner}},
+	}); err != nil {
+		t.Fatalf("observe the base push while the watch is detached: %v", err)
+	}
+	if rec, err := readOne(bucket, testPR); err != nil || !rec.Owed || rec.OwedSeq != 2 {
+		t.Fatalf("missed delivery must leave its owed read in NATS: %+v, %v", rec, err)
+	}
+	startWatch()
+	waitForAnswer(2)
+}
+
+func TestTheWriteWatchRecoversItsLastDroppedDelivery(t *testing.T) {
+	url := testnats.URL(t)
+	writer := bustest.HeldClient(t, url)
+	proxy := testnats.StartProxy(t, url)
+	client := bustest.HeldClient(t, proxy.URL())
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if err := Open(ctx, writer, 1); err != nil {
+		t.Fatal(err)
+	}
+	writes := &Writes{}
+	log := slog.New(slog.DiscardHandler)
+	attached := writes.Changed()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		WatchWrites(ctx, client, log, writes.Wrote)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	wait := func(forWhat string, ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %s", forWhat)
+		}
+	}
+	wait("watch attachment", attached)
+	bucket := &Bound{Client: writer, Log: log}
+	listener := &Listener{Bucket: bucket, Subscribers: staticSubscribers{testPR: {"s1"}}, Log: log}
+	write := func() {
+		t.Helper()
+		if err := listener.Observe(ctx, "pull_request", pullRequestBody("synchronize", "open", "main")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := writes.Changed()
+	write()
+	wait("the first write", first)
+
+	conn := client.Connection()
+	held := proxy.WithholdDelivery("", `"owed_seq":2`)
+	defer held.Drop()
+	second := writes.Changed()
+	write()
+	wait("the proxy to withhold the final write", held.Held())
+	if held.Count() != 1 {
+		t.Fatalf("the proxy withheld %d deliveries, want one", held.Count())
+	}
+	select {
+	case <-second:
+		t.Fatal("the withheld delivery already woke the reader")
+	default:
+	}
+	held.Drop()
+	wait("the ordered consumer to replay the dropped write", second)
+	if client.Connection() != conn || !conn.IsConnected() {
+		t.Fatal("the connection changed during the replay")
 	}
 }
 

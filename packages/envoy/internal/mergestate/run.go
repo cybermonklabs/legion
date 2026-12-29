@@ -113,7 +113,11 @@ func (r *Reader) runHeld(ctx context.Context, hold Hold) (reason string) {
 	topics.Go(func() { r.resolveWhile(held) })
 	for held.Err() == nil && !r.failures.tooMany(r.now()) {
 		woken := r.woken()
-		if r.waitFor(held, r.Pass(held), woken) {
+		next := r.Pass(held)
+		if !r.failures.since.IsZero() {
+			next = earlierDeadline(next, r.failures.since.Add(brokenLongest))
+		}
+		if r.waitFor(held, next, woken) {
 			r.listed = time.Time{}
 		}
 	}
@@ -134,12 +138,16 @@ func (r *Reader) woken() <-chan struct{} {
 }
 
 func (r *Reader) waitFor(ctx context.Context, next time.Time, woken <-chan struct{}) bool {
-	timer := time.NewTimer(next.Sub(r.now()))
-	defer timer.Stop()
+	var deadline <-chan time.Time
+	if !next.IsZero() {
+		timer := time.NewTimer(next.Sub(r.now()))
+		defer timer.Stop()
+		deadline = timer.C
+	}
 	select {
 	case <-ctx.Done():
 		return false
-	case <-timer.C:
+	case <-deadline:
 		select {
 		case <-woken:
 			return true
@@ -147,7 +155,11 @@ func (r *Reader) waitFor(ctx context.Context, next time.Time, woken <-chan struc
 			return false
 		}
 	case <-woken:
-		pause(ctx, min(wakeGap, next.Sub(r.now())))
+		gap := wakeGap
+		if !next.IsZero() {
+			gap = min(gap, next.Sub(r.now()))
+		}
+		pause(ctx, gap)
 		return true
 	}
 }
