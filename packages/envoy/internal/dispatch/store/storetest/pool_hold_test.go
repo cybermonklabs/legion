@@ -51,6 +51,13 @@ func (s stopsOnFatal) Fatal(args ...any) {
 	runtime.Goexit()
 }
 
+type endsAt struct {
+	stopsOnFatal
+	deadline time.Time
+}
+
+func (e endsAt) Deadline() (time.Time, bool) { return e.deadline, true }
+
 func fatalOf(t *testing.T, call func(t testing.TB)) string {
 	failed := make(chan string, 1)
 	done := make(chan struct{})
@@ -163,6 +170,8 @@ const poolHeldChildEnv = "STORETEST_POOL_HELD_CHILD"
 
 const poolHeldChildTimeout = 35 * time.Second
 
+const poolHeldWait = 3 * time.Second
+
 func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld(t *testing.T) {
 	if os.Getenv(poolHeldChildEnv) != "" {
 		t.Skip("this is the child's binary")
@@ -232,12 +241,13 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldC
 		t.Skipf("%d of the admin pool's %d connections timed out on their connect, bounded by the connect end %s from now: this machine is too slow for the row to say anything: %s", len(timedOut), slots, time.Until(end).Round(time.Millisecond), strings.Join(timedOut, "; "))
 	}
 
+	end = time.Now().Add(poolHeldWait)
 	failure := make(chan string, 1)
 	done := make(chan struct{})
 	began := time.Now()
 	go func() {
 		defer close(done)
-		Empty(stopsOnFatal{T: t, failed: failure, returned: done})
+		Empty(endsAt{stopsOnFatal{T: t, failed: failure, returned: done}, end.Add(testwait.Margin())})
 	}()
 	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin() / 2)))
 	defer giveUp.Stop()

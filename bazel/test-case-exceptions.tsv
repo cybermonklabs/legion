@@ -23574,7 +23574,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store/storetest/hubtest:hubtest_test	go	["TestDropHoldsTheListenerHubsRedialUntilItsRelease"]	300	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestABuiltFromTemplate1StartsEmptyAndTheBuiltsThatCopyItShareOneBuild"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate"]	1800	-
-//packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestCopyOfCopiesOnlyATestsDatabaseOfThisServer"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestEditedDatabaseSessionCheck"]	1800	-
