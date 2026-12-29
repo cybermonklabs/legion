@@ -92,7 +92,6 @@ func ParseSessionExpiryBudget(value string) (SessionExpiryBudget, error) {
 		if length < 0 {
 			return SessionExpiryBudget{}, fmt.Errorf("the term %q is %s, and no term is negative", key, length)
 		}
-		// No term is longer than the bound, so the six summed below stay far inside a Duration.
 		if length > budgetBound {
 			return SessionExpiryBudget{}, fmt.Errorf("the term %q is %s, past the %s from the ending commit to the closed socket", key, length, budgetBound)
 		}
