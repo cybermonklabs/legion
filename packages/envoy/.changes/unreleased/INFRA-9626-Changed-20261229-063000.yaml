@@ -23,7 +23,8 @@ body: |-
   listener sends what it still keeps before it closes its NATS connection, inside the time it had.
   A publish or a send that reaches a listener at the end of its stop is answered 503, and nothing of
   it is stored. A listener that ends itself, because a start fails or the session consumer names were
-  converted, names and counts the reports it still keeps before it exits.
+  converted, or that `SIGTERM` or `SIGINT` stops while it still starts, names and counts the
+  reports it still keeps before it exits.
 time: 2026-12-29T06:30:00Z
 custom:
   Issue: INFRA-9626
