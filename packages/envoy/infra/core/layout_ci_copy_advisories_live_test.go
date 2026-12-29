@@ -23,7 +23,7 @@ const (
 	ciCopyLifecycles      = 16
 )
 
-// At each step the webhook listener host receives both advisories from the stream's holder.
+// The webhook listener host receives both advisories from the stream's holder.
 // A fixed batch lets the test check the crossing even if the stream sender exits before
 // emitting some deletes. It requires a complete crossing and reports lifecycles where
 // neither observer recorded a delete.
@@ -32,10 +32,7 @@ func TestTheWebhookListenerHostSeesTheCICopyStreamsAdvisories(t *testing.T) {
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
-			holder := map[natslayout.Step]string{
-				natslayout.StepFirstHold:   natslayout.JetStreamAccount,
-				natslayout.StepContainment: natslayout.StoreAccount,
-			}[step]
+			holder := natslayout.StoreAccount
 			sides, added := storeSides(t, natsLayout(t, step), topology.CICopiesStream)
 			admin := sides[topology.CICopiesStream]
 			tap := &rigStatic{

@@ -401,7 +401,7 @@ const (
 )
 
 // Another bucket's watcher keeps its flow control: with js_ack_fc_v2 off, as production runs, since
-// the hub's render sets no feature flag, on the first hold's render a watcher of KV_envoy_interests
+// the hub's render sets no feature flag, on the containment render a watcher of KV_envoy_interests
 // under the rendered listener grant, in CLIENTS, receives every value past the flow-control window,
 // its connection told of no permissions violation, and its reply to the flow control crosses into
 // the account that holds the bucket through CLIENTS' import; its grant holds neither context-bucket
@@ -414,13 +414,13 @@ func TestAnotherBucketsWatcherKeepsItsFlowControl(t *testing.T) {
 	for _, row := range flagRows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := newRigHub(t, natslayout.StepFirstHold)
+			h := newRigHub(t, natslayout.StepContainment)
 			l := h.layout(t, nil)
 			holder := holderOf(t, l, kvStream(bus.InterestBucket))
 			store := &rigStatic{name: "layout-admin-" + strings.ToLower(holder), account: holder, grant: adminGrant}
 			observer := &rigStatic{name: "fixture-interests-flow-control-observer", account: holder,
 				grant: natsgrant.Permissions{Publish: []string{"layout.none"}, Subscribe: []string{"$JS.FC.>"}}}
-			s := startRigServer(t, "layout-first-hold-watcher-"+row.name, flowControlFlag(row.on), withStatic(t, h.text(t, l), store, observer))
+			s := startRigServer(t, "layout-containment-watcher-"+row.name, flowControlFlag(row.on), withStatic(t, h.text(t, l), store, observer))
 
 			i := slices.IndexFunc(h.auth.Users, func(u core.User) bool { return u.Name == rigListener })
 			require.GreaterOrEqual(t, i, 0)

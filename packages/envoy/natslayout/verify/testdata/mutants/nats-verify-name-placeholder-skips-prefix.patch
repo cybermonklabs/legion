@@ -1,7 +1,6 @@
 # nats-verify-name-placeholder-skips-prefix: the check of a layout's names leaves out a stream import's prefix.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/catchup-session-stream-under-a-placeholder-prefix
-# must fail: TestTheVerifierRefuses/catchup-session-stream-under-a-placeholder-prefix-at-containment
 # must fail: TestAPlaceholderInAnyNameOfALayoutIsRefused
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
