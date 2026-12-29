@@ -35,6 +35,7 @@ func (s *server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 		slot := &workflow.Tasks[i]
 		attempt := workflow.TaskResultAttempt(slot)
 		inclusion, _, known := workflow.ReportMergeInclusion(attempt)
+		// GitHub can compare named refs. Delivery evidence requires literal commit IDs.
 		if slot.Cancelled || !inclusion.CanCompare() || known || sought[inclusion] {
 			continue
 		}

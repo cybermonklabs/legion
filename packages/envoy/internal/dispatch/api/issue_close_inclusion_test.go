@@ -140,6 +140,20 @@ func TestAVerifiedCloseAcceptsAnEarlierCommitOfTheMergedPullRequest(t *testing.T
 	rig.requireCompares(t, 1)
 }
 
+func TestAHeadThatIsNotAGitHubCommitIsNotComparedForClose(t *testing.T) {
+	t.Parallel()
+	rig := newInclusionCloseRigWithCompare(t, func(_, _ string) (int, string) {
+		return http.StatusOK, "behind"
+	})
+	attempt := rig.setupReport(t, closeRepo, "main~1", nearHeadCommit, mergeCommit, inclusionPull)
+	response := rig.requestClose(t)
+	if got := rig.compares.Load(); got != 0 {
+		t.Errorf("compared a stored revision that is not a commit: %d GitHub calls", got)
+	}
+	wantCloseRefused(t, response, apicode.CloseDeliveryMissing, inclusionTask)
+	rig.requireDelivered(t, attempt, false)
+}
+
 func TestAVerifiedCloseWaitsForTheReportedCommitsInclusion(t *testing.T) {
 	t.Parallel()
 	rig := newInclusionCloseRig(t)
