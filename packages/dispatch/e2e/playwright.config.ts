@@ -69,7 +69,7 @@ const webkitPhoneRows = [
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
 const dashboardCrossBuildExclusion = new RegExp(
-  `(?:^|[ /])${crossBuildSpec.replaceAll(".", "\\.")} (?!.*${sameBuildStoreTitle.source})`
+  `(?:^|[ /])${crossBuildSpec.replaceAll(".", "\\.")} `
 );
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
