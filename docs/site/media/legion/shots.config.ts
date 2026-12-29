@@ -14,12 +14,10 @@ import {
   handOver,
   linkPullRequest,
   markRequirements,
-  PHASE_STATUSES,
   postDailyReport,
   requestSpecApproval,
   SAVED_CART,
   seedProject,
-  setStatus,
   statusOf,
   type Tracked,
   writeDesign,
@@ -150,7 +148,7 @@ const legion: ShotSet<LegionJourney> = {
     },
     {
       id: "status-events",
-      alt: "The issue after the phases ran: Retro in its header, and its Activity tab newest first: the Legion daemon's status updates, the architect's acceptance, one update from the implementer, and alice's approval of the spec.",
+      alt: "The issue after the phases ran: Retro in its header, and its Activity tab newest first: the Legion daemon's status update, the architect's acceptance, one update from the implementer, and alice's approval of the spec.",
       route: activity,
       viewport: "desktop",
       theme: "light",
@@ -158,7 +156,6 @@ const legion: ShotSet<LegionJourney> = {
         if (journey.approval === undefined) throw new Error("the spec approval was not requested");
         await approve(journey.approval);
         await linkPullRequest(journey, SAVED_CART);
-        for (const status of PHASE_STATUSES) await setStatus(journey, status);
         await accept(journey, SAVED_CART);
       },
       ready: async (page) => {
