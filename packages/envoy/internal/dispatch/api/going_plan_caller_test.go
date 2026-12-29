@@ -371,13 +371,9 @@ func TestCommandBarWritesNothingForAnApproverWhoseSignInEnded(t *testing.T) {
 				from going_runs r where r.id = $1::uuid`, strings.TrimPrefix(path, commandBarRuns+"/")).Scan(&state, &reason, &row, &landings); err != nil {
 				t.Fatal(err)
 			}
-			wantState, wantReason := "failed", agentwire.CodeWriteNotApproved
-			if tc.browser {
-				wantState, wantReason = "stopped", goingGrantSessionEnded
-			}
-			if state != wantState || !strings.HasPrefix(reason, wantReason) || row != "approved" || landings != 0 {
-				t.Fatalf("the run is %s %q, its change %s with %d landings; want it %s %s, the change unwritten",
-					state, reason, row, landings, wantState, wantReason)
+			if state != "stopped" || reason != goingGrantSessionEnded || row != "approved" || landings != 0 {
+				t.Fatalf("the run is %s %q, its change %s with %d landings; want it stopped %s, since the approval moved the run "+
+					"to the sign-in that ended, and the change unwritten", state, reason, row, landings, goingGrantSessionEnded)
 			}
 			if told := answers(); slices.Contains(told, "503 "+apicode.SigninUnavailable.Name()) {
 				t.Fatalf("the route answered %q; an ended sign-in is no sign-in that could not be confirmed", told)

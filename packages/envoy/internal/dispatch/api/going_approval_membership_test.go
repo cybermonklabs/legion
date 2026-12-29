@@ -512,11 +512,11 @@ func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 					from going_runs r join going_run_grants g on g.run_id = r.id where r.id = $1`, id).
 					Scan(&state, &lease, &kind, &login, &tokenID)
 				if err != nil {
-					t.Fatalf("read run and its original grant: %v", err)
+					t.Fatalf("read run and its grant: %v", err)
 				}
-				if state != wantState || lease != wantLease || kind != "token" || login != commandWitnessAlice || tokenID != token.ID {
-					t.Fatalf("run state=%q (want %q), lease matches=%t, grant=%q, owner=%q, original token matches=%t",
-						state, wantState, lease == wantLease, kind, login, tokenID == token.ID)
+				if state != wantState || lease != wantLease || kind != goingGrantSignIn || login != commandWitnessAlice || tokenID != "" {
+					t.Fatalf("run state=%q (want %q), lease matches=%t, grant=%q, owner=%q, token=%q; want the approver's sign-in",
+						state, wantState, lease == wantLease, kind, login, tokenID)
 				}
 			}
 			claimRow := func() agentwire.CallRequest {

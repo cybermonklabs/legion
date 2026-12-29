@@ -72,6 +72,7 @@ func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, erro
 	ctx, cancel := context.WithCancel(context.WithoutCancel(s.lifetime))
 	a := &AgentListener{s: s, dir: dir, listener: listener, secret: secret, ctx: ctx,
 		cancel: cancel, closed: make(chan struct{}), slots: make(chan struct{}, goingCallSlots)}
+	s.agentSockets.Add(1)
 	go a.accept()
 	return a, nil
 }
@@ -115,6 +116,7 @@ func (a *AgentListener) Close(c clock.Clock, by time.Time) {
 
 func (a *AgentListener) accept() {
 	defer close(a.closed)
+	defer a.s.agentSockets.Add(-1)
 	defer os.Remove(a.dir)
 	defer a.wg.Wait()
 	for {

@@ -172,6 +172,23 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	return written, nil
 }
 
+// MoveGrant makes grant the credential reference the run acts with from now on, in place of the
+// one that started it: the person's approval of its plan, from another sign-in of theirs, moves it.
+func MoveGrant(ctx context.Context, tx pgx.Tx, id string, grant Grant) error {
+	tag, err := tx.Exec(ctx, `
+		update going_run_grants
+		set kind = $2, login = $3, generation = $4, expires_at = $5, token_id = $6::uuid, granted_at = now()
+		where run_id = $1::uuid and login = $3
+	`, id, grant.Kind, grant.Login, grant.Generation, grant.Expires, grant.Token)
+	if err != nil {
+		return fmt.Errorf("move the run's grant: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("move the run's grant: the run holds no grant of that person")
+	}
+	return nil
+}
+
 // Read returns a run only to its owner, while its conversation is still in the retention window.
 func Read(ctx context.Context, q store.Queryer, id, login string) (Run, error) {
 	return scanRun(q.QueryRow(ctx, `select `+runColumns+` from going_runs r where `+visibleRun, id, login, kept.Seconds()))

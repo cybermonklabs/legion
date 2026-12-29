@@ -44,6 +44,10 @@ func (s *server) plansChanges() bool {
 	return s.deps.Decider != nil && s.deps.ChangeWriter != nil
 }
 
+func (s *server) worksRuns() bool {
+	return s.plansChanges() || s.agentSockets.Load() > 0
+}
+
 func (s *server) runChangePlanner(ctx context.Context) {
 	if s.plansChanges() {
 		s.changePlanner(ctx).planChanges(ctx)
