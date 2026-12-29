@@ -1657,10 +1657,11 @@ func runNativeAdmissionOutboxFence(t *testing.T, grantFirst, personFence bool) {
 		return state
 	}
 	if personFence {
-		state := testwait.Until(t, "the person's comment to invalidate the original reservation", func() (admissionState, bool) {
-			state := readAdmissionState()
-			return state, countStarts() != 0 || state.reservationID != "" && state.reservationID != original.reservation
-		}, testwait.Span(taskCutoverObservation))
+		var state admissionState
+		testwait.WithinPolling(t, taskCutoverObservation, testwait.Poll, "the person's comment to invalidate the original reservation", func() bool {
+			state = readAdmissionState()
+			return countStarts() != 0 || state.reservationID != "" && state.reservationID != original.reservation
+		})
 		current, err := client.IssueRow(ctx, issue)
 		if state.reservationID == "" || state.reservationID == original.reservation || state.reservationRevision != reading.LastSeq+2 ||
 			state.admittedAt != nil || countStarts() != 0 || err != nil || current.Status != "in_progress" || current.LastSeq != reading.LastSeq+2 {
