@@ -76,6 +76,8 @@ export interface StoredList {
   /** @internal The entry's own number in the log. */
   log_seq: bigint;
   readonly write_id: string;
+  /** @internal The write id of the entry on which this one was written, absent if there was none. */
+  readonly write_before?: string;
   readonly writtenLog: string;
   /** @internal The records whose copy this is. Under another identity the same running number can be another list. */
   readonly writtenRecords: string;
@@ -124,7 +126,6 @@ export interface LogStore {
   /** @internal `through` is the log's last number when it came back under this identity. */
   recovery?: { readonly before: string; readonly at: number; readonly through: bigint };
   lists: Map<string, StoredList>;
-  messages: Map<string, Message>;
   entries: LogEntry[];
 }
 export interface SessionRecord {
@@ -164,11 +165,16 @@ export interface MailboxStore {
   entries: Map<string, Entry[]>;
   recovery?: { readonly before: string; readonly through: bigint; readonly at: number };
 }
+export interface FanoutRow extends StoredList {
+  /** @internal The log had lost the list on which this one was written. The gap goes in before the first copy. */
+  isGapDue: boolean;
+}
+
 /** @internal What fan-out has read of the log: how far, and for each session the list by which it copies. */
 export interface FanoutStore {
   id: string;
   place: { readonly log_id: string; readonly log_seq: bigint };
-  rows: Map<string, StoredList>;
+  rows: Map<string, FanoutRow>;
 }
 export interface Moment {
   readonly log: LogStore;

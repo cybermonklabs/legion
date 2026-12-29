@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bench, openLost, SESSION, TRY_AGAIN } from "../../test/native/session-mail/bench";
+import { A, B, bench, HOUR, openLost, SESSION, TRY_AGAIN } from "../../test/native/session-mail/bench";
 
 /** @internal A session whose mailboxes were lost `losses` times, each loss told in a gap of its own mailbox. */
 async function afterLosses(losses: number, before = 0) {
@@ -104,4 +104,43 @@ test("a loss that a receipt finds takes no name of a gap that the receipt ends",
   expect(others).toEqual([]);
   expect(again).toMatchObject({ last_lost: 1n });
   expect(again?.since).not.toBe(gaps[0]?.since);
+});
+
+test("a lost list that joins an open gap takes no name of one that the same receipt ends", async () => {
+  const { service, program } = bench();
+  const base = await program.signIn();
+  const { log, records } = service.moment();
+  await program.stored({ start: false, base, add: [B] });
+  service.holdFanout(true);
+  const [ended, open] = [-1, 10].map((ms) =>
+    service.noteGap(SESSION, { ...openLost(ms), kind: "lost" })
+  );
+  if (ended === undefined || open === undefined) throw new Error("no gaps");
+  const { sessions } = service.moment().records;
+  service.restore({ log, records: { ...records, sessions } });
+  await program.receipt({ gaps: [ended] });
+  const gaps = service.gaps(SESSION);
+  expect(gaps).toEqual([{ ...open, since: ended.since - 1 }]);
+  await program.receipt({ gaps: [ended] });
+  expect(service.gaps(SESSION)).toEqual(gaps);
+});
+
+test.each([
+  ["whose gap cannot be noted", { start: false, base: { log_id: "log-1", list_seq: 1n }, add: [B] }],
+  ["whose start is far too high", { base: { log_id: "log-1", list_seq: 2_000_000n } }],
+] as const)("a list %s stores nothing, the time of the last writing and its presence included", async (_name, change) => {
+  const { service, program, pass } = bench();
+  service.topic(B, { later: 30_000 });
+  await program.list();
+  await program.stored({ whole: true, add: [A, B] });
+  await program.receipt({ gaps: service.gaps(SESSION) });
+  await pass(30_000);
+  service.topic(B);
+  service.settings.canNoteGaps = false;
+  const before = [service.moment(), service.presences(SESSION)];
+  expect(await program.list(change)).toEqual(TRY_AGAIN);
+  expect([service.moment(), service.presences(SESSION)]).toEqual(before);
+  service.settings.canNoteGaps = true;
+  await pass(72 * HOUR - 20_000);
+  expect(await program.known()).toMatchObject({ list_seq: null, gaps: true });
 });

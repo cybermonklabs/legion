@@ -16,6 +16,7 @@ import type { Ledger } from "./ledger";
 import { Lists } from "./lists";
 import { Mailbox } from "./mailbox";
 import type { Call, Connection, Verb } from "./types";
+import type { ServiceView } from "./view";
 import { readable, scopeOf } from "./wire";
 
 export class Calls {
@@ -69,12 +70,14 @@ export class Calls {
 
   #list(call: Call, connection: Connection, request_id: string): string {
     const { session, context, rights } = connection;
-    let request = readable(decodeSessionListRequest, call.request.body);
+    const request = readable(decodeSessionListRequest, call.request.body);
     const fail = (code: SessionCallRefusal) => this.refusal("list", request_id, code);
     if (request === undefined) return fail({ code: "bad_request" });
+    const unavailable = () => fail({ code: "unavailable", retry_after_ms: 1_000 });
+    if (!this.ledger.isPlaced()) return unavailable();
     if ("end" in request) {
-      if (!this.ledger.settle(session) || this.ledger.view(session).isLacking)
-        return fail({ code: "unavailable", retry_after_ms: 1_000 });
+      if (!this.ledger.discover(session) || this.ledger.view(session).isLacking)
+        return unavailable();
       const current = this.ledger.current(session);
       if (
         current !== undefined &&
@@ -82,37 +85,33 @@ export class Calls {
         current.list.list_id === request.list_id &&
         this.ledger.write(session, { ...current.list, topics: [] }, current, true) === undefined
       )
-        return fail({ code: "unavailable", retry_after_ms: 1_000 });
+        return unavailable();
+      this.ledger.refresh(session);
       return encodeSessionListAnswer({ request_id, result: { status: "ended" } });
     }
     const base = this.ledger.base(session, request.base);
-    const implausible = request.base?.log_id === this.ledger.state.log.id && base === null;
-    request = { ...request, base };
-    if (request.start) {
-      if (request.presence?.session_id !== session) return fail({ code: "bad_request" });
-      if (!this.ledger.state.settings.canWritePresence)
-        return fail({ code: "unavailable", retry_after_ms: 1_000 });
-      this.ledger.presences(session).set(request.presence.client_instance_id, {
-        presence: request.presence,
-        at: this.ledger.clock.now(),
-      });
-    }
-    if (!this.ledger.settle(session, { base: request.base ?? undefined }))
-      return fail({ code: "unavailable", retry_after_ms: 1_000 });
-    if (
-      request.start &&
-      !request.whole &&
-      implausible &&
-      !this.ledger.record(session).gaps.some((gap) => gap.kind === "lost")
-    ) {
-      if (!this.ledger.view(session).canNote)
-        return fail({ code: "unavailable", retry_after_ms: 1_000 });
-      this.ledger.note(session, { open_start: true });
-    }
-    const answer = this.lists.change(session, request, context, rights);
-    return "code" in answer
-      ? fail(answer)
-      : encodeSessionListAnswer({ request_id, result: answer });
+    const isTooHigh = request.base?.log_id === this.ledger.state.log.id && base === null;
+    const change = { ...request, base };
+    const { start, whole, presence } = change;
+    if (start && presence?.session_id !== session) return fail({ code: "bad_request" });
+    if (start && !this.ledger.state.settings.canWritePresence) return unavailable();
+    const owesGap = ({ record }: Pick<ServiceView, "record">) =>
+      start && !whole && isTooHigh && !record.gaps.some(({ kind }) => kind === "lost");
+    const isAdmitted = this.ledger.discover(
+      session,
+      { base: base ?? undefined },
+      (view) => view.canNote || !(owesGap(view) || this.lists.needsGap(session, change, view))
+    );
+    if (!isAdmitted) return unavailable();
+    if (owesGap(this.ledger.view(session))) this.ledger.note(session, { open_start: true });
+    const answer = this.lists.change(session, change, context, rights);
+    if ("code" in answer) return fail(answer);
+    this.ledger.refresh(session);
+    if (start && presence !== undefined)
+      this.ledger
+        .presences(session)
+        .set(presence.client_instance_id, { presence, at: this.ledger.clock.now() });
+    return encodeSessionListAnswer({ request_id, result: answer });
   }
 
   #mail(call: Call, connection: Connection, request_id: string): string {
