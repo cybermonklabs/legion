@@ -316,6 +316,17 @@
   "HashNumeralDef": {
     "error": true
   },
+  "ImportedLazyEquation": {
+    "declarations": [
+      {
+        "const": "thm",
+        "count": 0,
+        "kind": "theorem",
+        "name": "later",
+        "syntax_count": 0
+      }
+    ]
+  },
   "ImportedSorriedTheorem": {
     "declarations": [
       {

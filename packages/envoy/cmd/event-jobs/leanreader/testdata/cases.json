@@ -341,6 +341,17 @@
     "declarations": [],
     "error": true
   },
+  "ImportedLazyEquation": {
+    "declarations": [
+      {
+        "count": 0,
+        "kind": "theorem",
+        "name": "later",
+        "syntax_count": 0,
+        "via": "earlier.eq_1"
+      }
+    ]
+  },
   "ImportedSorriedTheorem": {
     "declarations": [
       {

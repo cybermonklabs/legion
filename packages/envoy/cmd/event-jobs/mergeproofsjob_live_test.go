@@ -177,4 +177,44 @@ SELECT * EXCEPT (` + column + `) FROM events.fixture_github_pull_items`)
 	if got := journal.Attempts[second].Count; got != 1 {
 		t.Errorf("journal attempts for the unread Rocq row = %d, want one", got)
 	}
+
+	t.Run("ByteIdenticalReplay", func(t *testing.T) {
+		exec := func(sql string) {
+			t.Helper()
+			if err := admin.Exec(t.Context(), sql); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+		}
+		exec("SYSTEM STOP MERGES events.git_merge_proofs")
+		defer exec("SYSTEM START MERGES events.git_merge_proofs")
+
+		row := initial[third]
+		row.Repo = "example-org/proof-replay-fixture"
+		row.RepositoryID = new(uint64(9262))
+		wantPhysicalRows := func(want string) {
+			t.Helper()
+			if got := live.Query(t, telemetrytest.Admin, "SELECT count() FROM events.git_merge_proofs WHERE repo = "+
+				quote(row.Repo)+" AND sha = "+quote(row.SHA)); got != want {
+				t.Fatalf("physical proof rows for %s = %s, want %s", row.SHA, got, want)
+			}
+		}
+		insert := func(payload []byte) {
+			t.Helper()
+			if err := job.store.insertProofs(t.Context(), payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		row.SHA = strings.Repeat("b", 40)
+		control := rowsBody([]mergeProofStoreRow{row})
+		insert(control)
+		exec("INSERT INTO events.git_merge_proofs SETTINGS deduplicate_insert = 'disable' FORMAT JSONEachRow\n" + string(control))
+		wantPhysicalRows("2")
+
+		row.SHA = strings.Repeat("c", 40)
+		payload := rowsBody([]mergeProofStoreRow{row})
+		insert(payload)
+		insert(payload)
+		wantPhysicalRows("1")
+	})
 }

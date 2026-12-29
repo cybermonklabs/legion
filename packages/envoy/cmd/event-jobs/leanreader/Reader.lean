@@ -36,8 +36,7 @@ partial def collectPlaceholders (e : Expr) (found : Placeholders) : Placeholders
 
 -- Follow only helpers produced by this command. A command can also realize equations for an
 -- older declaration, or use another declaration from the same mutual block.
-def placeholderCount (before after : Environment) (fresh mains : Std.HashSet Name)
-    (root : Name) : Nat := Id.run do
+def placeholderCount (after : Environment) (fresh mains : Std.HashSet Name) (root : Name) : Nat := Id.run do
   let mut visited : Std.HashSet Name := {}
   let mut pending := [root]
   let mut found : Placeholders := {}
@@ -49,8 +48,7 @@ def placeholderCount (before after : Environment) (fresh mains : Std.HashSet Nam
     for e in info.type :: (info.value? (allowOpaque := true)).toList do
       found := collectPlaceholders e found
       for used in e.getUsedConstants do
-        -- Lean reserves lazy equation and related lemmas when their origin is introduced.
-        if fresh.contains used && !mains.contains used && !isReservedName before used then
+        if fresh.contains used && !mains.contains used then
           pending := used :: pending
   return if found.terms.isEmpty && found.partialTerm then 1 else found.terms.size
 
@@ -107,8 +105,11 @@ structure Answer where
 
 def collectDeclarations (fileMap : FileMap) (before after : Environment) (command : Syntax)
     (answer : Answer) : Answer := Id.run do
+  -- Names reserved before this command belong to older declarations, even if the
+  -- current command realizes their equations or other helpers for the first time.
   let fresh := after.constants.map₂.foldl (fun names name _ =>
-    if before.constants.map₂.contains name then names else names.insert name) ({} : Std.HashSet Name)
+    if before.constants.map₂.contains name || isReservedName before name then names
+    else names.insert name) ({} : Std.HashSet Name)
   let mut declarations := #[]
   let mut answer := answer
   for name in fresh.toArray.qsort (fun a b => a.toString < b.toString) do
@@ -142,7 +143,7 @@ def collectDeclarations (fileMap : FileMap) (before after : Environment) (comman
     let userName := (privateToUserName name).toString
     answer := { answer with declarations := answer.declarations.push (Json.mkObj [
       ("kind", toJson kind), ("name", toJson userName), ("const", toJson (constantKind info)),
-      ("count", toJson (placeholderCount before after fresh mains name)),
+      ("count", toJson (placeholderCount after fresh mains name)),
       ("syntax_count", toJson (syntaxCount declSyntax))]) }
   return answer
 

@@ -41,6 +41,8 @@ The three share one module, which pins their dependency versions, and one image;
   A disk-full failure stops the run before the comparison advances the journal.
   See `TestMergeProofsJobWritesInFrontierOrder` and `TestMergeProofsJobDiskFullKeepsPendingMerge` in [writer tests](cmd/event-jobs/mergeproofsjob_test.go).
   The numeric GitHub repository ID identifies the clone and the journal across project registrations.
+  The scoped registration and credential must authorize the current project, repository and default ref.
+  See `TestMergeProofsJobKeepsRepositoryStateAcrossProjects` in the [remapping test](cmd/event-jobs/mergeproofsjob_remap_test.go).
   If a rename leaves proof rows under the previous name for that ID, the writer stops until the stored name and binding agree.
   See `TestMergeProofsJobRefusesRenamedRepositoryWithExistingProofRows` in [writer precondition tests](cmd/event-jobs/mergeproofsjob_precondition_test.go).
   The writer pairs renames before selecting changes with a `.lean` or `.v` path on either side, reads Lean declarations after elaboration in the pinned environment, and records Rocq sides as unread.
@@ -54,6 +56,7 @@ The three share one module, which pins their dependency versions, and one image;
   The writer assigns a strictly later version to changed proof content or attribution.
   Keep retry attempts on the work volume.
   Reconcile saved writes through sequential ClickHouse `FINAL` reads and use the same commit token for a byte-identical replay.
+  The [live writer test](cmd/event-jobs/mergeproofsjob_live_test.go) counts physical rows before compaction to verify byte-identical replay.
   If the visible row at a pending version has different content, the writer stops.
   The publisher withholds an affected comparison when it detects a tie.
   Storage can collapse a tie before either check sees it, so the writer prevents ties between different payloads.

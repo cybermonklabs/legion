@@ -159,6 +159,7 @@ go_test(
         "mergeproofsjob_live_test.go",
         "mergeproofsjob_old_writer_test.go",
         "mergeproofsjob_precondition_test.go",
+        "mergeproofsjob_remap_test.go",
         "mergeproofsjob_test.go",
         "sourcetoken_test.go",
     ],
