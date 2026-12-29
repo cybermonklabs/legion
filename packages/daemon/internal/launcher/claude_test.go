@@ -739,7 +739,7 @@ func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T
 
 	t.Run("a fifo the save opens", func(t *testing.T) {
 		f := transcript(t, false)
-		refusesFifo(t, f.path, "the save", func() error { return k.saveChanges(ctx, f, wholeFile) })
+		refusesFifo(t, f.path, "the save", func() error { return k.saveChanges(ctx, f) })
 	})
 
 	t.Run("a fifo at the transcript's .legion-saved marker", func(t *testing.T) {

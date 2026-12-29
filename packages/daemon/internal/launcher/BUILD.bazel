@@ -129,6 +129,7 @@ go_test(
         "claude_opens_linux_test.go",
         "claude_orders_test.go",
         "claude_save_test.go",
+        "claude_source_order_test.go",
         "claude_sources_test.go",
         "claude_start_test.go",
         "claude_test.go",

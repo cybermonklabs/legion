@@ -217,8 +217,7 @@ func claimSources(ctx context.Context, p pinned, fence KeeperFence, files Keeper
 	if err != nil {
 		return KeeperRow{}, false, err
 	}
-	pending := (!exists || held.Files.Sources != "" && held.SourcesPending) && len(bytes.Trim(row.Content, "\n")) == 0
-	local := KeeperSourceEvidence{KeeperRow: row, Present: exists, Covered: true}
+	local := KeeperSourceEvidence{KeeperRow: row, Covered: true}
 	if capture != nil {
 		local = capture(files, transcript)
 	}
@@ -227,19 +226,12 @@ func claimSources(ctx context.Context, p pinned, fence KeeperFence, files Keeper
 		transcriptBytes = int64(len(transcript.Content))
 	}
 	known, _ := KeeperSourceLines(row.Content)
-	list, _ := KeeperSourceLines(local.Content)
-	loss := held.Fence.Owner != "" && held.Files.Sources == "" && len(bytes.Trim(transcript.Content, "\n")) > 0 ||
-		held.Unfenced != nil || held.Fence.Owner != "" && transcriptBytes != held.TranscriptBytes ||
-		!exists && len(bytes.Trim(transcript.Content, "\n")) > 0 ||
-		held.Files.Sources != "" && !held.SourcesPending && !exists ||
-		local.Diverged ||
-		!local.Covered && (!local.Present || !bytes.HasPrefix(list, known))
-	if capture != nil && pending && local.Present && !local.Covered {
-		if _, valid := KeeperSourceLines(local.Content); !valid {
-			loss = true
-		}
-	}
-	content, pending := ReconcileKeeperSources(fence.Session, row.Content, pending, local, loss)
+	owned, spoken := held.Fence.Owner != "", len(bytes.Trim(transcript.Content, "\n")) > 0
+	local.Acquiring = true
+	local.Unlisted = held.Unfenced != nil || owned && transcriptBytes != held.TranscriptBytes ||
+		owned && spoken && held.Files.Sources == ""
+	content, pending := ReconcileKeeperSources(fence.Session, row.Content,
+		held.SourcesPending || !exists && !spoken && held.Files.Sources == "", local)
 	if !exists {
 		if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, '', 0, 0)", files.Sources); err != nil {
 			return KeeperRow{}, false, err

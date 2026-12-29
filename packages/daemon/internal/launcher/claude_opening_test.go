@@ -50,7 +50,7 @@ func TestAClaudeOpeningMetadataRefusalKeepsTheFileWithoutAPendingSave(t *testing
 				}
 			}
 			c.k.appendRow, c.k.replaceRow = refuse("Append"), refuse("Replace")
-			err = c.k.saveFile(context.Background(), f, wholeFile)
+			err = c.k.saveFile(context.Background(), f)
 			wantMethod := "Replace"
 			if kind == "appended transcript" {
 				wantMethod = "Append"

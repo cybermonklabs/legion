@@ -346,6 +346,7 @@ A source row that has never held a list contains only empty lines and is marked 
 It remains unknown to readers until the hook writes its first valid list.
 An old empty source row is not pending: it stays incomplete.
 Readers skip exactly-empty padding lines, not malformed or unfinished source entries.
+Restored source files contain the entries without the database row's empty fencing lines.
 Each later owner write also leaves its row longer than before.
 The keeper's transaction ends after 10 seconds without a message from its launcher.
 Local files are read before it takes the locks, and content is sent in parts of at most 1 MiB.
@@ -355,15 +356,16 @@ Source-file reads stop after 1 MiB plus one byte; a larger file preserves its kn
 The keeper reaches the session database through the generation's proxy socket under `cloudsql-iam`.
 It checks for changes every two seconds, and at once when the plugin asks.
 Each pass runs synchronously with a ten-second timeout.
-It captures the transcript's identity, size and mtime, saves the source list, then saves transcript whole lines up to that captured length, followed by the two records.
-A replacement transcript is deferred unless its identity, size and mtime still match the capture; an append stays capped at the captured length.
+It reads the transcript's new bytes first, then reads and saves the source list, then saves exactly those captured transcript bytes, followed by the two records.
+An adopted pending transcript write repeats that entire order; a rewrite or append during the source save is read on the next pass.
 A source save without a confirmed answer leaves the transcript for the next pass.
 Each transcript write checks the source row's length against the launcher's last confirmed length in the same transaction, locking the source row before the transcript.
 The same check applies when confirming transcript bytes for a receipt.
 A list is saved only as finished JSON lines.
 Missing, divergent or unreadable source evidence gets a durable `complete:false` entry before the transcript advances.
 A cut inside a saved line also records loss.
-A whole-line prefix leaves the saved list intact; continuing that prefix with different lines records loss.
+A shortened running list preserves known entries and records loss before more transcript bytes are saved.
+A shorter list can be restored as whole only when the saved transcript already covers the local transcript.
 No later complete list can erase an incomplete entry.
 An unfenced keeper neither saves nor restores a source list; when it restores a transcript from its row, it removes the local list so the missing evidence remains incomplete.
 New bytes are appended as parts; a rewritten transcript or phase record replaces its row, with empty-line padding when needed.
@@ -395,7 +397,7 @@ If the saved and local transcripts diverge, the newer one wins by file mtime and
 The launcher logs both lengths, times and its choice.
 The phase reminder follows the same rule, and a session with no reminder gets no file.
 The source list is restored only after its evidence has been reconciled with the original transcript and the acquisition's retained suffix.
-A valid local source-list extension written after the initial local snapshot is retained rather than overwritten.
+A valid local source-list extension written after the initial local snapshot is retained and remembered rather than overwritten or forgotten.
 A new divergence is recorded durably before the transcript can advance.
 An incomplete witness remains in the restored list through later saves and takeovers.
 Without ownership, no saved source list is read or written.

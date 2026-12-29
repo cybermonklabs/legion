@@ -173,7 +173,7 @@ func TestClaudeKeeperOwnedSaveMarksLostSourcesBeforeAdvancing(t *testing.T) {
 	}
 }
 
-func TestClaudeKeeperOwnedSaveKeepsAWholeLinePrefixUntilItDiverges(t *testing.T) {
+func TestClaudeKeeperOwnedSaveMarksAWholeLineCutBeforeAdvancing(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_keeper_owned_source_prefix")
 	c := newKeeperRig(t, dsnFile)
@@ -186,15 +186,10 @@ func TestClaudeKeeperOwnedSaveKeepsAWholeLinePrefixUntilItDiverges(t *testing.T)
 	appendTo(t, c.transcript, "{\"n\":2}\n")
 	c.save()
 	saved, _, err := ompsessions.Read(context.Background(), c.conn, c.sources)
-	if err != nil || semanticTranscript(string(saved)) != semanticTranscript(first+second) {
-		t.Fatalf("a whole-line prefix discarded known source evidence: %q, %v", saved, err)
+	if err != nil || !bytes.HasPrefix(saved, []byte(first+second)) || !bytes.Contains(saved, []byte(`"complete":false`)) {
+		t.Fatalf("a whole-line cut lost known entries or remained whole: %q, %v", saved, err)
 	}
-	appendTo(t, c.sources, "{\"session\":\"other\",\"complete\":true,\"sources\":[]}\n")
-	c.save()
-	saved, _, err = ompsessions.Read(context.Background(), c.conn, c.sources)
-	if err != nil || !strings.Contains(string(saved), `"complete":false`) {
-		t.Fatalf("continuing the shortened list erased a known source without marking loss: %q, %v", saved, err)
-	}
+	c.wantConversation("after marking a whole-line cut", `{"n":1}`, `{"n":2}`)
 }
 
 func TestClaudeKeeperAcquisitionWaitsForSourcesWithoutSavingTranscriptBytes(t *testing.T) {
@@ -334,7 +329,7 @@ func TestClaudeKeeperSettlesALostWholeListBeforeSavingBesideACut(t *testing.T) {
 	}
 }
 
-func TestClaudeKeeperDefersATranscriptReplacedWhileItsListIsSaved(t *testing.T) {
+func TestClaudeKeeperSavesCapturedWordsWhenTheTranscriptChangesDuringItsSourceSave(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_keeper_transcript_identity")
 	for _, appendOnly := range []bool{true, false} {
@@ -362,11 +357,7 @@ func TestClaudeKeeperDefersATranscriptReplacedWhileItsListIsSaved(t *testing.T) 
 				return old(ctx, conn, path, saved, content, at)
 			}
 			c.save()
-			if appendOnly {
-				c.wantConversation("within the captured append bound", `{"n":1}`, `{"n":2}`)
-			} else {
-				c.wantConversation("before the replacement has matching source evidence", `{"n":1}`)
-			}
+			c.wantConversation("from bytes read before the source save", `{"n":1}`, `{"n":2}`)
 			c.k.appendRow = old
 			c.save()
 			if appendOnly {

@@ -35,8 +35,6 @@ const saveTimeout = 10 * time.Second
 
 const tailWindow = 4096
 
-const wholeFile = math.MaxInt64
-
 const resumeLookupTimeout = 30 * time.Second
 
 var errRecordChanged = errors.New("the local file no longer holds the saved record at its start, so nothing is saved over the record until it does; " +
@@ -142,7 +140,6 @@ type claudeKeeper struct {
 	rewrites              uint64
 	reopened              int
 	stale                 bool
-	transcriptStat        os.FileInfo
 	listener              net.Listener
 	requests              chan keeperCall
 	ctx                   context.Context
@@ -156,7 +153,6 @@ type claudeKeeper struct {
 type localFile struct {
 	content []byte
 	written time.Time
-	err     error
 }
 
 type rowWrite func(ctx context.Context, conn *ompsessions.Conn, path string, saved int64, content []byte, mtime time.Time) error
@@ -350,7 +346,7 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 		}
 	}
 	if f.list {
-		return k.restoreList(ctx, f, row.Content)
+		return k.restoreList(f, row)
 	}
 	if f == k.transcript && k.resumes && blank(row.Content) {
 		return shimwire.SessionGone
@@ -422,8 +418,8 @@ func (k *claudeKeeper) readLocals() {
 			limit = ompsessions.KeeperSourcesMaxBytes + 1
 		}
 		content, written, err := readHead(path, limit)
-		if err == nil || !errors.Is(err, os.ErrNotExist) {
-			k.locals[path] = localFile{content: content, written: written, err: err}
+		if err == nil {
+			k.locals[path] = localFile{content: content, written: written}
 		}
 	}
 }
@@ -542,60 +538,50 @@ func (k *claudeKeeper) save(ctx context.Context) {
 	if k.stale {
 		return
 	}
-	bound := true
 	if err := k.bind(ctx, k.transcript); err != nil {
-		k.saveFailure(ctx, k.transcript, err)
-		bound = false
-	}
-	k.transcriptStat, _ = os.Lstat(k.transcript.path)
-	length := int64(0)
-	if k.transcriptStat != nil {
-		length = k.transcriptStat.Size()
-	}
-	if bound && k.keep(ctx, k.sources, wholeFile) {
-		k.keep(ctx, k.transcript, length)
+		k.saveFailure(k.transcript, err)
+	} else if k.transcript.stopped {
+		k.keep(ctx, k.sources)
+	} else {
+		k.keep(ctx, k.transcript)
 	}
 	if k.stale {
 		return
 	}
-	k.transcriptStat = nil
-	k.keep(ctx, k.record, wholeFile)
+	k.keep(ctx, k.record)
 	if !k.stale {
-		k.keep(ctx, k.hostRecords, wholeFile)
+		k.keep(ctx, k.hostRecords)
 	}
 }
 
-func (k *claudeKeeper) keep(ctx context.Context, f *keptFile, upTo int64) (settled bool) {
-	if f.stopped || f.path == "" {
-		return true
+func (k *claudeKeeper) keep(ctx context.Context, f *keptFile) {
+	if !f.stopped && f.path != "" {
+		k.saveFailure(f, k.saveFile(ctx, f))
 	}
-	return k.saveFailure(ctx, f, k.saveFile(ctx, f, upTo))
 }
 
-func (k *claudeKeeper) saveFailure(ctx context.Context, f *keptFile, err error) bool {
+func (k *claudeKeeper) saveFailure(f *keptFile, err error) {
 	var moved *ompsessions.MovedError
 	logged := f.changed
 	f.changed = errors.Is(err, errRecordChanged)
 	if errors.Is(err, ompsessions.ErrStaleKeeper) {
 		k.stale = true
 		k.logf("stops saving for the rest of the generation: %v; nothing of it is overwritten", err)
-		return false
+		return
 	}
-	var sourceMoved *ompsessions.MovedError
-	if errors.As(err, &sourceMoved) && sourceMoved.Path == k.sources.path {
+	if errors.As(err, &moved) && moved.Path == k.sources.path {
 		k.sources.recheck = true
 		k.logf("could not save %s: %v; the source list is reconciled before the next transcript save", f.path, err)
-		return false
+		return
 	}
 	if errors.As(err, &moved) {
 		f.stopped = true
 		k.logf("stops saving %s for the rest of the generation: %v; nothing of it is overwritten", f.path, moved)
-		return true
+		return
 	}
 	if err != nil && !(f.changed && logged) {
 		k.logf("could not save %s: %v; it is tried again at the next save", cmp.Or(f.path, "the transcript"), err)
 	}
-	return err == nil
 }
 
 func (k *claudeKeeper) find() string {
@@ -613,8 +599,8 @@ func (k *claudeKeeper) find() string {
 	return ""
 }
 
-func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile, upTo int64) error {
-	err := k.saveChanges(ctx, f, upTo)
+func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile) error {
+	err := k.saveChanges(ctx, f)
 	var moved *ompsessions.MovedError
 	if !errors.As(err, &moved) || moved.Path != f.path {
 		return err
@@ -624,18 +610,18 @@ func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile, upTo int64) er
 	case readErr != nil:
 		return fmt.Errorf("read the row it moved to: %w", readErr)
 	case adopted:
-		return k.saveChanges(ctx, f, upTo)
+		return k.saveChanges(ctx, f)
 	}
 	return err
 }
 
-func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile, upTo int64) error {
+func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
 	if f.list {
 		return k.saveList(ctx, f)
 	}
 	file, err := rolefile.OpenRegular(unix.AT_FDCWD, f.path, f.path, unix.O_RDONLY, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return k.saveSources(ctx, f)
 	}
 	if err != nil {
 		return err
@@ -645,14 +631,11 @@ func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile, upTo int64)
 	if err != nil {
 		return err
 	}
-	state := keptState{size: min(info.Size(), upTo), mtime: info.ModTime()}
-	if f == k.transcript && k.transcriptStat != nil && !sameTranscriptFile(k.transcriptStat, info) {
-		return nil
-	}
+	state := keptState{size: info.Size(), mtime: info.ModTime()}
 	state.dev, state.ino = fileID(info)
 	same := state.dev == f.dev && state.ino == f.ino
 	if f.extends && same && !f.recheck && state.size == f.size && state.mtime.Equal(f.mtime) {
-		return nil
+		return k.saveCaptured(ctx, f, f.keptState, true, nil)
 	}
 	if f.extends && state.size >= f.source {
 		window := make([]byte, state.size-f.source+int64(len(f.tail)))
@@ -674,8 +657,7 @@ func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile, upTo int64)
 			state.saved, state.source = f.saved+int64(len(added)), f.source+int64(len(added))
 			state.tail, state.digest, state.spans = f.tail, f.digest, f.spans
 			if len(added) == 0 {
-				k.hold(f, state)
-				return nil
+				return k.saveCaptured(ctx, f, state, true, nil)
 			}
 			state.tail = lastWindow(window[:len(f.tail)+len(added)])
 			if state.digest, err = f.digest.Clone(); err != nil {
@@ -683,32 +665,49 @@ func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile, upTo int64)
 			}
 			_, _ = state.digest.Write(added)
 			state.spans = extendSpans(f.spans, keptSpan{start: f.source, end: state.source, stored: f.saved})
-			return k.saveRow(ctx, f, state, true, added)
+			return k.saveCaptured(ctx, f, state, true, added)
 		}
 	}
 	if f.holdsRecords() {
 		return errRecordChanged
-	}
-	if f == k.transcript && k.transcriptStat != nil && !exactTranscriptFile(k.transcriptStat, info) {
-		return nil
 	}
 	content := make([]byte, state.size)
 	if _, err := file.ReadAt(content, 0); err != nil {
 		return err
 	}
 	if content = f.complete(content); len(content) == 0 {
-		return nil
+		return k.saveSources(ctx, f)
 	}
-	if f.extends && f == k.transcript {
-		k.rewrites++
-	}
-	f.extends, f.recheck, f.confirmed = false, false, confirmedPrefix{}
 	state.saved, state.source = int64(len(content)), int64(len(content))
 	if k.fence != nil {
 		state.saved = max(state.saved, f.saved+1)
 	}
 	state.tail, state.digest, state.spans = lastWindow(content), digestOf(content), []keptSpan{{end: state.source}}
-	return k.saveRow(ctx, f, state, false, content)
+	return k.saveCaptured(ctx, f, state, false, content)
+}
+
+func (k *claudeKeeper) saveCaptured(ctx context.Context, f *keptFile, state keptState, appended bool, content []byte) error {
+	if err := k.saveSources(ctx, f); err != nil {
+		return err
+	}
+	if appended && len(content) == 0 {
+		k.hold(f, state)
+		return nil
+	}
+	if !appended {
+		if f.extends && f == k.transcript {
+			k.rewrites++
+		}
+		f.extends, f.recheck, f.confirmed = false, false, confirmedPrefix{}
+	}
+	return k.saveRow(ctx, f, state, appended, content)
+}
+
+func (k *claudeKeeper) saveSources(ctx context.Context, f *keptFile) error {
+	if f == k.transcript && k.sources.path != "" && !k.sources.stopped {
+		return k.saveList(ctx, k.sources)
+	}
+	return nil
 }
 
 func (f *keptFile) complete(content []byte) []byte {
@@ -868,12 +867,4 @@ func fileID(info os.FileInfo) (dev, ino uint64) {
 		return uint64(stat.Dev), stat.Ino
 	}
 	return 0, 0
-}
-
-func sameTranscriptFile(before, now os.FileInfo) bool {
-	return os.SameFile(before, now) && (now.Size() > before.Size() || now.Size() == before.Size() && now.ModTime().Equal(before.ModTime()))
-}
-
-func exactTranscriptFile(before, now os.FileInfo) bool {
-	return os.SameFile(before, now) && before.Size() == now.Size() && before.ModTime().Equal(now.ModTime())
 }

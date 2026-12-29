@@ -4,58 +4,46 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"unicode/utf8"
 )
 
-// KeeperSourcesMaxBytes bounds a source-list file read before it is treated as incomplete.
+// KeeperSourcesMaxBytes bounds source-file reads; a longer file is incomplete.
 const KeeperSourcesMaxBytes = 1 << 20
 
-// KeeperSourceEvidence holds local source bytes and whether the saved transcript covers the local transcript.
+// KeeperSourceEvidence is what a keeper saw of a source list and of the transcript beside it. It judges neither.
+// Covered says that the saved transcript holds every word of the local one, and Diverged that each holds a line that the other lacks.
+// Unlisted says that words of the transcript were written or saved without this list.
+// Acquiring says that this observation precedes an ownership acquisition rather than a running save.
 type KeeperSourceEvidence struct {
 	KeeperRow
-	Diverged   bool
-	Present    bool
 	Covered    bool
+	Diverged   bool
+	Unlisted   bool
 	Unreadable bool
+	Acquiring  bool
 }
 
-// KeeperSources captures local bytes read before acquisition and their coverage by the original transcript row.
+// KeeperSources captures local bytes read before acquisition and how the local transcript stands to its original row.
 // It must not read files or use the network, and can run more than once.
 type KeeperSources func(files KeeperFiles, transcript KeeperRow) KeeperSourceEvidence
 
 // KeeperSourceLines returns complete JSON entries without empty fencing lines and whether no entry was cut or malformed.
 func KeeperSourceLines(content []byte) ([]byte, bool) {
-	var text []byte
-	first, end, offset := -1, 0, 0
-	prefix := func() []byte {
-		if text != nil {
-			return text
-		}
-		if first < 0 {
-			return nil
-		}
-		return content[first:end]
-	}
+	lines, at := content[:0:0], 0
 	for line := range bytes.Lines(content) {
-		at := offset
-		offset += len(line)
-		if bytes.Equal(line, []byte{'\n'}) {
-			continue
+		switch {
+		case bytes.Equal(line, []byte{'\n'}):
+		case line[len(line)-1] != '\n' || !utf8.Valid(line) || !json.Valid(line):
+			return lines, false
+		case len(lines) == at:
+			lines = content[: at+len(line) : at+len(line)]
+		default:
+			lines = append(lines, line...)
 		}
-		if line[len(line)-1] != '\n' || !utf8.Valid(line) || !json.Valid(line) {
-			return prefix(), false
-		}
-		if first < 0 {
-			first = at
-		} else if text == nil && end != at {
-			text = append(make([]byte, 0, len(content)), content[first:end]...)
-		}
-		if text != nil {
-			text = append(text, line...)
-		}
-		end = offset
+		at += len(line)
 	}
-	return prefix(), true
+	return lines, true
 }
 
 // KeeperIncompleteSources gives the source-list entry that records a permanent loss of source evidence.
@@ -63,58 +51,47 @@ func KeeperIncompleteSources(session string) []byte {
 	return fmt.Appendf(nil, "{\"session\":%q,\"complete\":false,\"sources\":[]}\n", session)
 }
 
-// ReconcileKeeperSources preserves known complete entries and records any loss before transcript bytes can advance.
-func ReconcileKeeperSources(session string, saved []byte, pending bool, local KeeperSourceEvidence, loss bool) ([]byte, bool) {
-	known, savedValid := KeeperSourceLines(saved)
-	oversized := len(local.Content) > KeeperSourcesMaxBytes
-	content := local.Content
-	if oversized {
-		content = content[:KeeperSourcesMaxBytes]
-	}
-	list, localValid := KeeperSourceLines(content)
-	localValid = localValid && !oversized
-	loss = loss || !savedValid || local.Unreadable || oversized
+// ReconcileKeeperSources gives the entries that a saved list has to hold beside what a keeper saw, and whether it still waits for its first one.
+// It alone decides what a loss is: it keeps each entry that it knows and adds the one that says that sources may be missing.
+func ReconcileKeeperSources(session string, saved []byte, pending bool, local KeeperSourceEvidence) ([]byte, bool) {
+	known, savedWhole := KeeperSourceLines(saved)
+	content := local.Content[:min(len(local.Content), KeeperSourcesMaxBytes)]
+	list, whole := KeeperSourceLines(content)
+	whole = whole && !local.Unreadable && len(local.Content) <= KeeperSourcesMaxBytes
 	pending = pending && len(known) == 0
+	loss := !savedWhole || !pending && len(known) == 0 || local.Diverged || local.Unlisted ||
+		local.Unreadable || len(local.Content) > KeeperSourcesMaxBytes ||
+		local.Acquiring && !local.Covered && (len(list) == 0 || !whole || !bytes.HasPrefix(list, known))
 	switch {
 	case pending && !loss && len(list) == 0:
-		return known, true
-	case local.Present && localValid && len(list) > 0 && bytes.HasPrefix(list, known):
+		return nil, true
+	case whole && len(list) > 0 && bytes.HasPrefix(list, known):
 		known = list
-	case len(known) > 0 && local.Covered && (!local.Present || localValid && bytes.HasPrefix(known, list)):
-	case !pending && local.Present && localValid && len(list) > 0 && bytes.HasPrefix(known, list):
+	case whole && local.Covered && bytes.HasPrefix(known, list):
 	default:
-		loss = true
+		known, loss = mergeKeeperSources(known, list), true
 	}
-	if !pending && len(known) == 0 {
-		loss = true
+	if mark := KeeperIncompleteSources(session); loss && !bytes.Contains(known, mark) {
+		known = append(slices.Clip(known), mark...)
 	}
-	known = mergeKeeperSources(known, list)
-	if loss {
-		mark := KeeperIncompleteSources(session)
-		if !bytes.Contains(known, mark) {
-			known = append(bytes.Clone(known), mark...)
-		}
-	}
-	return known, len(known) == 0 && pending
+	return known, false
 }
 
-func mergeKeeperSources(known, local []byte) []byte {
-	if bytes.HasPrefix(local, known) {
-		return local
-	}
-	if bytes.HasPrefix(known, local) {
+func mergeKeeperSources(known, list []byte) []byte {
+	if bytes.HasPrefix(known, list) {
 		return known
 	}
-	lines := make(map[string]struct{})
+	held := make(map[string]struct{})
 	for line := range bytes.Lines(known) {
-		lines[string(line)] = struct{}{}
+		held[string(line)] = struct{}{}
 	}
-	merged := append(make([]byte, 0, len(known)+len(local)), known...)
-	for line := range bytes.Lines(local) {
-		if _, exists := lines[string(line)]; !exists {
-			merged = append(merged, line...)
-			lines[string(line)] = struct{}{}
+	merged := slices.Clip(known)
+	for line := range bytes.Lines(list) {
+		if _, there := held[string(line)]; there || len(merged)+len(line) > KeeperSourcesMaxBytes {
+			continue
 		}
+		held[string(line)] = struct{}{}
+		merged = append(merged, line...)
 	}
 	return merged
 }

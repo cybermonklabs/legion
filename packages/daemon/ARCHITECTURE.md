@@ -339,20 +339,22 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Where a file holds exactly the bytes of its row, empty lines included, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
   A bound file's name is part of ownership and cannot change; an older three-file opening can add the source-list path without weakening the other bindings.
-  The host-record file ends in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.
+
+- The host-record file ends in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.
   The row of the host-record file is replaced only while it holds no record, because each record says that something was handled.
   A start writes the saved records back where the local file is missing or does not begin with them.
   A running keeper neither saves nor confirms a file that is shorter than the saved records or differs from their last 4096 bytes.
-  Every periodic, final or requested save captures the transcript identity, size and mtime, saves its source evidence, then saves transcript whole lines within that size before the records.
-  A replacement is saved only if its captured identity, size and mtime still match; an append stays capped at the captured size.
+  Every periodic, final or requested save reads the transcript's new bytes first, then reads and saves their source evidence, then saves exactly those captured transcript bytes before the records.
+  Adopting a pending transcript write repeats that entire read-and-save order.
   A failed or unconfirmed source write leaves the transcript unchanged for that pass.
   Transcript writes and transcript-byte confirmations compare the source row's length with the launcher's last confirmed length in the same transaction, locking sources before the transcript.
   The plugin writes each source entry durably to disk before the words it describes, and the launcher relies on that ordering.
-  Source entries and empty fencing lines survive restore and append; only exactly-empty lines are ignored by source readers.
+  Source entries survive restore and append; source files omit the row's empty fencing lines, which source readers ignore.
   A never-written source reservation stays unknown until the hook's first valid list.
   A lost list gets a `complete:false` entry that cannot be erased by a later owned rewrite, adoption or takeover.
   Source-file reads are bounded at 1 MiB plus one byte; an oversized file retains known entries and records incomplete evidence.
-  A valid source-list extension written after the acquisition snapshot survives restore; divergence is recorded durably before a transcript save.
+  A valid source-list extension read after the acquisition snapshot survives restore and stays remembered even if the file is cut before the next save.
+  A shortened running list records incomplete evidence before transcript bytes advance; a shorter list can be restored as whole only when the saved transcript already covers the local transcript.
   An unfenced keeper saves and restores no source list and removes the local list only when it restores a transcript from its row.
 
 - Before a requested save answers that transcript rows or host records are saved, it reads them back from the database and compares them with the file.
