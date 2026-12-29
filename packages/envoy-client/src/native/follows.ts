@@ -47,7 +47,7 @@ export interface Follows extends NewsQueue {
   readonly open?: ListCall;
   readonly listAnswers: number;
   readonly answeredCall: number;
-  readonly otherList?: { readonly list_seq: bigint; readonly after: number };
+  readonly otherList?: { readonly after: number };
   readonly list?: SessionList;
   readonly savedList?: SessionMailOptions["savedList"];
   readonly pathChangeSaved?: string;
@@ -253,16 +253,17 @@ export function saveNews(state: Follows, id: number): Follows {
 function heard(state: Follows, word: Extract<HeartbeatMail, { readonly state: "known" }>): Follows {
   if (state.due === "whole") return state;
   if (state.base !== undefined && state.base.log_id !== word.log_id) return signIn(state, "log");
-  if ((word.list_seq === null || word.replaces_wanted) && state.due === undefined)
+  const isNone = word.list_seq === null;
+  if (state.due === undefined && (word.replaces_wanted || (isNone && state.base === undefined)))
     return signIn(state, "start");
   if (
     state.base === undefined ||
-    word.list_seq === null ||
+    (isNone && state.due !== undefined) ||
     word.list_seq === state.base.list_seq ||
     state.otherList !== undefined
   )
     return state;
-  return { ...state, otherList: { list_seq: word.list_seq, after: state.calls } };
+  return { ...state, otherList: { after: state.calls } };
 }
 export function heartbeat(
   state: Follows,
