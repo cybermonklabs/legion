@@ -1353,25 +1353,20 @@ type blockState struct {
 // when none of them changed therefore leaves every row's vector, attempts and wait as they
 // stand, and an owner left with no block loses every window it had.
 //
-// The whole write is one statement, so a document of fifty windows costs one round trip, and the
-// marker that listed the owner is settled in that same round trip, an item's and a document's
-// alike (clearItemWindowsOwed, WriteDocumentWindows). It is the last statement of the
-// transaction that sends it, and everything it writes was decided before it, so the transaction
-// takes its transaction id here and holds it only to the commit (WriteDocumentWindows,
-// WriteItemWindows). The windows go through jsonb_to_recordset in the top-level select; the
-// state query, the stamp of what it returns and the delete are common table expressions, and
-// Postgres runs a data-modifying one exactly once and to completion whether or not the select
-// reads it. The delete cannot race the enqueue: it names only ids the new set does not hold, and
-// the enqueue writes only ids it does.
+// The write is one statement, sent with the lock before it (lockWindows), so a document of fifty
+// windows costs one round trip, and the marker that listed the owner is settled in that same
+// round trip, an item's and a document's alike (clearItemWindowsOwed, WriteDocumentWindows). It is
+// the last statement of the transaction that sends it, and everything it writes was decided before
+// the lock, so the transaction takes its transaction id here and holds it only to the commit
+// (WriteDocumentWindows, WriteItemWindows). The windows go through jsonb_to_recordset in the
+// top-level select; the state query, the stamp of what it returns and the delete are common table
+// expressions, and Postgres runs a data-modifying one exactly once and to completion whether or not
+// the select reads it. The delete cannot race the enqueue: it names only ids the new set does not
+// hold, and the enqueue writes only ids it does.
 //
-// Its first step locks all of the owner's rows by their key, the order in which the embedder locks the rows that it
-// commits, and the count of them holds the delete and the enqueue back until every lock is held. An enqueue locks the
-// row of a window even where its text stands, so without that step two transactions could each hold a window that the
-// other waits for.
-//
-// The lock and the delete name the kind twice, as the parameter and in the literal list of every window
-// kind, because a generic plan knows nothing of what the parameter holds: the literal list is
-// what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
+// The lock and the delete name the kind twice, as the parameter and in the literal list of every
+// window kind, because a generic plan knows nothing of what the parameter holds: the literal list
+// is what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
 // rows through that index.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
@@ -1379,6 +1374,7 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 		return err
 	}
 	batch := &pgx.Batch{}
+	store.QueueLockWait(batch, "", lockWindows, kind, ownerKey)
 	restore := store.QueueStatementTimeout(batch, windowsStatementTimeout)
 	batch.Queue(statement, args...)
 	restore()
@@ -1390,20 +1386,27 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 
 const windowsStatementTimeout = 150 * time.Second
 
-// queueWindows is writeWindows' one statement queued on a write phase's batch, for a writer that
-// decides the windows before it writes anything and sends its writes as one batch: the delete of
-// a post, whose item is left with no block and so with no window (TombstoneItem).
+const lockWindows = `
+	select from embeddings
+	where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
+	order by kind, id
+	for update`
+
+// queueWindows is writeWindows' lock and statement queued on a write phase's batch, for a writer
+// that decides the windows before it writes anything and sends its writes as one batch: the delete
+// of a post, whose item is left with no block and so with no window (TombstoneItem).
 func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
 	if err != nil {
 		return err
 	}
+	b.QueueLockWait(fmt.Sprintf("lock the windows of %s %s", kind, ownerKey), lockWindows, kind, ownerKey)
 	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
 	return nil
 }
 
-// windowsStatement is the one statement writeWindows sends and queueWindows queues, with its
-// arguments.
+// windowsStatement is the write that writeWindows sends and queueWindows queues behind the lock,
+// with its arguments.
 func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, error) {
 	type row struct {
 		Suffix string   `json:"suffix"`
@@ -1430,20 +1433,13 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 			on conflict (kind, owner_key) do update
 			  set block_state = excluded.block_state, written_at = excluded.written_at
 		),
-		locked as materialized (
-			select e.kind, e.id from embeddings e
-			where e.kind = $1 and e.kind in ` + WindowKinds + ` and split_part(e.id, '#', 1) = $2
-			order by e.kind, e.id for update of e
-		),
 		dropped as (
 			delete from embeddings
 			where kind = $1 and kind in ` + WindowKinds + `
 			  and split_part(id, '#', 1) = $2 and id <> all($4::text[])
-			  and (select count(*) from locked) >= 0
 		)
 		select embeddings_enqueue_window($1, $2 || '#' || w.suffix, w.text, w.covers)
 		from jsonb_to_recordset($3::jsonb) as w (suffix text, text text, covers text[])
-		where (select count(*) from locked) >= 0
 	`, append([]any{kind, ownerKey, payload, ids}, state.args...), nil
 }
 

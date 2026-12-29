@@ -209,6 +209,7 @@ var insertMissingIssues = `
 	select $1::text, item.id, item.text, item.hash, embeddings_owner_project_key($1::text, item.id)
 	from (` + issueItems + `) item
 	where not exists (select 1 from embeddings e where e.kind = $1::text and e.id = item.id)
+	order by item.id
 	limit $2
 	on conflict (kind, id) do nothing`
 
@@ -224,22 +225,22 @@ var insertMissingIssues = `
 // newest version into seen and defeat the check.
 var repairStaleIssues = `
 	with stale as (
-		select e.kind, e.id, e.content_hash as seen, item.text, item.hash
+		select e.kind, e.id, e.content_hash as seen, item.hash
 		from (` + issueRows + `) item
 		join embeddings e on e.kind = $1::text and e.id = item.id
 		where e.content_hash <> item.hash
 		limit $2
 	),
 	locked as materialized (
-		select e.kind, e.id, stale.text, stale.hash
+		select e.kind, e.id, stale.hash
 		from stale join embeddings e on e.kind = stale.kind and e.id = stale.id and e.content_hash = stale.seen
 		` + lockedInKeyOrder + `
 	)
 	update embeddings e
-	set text_snapshot = locked.text, content_hash = locked.hash, attempt_count = 0,
+	set text_snapshot = item.text, content_hash = locked.hash, attempt_count = 0,
 	    confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now(),
 	    pending_since = now()
-	from locked
+	from locked join (` + issueRows + `) item on item.id = locked.id
 	where e.kind = locked.kind and e.id = locked.id`
 
 // recordIssueSources records the source (issueSource) of up to $1 issues whose current source is

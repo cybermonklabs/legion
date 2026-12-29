@@ -359,11 +359,7 @@ func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 		{what: "compaction owed", statement: `delete from doc_compaction_owed where artifact_id = $1`, args: id},
 		{what: "search terms owed", statement: `delete from search_term_queue where artifact_id = $1`, args: id},
 		{what: "inbox threads", statement: `delete from user_threads where artifact_id = $1`, args: id},
-		{what: "embedding windows", statement: `with locked as materialized (
-			select e.kind, e.id from embeddings e
-			where e.kind = 'document_block' and split_part(e.id, '#', 1) = $1::text
-			order by e.kind, e.id for update of e
-		) delete from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1::text and (select count(*) from locked) >= 0`, args: id},
+		{what: "embedding windows", statement: `delete from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1::text`, args: id},
 		{what: "whole-text embedding", statement: `delete from embeddings where kind = 'document' and id = $1::text`, args: id},
 		{what: "window state", statement: `delete from embedding_window_states where kind = 'document_block' and owner_key = $1::text`, args: id},
 	}
