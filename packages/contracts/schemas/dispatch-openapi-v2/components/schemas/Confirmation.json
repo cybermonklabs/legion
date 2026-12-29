@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "hidden_from_project": {
+      "type": "boolean"
+    },
     "placement": {
       "$ref": "#/components/schemas/Placement"
     },

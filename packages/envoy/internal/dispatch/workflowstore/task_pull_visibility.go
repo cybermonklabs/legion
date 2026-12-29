@@ -220,6 +220,12 @@ func (c PullCut) Confirmation(input report.Confirmation, daemon bool) report.Con
 	if input.PrecedingReview != nil {
 		receipt := c.Receipt(*input.PrecedingReview, daemon)
 		input.PrecedingReview = &receipt
+		if pull := receipt.PullRequest; pull != nil && c.Hidden(pull.Repository, pull.Number) {
+			input.HiddenFromProject = true
+		}
+	}
+	if place := input.Placement; place != nil && c.Hidden(place.Repository, place.PullRequest) {
+		input.HiddenFromProject = true
 	}
 	return input
 }

@@ -117,9 +117,10 @@ func TestWorkflowPullVisibilityCutsWriteAnswersWithoutChangingInput(t *testing.T
 		before, _ := json.Marshal(answer)
 		for _, daemon := range []bool{false, true} {
 			got := cutWorkflowWriteAnswer(cut, answer, daemon)
-			if _, confirms := answer.(report.Confirmation); confirms && daemon {
-				if !reflect.DeepEqual(got, answer) {
-					t.Errorf("the daemon's own confirmation = %+v, want it whole: %+v", got, answer)
+			if want, confirms := answer.(report.Confirmation); confirms && daemon {
+				want.HiddenFromProject = true
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("the daemon's own confirmation = %+v, want it whole and marked: %+v", got, want)
 				}
 				continue
 			}
@@ -244,6 +245,9 @@ func TestWorkflowPullVisibilityOnlyTheLaunchConfirmationKeepsTheDaemonsPull(t *t
 	if place := confirmed.Placement; place == nil || place.Repository != settlementRepo || place.PullRequest != settlementPull || place.Revision != taskWorkflowHead {
 		t.Fatalf("the daemon cannot start its worker from %+v", confirmed)
 	}
+	if !confirmed.HiddenFromProject {
+		t.Fatalf("the confirmation does not say that others may not see its pull: %+v", confirmed)
+	}
 	f.reportFor(t, attempt, binding["binding_id"].(string), worker, report.Facts{Summary: "Own words", Commit: taskWorkflowHead})
 	retired := decodeBody[report.Retirement](t, wantStatus(t, "retire the reported launch", f.call(t, http.MethodDelete, launch+"?cancel=true", f.daemon, nil), http.StatusOK))
 	if retired.Receipt == nil || retired.Receipt.Summary != "Own words" || retired.Receipt.PullRequest != nil || retired.Receipt.Commit != "" {
@@ -278,7 +282,10 @@ func TestWorkflowPullVisibilityALaunchOnAHiddenPullIsRefusedAsOnAnUnknownOne(t *
 				t.Fatalf("the refused confirmations stored %d launches: %v", stored, err)
 			}
 			f.served.workflowPullVisibility = nil
-			wantStatus(t, "the same launch once the pull is visible", confirm(settlementPull, taskWorkflowHead), http.StatusOK)
+			visible := decodeBody[report.Confirmation](t, wantStatus(t, "the same launch once the pull is visible", confirm(settlementPull, taskWorkflowHead), http.StatusOK))
+			if visible.HiddenFromProject {
+				t.Fatalf("a confirmation of a visible pull is marked hidden: %+v", visible)
+			}
 		})
 	}
 }
