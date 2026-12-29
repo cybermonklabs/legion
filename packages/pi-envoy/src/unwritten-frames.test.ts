@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
+import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { HandledOutcome } from "./host-records";
+import { ENVOY_MESSAGE } from "./missed-messages";
 import {
   type CardDelivery,
   type HandedTurn,
@@ -679,9 +681,15 @@ describe("a replay notice", () => {
 
   test("of one loss is saved before it is handed, is handed once however often the loss is named, and counts as handed once its row is written", async () => {
     const { frames, state, notices, noticeRecords } = harness();
-    const row = (eventId: string) => ({
-      card: { sessionId: "s1", source: "envoy", sender: "envoy", words: "gap", eventId },
-    });
+    const row = (eventId: string, mark: object = LOCAL_ENVOY_NOTICE) => {
+      const envoyIdentity = { sessionId: "s1", source: "envoy", sender: "envoy", eventId };
+      return {
+        role: "custom",
+        customType: ENVOY_MESSAGE,
+        details: { ...mark, envoyIdentity },
+        card: envoyIdentity,
+      };
+    };
     const saved = { session: "s1", id: "gap:7", content: "retention gap" };
     state.settled = false;
     frames.sendNotice("retention gap", "gap:7");
@@ -692,6 +700,8 @@ describe("a replay notice", () => {
     expect(notices).toEqual(["retention gap"]);
     expect(noticeRecords).toEqual([saved]);
 
+    await frames.written(row("gap:7", {}));
+    expect(noticeRecords).toEqual([saved]);
     await frames.written(row("gap:7"));
     await frames.written(row("gap:7"));
     expect(frames.sendNotice("another gap", "gap:8")).toBe(true);

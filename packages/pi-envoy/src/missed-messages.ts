@@ -57,11 +57,12 @@ export interface ReplayNotices {
 export const hasLastingId = (noticeId: string): boolean =>
   /^(?:answer-lost|answer-waits|gap):/.test(noticeId);
 
-function writtenNoticeId(entry: unknown): string | undefined {
+/** The id of a notice that this process wrote itself. A card's sender can call itself anything. */
+export function writtenNoticeId(entry: unknown): string | undefined {
   if (typeof entry !== "object" || entry === null) return undefined;
   if (stringField(entry, "customType") !== ENVOY_MESSAGE) return undefined;
-  const identity: unknown = storedFacts(entry).details?.envoyIdentity;
-  return stringField(identity, "source") === "envoy" ? stringField(identity, "eventId") : undefined;
+  const { details } = storedFacts(entry);
+  return details?.localNotice === true ? stringField(details.envoyIdentity, "eventId") : undefined;
 }
 
 export function replayNotices(entries: readonly unknown[]): ReplayNotices {

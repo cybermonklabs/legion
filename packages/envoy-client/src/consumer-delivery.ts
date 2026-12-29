@@ -193,7 +193,7 @@ function every(ms: number, callback: () => void): () => void {
 interface HeldFrame {
   readonly subject: string;
   readonly storedAt: string;
-  readonly storedAtMs: number;
+  readonly storedAtMs: number | undefined;
 }
 
 interface Entry {
@@ -788,14 +788,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     resumePoint,
     snapshot,
     restore(restored) {
-      const owed = new Map<number, HeldFrame>();
-      for (const { seq, subject, stored_at } of restored.drain?.owed ?? []) {
-        const storedAtMs = rfc3339Millis(stored_at);
-        if (storedAtMs === undefined) {
-          throw new TypeError(`owed frame ${seq} has a bad stored time: ${stored_at}`);
-        }
-        owed.set(seq, { subject, storedAt: stored_at, storedAtMs });
-      }
       const merged = new Map(Object.entries(restored.follows));
       for (const [topic, at] of follows) if (!merged.has(topic)) merged.set(topic, at);
       follows = merged;
@@ -807,7 +799,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       passed = undefined;
       if (streamID !== undefined) {
         passed = restored.drain?.passed;
-        for (const [seq, frame] of owed) {
+        for (const { seq, subject, stored_at } of restored.drain?.owed ?? []) {
+          const frame = { subject, storedAt: stored_at, storedAtMs: rfc3339Millis(stored_at) };
           if (reachedThrough(ended.keys(), frame)) held.set(seq, frame);
         }
       }
