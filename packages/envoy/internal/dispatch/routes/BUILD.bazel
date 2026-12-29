@@ -66,6 +66,7 @@ go_library(
 go_test(
     name = "routes_test",
     srcs = [
+        "access_log_hooks_test.go",
         "access_log_test.go",
         "agent_bearer_page_test.go",
         "api_v1_end_test.go",
