@@ -211,8 +211,9 @@ func (p *Pool) TurnLimits() TurnLimits {
 // one that needs a lock of its own, and for each that is at work on one. Only when no writer of
 // this process stands before it and another process has the lock does it wait in Postgres, as one
 // of TurnLimits.Places writers. While these places are taken, or the busy lock is a row's, it tries
-// again from time to time. In Postgres it waits for documents, then issues, then projects, and for
-// each other lock where the opening asks for it: before or after the owners of one kind.
+// again from time to time. In Postgres it waits for documents, then issues, then projects, for the
+// owners that the opening asks for in one call where the first kind of them stands, and for each
+// other lock where the opening asks for it: before or after the owners of one kind.
 //
 // A request (WithTurnRequest) that waits past a limit gets a TurnRefusedError. The turn ends with the
 // transaction, or with the last HoldTurn after it.

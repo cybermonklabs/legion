@@ -31,7 +31,8 @@ const (
 // TurnLimits bounds the writers of a process that wait for their turn (Pool.BeginInTurn). Wait is how
 // long one request waits in all, over each of its transactions, before its first commit, and Requests
 // is how many requests wait for one owner. Zero is no limit for either. Places is how many writers, for
-// all locks together, wait at a lock in Postgres, each with a connection.
+// all locks together, wait at a lock in Postgres, each with a connection: eight, or one less than
+// the pool has.
 type TurnLimits struct {
 	Wait     time.Duration
 	Requests int
@@ -39,6 +40,12 @@ type TurnLimits struct {
 }
 
 var defaultTurnLimits = TurnLimits{Places: 8}
+
+func turnLimitsOf(connections int32) TurnLimits {
+	limits := defaultTurnLimits
+	limits.Places = max(1, min(limits.Places, int(connections)-1))
+	return limits
+}
 
 type turnQueue struct {
 	mu     sync.Mutex
@@ -66,8 +73,8 @@ type turn struct {
 	ended   bool
 }
 
-func newTurnQueue() *turnQueue {
-	return &turnQueue{limits: defaultTurnLimits, byLock: map[turnLock][]*turn{}}
+func newTurnQueue(limits TurnLimits) *turnQueue {
+	return &turnQueue{limits: limits, byLock: map[turnLock][]*turn{}}
 }
 
 func (q *turnQueue) join(request *turnRequest) *turn {
@@ -122,12 +129,15 @@ func (q *turnQueue) learn(t *turn, lock turnLock, mode turnMode, ask turnAsk) {
 func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, reached int) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	ask := turnAsk{rank: reached + 1, several: len(locks) > 1}
+	if locks[0].ofOwner() {
+		ask = turnAsk{rank: turnRanks[locks[0].owner.Kind], several: true}
+		for _, lock := range locks[1:] {
+			ask.rank = min(ask.rank, turnRanks[lock.owner.Kind])
+		}
+	}
 	free := true
 	for _, lock := range locks {
-		ask := turnAsk{rank: reached + 1, several: len(locks) > 1}
-		if lock.ofOwner() {
-			ask = turnAsk{rank: turnRanks[lock.owner.Kind], several: true}
-		}
 		q.learn(t, lock, mode, ask)
 		free = free && !q.blocks(t, lock, t.known[lock])
 	}

@@ -73,6 +73,7 @@ func (o *turnObserver) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _
 	if call := turnCallOf(ctx); call != nil {
 		o.mu.Lock()
 		call.acquiring++
+		call.gaveBack = false
 		o.mu.Unlock()
 	}
 	return ctx
