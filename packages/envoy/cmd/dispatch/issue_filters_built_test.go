@@ -110,28 +110,35 @@ func arrangeChangedAfterPages(t *testing.T, database *store.Store) builtChangedA
 	return rows
 }
 
+type builtIssueItem struct {
+	Key              string   `json:"key"`
+	Status           string   `json:"status"`
+	Parent           *string  `json:"parent"`
+	Route            *string  `json:"route"`
+	RouteStatus      *string  `json:"route_status"`
+	LastEventID      *int64   `json:"last_event_id"`
+	ResolvedPriority *int     `json:"resolved_priority"`
+	PriorityFrom     *string  `json:"priority_from"`
+	BlockedBy        []string `json:"blocked_by"`
+	Needs            []string `json:"needs"`
+	Advances         []struct {
+		ID        string `json:"id"`
+		Inherited bool   `json:"inherited"`
+	} `json:"advances"`
+	Progress struct {
+		Children *struct {
+			Total int `json:"total"`
+		} `json:"children"`
+	} `json:"progress"`
+}
+
 type builtIssuePage struct {
-	Items []struct {
-		Key              string   `json:"key"`
-		Parent           *string  `json:"parent"`
-		LastEventID      *int64   `json:"last_event_id"`
-		ResolvedPriority *int     `json:"resolved_priority"`
-		PriorityFrom     *string  `json:"priority_from"`
-		BlockedBy        []string `json:"blocked_by"`
-		Needs            []string `json:"needs"`
-		Advances         []struct {
-			ID        string `json:"id"`
-			Inherited bool   `json:"inherited"`
-		} `json:"advances"`
-		Progress struct {
-			Children *struct {
-				Total int `json:"total"`
-			} `json:"children"`
-		} `json:"progress"`
-	} `json:"items"`
-	Total           *int   `json:"total"`
-	ChangedThrough  *int64 `json:"changed_through"`
-	ChangedComplete *bool  `json:"changed_complete"`
+	Items           []builtIssueItem `json:"items"`
+	Total           *int             `json:"total"`
+	Limit           int              `json:"limit"`
+	Offset          int              `json:"offset"`
+	ChangedThrough  *int64           `json:"changed_through"`
+	ChangedComplete *bool            `json:"changed_complete"`
 }
 
 func (p builtIssuePage) keys() []string {
