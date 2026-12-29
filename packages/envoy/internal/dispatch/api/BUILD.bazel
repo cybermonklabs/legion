@@ -994,6 +994,22 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "zz_cc",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheListAnswersACloseSequenceOnlyWhereTheLastCloseCancelled", "TestABlockReadsCancelledClosesThroughTheirIndex", "TestABlockResolvesItsIssuesAlone", "TestABlockReadsEachResolvedTableOnce", "TestABlockReadsOpenAsksThroughTheirIndex", "TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows", "TestAPriorityPageKeepsNativeEligibilityAndCancelledCloseSequence", "TestADelegatedResultWaitsForTheChildClose", "TestACancelledChildSuppliesNoDelivery", "TestEveryIssueReadAnswersTheUnmetBlockersItsReaderSees", "TestAPriorityListAnswersWithinItsBoundOnEveryPlan"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    deadline = 300,
+    env = _API_ENV,
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "api_issue_list_test",
     size = "small",
     timeout = "short",
