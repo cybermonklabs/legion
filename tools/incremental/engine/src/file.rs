@@ -18,6 +18,14 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+// Two lines of this engine came together at version 8, so each older one has only a part of it. What version 8 writes that
+// they do not, for whoever wants to read their files:
+// - Version 7 has nothing where a record says after its outputs what it saw through a view (`Record::sees`), and it knows no
+//   `Question::View`: there 21 is `Question::OnPath` and 22 is `Question::May`, which are 22 and 23 now.
+// - Version 6 has the views and these numbers. It has nothing of the answers that a record keeps from older runs
+//   (`Record::carried`), whose list is there where bit 1 of the byte before it is set, and none of its outputs is a link by
+//   its content.
+// Of the layers, version 6 is the one beside records 7, and version 5 the one beside records 6.
 const RECORDS: &str = "incremental records 8";
 const VIEWS: &str = "incremental views 3";
 const KEEPS: &str = "incremental keeps 1";
