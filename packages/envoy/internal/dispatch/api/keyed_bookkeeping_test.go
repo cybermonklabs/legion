@@ -24,6 +24,67 @@ const keyedBookkeepingSeed = `
 	values ('alice', $1, 'digest', 'POST', '/test/a/writes')
 `
 
+func readSeededRequestKeyClaim(t *testing.T, database *store.Store, login, key string, attempt int) requestKeyClaim {
+	t.Helper()
+	claim := requestKeyClaim{login: login, key: key, attempt: attempt}
+	if err := database.Pool.QueryRow(t.Context(), `
+		select created_at from request_keys where login = $1 and idempotency_key = $2
+	`, login, key).Scan(&claim.createdAt); err != nil {
+		t.Fatalf("read the seeded key generation: %v", err)
+	}
+	return claim
+}
+
+func TestExpiredReportClaimCannotBindOrReleaseItsReplacement(t *testing.T) {
+	t.Parallel()
+	_, database, deps := newTestServer(t, testServerOptions{})
+	ctx := t.Context()
+	const key = "recreated-report-key"
+	seed := func(digest string, age time.Duration) requestKeyClaim {
+		t.Helper()
+		claim := requestKeyClaim{login: "alice", key: key, attempt: 2}
+		err := database.Pool.QueryRow(ctx, `
+			insert into request_keys (login, idempotency_key, request_digest, method, path, attempt, created_at)
+			values ($1, $2, $3, 'PUT', '/api/v2/issues/A-1/runs/1/reports', 2, now() - make_interval(secs => $4))
+			returning created_at`, claim.login, key, digest, age.Seconds()).Scan(&claim.createdAt)
+		if err != nil {
+			t.Fatalf("seed the report claim: %v", err)
+		}
+		return claim
+	}
+	original := seed("old report digest", 48*time.Hour)
+	deleted, err := database.Pool.Exec(ctx, `
+		delete from request_keys where login = $1 and idempotency_key = $2 and `+requestKeyExpired("$3")+`
+	`, original.login, key, (24 * time.Hour).Seconds())
+	if err != nil || deleted.RowsAffected() != 1 {
+		t.Fatalf("expire the original claim: %v (%v)", deleted, err)
+	}
+	replacement := seed("new report digest", 0)
+	if original.createdAt.Equal(replacement.createdAt) {
+		t.Fatal("the replacement has the original generation")
+	}
+	served := directServer(deps)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	stale := context.WithValue(ctx, requestKeyClaimKey{}, original)
+	if err := bindRequestKeyRecovery(stale, tx, runReportRecovery{Receipt: "old"}); !errors.Is(err, errRequestKeyTakenOver) {
+		t.Fatalf("the expired claim bound the replacement key: %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if served.renewRequestKey(original) {
+		t.Fatal("the expired claim renewed the replacement key")
+	}
+	served.releaseRequestKey(ctx, original)
+	if !served.renewRequestKey(replacement) {
+		t.Fatal("the current claim could not renew after the expired claim released")
+	}
+}
+
 type keyedBookkeepingEnd struct {
 	claim    requestKeyClaim
 	answered bool
@@ -119,9 +180,13 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 }
 
 func keyedBookkeepingOperations() []keyedBookkeepingOperation {
+	seededAt := time.Now().UTC().Truncate(time.Microsecond)
 	seed := func(t *testing.T, database *store.Store) {
 		t.Helper()
-		if _, err := database.Pool.Exec(context.Background(), keyedBookkeepingSeed, keyedBookkeepingKey); err != nil {
+		if _, err := database.Pool.Exec(context.Background(), `
+			insert into request_keys (login, idempotency_key, request_digest, method, path, created_at)
+			values ('alice', $1, 'digest', 'POST', '/test/a/writes', $2)
+		`, keyedBookkeepingKey, seededAt); err != nil {
 			t.Fatalf("seed the key: %v", err)
 		}
 	}
@@ -135,7 +200,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 			t.Fatalf("lock the seeded key: %v", err)
 		}
 	}
-	seeded := requestKeyClaim{login: "alice", key: keyedBookkeepingKey, attempt: 1}
+	seeded := requestKeyClaim{login: "alice", key: keyedBookkeepingKey, attempt: 1, createdAt: seededAt}
 	return []keyedBookkeepingOperation{
 		{
 			name: "claim",
@@ -187,7 +252,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 				answer.Header().Set("Content-Type", "text/plain")
 				answer.WriteHeader(http.StatusCreated)
 				_, _ = answer.Write([]byte("kept answer"))
-				served.settleRequestKey(request.Context(), request, seeded, answer, true)
+				served.settleRequestKey(request.Context(), request, seeded, answer, true, false)
 				return keyedBookkeepingEnd{}
 			},
 			freed: func(t *testing.T, database *store.Store, _ keyedBookkeepingEnd, _ *httptest.ResponseRecorder) {

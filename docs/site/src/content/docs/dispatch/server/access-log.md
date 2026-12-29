@@ -14,6 +14,9 @@ Stored logs and rolled-back processes can also hold the same fields as slog text
 A saved search for the text form, such as `msg="dispatch: request"` or `elapsed_ms=`, finds no JSON line: search for `jsonPayload.message="dispatch: request"` and the other `jsonPayload` fields.
 Match the message whole, because the previous-shared-token warning starts with the same words.
 
+`commit` names the build that served the request, so the lines of two builds that serve at one time can be told apart.
+It is empty for a build with no commit stamp.
+
 The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
 
@@ -26,8 +29,6 @@ A `499` on a write does not say whether it committed: the client can leave while
 The server logs at INFO and above, so the DEBUG line that replaces an error line when the client left never reaches the log.
 A handler that panics before it writes a status logs `500` with `"aborted":true`, but net/http closes the connection and sends none.
 
-`packages/dispatch/e2e/tools/reference/prof.py` matches `status`, `elapsed_ms`, `bytes` and `db_ms` side by side in the text form of the line, so no field may go between them.
-Go's text log handler quotes a value that holds `=`, as in `read_shape="exclude=artifacts"`.
 Each process draws its own random key for `search_key`, so that nobody can hash a guessed query to match it.
 So two equal values mean the same search only within one process.
 
