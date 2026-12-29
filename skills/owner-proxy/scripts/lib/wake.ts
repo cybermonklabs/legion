@@ -17,7 +17,8 @@ import {
 } from "../kinds/registry.ts";
 import { ConfigError, effectiveMode, KINDS, loadConfig, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
-import { report } from "./failure-report.ts";
+import { sendFailure } from "./failure-delivery.ts";
+import { deliverFailure, reportParent } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import { judgeDirectory } from "./judge-runtime.ts";
 import { openLedger } from "./ledger.ts";
@@ -162,7 +163,11 @@ export async function wakeCommand(args: string[], configPath?: string) {
         newEntry({ ...persisted, session, actor: fields.actor ?? `agent:${session}` })
       );
     },
-    report: (failure) => report(config, { ...failure, session }),
+    session,
+    async report(failure, previous) {
+      const parent = await reportParent(config, ledger);
+      return deliverFailure(config, failure, parent, sendFailure, previous);
+    },
     dispatch: dispatchActive
       ? {
           pageSize: EVENT_PAGE_SIZE,

@@ -25,7 +25,7 @@ export interface SourceItem {
 }
 
 export type SourceResult =
-  | { ok: true; count: number; items: SourceItem[]; [key: string]: unknown }
+  | { ok: true; count: number; items: SourceItem[]; emptyConfirmed?: true; [key: string]: unknown }
   | { ok: false; error: string; [key: string]: unknown };
 
 export interface EventIndexRow {

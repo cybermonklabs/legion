@@ -7,7 +7,8 @@ import type {
   SourceResult,
 } from "../kinds/registry.ts";
 import type { Mode, ProxyConfig } from "./config.ts";
-import type { ProxyFailure } from "./failure-report.ts";
+import type { ProxyFailure, ReportAttempt, ReportProgress } from "./failure-report.ts";
+import { sendWakeReport } from "./wake-reports.ts";
 
 export type Discovery = "event" | "waiting_read" | "reconcile" | "gap";
 
@@ -48,7 +49,8 @@ export interface WakeRuntime {
   beforeWork?(state: WakeState): Promise<void>;
   overdueWork?(state: WakeState): Promise<ReadonlySet<string>>;
   reportActiveGrants?(state: WakeState): Promise<void>;
-  report(failure: ProxyFailure): Promise<void>;
+  session?: string;
+  report(failure: ProxyFailure, previous?: ReportProgress): Promise<ReportAttempt>;
   alwaysAsk: readonly string[];
   judgeRunning?(session: string): boolean;
   reconcile?: boolean;
@@ -152,10 +154,13 @@ export class WakeState {
       )
     )
       return;
-    const notice = { ...failure, at: failure.at ?? this.at };
+    const notice = {
+      ...failure,
+      at: failure.at ?? this.at,
+      session: failure.session ?? this.runtime.session,
+    };
     if (notice.key && this.reports.some((report) => report.key === notice.key)) return;
-    await this.runtime.report(notice);
-    this.reports.push(notice);
+    await sendWakeReport(this, notice);
   }
 
   async discover(

@@ -23,12 +23,14 @@ var _ = declareRoute(routeDecl{
 		"and repeated exclude_project values remove those projects. exclude_question_prefix skips questions beginning with that literal text. " +
 		"Filtering by kind, waiting_on, multiple projects, exclude_project or exclude_question_prefix leaves out approval_gate. " +
 		"With view=keys, each result contains its id, owner keys, kind, revision and timestamps. A question with a document includes artifact_slug. " +
-		"An approval includes its document ids, slugs when available, and requested versions. No question, options, answer or thread appears in that projection.",
+		"An approval includes its document ids, slugs when available, and requested versions. No question, options, answer or thread appears in that projection. " +
+		"With confirm_empty=true, a successful read with no matching asks returns an object with status none_waiting in place of the empty list.",
 	Handler:   (*server).listInbox,
 	Successor: successorIs(http.MethodGet, "/asks?state=open"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route lists the asks open at the cut, on an issue open then or on a project document, that waited on the person at the cut by the same three steps. Snoozes keep no history, so the answer leaves out snoozed_until. An ask whose person is a project default that the records at the cut do not give matches no ?assignee=."},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: []inboxAsk{}, Params: inboxQuery{}, Views: map[string]any{"keys": []inboxAskKey{}},
+		Status: http.StatusOK, Response: []inboxAsk{}, Params: inboxQuery{},
+		Views: map[string]any{"keys": []inboxAskKey{}, "empty": inboxEmpty{}},
 		TaggedAtV1: "Pages read this list again on each ask event and on focus, and most reads find it as it " +
 			"was: a read that names the tag of the list it holds is answered 304 with no body.",
 	},

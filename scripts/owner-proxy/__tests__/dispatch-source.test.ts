@@ -37,9 +37,9 @@ const approval = {
 };
 
 const keyedApproval =
-  "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&view=keys";
+  "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&view=keys&confirm_empty=true";
 const fullApproval =
-  "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN";
+  "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&confirm_empty=true";
 
 test("the waiting and full approval reads scope the Inbox and agree on a sorted document revision", async () => {
   const requests: string[] = [];
@@ -113,6 +113,26 @@ test("the waiting and full approval reads scope the Inbox and agree on a sorted 
   expect(requests).toEqual([keyedApproval, fullApproval]);
 });
 
+test("only the Inbox's explicit none-waiting response confirms an empty read", async () => {
+  const requests: string[] = [];
+  const [source] = createDispatchKindSources(async (_config, path) => {
+    requests.push(path);
+    return requests.length === 1 ? { status: "none_waiting" } : [];
+  });
+  expect(await source.readWaiting(scope)).toEqual({
+    ok: true,
+    count: 0,
+    items: [],
+    emptyConfirmed: true,
+  });
+  expect(await source.readFull(scope)).toEqual({ ok: true, count: 0, items: [] });
+  expect(
+    requests.map((path) =>
+      new URL(path, "https://dispatch.example").searchParams.get("confirm_empty")
+    )
+  ).toEqual(["true", "true"]);
+});
+
 const editedAt = "2026-12-29T09:59:00Z";
 const eventAt = "2026-12-29T10:00:00Z";
 const question = {
@@ -143,7 +163,7 @@ test("questions exclude graph asks on the server and preserve the document refer
   const [, source] = createDispatchKindSources(async (_config, path) => {
     requests.push(path);
     switch (path) {
-      case "/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&exclude_question_prefix=Owner+proxy+graph+item%3A+&view=keys":
+      case "/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&project=LIVE&project=OTHER&exclude_project=OFF&exclude_project=HIDDEN&exclude_question_prefix=Owner+proxy+graph+item%3A+&view=keys&confirm_empty=true":
         return [question];
       case `/api/v2/events/42?${questionScope}`:
         return {

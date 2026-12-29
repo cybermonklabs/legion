@@ -3,6 +3,7 @@ import type { ProxyFailure } from "./failure-report.ts";
 import { replayEvents } from "./wake-events.ts";
 import { reportDeadlines, reportJudgmentFailures } from "./wake-notices.ts";
 import { administrativeAskFilter, applyOwnerHolds } from "./wake-owner-holds.ts";
+import { retryWakeReports } from "./wake-reports.ts";
 import { readSources, type SourceStatus } from "./wake-sources.ts";
 import { lastOf, type WakeRuntime, WakeState } from "./wake-state.ts";
 import { listWork } from "./wake-work.ts";
@@ -39,6 +40,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
       stopped,
     };
   }
+  await retryWakeReports(state);
   const delivery = runtime.githubDelivery;
   const source = delivery && runtime.sources.find((scope) => scope.kind === "code_owner_reviews");
   let cursor: number | null;

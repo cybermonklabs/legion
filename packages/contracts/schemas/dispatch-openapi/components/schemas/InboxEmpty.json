@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "status": {
+      "enum": [
+        "none_waiting"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "type": "object"
+}

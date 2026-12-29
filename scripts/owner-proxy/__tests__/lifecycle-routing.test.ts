@@ -190,3 +190,26 @@ test("returns the owner's Inbox ask receipt even when sending to a session also 
   );
   expect(delivered).toMatchObject({ ownerDelivered: true, askId });
 });
+
+test("an interrupted session delivery retries only the session and keeps the native ask receipt", async () => {
+  const askId = "843b4aec-2804-42a5-9459-c60603000003";
+  const completed: ReportDelivery["channel"][] = [];
+  const first = await deliverFailure(baseConfig, failure, parent, async ({ channel }) => {
+    if (channel === "session") throw new Error("session unavailable");
+    completed.push(channel);
+    return channel === "ask" ? askId : undefined;
+  });
+  expect(first).toMatchObject({ ownerDelivered: true, askId, pending: ["session"] });
+  const second = await deliverFailure(
+    baseConfig,
+    failure,
+    parent,
+    async ({ channel }) => {
+      completed.push(channel);
+      return undefined;
+    },
+    first
+  );
+  expect(second).toMatchObject({ ownerDelivered: true, askId, pending: [], errors: [] });
+  expect(completed).toEqual(["ask", "role", "session"]);
+});

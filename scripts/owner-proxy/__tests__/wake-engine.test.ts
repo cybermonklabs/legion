@@ -45,6 +45,8 @@ function fixture(
     alwaysAsk?: string[];
     judgeRunning?(session: string): boolean;
     source?: Partial<WakeScope>;
+    otherSources?: WakeScope[];
+    sendReport?: WakeRuntime["report"];
     githubDelivery?: WakeRuntime["githubDelivery"];
     overdueWork?: WakeRuntime["overdueWork"];
   } = {}
@@ -73,7 +75,7 @@ function fixture(
     runWake({
       now: new Date(options.now ?? at),
       records: [...records],
-      sources: options.active === false ? [] : [scope],
+      sources: options.active === false ? [] : [scope, ...(options.otherSources ?? [])],
       dispatch: {
         pageSize: options.pageSize,
         head: async () => {
@@ -95,8 +97,15 @@ function fixture(
         records.push(entry);
         return entry;
       },
-      report: async ({ type }) => {
-        notices.push(type);
+      report: async (report, previous) => {
+        notices.push(report.type);
+        return (
+          (await options.sendReport?.(report, previous)) ?? {
+            ownerDelivered: true,
+            errors: [],
+            pending: [],
+          }
+        );
       },
       alwaysAsk: options.alwaysAsk ?? [],
       judgeRunning: options.judgeRunning,
@@ -300,6 +309,67 @@ describe("one owner-proxy wake", () => {
     expect(outcome.sources.questions?.ok).toBe(false);
     expect(outcome.work.map(({ item }) => item)).toEqual([first.item]);
     expect(run.notices).toContain("source_unreadable");
+  });
+
+  test("a source that confirms no waiting items recovers across consecutive wakes", async () => {
+    const none: SourceResult = { ok: true, count: 0, items: [], emptyConfirmed: true };
+    const events: EventIndexRow[] = [
+      { id: 11, type: "ask.opened", kind: "question", project: "SAMPLE" },
+    ];
+    const details: SourceEvent[] = [{ id: 11, at: waited, item: first, state: "waiting" }];
+    const run = fixture({
+      events,
+      details,
+      pageSize: 10,
+      waiting: [
+        { ok: true, count: 1, items: [first] },
+        { ok: true, count: 0, items: [] },
+        none,
+        none,
+      ],
+    });
+    expect((await run.execute()).sources.questions).toMatchObject({ ok: true, count: 1 });
+    events.push({ id: 12, type: "ask.answered", kind: "question", project: "SAMPLE" });
+    details.push({ id: 12, at, item: first, state: "closed" });
+    expect((await run.execute()).sources.questions).toMatchObject({ ok: false });
+    expect((await run.execute()).sources.questions).toMatchObject({ ok: true, count: 0 });
+    expect((await run.execute()).sources.questions).toMatchObject({ ok: true, count: 0 });
+    expect(run.notices).toEqual(["source_unreadable"]);
+  });
+
+  test("a failed delivery survives the wake and is retried once after another source is read", async () => {
+    const observed: string[] = [];
+    const approved = { ...second, item: "dispatch://SAMPLE-7/ask/approval" };
+    const run = fixture({
+      waiting: [{ ok: false, error: "Questions returned 503" }],
+      otherSources: [
+        {
+          kind: "approvals",
+          mode: () => "shadow",
+          waiting: async () => ({ ok: true, count: 1, items: [approved] }),
+          full: async () => ({ ok: true, count: 1, items: [approved] }),
+        },
+      ],
+      async sendReport({ message }) {
+        observed.push(message);
+        if (observed.length === 1) throw new Error("Envoy could not deliver");
+        return { ownerDelivered: true, errors: [], pending: [] };
+      },
+    });
+
+    const firstWake = await run.execute();
+    expect(firstWake.wake).toBeString();
+    expect(firstWake.work.map(({ item }) => item)).toEqual([approved.item]);
+    expect(run.records).toContainEqual(
+      expect.objectContaining({
+        type: "report",
+        state: "delivery_failed",
+        delivery_errors: [expect.stringContaining("Envoy could not deliver")],
+      })
+    );
+    await run.execute();
+    await run.execute();
+    expect(observed).toEqual([expect.stringContaining("Questions returned 503"), observed[0]]);
   });
 
   test("runs the full reconcile on startup and reports an item hidden from both faster paths", async () => {
