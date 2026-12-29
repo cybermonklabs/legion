@@ -7,9 +7,12 @@ const EVENT_MAX_AGE_MS = 15 * 60_000;
 
 function routedKind(row: EventIndexRow): string | undefined {
   switch (row.kind) {
-    case "approval": return "approvals";
-    case "question": return "questions";
-    default: return undefined;
+    case "approval":
+      return "approvals";
+    case "question":
+      return "questions";
+    default:
+      return undefined;
   }
 }
 
@@ -23,7 +26,7 @@ function checkedId(id: unknown): number {
 async function* eventPages(
   state: WakeState,
   dispatch: NonNullable<WakeState["runtime"]["dispatch"]>,
-  initial: number,
+  initial: number
 ) {
   let after = initial;
   for (;;) {
@@ -37,14 +40,17 @@ async function* eventPages(
   }
 }
 
-export async function replayEvents(state: WakeState): Promise<{ cursor: number | null; gap: boolean }> {
+export async function replayEvents(
+  state: WakeState
+): Promise<{ cursor: number | null; gap: boolean }> {
   const recorded = lastOf(state.records, "cursor")?.cursor;
   let cursor = typeof recorded === "number" ? checkedId(recorded) : null;
   const dispatch = state.runtime.dispatch;
   if (!dispatch) return { cursor, gap: false };
   const scopes = new Map<string, WakeScope>();
   for (const scope of state.runtime.sources) {
-    if (scope.fromEvent && DISPATCH_KINDS.some((kind) => kind === scope.kind)) scopes.set(scope.kind, scope);
+    if (scope.fromEvent && DISPATCH_KINDS.some((kind) => kind === scope.kind))
+      scopes.set(scope.kind, scope);
   }
   if (scopes.size === 0) return { cursor, gap: false };
   let gap = false;
@@ -61,7 +67,11 @@ export async function replayEvents(state: WakeState): Promise<{ cursor: number |
       observing = row;
       const kind = routedKind(row);
       const scope = kind && scopes.get(kind);
-      if (scope && !state.handledEvents.has(id) && (!row.project || scope.mode(row.project) !== "off")) {
+      if (
+        scope &&
+        !state.handledEvents.has(id) &&
+        (!row.project || scope.mode(row.project) !== "off")
+      ) {
         const event = await scope.fromEvent?.(row);
         const mode = event && scope.mode(event.item.project);
         if (event && mode && mode !== "off") {
@@ -87,10 +97,19 @@ export async function replayEvents(state: WakeState): Promise<{ cursor: number |
             event_at: event.at,
           };
           if (event.state === "waiting") await state.discover(scope, event.item, "event", id);
-          const observedOwnerAnswer = event.state === "closed" && await observeDispatchDecision(state, event, scope);
-          if (!observedOwnerAnswer && event.ownerAnswer !== undefined &&
-              !state.records.some((entry) => entry.type === "owner_answer" && entry.event_id === id)) {
-            await state.append({ ...fields, type: "owner_answer", owner_answer: event.ownerAnswer });
+          const observedOwnerAnswer =
+            event.state === "closed" && (await observeDispatchDecision(state, event, scope));
+          if (
+            !observedOwnerAnswer &&
+            event.ownerAnswer !== undefined &&
+            !state.records.some((entry) => entry.type === "owner_answer" && entry.event_id === id)
+          ) {
+            await state.append({
+              ...fields,
+              type: "owner_answer",
+              owner_answer: event.ownerAnswer,
+              previous_answer: event.previousAnswer,
+            });
           }
           await state.append({ ...fields, type: "handled" });
         }
@@ -100,7 +119,11 @@ export async function replayEvents(state: WakeState): Promise<{ cursor: number |
     }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    const first = observing && state.records.find((entry) => entry.type === "event_wait" && entry.event_id === observing?.id);
+    const first =
+      observing &&
+      state.records.find(
+        (entry) => entry.type === "event_wait" && entry.event_id === observing?.id
+      );
     if (observing && !first) {
       await state.append({ kind: "proxy", type: "event_wait", event_id: observing.id });
     } else if (first && state.runtime.now.getTime() - Date.parse(first.at) >= EVENT_MAX_AGE_MS) {

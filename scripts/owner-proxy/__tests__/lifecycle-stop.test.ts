@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import type { ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
-import { lifecycleState, stopLifecycle } from "../../../skills/owner-proxy/scripts/lib/lifecycle-state.ts";
+import {
+  lifecycleState,
+  stopLifecycle,
+} from "../../../skills/owner-proxy/scripts/lib/lifecycle-state.ts";
 
 const at = "2026-01-01T00:00:00.000Z";
 const item = "dispatch://EXAMPLE-1/ask/waiting";
@@ -21,7 +24,11 @@ function scenario(phase: string) {
       return [...records];
     },
     async append(fields: { type: string; kind: string }, ifLatest?: string) {
-      if (ifLatest !== undefined && records.findLast((entry) => entry.item === item)?.id !== ifLatest) return null;
+      if (
+        ifLatest !== undefined &&
+        records.findLast((entry) => entry.item === item)?.id !== ifLatest
+      )
+        return null;
       const entry = { ...identity, ...fields, id: `entry-${records.length}` };
       records.push(entry);
       return entry;
@@ -38,9 +45,7 @@ test.each([
   const { records, store } = scenario(phase);
   const pending = await stopLifecycle(store, "Owner requested stop");
   expect(records.at(-1)).toMatchObject({ type: "stop", kind: "proxy" });
-  expect(pending).toEqual([
-    expect.objectContaining({ item, phase, action, judge_session: judge }),
-  ]);
+  expect(pending).toEqual([expect.objectContaining({ item, phase, action, judge_session: judge })]);
   expect(lifecycleState(await store.read()).active).toBe(false);
 });
 
@@ -73,6 +78,33 @@ test("a sending receipt committed during stop prevents intent cancellation", asy
   const pending = await stopLifecycle(store, "Owner requested stop");
   expect(records.some((entry) => entry.type === "cancelled")).toBe(false);
   expect(pending).toEqual([
-    expect.objectContaining({ item, phase: "sending", action: "read_back", entry_id: "concurrent-send" }),
+    expect.objectContaining({
+      item,
+      phase: "sending",
+      action: "read_back",
+      entry_id: "concurrent-send",
+    }),
   ]);
+});
+
+test("keeps a follow-through send pending until its result is recorded", async () => {
+  const { records, store } = scenario("confirmed");
+  records.push({
+    ...identity,
+    ...scope,
+    type: "follow_claim",
+    state: "sending",
+    id: "follow-write",
+    session: "follow-worker",
+  });
+  expect(await stopLifecycle(store, "Owner requested stop")).toEqual([
+    expect.objectContaining({
+      item,
+      phase: "follow_claim",
+      action: "read_back",
+      worker_session: "follow-worker",
+    }),
+  ]);
+  records.push({ ...identity, ...scope, type: "followed", state: "final", id: "follow-receipt" });
+  expect(await stopLifecycle(store, "Owner requested stop")).toEqual([]);
 });

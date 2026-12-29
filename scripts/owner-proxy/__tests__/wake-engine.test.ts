@@ -1,34 +1,60 @@
 import { describe, expect, test } from "bun:test";
-import { type WakeEntry, type WakeScope, type WakeRuntime, runWake } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
-import type { EventIndexRow, SourceEvent, SourceResult } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
+import type {
+  EventIndexRow,
+  SourceEvent,
+  SourceResult,
+} from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
+import {
+  runWake,
+  type WakeEntry,
+  type WakeRuntime,
+  type WakeScope,
+} from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 
 const at = "2026-12-29T10:00:00.000Z";
 const waited = "2026-12-29T09:58:00.000Z";
-const first = { item: "dispatch://SAMPLE-1/ask/first", project: "SAMPLE", arrived: waited, revision: 1 };
-const second = { item: "dispatch://SAMPLE-1/ask/second", project: "SAMPLE", arrived: waited, revision: 1 };
-const fakeRecords: WakeEntry[] = [{ type: "start", kind: "proxy", id: "start", at }, { type: "cursor", kind: "proxy", id: "initial", at, cursor: 10 }, { type: "wake", kind: "proxy", id: "wake", at, full: true }];
+const first = {
+  item: "dispatch://SAMPLE-1/ask/first",
+  project: "SAMPLE",
+  arrived: waited,
+  revision: 1,
+};
+const second = {
+  item: "dispatch://SAMPLE-1/ask/second",
+  project: "SAMPLE",
+  arrived: waited,
+  revision: 1,
+};
+const start: WakeEntry = { type: "start", kind: "proxy", id: "start", at };
+const fakeRecords: WakeEntry[] = [
+  start,
+  { type: "cursor", kind: "proxy", id: "initial", at, cursor: 10 },
+  { type: "wake", kind: "proxy", id: "wake", at, full: true },
+];
 
-function fixture(options: {
-  records?: WakeEntry[];
-  events?: EventIndexRow[];
-  pageSize?: number;
-  details?: SourceEvent[];
-  waiting?: SourceResult[];
-  full?: SourceResult;
-  active?: boolean;
-  now?: string;
-  alwaysAsk?: string[];
-  judgeRunning?(session: string): boolean;
-  source?: Partial<WakeScope>;
-  githubDelivery?: WakeRuntime["githubDelivery"];
-  overdueWork?: WakeRuntime["overdueWork"];
-} = {}) {
+function fixture(
+  options: {
+    records?: WakeEntry[];
+    events?: EventIndexRow[];
+    pageSize?: number;
+    details?: SourceEvent[];
+    waiting?: SourceResult[];
+    full?: SourceResult;
+    active?: boolean;
+    now?: string;
+    alwaysAsk?: string[];
+    judgeRunning?(session: string): boolean;
+    source?: Partial<WakeScope>;
+    githubDelivery?: WakeRuntime["githubDelivery"];
+    overdueWork?: WakeRuntime["overdueWork"];
+  } = {}
+) {
   const records = [...(options.records ?? fakeRecords)];
   const calls: string[] = [];
   const notices: string[] = [];
   const scope: WakeScope = {
     kind: "questions",
-    mode: (project) => project === "OTHER" ? "off" : "shadow",
+    mode: (project) => (project === "OTHER" ? "off" : "shadow"),
     waiting: async () => {
       calls.push("waiting");
       return options.waiting?.shift() ?? { ok: true, count: 0, items: [] };
@@ -43,34 +69,40 @@ function fixture(options: {
     },
     ...options.source,
   };
-  const execute = () => runWake({
-    now: new Date(options.now ?? at),
-    records: [...records],
-    sources: options.active === false ? [] : [scope],
-    dispatch: {
-      pageSize: options.pageSize,
-      head: async () => { calls.push("head"); return 10; },
-      events: async (cursor) => {
-        calls.push(`events:${cursor}`);
-        const rows = options.events ?? [];
-        if (options.pageSize === undefined) return rows;
-        if (!records.some((entry) => entry.type === "cursor" && entry.cursor === cursor)) {
-          throw new Error(`Event page ${cursor} was requested before its cursor was saved`);
-        }
-        return rows.filter(({ id }) => id > cursor).slice(0, options.pageSize);
+  const execute = () =>
+    runWake({
+      now: new Date(options.now ?? at),
+      records: [...records],
+      sources: options.active === false ? [] : [scope],
+      dispatch: {
+        pageSize: options.pageSize,
+        head: async () => {
+          calls.push("head");
+          return 10;
+        },
+        events: async (cursor) => {
+          calls.push(`events:${cursor}`);
+          const rows = options.events ?? [];
+          if (options.pageSize === undefined) return rows;
+          if (!records.some((entry) => entry.type === "cursor" && entry.cursor === cursor)) {
+            throw new Error(`Event page ${cursor} was requested before its cursor was saved`);
+          }
+          return rows.filter(({ id }) => id > cursor).slice(0, options.pageSize);
+        },
       },
-    },
-    append: async (fields) => {
-      const entry = { ...fields, id: String(records.length), at: options.now ?? at } as WakeEntry;
-      records.push(entry);
-      return entry;
-    },
-    report: async ({ type }) => { notices.push(type); },
-    alwaysAsk: options.alwaysAsk ?? [],
-    judgeRunning: options.judgeRunning,
-    githubDelivery: options.githubDelivery,
-    overdueWork: options.overdueWork,
-  });
+      append: async (fields) => {
+        const entry = { ...fields, id: String(records.length), at: options.now ?? at } as WakeEntry;
+        records.push(entry);
+        return entry;
+      },
+      report: async ({ type }) => {
+        notices.push(type);
+      },
+      alwaysAsk: options.alwaysAsk ?? [],
+      judgeRunning: options.judgeRunning,
+      githubDelivery: options.githubDelivery,
+      overdueWork: options.overdueWork,
+    });
   return { records, calls, notices, execute };
 }
 
@@ -120,6 +152,64 @@ describe("one owner-proxy wake", () => {
     ]);
   });
 
+  test("reports a final cannot-judge verdict and ignores a notice already sent", async () => {
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        {
+          type: "verdict",
+          kind: "questions",
+          id: "missing",
+          at,
+          ...first,
+          verdict: "cannot_judge",
+          cannot_judge_reason: "The document is unreadable",
+        },
+        {
+          type: "verdict",
+          kind: "questions",
+          id: "reported",
+          at,
+          ...second,
+          verdict: "cannot_judge",
+          cannot_judge_reason: "The preview is unreadable",
+        },
+        { type: "report", kind: "proxy", id: "notice", at, failure_key: "cannot_judge:reported" },
+      ],
+    });
+    const result = await run.execute();
+    expect(result.reports.map(({ type, item, message }) => ({ type, item, message }))).toEqual([
+      { type: "cannot_judge", item: first.item, message: "The document is unreadable" },
+    ]);
+  });
+
+  test("leaves durable administrative questions with the owner while judging other questions", async () => {
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        { type: "daily_review", kind: "proxy", state: "sent", id: "review", at, ask_id: "first" },
+      ],
+      alwaysAsk: [first.item],
+      waiting: [{ ok: true, count: 2, items: [first, second] }],
+    });
+    const result = await run.execute();
+    expect(result.work.map((work) => work.item)).toEqual([second.item]);
+    expect(run.records.some((entry) => entry.type === "verdict" && entry.item === first.item)).toBe(
+      false
+    );
+  });
+
+  test("leaves a failure report ask with the owner and still queues an ordinary question", async () => {
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        { type: "report", kind: "proxy", state: "reported", id: "report", at, ask_id: "first" },
+      ],
+      waiting: [{ ok: true, count: 2, items: [first, second] }],
+    });
+    expect((await run.execute()).work.map(({ item }) => item)).toEqual([second.item]);
+  });
+
   test("stores an event's found state before advancing its cursor and deduplicates on replay", async () => {
     const run = fixture({
       events: [{ id: 11, type: "ask.opened", kind: "question", project: "SAMPLE" }],
@@ -130,11 +220,15 @@ describe("one owner-proxy wake", () => {
     expect(outcome.work.map(({ item }) => item)).toEqual([first.item]);
     expect(outcome.work[0]?.slot).toBe(0);
     const found = run.records.findIndex((record) => record.type === "found");
-    const saved = run.records.findIndex((record) => record.type === "cursor" && record.cursor === 11);
+    const saved = run.records.findIndex(
+      (record) => record.type === "cursor" && record.cursor === 11
+    );
     expect(found).toBeGreaterThanOrEqual(fakeRecords.length);
     expect(saved).toBeGreaterThan(found);
     run.records.splice(saved, 1);
-    expect((await run.execute()).work.map(({ item, reason }) => [item, reason])).toEqual([[first.item, "new"]]);
+    expect((await run.execute()).work.map(({ item, reason }) => [item, reason])).toEqual([
+      [first.item, "new"],
+    ]);
     expect(run.records.filter((record) => record.type === "found")).toHaveLength(1);
   });
 
@@ -156,11 +250,16 @@ describe("one owner-proxy wake", () => {
   test("rereads a gapped source in the wake and reports the item recovered by that read", async () => {
     const run = fixture({
       events: [{ id: 12, type: "ask.opened", kind: "approval", project: "OTHER" }],
-      waiting: [{ ok: true, count: 2, items: [first, second] }, { ok: true, count: 2, items: [first, second] }],
+      waiting: [
+        { ok: true, count: 2, items: [first, second] },
+        { ok: true, count: 2, items: [first, second] },
+      ],
     });
     expect((await run.execute()).work.map(({ item }) => item)).toEqual([first.item, second.item]);
     expect(run.calls).toEqual(["events:10", "waiting", "waiting"]);
-    expect(run.records.find((entry) => entry.type === "found" && entry.item === second.item)?.found_by).toBe("gap");
+    expect(
+      run.records.find((entry) => entry.type === "found" && entry.item === second.item)?.found_by
+    ).toBe("gap");
     expect(run.notices.filter((type) => type === "missed_event")).toHaveLength(2);
   });
 
@@ -177,7 +276,9 @@ describe("one owner-proxy wake", () => {
       ],
     });
     expect((await run.execute()).work).toEqual([]);
-    expect(run.records.find((record) => record.type === "owner_answer")?.owner_answer).toEqual({ text: "Proceed" });
+    expect(run.records.find((record) => record.type === "owner_answer")?.owner_answer).toEqual({
+      text: "Proceed",
+    });
     expect(run.records.some((record) => record.type === "verdict")).toBe(false);
   });
 
@@ -185,7 +286,13 @@ describe("one owner-proxy wake", () => {
     const run = fixture({
       records: [
         ...fakeRecords,
-        { type: "wake", id: "positive", kind: "proxy", at, sources: { questions: { ok: true, count: 1 } } },
+        {
+          type: "wake",
+          id: "positive",
+          kind: "proxy",
+          at,
+          sources: { questions: { ok: true, count: 1 } },
+        },
         { type: "found", id: "found", kind: "questions", at, ...first, found_by: "event" },
       ],
     });
@@ -198,7 +305,7 @@ describe("one owner-proxy wake", () => {
   test("runs the full reconcile on startup and reports an item hidden from both faster paths", async () => {
     const late = { ...first, arrived: "2026-12-29T07:00:00.000Z" };
     const run = fixture({
-      records: [fakeRecords[0]!],
+      records: [start],
       waiting: [{ ok: false, error: "503" }],
       full: { ok: true, count: 1, items: [late] },
     });
@@ -214,16 +321,32 @@ describe("one owner-proxy wake", () => {
         ...fakeRecords,
         { type: "found", kind: "questions", id: "first-found", at, ...first },
         { type: "found", kind: "questions", id: "second-found", at, ...second },
-        { type: "judging", kind: "questions", id: "first-judging", at, ...first, judge_session: "interrupted", slot: 0 },
-        { type: "judging", kind: "questions", id: "second-judging", at, ...second, judge_session: "still-running", slot: 1 },
+        {
+          type: "judging",
+          kind: "questions",
+          id: "first-judging",
+          at,
+          ...first,
+          judge_session: "interrupted",
+          slot: 0,
+        },
+        {
+          type: "judging",
+          kind: "questions",
+          id: "second-judging",
+          at,
+          ...second,
+          judge_session: "still-running",
+          slot: 1,
+        },
       ],
       judgeRunning: (session) => session === "still-running",
     });
     const result = await run.execute();
     expect(result.running).toBe(1);
-    expect(result.work.map(({ item, reason, judge_session }) => [item, reason, judge_session])).toEqual([
-      [first.item, "resume", "interrupted"],
-    ]);
+    expect(
+      result.work.map(({ item, reason, judge_session }) => [item, reason, judge_session])
+    ).toEqual([[first.item, "resume", "interrupted"]]);
   });
 
   test("reports the verdict deadline of a still running judge", async () => {
@@ -231,7 +354,15 @@ describe("one owner-proxy wake", () => {
       records: [
         ...fakeRecords,
         { type: "found", kind: "questions", id: "found", at, ...first, free_at: waited },
-        { type: "judging", kind: "questions", id: "judging", at, ...first, judge_session: "still-running", slot: 0 },
+        {
+          type: "judging",
+          kind: "questions",
+          id: "judging",
+          at,
+          ...first,
+          judge_session: "still-running",
+          slot: 0,
+        },
       ],
       now: "2026-12-29T10:29:00.000Z",
       judgeRunning: () => true,
@@ -247,8 +378,10 @@ describe("one owner-proxy wake", () => {
       alwaysAsk: [first.item],
     });
     expect((await run.execute()).work).toEqual([]);
-    expect(run.records.filter((entry) => entry.type === "verdict").map(({ item, verdict }) => [item, verdict])).toEqual([
-      [first.item, "hold"],
-    ]);
+    expect(
+      run.records
+        .filter((entry) => entry.type === "verdict")
+        .map(({ item, verdict }) => [item, verdict])
+    ).toEqual([[first.item, "hold"]]);
   });
 });

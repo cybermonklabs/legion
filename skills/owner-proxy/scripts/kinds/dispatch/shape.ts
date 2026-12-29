@@ -24,7 +24,10 @@ function documentKeys(row: Record<string, unknown> | undefined): unknown[] {
   return [row?.artifact_id, row?.slug, row?.name];
 }
 
-function approvalRevision(approval: Record<string, unknown> | undefined, keys: unknown[]): JsonValue {
+function approvalRevision(
+  approval: Record<string, unknown> | undefined,
+  keys: unknown[]
+): JsonValue {
   const documents = approval?.documents ?? [approval];
   if (!Array.isArray(documents) || documents.length === 0) {
     throw new Error("Dispatch approval has no document versions");
@@ -33,7 +36,12 @@ function approvalRevision(approval: Record<string, unknown> | undefined, keys: u
     const document = object(value);
     const artifactId = text(document?.artifact_id);
     const version = document?.version;
-    if (!artifactId || typeof version !== "number" || !Number.isSafeInteger(version) || version <= 0) {
+    if (
+      !artifactId ||
+      typeof version !== "number" ||
+      !Number.isSafeInteger(version) ||
+      version <= 0
+    ) {
       throw new Error("Dispatch approval has an invalid document version");
     }
     keys.push(...documentKeys(document));
@@ -52,8 +60,11 @@ export function askItem(value: unknown, kind: WireKind): SourceItem {
   const project = text(row.project) ?? text(document?.project) ?? issue?.split("-", 1)[0];
   const approval = object(row.approval);
   const artifactId = text(row.artifact_id) ?? text(approval?.artifact_id);
-  if (!project || (!issue && !artifactId)) throw new Error(`Dispatch ask ${id} has no owner reference`);
-  const item = issue ? `dispatch://${issue}/ask/${id}` : `dispatch://${project}/artifact/${artifactId}/ask/${id}`;
+  if (!project || (!issue && !artifactId))
+    throw new Error(`Dispatch ask ${id} has no owner reference`);
+  const item = issue
+    ? `dispatch://${issue}/ask/${id}`
+    : `dispatch://${project}/artifact/${artifactId}/ask/${id}`;
 
   const keys: unknown[] = [
     project,
@@ -66,13 +77,19 @@ export function askItem(value: unknown, kind: WireKind): SourceItem {
     ...documentKeys(object(row.block_artifact)),
     ...documentKeys(object(row.approval_artifact)),
   ];
-  const revision = kind === "approval" ? approvalRevision(approval, keys)
-    : row.edited_at == null ? null : timestamp(row.edited_at, "ask edited_at");
+  const revision =
+    kind === "approval"
+      ? approvalRevision(approval, keys)
+      : row.edited_at == null
+        ? null
+        : timestamp(row.edited_at, "ask edited_at");
   return {
     item,
     project,
     revision,
     arrived: timestamp(row.created_at, "ask arrival"),
-    keys: [...new Set(keys.filter((key): key is string => typeof key === "string" && key.length > 0))],
+    keys: [
+      ...new Set(keys.filter((key): key is string => typeof key === "string" && key.length > 0)),
+    ],
   };
 }

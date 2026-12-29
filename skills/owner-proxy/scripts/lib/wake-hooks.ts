@@ -14,11 +14,20 @@ interface ActiveWake {
 interface WakeHooks {
   beforeModes?(input: ActiveWake): Promise<void>;
   beforeWork?(input: ActiveWake): Promise<void>;
-  scheduledWork?(input: { config: ProxyConfig; records: readonly ProxyEntry[]; now: Date }): readonly WorkItem[];
+  scheduledWork?(input: {
+    config: ProxyConfig;
+    records: readonly ProxyEntry[];
+    now: Date;
+  }): readonly WorkItem[];
   learningWork?(config: ProxyConfig, ledger: Ledger, now: Date): Promise<readonly WorkItem[]>;
 }
 
-type DecisionObserver = (state: WakeState, event: SourceEvent, scope: WakeScope, config: ProxyConfig) => Promise<void>;
+type DecisionObserver = (
+  state: WakeState,
+  event: SourceEvent,
+  scope: WakeScope,
+  config: ProxyConfig
+) => Promise<void>;
 type OverdueWork = (state: WakeState, config: ProxyConfig) => Promise<ReadonlySet<string>>;
 
 export const wakeHooks: WakeHooks[] = [];
@@ -29,7 +38,10 @@ export function registerWakeHooks(hooks: WakeHooks): void {
   wakeHooks.push(hooks);
 }
 
-export function registerDispatchDecisionObserver(handler: DecisionObserver, options?: { handlesOwnerAnswer?: boolean }): void {
+export function registerDispatchDecisionObserver(
+  handler: DecisionObserver,
+  options?: { handlesOwnerAnswer?: boolean }
+): void {
   decisionObservers.push({ handler, handlesOwnerAnswer: options?.handlesOwnerAnswer === true });
 }
 
@@ -38,12 +50,18 @@ export function registerOverdueWork(handler: OverdueWork): void {
   overdueWork = handler;
 }
 
-export function registeredOverdueWork(config: ProxyConfig): ((state: WakeState) => Promise<ReadonlySet<string>>) | undefined {
+export function registeredOverdueWork(
+  config: ProxyConfig
+): ((state: WakeState) => Promise<ReadonlySet<string>>) | undefined {
   const handler = overdueWork;
   if (handler) return (state) => handler(state, config);
 }
 
-export async function observeDispatchDecision(state: WakeState, event: SourceEvent, scope: WakeScope): Promise<boolean> {
+export async function observeDispatchDecision(
+  state: WakeState,
+  event: SourceEvent,
+  scope: WakeScope
+): Promise<boolean> {
   const config = state.runtime.config;
   if (!config) return false;
   for (const { handler } of decisionObservers) await handler(state, event, scope, config);

@@ -15,3 +15,5 @@ Use this reference in the parent session when it receives `owner-proxy wake <RFC
 6. **Route a GitHub delivery.** Subscribe to `notifications.github.<org>.*.pr.>` for each organization with live code-owner reviews. For a review request or change of head, pipe `{repository, number, at, action}` for the named pull request into `bun "$SKILL_DIR/scripts/owner-proxy.ts" wake --config <path> --github-event-json -`. Use the returned work in order. Keep the ordinary wake for recovering items without a delivery.
 
 7. **Read owner messages before the next act.** Answer status with `bun "$SKILL_DIR/scripts/owner-proxy.ts" status --config <path>`, including last wake, last read of each source, each kind's mode, grants with expiry, and waiting items. On stop, run `bun "$SKILL_DIR/scripts/owner-proxy.ts" stop --config <path>` and use the returned `pending` rows. A judge without an intent stops. An unsent intent is cancelled. A `sending` or `sent` intent gets read back. Reply with status after the last judge or read-back finishes.
+
+For a pending `follow_claim` with `action: read_back`, use `owner-proxy follow --entry <entry_id>` after its original worker exits.

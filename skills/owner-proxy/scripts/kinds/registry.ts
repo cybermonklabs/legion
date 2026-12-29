@@ -1,7 +1,13 @@
 import type { Mode, ProxyConfig } from "../lib/config.ts";
 import type { ProxyEntry } from "../lib/entry.ts";
 
-export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+export type JsonValue =
+  | null
+  | boolean
+  | number
+  | string
+  | JsonValue[]
+  | { [key: string]: JsonValue };
 
 export interface SourceScope {
   config: ProxyConfig;
@@ -35,7 +41,12 @@ export interface SourceEvent {
   item: SourceItem;
   state: "waiting" | "closed" | "agent";
   ownerAnswer?: unknown;
-  answer?: { at: string; receipt: string; outcome: "approved" | "changes_requested" | "answered" | "rejected" };
+  previousAnswer?: unknown;
+  answer?: {
+    at: string;
+    receipt: string;
+    outcome: "approved" | "changes_requested" | "answered" | "rejected";
+  };
 }
 
 export interface GitHubReviewDelivery {

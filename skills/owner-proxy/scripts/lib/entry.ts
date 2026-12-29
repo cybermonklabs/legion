@@ -21,17 +21,46 @@ export interface ProxyEntry extends Record<string, unknown> {
 }
 
 const itemTypes = [
-  "found", "slot_free", "judging", "verdict_before", "verdict", "owner_wait", "retry", "intent",
-  "sending", "sent", "confirmed", "unknown", "cancelled", "stale_caught", "next_due", "followed", "owner_answer",
+  "found",
+  "slot_free",
+  "judging",
+  "verdict_before",
+  "verdict",
+  "owner_wait",
+  "retry",
+  "intent",
+  "sending",
+  "sent",
+  "confirmed",
+  "unknown",
+  "cancelled",
+  "stale_caught",
+  "next_due",
+  "followed",
+  "owner_answer",
 ];
 const proxyTypes = [
-  "start", "stop", "cursor", "wake", "report", "principle_line", "principle_retired", "mode_hold",
-  "mode_hold_cleared", "round", "shadow_report", "handled", "event_wait",
+  "start",
+  "stop",
+  "cursor",
+  "wake",
+  "report",
+  "principle_line",
+  "principle_retired",
+  "mode_hold",
+  "mode_hold_cleared",
+  "round",
+  "shadow_report",
+  "handled",
+  "event_wait",
 ];
 const registered = new Map<string, (entry: ProxyEntry) => Record<string, unknown> | undefined>();
 const ulid = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 
-export function registerEntryType(type: string, parse: (entry: ProxyEntry) => Record<string, unknown> | undefined): void {
+export function registerEntryType(
+  type: string,
+  parse: (entry: ProxyEntry) => Record<string, unknown> | undefined
+): void {
   if (registered.has(type)) throw new Error(`Entry type already registered: ${type}`);
   registered.set(type, parse);
 }
@@ -44,8 +73,11 @@ function text(value: unknown, field: string): string {
 export function utcTime(value: unknown, field: string): string {
   const raw = text(value, field);
   const time = new Date(raw);
-  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(raw) ||
-    Number.isNaN(time.valueOf()) || time.toISOString().slice(0, 19) !== raw.slice(0, 19)) {
+  if (
+    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(raw) ||
+    Number.isNaN(time.valueOf()) ||
+    time.toISOString().slice(0, 19) !== raw.slice(0, 19)
+  ) {
     throw new Error(`entry.${field} needs a valid UTC timestamp`);
   }
   return raw;
@@ -54,11 +86,13 @@ export function utcTime(value: unknown, field: string): string {
 export function parseEntry(value: unknown): ProxyEntry {
   const raw = asObject(value);
   if (!raw) throw new Error("An entry needs a JSON object");
-  if (!isDeepStrictEqual(raw, JSON.parse(JSON.stringify(raw)))) throw new Error("An entry must contain JSON values");
+  if (!isDeepStrictEqual(raw, JSON.parse(JSON.stringify(raw))))
+    throw new Error("An entry must contain JSON values");
   const type = text(raw.type, "type");
   const validator = registered.get(type);
   const itemType = itemTypes.includes(type);
-  if (!itemType && !proxyTypes.includes(type) && !validator) throw new Error(`Unknown entry type: ${type}`);
+  if (!itemType && !proxyTypes.includes(type) && !validator)
+    throw new Error(`Unknown entry type: ${type}`);
   const kind = text(raw.kind, "kind");
   if (!/^[a-z][a-z0-9_]*$/.test(kind)) throw new Error("Invalid entry.kind");
   const id = text(raw.id, "id");
@@ -71,14 +105,23 @@ export function parseEntry(value: unknown): ProxyEntry {
   if (raw.state !== undefined) text(raw.state, "state");
   if (itemType || raw.item !== undefined) {
     const item = text(raw.item, "item");
-    if (!/^dispatch:\/\/|^https:\/\/github\.com\//i.test(item)) throw new Error("entry.item needs a Dispatch or GitHub reference");
-    if (raw.revision !== null && typeof raw.revision !== "string" && typeof raw.revision !== "number" && !asObject(raw.revision)) {
+    if (!/^dispatch:\/\/|^https:\/\/github\.com\//i.test(item))
+      throw new Error("entry.item needs a Dispatch or GitHub reference");
+    if (
+      raw.revision !== null &&
+      typeof raw.revision !== "string" &&
+      typeof raw.revision !== "number" &&
+      !asObject(raw.revision)
+    ) {
       throw new Error("entry.revision needs a source revision");
     }
-    if (raw.mode !== "shadow" && raw.mode !== "decide") throw new Error("Item entry.mode needs shadow or decide");
+    if (raw.mode !== "shadow" && raw.mode !== "decide")
+      throw new Error("Item entry.mode needs shadow or decide");
   }
-  if ((type === "verdict_before" || (type === "verdict" && raw.verdict_before !== undefined)) &&
-    (typeof raw.verdict_before_hash !== "string" || !/^[a-f0-9]{64}$/.test(raw.verdict_before_hash))) {
+  if (
+    (type === "verdict_before" || (type === "verdict" && raw.verdict_before !== undefined)) &&
+    (typeof raw.verdict_before_hash !== "string" || !/^[a-f0-9]{64}$/.test(raw.verdict_before_hash))
+  ) {
     throw new Error("entry.verdict_before_hash needs a SHA-256 hash");
   }
   if (type === "verdict" && !["act", "hold", "cannot_judge"].includes(String(raw.verdict))) {
@@ -89,7 +132,9 @@ export function parseEntry(value: unknown): ProxyEntry {
 }
 
 export function newEntry(fields: Record<string, unknown>): ProxyEntry {
-  const supplied = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+  const supplied = Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => value !== undefined)
+  );
   const now = new Date();
   const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
   let value = (BigInt(now.valueOf()) << 80n) | BigInt(`0x${randomBytes(10).toString("hex")}`);

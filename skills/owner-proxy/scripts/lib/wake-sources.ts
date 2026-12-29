@@ -1,6 +1,12 @@
 import type { SourceResult } from "../kinds/registry.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
-import { lastOf, sourceSnapshot, type Discovery, type WakeScope, type WakeState } from "./wake-state.ts";
+import {
+  type Discovery,
+  lastOf,
+  sourceSnapshot,
+  type WakeScope,
+  type WakeState,
+} from "./wake-state.ts";
 
 export type SourceStatus = Record<string, unknown> & { ok: boolean; count: number; error?: string };
 
@@ -64,7 +70,13 @@ async function accept(
     return unavailable(state, scope, path, "Source count does not match its keys", previous);
   }
   if (items.length === 0 && typeof lastGood?.count === "number" && lastGood.count > 0) {
-    return unavailable(state, scope, path, "Source returned no items after a populated read", previous);
+    return unavailable(
+      state,
+      scope,
+      path,
+      "Source returned no items after a populated read",
+      previous
+    );
   }
   for (const item of items) await state.discover(scope, item, path);
   return { ...metadata, at: state.at };
@@ -78,15 +90,28 @@ export async function readSources(state: WakeState, gap: boolean) {
     const snapshots = previousWakes.map((entry) => sourceSnapshot(entry, scope.kind));
     const last = snapshots.findLast((result) => result !== undefined);
     const lastGood = snapshots.findLast((result) => result?.ok === true);
-    const recovered = gap && DISPATCH_KINDS.some((kind) => kind === scope.kind)
-      ? await accept(state, scope, "gap", await read(scope, "waiting"), last, lastGood)
-      : undefined;
+    const recovered =
+      gap && DISPATCH_KINDS.some((kind) => kind === scope.kind)
+        ? await accept(state, scope, "gap", await read(scope, "waiting"), last, lastGood)
+        : undefined;
     let waiting = await accept(
-      state, scope, "waiting_read", await read(scope, "waiting"), recovered ?? last, recovered?.ok ? recovered : lastGood,
+      state,
+      scope,
+      "waiting_read",
+      await read(scope, "waiting"),
+      recovered ?? last,
+      recovered?.ok ? recovered : lastGood
     );
     if (recovered) waiting = { ...waiting, gap_read: recovered };
     if (needsFullRead(state, scope)) {
-      const full = await accept(state, scope, "reconcile", await read(scope, "full"), waiting, waiting.ok ? waiting : lastGood);
+      const full = await accept(
+        state,
+        scope,
+        "reconcile",
+        await read(scope, "full"),
+        waiting,
+        waiting.ok ? waiting : lastGood
+      );
       if (full.ok) fullSources.push(scope.kind);
       waiting = { ...waiting, reconcile: full };
     }

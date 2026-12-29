@@ -8,6 +8,7 @@ _DATA = glob(
     "//packages/test-fixtures:srcs",
     "//scripts/owner-proxy-audit:all_files",
     "//skills:owner_proxy_files",
+    "//skills:owner_proxy_reader_skills",
 ]
 
 _CHECK_DATA = glob(["**"]) + [

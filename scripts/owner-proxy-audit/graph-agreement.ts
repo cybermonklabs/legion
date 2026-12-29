@@ -6,8 +6,8 @@ import { flag } from "../../skills/owner-proxy/scripts/kinds/graph-items/args.ts
 import {
   captureCommand,
   captureText,
-  dispatchApiAnswer,
   type DispatchGet,
+  dispatchApiAnswer,
   getOk,
   ghAnswer,
   Unreadable,

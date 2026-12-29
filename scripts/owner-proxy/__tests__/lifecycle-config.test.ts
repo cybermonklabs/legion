@@ -20,22 +20,33 @@ test("a malformed config stops across processes and restoring the YAML requires 
   });
   try {
     for (const tool of ["dispatch", "envoy"]) {
-      writeFileSync(join(directory, tool), `#!/bin/sh\nprintf '%s\\n' "$@" >> "$PROXY_FIXTURE_${tool}"\ncat >> "$PROXY_FIXTURE_${tool}"\n`, { mode: 0o700 });
+      writeFileSync(
+        join(directory, tool),
+        `#!/bin/sh\nprintf '%s\\n' "$@" >> "$PROXY_FIXTURE_${tool}"\ncat >> "$PROXY_FIXTURE_${tool}"\n`,
+        { mode: 0o700 }
+      );
     }
     function call(action: string, session: string = parent) {
       const result = Bun.spawnSync([process.execPath, cli, action, "--config", configPath], {
         env: {
-          ...process.env, OMP_SESSION_ID: session, PATH: `${directory}:${process.env.PATH}`,
-          PROXY_FIXTURE_dispatch: join(directory, "dispatch.log"), PROXY_FIXTURE_envoy: join(directory, "envoy.log"),
+          ...process.env,
+          OMP_SESSION_ID: session,
+          PATH: `${directory}:${process.env.PATH}`,
+          PROXY_FIXTURE_dispatch: join(directory, "dispatch.log"),
+          PROXY_FIXTURE_envoy: join(directory, "envoy.log"),
         },
       });
-      if (result.exitCode !== 0) throw new Error(result.stderr.toString() || result.stdout.toString());
+      if (result.exitCode !== 0)
+        throw new Error(result.stderr.toString() || result.stdout.toString());
       return JSON.parse(result.stdout.toString());
     }
     writeFileSync(configPath, config);
     expect(call("start")).toMatchObject({ role: "owner-proxy-example-owner", grants: [] });
     writeFileSync(configPath, "owner: [\n");
-    expect(call("wake", worker)).toMatchObject({ stopped: true, error: expect.stringContaining("invalid YAML") });
+    expect(call("wake", worker)).toMatchObject({
+      stopped: true,
+      error: expect.stringContaining("invalid YAML"),
+    });
     expect(call("wake", worker)).toMatchObject({ stopped: true });
     const comment = readFileSync(join(directory, "dispatch.log"), "utf8");
     const message = readFileSync(join(directory, "envoy.log"), "utf8");

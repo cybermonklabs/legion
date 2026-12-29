@@ -41,9 +41,10 @@ function timeline(activity: readonly JudgeActivity[]): Slot[] {
   const slots: Slot[] = Array.from({ length: RAISED_LIMIT }, () => ({ released: -Infinity }));
   const chronological = [...activity].sort((a, b) => a.started - b.started);
   for (const judge of chronological) {
-    const slot = judge.slot === undefined
-      ? slots.find((candidate) => !candidate.running && candidate.released <= judge.started)
-      : slots[judge.slot];
+    const slot =
+      judge.slot === undefined
+        ? slots.find((candidate) => !candidate.running && candidate.released <= judge.started)
+        : slots[judge.slot];
     if (!slot) continue;
     if (judge.ended === undefined) {
       slot.running = judge;
@@ -54,12 +55,18 @@ function timeline(activity: readonly JudgeActivity[]): Slot[] {
   return slots;
 }
 
-function threatensDeadline(work: readonly QueueItem[], slots: readonly Slot[], now: number): boolean {
+function threatensDeadline(
+  work: readonly QueueItem[],
+  slots: readonly Slot[],
+  now: number
+): boolean {
   const baseline = slots.slice(0, DEFAULT_LIMIT);
-  const projection = baseline.map(({ running }, slot): Projection => ({
-    slot,
-    available: running ? Math.max(now, running.started + JUDGE_TIMEOUT_MS) : now,
-  }));
+  const projection = baseline.map(
+    ({ running }, slot): Projection => ({
+      slot,
+      available: running ? Math.max(now, running.started + JUDGE_TIMEOUT_MS) : now,
+    })
+  );
   for (const { running } of slots.slice(DEFAULT_LIMIT)) {
     if (!running) continue;
     projection.sort((a, b) => a.available - b.available || a.slot - b.slot);
@@ -83,17 +90,22 @@ export function planQueue(
   now: number,
   previousLimit = DEFAULT_LIMIT
 ) {
-  const work = [...items].sort((a, b) =>
-    Number(a.kind === "graph_items") - Number(b.kind === "graph_items") ||
-    a.arrived - b.arrived || a.id.localeCompare(b.id)
+  const work = [...items].sort(
+    (a, b) =>
+      Number(a.kind === "graph_items") - Number(b.kind === "graph_items") ||
+      a.arrived - b.arrived ||
+      a.id.localeCompare(b.id)
   );
   const slots = timeline(activity);
   const limit = threatensDeadline(work, slots, now) ? RAISED_LIMIT : DEFAULT_LIMIT;
   const running = activity.filter(({ ended }) => ended === undefined);
   const perKind = new Map<string, number>();
   for (const { kind } of running) perKind.set(kind, (perKind.get(kind) ?? 0) + 1);
-  const available = slots.slice(0, limit)
-    .flatMap(({ running, released }, slot) => running ? [] : [{ slot, available: slot < previousLimit ? released : now }])
+  const available = slots
+    .slice(0, limit)
+    .flatMap(({ running, released }, slot) =>
+      running ? [] : [{ slot, available: slot < previousLimit ? released : now }]
+    )
     .sort((a, b) => a.available - b.available || a.slot - b.slot);
   const ready: Allocation[] = [];
   for (const item of work) {
@@ -102,7 +114,11 @@ export function planQueue(
     if (item.cap !== undefined && occupied >= item.cap) continue;
     const slot = available.shift();
     if (!slot) break;
-    ready.push({ id: item.id, slot: slot.slot, freeAt: item.freeAt ?? Math.max(item.arrived, slot.available) });
+    ready.push({
+      id: item.id,
+      slot: slot.slot,
+      freeAt: item.freeAt ?? Math.max(item.arrived, slot.available),
+    });
     perKind.set(item.kind, occupied + 1);
   }
   return { work, ready, running: running.length, limit };

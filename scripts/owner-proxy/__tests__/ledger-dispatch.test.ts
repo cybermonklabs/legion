@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
+import { dispatchApiAnswer } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
-import { type DispatchLedgerDeps, openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import {
+  type DispatchLedgerDeps,
+  openLedger,
+} from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { DispatchDocuments } from "./fixtures/dispatch-documents.ts";
 
 const day = "2026-12-10";
@@ -9,14 +13,26 @@ const dayName = `owner-proxy-record-${day}.md`;
 const daySlug = `owner-proxy-record-${day}-md`;
 const graph = `## graph_items\n\n**graph_items** \`notes/é.md\` · in_progress (shadow)\n\n\`\`\`json\n{"kind":"graph_items","id":"old-graph","item":"notes/é.md"}\n\`\`\`\n`;
 const found = newEntry({
-  type: "found", kind: "questions", mode: "shadow", item: "dispatch://REC-1/ask/item",
+  type: "found",
+  kind: "questions",
+  mode: "shadow",
+  item: "dispatch://REC-1/ask/item",
   revision: { edited_at: "2026-12-10T23:58:00.000Z", sequence: 1 },
-  id: "01ARZ3NDEKTSV4RRFFQ69G5FAV", actor: "proxy-writer", session: "parent-1",
-  arrived: `${day}T23:59:00.000Z`, at: `${next}T00:01:00.000Z`, found_by: "event", event_id: 19,
+  id: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  actor: "proxy-writer",
+  session: "parent-1",
+  arrived: `${day}T23:59:00.000Z`,
+  at: `${next}T00:01:00.000Z`,
+  found_by: "event",
+  event_id: 19,
 });
 const claim = newEntry({
-  ...found, type: "judging", id: "01ARZ3NDEKTSV4RRFFQ69G5FAW", at: `${next}T00:02:00.000Z`,
-  judge_session: "judge-3", started: `${next}T00:02:00.000Z`,
+  ...found,
+  type: "judging",
+  id: "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+  at: `${next}T00:02:00.000Z`,
+  judge_session: "judge-3",
+  started: `${next}T00:02:00.000Z`,
 });
 
 function fixture(mode: "project" | "document") {
@@ -39,7 +55,9 @@ function fixture(mode: "project" | "document") {
       return docs.docEdit({ ...edit, project: edit.key });
     },
   };
-  const ledger = openLedger(project ? "dispatch://REC" : `dispatch://REC/artifact/${slug}`, { dispatch: deps });
+  const ledger = openLedger(project ? "dispatch://REC" : `dispatch://REC/artifact/${slug}`, {
+    dispatch: deps,
+  });
   return { docs, deps, ledger, slug, name };
 }
 
@@ -68,11 +86,15 @@ for (const mode of ["project", "document"] as const) {
   test(`${mode} refuses a different record with the same ID and compares the claim against the live record`, async () => {
     const { docs, ledger, slug } = fixture(mode);
     await ledger.append(found);
-    await ledger.append({ ...found, revision: { sequence: 1, edited_at: "2026-12-10T23:58:00.000Z" } });
+    await ledger.append({
+      ...found,
+      revision: { sequence: 1, edited_at: "2026-12-10T23:58:00.000Z" },
+    });
     await expect(ledger.append({ ...found, event_id: 20 })).rejects.toThrow(/conflict/i);
     const peer = { ...claim, id: "01ARZ3NDEKTSV4RRFFQ69G5FAX", judge_session: "judge-4" };
     const claims = await Promise.allSettled([
-      ledger.append(claim, { ifLatest: found.id }), ledger.append(peer, { ifLatest: found.id }),
+      ledger.append(claim, { ifLatest: found.id }),
+      ledger.append(peer, { ifLatest: found.id }),
     ]);
     expect(claims.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     expect(claims.filter((result) => result.status === "rejected")).toEqual([
@@ -109,15 +131,38 @@ test("a missing project day is created without overwriting a day opened by the g
   const tomorrowSlug = `owner-proxy-record-${next}-md`;
   const get = deps.get;
   const create = deps.create;
-  deps.get = async (path) => path.endsWith("?unlinked=true")
-    ? { status: 200, body: [{ name, slug, kind: "doc" }, ...(docs.version("REC", tomorrowSlug)
-      ? [{ name: tomorrowName, slug: tomorrowSlug, kind: "doc" }] : [])] }
-    : get(path);
+  deps.get = async (path) => {
+    if (path.endsWith("?unlinked=true")) {
+      return {
+        status: 200,
+        body: [
+          { name, slug, kind: "doc" },
+          ...(docs.version("REC", tomorrowSlug)
+            ? [{ name: tomorrowName, slug: tomorrowSlug, kind: "doc" }]
+            : []),
+        ],
+      };
+    }
+    if (path.endsWith(`/artifacts/${tomorrowSlug}`) && !docs.version("REC", tomorrowSlug)) {
+      return dispatchApiAnswer(
+        1,
+        "ARTIFACT_NOT_FOUND: document not found\n",
+        "dispatch: status: 404\n"
+      );
+    }
+    return get(path);
+  };
   deps.create = async (project, name, content) => {
     docs.put(project, name, `# Owner proxy record ${next}\n\n${graph}`);
     return create(project, name, content);
   };
-  const wake = newEntry({ type: "wake", kind: "proxy", session: "parent-1", actor: "proxy-writer", at: `${next}T00:00:00.000Z` });
+  const wake = newEntry({
+    type: "wake",
+    kind: "proxy",
+    session: "parent-1",
+    actor: "proxy-writer",
+    at: `${next}T00:00:00.000Z`,
+  });
   expect(await ledger.append(wake)).toEqual(wake);
   expect(await ledger.readDays(next, next)).toEqual([wake]);
   expect(docs.markdown("REC", tomorrowSlug)).toContain(graph.trim());

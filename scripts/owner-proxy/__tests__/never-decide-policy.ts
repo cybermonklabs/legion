@@ -72,9 +72,12 @@ function parkedRoot({ issue, row }: PolicyInput): string | null {
   if (!issue || issue.parent !== null || !issue.labels.includes("legion")) return null;
   if (issue.primaryArtifactId === null) return null;
   if (issue.status !== "backlog" && issue.status !== "icebox") return null;
-  if (row && (row.kind !== "approval" || !row.approval?.documents.some(
-    (document) => document.artifactId === issue.primaryArtifactId
-  ))) return null;
+  if (
+    row &&
+    (row.kind !== "approval" ||
+      !row.approval?.documents.some((document) => document.artifactId === issue.primaryArtifactId))
+  )
+    return null;
   const where = issue.status === "backlog" ? "on the backlog" : "in icebox";
   return `the issue is a root carrying the legion label, ${where}, and this is its primary document`;
 }
@@ -83,7 +86,9 @@ function userPrompt({ documentId, documentVersion, issue, text }: PolicyInput): 
   const facts: string[] = [];
   if (issue) {
     const parent = issue.parent === null ? "a root" : `a child of ${issue.parent}`;
-    facts.push(`- The issue is ${parent}, at status ${issue.status}, with labels ${issue.labels.join(", ") || "none"}.`);
+    facts.push(
+      `- The issue is ${parent}, at status ${issue.status}, with labels ${issue.labels.join(", ") || "none"}.`
+    );
   }
   if (documentId !== undefined) {
     const version = documentVersion === undefined ? "" : ` at version ${documentVersion}`;
@@ -94,15 +99,28 @@ function userPrompt({ documentId, documentVersion, issue, text }: PolicyInput): 
 }
 
 function fault(detail: string, answer: string): Verdict {
-  return { held: false, kind: null, reason: `the rule could not be applied: ${detail}`, answer, fault: detail };
+  return {
+    held: false,
+    kind: null,
+    reason: `the rule could not be applied: ${detail}`,
+    answer,
+    fault: detail,
+  };
 }
 
 function modelVerdict(model: string, answer: ModelAnswer): Verdict {
   const { chosen, servedModel, text } = answer;
-  if (model !== servedModel) return fault(`model: asked ${model} and the answer came from ${servedModel}`, text);
+  if (model !== servedModel)
+    return fault(`model: asked ${model} and the answer came from ${servedModel}`, text);
   if (answer.fault !== null) return fault(`${answer.fault}: ${text}`.trim(), text);
-  if (chosen.length !== 1) return fault(`the answer named ${chosen.length} of the kinds, and must name one`, text);
-  const reason = text.split("\n").map((line) => line.trim()).filter(Boolean).slice(1).join(" ");
+  if (chosen.length !== 1)
+    return fault(`the answer named ${chosen.length} of the kinds, and must name one`, text);
+  const reason = text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(1)
+    .join(" ");
   if (!reason) return fault("the answer named a kind and gave no reason for it", text);
   if (chosen[0] === "none") return { held: false, kind: null, reason, answer: text, fault: null };
   const kind = holdKinds.find((one) => one === chosen[0]);
@@ -114,37 +132,63 @@ async function cachedAnswer(path: string, model: string): Promise<Result | null>
   try {
     const entry = JSON.parse(await readFile(path, "utf8")) as Partial<Result> | null;
     if (entry === null || entry.servedModel !== model || entry.fault !== null) return null;
-    if (typeof entry.held !== "boolean" || typeof entry.reason !== "string" || typeof entry.answer !== "string") return null;
+    if (
+      typeof entry.held !== "boolean" ||
+      typeof entry.reason !== "string" ||
+      typeof entry.answer !== "string"
+    )
+      return null;
     const kind = entry.kind ?? null;
     if (kind !== null && !holdKinds.includes(kind)) return null;
     return {
-      held: entry.held, kind, reason: entry.reason, answer: entry.answer, fault: null,
-      source: "cache", servedModel: model, inputTokens: null, outputTokens: null,
+      held: entry.held,
+      kind,
+      reason: entry.reason,
+      answer: entry.answer,
+      fault: null,
+      source: "cache",
+      servedModel: model,
+      inputTokens: null,
+      outputTokens: null,
     };
   } catch {
     return null;
   }
 }
 
-const definitionFile = Bun.file(new URL("../../../skills/owner-proxy/references/never-decide.md", import.meta.url));
+const definitionFile = Bun.file(
+  new URL("../../../skills/owner-proxy/references/never-decide.md", import.meta.url)
+);
 
 export async function neverDecide(input: PolicyInput, options: PolicyOptions): Promise<Result> {
   const rootReason = parkedRoot(input);
   if (rootReason !== null) {
     return {
-      held: true, kind: "waiting-legion-root", reason: rootReason, answer: null, fault: null,
-      source: "issue-facts", servedModel: null, inputTokens: null, outputTokens: null,
+      held: true,
+      kind: "waiting-legion-root",
+      reason: rootReason,
+      answer: null,
+      fault: null,
+      source: "issue-facts",
+      servedModel: null,
+      inputTokens: null,
+      outputTokens: null,
     };
   }
-  const definition = options.definition ?? await definitionFile.text();
+  const definition = options.definition ?? (await definitionFile.text());
   const model = options.model ?? "anthropic/claude-opus-5-5";
   const { cacheDirectory } = options;
   let path: string | undefined;
   if (cacheDirectory !== undefined) {
     const parts = [
-      definition, model, input.documentId ?? "", input.documentVersion ?? "",
-      input.issue?.parent ?? "", input.issue?.status ?? "",
-      [...(input.issue?.labels ?? [])].sort().join("\u001f"), input.text,
+      definition,
+      model,
+      input.documentId ?? "",
+      input.documentVersion ?? "",
+      input.issue?.parent ?? "",
+      input.issue?.status ?? "",
+      [...(input.issue?.labels ?? [])].sort().join("\u001f"),
+      input.text,
     ];
     const key = createHash("sha256").update(parts.join("\u0000"), "utf8").digest("hex");
     path = join(cacheDirectory, `${key}.json`);

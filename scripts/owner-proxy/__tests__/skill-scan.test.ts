@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,7 +41,11 @@ test("C1 scans every shipped file for owner identifiers, timed instructions and 
   expect(files).toContain("references/never-decide.md");
   expect(files).toContain("scripts/owner-proxy.ts");
   const login = process.env.OWNER_PROXY_C1_GITHUB;
-  console.info(`C1 patterns: ${Object.entries(patterns).map(([label, pattern]) => `${label} ${pattern}`).join(", ")}`);
+  console.info(
+    `C1 patterns: ${Object.entries(patterns)
+      .map(([label, pattern]) => `${label} ${pattern}`)
+      .join(", ")}`
+  );
   console.info(`C1 configured login check: ${login ? "enabled" : "unset"} (OWNER_PROXY_C1_GITHUB)`);
   const findings: string[] = [];
   for (const file of files) {
@@ -55,16 +59,18 @@ test("C1 scans every shipped file for owner identifiers, timed instructions and 
 
 const patterns = {
   email: /[\w.+-]+@[a-z0-9.-]+\.[a-z]{2,}/i,
-  "GitHub login": /(?:\bgithub\.com\/[a-z\d][a-z\d-]{0,38}|\bgithub:\s*["'][a-z\d][a-z\d-]{0,38}["']|(?<![\w@])@(?!v\b)[a-z\d][a-z\d-]{0,38})(?![\w-])/i,
+  "GitHub login":
+    /(?:\bgithub\.com\/[a-z\d][a-z\d-]{0,38}|\bgithub:\s*["'][a-z\d][a-z\d-]{0,38}["']|(?<![\w@])@(?!v\b)[a-z\d][a-z\d-]{0,38})(?![\w-])/i,
   "issue key": /\b(?!SHA-256\b)[A-Z][A-Z0-9_]+-\d+\b/,
-  "timer, sleep or loop instruction": /(?:^|[.!?]\s+)[ \t]*(?:(?:[-*]|\d+\.)[ \t]+)?[*`]*(?:sleep\b|wait\s+(?:for|until)\b|repeat\b|(?:set|start|schedule)\s+(?:a|the)\s+timer\b|(?:run|poll|check)\b[^\n.]*\bevery\s+\w+)|\b(?:setInterval|Bun\.sleep(?:Sync)?)\s*\(/im,
+  "timer, sleep or loop instruction":
+    /(?:^|[.!?]\s+)[ \t]*(?:(?:[-*]|\d+\.)[ \t]+)?[*`]*(?:sleep\b|wait\s+(?:for|until)\b|repeat\b|(?:set|start|schedule)\s+(?:a|the)\s+timer\b|(?:run|poll|check)\b[^\n.]*\bevery\s+\w+)|\b(?:setInterval|Bun\.sleep(?:Sync)?)\s*\(/im,
 };
 
 async function skillFiles(directory: string, prefix = ""): Promise<string[]> {
   const paths: string[] = [];
   for (const entry of await readdir(join(directory, prefix), { withFileTypes: true })) {
     const path = join(prefix, entry.name);
-    if (entry.isDirectory()) paths.push(...await skillFiles(directory, path));
+    if (entry.isDirectory()) paths.push(...(await skillFiles(directory, path)));
     else if (entry.isFile()) paths.push(path);
     else throw new Error(`C1 cannot inspect a non-regular shipped entry: ${path}`);
   }
@@ -76,9 +82,10 @@ async function inspectFile(directory: string, file: string, login: string | unde
   const text = `${file}\n${data.toString("utf8")}`;
   const findings: string[] = [];
   for (const [label, pattern] of Object.entries(patterns)) {
-    const subjects = file.endsWith(".ts") && label === "issue key"
-      ? text.replace(/\[[A-Za-z0-9._-]*[a-zA-Z]-[a-zA-Z][A-Za-z0-9._-]*\]/g, "")
-      : text;
+    const subjects =
+      file.endsWith(".ts") && label === "issue key"
+        ? text.replace(/\[[A-Za-z0-9._-]*[a-zA-Z]-[a-zA-Z][A-Za-z0-9._-]*\]/g, "")
+        : text;
     if (pattern.test(subjects)) findings.push(`${file}: ${label}`);
   }
   if (login) {
