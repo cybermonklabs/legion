@@ -445,8 +445,8 @@ func (c sharedHeadCase) build(apart bool) (mergewindow.Snapshot, mergewindow.Ans
 	return s, a, realized
 }
 
-// sharedHeadCases is every combination under queueCap, both rank orders of #1 and #4 included.
-func sharedHeadCases(queueCap sharedCap) []sharedHeadCase {
+// sharedHeadCases is every combination of ties under queueCap.
+func sharedHeadCases(queueCap sharedCap, ties []bool) []sharedHeadCase {
 	var members []sharedMember
 	for landing := landClean; landing <= landLower; landing++ {
 		for holder := holdNone; holder <= holdUnread; holder++ {
@@ -461,7 +461,7 @@ func sharedHeadCases(queueCap sharedCap) []sharedHeadCase {
 		}
 	}
 	var cases []sharedHeadCase
-	for _, tie := range []bool{false, true} {
+	for _, tie := range ties {
 		for noHead := noHeadNone; noHead <= noHeadQueueUnread; noHead++ {
 			for _, top := range members {
 				for _, sib := range members {
@@ -593,11 +593,11 @@ func sharedHeadFailures(c sharedHeadCase) []sharedHeadFailure {
 // combination.
 type sharedHeadFailure struct{ class, detail string }
 
-// requireSharedHeadRule checks every combination under queueCap (sharedHeadFailures), and names
+// requireSharedHeadRule checks every combination of ties under queueCap (sharedHeadFailures), and names
 // each class of failure with its count and its first combination.
-func requireSharedHeadRule(t *testing.T, queueCap sharedCap) {
+func requireSharedHeadRule(t *testing.T, queueCap sharedCap, ties ...bool) {
 	t.Helper()
-	cases := sharedHeadCases(queueCap)
+	cases := sharedHeadCases(queueCap, ties)
 	failures := make([][]sharedHeadFailure, len(cases))
 	var wg sync.WaitGroup
 	next := make(chan int)
@@ -640,25 +640,31 @@ func requireSharedHeadRule(t *testing.T, queueCap sharedCap) {
 // TestASharedHeadKeepsAMembersOwnUnreadRunWithNoQueueCap: at a head two pull requests share, a
 // member whose stack is not up to date, or whose queue place is unread under strict head checks,
 // keeps its own verdict whatever its top's, and the shared check fails, in every combination of
-// the window's inputs with no queue cap (sharedHeadFailures).
+// the window's inputs with no queue cap whose ranks do not tie (sharedHeadFailures).
 func TestASharedHeadKeepsAMembersOwnUnreadRunWithNoQueueCap(t *testing.T) {
 	t.Parallel()
-	requireSharedHeadRule(t, capNone)
+	requireSharedHeadRule(t, capNone, false)
+}
+
+func TestASharedHeadKeepsAMembersOwnUnreadRunWithNoQueueCapAtTiedRanks(t *testing.T) {
+	t.Parallel()
+	requireSharedHeadRule(t, capNone, true)
 }
 
 // TestASharedHeadKeepsAMembersOwnUnreadRunWithRoomUnderTheQueueCap is
 // TestASharedHeadKeepsAMembersOwnUnreadRunWithNoQueueCap under a queue cap of three, one place
-// taken.
+// taken, at tied ranks too.
 func TestASharedHeadKeepsAMembersOwnUnreadRunWithRoomUnderTheQueueCap(t *testing.T) {
 	t.Parallel()
-	requireSharedHeadRule(t, capRoom)
+	requireSharedHeadRule(t, capRoom, false, true)
 }
 
 // TestASharedHeadKeepsAMembersOwnUnreadRunWithTheQueueCapFull is
-// TestASharedHeadKeepsAMembersOwnUnreadRunWithNoQueueCap under a queue cap of one, taken.
+// TestASharedHeadKeepsAMembersOwnUnreadRunWithNoQueueCap under a queue cap of one, taken, at
+// tied ranks too.
 func TestASharedHeadKeepsAMembersOwnUnreadRunWithTheQueueCapFull(t *testing.T) {
 	t.Parallel()
-	requireSharedHeadRule(t, capFull)
+	requireSharedHeadRule(t, capFull, false, true)
 }
 
 // TestAMembersOwnUnreadRunLeavesEveryOtherMembersAdmission: the keep of a member's own unread run
