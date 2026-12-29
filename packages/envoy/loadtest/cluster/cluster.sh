@@ -1253,8 +1253,12 @@
 #       prewarm-arm-<step>.json records the times and that exit. After the step, loadgen
 #       prewarm-report -step <its directory> -name <step> -restart-at <request time> -ready-at <ready
 #       time> -walkable graphs-warm-<step>.json -out prewarm-<step>.json in the runner, which
-#       job-files ships with the arm's record and graphs-warm-<step>.json. A replay running while
-#       Cloud SQL restarts meets failed requests: a prewarm step is never the judged window.
+#       job-files ships with the arm's record and graphs-warm-<step>.json. Then the step's other
+#       files go to the Job's log (loadgen job-files -tree). A run that fails hands over the files
+#       that all its steps wrote the same way before its teardown, at most 16 MiB and 120 s for the
+#       runner's and as much for the Job's own; a handover that fails is said and stops nothing.
+#       A replay running while Cloud SQL restarts meets failed requests: a prewarm step is never the
+#       judged window.
 #       Each replay-mix step writes its name, one line, into the runner's /work/steps/current as it
 #       starts, which the campaign reads (kubectl -n NS exec <runner pod> -c runner -- cat
 #       /work/steps/current) before it touches a step's yield file, /work/steps/<step>/yield, when a
@@ -1285,12 +1289,13 @@
 #       has run --prewarm-duration (prewarm_end). Once the prewarm has ended, any end is prewarm_end.
 #       A graph wait still running then gets a SIGTERM. The step writes prewarm-end-<id>.json:
 #       {"ended": "prewarm_end"|"yield"|"fix_room"|"instance_life"|"hub_store", "at": RFC3339,
-#       "bytes_read": the
-#       prewarm log's read bytes as prewarm-rate reads them (0 where it wrote none), "bytes_left":
+#       "bytes_read": the prewarm log's read bytes as prewarm-rate reads them, "bytes_left":
 #       --prewarm-scope-bytes less those (at least 0), "projected_end": for a cut, at plus bytes_left
-#       at prewarm-rate's rate_bytes_per_s (null for prewarm_end or where it has no rate)}, which
-#       job-files ships with the step's files. Its prewarm-report takes -prewarm-rate
-#       prewarm-rate-<id>.json where prewarm-rate wrote one, and shape.json's prewarm_steps gives
+#       at prewarm-rate's rate_bytes_per_s (null for prewarm_end or where it has no rate)}; where
+#       prewarm-rate wrote no record, or one that cannot be read, the three are null and
+#       bytes_missing says why. job-files ships the record with the step's files. The step's
+#       prewarm-report takes -prewarm-rate prewarm-rate-<id>.json where prewarm-rate wrote one, and
+#       shape.json's prewarm_steps gives
 #       the step's past_60 {ended, at}. Its end at instance_life or hub_store (or a cut that came in
 #       its after-work) leaves every later prewarm step unrun as a yield does, so no replay follows a
 #       cut of the store watch, which stops nothing more of the run. A prewarm step that is not the
@@ -2482,6 +2487,7 @@ TRANSIENT_RETRY_SECONDS=5
 COPY_EXEC_SECONDS=300
 # The judge's input reads every line of a step's logs, 30 million where a warm-up lasts 2 hours.
 STEP_FILES_SECONDS=3600
+FILES_SAVE_SECONDS=120 FILES_SAVE_BYTES=16777216 JOB_LOG_FRAMES=job-files.txt
 # kubectl exec ends with 0 where its connection drops: client-go reads an error stream that ends empty
 # as success. So a step with a time of its own (copy_exec -t) runs in its container apart from the
 # exec that starts it, with its output and its exit status in files there, and later execs look at them.
@@ -5936,7 +5942,8 @@ stored_order_check() {
     note "step $name: the stored-order evidence export did not complete"
     evidence='[]'
   }
-  jq --argjson evidence "$evidence" '. + {evidence: $evidence}' "$dir/stored-order.json" >"$dir/stored-order.json.tmp"
+  jq --slurpfile evidence <(printf '%s' "$evidence") 'if ($evidence | length) == 1 then . + {evidence: $evidence[0]} else error("the stored-order evidence is lost") end' \
+    "$dir/stored-order.json" >"$dir/stored-order.json.tmp"
   mv -- "$dir/stored-order.json.tmp" "$dir/stored-order.json"
 }
 
@@ -8787,7 +8794,7 @@ replay_judge() {
   # shellcheck disable=SC2016 # $1 to $8, $@, $f and $c are the runner's sh's
   runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; [ "$3" = judge-input.json ] || cp -f judge-input.json "$3" || exit 1; [ "$4" = meta.json ] || cp -f meta.json "$4" || exit 1; [ "$5" = summary.json ] || cp -f summary.json "$5" || exit 1; run=$2 j=$3 m=$4 s=$5 log=$6 rate=$7 warm=$8; shift 8; for f in '"${REPLAY_STEP_OWN_FILES[*]}"'; do c=$1; shift; [ -e "$f" ] || continue; [ "$f" = "$c" ] || cp -f "$f" "$c" || exit 1; set -- "$@" "$c"; done; exec /work/loadgen job-files -step . -run "$run" "$j" "$m" "$s" $(ls copy.json census-*.md rank-*.json db-cpu.json rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json replay-prepared.json pods-window-deleted.json effects-faults.json instance.json neighbour.json search-records.csv "$warm" "$log" "$rate" 2>/dev/null) "$@"' sh \
     "$name" "${RUN_NAME:-$RUN}" "$(step_file "$name" judge-input.json)" "$(step_file "$name" meta.json)" "$(step_file "$name" summary.json)" "$(prewarm_log_file "$name")" "$(prewarm_rate_file "$name")" \
-    "$(step_file "$name" graphs-warm.json)" "${own[@]}" ||
+    "$(step_file "$name" graphs-warm.json)" "${own[@]}" | job_log_keep ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -9836,6 +9843,11 @@ scratch_delete_exit() {
   replay_prewarm_stream_stop
   after_hour_streams_stop
   if [ -n "${RUN_TAKEN:-}" ]; then
+    if [ "$CMD" = shape ]; then
+      note "shape: exiting with status $rc; the files that its steps wrote go to the Job's log before the teardown"
+      isolated run_files_save
+      ((ISOLATED_RC == 0)) || note "shape: the handover of the steps' files ended with $ISOLATED_RC; the teardown goes on"
+    fi
     note "$CMD: exiting with status $rc; tearing run $RUN down"
     isolated down_run
     ((ISOLATED_RC == 0)) || note "$CMD: down failed; run: cluster.sh down --namespace $NS --run $RUN"

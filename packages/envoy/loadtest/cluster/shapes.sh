@@ -533,14 +533,16 @@ shape_record() {
   bounds=$(jq -cn '$ARGS.positional' --args ${GRAPH_BOUNDS[@]+"${GRAPH_BOUNDS[@]}"}) || die "shape: recording --graph-bound failed"
   record=$(jq -c '.warmup // null' "$RUN_DIR/steps/shape/summary.json" 2>/dev/null) || record=null
   # shellcheck disable=SC2016
-  jq -n --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --argjson pe "$(jq -c '.production_env // {}' "$STATE")" --argjson up "$SHAPE_UPKEEP" --argjson b "$bounds" --arg c "$REPLAY_NEIGHBOUR_CONNS" \
+  jq -n --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --argjson pe "$(jq -c '.production_env // {}' "$STATE")" --slurpfile up <(printf '%s' "$SHAPE_UPKEEP") --argjson b "$bounds" --arg c "$REPLAY_NEIGHBOUR_CONNS" \
     --argjson gf "$(jq -c '.github_fake // null | if . == null then null else {latency, image} end' "$STATE")" --arg mpd "${OPT[merges-per-day]:-}" \
-    --argjson steps "$SCRATCH_STEPS" --arg v "$REPLAY_VOID" --arg base "$REPLAY_BASE_BUILD" --arg note "$SHAPE_BASE_BUILD_NOTE" \
-    --argjson p "$PREWARM_STEPS_JSON" --argjson g "$SHAPE_GATE" --argjson late "$SHAPE_LATE" --argjson rates "$SHAPE_PREWARM_RATES" \
-    --argjson set "$SCRATCH_SETTINGS" --argjson tio "$SCRATCH_TRACK_IO" --arg cache "$SHAPE_CACHE_ON" --arg end "$SHAPE_WARMUP_END_FILE" --argjson min "$SHAPE_WARMUP_S" \
-    --argjson max "$max" --argjson r "$record" --argjson hub "$SHAPE_HUB_CLAIM" --argjson pause "$SHAPE_PAUSE" --argjson sch "$SHAPE_SCHEDULE" \
+    --slurpfile steps <(printf '%s' "$SCRATCH_STEPS") --arg v "$REPLAY_VOID" --arg base "$REPLAY_BASE_BUILD" --arg note "$SHAPE_BASE_BUILD_NOTE" \
+    --slurpfile p <(printf '%s' "$PREWARM_STEPS_JSON") --argjson g "$SHAPE_GATE" --argjson late "$SHAPE_LATE" --argjson rates "$SHAPE_PREWARM_RATES" \
+    --slurpfile set <(printf '%s' "$SCRATCH_SETTINGS") --argjson tio "$SCRATCH_TRACK_IO" --arg cache "$SHAPE_CACHE_ON" --arg end "$SHAPE_WARMUP_END_FILE" --argjson min "$SHAPE_WARMUP_S" \
+    --argjson max "$max" --slurpfile r <(printf '%s' "$record") --argjson hub "$SHAPE_HUB_CLAIM" --argjson pause "$SHAPE_PAUSE" --argjson sch "$SHAPE_SCHEDULE" \
     --arg cb "$SHAPE_COPY_BUILD_START" --arg cr "$SHAPE_COPY_READY_AT" --arg ck "$SHAPE_COPY_SOURCE_KIND" --arg sb "$SHAPE_START_BY" --argjson sp "$(sql_proxy_record)" \
-    '{dispatch_env: $e, production_env: $pe, index_upkeep: $up, graph_bound: (if $base != "" then null else $b end), neighbour_conns: (if $c == "" then null else ($c | tonumber) end),
+    'def one($name): if length == 1 then .[0] else error("shape.json'"'"'s \($name) is lost: \(length) JSON documents, not one") end;
+    ($up | one("index_upkeep")) as $up | ($steps | one("steps")) as $steps | ($p | one("prewarm_steps")) as $p | ($set | one("settings")) as $set | ($r | one("warmup.replay")) as $r
+    | {dispatch_env: $e, production_env: $pe, index_upkeep: $up, graph_bound: (if $base != "" then null else $b end), neighbour_conns: (if $c == "" then null else ($c | tonumber) end),
       steps: $steps, void_step: (if $v == "" then null else $v end), base_build: ($base != ""),
       base_build_note: (if $base == "" then null else $note end), prewarm_steps: $p, prewarm_rate_exit: $rates, settings: $set, track_io_flag: $tio,
       hub_claim: $hub, pause: $pause, github_fake: $gf, merges_per_day: (if $mpd == "" then null else ($mpd | tonumber) end), schedule: $sch,
@@ -1294,6 +1296,7 @@ shape_prewarm() {
     else
       note "shape: the prewarm step $id ended at its yield or fix-room file before its restart, so it has no prewarm report"
     fi
+    isolated run_files_save "prewarm-$id"
     prewarm_cut_record "$id"
     [ -z "$PREWARM_CUT_WHY" ] || skip=$PREWARM_CUT_WHY
     [ "$id" = "$SHAPE_PAST_60" ] || continue
@@ -1487,15 +1490,26 @@ prewarm_graph_wait() {
 }
 
 shape_past_60_end() {
-  local name=$1 id=$PREWARM_STEP rate file=$RUN_DIR/steps/$1/prewarm-end-$PREWARM_STEP.json
-  rate=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/steps/$name/$(prewarm_rate_file "$name")" 2>/dev/null) &&
-    jq -e 'objects' <<<"$rate" >/dev/null 2>&1 || rate='{}'
+  local name=$1 id=$PREWARM_STEP rate record said missing="" file=$RUN_DIR/steps/$1/prewarm-end-$PREWARM_STEP.json
+  rate=$(prewarm_rate_file "$name")
+  record=$RUN_DIR/steps/$name/$rate
+  if ! said=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/steps/$name/$rate" 2>&1 >"$record"); then
+    missing="reading $rate in the runner failed: ${said:0:1000}"
+    rm -f -- "$record"
+  elif ! jq -e '.totals.read_bytes // .session_totals.read_bytes | numbers' "$record" >/dev/null 2>&1; then
+    missing="$rate is no record with a total of the bytes read"
+  fi
+  [ -z "$missing" ] || {
+    note "replay-mix $name: the bytes that the prewarm read are missing: $missing"
+    record=/dev/null
+  }
   # shellcheck disable=SC2016
-  jq -n --argjson r "$rate" --arg e "$SHAPE_PAST_60_ENDED" --arg at "$SHAPE_PAST_60_AT" --argjson scope "$SHAPE_SCOPE_BYTES" '
-    ($r.totals.read_bytes // $r.session_totals.read_bytes // 0) as $read | ([$scope - $read, 0] | max) as $left
+  jq -n --slurpfile r "$record" --arg e "$SHAPE_PAST_60_ENDED" --arg at "$SHAPE_PAST_60_AT" --argjson scope "$SHAPE_SCOPE_BYTES" --arg why "$missing" '
+    $r[0] as $r | ($r.totals.read_bytes // $r.session_totals.read_bytes) as $read | (if $read == null then null else [$scope - $read, 0] | max end) as $left
     | {ended: $e, at: $at, bytes_read: $read, bytes_left: $left,
-       projected_end: (if $e == "prewarm_end" or ($r.rate_bytes_per_s // 0) <= 0 then null
-         else ($at | fromdateiso8601) + ($left / $r.rate_bytes_per_s | ceil) | todateiso8601 end)}' >"$file" ||
+       projected_end: (if $e == "prewarm_end" or $left == null or ($r.rate_bytes_per_s // 0) <= 0 then null
+         else ($at | fromdateiso8601) + ($left / $r.rate_bytes_per_s | ceil) | todateiso8601 end)}
+      + (if $why == "" then {} else {bytes_missing: $why} end)' >"$file" ||
     die "replay-mix $name: writing $file failed"
   runner_put "$file" "/work/steps/$name/prewarm-end-$id.json"
   # shellcheck disable=SC2016
@@ -1681,4 +1695,55 @@ replay_arm_prewarm() {
       ready_at: $d, ready_source: "first accepted connection", graphs_walkable_wait_s: $w, graphs_walkable_exit: $x}' >"$RUN_DIR/steps/$name/prewarm-arm-$id.json" ||
     die "replay-mix $name: writing prewarm-arm-$id.json failed"
   runner_put "$RUN_DIR/steps/$name/prewarm-arm-$id.json" "/work/steps/$name/prewarm-arm-$id.json"
+}
+
+job_log_keep() { tee -a -- "$RUN_DIR/$JOB_LOG_FRAMES"; }
+
+job_log_held() { grep -E '^loadtest-file [^ ]+ [^ ]+ (begin|end)( |$)' -- "$RUN_DIR/$JOB_LOG_FRAMES" 2>/dev/null || true; }
+
+run_files_save() {
+  local step=${1:-} file bounds=(-run "${RUN_NAME:-$RUN}" -max-bytes "$FILES_SAVE_BYTES" -max-time "$((FILES_SAVE_SECONDS / 2))s")
+  if [ -n "$step" ]; then
+    files_save "the runner pod's files of the step $step" runner_exec -i -t "$FILES_SAVE_SECONDS" \
+      /work/loadgen job-files -tree "/work/steps/$step" -prefix "steps/$step" "${bounds[@]}" -held -
+    return 0
+  fi
+  [ -d "$RUN_DIR/steps" ] || return 0
+  files_save "the runner pod's files of the steps" runner_exec -i -t "$FILES_SAVE_SECONDS" \
+    /work/loadgen job-files -tree /work/steps -prefix steps "${bounds[@]}" -held -
+  mkdir -p -- "$RUN_DIR/steps/shape"
+  for file in verbs.json instance.json run.json shape.json cgroup.jsonl "$HUB_STORE_READINGS"; do
+    [ ! -f "$RUN_DIR/$file" ] || cp -f -- "$RUN_DIR/$file" "$RUN_DIR/steps/shape/$file" || note "shape: $file could not be put beside the Job's own files of the steps"
+  done
+  files_save "the Job's own files of the steps" loadgen_local job-files -tree "$RUN_DIR/steps" -prefix steps-job "${bounds[@]}" -held -
+}
+
+files_save() {
+  local what=$1 dir pid rc=0 deadline=$((EPOCHSECONDS + FILES_SAVE_SECONDS))
+  shift
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/cluster-save.XXXXXX") || {
+    note "shape: $what were not handed over: no directory could be made for them"
+    return 0
+  }
+  job_log_held >"$dir/held"
+  local -
+  set -m
+  (set +m; "$@") <"$dir/held" >"$dir/out" 2>"$dir/err" &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if ((EPOCHSECONDS >= deadline)); then
+      kill -KILL -- "-$pid" 2>/dev/null || true
+      note "shape: the handover of $what did not end within $FILES_SAVE_SECONDS s and was stopped"
+      break
+    fi
+    sleep 0.5
+  done
+  wait "$pid" 2>/dev/null || rc=$?
+  [ ! -s "$dir/err" ] || cat -- "$dir/err" >&2
+  if ((rc == 0)); then
+    job_log_keep <"$dir/out" || note "shape: $JOB_LOG_FRAMES does not hold $what, though the Job's log does"
+  else
+    note "shape: $what were not handed over (exit $rc, above)"
+  fi
+  rm -rf -- "$dir"
 }
