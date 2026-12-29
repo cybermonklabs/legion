@@ -46,7 +46,6 @@ func TestAWriteSpellsAReferenceLinkInline(t *testing.T) {
 		{"a definition only a linked image without a description uses", "[![](/i.png)][ref]\n\n[ref]: /u \"title\"\n", "[![](/i.png)](/u \"title\")\n"},
 		{"a definition only a link around two images uses", "[![a](/i.png)![b](/j.png)][ref]\n\n[ref]: /u\n", "![a](/i.png)![b](/j.png)\n\n\\[ref]: /u\n"},
 		{"a definition without an address that only a linked image uses", "[![alt](/i.png)][ref]\n\n[ref]: <>\n", "![alt](/i.png)\n\n\\[ref]: <>\n"},
-		{"a title of two lines a linked image uses in a heading", "# [![a](/i.png)][r] and [t][s]\n\n[r]: /u \"one\ntwo\"\n\n[s]: /v \"one\ntwo\"\n", "# [![a](/i.png)](/u \"one&#10;two\") and [t](/v \"one&#10;two\")\n"},
 		{"a definition whose label is longer than a use may be", "[" + label + "]: /u\n", "\\[" + label + "]: /u\n"},
 		{
 			"a definition in a typed block's footnote",
@@ -165,7 +164,7 @@ func TestDefinitionsAWriteCannotStoreAreRefused(t *testing.T) {
 		{"a label of two lines above such an address in a quote", "> [a\n> b]: /u\n> \"Quoted\" words here.\n", ErrSchema, "line 2 stands among link reference definitions"},
 		{"a title of two lines before a definition a link uses", "[x][b]\n\n[a]: /u\n'KEEP\nMORE' [b]: /v\n", ErrSchema, "line 4 stands among link reference definitions"},
 		{"a title of two lines in a heading", "# [a][ref]\n\nText.\n\n[ref]: /u \"one\ntwo\"\n", ErrSchema, "line 5 defines a link whose title holds a line break, and line 1 uses it"},
-		{"a title of two lines beside one a linked image keeps as text", "# [![a](/i.png)][r] and [t][s]\n\n[r]: /u \"one\ntwo\"\n\n[s]: /v \"one\ntwo\"\n", ErrSchema, "line 6 defines a link whose title holds a line break, and line 1 uses it"},
+		{"a title of two lines a linked image uses in a heading", "# [![a](/i.png)][r] and [t][s]\n\n[r]: /u \"one\ntwo\"\n\n[s]: /v \"one\ntwo\"\n", ErrSchema, "line 3 defines a link whose title holds a line break, and line 1 uses it"},
 		{"a line feed written as a reference in a table cell's title", "[ref]: /u 'one&#10;two'\n\n| a |\n| --- |\n| ![b][REF] |\n", ErrSchema, "line 1 defines a link whose title holds a line break, and line 5 uses it"},
 		{"a paragraph longer than its definitions are read", "[r0]\n\n" + definitions.String() + "Text.\n", ErrSchema, "line 3 opens a paragraph of more than 1024 lines"},
 		{"a text that holds too much before its definitions go", strings.Repeat("a\n\n", 16_382) + "[x][r][y][s]\n\n[r]: /u\n\n[s]: /v\n", ErrTooManyElements, "makes more than 65536 elements"},

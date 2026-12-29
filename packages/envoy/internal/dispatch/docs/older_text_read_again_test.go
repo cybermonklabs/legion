@@ -15,6 +15,7 @@ func TestAWriteReadsAnOlderRenderersTextAgainOnlyWhereTheTwoCanBeOneDocument(t *
 		plain   = "Before ![x](i.png) after.\n"
 		linked  = "Before [![x](i.png)](https://u.com) after.\n"
 		changed = "Behind ![x](i.png) after.\n"
+		titled  = "Before ![x](i.png \"a\nb\") after.\n"
 	)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, write := range []struct {
@@ -28,6 +29,7 @@ func TestAWriteReadsAnOlderRenderersTextAgainOnlyWhereTheTwoCanBeOneDocument(t *
 		{"a change that keeps the length", plain, 12, changed, true, false},
 		{"the same document", plain, 12, plain, false, false},
 		{"a picture gets a link", plain, 12, linked, true, false},
+		{"a title's line feed gets its reference", titled, 12, titled, false, true},
 		{"a picture gets a link and the document a line", plain, 12, linked + "\nA line more.\n", true, false},
 		{"a changed document of an older renderer", plain, 11, changed, true, true},
 		{"a changed document of this renderer", plain, pmdoc.RendererVersion, changed, true, false},
@@ -35,8 +37,15 @@ func TestAWriteReadsAnOlderRenderersTextAgainOnlyWhereTheTwoCanBeOneDocument(t *
 		t.Run(write.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
-			seedSettledDocument(t, service, artifactID, write.stored)
-			if _, err := service.store.Pool.Exec(context.Background(), `update artifact_versions set renderer_version = $2 where artifact_id = $1`, artifactID, write.renderer); err != nil {
+			rendering, _, err := pmdoc.RenderingOf(write.stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedSettledDocument(t, service, artifactID, rendering)
+			if _, err := service.store.Pool.Exec(context.Background(), `
+				update artifact_versions set renderer_version = $2, markdown = $3
+				where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
+			`, artifactID, write.renderer, write.stored); err != nil {
 				t.Fatal(err)
 			}
 			precondition, err := replacementPrecondition(context.Background(), service, artifactID)
@@ -64,7 +73,7 @@ func TestAWriteReadsAnOlderRenderersTextAgainOnlyWhereTheTwoCanBeOneDocument(t *
 			if write.sent == write.stored {
 				ownRenders = 1
 			}
-			if again := rendersOf(renders()[beforeVersion:], write.stored) > ownRenders; again != write.read {
+			if again := rendersOf(renders()[beforeVersion:], rendering) > ownRenders; again != write.read {
 				t.Errorf("the write read the stored text again = %t, want %t", again, write.read)
 			}
 		})
