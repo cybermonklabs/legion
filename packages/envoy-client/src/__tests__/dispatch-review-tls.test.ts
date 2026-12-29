@@ -247,12 +247,12 @@ test.each([
         throughProxy,
         { writeRetry: NO_WAIT }
       );
-      expect((await client.readRoute("/api/v1/projects")).status).toBe(200);
+      expect((await client.sendRoute("POST", "/api/v1/projects", "{}")).status).toBe(200);
       const ended = await client
         .sendRoute("PUT", "/api/v1/things/thing-1", "{}")
         .catch((caught: unknown) => caught);
       expect(dispatch.read).toEqual([
-        "GET /api/v1/projects HTTP/1.1",
+        "POST /api/v1/projects HTTP/1.1",
         "PUT /api/v1/things/thing-1 HTTP/1.1",
       ]);
       expect(proxy.connects).toHaveLength(tunnels);

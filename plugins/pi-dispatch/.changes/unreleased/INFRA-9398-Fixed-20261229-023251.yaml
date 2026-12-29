@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `dispatch review` uses Cipher's proxy even when `NO_PROXY` or `no_proxy` covers the Dispatch host on Bun 1.4.3 and later and on versions older than 1.3.9. On Bun 1.3.9 through 1.4.2, when a review fails to connect and either bypass variable is set, the error names that variable and explains that the request may have gone directly to Dispatch.
+
+  If certificate verification fails before a review reaches Dispatch, the error distinguishes a failure through the proxy from a direct connection failure. The command still reports an uncertain outcome when an earlier attempt may have reached Dispatch.
+
+  When a PUT or DELETE may have reached Dispatch before failing, `dispatch` tells you to check the result before retrying. This includes `DELETE_CONTENDED` from `delete-comment` or `delete-message`. If the connection or proxy tunnel for `dispatch api POST /api/v2/session-moves` is refused, the command reports that no reservation was made.
+time: 2026-12-29T02:32:51Z
+custom:
+  Issue: INFRA-9398
