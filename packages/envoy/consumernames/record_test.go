@@ -86,7 +86,6 @@ func TestDecodeSentinelTakesOnlyTheSentinelOfItsKey(t *testing.T) {
 		`{"key":"envoy.bucket","family":"session"}`:                                                                                                     SessionFamily,
 		`{"key":"envoy.bucket","family":"session","cutover":"done","boundary":1,"stream_id":"stream"}`:                                                  SessionFamily,
 		`{"key":"envoy.bucket","family":"dispatch","cutover":"rolled_back","replay_from":7,"orphans":["session~A"],"backup_sha256":"none","hold":"h1"}`: DispatchFamily,
-		`{"key":"envoy.bucket","family":"daemon/legion-go"}`:                                                                                            daemonFamily(t, "legion-go"),
 	} {
 		t.Run("takes "+value, func(t *testing.T) {
 			state, err := DecodeSentinel(SentinelKey, family, []byte(value))
@@ -155,26 +154,9 @@ func TestAStoreIsMadeOnlyForAFamilyItCanKeep(t *testing.T) {
 			t.Fatalf("CheckStoreFamily(%q) = %v; want ErrInvalidFamily naming it", family, err)
 		}
 	}
-	for _, project := range []string{"", "p/b", "p q"} {
-		if family, err := DaemonFamily(project); !errors.Is(err, ErrInvalidFamily) || !strings.Contains(err.Error(), fmt.Sprintf("%q", "daemon/"+project)) || family != "" {
-			t.Fatalf("DaemonFamily(%q) = %q, %v; want ErrInvalidFamily naming daemon/%s", project, family, err, project)
-		}
-	}
-	for _, family := range []string{SessionFamily, DispatchFamily, "daemon/p", "daemon/legion-go_a.b"} {
+	for _, family := range []string{SessionFamily, DispatchFamily} {
 		if err := CheckStoreFamily(family); err != nil {
 			t.Fatalf("control: CheckStoreFamily(%q) = %v; want it kept", family, err)
 		}
 	}
-	if family, err := DaemonFamily("legion-go"); err != nil || family != "daemon/legion-go" {
-		t.Fatalf("control: DaemonFamily(legion-go) = %q, %v; want daemon/legion-go", family, err)
-	}
-}
-
-func daemonFamily(t testing.TB, project string) string {
-	t.Helper()
-	family, err := DaemonFamily(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return family
 }

@@ -23,8 +23,6 @@ const (
 
 var daemonProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-var daemonGeneration = regexp.MustCompile(fmt.Sprintf(`^[a-zA-Z0-9]{%d}$`, consumernames.FreshSuffixLength))
-
 // DaemonConsumer is a named consumer and its one authorized filter. NATS validates
 // the subject against the consumer request's filter; a bare create cannot do that.
 type DaemonConsumer struct {
@@ -78,43 +76,6 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 
 func DaemonEarlierConsumers(project string) []string {
 	return []string{daemonConsumerPrefix + project + "-dispatch-server"}
-}
-
-// DaemonGenerationGrant holds a fresh consumer's connection to the exact physical name
-// it opens. The connection name can select a generation, not a project or filter.
-func DaemonGenerationGrant(projects []string, account, connection string) (Permissions, error) {
-	name, _, _ := strings.Cut(connection, " ")
-	logical, generation, _ := strings.Cut(name, "/")
-	if !daemonGeneration.MatchString(generation) {
-		return Permissions{}, fmt.Errorf("natsgrant: invalid daemon consumer generation %q", name)
-	}
-	for _, project := range projects {
-		rows, err := DaemonConsumers(project)
-		if err != nil {
-			return Permissions{}, err
-		}
-		for _, row := range rows {
-			if row.Name != logical {
-				continue
-			}
-			physical := logical + "~" + generation
-			grant := Permissions{
-				Publish: []string{
-					daemonConsumerCall("INFO", physical),
-					daemonConsumerCall("MSG.NEXT", physical),
-					jsAck + bus.Stream + "." + physical + ".>",
-				},
-				Subscribe: []string{InboxPrefix(account) + ".>"},
-			}
-			for _, variant := range rows {
-				if variant.Name == logical {
-					grant.Publish = append(grant.Publish, daemonConsumerCall("CREATE", physical)+"."+variant.Filter)
-				}
-			}
-			return built(grant), nil
-		}
-	}
-	return Permissions{}, fmt.Errorf("natsgrant: daemon consumer %q is outside the account's projects", logical)
 }
 
 func daemonConsumerCall(verb, name string) string {

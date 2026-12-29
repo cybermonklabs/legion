@@ -193,8 +193,6 @@ func protectedTestCheck(want, got []string) []string {
 	return problems
 }
 
-// requireNothingDenied judges the whole grant, a builder's own denies included: of the subjects that
-// its publish allow admits under forms, its publish deny refuses none.
 func requireNothingDenied(t *testing.T, grant natsgrant.Permissions, forms []string) {
 	t.Helper()
 	for _, allow := range grant.Publish {
@@ -214,7 +212,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 	projects, machines := []string{"INFRA", "AB2"}, []string{"hub-a", "host.example"}
 	pc, err := natsgrant.NewProtectedConsumers(projects, machines)
 	require.NoError(t, err)
-	grants, err := natsgrant.Grants("ses_a", machines, []string{"AB2", "INFRA"}, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", machines, []string{"AB2", "INFRA"}, tableDaemonAccount)
 	require.NoError(t, err)
 	current := protectedTestGeneration(t, bus.RetentionDurable)
 	for label, grant := range grants {
@@ -241,7 +239,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 			case "Operator(released)":
 				owner = natsgrant.OperatorOwner(natsgrant.OperatorPhaseReleased)
 			default:
-				if strings.HasPrefix(label, "WithinProjects(Daemon(), ") || strings.HasPrefix(label, "DaemonGenerationGrant(") {
+				if strings.HasPrefix(label, "WithinProjects(Daemon(), ") {
 					owner, kind = natsgrant.DaemonOwner(), "daemon"
 				}
 				for _, machine := range machines {

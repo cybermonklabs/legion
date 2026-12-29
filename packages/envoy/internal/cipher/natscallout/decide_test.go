@@ -288,17 +288,19 @@ func TestDaemonDashGrantUsesTheVerifiedAccountsExchangeProjects(t *testing.T) {
 	require.NoError(t, err)
 	request := serviceRequest("daemon-token")
 	const generation = "0123456789abcdefghijkl"
-	request.ClientName = "legion-go-ACME-github/" + generation
+	request.ClientName = "legion-go-ACME-wake/" + generation
 	got, err := Decide(t.Context(), deps, services, request)
 	require.NoError(t, err)
-	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-github~"+generation+".notifications.github.>")
-	require.NotContains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-github")
-	request.ClientName = "legion-go-PEER-github/" + generation
-	_, err = Decide(t.Context(), deps, services, request)
-	require.Error(t, err)
-	request.ClientName = "legion-go-ACME-github/*"
-	_, err = Decide(t.Context(), deps, services, request)
-	require.Error(t, err)
+	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-wake")
+	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake.notifications.legion.wake")
+	for _, subject := range []string{
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation,
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation,
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation + ".>",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.legion-go-ACME-wake~" + generation + ".>",
+	} {
+		require.True(t, natsgrant.PassesFamily(got.Grant, subject), "the grant permits %s", subject)
+	}
 	request.ClientName = ""
 	for _, test := range []struct {
 		name    string

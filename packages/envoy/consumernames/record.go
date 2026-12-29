@@ -159,23 +159,13 @@ func (r Record) abandonedUntil(name string) (time.Time, bool) {
 }
 
 const (
-	SessionFamily      = "session"
-	DispatchFamily     = "dispatch"
-	daemonFamilyPrefix = "daemon/"
+	SessionFamily  = "session"
+	DispatchFamily = "dispatch"
 )
-
-func DaemonFamily(project string) (string, error) {
-	family := daemonFamilyPrefix + project
-	if err := CheckStoreFamily(family); err != nil {
-		return "", err
-	}
-	return family, nil
-}
 
 func CheckStoreFamily(family string) error {
 	if !storeFamily(family) {
-		return fmt.Errorf("%w: %q is none of %s, %s or %s<project>, with a project that is not empty and holds no '/', white space or control character",
-			ErrInvalidFamily, family, SessionFamily, DispatchFamily, daemonFamilyPrefix)
+		return fmt.Errorf("%w: %q is neither %s nor %s", ErrInvalidFamily, family, SessionFamily, DispatchFamily)
 	}
 	return nil
 }
@@ -385,7 +375,7 @@ func (s StoreState) check(key, family string) error {
 		return fmt.Errorf("its key is %q, not %q", s.Key, key)
 	}
 	if !storeFamily(s.Family) {
-		return fmt.Errorf("its family %q is none of %s, %s or %s<project>", s.Family, SessionFamily, DispatchFamily, daemonFamilyPrefix)
+		return fmt.Errorf("its family %q is neither %s nor %s", s.Family, SessionFamily, DispatchFamily)
 	}
 	if s.Family != family {
 		return fmt.Errorf("%w: it names the family %q, not %q", ErrSentinelFamily, s.Family, family)
@@ -402,11 +392,7 @@ func (s StoreState) check(key, family string) error {
 }
 
 func storeFamily(family string) bool {
-	if family == SessionFamily || family == DispatchFamily {
-		return true
-	}
-	project, ok := strings.CutPrefix(family, daemonFamilyPrefix)
-	return ok && project != "" && !strings.ContainsFunc(project, func(r rune) bool { return r == '/' || unicode.IsSpace(r) || unicode.IsControl(r) })
+	return family == SessionFamily || family == DispatchFamily
 }
 
 func Admit(state StoreState) error {
