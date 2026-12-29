@@ -127,6 +127,7 @@ export interface IssueThreadList {
   readonly retry: () => void;
   readonly retrying: boolean;
   readonly rows: readonly IssueThreadsEntry[];
+  readonly settled: boolean;
   readonly waiting: number | undefined;
 }
 
@@ -427,6 +428,7 @@ export function useIssueThreads(
     },
     retrying,
     rows,
+    settled: !reads.some((read) => read.isError || read.isFetching),
     waiting: waiting?.length,
   };
 }

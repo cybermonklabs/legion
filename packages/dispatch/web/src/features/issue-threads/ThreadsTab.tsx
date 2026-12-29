@@ -2,7 +2,6 @@ import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   createContext,
-  Fragment,
   memo,
   type ReactNode,
   use,
@@ -52,6 +51,7 @@ import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { isEditableTarget } from "../shell/keymap";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import type { DwellRef } from "../shell/useDwell";
 import { HandoffPane } from "./HandoffPane";
 import { HandoffShortRow } from "./HandoffShortRow";
 import { handoffRowId, handoffTitle, type ThreadsRow, threadsRowId } from "./handoff-rows";
@@ -344,6 +344,7 @@ const ThreadsListRow = memo(function ThreadsListRow({
   section,
   selected,
   viewer,
+  watch,
 }: {
   readonly age: string | undefined;
   readonly always: boolean;
@@ -358,6 +359,7 @@ const ThreadsListRow = memo(function ThreadsListRow({
   readonly section: InboxSection;
   readonly selected: boolean;
   readonly viewer: string;
+  readonly watch: DwellRef | undefined;
 }): ReactNode {
   const id = threadsRowId(row);
   const rowElement = () => list?.querySelector(`[data-inbox-row="${CSS.escape(id)}"]`);
@@ -374,6 +376,10 @@ const ThreadsListRow = memo(function ThreadsListRow({
     if (!held) heights.set(id, box.height);
     else if (onScreen(list, box)) cards.keep(id);
   }, [held, list]);
+  useLayoutEffect(() => {
+    const drawn = rowElement();
+    return watch === undefined || drawn == null ? undefined : watch(drawn);
+  }, [list, watch]);
   const content = held ? (
     <p className={`truncate text-sm ${textMutedOnCanvas}`}>{heldText(row)}</p>
   ) : row.kind === "handoff" ? (
@@ -559,11 +565,7 @@ export default function ThreadsTab({
   )?.id;
   const newestShown = shown.some((row) => threadsRowId(row) === newestId);
   const readsNewest =
-    view.section === "all" &&
-    !list.pending &&
-    !list.partFailed &&
-    !list.detailFailed &&
-    newestShown;
+    view.section === "all" && !list.pending && list.settled && !list.detailFailed && newestShown;
   const markRead = useIssueReadMark(issueKey, readsNewest);
   const unreadFrom = useUnreadFrom(issueKey);
   const fresh =
@@ -649,31 +651,23 @@ export default function ThreadsTab({
           const rowRecord = recordOf(id);
           const selected = rowRecord !== undefined && rowRecord === record;
           return (
-            <Fragment key={id}>
-              {readsNewest && id === newestId ? (
-                <li
-                  aria-hidden="true"
-                  className="-mb-3 h-0"
-                  data-issue-threads-read=""
-                  ref={markRead}
-                />
-              ) : null}
-              <ThreadsListRow
-                age={row.kind === "handoff" ? undefined : compactInboxRowAge(atOf(row), clock)}
-                always={index === 0 || selected || id === inFocus}
-                cards={cards}
-                first={index < FIRST_CARDS}
-                heights={heights}
-                issueKey={issueKey}
-                list={listElement}
-                onSelect={select}
-                phone={!columns}
-                row={row}
-                section={row.kind === "ask" ? (sectionOf(row, clock) ?? "human") : "human"}
-                selected={selected}
-                viewer={viewer ?? ""}
-              />
-            </Fragment>
+            <ThreadsListRow
+              age={row.kind === "handoff" ? undefined : compactInboxRowAge(atOf(row), clock)}
+              always={index === 0 || selected || id === inFocus}
+              cards={cards}
+              first={index < FIRST_CARDS}
+              heights={heights}
+              issueKey={issueKey}
+              key={id}
+              list={listElement}
+              onSelect={select}
+              phone={!columns}
+              row={row}
+              section={row.kind === "ask" ? (sectionOf(row, clock) ?? "human") : "human"}
+              selected={selected}
+              viewer={viewer ?? ""}
+              watch={readsNewest && id === newestId ? markRead : undefined}
+            />
           );
         })}
       </HeldHeightOf>

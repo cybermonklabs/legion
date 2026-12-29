@@ -7,6 +7,7 @@
 import type { Locator, Page, Route, TestInfo } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -1400,6 +1401,62 @@ test("away from the top of the list, Jump to latest counts the threads since the
           .toBe(head?.seq ?? -1);
       }
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+test("sorted by Type, the newest thread's row a pixel inside the list's lower edge marks nothing read, and marks the issue read once it is in view", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  for (let index = 1; index <= 30; index += 1) {
+    await createAsk(
+      issue.key,
+      { question: `Replay mirror ${index} from its last checkpoint?`, urgency: "low" },
+      asSession()
+    );
+  }
+  const newest = await createComment(issue.key, { body: "Every mirror caught up." });
+  const [head] = await getIssueEvents(issue.key, { limit: 1, order: "desc" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const marks: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "PUT" && request.url().endsWith(`/me/issues/${issue.key}/state`)) {
+        marks.push(request.postData() ?? "");
+      }
+    });
+    await page.goto(`${threadsAt(issue.key)}&sort=type`);
+    const rows = list(page).locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(31);
+    const row = list(page).locator(`[data-inbox-row="${replyRowId(newest.id)}"]`);
+    await expect(rows.last()).toHaveAttribute("data-inbox-row", replyRowId(newest.id));
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    const inside = await row.evaluate((element) => {
+      const box = element.closest<HTMLElement>("[data-issue-threads-scroller]");
+      if (box === null) return Number.NaN;
+      box.scrollTop +=
+        element.getBoundingClientRect().top - (box.getBoundingClientRect().bottom - 1);
+      return box.getBoundingClientRect().bottom - element.getBoundingClientRect().top;
+    });
+    expect(inside).toBe(1);
+    await page.waitForTimeout(DWELL_MS * 3);
+    expect(marks).toEqual([]);
+
+    await scroller.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await expect(row).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(async () => (await getMyState("alice"))[issue.key]?.last_read_seq ?? 0, {
+        message: "the issue is read through its newest event",
+      })
+      .toBe(head?.seq ?? -1);
+    expect(marks).toHaveLength(1);
   } finally {
     await alice.close();
   }

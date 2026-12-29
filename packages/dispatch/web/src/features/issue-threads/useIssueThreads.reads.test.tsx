@@ -15,7 +15,11 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
-import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
+import {
+  dwellOn,
+  type IntersectionControl,
+  installIntersectionObserver,
+} from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { installResizeObserver } from "../../__tests__/scroll-box";
@@ -1304,6 +1308,27 @@ function issueState(lastReadSeq: number): UserIssueState {
   return { dismissed: [], last_read_seq: lastReadSeq, pinned: false, seq: 0 };
 }
 
+async function rowDrawn(id: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const row = document.querySelector<HTMLElement>(
+      `[data-issue-threads-list] [data-inbox-row="${id}"]`
+    );
+    if (row === null) throw new Error(`the list draws no row ${id}`);
+    return row;
+  });
+}
+
+function watchers(viewport: IntersectionControl, element: Element): number {
+  return viewport.observed().filter((observed) => observed === element).length;
+}
+
+function readSeeds(client: QueryClient) {
+  client.setQueryData(userStateQuery().queryKey, { [ISSUE.key]: issueState(1) });
+  client.setQueryData(["events", ISSUE.key, "head"], [issueEvent(7, "2026-11-26T12:05:00Z")]);
+  client.setQueryData(["events", ISSUE.key, "unread-boundary", 1], []);
+  client.setQueryData(["events", ISSUE.key, "unread-boundary", 7], []);
+}
+
 function drawThreads(client: QueryClient, search = "") {
   return render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1${search}`]}>
@@ -1329,13 +1354,12 @@ test("All's newest row on screen for a second marks the issue read through its n
     client.setQueryData(["events", ISSUE.key, "head"], [issueEvent(7, "2026-11-26T12:05:00Z")]);
     client.setQueryData(["events", ISSUE.key, "unread-boundary", 1], []);
     const view = drawThreads(client);
-    await waitFor(() => expect(document.querySelector("[data-issue-threads-read]")).not.toBeNull());
-    const mark = document.querySelector("[data-issue-threads-read]");
-    if (mark === null) throw new Error("the list holds no read mark");
-    await waitFor(() => expect(viewport.observed()).toContain(mark));
+    const newest = await rowDrawn("reply:c-5");
+    const older = await rowDrawn("reply:c-4");
+    await waitFor(() => expect(watchers(viewport, newest)).toBe(watchers(viewport, older) + 1));
     jest.useFakeTimers();
     try {
-      await dwellOn(viewport, mark, { height: 1 });
+      await dwellOn(viewport, newest, { height: 120 });
       await jump(1_000);
     } finally {
       realClock();
@@ -1344,11 +1368,92 @@ test("All's newest row on screen for a second marks the issue read through its n
     view.unmount();
 
     drawThreads(client, "&section=waiting");
-    await waitFor(() =>
-      expect(document.querySelector('[data-inbox-row="reply:healthy-message"]')).not.toBeNull()
-    );
-    expect(document.querySelector("[data-issue-threads-read]")).toBeNull();
+    const waiting = await rowDrawn("reply:healthy-message");
+    await act(async () => {});
+    jest.useFakeTimers();
+    try {
+      await dwellOn(viewport, waiting, { height: 120 });
+      await jump(1_000);
+    } finally {
+      realClock();
+    }
+    expect(putIssueState).toHaveBeenCalledTimes(1);
   } finally {
+    putIssueState.mockRestore();
+    viewport.restore();
+  }
+});
+
+test("the newest row a pixel inside the list's lower edge marks nothing read, and marks the issue read once it is in view", async () => {
+  const viewport = installIntersectionObserver();
+  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
+    issueState(input.last_read_seq ?? 0)
+  );
+  try {
+    const client = seededClient({ comments: [commentThread("c-5", 5), commentThread("c-4", 4)] });
+    readSeeds(client);
+    drawThreads(client);
+    const newest = await rowDrawn("reply:c-5");
+    const older = await rowDrawn("reply:c-4");
+    await waitFor(() => expect(watchers(viewport, newest)).toBe(watchers(viewport, older) + 1));
+    jest.useFakeTimers();
+    try {
+      await dwellOn(viewport, newest, { height: 120, visible: 1 });
+      await jump(5_000);
+      expect(putIssueState).not.toHaveBeenCalled();
+      await dwellOn(viewport, newest, { height: 120 });
+      await jump(1_000);
+    } finally {
+      realClock();
+    }
+    expect(putIssueState.mock.calls).toEqual([[ISSUE.key, { last_read_seq: 7 }, keyedAttempt]]);
+  } finally {
+    putIssueState.mockRestore();
+    viewport.restore();
+  }
+});
+
+test("while a refresh of the cached list fails, All marks nothing read, and marks the issue read once a refresh answers", async () => {
+  const viewport = installIntersectionObserver();
+  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
+    issueState(input.last_read_seq ?? 0)
+  );
+  const comments = [commentThread("c-5", 5), commentThread("c-4", 4)];
+  const refresh = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  try {
+    const client = seededClient({ comments });
+    readSeeds(client);
+    drawThreads(client);
+    const newest = await rowDrawn("reply:c-5");
+    const key = issueCommentThreadsQuery(ISSUE.key).queryKey;
+    await act(() => client.invalidateQueries({ queryKey: key }));
+    await waitFor(() => expect(client.getQueryState(key)?.status).toBe("error"));
+    const older = await rowDrawn("reply:c-4");
+    expect(await rowDrawn("reply:c-5")).toBe(newest);
+    expect(watchers(viewport, newest)).toBe(watchers(viewport, older));
+    jest.useFakeTimers();
+    try {
+      await dwellOn(viewport, newest, { height: 120 });
+      await jump(1_000);
+    } finally {
+      realClock();
+    }
+    expect(putIssueState).not.toHaveBeenCalled();
+
+    refresh.mockResolvedValue({ before: null, remaining: 0, threads: comments });
+    await act(() => client.invalidateQueries({ queryKey: key }));
+    await waitFor(() => expect(client.getQueryState(key)?.status).toBe("success"));
+    await waitFor(() => expect(watchers(viewport, newest)).toBe(watchers(viewport, older) + 1));
+    jest.useFakeTimers();
+    try {
+      await dwellOn(viewport, newest, { height: 120 });
+      await jump(1_000);
+    } finally {
+      realClock();
+    }
+    expect(putIssueState.mock.calls).toEqual([[ISSUE.key, { last_read_seq: 7 }, keyedAttempt]]);
+  } finally {
+    refresh.mockRestore();
     putIssueState.mockRestore();
     viewport.restore();
   }
@@ -1409,18 +1514,18 @@ test("while one read of the list has failed, All draws no read mark and marks no
     client.setQueryData(["events", ISSUE.key, "unread-boundary", 7], []);
     drawThreads(client);
     expect(await screen.findByText("Couldn't load some of this issue's threads.")).toBeTruthy();
-    const mark = document.querySelector("[data-issue-threads-read]");
-    if (mark !== null) {
-      await waitFor(() => expect(viewport.observed()).toContain(mark));
-      jest.useFakeTimers();
-      try {
-        await dwellOn(viewport, mark, { height: 1 });
-        await jump(1_000);
-      } finally {
-        realClock();
-      }
+    const only = await waitFor(() => {
+      const row = document.querySelector("[data-issue-threads-list] [data-inbox-row]");
+      if (row === null) throw new Error("the list draws no row");
+      return row;
+    });
+    jest.useFakeTimers();
+    try {
+      await dwellOn(viewport, only, { height: 120 });
+      await jump(1_000);
+    } finally {
+      realClock();
     }
-    expect(mark).toBeNull();
     expect(putIssueState).not.toHaveBeenCalled();
   } finally {
     missing.mockRestore();
@@ -1429,7 +1534,8 @@ test("while one read of the list has failed, All draws no read mark and marks no
   }
 });
 
-test("sorted by Type, the read mark stands at the newest thread's row and Jump to latest takes the reader there", async () => {
+test("sorted by Type, the newest thread's row is the one watched for the read mark and Jump to latest takes the reader there", async () => {
+  const viewport = installIntersectionObserver();
   const client = seededClient({
     comments: [commentThread("newest-comment", 5), commentThread("old-comment", 3)],
   });
@@ -1452,16 +1558,20 @@ test("sorted by Type, the read mark stands at the newest thread's row and Jump t
       false
     )
   );
+  readSeeds(client);
   drawThreads(client, "&sort=type");
   await waitFor(() =>
     expect(document.querySelectorAll("[data-issue-threads-list] [data-inbox-row]")).toHaveLength(3)
   );
   const drawn = [...document.querySelectorAll("[data-issue-threads-list] [data-inbox-row]")];
   expect(drawn[0]?.getAttribute("data-inbox-row")).toBe("older-ask");
-  const newest = document.querySelector<HTMLElement>('[data-inbox-row="reply:newest-comment"]');
-  await waitFor(() =>
-    expect(document.querySelector("[data-issue-threads-read]")?.nextElementSibling).toBe(newest)
-  );
+  const newest = await rowDrawn("reply:newest-comment");
+  const top = await rowDrawn("older-ask");
+  try {
+    await waitFor(() => expect(watchers(viewport, newest)).toBe(watchers(viewport, top) + 1));
+  } finally {
+    viewport.restore();
+  }
 
   const scroller = document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
   if (scroller === null) throw new Error("the tab has no list scroller");
