@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button, Dialog, DialogPopup } from "@legion/design/ui";
+import { Button, Dialog, DialogPopup, Field, Input } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -14,11 +14,7 @@ import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import {
-  inputClasses,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { resetTextareaHistory } from "../conversation/textarea-history";
 import { buildIssuePath, routeProjectOf, unknownToShell } from "../refs/page-routes";
@@ -29,6 +25,10 @@ import { RelatedItems } from "./RelatedItems";
 
 const createIssue = (input: CreateIssueInput, bounds: WriteBounds): Promise<Issue> =>
   api.createIssue(input, bounds);
+
+const FIELD_LABEL = "text-xs font-semibold text-text-muted";
+const PROJECT_TRIGGER =
+  "ds-press block h-9 w-full rounded-md border border-border-strong bg-bg px-2 text-left text-sm font-normal text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-50 md:h-7";
 
 export function CreateIssueDialog({
   onClose,
@@ -127,8 +127,10 @@ export function CreateIssueDialog({
         width="lg"
       >
         <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>Create issue</h2>
-        <div className={`text-sm font-medium ${textSecondaryOnSurface}`}>
-          <span aria-hidden="true">Project</span>
+        <div className="flex flex-col gap-1">
+          <span aria-hidden="true" className={FIELD_LABEL}>
+            Project
+          </span>
           <MultiSelect
             disabled={mutation.isPending}
             emptyMessage={
@@ -147,7 +149,7 @@ export function CreateIssueDialog({
             optionLabel={(key) => projectLabels.get(key)}
             options={available.map((candidate) => candidate.key)}
             searchLabel="Search projects"
-            triggerClassName={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-left text-sm font-normal outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
+            triggerClassName={PROJECT_TRIGGER}
             value={selectedProject === "" ? undefined : selectedProject}
           >
             {selectedProject === ""
@@ -169,27 +171,25 @@ export function CreateIssueDialog({
             retrying={projects.isFetching}
           />
         ) : null}
-        <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
-          Title
-          <input
+        <Field label="Title">
+          <Input
             {...heldField(held)}
-            className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)}`}
             maxLength={ISSUE_TITLE_MAX}
             onChange={(event) => {
               mutation.forgetUnanswered();
               setTitle(event.target.value);
             }}
             ref={titleRef}
-            type="text"
             value={title}
           />
-        </label>
+        </Field>
         <MentionField
           body={spec}
           className="text-sm"
           fieldRef={specRef}
           held={held}
           label="Spec (optional)"
+          labelClassName={`block ${FIELD_LABEL}`}
           onChange={(change) => setSpec(change.body)}
           onKeyDown={(event) => submitOnModifiedEnter(event)}
           project={selectedProject}
