@@ -4,18 +4,18 @@
  	// turns holds a channel for each session on which a part of the process acts, closed at the end of the act.
  	turns   map[string]chan struct{}
  	first   map[native.MarkKeyName]note
-+	memory  map[string]markstore.Look
++	memory  map[string]seen
  	refused map[string]note
  	written map[string]write
  }
-@@ -399,8 +400,31 @@
+@@ -427,9 +428,32 @@
+ 	return now.Sub(first.at) >= l.options.SecondLookAfter
  }
  
- // looks looks at one key, and then takes the session's turn to do what is due.
-+func (l *Loop) recalls(ctx context.Context, kind, session string) (markstore.Look, error) {
++func (l *Loop) recalls(ctx context.Context, kind, session string) (seen, error) {
 +	_, agent, err := l.loads(ctx, session)
 +	if err != nil {
-+		return markstore.Look{}, err
++		return seen{}, err
 +	}
 +	l.mu.Lock()
 +	look, isKnown := l.memory[kind+session]
@@ -23,11 +23,11 @@
 +	if isKnown && agent.State == marks.AgentSuspended {
 +		return look, nil
 +	}
-+	look, err = l.keys.Look(ctx, kind, session)
++	look, err = l.finds(ctx, kind, session)
 +	l.mu.Lock()
 +	defer l.mu.Unlock()
 +	if l.memory == nil {
-+		l.memory = map[string]markstore.Look{}
++		l.memory = map[string]seen{}
 +	}
 +	if err == nil && look.Data != nil && !isKnown {
 +		l.memory[kind+session] = look
@@ -35,8 +35,9 @@
 +	return look, err
 +}
 +
+ // looks looks at one key, and then takes the session's turn to do what is due.
  func (l *Loop) looks(ctx context.Context, kind, session string, before *note, unanswered *silence) error {
--	look, err := l.keys.Look(ctx, kind, session)
+-	look, err := l.finds(ctx, kind, session)
 +	look, err := l.recalls(ctx, kind, session)
  	if err == nil {
  		err = unlessFirst(l.inTurn(ctx, session, func() error { return l.judges(ctx, look, before) }))

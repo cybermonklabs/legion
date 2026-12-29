@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -400,7 +400,17 @@
+@@ -429,7 +429,17 @@
  
  // looks looks at one key, and then takes the session's turn to do what is due.
  func (l *Loop) looks(ctx context.Context, kind, session string, before *note, unanswered *silence) error {
@@ -8,9 +8,9 @@
 +	if err != nil {
 +		return err
 +	}
- 	look, err := l.keys.Look(ctx, kind, session)
+ 	look, err := l.finds(ctx, kind, session)
 +	if err == nil && kind == native.MarkKindMark && agent.JudgeMark("", look.Found, nil) == marks.ActEnd {
-+		if look, err = l.keys.Look(ctx, kind, session); err != nil {
++		if look, err = l.finds(ctx, kind, session); err != nil {
 +			return err
 +		}
 +		return l.ends(ctx, row, agent, look, l.storeNow())

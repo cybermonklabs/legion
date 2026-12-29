@@ -1,22 +1,21 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -598,16 +598,18 @@
+@@ -647,16 +647,18 @@
  	case agent.MarkID != "" && (agent.Mail.Data == nil || agent.Roles.Data == nil):
  		reason = native.MarkEndGaveUp
  	}
 +	if row != nil && agent.IsAtRest() {
 +		return nil
 +	}
- 	revision, err := l.keys.End(ctx, look, reason, time.Now())
+ 	revision, err := l.keys.End(ctx, look.Look, reason, time.Now())
 -	if err != nil {
 -		return err
--	}
++	if err == nil {
++		l.wrote(look.Key.Session, store, revision)
+ 	}
 -	l.wrote(look.Key.Session, store, revision)
 -	if agent.IsAtRest() {
 -		return nil
-+	if err == nil {
-+		l.wrote(look.Key.Session, store, revision)
-+	}
 +	if row == nil {
 +		return err
  	}

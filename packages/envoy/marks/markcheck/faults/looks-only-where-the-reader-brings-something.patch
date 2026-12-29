@@ -8,7 +8,7 @@
  	refused map[string]note
  	written map[string]write
  }
-@@ -252,7 +253,7 @@
+@@ -265,7 +266,7 @@
  func (l *Loop) pass(ctx context.Context) error {
  	store, err := l.keys.Store(ctx)
  	l.mu.Lock()
@@ -17,7 +17,7 @@
  	maps.DeleteFunc(l.written, func(_ string, last write) bool { return time.Since(last.at) >= l.options.SecondLookAfter })
  	l.mu.Unlock()
  	failures := []error{err}
-@@ -273,7 +274,14 @@
+@@ -286,7 +287,14 @@
  // looksAtMarks looks at the mark of each session. Where complete does not name store, it tries each mark until
  // nothing is due there, and then writes complete.
  func (l *Loop) looksAtMarks(ctx context.Context, store string, sessions []string) error {
@@ -32,9 +32,9 @@
  		return l.looks(ctx, native.MarkKindMark, session, nil, unanswered)
  	}
  	if store == "" {
-@@ -368,6 +376,11 @@
+@@ -378,6 +386,11 @@
  	looks, err := l.keys.Changes(ctx, kind, l.options.PassEvery/6)
- 	newest := map[string]markstore.Look{}
+ 	newest := map[string]seen{}
  	for _, look := range looks {
 +		if kind == native.MarkKindMark {
 +			l.mu.Lock()
@@ -42,5 +42,5 @@
 +			l.mu.Unlock()
 +		}
  		if look.Key.Kind == kind {
- 			newest[look.Key.Session] = look
+ 			newest[look.Key.Session] = seen{look, began}
  		}
