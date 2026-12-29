@@ -49,13 +49,18 @@ const (
 type presenceHookClock struct {
 	clock.Clock
 	beforePut, beforeStop func()
+	putLimited            func(due time.Time)
 }
 
 func (c presenceHookClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
 	if c.beforePut != nil {
 		c.beforePut()
 	}
-	return c.Clock.WithDeadline(ctx, at)
+	bounded, cancel := c.Clock.WithDeadline(ctx, at)
+	if c.putLimited != nil {
+		c.putLimited(at)
+	}
+	return bounded, cancel
 }
 
 func (c presenceHookClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
@@ -315,7 +320,10 @@ func presenceRowWindow(t *testing.T) {
 	p := newPresenceCase(t, grant, causeRigConfig{})
 	p.makeBucket(t)
 	bounds := newRouteBounds(p.a.deps)
-	p.a.deps.presence.clock = bounds
+	puts := make(chan routeBound, 2)
+	p.a.deps.presence.clock = presenceHookClock{Clock: bounds, putLimited: func(due time.Time) {
+		puts <- routeBound{armed: bounds.Now(), due: due}
+	}}
 	budgetEnds := bounds.Now().Add(p.a.deps.registrationBudgetOr())
 	recorded, last := budgetEnds.Add(knownRecordWriteBound()-time.Millisecond), budgetEnds.Add(1250*time.Millisecond)
 	if last.Sub(bounds.Now()) >= contracts.ListenerCallTimeout {
@@ -326,16 +334,11 @@ func presenceRowWindow(t *testing.T) {
 		bounds.Set(recorded)
 		return nil
 	})
-	mark := bounds.mark()
 	call := sendAsync(p.a, http.MethodPost, "/v1/interests/subscribe", unanswered.encoded(t, unanswered.body))
-	put := testwait.Until(t, "the presence put to take its limit after the known-session write ended", func() (routeBound, bool) {
-		for _, bound := range bounds.since(mark) {
-			if bound.armed.Equal(recorded) {
-				return bound, true
-			}
-		}
-		return routeBound{}, false
-	})
+	put := testwait.Receive(t, "the presence put to take its limit", puts)
+	if !put.armed.Equal(recorded) {
+		t.Errorf("the presence put took its limit %s after the budget ended, want %s: once the known-session write ended", put.armed.Sub(budgetEnds), recorded.Sub(budgetEnds))
+	}
 	bounds.Set(put.due)
 	testwait.Receive(t, "the registration whose put gets no answer to be answered", call.done)
 	if call.recorder.Code != http.StatusOK || put.due.After(last) {
