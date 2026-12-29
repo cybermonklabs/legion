@@ -1369,9 +1369,6 @@ func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispat
 	if !errors.As(err, &held) {
 		return err
 	}
-	if err := intake.FenceOwnWrite(ctx, r.dispatch, held.Held); err != nil {
-		return err
-	}
 	r.log.Info("outbox status write found another unsettled status write at its reading, fenced it, and reads the issue again",
 		"row", row.ID, "issue", row.Issue, "status", status, "sequence", read.LastSeq, "held", held.Held.Status, "requester", string(held.Held.Requester),
 		"operation", held.Held.Operation)

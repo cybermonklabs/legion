@@ -1412,3 +1412,244 @@ func checkRetainedWaitNews(t *testing.T, d *daemon, pool *store.Pool, issue, pro
 	}
 	t.Log("wait news left the unproved positional wait open and ended it once its exact retained import stood")
 }
+
+func TestNativeAdmissionAndOutboxFenceOrderTheSameIssue(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		grantFirst bool
+	}{
+		{name: "grant_commits_before_fence", grantFirst: true},
+		{name: "fence_commits_before_grant"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { runNativeAdmissionOutboxFence(t, tc.grantFirst) })
+	}
+}
+
+func runNativeAdmissionOutboxFence(t *testing.T, grantFirst bool) {
+	t.Helper()
+	ctx := t.Context()
+	nats := testnats.URL(t)
+	github := blockersGitHub(t)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: github})
+	cfg := workflowConfigOn(t, nats, func(*testing.T, string) string { return board.base })
+	cfg.AdmissionCap = 1
+	cfg.Gates.Design = config.DesignGateOff.Steps()
+	listener := httptest.NewServer(newNoticeListener())
+	t.Cleanup(listener.Close)
+	cfg.EnvoyURL = listener.URL
+	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Fence an in-flight grant"}, nil)
+	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
+		map[string]string{"repo": "acme/widgets"}, nil)
+	issue := createBlockersIssue(t, board.base, cfg.Project, "Order its two status writers", "", nil)
+	setDispatchStatus(t, board.base, issue, "triage")
+	client := typedPlanDispatchClient(t, cfg)
+
+	origin, err := url.Parse(board.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(origin)
+	type firstGrant struct{}
+	beforeSend := make(chan string, 1)
+	type grantAnswer struct {
+		status int
+		code   string
+	}
+	answered := make(chan grantAnswer, 1)
+	send, returnReply, returnLater := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	allowSend := sync.OnceFunc(func() { close(send) })
+	allowReply := sync.OnceFunc(func() { close(returnReply) })
+	allowLater := sync.OnceFunc(func() { close(returnLater) })
+	var seen atomic.Bool
+	proxy.ModifyResponse = func(response *http.Response) error {
+		if _, first := response.Request.Context().Value(firstGrant{}).(firstGrant); !first {
+			return nil
+		}
+		answer := grantAnswer{status: response.StatusCode}
+		if answer.status == http.StatusConflict {
+			body, err := io.ReadAll(response.Body)
+			response.Body.Close()
+			if err != nil {
+				return err
+			}
+			response.Body = io.NopCloser(bytes.NewReader(body))
+			var refusal struct {
+				Code string `json:"code"`
+			}
+			if err := json.Unmarshal(body, &refusal); err != nil {
+				return err
+			}
+			answer.code = refusal.Code
+		}
+		answered <- answer
+		select {
+		case <-returnReply:
+			return nil
+		case <-response.Request.Context().Done():
+			return response.Request.Context().Err()
+		}
+	}
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.Method == http.MethodPatch && request.URL.Path == "/api/v1/issues/"+issue {
+			key := request.Header.Get("Idempotency-Key")
+			gate := returnLater
+			if strings.HasPrefix(key, "legion:admission:") && seen.CompareAndSwap(false, true) {
+				beforeSend <- key
+				request = request.WithContext(context.WithValue(request.Context(), firstGrant{}, firstGrant{}))
+				gate = send
+			}
+			select {
+			case <-gate:
+			case <-request.Context().Done():
+				return
+			}
+		}
+		proxy.ServeHTTP(w, request)
+	}))
+	t.Cleanup(front.Close)
+	defer allowLater()
+	defer allowReply()
+	defer allowSend()
+	board.acceptProofsAt(front.URL)
+	cfg.DispatchURL = front.URL
+	rt := fake.NewRuntime()
+	rt.InPod = true
+	started := &built{}
+	options := fakeRuntime(rt, started)
+	options.githubAPI, options.workflowTokens = github, &workflowTokenRecorder{}
+	startDaemon(t, cfg, options)
+	setDispatchStatus(t, board.base, issue, "todo")
+	key := testwait.ReceiveWithin(t, taskCutoverObservation, "the native admission request", "hold the first grant before it reaches Dispatch", beforeSend)
+	reading, err := client.IssueRow(ctx, issue)
+	if err != nil || reading.Status != "todo" || !reading.HandedOver || reading.LastSeq == 0 {
+		t.Fatalf("the original eligible issue read = %+v, %v", reading, err)
+	}
+	pool := started.store.Pool()
+	grant := record.OwnWriteAsker{Issue: issue, ReadingSeq: reading.LastSeq, Status: "in_progress", Operation: key}
+	type grantIdentity struct {
+		operation, reservation string
+		slotIndex              int
+		reservedAt             time.Time
+	}
+	assertGrant := func() grantIdentity {
+		t.Helper()
+		standing, err := store.ReadOnly(ctx, pool, "read the standing admission grant and its reservation",
+			func(ctx context.Context, tx pgx.Tx) (grantIdentity, error) {
+				var identity grantIdentity
+				err := tx.QueryRow(ctx, `select a.operation, r.id::text, r.slot_index, r.reserved_at from own_write_askers a
+					join admission_slot_reservations r on r.issue = a.issue and r.dispatch_revision = a.reading_seq
+					where a.issue = $1 and a.reading_seq = $2 and a.status = 'in_progress' and a.landed_seq = 0 and r.move_to_active`,
+					issue, reading.LastSeq).Scan(&identity.operation, &identity.reservation, &identity.slotIndex, &identity.reservedAt)
+				return identity, err
+			})
+		if err != nil || standing.operation != grant.Operation || "legion:admission:"+standing.reservation != grant.Operation || !pool.InFlight().Active(grant.Operation) {
+			t.Fatalf("standing grant operation %q, reservation %q (%v), want in-flight %q", standing.operation, standing.reservation, err, grant.Operation)
+		}
+		return standing
+	}
+	countStarts := func() int {
+		count := 0
+		for _, call := range rt.CallsOf("Spawn") {
+			if call.Spec.Issue == issue && call.Spec.Role == claim.RoleArchitect {
+				count++
+			}
+		}
+		return count
+	}
+	original := assertGrant()
+	if grantFirst {
+		allowSend()
+		if answer := testwait.Receive(t, "Dispatch to commit the grant while its answer is held", answered); answer.status != http.StatusOK {
+			t.Fatalf("grant first: %+v, want HTTP 200", answer)
+		}
+	}
+	writer := &outbox{pool: pool, records: record.NewStore(), dispatch: client, log: quietLogger()}
+	changed, err := writer.patchStatus(ctx, record.OutboxRow{ID: 836, Issue: issue}, record.OrdinaryStatusWrite("in_progress", "todo", ""), reading)
+	if err != nil || !changed {
+		t.Fatalf("the competing outbox attempt = changed %t, %v, want the same-read fence and reread signal", changed, err)
+	}
+	assertGrant()
+	if starts := countStarts(); starts != 0 {
+		t.Fatalf("the architect started %d times while the original grant answer was held", starts)
+	}
+	events := loggedEventsAfter(t, client, issue, reading.LastSeq)
+	want := []string{"comment.created"}
+	if grantFirst {
+		want = []string{"issue.updated", "comment.created"}
+	}
+	if len(events) != len(want) {
+		t.Fatalf("first committed events = %+v, want %v", events, want)
+	}
+	for i, event := range events {
+		if event.kind != want[i] || event.seq != reading.LastSeq+int64(i)+1 {
+			t.Fatalf("event %d = %+v, want %s", i, event, want[i])
+		}
+	}
+	var fences int
+	for _, event := range postEvents(t, board.base, board.token, issue) {
+		if event.Type == "comment.created" && event.Payload.Body == grant.Fence() && event.Actor.Kind == "session" &&
+			event.Actor.ID == dispatch.DaemonSession(issue) {
+			fences++
+		}
+	}
+	if fences != 1 {
+		t.Fatalf("found %d comments for original grant fence %q, want one", fences, grant.Fence())
+	}
+
+	if !grantFirst {
+		allowSend()
+		if answer := testwait.Receive(t, "the competing fence to refuse the original grant", answered); answer.status != http.StatusConflict || answer.code != "ISSUE_CHANGED" {
+			t.Fatalf("fence first: original grant %+v, want 409 ISSUE_CHANGED", answer)
+		}
+	}
+	allowReply()
+	if !grantFirst {
+		testwait.Eventually(t, "the refused grant to release the original reservation", func() bool {
+			held, err := store.ReadOnly(ctx, pool, "read the refused admission grant's reservation",
+				func(ctx context.Context, tx pgx.Tx) (bool, error) {
+					var held bool
+					err := tx.QueryRow(ctx, `select exists (select 1 from admission_slot_reservations where issue = $1 and id::text = $2)`,
+						issue, strings.TrimPrefix(key, "legion:admission:")).Scan(&held)
+					return held, err
+				})
+			return err == nil && !held && !pool.InFlight().Active(key)
+		})
+		current, err := client.IssueRow(ctx, issue)
+		if current.Status != "todo" || current.LastSeq != reading.LastSeq+1 || err != nil || countStarts() != 0 {
+			t.Fatalf("refused stale grant produced work: issue %+v (%v), starts %d", current, err, countStarts())
+		}
+		return
+	}
+	startObserved := testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool { return countStarts() >= 1 })
+	type admissionState struct {
+		reservation string
+		slotIndex   int
+		admittedAt  *time.Time
+	}
+	state, err := store.ReadOnly(ctx, pool, "read the current reservation and slot for the admitted issue",
+		func(ctx context.Context, tx pgx.Tx) (admissionState, error) {
+			var state admissionState
+			err := tx.QueryRow(ctx, `select coalesce(to_jsonb(r)::text, 'null'), coalesce(s.index, -1), s.admitted_at
+				from (values ($1::text)) as target(issue)
+				left join admission_slot_reservations r on r.issue = target.issue
+				left join slots s on s.issue = target.issue`, issue).Scan(&state.reservation, &state.slotIndex, &state.admittedAt)
+			return state, err
+		})
+	if err != nil {
+		t.Fatalf("grant first: read the admission state for %s: %v", issue, err)
+	}
+	if !startObserved || state.slotIndex != original.slotIndex || state.admittedAt == nil || !state.admittedAt.Equal(original.reservedAt) {
+		t.Fatalf("grant first: did not observe an architect start with the slot from reservation %s (index %d, reserved_at %s). "+
+			"start_observed=%t current_reservation=%s current_slot_index=%d current_slot_admitted_at=%v",
+			original.reservation, original.slotIndex, original.reservedAt, startObserved, state.reservation, state.slotIndex, state.admittedAt)
+	}
+	current, err := client.IssueRow(ctx, issue)
+	moves := issueFactsOf(loggedEventsAfter(t, client, issue, reading.LastSeq))
+	if err != nil || current.Status != "in_progress" || countStarts() != 1 || len(moves) != 1 ||
+		moves[0].Status != "in_progress" || moves[0].Seq != reading.LastSeq+1 || !moves[0].DaemonActor {
+		t.Fatalf("the grant's single move and architect start did not stand: issue %+v (%v), starts %d, moves %+v", current, err, countStarts(), moves)
+	}
+}
