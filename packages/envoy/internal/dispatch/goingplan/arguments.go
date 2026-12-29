@@ -16,40 +16,25 @@ func (args arguments) text(name string) string {
 	return argumentText(args[name])
 }
 
+func argumentKind(raw json.RawMessage) jsontext.Kind {
+	return jsontext.Value(raw).Kind()
+}
+
 func argumentText(raw json.RawMessage) string {
 	var text string
-	if len(raw) != 0 && raw[0] == '"' {
+	if argumentKind(raw) == jsontext.KindString {
 		_ = json.Unmarshal(raw, &text)
 	}
 	return text
 }
 
-func (args arguments) texts(name string) ([]string, bool) {
-	raw := args[name]
-	if len(raw) == 0 || raw[0] != '[' {
+func argumentList[T string | json.RawMessage](raw json.RawMessage) ([]T, bool) {
+	if argumentKind(raw) != jsontext.KindBeginArray {
 		return nil, false
 	}
-	var values []string
+	var values []T
 	err := json.Unmarshal(raw, &values)
 	return values, err == nil
-}
-
-func argumentList(raw json.RawMessage) ([]json.RawMessage, bool) {
-	if len(raw) == 0 || raw[0] != '[' {
-		return nil, false
-	}
-	var values []json.RawMessage
-	err := json.Unmarshal(raw, &values)
-	return values, err == nil
-}
-
-func argumentObject(raw json.RawMessage) (arguments, bool) {
-	if len(raw) == 0 || raw[0] != '{' {
-		return nil, false
-	}
-	var object arguments
-	err := json.Unmarshal(raw, &object)
-	return object, err == nil
 }
 
 func argumentString(text string) json.RawMessage {
@@ -69,6 +54,38 @@ func (args arguments) put(name string, value any) error {
 	return err
 }
 
+func (args arguments) rewriteIssueRefs(tool string, rename func(int) (string, error)) error {
+	rewrite := func(value json.RawMessage) (json.RawMessage, error) {
+		index, symbolic := issueRef(argumentText(value))
+		if !symbolic {
+			return value, nil
+		}
+		reference, err := rename(index)
+		return argumentString(reference), err
+	}
+	for _, name := range issueRefArguments(tool) {
+		value, given := args[name]
+		if !given {
+			continue
+		}
+		var err error
+		if items, list := argumentList[json.RawMessage](value); list {
+			for i, item := range items {
+				if items[i], err = rewrite(item); err != nil {
+					return err
+				}
+			}
+			err = args.put(name, items)
+		} else {
+			args[name], err = rewrite(value)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (args arguments) matches(name string, value any) bool {
 	if len(args[name]) == 0 {
 		return value == nil
@@ -80,7 +97,7 @@ func (args arguments) matches(name string, value any) bool {
 type argumentJSON struct {
 	scalar json.RawMessage
 	object map[string]argumentJSON
-	array []argumentJSON
+	array  []argumentJSON
 }
 
 func readArgumentJSON(decoder *jsontext.Decoder) (argumentJSON, error) {
@@ -90,26 +107,32 @@ func readArgumentJSON(decoder *jsontext.Decoder) (argumentJSON, error) {
 	}
 	var value argumentJSON
 	switch token.Kind() {
-	case '{':
+	case jsontext.KindBeginObject:
 		value.object = make(map[string]argumentJSON)
-		for decoder.PeekKind() != '}' {
+		for decoder.PeekKind() != jsontext.KindEndObject {
 			name, err := decoder.ReadToken()
-			if err != nil { return value, err }
+			if err != nil {
+				return value, err
+			}
 			key := name.String()
 			member, err := readArgumentJSON(decoder)
-			if err != nil { return value, err }
+			if err != nil {
+				return value, err
+			}
 			value.object[key] = member
 		}
 		_, err = decoder.ReadToken()
-	case '[':
+	case jsontext.KindBeginArray:
 		value.array = []argumentJSON{}
-		for decoder.PeekKind() != ']' {
+		for decoder.PeekKind() != jsontext.KindEndArray {
 			item, err := readArgumentJSON(decoder)
-			if err != nil { return value, err }
+			if err != nil {
+				return value, err
+			}
 			value.array = append(value.array, item)
 		}
 		_, err = decoder.ReadToken()
-	case '"':
+	case jsontext.KindString:
 		value.scalar = argumentString(token.String())
 	default:
 		value.scalar = json.RawMessage(token.String())
@@ -122,7 +145,9 @@ func (value argumentJSON) appendTo(out []byte) []byte {
 	case value.object != nil:
 		out = append(out, '{')
 		for index, key := range slices.Sorted(maps.Keys(value.object)) {
-			if index != 0 { out = append(out, ',') }
+			if index != 0 {
+				out = append(out, ',')
+			}
 			out = append(out, argumentString(key)...)
 			out = append(out, ':')
 			out = value.object[key].appendTo(out)
@@ -131,7 +156,9 @@ func (value argumentJSON) appendTo(out []byte) []byte {
 	case value.array != nil:
 		out = append(out, '[')
 		for index, item := range value.array {
-			if index != 0 { out = append(out, ',') }
+			if index != 0 {
+				out = append(out, ',')
+			}
 			out = item.appendTo(out)
 		}
 		return append(out, ']')

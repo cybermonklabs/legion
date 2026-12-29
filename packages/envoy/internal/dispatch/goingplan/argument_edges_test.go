@@ -14,7 +14,7 @@ func TestNestedArgumentEncodingKeepsLegacyBytes(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{
 		{`{"z":{"x":1,"x":2,"a":[],"o":{}},"s":"<>&\u2028\u2029\b\f\n\r\t\ud800","n":[1E+03,-0,1.00,1e999]}`, `{"n":[1E+03,-0,1.00,1e999],"s":"\u003c\u003e\u0026\u2028\u2029\b\f\n\r\t�","z":{"a":[],"o":{},"x":2}}`},
 		{`{"same":{"x":1},"same":{"y":2},"nested":{"same":{"x":1},"same":{"y":2}}}`, `{"nested":{"same":{"y":2}},"same":{"y":2}}`},
-		{`{"names":{"𐀀":1,"":2,"<":3},"utf8":"` + string([]byte{0xff}) + `"}`, `{"names":{"\u003c":3,"":2,"𐀀":1},"utf8":"�"}`},
+		{`{"names":{"𐀀":1,"` + "\ue000" + `":2,"<":3},"utf8":"` + string([]byte{0xff}) + `"}`, `{"names":{"\u003c":3,"` + "\ue000" + `":2,"𐀀":1},"utf8":"�"}`},
 	} {
 		args, err := decodeArguments(json.RawMessage(tc.input))
 		if err != nil { t.Fatal(err) }

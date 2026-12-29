@@ -164,7 +164,7 @@ func editRow(row Row, values map[string]json.RawMessage, earlier []Row) (Row, er
 func hasSymbolicIssue(value json.RawMessage) bool {
 	decoder := jsontext.NewDecoder(bytes.NewBuffer(value))
 	for {
-		if decoder.PeekKind() == '{' {
+		if decoder.PeekKind() == jsontext.KindBeginObject {
 			if decoder.SkipValue() != nil {
 				return false
 			}
@@ -174,7 +174,7 @@ func hasSymbolicIssue(value json.RawMessage) bool {
 		if err != nil {
 			return false
 		}
-		if token.Kind() == '"' {
+		if token.Kind() == jsontext.KindString {
 			if _, found := issueRef(token.String()); found {
 				return true
 			}
@@ -188,32 +188,14 @@ func ResolveCreates(row Row, created map[int]string) (Row, error) {
 	if err != nil {
 		return Row{}, err
 	}
-	resolve := func(v json.RawMessage) (json.RawMessage, error) {
-		if n, symbolic := issueRef(argumentText(v)); symbolic {
-			if key := created[n]; key != "" {
-				return argumentString(key), nil
-			}
-			return nil, refusal("required create row %d did not create an issue", n)
+	err = args.rewriteIssueRefs(row.Tool, func(create int) (string, error) {
+		if key := created[create]; key != "" {
+			return key, nil
 		}
-		return v, nil
-	}
-	for _, field := range issueRefArguments(row.Tool) {
-		if list, ok := argumentList(args[field]); ok {
-			for i, item := range list {
-				list[i], err = resolve(item)
-				if err != nil {
-					return Row{}, err
-				}
-			}
-			if err := args.put(field, list); err != nil {
-				return Row{}, err
-			}
-		} else if value, exists := args[field]; exists {
-			args[field], err = resolve(value)
-			if err != nil {
-				return Row{}, err
-			}
-		}
+		return "", refusal("required create row %d did not create an issue", create)
+	})
+	if err != nil {
+		return Row{}, err
 	}
 	row.Arguments, err = json.Marshal(args)
 	return row, err

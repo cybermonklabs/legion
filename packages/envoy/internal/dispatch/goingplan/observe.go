@@ -326,7 +326,7 @@ func observedFields(tool string, class goingtools.WriteClass, args arguments) []
 
 func proposedIssueValues(issue *issueSnapshot, fields []string, body arguments) (arguments, error) {
 	after := pickFields(body, fields...)
-	if added, ok := body.texts("labels_add"); ok {
+	if added, ok := argumentList[string](body["labels_add"]); ok {
 		labels := append([]string{}, issue.Labels...)
 		for _, label := range added {
 			if !slices.Contains(labels, label) {
@@ -337,7 +337,7 @@ func proposedIssueValues(issue *issueSnapshot, fields []string, body arguments) 
 			return nil, err
 		}
 	}
-	if added, ok := body.texts("needs_add"); ok {
+	if added, ok := argumentList[string](body["needs_add"]); ok {
 		blockers := append([]string{}, issue.BlockedBy...)
 		for _, key := range added {
 			if !slices.Contains(blockers, key) {
@@ -348,7 +348,7 @@ func proposedIssueValues(issue *issueSnapshot, fields []string, body arguments) 
 			return nil, err
 		}
 	}
-	if removed, ok := body.texts("needs_remove"); ok {
+	if removed, ok := argumentList[string](body["needs_remove"]); ok {
 		blockers := append([]string{}, issue.BlockedBy...)
 		blockers = slices.DeleteFunc(blockers, func(key string) bool { return slices.Contains(removed, key) })
 		if err := after.put("blocked_by", blockers); err != nil {

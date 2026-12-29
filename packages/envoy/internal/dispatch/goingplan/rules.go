@@ -2,6 +2,7 @@ package goingplan
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"slices"
 	"strconv"
@@ -17,7 +18,6 @@ const (
 	issueCreate = "dispatch_issue"
 	issueUpdate = "dispatch_issue_update"
 )
-
 
 func checkArguments(tool goingtools.Tool, args arguments) error {
 	if why := objectProblem(tool.Spec.Arguments, args); why != "" {
@@ -145,7 +145,8 @@ func objectProblem(fields []toolspec.ToolField, args arguments) string {
 }
 
 func valueProblem(field toolspec.ToolField, value json.RawMessage) string {
-	if string(value) == "null" {
+	kind := argumentKind(value)
+	if kind == jsontext.KindNull {
 		if field.Nullable {
 			return ""
 		}
@@ -154,19 +155,18 @@ func valueProblem(field toolspec.ToolField, value json.RawMessage) string {
 	var size float64
 	switch field.Kind {
 	case toolspec.ToolFieldString:
-		text := argumentText(value)
-		if len(value) == 0 || value[0] != '"' {
+		if kind != jsontext.KindString {
 			return "must be a string"
 		}
 		if field.Min != nil || field.Max != nil {
 			units := 0
-			for _, r := range text {
+			for _, r := range argumentText(value) {
 				units += utf16.RuneLen(r)
 			}
 			size = float64(units)
 		}
 	case toolspec.ToolFieldNumber:
-		if len(value) == 0 || (value[0] != '-' && (value[0] < '0' || value[0] > '9')) {
+		if kind != jsontext.KindNumber {
 			return "must be a number"
 		}
 		number := json.Number(value)
@@ -178,15 +178,15 @@ func valueProblem(field toolspec.ToolField, value json.RawMessage) string {
 			return "must be an integer"
 		}
 	case toolspec.ToolFieldBoolean:
-		if string(value) != "true" && string(value) != "false" {
+		if kind != jsontext.KindTrue && kind != jsontext.KindFalse {
 			return "must be true or false"
 		}
 	case toolspec.ToolFieldEnum:
-		if text := argumentText(value); len(value) == 0 || value[0] != '"' || !slices.Contains(field.Values, text) {
+		if kind != jsontext.KindString || !slices.Contains(field.Values, argumentText(value)) {
 			return "must be one of " + strings.Join(field.Values, ", ")
 		}
 	case toolspec.ToolFieldArray:
-		items, ok := argumentList(value)
+		items, ok := argumentList[json.RawMessage](value)
 		if !ok || field.Item == nil {
 			return "must be an array of declared values"
 		}
@@ -197,8 +197,8 @@ func valueProblem(field toolspec.ToolField, value json.RawMessage) string {
 			}
 		}
 	case toolspec.ToolFieldObject:
-		object, ok := argumentObject(value)
-		if !ok {
+		var object arguments
+		if kind != jsontext.KindBeginObject || json.Unmarshal(value, &object) != nil {
 			return "must be an object"
 		}
 		return objectProblem(field.Fields, object)
@@ -271,7 +271,7 @@ func checkIssueRefs(tool goingtools.Tool, args arguments, needs []int, earlier [
 				return nil
 			}
 		}
-		if list, ok := argumentList(args[name]); ok {
+		if list, ok := argumentList[json.RawMessage](args[name]); ok {
 			for _, item := range list {
 				if err := check(item); err != nil {
 					return err

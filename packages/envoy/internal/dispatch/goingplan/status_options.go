@@ -63,7 +63,10 @@ func expandStatusOptions(ctx context.Context, inputs []proposalInput, backend Ba
 				return nil, changeError(index, input.tool, err)
 			}
 		} else {
-			if err := renumberRefs(input, spans); err != nil {
+			err := input.args.rewriteIssueRefs(input.tool, func(need int) (string, error) {
+				return "$" + strconv.Itoa(spans[need].first), nil
+			})
+			if err != nil {
 				return nil, changeError(index, input.tool, err)
 			}
 			arguments, err := json.Marshal(input.args)
@@ -75,32 +78,6 @@ func expandStatusOptions(ctx context.Context, inputs []proposalInput, backend Ba
 		spans[index] = rowSpan{first: first, count: len(out) - first}
 	}
 	return out, nil
-}
-
-func renumberRefs(input proposalInput, spans []rowSpan) error {
-	move := func(value json.RawMessage) json.RawMessage {
-		if index, ref := issueRef(argumentText(value)); ref {
-			return argumentString("$" + strconv.Itoa(spans[index].first))
-		}
-		return value
-	}
-	for _, name := range issueRefArguments(input.tool) {
-		value, given := input.args[name]
-		if !given {
-			continue
-		}
-		if items, list := argumentList(value); list {
-			for i, item := range items {
-				items[i] = move(item)
-			}
-			if err := input.args.put(name, items); err != nil {
-				return err
-			}
-		} else {
-			input.args[name] = move(value)
-		}
-	}
-	return nil
 }
 
 // These rows keep the ordinary planner's order. A parent/child pair also carries

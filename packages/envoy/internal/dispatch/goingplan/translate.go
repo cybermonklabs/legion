@@ -3,6 +3,7 @@ package goingplan
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"net/url"
 	"slices"
@@ -234,18 +235,13 @@ func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goin
 
 func issueUpdateBody(args arguments, issue *issueSnapshot) (arguments, error) {
 	body := pickFields(args, "status", "title", "labels", "labels_add", "priority", "assignee", "route", "parent",
-		"components", "advances", "advances_revision", "repo", "due_date", "expected_sequence")
+		"components", "advances", "advances_revision", "repo", "due_date", "expected_sequence", "before", "after")
 	for _, name := range []string{"parent", "repo"} {
 		if string(body[name]) == `""` {
 			body[name] = json.RawMessage("null")
 		}
 	}
-	if rank := pickFields(args, "before", "after"); len(rank) != 0 {
-		if err := body.put("rank", rank); err != nil {
-			return nil, err
-		}
-	}
-	if addresses, ok := args.texts("external_links"); ok {
+	if addresses, ok := argumentList[string](args["external_links"]); ok {
 		links := []externalLink{}
 		if len(addresses) != 0 {
 			links = slices.Clone(issue.ExternalLinks)
@@ -254,6 +250,8 @@ func issueUpdateBody(args arguments, issue *issueSnapshot) (arguments, error) {
 					links = append(links, externalLink{URL: address})
 				}
 			}
+			// The route replaces the full link list. Do not overwrite a change
+			// made after the read, or substitute our fence for one supplied.
 			if _, named := body["expected_sequence"]; !named {
 				body["expected_sequence"] = argumentInteger(issue.LastSeq)
 			}
@@ -291,54 +289,39 @@ func resolveIssueArguments(ctx context.Context, lookups Lookups, row Row, body a
 		issue, err := readPlanIssue(ctx, lookups, reference)
 		return issue.Key, err
 	}
-	resolveMember := func(object arguments, name string, mayBeSymbolic bool) error {
-		raw := object[name]
-		if len(raw) == 0 {
-			return nil
-		}
-		switch raw[0] {
-		case '"':
-			key, err := resolve(object.text(name), mayBeSymbolic)
-			if err != nil {
-				return err
-			}
-			object[name] = argumentString(key)
-		case '[':
-			keys, _ := object.texts(name)
+	for _, name := range []string{"parent", "blocked_by", "needs_add", "needs_remove", "before", "after"} {
+		mayBeSymbolic := name != "needs_remove"
+		var err error
+		if keys, list := argumentList[string](body[name]); list {
 			for i, reference := range keys {
-				key, err := resolve(reference, mayBeSymbolic)
-				if err != nil {
+				if keys[i], err = resolve(reference, mayBeSymbolic); err != nil {
 					return err
 				}
-				keys[i] = key
 			}
-			return object.put(name, keys)
+			err = body.put(name, keys)
+		} else if argumentKind(body[name]) == jsontext.KindString {
+			var key string
+			key, err = resolve(body.text(name), mayBeSymbolic)
+			body[name] = argumentString(key)
 		}
-		return nil
-	}
-	for _, name := range []string{"parent", "blocked_by", "needs_add", "needs_remove"} {
-		if err := resolveMember(body, name, name != "needs_remove"); err != nil {
+		if err != nil {
 			return err
 		}
 	}
-	if rank, ok := argumentObject(body["rank"]); ok {
-		for _, name := range []string{"before", "after"} {
-			if err := resolveMember(rank, name, true); err != nil {
-				return err
-			}
-		}
-		return body.put("rank", rank)
+	rank := pickFields(body, "before", "after")
+	if len(rank) == 0 {
+		return nil
 	}
-	return nil
+	delete(body, "before")
+	delete(body, "after")
+	return body.put("rank", rank)
 }
 
 func documentTarget(ctx context.Context, lookups Lookups, args arguments) (issue, artifact string, err error) {
 	if lookups.Person.Kind != "user" || !hasText(lookups.Person.ID) || lookups.Document == nil {
 		return "", "", refusal("a document lookup needs an authenticated person")
 	}
-	issue = args.text("issue")
-	artifact = args.text("artifact")
-	return lookups.Document(ctx, issue, artifact)
+	return lookups.Document(ctx, args.text("issue"), args.text("artifact"))
 }
 
 func translateDocument(ctx context.Context, lookups Lookups, name string, tool goingtools.Tool, args arguments) (Call, error) {
