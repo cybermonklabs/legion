@@ -3536,13 +3536,13 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
   out=$(render_manifest "$MANIFESTS/stub-merge-window.yaml" "GITHUB_FAKE_IMAGE=ghcr.io/cybermonklabs/legion/loadtest@$digest" \
     "STUB_MERGE_WINDOW_ANSWER_TIME=-latency=1s" "STUB_MERGE_WINDOW_NO_RECORD=$mw_why" "${values[@]}") ||
     fail "stub-merge-window.yaml did not render at its fallback"
-  [ "$(grep -A4 -x '          args:' <<<"$out")" = "$(printf '          args:\n            - stub-merge-window\n            - -listen=:8780\n            - "-latency=1s"\n            - "-no-record=%s"' "$mw_why")" ] ||
-    fail "stub-merge-window.yaml does not run the stand-in at its fallback with the no-record words: $(grep -A4 'args:' <<<"$out")"
+  [ "$(grep -A5 -x '          args:' <<<"$out")" = "$(printf '          args:\n            - stub-merge-window\n            - -listen=:8780\n            - "-latency=1s"\n            - "-no-record=%s"\n            - -github-fake=http://github-fake.loadtest.svc:9022' "$mw_why")" ] ||
+    fail "stub-merge-window.yaml does not run the stand-in at its fallback with the no-record words, told of the fake: $(grep -A5 'args:' <<<"$out")"
   out=$(render_manifest "$MANIFESTS/stub-merge-window.yaml" "GITHUB_FAKE_IMAGE=ghcr.io/cybermonklabs/legion/loadtest@$digest" \
     "STUB_MERGE_WINDOW_ANSWER_TIME=-sample=$STUB_MERGE_WINDOW_SAMPLE_PATH" "STUB_MERGE_WINDOW_NO_RECORD=" "${values[@]}") ||
     fail "stub-merge-window.yaml did not render with its sample"
-  [ "$(grep -A4 -x '          args:' <<<"$out")" = "$(printf '          args:\n            - stub-merge-window\n            - -listen=:8780\n            - "-sample=%s"\n          volumeMounts:' "$STUB_MERGE_WINDOW_SAMPLE_PATH")" ] ||
-    fail "stub-merge-window.yaml does not run the stand-in on its sample alone: $(grep -A4 'args:' <<<"$out")"
+  [ "$(grep -A5 -x '          args:' <<<"$out")" = "$(printf '          args:\n            - stub-merge-window\n            - -listen=:8780\n            - "-sample=%s"\n            - -github-fake=http://github-fake.loadtest.svc:9022\n          volumeMounts:' "$STUB_MERGE_WINDOW_SAMPLE_PATH")" ] ||
+    fail "stub-merge-window.yaml does not run the stand-in on its sample alone, told of the fake: $(grep -A5 'args:' <<<"$out")"
   ! (render_manifest "$MANIFESTS/stub-merge-window.yaml" "GITHUB_FAKE_IMAGE=ghcr.io/cybermonklabs/legion/loadtest@$digest" \
     "STUB_MERGE_WINDOW_ANSWER_TIME=-sample=/tmp/sample.json" "STUB_MERGE_WINDOW_NO_RECORD=" "${values[@]}") >/dev/null 2>&1 ||
     fail "stub-merge-window.yaml rendered the stand-in with a sample outside its mounted file"

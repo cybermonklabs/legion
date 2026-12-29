@@ -124,7 +124,7 @@ grep -qF 'HOLD: window low ended with status 0' "$tmp/held-out" || fail "the win
 for bad in "--worker-replicas 0|is not a whole number from 1 to 99" "--db-reading a|takes no --db-reading" "--merge-bot-mode land|--merge-bot-mode 'land' is not off or stage"; do
   # shellcheck disable=SC2086 # the command's words
   run_cluster next --namespace "$ns" -- window bad ${bad%%|*}
-  wait_for "the window with ${bad%%|*} to be refused" grep -qF "${bad#*|}" "$tmp/held-out"
+  wait_for "the window with ${bad%%|*} to be refused" grep -qF -- "${bad#*|}" "$tmp/held-out"
 done
 grep -qF -- "-report-note the copy's merge bot runs cybermonklabs/legion=stage at" "$fake/judge-input-runs" || fail "the window low does not run the merge bot in production's mode: $(cat "$fake/judge-input-runs")"
 run_cluster next --namespace "$ns" -- window bot-off --merge-bot-mode off

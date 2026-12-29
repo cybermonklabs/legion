@@ -451,7 +451,7 @@ var backgroundOutLoops = []backgroundOut{
 		"(internal/dispatch/delivery/window_reconcile.go's WindowReconcile.Run, cmd/dispatch/startup_github_loops.go's mergeBotRepositories), which the run's --merge-bot-mode decides, stage as production's unless the run chose off " +
 		"(cluster/standins.sh's MERGE_BOT_MODES_PRODUCTION), a repository it does not name being off (internal/dispatch/mergebot/modes.go's Modes.Of); " +
 		"it reads again, at each wake, the GitHub readiness of the pull requests whose readiness was invalidated since its last read, under a lease of its own (internal/dispatch/delivery/window_github_readiness_repair.go's WindowReconcile.splitReadinessWake), " +
-		"and the sweep below reads every open pull request again, so no read it owes outlasts a sweep"},
+		"at most 40 a pass; the rig counts none of these owed reads, since the sweep below reads every open pull request again whatever the repair left"},
 	{"merge window GitHub readiness sweep", "runs only for the repositories whose merge bot is not off, as the repair above does; " +
 		"it reads the GitHub readiness of each repository's open pull requests every 5 minutes, under a lease of its own (internal/dispatch/delivery/window_github_readiness_sweep.go's WindowReconcile.runGitHubReadinessSweep), all of them whatever the load wrote"},
 	{"CI reconcile", "a leased pass each interval over GitHub's CI of the open heads, while the CI lane serves no event evidence (cmd/dispatch/startup_ci_polling.go's runLegacyCIPolling); no owed work stands between passes, and the copy's heads set each pass's work"},

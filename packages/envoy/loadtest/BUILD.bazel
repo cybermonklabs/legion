@@ -1057,6 +1057,7 @@ go_test(
 # gazelle:exclude copy_boot_rows_test.go
 # gazelle:exclude copy_multiple_test.go
 # gazelle:exclude dump_write_test.go
+# gazelle:exclude restore_finish_test.go
 # gazelle:exclude restore_test.go
 # keep
 go_test(
