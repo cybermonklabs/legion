@@ -9,6 +9,7 @@ TOOLS = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(TOOLS / "bazel"), str(TOOLS / "bazel/go")]
 from bazel_patterns import RuleGraph  # noqa: E402
 from daemon_go_job_test_selection import select, selectors  # noqa: E402
+from go_name_lists import go_tests  # noqa: E402
 
 PACKAGE = "//packages/p"
 
@@ -54,6 +55,16 @@ class SelectionTest(unittest.TestCase):
 
     def test_a_rule_of_another_build_tag_gives_the_job_no_answer(self):
         self.assertEqual(self.ci_only("e2e", "testhooks"), [])
+
+    def test_a_targets_gotags_are_the_tags_its_binary_is_built_with(self):
+        for printed, built in (
+            ((), ()),
+            (("testhooks",), ("testhooks",)),
+            (("e2e", "testhooks", "smoke", "testhooks"), ("testhooks",)),
+        ):
+            with self.subTest(printed=printed):
+                graph = RuleGraph(service_test("board_test", "//bazel/postgres:server", gotags=list(printed)))
+                self.assertEqual(go_tests(graph=graph)[f"{PACKAGE}:board_test"].gotags, built)
 
 
 if __name__ == "__main__":

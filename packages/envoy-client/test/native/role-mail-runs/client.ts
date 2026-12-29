@@ -7,7 +7,7 @@ import {
   encodeRoleReleaseRequest,
   type RoleLeaseHolder,
 } from "@legion/contracts/envoy-native";
-import type { RoleHost, RoleNotice, RoleWord } from "../../../src/native/host";
+import type { HostWord, RoleHost, RoleNotice } from "../../../src/native/host";
 import type { RoleRequest } from "../../../src/native/role";
 import { type RoleHolder, RoleMail, type RoleWire } from "../../../src/native/role-mail";
 import { decodeAnswer } from "./calls";
@@ -15,7 +15,7 @@ import type { Letter, Rights } from "./data";
 import type { Answer, Client, Env, Outside, Told } from "./world";
 
 export function startRoleMail(outside: Outside, env: Env): Client {
-  const words: Record<Answer, RoleWord> = {
+  const words: Record<Answer, HostWord> = {
     handled: "handled",
     "handled before": "handled-before",
     "not now": "not-now",
@@ -55,7 +55,7 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     give: (item) => {
       const l = letterOf(item.role);
       if (l === undefined) return;
-      const answer = item.answer as (word: RoleWord) => void;
+      const answer = item.answer as (word: HostWord) => void;
       const say = (word: Answer) => {
         if (word === "not now") putOffs[l] += 1;
         answer(words[word]);
