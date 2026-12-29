@@ -74,3 +74,14 @@ func (s *Store) SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwi
 	}
 	return saved, nil
 }
+
+// ForgetTaskwayConversation drops the conversation and the session of a claim's run, because the
+// launcher could not open the conversation the daemon ordered. The next start of that claim then
+// orders a conversation of its own, and the agent it opens is a new session.
+func (s *Store) ForgetTaskwayConversation(ctx context.Context, token claim.Token, generation uint64) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update taskway_runs set conversation = '', session = '', recorded_at = now()
+			where claim_token = $1 and generation <= $2`, string(token), int64(generation))
+		return err
+	})
+}

@@ -58,6 +58,10 @@ func newTaskwayRuns() *taskwayRuns { return &taskwayRuns{} }
 // taskwayRunRecorder keeps the run the daemon orders, so that the boot of a later daemon finds it.
 // An order that goes on with a conversation keeps the session that opened it: the record then still
 // says which session the launcher is to give back.
+type taskwayConversationForgetter interface {
+	ForgetTaskwayConversation(ctx context.Context, token claim.Token, generation uint64) error
+}
+
 type taskwayRunRecorder interface {
 	TaskwayRun(ctx context.Context, token claim.Token) (store.TaskwayRun, bool, error)
 	RecordTaskwayRun(ctx context.Context, run store.TaskwayRun, at time.Time) error
@@ -342,6 +346,32 @@ func (t *taskwayRuns) Ordered(ctx context.Context, token claim.Token, podUID str
 	return nil
 }
 
+// AgentConversationUnknown drops the conversation of a run whose program did not know it. The
+// launcher ends such a program and opens no other conversation in its place, so the next start of
+// the claim orders a conversation of its own, and the agent it opens is a new session: the daemon
+// then tells that session of the task that still waits. It comes often, because an agent killed
+// before its first message leaves no conversation of its own behind, and a launcher that told it
+// while the daemon was down tells it again at its next connection.
+//
+// It runs in the reader of the launcher's connection, so the record is written beside it.
+func (t *taskwayRuns) AgentConversationUnknown(token claim.Token, podUID string, generation uint64) {
+	t.mu.RLock()
+	recorder, log := t.recorder, t.log
+	t.mu.RUnlock()
+	forgetter, ok := recorder.(taskwayConversationForgetter)
+	if !ok {
+		return
+	}
+	go func() {
+		ctx, done := context.WithTimeout(context.WithoutCancel(context.Background()), startTaskBudget)
+		defer done()
+		if err := forgetter.ForgetTaskwayConversation(ctx, token, generation); err != nil && log != nil {
+			log.Error("taskway: could not drop the conversation of a run whose program did not know it",
+				"claim", token, "pod", podUID, "generation", generation, "error", err)
+		}
+	}()
+}
+
 // Forgot drops a claim that no longer runs this way, so that its connection is its own again.
 func (t *taskwayRuns) Forgot(token claim.Token) {
 	agents, runs, _ := t.held()
@@ -379,6 +409,21 @@ func restoreAgentRuns(ctx context.Context, reader taskwayRunReader, claims []sup
 	return nil
 }
 
+// agentRunOrdered says whether this run of the claim was ordered with an agent program. Such a run
+// takes no delivery: its agent asks for the task where it is ready, and the daemon answers out of
+// what Dispatch saved. A delivery would reach the shim of a run that has none.
+func (w *workflowRuntime) agentRunOrdered(token claim.Token, generation uint64) bool {
+	if w.agentRuns == nil {
+		return false
+	}
+	_, registry, _ := w.agentRuns.held()
+	if registry == nil {
+		return false
+	}
+	run, ordered := registry.AgentRun(token)
+	return ordered && run.Generation == generation
+}
+
 // decideAgentRuns gives the daemon's answers for the launchers of agent runs what they need: the
 // claim's launches and state, what holds an issue's work back, and Dispatch's word on a launch.
 // Until it is called, StartTask answers wait, so a daemon that never reaches it starts no task.
@@ -393,6 +438,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	if !ok {
 		return errors.New("the daemon runs agent programs, and its Dispatch client cannot say whether a task launch is the current one")
 	}
+	w.agentRuns = p.agentRuns
 	p.agentRuns.decide(st, sup.claimView, w.taskWorkHold, authority)
 	_, registry, _ := p.agentRuns.held()
 	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, w.outbox.reportSender,

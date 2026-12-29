@@ -29,13 +29,22 @@ type AgentRuns interface {
 	StartTask(ctx context.Context, token claim.Token, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer
 	TurnEnded(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error
 	AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild)
+	// AgentConversationUnknown tells that the program of a run did not know the conversation the
+	// daemon ordered. It runs in the reader of the connection, so it must not wait either.
+	AgentConversationUnknown(token claim.Token, podUID string, generation uint64)
 }
 
 // agentStateTold passes the child of a launcher that runs an agent program to the daemon, which
 // reads the agent's login and its turns from it. A launcher that runs none tells nothing: its agent
 // has a shim of its own, which tells the daemon on its own connection.
 func (s *launcherSession) agentStateTold(state shimwire.LauncherState) {
-	if len(s.agentPrograms) == 0 || s.owner.agentRuns == nil || state.Child == nil {
+	if len(s.agentPrograms) == 0 || s.owner.agentRuns == nil {
+		return
+	}
+	if state.Child == nil {
+		if state.LastExit != nil && state.LastExit.Code == shimwire.LauncherExitConversationUnknown {
+			s.owner.agentRuns.AgentConversationUnknown(s.token, s.podUID, state.LastExit.Generation)
+		}
 		return
 	}
 	s.owner.agentRuns.AgentStateTold(s.token, s.podUID, s.sequence, *state.Child)

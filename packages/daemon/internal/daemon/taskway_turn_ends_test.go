@@ -23,9 +23,11 @@ type savedEnd struct {
 type endRecorder struct {
 	mu    sync.Mutex
 	runs  map[claim.Token]store.TaskwayRun
-	saved []savedEnd
-	err   error
-	again bool
+	saved     []savedEnd
+	err       error
+	again     bool
+	forgot    []forgotConversation
+	forgotten chan struct{}
 }
 
 func (r *endRecorder) TaskwayRun(_ context.Context, token claim.Token) (store.TaskwayRun, bool, error) {
@@ -37,6 +39,21 @@ func (r *endRecorder) TaskwayRun(_ context.Context, token claim.Token) (store.Ta
 
 func (r *endRecorder) RecordTaskwayRun(context.Context, store.TaskwayRun, time.Time) error {
 	return nil
+}
+
+func (r *endRecorder) ForgetTaskwayConversation(_ context.Context, token claim.Token, generation uint64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.forgot = append(r.forgot, forgotConversation{token, generation})
+	if r.forgotten != nil {
+		r.forgotten <- struct{}{}
+	}
+	return r.err
+}
+
+type forgotConversation struct {
+	token      claim.Token
+	generation uint64
 }
 
 func (r *endRecorder) SaveTurnEnd(_ context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time) (bool, error) {
@@ -133,5 +150,22 @@ func TestADaemonThatHoldsNoStoreYetRefusesAnEndSoTheLauncherKeepsIt(t *testing.T
 	runs := newTaskwayRuns()
 	if err := runs.TurnEnded(context.Background(), token, turnEnd(8, "ses-8", "turn-3", 3)); err == nil {
 		t.Fatal("the end at a daemon that holds no store = nil, want an error: nothing saved it")
+	}
+}
+
+func TestAProgramThatDidNotKnowItsConversationDropsItFromTheRecord(t *testing.T) {
+	t.Parallel()
+	recorder := &endRecorder{runs: map[claim.Token]store.TaskwayRun{}, forgotten: make(chan struct{}, 1)}
+	runs, token := turnEndRuns(t, recorder, time.Now())
+	runs.AgentConversationUnknown(token, "pod-8", 8)
+	select {
+	case <-recorder.forgotten:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the daemon never dropped the conversation of the run")
+	}
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	if len(recorder.forgot) != 1 || recorder.forgot[0].token != token || recorder.forgot[0].generation != 8 {
+		t.Fatalf("the daemon dropped %+v, want the conversation of generation 8 of %s", recorder.forgot, token)
 	}
 }

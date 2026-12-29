@@ -38,7 +38,7 @@ func TestDecideAgentRunsTurnsTheUnwiredAnswerIntoTheChecks(t *testing.T) {
 	if unwired.State != shimwire.StartTaskWait || !strings.Contains(unwired.Reason, "does not decide") {
 		t.Fatalf("control: before the boot wires them the answer = %+v, want wait with the unwired reason", unwired)
 	}
-	if err := decideAgentRuns(p, sup, w, st); err != nil {
+	if err := decideAgentRuns(t.Context(), p, sup, w, st); err != nil {
 		t.Fatalf("wire the agent runs at the boot: %v", err)
 	}
 	wired := p.agentRuns.StartTask(t.Context(), token, shimwire.LauncherStartTask{ID: "ask-1", Generation: 1, Session: "ses-1"})
@@ -50,7 +50,7 @@ func TestDecideAgentRunsTurnsTheUnwiredAnswerIntoTheChecks(t *testing.T) {
 func TestADeploymentWithoutAgentRunsWiresNothing(t *testing.T) {
 	t.Parallel()
 	_, sup, w, st, _ := decideRig(t)
-	if err := decideAgentRuns(plan{}, sup, w, st); err != nil {
+	if err := decideAgentRuns(t.Context(), plan{}, sup, w, st); err != nil {
 		t.Fatalf("a deployment that runs no agent program = %v, want it to pass", err)
 	}
 }
@@ -69,13 +69,13 @@ func TestADaemonThatRunsAgentProgramsRefusesToStartWithoutItsDecisions(t *testin
 		{name: "without its store", sup: sup, w: w},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := decideAgentRuns(p, tc.sup, tc.w, tc.st); err == nil {
+			if err := decideAgentRuns(t.Context(), p, tc.sup, tc.w, tc.st); err == nil {
 				t.Fatal("the boot went on, want it to refuse: the launcher would hold a run that the daemon cannot decide")
 			}
 		})
 	}
 	plain := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: plainDispatch{}}
-	if err := decideAgentRuns(p, sup, plain, st); err == nil || !strings.Contains(err.Error(), "current one") {
+	if err := decideAgentRuns(t.Context(), p, sup, plain, st); err == nil || !strings.Contains(err.Error(), "current one") {
 		t.Fatalf("a Dispatch client that cannot read a launch = %v, want a refusal that names it", err)
 	}
 }

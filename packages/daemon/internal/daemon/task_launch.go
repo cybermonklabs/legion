@@ -661,6 +661,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 			return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
 		}
+		if w.agentRunOrdered(c.Token, c.Generation) {
+			return nil
+		}
 		return m.Handle(ctx, delivery)
 	}
 	if awaitingProcessSession {

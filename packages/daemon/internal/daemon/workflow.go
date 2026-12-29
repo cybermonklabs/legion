@@ -76,6 +76,7 @@ type workflowRuntime struct {
 	grants                                                  *credential.Grants
 	projectID                                               string
 	dispatchProject                                         string
+	agentRuns                                               *taskwayRuns
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs

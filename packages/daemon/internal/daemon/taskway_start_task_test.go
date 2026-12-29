@@ -37,6 +37,7 @@ func (l startTaskLaunches) TaskProcessLaunches(context.Context, claim.Token, uin
 type startTaskAuthority struct {
 	eligible bool
 	noText   bool
+	textRead bool
 	err      error
 	errOf    map[string]error
 	asked    int
@@ -60,6 +61,10 @@ func (a *startTaskAuthority) TaskLaunchText(_ context.Context, _ claim.TaskLaunc
 	if a.eligible && !a.noText {
 		bound := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
 		word.TaskText = &report.SavedTaskText{Text: "", BoundAt: &bound}
+		if a.textRead {
+			read := bound.Add(time.Minute)
+			word.TaskText.ReadAt = &read
+		}
 	}
 	return word, a.err
 }
