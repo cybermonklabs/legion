@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  An ask or a comment written with `under`, and a requirement or a check that `node-operations` creates or moves, takes
+  `after`: the `dispatch://` address of the node right above its place among the nodes under `under`, or `under` itself
+  for the first place. The node keeps that place whatever is written later. Every node under a node of the conversation
+  tree, and every root, now stands in one order: its rank where a write named `after`, else the time it was made. A
+  create without `after` stores no rank, so it stands after the nodes made before it; a move without `after` stands last.
+  An `after` that names no node right under `under` is refused `400 UNDER_INPUT`.
+time: 2026-12-29T03:52:47Z
+custom:
+  Issue: conversation-tree-order
