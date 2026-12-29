@@ -460,9 +460,9 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
  * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
- * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` that has called
- * its model keeps its 5xx answer, so a repeat receives that answer or the definition it committed,
- * without another model call. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
+ * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A repeat of a `POST /api/v1/definitions` that
+ * committed its definition is answered that definition instead, without another model call.
+ * `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
  * verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check
  * states. A repeat under that key receives the refusal again and never writes the handoff after a
  * later settle.
@@ -559,8 +559,8 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * `403 ISSUE_CREATE_SCOPE_REQUIRED`: Dispatch does not store it, since it wrote nothing and the
  * grant it lacked can be turned on, so a repeat under the same key runs the create again; this rule
  * still does not retry it. The page and the `dispatch` command both retry by this rule. The page
- * first classifies a Define's stored 5xx after its model call as Dispatch's refusal, before
- * consulting this rule.
+ * first takes a Define's 5xx that names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`) as
+ * Dispatch's refusal, before consulting this rule.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;
