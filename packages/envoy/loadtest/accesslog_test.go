@@ -38,7 +38,7 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 			t.Fatalf("%s: %v", path, err)
 		}
 		raw, _ := os.ReadFile(path)
-		if want := strings.Count(string(raw), `msg="dispatch: request"`); len(lines) != want {
+		if want := strings.Count(string(raw), `"dispatch: request"`); len(lines) != want {
 			t.Fatalf("%s: read %d request lines of %d", path, len(lines), want)
 		}
 		for i, l := range lines {
@@ -138,6 +138,7 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 		`time=2026-12-03T08:00:00.000Z level=INFO msg="dispatch: listening" addr=127.0.0.1:10005`,
 		`{"time":"2026-12-03T08:00:00Z","level":"INFO","msg":"dispatch: rate reading"}`,
 		`time=2026-12-03T08:00:01.000Z level=WARN msg="dispatch: request served with the previous shared token" caller=x`,
+		`{"time":"2026-12-03T08:00:01Z","severity":"WARNING","message":"dispatch: request served with the previous shared token","caller":"x"}`,
 		accessText(time.Date(2026, 12, 3, 8, 0, 2, 0, time.UTC), "GET", "/api/v1/whoami", 200, 3),
 	}, "\n")
 	got, err := readAccessLog(strings.NewReader(mixed), time.Time{}, time.Time{})
@@ -145,8 +146,16 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 		t.Fatalf("a log of mixed lines read as %+v, %v; want the one request line", got, err)
 	}
 	broken := mixed + "\n" + strings.Replace(accessText(time.Now(), "GET", "/api/v1/whoami", 200, 3), "elapsed_ms=3", "elapsed_ms=three", 1)
-	if _, err := readAccessLog(strings.NewReader(broken), time.Time{}, time.Time{}); err == nil || !strings.Contains(err.Error(), "line 5") || !strings.Contains(err.Error(), "elapsed_ms") {
+	if _, err := readAccessLog(strings.NewReader(broken), time.Time{}, time.Time{}); err == nil || !strings.Contains(err.Error(), "line 6") || !strings.Contains(err.Error(), "elapsed_ms") {
 		t.Fatalf("a request line whose elapsed_ms does not read was refused with %v, want its line and field", err)
+	}
+	for name, line := range map[string]string{
+		"a JSON line whose elapsed_ms does not read": strings.Replace(accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3), `"elapsed_ms":3`, `"elapsed_ms":"three"`, 1),
+		"a cut JSON line": strings.TrimSuffix(accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3), "}"),
+	} {
+		if _, err := readAccessLog(strings.NewReader(mixed+"\n"+line), time.Time{}, time.Time{}); err == nil || !strings.Contains(err.Error(), "line 6") {
+			t.Errorf("%s was refused with %v, want its line named", name, err)
+		}
 	}
 	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
 	window := strings.Join([]string{
@@ -158,6 +167,36 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 	got, err = readAccessLog(strings.NewReader(window), at, at.Add(time.Minute))
 	if err != nil || len(got) != 2 || got[0].ElapsedMs != 2 || got[1].ElapsedMs != 3 {
 		t.Fatalf("the window [from, to] kept %+v, %v; want the two lines inside it", got, err)
+	}
+}
+
+// TestTheAccessLogReaderReadsBothFormsAlike reads the lines TestTheRequestLineShapesForTheJudge
+// prints in each form of the request line, text (issue-list-new-shapes.txt) and JSON
+// (issue-list-new-shapes-json.txt): each shape reads the same but for the moment it was printed.
+func TestTheAccessLogReaderReadsBothFormsAlike(t *testing.T) {
+	text, object := readFixture(t, "issue-list-new-shapes.txt"), readFixture(t, "issue-list-new-shapes-json.txt")
+	for i := range text {
+		text[i].At = time.Time{}
+	}
+	for i := range object {
+		object[i].At = time.Time{}
+	}
+	if len(text) == 0 || !slices.Equal(object, text) {
+		t.Fatalf("the JSON lines read as\n%+v\nwant the text lines' reading\n%+v", object, text)
+	}
+}
+
+func TestTheRefusalOfAJSONLineQuotesNoneOfIt(t *testing.T) {
+	line := accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3)
+	for name, bad := range map[string]string{
+		"a cut line":              strings.TrimSuffix(line, "}"),
+		"words after the object":  line + " person@example.com",
+		"an object for a number":  strings.Replace(line, `"status":200`, `"status":{"caller":"person@example.com"}`, 1),
+		"a list of request lines": `{"message":"dispatch: request","lines":[` + line + `]}`,
+	} {
+		if _, ok, err := parseAccessLine(bad); ok || err == nil || strings.Contains(err.Error(), "person@") {
+			t.Errorf("%s was read (%t) or refused with %v, want a refusal that quotes none of the line", name, ok, err)
+		}
 	}
 }
 
@@ -178,33 +217,37 @@ func TestTheAccessLogAndServerLatencyReadAbortedOneWay(t *testing.T) {
 		{"false", false, false},
 		{"yes", false, true},
 	} {
-		t.Run("aborted="+c.value, func(t *testing.T) {
-			line := accessText(at, route.method, route.route, 200, 3) + " aborted=" + c.value
-			lines, err := readAccessLog(strings.NewReader(line), time.Time{}, time.Time{})
-			latency, latencyErr := readLatencyLog(strings.NewReader(line), time.Time{}, time.Time{})
-			if latencyErr != nil {
-				t.Fatal(latencyErr)
-			}
-			if c.malformed {
-				if want := `line 1: a request line whose aborted "yes" does not read`; err == nil || err.Error() != want {
-					t.Errorf("accesslog read the line as %+v, %v; want the refusal %q", lines, err, want)
+		for form, line := range map[string]string{
+			"text": accessText(at, route.method, route.route, 200, 3) + " aborted=" + c.value,
+			"JSON": strings.TrimSuffix(accessJSON(at, route.method, route.route, 200, 3), "}") + `,"aborted":` + map[string]string{"true": "true", "false": "false", "yes": `"yes"`}[c.value] + "}",
+		} {
+			t.Run(form+" aborted="+c.value, func(t *testing.T) {
+				lines, err := readAccessLog(strings.NewReader(line), time.Time{}, time.Time{})
+				latency, latencyErr := readLatencyLog(strings.NewReader(line), time.Time{}, time.Time{})
+				if latencyErr != nil {
+					t.Fatal(latencyErr)
 				}
-				if want := []malformedLine{{line: 1, reason: `aborted="yes" does not parse`}}; !slices.Equal(latency.malformed, want) {
-					t.Errorf("server-latency counted %+v malformed, want %+v", latency.malformed, want)
+				if c.malformed {
+					if want := `line 1: a request line whose aborted "yes" does not read`; err == nil || err.Error() != want {
+						t.Errorf("accesslog read the line as %+v, %v; want the refusal %q", lines, err, want)
+					}
+					if want := []malformedLine{{line: 1, reason: `aborted="yes" does not parse`}}; !slices.Equal(latency.malformed, want) {
+						t.Errorf("server-latency counted %+v malformed, want %+v", latency.malformed, want)
+					}
+					return
 				}
-				return
-			}
-			if err != nil || len(lines) != 1 || lines[0].fault() != c.fault {
-				t.Errorf("accesslog read the line as %+v, %v; want one line whose fault is %t", lines, err, c.fault)
-			}
-			fiveXX := 0
-			if c.fault {
-				fiveXX = 1
-			}
-			if rl := latency.routes[route]; len(latency.malformed) != 0 || rl == nil || rl.fiveXX != fiveXX {
-				t.Errorf("server-latency read the line as %+v, malformed %+v; want %d 5xx of %s", rl, latency.malformed, fiveXX, route)
-			}
-		})
+				if err != nil || len(lines) != 1 || lines[0].fault() != c.fault {
+					t.Errorf("accesslog read the line as %+v, %v; want one line whose fault is %t", lines, err, c.fault)
+				}
+				fiveXX := 0
+				if c.fault {
+					fiveXX = 1
+				}
+				if rl := latency.routes[route]; len(latency.malformed) != 0 || rl == nil || rl.fiveXX != fiveXX {
+					t.Errorf("server-latency read the line as %+v, malformed %+v; want %d 5xx of %s", rl, latency.malformed, fiveXX, route)
+				}
+			})
+		}
 	}
 }
 
@@ -225,6 +268,11 @@ func readFixture(t *testing.T, name string) []accessLine {
 func accessText(at time.Time, method, route string, status int, elapsedMs int64) string {
 	return fmt.Sprintf(`time=%s level=INFO msg="dispatch: request" method=%s route=%s path=%s caller_kind=token caller=person@example.com host=<name>.<tailnet>.ts.net address=192.0.2.1 peer=192.0.2.2 user_agent="loadgen test" status=%d elapsed_ms=%d bytes=10 db_ms=1 db_calls=1 db_wait_ms=0 roster_wait_ms=0`,
 		at.UTC().Format("2006-01-02T15:04:05.000Z07:00"), method, route, strings.ReplaceAll(route, "{key}", "LGA-1"), status, elapsedMs)
+}
+
+func accessJSON(at time.Time, method, route string, status int, elapsedMs int64) string {
+	return fmt.Sprintf(`{"time":%q,"severity":"INFO","message":"dispatch: request","method":%q,"route":%q,"path":%q,"caller_kind":"token","caller":"person@example.com","host":"<name>.<tailnet>.ts.net","address":"192.0.2.1","peer":"192.0.2.2","user_agent":"loadgen test","status":%d,"elapsed_ms":%d,"bytes":10,"db_ms":1,"db_calls":1,"db_wait_ms":0,"roster_wait_ms":0}`,
+		at.UTC().Format(time.RFC3339Nano), method, route, strings.ReplaceAll(route, "{key}", "LGA-1"), status, elapsedMs)
 }
 
 func accessLogOf(route string, n int, elapsed func(int) int64, status func(int) int) string {
