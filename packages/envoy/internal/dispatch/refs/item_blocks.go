@@ -1590,7 +1590,6 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 // reads and plans: the caller holds the item's owner lock, which every writer of the item takes
 // (WriteItemWindows, LockItemOwner), and the reads come in the statements after it, so each
 // sees what the lock's previous holder committed.
-//
 func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Block, string, bool, error) {
 	if kind == ItemAsk {
 		read, found, err := askForParts(ctx, tx, itemID)
