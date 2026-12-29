@@ -53,7 +53,9 @@ _ISSUE_SURFACE_GROUPS = {
         "TestAnAdmissionGrantedBesideAHiddenBlockerIsRecoveredAsItWasAnswered",
     ],
     "api_issue_admitted_reads_test": [
+        "TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject",
         "TestAResultInAPrivateProjectIsHeldToItsIssue",
+        "TestAResultsLaterResolutionStillFindsALinkedRepositorysCommit",
         "TestAnOrdinaryCloseInAPrivateProjectWaitsForItsChecks",
         "TestTheDaemonOfAPrivateProjectClosesItsIssueByItsChecks",
     ],

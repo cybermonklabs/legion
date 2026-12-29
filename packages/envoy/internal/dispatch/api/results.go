@@ -413,6 +413,7 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 				resolved = true
 				return request.check.checkResolution, nil
 			}
+			ctx = withAdmittedReads(ctx)
 			if request.check.pin != 0 {
 				resolution, err := s.refreshResultPin(ctx, request, false)
 				if err != nil {
@@ -461,7 +462,7 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 }
 
 func (s *server) refreshResultPin(ctx context.Context, request *resultRequest, preview bool) (checkResolution, error) {
-	pool := s.deps.Store.Pool
+	ctx, pool := withAdmittedReads(ctx), s.deps.Store.Pool
 	return withResultIndexRetry(ctx, s, &request.waitedForIndex, func() (checkResolution, error) {
 		var indexed indexedCheck
 		var latest int

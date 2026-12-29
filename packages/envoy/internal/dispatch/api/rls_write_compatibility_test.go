@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -187,11 +188,16 @@ func (world *compatibilityWorld) restrictedCaller(t *testing.T, projects []strin
 
 func (world *compatibilityWorld) mintListedToken(t *testing.T, owner string, projects []string) string {
 	t.Helper()
+	return mintListedToken(t, world.tour.database, owner, projects)
+}
+
+func mintListedToken(t *testing.T, database *store.Store, owner string, projects []string, scopes ...string) string {
+	t.Helper()
 	plaintext, hash := newAgentToken()
-	seedExec(t, world.tour.database, "mint "+owner+"'s project-listed credential", `
+	seedExec(t, database, "mint "+owner+"'s project-listed credential", `
 		insert into agent_tokens (owner, name, token_hash, prefix, scopes, projects, last_used_at)
-		values ($1, 'compatibility session', $2, $3, '{}'::text[], $4, now() + interval '1 hour')`,
-		owner, hash[:], plaintext[len(PersonalAgentTokenPrefix):len(PersonalAgentTokenPrefix)+agentTokenPrefixLength], projects)
+		values ($1, 'compatibility session', $2, $3, coalesce($5::text[], '{}'), $4, now() + interval '1 hour')`,
+		owner, hash[:], plaintext[len(PersonalAgentTokenPrefix):len(PersonalAgentTokenPrefix)+agentTokenPrefixLength], projects, scopes)
 	return plaintext
 }
 

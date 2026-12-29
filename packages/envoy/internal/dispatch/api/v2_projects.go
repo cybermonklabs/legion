@@ -253,6 +253,10 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errorf(apicode.ProjectNotFound, "project not found"))
 		return
 	}
+	if err := s.countListedProjectAsks(r.Context(), key, &patched[0].OpenAsks); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, patched[0])
 }
 

@@ -203,10 +203,7 @@ func admittedIssueWriteProject(ctx context.Context) string {
 }
 
 func admittedIssueStatus(ctx context.Context, q queryer, key string) (string, bool, error) {
-	if !hidesIssue(ctx, key) {
-		ctx = withAdmittedReads(ctx)
-	}
-	return issueStatus(ctx, key, pooledOwnerRead(q))
+	return issueStatus(withAdmittedReads(ctx), key, pooledOwnerRead(q))
 }
 
 func (s *server) queueEligibilityNotices(ctx context.Context, q store.Queryer, ledger *docs.Ledger, notices []model.Event) ([]*model.Event, error) {

@@ -45,10 +45,10 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 		}
 		return err
 	}
-	if admittedIssueWriteProject(ctx) == "" {
-		err = read(tx)
-	} else {
+	if listed := admittedIssueWriteProject(ctx); listed != "" && legionProjectOf(key) == listed {
 		err = store.AsOwnerIn(ctx, tx, store.OwnerRecordsIssueWrites, read)
+	} else {
+		err = read(tx)
 	}
 	if err != nil {
 		return false, zero, err

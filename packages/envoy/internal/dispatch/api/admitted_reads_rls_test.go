@@ -5,12 +5,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (rig closeRig) hideFrom(t *testing.T, caller tourCaller) {
@@ -76,7 +79,7 @@ func TestAnOrdinaryCloseInAPrivateProjectWaitsForItsChecks(t *testing.T) {
 
 func TestAResultInAPrivateProjectIsHeldToItsIssue(t *testing.T) {
 	t.Parallel()
-	rig := newCloseRigHolding(t, "VPRR", map[string]bool{headCommit: true})
+	rig := newCloseRigOn(t, "VPRR", map[string]bool{closeRepo: true}, map[string]bool{headCommit: true})
 	rig.verification(t, twoChecks)
 	rig.protectedMerge(t, 70)
 	worker := rig.worker(t, "session-tester")
@@ -110,4 +113,138 @@ func TestAResultInAPrivateProjectIsHeldToItsIssue(t *testing.T) {
 		t.Errorf("the preview reads %q in the private project, and %q before", private.Line, public.Line)
 	}
 	wantStatus(t, "record the result at the pull request's head", rig.send(t, http.MethodPost, "/results", worker, result(headCommit)), http.StatusCreated)
+}
+
+func TestAResultsLaterResolutionStillFindsALinkedRepositorysCommit(t *testing.T) {
+	t.Parallel()
+	const linked, commit = "acme/gadgets", "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d"
+	for index, test := range []struct {
+		name, path, check, later string
+		status                   int
+	}{
+		{"a result whose check is reworded meanwhile", "/results", "k1", siblingChecksReworded, http.StatusCreated},
+		{"a pinned preview beside another check's edit", "/results/dry-run", "dispatch://%s/artifact/verification-md#b-k1@v1",
+			strings.Replace(siblingChecks, "nobody reworded", "somebody reworded", 1), http.StatusOK},
+	} {
+		for _, private := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, private=%t", test.name, private), func(t *testing.T) {
+				t.Parallel()
+				held, release, stop := make(chan struct{}), make(chan struct{}), t.Context().Done()
+				var first sync.Once
+				project := fmt.Sprintf("VPL%c%c", 'A'+index, map[bool]rune{false: 'P', true: 'H'}[private])
+				rig := newCloseRigOn(t, project, map[string]bool{closeRepo: true, linked: true}, nil, gitHubRoute{
+					pattern: "GET /repos/" + closeRepo + "/commits/" + commit,
+					handler: func(w http.ResponseWriter, _ *http.Request) {
+						first.Do(func() {
+							if offerCheckRead(held, struct{}{}, stop) == nil {
+								_ = awaitCheckGate(release, stop)
+							}
+						})
+						w.WriteHeader(http.StatusUnprocessableEntity)
+						fmt.Fprintf(w, `{"message":"No commit found for SHA: %s"}`, commit)
+					},
+				})
+				rig.verification(t, siblingChecks)
+				linkPullRequests(t, rig.handler, rig.issue, "https://github.com/"+linked+"/pull/5")
+				writePullRequestHeads(t, rig.database, pullRequestHead{repo: linked, number: 5, state: "open"})
+				worker, check := rig.worker(t, "session-tester"), test.check
+				if strings.Contains(check, "%s") {
+					check = fmt.Sprintf(check, rig.issue)
+				}
+				if private {
+					rig.hideFrom(t, worker)
+				}
+				answered := make(chan *httptest.ResponseRecorder, 1)
+				go func() {
+					answered <- rig.send(t, http.MethodPost, test.path, worker, map[string]any{
+						"check": check, "verdict": "pass", "commit": commit, "negative_control": "Broke what the check proves and the run failed.",
+					})
+				}()
+				func() {
+					defer close(release)
+					testwait.Receive(t, "the first resolution to ask the issue's own repository for the commit", held)
+					uploadAs(t, rig.handler, rig.issue, "verification.md", test.later, "bob")
+				}()
+				answer := wantStatus(t, "resolve the commit again", testwait.Receive(t, "the later resolution to answer", answered), test.status)
+				if test.status != http.StatusCreated {
+					return
+				}
+				recorded := decodeBody[recordedResult](t, answer).Result
+				if repo := storedCommitRepo(t, rig.database, recorded); recorded.CheckVersion != 2 || repo == nil || *repo != linked {
+					t.Errorf("the result records version %d and repository %v, want the reworded check's version 2 and %s", recorded.CheckVersion, repo, linked)
+				}
+			})
+		}
+	}
+}
+
+func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssueWriteProjects(t, database)
+	seedExec(t, database, "another project", `insert into projects (key, name, default_assignee) values ('ELSE', 'ELSE', 'alice')`)
+	for key, status := range map[string]string{"PRIV-1": "todo", "PRIV-2": "done", "ELSE-1": "todo"} {
+		seedIssueWriteRow(t, database, key, "", status, key, nil)
+	}
+	seedExec(t, database, "open questions on the issues", `insert into asks (issue_key, author, question)
+		select unnest(array['PRIV-1', 'PRIV-1', 'PRIV-2', 'ELSE-1', 'ELSE-1', 'ELSE-1', 'ELSE-1']), '{"kind":"user","id":"alice"}', 'Which way?'`)
+	request, owner := newListedTour(t, database, true, nil), newListedTour(t, database, false, nil)
+	document := uploadDocument(t, request.handler, "/api/v1/projects/PRIV", "notes.md", "# Notes\n\nThe notes.\n").Artifact.ID
+	seedExec(t, database, "an open question on the project's document", `insert into asks (artifact_id, author, question)
+		values ($1, '{"kind":"user","id":"alice"}', 'Which way?')`, document)
+	for _, project := range []string{"PRIV", "ELSE"} {
+		makeProjectPrivateTo(t, database, request.served.deps.Events, project, "bob")
+	}
+	caller := newBrokerCaller(t)
+	session := liveNamedToken(caller.jkt)
+	session.Projects = []string{"PRIV"}
+	for _, tour := range []*routeTour{request, owner} {
+		tour.brokerSays("the-listed-session", session)
+		tour.brokerSays("the-listed-daemon", liveDaemonTokenOf(caller.jkt, "PRIV"))
+	}
+	bySession := tourCaller{Token: "the-listed-session", Broker: caller}
+	byDaemon := tourCaller{Token: "the-listed-daemon", Broker: caller}
+	bySettings := tourBearer(mintListedToken(t, database, brokerTestPerson, []string{"PRIV"}, model.ScopePerson, model.ScopeSettings))
+	steps := func(actor map[string]any, steps ...string) map[string]any {
+		return map[string]any{"gated_steps": steps, "actor": actor}
+	}
+	ofSession := map[string]any{"kind": "session", "id": brokerTestSession}
+	const stored = `select concat_ws(' ', gated_steps::text, proven_sessions) from projects where key = 'PRIV'`
+	for _, write := range []struct {
+		name, method, target string
+		as                   tourCaller
+		body                 any
+		stored               string
+	}{
+		{"the gated steps by a session", http.MethodPatch, "/api/v2/projects/PRIV", bySession, steps(ofSession, "spec"), "{spec} f"},
+		{"the gated steps by the daemon", http.MethodPatch, "/api/v2/projects/PRIV", byDaemon, steps(daemonSessionOf("PRIV"), "criteria", "spec"), "{criteria,spec} f"},
+		{"the proven sessions on", http.MethodPut, "/api/v1/projects/PRIV/proven-sessions", bySettings, nil, "{criteria,spec} t"},
+		{"the proven sessions off", http.MethodDelete, "/api/v1/projects/PRIV/proven-sessions", bySettings, nil, "{criteria,spec} f"},
+	} {
+		answer := request.sendAs(t, write.as, write.method, write.target, write.body)
+		requireTaken(t, write.name, answer, http.StatusOK)
+		if open := decodeBody[struct {
+			OpenAsks int `json:"open_asks"`
+		}](t, answer).OpenAsks; open != 3 {
+			t.Errorf("%s answers %d open questions, want the 3 of its open issue and its document", write.name, open)
+		}
+		var now string
+		if err := database.Pool.QueryRow(t.Context(), stored).Scan(&now); err != nil || now != write.stored {
+			t.Errorf("%s stores %q (%v), want %q", write.name, now, err, write.stored)
+		}
+		if whole := owner.sendAs(t, write.as, write.method, write.target, write.body); whole.Code != answer.Code || whole.Body.String() != answer.Body.String() {
+			t.Errorf("%s answers %s, and %d %s on the owner's pool", write.name, answer.Body, whole.Code, whole.Body)
+		}
+	}
+	for _, tour := range []*routeTour{request, owner} {
+		if refused := tour.sendAs(t, bySession, http.MethodPatch, "/api/v2/projects/ELSE", steps(ofSession, "spec")); refused.Code != http.StatusForbidden && refused.Code != http.StatusNotFound {
+			t.Errorf("the gated steps of a project that the credential does not list answer %d %s", refused.Code, refused.Body)
+		}
+	}
+	listed := decodeBody[page[projectV2]](t, wantStatus(t, "list the projects", request.sendAs(t, bySession, http.MethodGet, "/api/v2/projects", nil), http.StatusOK))
+	for _, project := range listed.Items {
+		if want := map[string]int{"PRIV": 1}[project.Key]; project.OpenAsks != want {
+			t.Errorf("a read counts %d open questions of %s, want the %d that its caller sees", project.OpenAsks, project.Key, want)
+		}
+	}
 }
