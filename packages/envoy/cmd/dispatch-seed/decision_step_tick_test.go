@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // kept for one release: decisions-step
@@ -30,12 +32,17 @@ func assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t *test
 			t.Fatalf("the seed wrote no %s ask at scale %v, so this check proves nothing of it; it wrote %v", shape, pairScale, shapes)
 		}
 	}
+	t.Logf("ask states at scale %v: %v", pairScale, shapes)
 	footprint := readSeededAskFootprint(t, database)
 
 	var logged logtest.Buffer
 	step := docs.NewDecisionStep(database, "", slog.New(slog.NewTextHandler(&logged, nil)))
 	documents := docs.New(docs.Deps{Store: database})
 	t.Cleanup(func() {
+		if cutoff, bounded := testwait.GiveUpAt(t); bounded {
+			t.Logf("decisions-tick shutdown starts %s before the cleanup cutoff (now %s, cutoff %s)",
+				time.Until(cutoff).Round(time.Millisecond), time.Now().UTC().Format(time.RFC3339Nano), cutoff.UTC().Format(time.RFC3339Nano))
+		}
 		if err := docstest.Shutdown(t, context.Background(), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
