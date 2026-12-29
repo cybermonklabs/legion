@@ -290,9 +290,9 @@ func TestAKeptRefusalIsReplayedOnlyWhereEachIssueInItIsReadable(t *testing.T) {
 		{"an issue that cannot be checked", stopped(mounted), contended(visible), withheld("PARENT_CONTENDED")},
 	} {
 		for _, status := range []int{http.StatusConflict, http.StatusNotFound} {
-			got, changed, err := projectKeptIssueKeys(test.ctx, rig.database.Pool, status, []byte(test.body))
-			if err != nil || string(got) != test.want || changed != (test.want != test.body) {
-				t.Errorf("%s, %d: replays %s (changed %t, error %v); want %s", test.name, status, got, changed, err, test.want)
+			got, changed, withheld, err := projectKeptIssueKeys(test.ctx, rig.database.Pool, status, []byte(test.body))
+			if err != nil || string(got) != test.want || changed != (test.want != test.body) || withheld != strings.Contains(test.want, keptRefusalWithheld) {
+				t.Errorf("%s, %d: replays %s (changed %t, withheld %t, error %v); want %s", test.name, status, got, changed, withheld, err, test.want)
 			}
 		}
 	}
@@ -319,6 +319,92 @@ func TestKeptCascadeCloseRefusalHidesAChildMadePrivateAndItsChecks(t *testing.T)
 			closeCheckRefusal(t, first, http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)", "dispatch results --issue "+child)
 			rig.makePrivate(t)
 			requireWithheldRefusal(t, "a close the hidden child's check refused", send(), http.StatusConflict, closeCheckNotPassing, "[]")
+		})
+	}
+}
+
+func TestAWithheldRefusalSendsNothingThatWasSavedBesideIt(t *testing.T) {
+	const hidden, document = "PRIV-1", "spec"
+	imported := map[string]any{"project": "PUB", "external": "example/held#1"}
+	headers := http.Header{"Location": {"/issues/" + hidden}, "Etag": {`"` + hidden + `"`}, "X-Saved": {hidden}}
+	linked, link := maps.Clone(headers), maps.Clone(headers)
+	linked[storedSuccessorValue+"id"] = []string{hidden}
+	link["Link"] = []string{"</api/v2/artifacts/" + hidden + "/edits>" + successorRel}
+	for _, row := range []struct {
+		name, path  string
+		body        map[string]any
+		noted       []refusalItem
+		saved, sent http.Header
+	}{
+		{"a refusal of v1 whose text names the issue", "/api/v1/issues", imported, nil, headers, headers},
+		{"a refusal of v2 whose text names the issue", "/api/v2/issues", imported, nil, headers, headers},
+		{"a refusal that noted the issue", "/api/v1/issues/PUB-1/artifacts/" + document + "/edits", map[string]any{"ops": []any{}},
+			[]refusalItem{{Table: "issues", ID: hidden}}, linked, link},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			seedIssueWriteProjects(t, database)
+			seedIssueWriteRow(t, database, hidden, "", "triage", "A", nil)
+			seedIssueWriteRow(t, database, "PUB-1", "", "triage", "B", nil)
+			seedExec(t, database, "link the external reference", `insert into issue_external_links(issue_key, url, kind)
+				values ($1, 'https://github.com/example/held/issues/1', 'github_issue')`, hidden)
+			seedExec(t, database, "give PUB-1 a document", `with doc as (
+				insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+				values ('PUB-1', 'PUB', $1, 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}') returning id
+			) insert into artifact_versions (artifact_id, number, markdown) select id, 1, $2 from doc`, document, storedMarkdown("Words.\n"))
+			mounted := newRLSServer(t, database, true, testServerOptions{})
+			const key = "a-refusal-with-saved-values"
+			send := func() *httptest.ResponseRecorder {
+				request := withPerson(brokerRequest(t, http.MethodPost, row.path, row.body, "", ""), "bob")
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return mounted.serve(t, request)
+			}
+			first := send()
+			code, _ := refusalOf(t, first)
+			if first.Code < http.StatusBadRequest || first.Code >= http.StatusInternalServerError || code == "" {
+				t.Fatalf("the request answers %d %s, want a refusal", first.Code, first.Body)
+			}
+			saved := maps.Clone(row.saved)
+			if err := storeRefusalItems(saved, row.noted); err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedExec(t, database, "save what names the issue beside the refusal", `update request_keys
+				set headers = coalesce(headers, '{}'::jsonb) || $2::jsonb where idempotency_key = $1`, key, string(encoded))
+
+			public, want := send(), first.Header().Clone()
+			maps.Copy(want, row.sent)
+			want.Set(contracts.IdempotencyReplayedHeader, "?1")
+			if public.Code != first.Code || public.Body.String() != first.Body.String() {
+				t.Fatalf("while PRIV is public, the repeat answers %d %s; want %d %s", public.Code, public.Body, first.Code, first.Body)
+			}
+			for name := range want {
+				if got, wanted := strings.Join(public.Header()[name], ", "), strings.Join(want[name], ", "); got != wanted {
+					t.Errorf("while PRIV is public, the repeat sends %s %q, want %q", name, got, wanted)
+				}
+			}
+			for name, values := range public.Header() {
+				if _, wanted := want[name]; !wanted {
+					t.Errorf("while PRIV is public, the repeat sends %s %q, which the first answer did not", name, values)
+				}
+			}
+
+			takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+			withheld := send()
+			requireWithheldRefusal(t, row.name, withheld, first.Code, code, "")
+			for name, values := range withheld.Header() {
+				if strings.Contains(strings.Join(values, " "), hidden) {
+					t.Errorf("the withheld refusal sends %s %q, which names the hidden issue", name, values)
+				}
+			}
+			for _, name := range []string{"Content-Type", contracts.IdempotencyKeyHeader} {
+				if got, want := withheld.Header().Get(name), first.Header().Get(name); got == "" || got != want {
+					t.Errorf("the withheld refusal sends %s %q, want %q", name, got, want)
+				}
+			}
 		})
 	}
 }
