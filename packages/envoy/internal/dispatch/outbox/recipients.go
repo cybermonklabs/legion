@@ -177,6 +177,9 @@ func unrecordedRoles(event *batchEvent) []unrecordedRole {
 // Role rows name roles, not holders; resolveRoleHolders chooses the holder at delivery.
 func (d *destinations) addRecipients(rows []eventRecipient) {
 	for _, row := range rows {
+		if row.Reason == model.RecipientReasonClaimant {
+			continue
+		}
 		label, id := recipientLabels[row.Reason], row.Addressee
 		if (row.Kind == model.RecipientKindRole && row.Reason != model.RecipientReasonController) || row.Reason == model.RecipientReasonRoute {
 			id = row.Kind + ":" + row.Addressee
