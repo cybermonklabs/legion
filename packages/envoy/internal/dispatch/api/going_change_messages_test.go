@@ -297,7 +297,7 @@ func readsEverything(t *testing.T, restricted bool) {
 		}
 	}
 	var into any
-	if found, err := work.read(ctx, "/api/v2/asks", url.Values{}, &into); err == nil || found {
+	if found, err := work.read(ctx, "/api/v2/credential-grants", url.Values{}, &into); err == nil || found {
 		t.Errorf("a read of a route the list does not mount answers found=%v, err=%v; want an error", found, err)
 	}
 }
