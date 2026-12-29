@@ -6,7 +6,7 @@ It supplies a Dispatch stand-in, GitHub responses, and a runtime that records la
 
 The driver seeds three slotted trees and holds controller ticks.
 The live tree's Dispatch plan names its two adopting children with `child_issue`.
-The driver advances each Dispatch issue's row and event history together and publishes the committed update to JetStream.
+For each update it publishes, the driver advances the Dispatch issue's row and event history together, then publishes the committed event to JetStream.
 
 | Step | What the driver checks |
 | :--- | :--- |
