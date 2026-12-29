@@ -56,8 +56,6 @@ type fakeListener struct {
 	handedOver      map[string]bool
 	calls           []unsubscribeCall
 	attempts        int
-	interestReads   int
-	registryReads   []string
 	failUnsubscribe bool
 	filters         bool
 	requests        []string
@@ -152,7 +150,6 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			WriteJSON(w, http.StatusOK, rows)
 			return
 		}
-		state.interestReads++
 		if state.refuseInterest != nil {
 			state.refuseInterest(w)
 			return
@@ -194,7 +191,6 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
 		state.mu.Lock()
 		defer state.mu.Unlock()
-		state.registryReads = append(state.registryReads, sessionID)
 		if state.refuseRegistry {
 			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
 			return
@@ -226,6 +222,17 @@ func (f *fakeListener) requestLines() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.requests)
+}
+
+func (f *fakeListener) idsReadUnder(route string) []string {
+	var ids []string
+	for _, line := range f.requestLines() {
+		target, found := strings.CutPrefix(line, "GET "+route)
+		if id, _, _ := strings.Cut(target, "?"); found && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func (f *fakeListener) unsubscribeCalls() []unsubscribeCall {
@@ -340,6 +347,7 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 			legacy := "notifications.dispatch.issue." + owner.key + ".>"
 			project := "notifications.dispatch.issue." + owner.project + "." + owner.key + ".>"
 			broad := "notifications.dispatch.issue." + owner.project + ".>"
+			oneToken := strings.TrimSuffix(legacy, ">") + "*"
 			for _, listener := range []struct {
 				name    string
 				filters bool
@@ -351,6 +359,8 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 						"legacy-only":   {legacy},
 						"both":          {legacy, project},
 						"wide":          {"notifications.dispatch.>"},
+						"one-token":     {oneToken},
+						"exact-and-one": {oneToken, legacy},
 						"wrong-project": {"notifications.dispatch.issue." + owner.wrongProject + ".>"},
 					}, []map[string]any{{"session_id": "idle", "title": "follows nothing", "state": envoy.StateLive, "last_seen": 1800000000000}})
 					state.mu.Lock()
@@ -380,21 +390,19 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 							for _, row := range rows {
 								counts[row.SessionID]++
 							}
-							if listener.filters && (len(rows) != 5 || counts["project-only"] != 1 || counts["project-exact"] != 1 ||
-								counts["legacy-only"] != 1 || counts["both"] != 1 || counts["wide"] != 1) {
+							if listener.filters && (len(rows) != 7 || counts["project-only"] != 1 || counts["project-exact"] != 1 ||
+								counts["legacy-only"] != 1 || counts["both"] != 1 || counts["wide"] != 1 ||
+								counts["one-token"] != 1 || counts["exact-and-one"] != 1) {
 								t.Fatalf("public subscriber audience = %#v", rows)
 							}
 							for _, row := range rows {
 								switch row.SessionID {
-								case "project-only", "wide":
-									via := broad
-									if row.SessionID == "wide" {
-										via = "notifications.dispatch.>"
-									}
+								case "project-only", "wide", "one-token":
+									via := map[string]string{"project-only": broad, "wide": "notifications.dispatch.>", "one-token": oneToken}[row.SessionID]
 									if row.Removable || row.Via != via {
-										t.Errorf("broad subscriber = %#v, want non-removable via %q", row, via)
+										t.Errorf("subscriber with no exact topic = %#v, want non-removable via %q", row, via)
 									}
-								case "project-exact", "legacy-only", "both":
+								case "project-exact", "legacy-only", "both", "exact-and-one":
 									if !row.Removable || row.Via != "" {
 										t.Errorf("issue-specific subscriber = %#v, want removable", row)
 									}
@@ -763,9 +771,7 @@ func (rig unsubscribeRig) attempts() int {
 }
 
 func (rig unsubscribeRig) asked() int {
-	rig.listener.mu.Lock()
-	defer rig.listener.mu.Unlock()
-	return rig.listener.attempts + rig.listener.interestReads
+	return rig.attempts() + len(rig.listener.idsReadUnder("/v1/interests/"))
 }
 
 func (rig unsubscribeRig) press(t *testing.T, place unsubscribePlace, session string) *httptest.ResponseRecorder {
@@ -775,7 +781,12 @@ func (rig unsubscribeRig) press(t *testing.T, place unsubscribePlace, session st
 
 func (rig unsubscribeRig) rows(t *testing.T, place unsubscribePlace) []subscriber {
 	t.Helper()
-	response := dispatchRequest(t, rig.handler, http.MethodGet, place.path, nil, "alice")
+	return rig.rowsAs(t, place, "alice")
+}
+
+func (rig unsubscribeRig) rowsAs(t *testing.T, place unsubscribePlace, reader string) []subscriber {
+	t.Helper()
+	response := dispatchRequest(t, rig.handler, http.MethodGet, place.path, nil, reader)
 	if response.Code != http.StatusOK {
 		t.Fatalf("list the subscribers of the %s: status=%d body=%s", place.name, response.Code, response.Body.String())
 	}
@@ -900,6 +911,77 @@ func TestAnUnsubscribeStoresOneRequestAndTheListKeepsTheSessionMarked(t *testing
 				if live.ID == request.ID {
 					break
 				}
+			}
+		})
+	}
+}
+
+func TestTheListTellsNothingOfASessionThatItsReaderMayNotSee(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	rig.register("ses_following", "Private work", 1000)
+	rig.register("ses_leaving", "Private notes", 950)
+	rig.register("ses_registered", "Private plan", 900)
+	rig.register("ses_seen", "Public plan", 700)
+	rig.listener.stoppedSessions = map[string]listenerwire.StoppedSessionInfo{
+		"ses_stopped": {SessionID: "ses_stopped", State: envoy.StateStopped, Title: "Private report", LastSeen: 800},
+	}
+	if created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "HIDDEN", "name": "Hidden"}, "alice"); created.Code != http.StatusCreated {
+		t.Fatalf("create the private project: status=%d body=%s", created.Code, created.Body.String())
+	}
+	seedExec(t, rig.database, "the sessions act", `
+		insert into session_projects (session_id, project_key)
+		values ('ses_following', 'HIDDEN'), ('ses_leaving', 'HIDDEN'), ('ses_registered', 'HIDDEN'), ('ses_stopped', 'HIDDEN'),
+			('ses_seen', 'TEST')
+	`)
+	seedExec(t, rig.database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	seedExec(t, rig.database, "make HIDDEN private", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDDEN'`)
+
+	first := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
+	newest := first.Add(time.Hour)
+	user := model.Actor{Kind: "user", ID: "alice"}
+	var topics []string
+	for _, place := range rig.places[:2] {
+		topics = append(topics, place.topic)
+		for _, session := range []string{"ses_leaving", "ses_registered", "ses_stopped", "ses_seen"} {
+			for at, topic := range map[time.Time]string{first: place.topic, newest: place.second} {
+				seedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
+					"session_id": session, "by": user, "topics": []string{topic},
+				}, at)
+			}
+		}
+	}
+	rig.follow("ses_following", topics...)
+	rig.follow("ses_leaving", topics...)
+	for _, place := range rig.places {
+		t.Run(place.name, func(t *testing.T) {
+			row := func(session string, lastSeen int64) subscriber {
+				return subscriber{
+					SessionID: session, Topics: []string{place.topic, place.second}, LastSeen: lastSeen,
+					Removable: true, UnsubscribeRequested: true,
+				}
+			}
+			listed := func(session string, lastSeen int64, requested bool) subscriber {
+				return subscriber{
+					SessionID: session, Topics: []string{place.topic}, LastSeen: lastSeen, Removable: true, UnsubscribeRequested: requested,
+				}
+			}
+			following, leaving := listed("ses_following", 1000, false), listed("ses_leaving", 950, true)
+			following.Title, following.State, following.Live = "Private work", envoy.StateLive, true
+			leaving.Title, leaving.State, leaving.Live = "Private notes", envoy.StateLive, true
+			registered, stopped, seen := row("ses_registered", 900), row("ses_stopped", 800), row("ses_seen", 700)
+			registered.Title, registered.State, registered.Live = "Private plan", envoy.StateLive, true
+			stopped.Title, stopped.State = "Private report", envoy.StateStopped
+			seen.Title, seen.State, seen.Live = "Public plan", envoy.StateLive, true
+			if rows, want := rig.rowsAs(t, place, "alice"), []subscriber{following, leaving, registered, stopped, seen}; !reflect.DeepEqual(rows, want) {
+				t.Errorf("a member of the private project reads %+v, want %+v", rows, want)
+			}
+			asked := newest.UnixMilli()
+			hidden := []subscriber{
+				listed("ses_leaving", asked, true), row("ses_registered", asked), row("ses_stopped", asked), seen, listed("ses_following", 0, false),
+			}
+			if rows := rig.rowsAs(t, place, "bob"); !reflect.DeepEqual(rows, hidden) {
+				t.Errorf("a reader outside the private project reads %+v, want %+v", rows, hidden)
 			}
 		})
 	}
@@ -1035,6 +1117,120 @@ func TestASecondUnsubscribeIsARequestOfItsOwnWhateverTheListenerAnswers(t *testi
 				}
 			})
 		}
+	}
+}
+
+type interestAnswer struct {
+	status int
+	topics []string
+}
+
+func TestARemovalActsOnWhatEachReadAnswers(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	user := model.Actor{Kind: "user", ID: "alice", Proven: true}
+	missing, failed := interestAnswer{status: http.StatusNotFound}, interestAnswer{status: http.StatusServiceUnavailable}
+	for index, place := range rig.places {
+		if place.own.IssueKey == nil {
+			continue
+		}
+		shows := func(topic string) interestAnswer {
+			return interestAnswer{status: http.StatusOK, topics: []string{topic}}
+		}
+		older := strings.TrimSuffix(place.topic, ".>")
+		for at, row := range []struct {
+			name    string
+			answers []interestAnswer
+			ends    []string
+			refusal apicode.Code
+		}{
+			{name: "the first topic, then 404", answers: []interestAnswer{shows(place.topic), missing}, ends: []string{place.topic}},
+			{name: "404, then the second topic", answers: []interestAnswer{missing, shows(place.second)}, ends: []string{place.second}},
+			{name: "404 twice", answers: []interestAnswer{missing, missing}, refusal: apicode.SubscriberNotFound},
+			{name: "the first topic, then a failure", answers: []interestAnswer{shows(place.topic), failed}, ends: []string{place.topic}, refusal: apicode.EnvoyUnavailable},
+			{name: "a wider topic, then a failure", answers: []interestAnswer{shows(place.broader), failed}, refusal: apicode.EnvoyUnavailable},
+			{name: "404, then a failure", answers: []interestAnswer{missing, failed}, refusal: apicode.EnvoyUnavailable},
+			{name: "a failure", answers: []interestAnswer{failed}, refusal: apicode.EnvoyUnavailable},
+			{name: "404, then a wider topic alone", answers: []interestAnswer{missing, shows(place.broader)}, refusal: apicode.NotRemovable},
+		} {
+			for _, open := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/open request %t", place.name, row.name, open), func(t *testing.T) {
+					session := fmt.Sprintf("ses_answered_%d_%d_%t", index, at, open)
+					var requested [][]string
+					if open {
+						requested = [][]string{{older}}
+						seedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
+							"session_id": session, "by": user, "topics": requested[0],
+						}, time.Time{})
+					}
+					ended := len(rig.listener.unsubscribeCalls())
+					var answered int
+					rig.answerInterest(func(w http.ResponseWriter) {
+						answered++
+						if answered > len(row.answers) {
+							w.WriteHeader(http.StatusTeapot)
+							return
+						}
+						answer := row.answers[answered-1]
+						WriteJSON(w, answer.status, map[string]any{"session_id": session, "topics": answer.topics})
+					})
+					pressed := rig.press(t, place, session)
+					rig.answerInterest(nil)
+
+					if answered != len(row.answers) {
+						t.Fatalf("the press read the session's topics %d times, want %d", answered, len(row.answers))
+					}
+					var ends [][]string
+					if open || row.refusal.IsZero() {
+						rig.requireUnsubscribeTaken(t, "the press", place, session, pressed)
+						requested = append(requested, slices.Concat(row.ends, slices.Concat(requested...)))
+						if row.ends != nil {
+							ends = [][]string{row.ends}
+						}
+					} else if code, _ := refusalOf(t, pressed); pressed.Code != row.refusal.Status() || code != row.refusal.Name() {
+						t.Fatalf("status=%d body=%s, want %d %s", pressed.Code, pressed.Body.String(), row.refusal.Status(), row.refusal.Name())
+					}
+					rig.requireRequests(t, place, session, requested...)
+					var asked [][]string
+					for _, call := range rig.listener.unsubscribeCalls()[ended:] {
+						asked = append(asked, call.topics)
+					}
+					if !reflect.DeepEqual(asked, ends) {
+						t.Fatalf("the press asked the listener to end %q, want %q", asked, ends)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestAFailedReadOfAnIssuesSecondTopicFormFailsTheList(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	rig.register("ses_both", "Both", 500)
+	for _, place := range rig.places {
+		if place.own.IssueKey == nil {
+			continue
+		}
+		t.Run(place.name, func(t *testing.T) {
+			rig.follow("ses_both", place.topic, place.second)
+			var reads int
+			rig.listener.mu.Lock()
+			rig.listener.refuseList = func(w http.ResponseWriter, path string) bool {
+				if path != "/v1/interests/" {
+					return false
+				}
+				if reads++; reads == 2 {
+					http.Error(w, "listener restarting", http.StatusServiceUnavailable)
+				}
+				return reads == 2
+			}
+			rig.listener.mu.Unlock()
+			listed := dispatchRequest(t, rig.handler, http.MethodGet, place.path, nil, "alice")
+			if code, _ := refusalOf(t, listed); listed.Code != http.StatusServiceUnavailable || code != apicode.EnvoyUnavailable.Name() {
+				t.Fatalf("a list whose second read fails: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", listed.Code, listed.Body.String())
+			}
+		})
 	}
 }
 
@@ -1331,6 +1527,7 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 	rig.register("ses_working", "Working", 500)
 	rig.register("ses_listed", "Listed", 400)
 	rig.register("ses_wide", "Wide", 200)
+	rig.register("ses_both", "Both", 100)
 	rig.listener.sessions = append(rig.listener.sessions, map[string]any{
 		"session_id": "ses_silent", "title": "Silent", "state": envoy.StateUnresponsive, "last_seen": 350,
 	})
@@ -1345,10 +1542,11 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 	rig.follow("ses_follower", topics...)
 	rig.follow("ses_listed", topics...)
 	rig.follow("ses_wide", broader...)
+	rig.follow("ses_both", slices.Concat(topics, broader)...)
 	readsOf := func(t *testing.T, place unsubscribePlace) ([]subscriber, []string, [][]string) {
 		t.Helper()
 		rig.listener.mu.Lock()
-		rig.listener.registryReads, rig.listener.requests = nil, nil
+		rig.listener.requests = nil
 		rig.listener.mu.Unlock()
 		rows := rig.rows(t, place)
 		var named [][]string
@@ -1361,16 +1559,16 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 				named = append(named, strings.Split(values.Get("ids"), ","))
 			}
 		}
-		rig.listener.mu.Lock()
-		defer rig.listener.mu.Unlock()
-		slices.Sort(rig.listener.registryReads)
-		return rows, rig.listener.registryReads, named
+		return rows, slices.Sorted(slices.Values(rig.listener.idsReadUnder("/v1/registry/"))), named
 	}
-	listed := []string{"ses_follower", "ses_listed", "ses_wide"}
+	listed := []string{"ses_both", "ses_follower", "ses_listed", "ses_wide"}
 	for _, place := range rig.places {
 		rows, reads, named := readsOf(t, place)
-		if len(rows) != 3 || len(reads) != 0 {
-			t.Fatalf("%s with no open request: rows %+v and registry reads %v, want three rows and no read", place.name, rows, reads)
+		if len(rows) != 4 || len(reads) != 0 {
+			t.Fatalf("%s with no open request: rows %+v and registry reads %v, want four rows and no read", place.name, rows, reads)
+		}
+		if both := rows[3]; both.SessionID != "ses_both" || !both.Removable || both.UnsubscribeRequested || both.Via != place.broader {
+			t.Fatalf("%s: the row of a session that follows the place and all of its project = %+v, want it removable, via %s", place.name, both, place.broader)
 		}
 		if want := [][]string{listed}; !reflect.DeepEqual(named, want) {
 			t.Fatalf("%s with no open request: the sessions reads name %v, want %v", place.name, named, want)
@@ -1379,7 +1577,7 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 
 	user := model.Actor{Kind: "user", ID: "alice"}
 	for _, place := range rig.places[:2] {
-		for _, session := range []string{"ses_working", "ses_listed", "ses_silent", "ses_away", "ses_wide", "ses_handed_over", "ses_unknown"} {
+		for _, session := range []string{"ses_working", "ses_listed", "ses_silent", "ses_away", "ses_wide", "ses_both", "ses_handed_over", "ses_unknown"} {
 			for _, requested := range [][]string{{place.topic}, {place.topic, place.second}} {
 				seedUnsubscribeEvent(t, rig.database, place.own, "subscription.remove_requested", user, map[string]any{
 					"session_id": session, "by": user, "topics": requested,
@@ -1399,6 +1597,8 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 			follower.UnsubscribeRequested = false
 			wide := live("ses_wide", "Wide", 200, place.broader)
 			wide.Via = place.broader
+			both := live("ses_both", "Both", 100, place.topic, place.broader)
+			both.Via = place.broader
 			want := []subscriber{
 				follower,
 				live("ses_working", "Working", 500, place.topic, place.second),
@@ -1412,6 +1612,7 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 					Topics: []string{place.topic, place.second}, Removable: true, UnsubscribeRequested: true,
 				},
 				wide,
+				both,
 			}
 			rows, reads, named := readsOf(t, place)
 			if !reflect.DeepEqual(rows, want) {
@@ -1547,9 +1748,8 @@ func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testin
 // The listener stores a record's topics sorted (store.MergedTopics), and a build that reads the
 // record whole keeps that order, so the removal names and removes topics in the stored order
 // however the route's base subjects are read and merged: the topic a 409 NOT_REMOVABLE names is the
-// first matching one in that order, and the topics of subscription.remove_requested, which
-// pendingSubscriptionRemoval compares by JSON equality with a request another build left pending,
-// and of the listener's unsubscribe are the exact ones in that order. One row's record holds a
+// first matching one in that order, and the topics of subscription.remove_requested and of the
+// listener's unsubscribe are the exact ones in that order. One row's record holds a
 // topic over every Dispatch event and one over every event of the issue's project, which only the
 // issue's project form matches; the other's issue is stored under a project other than its key's
 // prefix, and the session follows both of its exact forms.
@@ -2733,7 +2933,7 @@ func sessionReadSizes(t *testing.T, lines []string) []int {
 // never for the whole lists: no GET /v1/sessions without ids, no GET /v1/interests/ without subject
 // and no GET /v1/interests/{id} without subject, over the four lists and the four removals of
 // TestTheSubscriberAnswerIsTheSameAsBefore's records, whose removals answer as that test's golden
-// holds, recorded at the base. An issue followed by 201 sessions lists all 201, read in two session
+// holds. An issue followed by 201 sessions lists all 201, read in two session
 // reads of 200 ids and of 1, the listener's bound (listenerwire.MaxSessionQueryIDs), and an issue
 // nobody follows lists nobody and makes no session read.
 func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {

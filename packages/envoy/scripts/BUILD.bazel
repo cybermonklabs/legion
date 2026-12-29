@@ -37,6 +37,24 @@ tool_harness_test(
     ],
 )
 
+harness_test(
+    name = "card_questions_launcher_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "card_questions_launcher_test",
+    ],
+    data = [
+        "card-questions.sh",
+        "card_questions.py",
+        "card_questions_launcher_test.py",
+        "lib/pg-url.sh",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
+    tags = ["block-network"],
+)
+
 sh_binary(
     name = "e2e_local_runner",
     srcs = ["e2e-local-bazel.sh"],
@@ -255,6 +273,10 @@ _GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.g
     "containment",
     "first-hold",
     "first-hold-private",
+    "login-level-0",
+    "login-level-1",
+    "login-level-none",
+    "login-level-none-queued",
     "no-callout-before-timeout",
 ]]
 
@@ -910,7 +932,9 @@ sh_binary(
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
+        "//packages/envoy/internal/dispatch/githubreads:__pkg__",
         "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",
+        "//packages/envoy/internal/dispatch/issues:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
@@ -970,15 +994,17 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-harness_test(
+tool_harness_test(
     name = "squawk_migrations_test",
     size = "small",
     src = "squawk-migrations.test.sh",
     data = [
         "squawk-migrations.sh",
+        "//:.squawk.toml",
         "//bazel:change-base.sh",
         "//bazel/sh:test-lib.sh",
     ],
+    tools = ["squawk"],
 )
 
 tool_harness_test(
