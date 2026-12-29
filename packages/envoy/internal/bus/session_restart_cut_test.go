@@ -286,8 +286,8 @@ func restartWhoseCreateFails(t *testing.T, consumers *SessionConsumers, session 
 	}
 }
 
-// heldSession is a session whose consumer has one message awaiting an ack, at a sequence above 1.
-func heldSession(t *testing.T, session string) (*Client, *SessionConsumers, []string, uint64) {
+// heldRestartSession is a session whose consumer has one message awaiting an ack, at a sequence above 1.
+func heldRestartSession(t *testing.T, session string) (*Client, *SessionConsumers, []string, uint64) {
 	t.Helper()
 	owner, consumers := sessionConsumersOnStream(t)
 	filters := []string{contracts.LegacyAgentSubject(session)}
@@ -313,7 +313,7 @@ func requireResumeFloor(t *testing.T, consumers *SessionConsumers, session strin
 func TestARestartKeepsADeregistrationRecordedUnderItsRead(t *testing.T) {
 	t.Parallel()
 	const session = "ses_restart_beside_a_deregistration"
-	owner, consumers, filters, held := heldSession(t, session)
+	owner, consumers, filters, held := heldRestartSession(t, session)
 	ctx := testwait.Context(t)
 	other := anotherListener(t)
 	var once sync.Once
@@ -341,7 +341,7 @@ func TestARestartKeepsADeregistrationRecordedUnderItsRead(t *testing.T) {
 func TestARestartPutsARecordBackWithoutLengtheningItsLife(t *testing.T) {
 	t.Parallel()
 	const session = "ses_restart_over_an_older_record"
-	owner, consumers, filters, _ := heldSession(t, session)
+	owner, consumers, filters, _ := heldRestartSession(t, session)
 	ctx := testwait.Context(t)
 	if _, err := consumers.recordResumeFloorAt(ctx, session, 0); err != nil {
 		t.Fatalf("record the older floor: %v", err)
@@ -383,7 +383,7 @@ func TestARestartPutsARecordBackWithoutLengtheningItsLife(t *testing.T) {
 func TestARestartDoesNotPutBackARecordAnEarlierRestartLeft(t *testing.T) {
 	t.Parallel()
 	const session = "ses_restart_after_one_left_behind"
-	_, consumers, filters, held := heldSession(t, session)
+	_, consumers, filters, held := heldRestartSession(t, session)
 	ctx := testwait.Context(t)
 	restartWhoseCreateFails(t, consumers, session, filters)
 	// A listener that did not write that record creates the consumer, and later makes it again.
@@ -402,7 +402,7 @@ func TestARestartDoesNotPutBackARecordAnEarlierRestartLeft(t *testing.T) {
 func TestARestartTakesBackOnlyItsOwnRecordAtASequenceTakenAgain(t *testing.T) {
 	t.Parallel()
 	const session = "ses_restart_record_sequence_taken_again"
-	owner, consumers, filters, _ := heldSession(t, session)
+	owner, consumers, filters, _ := heldRestartSession(t, session)
 	ctx := testwait.Context(t)
 	restartWhoseCreateFails(t, consumers, session, filters)
 	if _, err := consumers.recordResumeFloorAt(ctx, session, 0); err != nil {
@@ -432,7 +432,7 @@ func TestARestartTakesBackOnlyItsOwnRecordAtASequenceTakenAgain(t *testing.T) {
 func TestADeregistrationAfterAFailedRestartForgetsTheRestartsRecord(t *testing.T) {
 	t.Parallel()
 	const session = "ses_deregistered_after_a_failed_restart"
-	_, consumers, filters, _ := heldSession(t, session)
+	_, consumers, filters, _ := heldRestartSession(t, session)
 	restartWhoseCreateFails(t, consumers, session, filters)
 	if _, err := consumers.Delete(testwait.Context(t), session, nil); err != nil {
 		t.Fatalf("delete: %v", err)
