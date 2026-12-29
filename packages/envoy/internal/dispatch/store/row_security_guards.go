@@ -87,6 +87,15 @@ func (l RowSecurityList) copiedSourcesReadyFrom(name string, read *stampSourceCa
 	if name == "going_request_sources" || name == "going_events" || name == "going_request_posts" {
 		ready = "(" + ready + ") and (" + goingEvidenceSourcePresent(l, name, read) + ")"
 	}
+	if slices.Contains(goingRunRecords, name) {
+		run, noted := l[name].Parents[0], fmt.Sprintf("p.shape >= %d", GoingRunShapeWithSources)
+		if read != nil {
+			noted = read.exists(run, noted)
+		} else {
+			noted = "exists (select from public." + run.Table + " p where (" + run.On + ") and " + noted + ")"
+		}
+		ready = "(" + ready + ") and " + noted
+	}
 	return ready
 }
 

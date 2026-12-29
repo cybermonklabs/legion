@@ -38,6 +38,7 @@
 20261225192331_graph_columns_workflow_nodes.up.sql
 20261225192340_graph_columns_other.up.sql
 20261225192430_content_columns_other.up.sql
+20261225192431_content_columns_definitions.up.sql
 20261225192500_content_columns_artifacts.up.sql
 20261225192501_content_columns_comments.up.sql
 20261225192502_content_columns_asks.up.sql

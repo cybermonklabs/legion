@@ -92,14 +92,14 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		if owner != "" {
 			writer = strings.ReplaceAll(writer, "("+table.Owner+")::text", "("+owner+")::text")
 		}
-		decision, recipient := "", "  new.recipient_project := recorded_writer.recipient_project;\n"
+		decision, addressed, recipient := "", "", "  new.recipient_project := recorded_writer.recipient_project;\n"
 		if table.Recipient != "" {
-			recipient = ""
+			recipient, addressed = "", " or recorded_writer.project_key is null and recipient_awaited"
 			if decision, err = table.recipientDecisionSQL(); err != nil {
 				return "", err
 			}
 		}
-		fmt.Fprintf(&body, "t := new;\nif tg_op = 'INSERT' or replacing then\n  new.writer_origin := null;\n  if nullif(current_setting('dispatch.viewer_open', true), '') is not null then\n    new.writer_project := public.dispatch_viewer_project();\n    new.writer_person := public.dispatch_viewer_person();\n    new.writer_recorded := true;\n  else\n    new.writer_project := (%s)->>'project';\n    new.writer_person := case when (%s)->>'kind' = 'user' then (%s)->>'id' end;\n    new.writer_recorded := false;\n  end if;\nelse\n  new.writer_origin := old.writer_origin;\nend if;\n%st := new;\nif tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then\n  select * into recorded_writer from %s;\nend if;\nif tg_op = 'INSERT' or replacing or new.writer_project_known is null then\n  new.writer_project := recorded_writer.writer_project;\n  new.writer_project_known := recorded_writer.writer_project_known;\n%send if;\n", actor, actor, actor, decision, writer, recipient)
+		fmt.Fprintf(&body, "t := new;\nif tg_op = 'INSERT' or replacing then\n  new.writer_origin := null;\n  if nullif(current_setting('dispatch.viewer_open', true), '') is not null then\n    new.writer_project := public.dispatch_viewer_project();\n    new.writer_person := public.dispatch_viewer_person();\n    new.writer_recorded := true;\n  else\n    new.writer_project := (%s)->>'project';\n    new.writer_person := case when (%s)->>'kind' = 'user' then (%s)->>'id' end;\n    new.writer_recorded := false;\n  end if;\nelse\n  new.writer_origin := old.writer_origin;\nend if;\n%st := new;\nif tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then\n  select * into recorded_writer from %s;\n  awaited := recorded_writer.awaited%s;\nend if;\nif tg_op = 'INSERT' or replacing or new.writer_project_known is null then\n  new.writer_project := recorded_writer.writer_project;\n  new.writer_project_known := recorded_writer.writer_project_known;\n%send if;\n", actor, actor, actor, decision, writer, addressed, recipient)
 	}
 	body.WriteString("t := new;\n")
 	guardParent := l.stampGuardsParent(name)
@@ -128,8 +128,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		ownerRows := owners + " union all select new.copied_parties as parties where new.copied_owner_required"
 		fmt.Fprintf(&body, "if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (%s)%s then\n  if exists (select from (%s) copied) then\n    new.copied_parties := %s;\n    new.copied_owner_required := true;\n  else\n    new.copied_parties := '{}'::text[];\n    new.copied_owner_required := false;\n  end if;\nend if;\nt := new;\n", replacement, capture, ownerRows, ownerIntersection(ownerRows))
 	}
-	if name == "message_deliveries" || name == "comment_deliveries" {
+	switch name {
+	case "message_deliveries", "comment_deliveries":
 		body.WriteString(errorAuthorStep)
+	case "definitions":
+		body.WriteString(answerAuthorStep)
 	}
 	var retained strings.Builder
 	if !table.TargetOnly && (table.Writer || slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy })) {
@@ -163,8 +166,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if left != "" && !table.TargetOnly {
 		body.WriteString("if " + left + " then\n  new.source_rule_required := null;\n  new.words_unread := null;\nend if;\n")
 	}
-	if name == "message_deliveries" || name == "comment_deliveries" {
-		body.WriteString(l.awaitedErrorAuthorStep(name))
+	switch name {
+	case "message_deliveries", "comment_deliveries":
+		body.WriteString(l.awaitedTextAuthorStep(name, "awaited"))
+	case "definitions":
+		body.WriteString(l.awaitedTextAuthorStep(name, "answer_awaited"))
 	}
 	body.WriteString("return new;\n")
 	reads, err := cache.readSQL(guardParent)
@@ -181,6 +187,16 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	}
 	var renderedBody strings.Builder
 	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n%s  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, planCache, name, opened)
+	switch {
+	case name == "message_deliveries" || name == "comment_deliveries":
+		renderedBody.WriteString("  awaited boolean := false; error_project text;\n")
+	case name == "definitions":
+		renderedBody.WriteString("  awaited boolean := false; answer_awaited boolean := false; answer_project text;\n")
+	case table.Writer && !table.TargetOnly && table.Recipient != "":
+		renderedBody.WriteString("  awaited boolean := false; recipient_awaited boolean := false;\n")
+	case table.Writer && !table.TargetOnly:
+		renderedBody.WriteString("  awaited boolean := false;\n")
+	}
 	renderedBody.WriteString(cache.declarations())
 	renderedBody.WriteString("\nbegin\n")
 	fullWay := renderedBody.Len()

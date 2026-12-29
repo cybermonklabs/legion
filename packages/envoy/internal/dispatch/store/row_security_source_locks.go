@@ -13,8 +13,8 @@ type sourceLock struct {
 func (s sourceLock) held() bool { return s.orders || s.requires }
 
 func (l RowSecurityList) sourceLock(source stampSource, guardParent bool) sourceLock {
-	posts := source.Table == "going_request_posts"
-	return sourceLock{orders: l[source.Table].FixedKeys == "" && !posts, requires: guardParent && source.Required != ""}
+	below := source.Table == "going_request_posts" || source.Table == "going_request_sources"
+	return sourceLock{orders: l[source.Table].FixedKeys == "" && !below, requires: guardParent && source.Required != ""}
 }
 
 func (l RowSecurityList) lockCondition(name string, source stampSource, lock sourceLock) (string, error) {

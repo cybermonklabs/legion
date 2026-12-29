@@ -66,7 +66,6 @@ lock table "public"."artifacts",
   "public"."going_run_steps",
   "public"."going_runs",
   "public"."handoffs",
-  "public"."issue_component_members",
   "public"."issue_components",
   "public"."issue_external_links",
   "public"."issue_facts",
@@ -265,8 +264,8 @@ create or replace trigger zz_row_security_stamp before insert or update of "arti
 create or replace trigger zz_row_security_stamp_unfilled before update on public.comments for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.comments_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "kept_by", "owner", "parties", "project_key", "recipient_project", "writer_decides", "writer_origin", "writer_person", "writer_project", "writer_project_known", "writer_recorded" on public.decision_keeps for each row execute function public.decision_keeps_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.decision_keeps for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.decision_keeps_row_security_stamp();
-create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "ask_id", "owner", "parties", "person", "recipient_project", "subject_project", "writer_decides", "writer_origin", "writer_person", "writer_project", "writer_project_known", "writer_recorded" on public.definitions for each row execute function public.definitions_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.definitions for each row when ((old.subject_project is null and old.owner is null) and (new.subject_project is null and new.owner is null)) execute function public.definitions_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "agent_answer", "artifact_id", "ask_id", "copied_owner_required", "copied_parties", "copied_project_keys", "owner", "parties", "person", "recipient_project", "subject_project", "target_owner_required", "target_parties", "target_project_keys", "writer", "writer_decides", "writer_origin", "writer_person", "writer_project", "writer_project_known", "writer_recorded" on public.definitions for each row execute function public.definitions_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.definitions for each row when (((old.subject_project is null and old.owner is null) or old.target_project_keys is null) and ((new.subject_project is null and new.owner is null) or new.target_project_keys is null)) execute function public.definitions_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "owner", "parties", "post_id", "post_kind", "project_key", "target_owner_required", "target_parties", "target_project_keys" on public.delivery_intents for each row execute function public.delivery_intents_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.delivery_intents for each row when (((old.project_key is null and old.owner is null) or old.target_project_keys is null) and ((new.project_key is null and new.owner is null) or new.target_project_keys is null)) execute function public.delivery_intents_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "issue", "project_key" on public.design_gate_changes for each row execute function public.design_gate_changes_row_security_stamp();
@@ -331,8 +330,6 @@ create or replace trigger zz_row_security_stamp before insert or update of "auth
 create or replace trigger zz_row_security_stamp_unfilled before update on public.going_runs for each row when (((old.project_key is null and old.owner is null) or old.target_project_keys is null) and ((new.project_key is null and new.owner is null) or new.target_project_keys is null)) execute function public.going_runs_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "issue_key", "project_key" on public.handoffs for each row execute function public.handoffs_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.handoffs for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.handoffs_row_security_stamp();
-create or replace trigger zz_row_security_stamp before insert or update of "issue_key", "project_key" on public.issue_component_members for each row execute function public.issue_component_members_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.issue_component_members for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.issue_component_members_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "issue_key", "project_key" on public.issue_components for each row execute function public.issue_components_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.issue_components for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.issue_components_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "issue_key", "project_key" on public.issue_external_links for each row execute function public.issue_external_links_row_security_stamp();
@@ -420,6 +417,7 @@ create or replace trigger zz_row_security_propagate after insert or update on pu
 create or replace trigger zz_row_security_propagate after insert or update on public.going_plan_rows for each row execute function public.going_plan_rows_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.going_plans for each row execute function public.going_plans_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.going_request_posts for each row execute function public.going_request_posts_row_security_propagate();
+create or replace trigger zz_row_security_propagate after insert or update on public.going_request_sources for each row execute function public.going_request_sources_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.going_requests for each row execute function public.going_requests_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.going_runs for each row execute function public.going_runs_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.handoffs for each row execute function public.handoffs_row_security_propagate();

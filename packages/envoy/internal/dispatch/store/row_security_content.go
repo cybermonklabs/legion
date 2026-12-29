@@ -23,6 +23,29 @@ var ownerlessEventTypes = []string{
 	"references.published", "step.recorded", "user_agent_state.updated",
 }
 
+var judgedEventTypes = []string{
+	"access_group.changed", "architecture.sync_failed", "architecture.synced", "artifact.approved",
+	"artifact.changes_requested", "artifact.created", "artifact.human_edited", "artifact.removed", "artifact.renamed",
+	"artifact.restored", "artifact.version", "ask.anchor_refreshed", "ask.answered", "ask.asked_of", "ask.edited",
+	"ask.follower_added", "ask.follower_removed", "ask.handed_back", "ask.opened", "ask.resolved", "ask.rewrite_failed",
+	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "child.added", "child.removed",
+	"child.status", "comment.anchor_refreshed", "comment.answered", "comment.created", "comment.deleted",
+	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "controller.feed", "decision.kept",
+	"deploy.recorded", "deploy.written", "document.retired", "github_repository.invalidated", "handoff.recorded",
+	"issue.claimed", "issue.closed", "issue.created", "issue.deployed", "issue.eligibility_changed",
+	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released",
+	"issue.role_holders_changed", "issue.stopped", "issue.updated", "merge_bot.group_recorded",
+	"merge_window.stack_lending_changed", "message.accepted", "message.answered", "message.created", "message.deleted",
+	"message.delivery", "message.edited", "message.withdrawn", "plan.recorded", "priority.updated",
+	"project.access_changed", "project.controller_changed", "project.created", "project.updated",
+	"references.published", "result.recorded", "result.retracted", "result.superseded", "role.undelivered",
+	"settings.architecture_source.updated", "settings.project_default_assignee.updated",
+	"settings.repo_project.updated", "settings.spec_source.updated", "step.recorded", "subscription.remove_requested",
+	"subscription.removed", "suggestion.accepted", "suggestion.rejected", "thread.follower_added",
+	"thread.follower_removed", "user_agent_state.updated", "user_state.updated", "user_thread_state.updated",
+	"workflow.report.accepted", "workflow.task.changed", "workflow.wait.acknowledged", "workflow.wait.declared",
+}
+
 var contentRelations = []string{
 	"agent_sessions", "answer_agreements", "architecture_snapshots", "architecture_sources",
 	"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts",
@@ -76,6 +99,24 @@ func searchItemParents() from {
 	}
 }
 
+func claimOf() from {
+	claim := func(field string) string {
+		return "(select claimed.claimed_by ->> '" + field + "' from public.issues claimed where claimed.key = t.item_id and claimed.claimed_by ->> 'kind' = 'session')"
+	}
+	return from{
+		rowOf("agent_sessions", "t.kind = 'issue' and p.project_key is not null and p.id = "+claim("id")),
+		rowOf("projects", "t.kind = 'issue' and p.key = "+claim("project")),
+	}
+}
+
+// GoingRunShapeWithSources is the first shape of a stored run (goingrun.Shape) whose run row names the projects of
+// everything that the run has read, before the run stores what it made from it. Nothing says where the steps, frames and
+// plans of an earlier shape come from, so their keys stay unfinished. No server works on a run of a later shape than its
+// own, so none adds such rows to a run of this shape.
+const GoingRunShapeWithSources = 2
+
+var goingRunRecords = []string{"going_run_steps", "going_run_events", "going_plans"}
+
 func init() {
 	for _, name := range contentRelations {
 		table := RowSecurityClasses[name]
@@ -128,10 +169,9 @@ func init() {
 		RowSecurityClasses[name] = table
 	}
 	runs := RowSecurityClasses["going_runs"]
-	runs.Parents = from{
-		rowOf("issues", "p.key = t.context ->> 'issue' and "+visibleToWriter("p.project_key")),
-		rowOf("projects", "p.key = t.context ->> 'project' and "+visibleToWriter("p.key")),
-	}
+	page := rowOf("projects", "p.key = t.context ->> 'project' and "+visibleToWriter("p.key"))
+	runs.Parents = from{rowOf("issues", "p.key = t.context ->> 'issue' and "+visibleToWriter("p.project_key")), page}
+	runs.Targets = append(runs.Targets, copiedRowOf(page))
 	RowSecurityClasses["going_runs"] = runs
 	requests := RowSecurityClasses["going_requests"]
 	requests.Parents = from{rowOf("projects", "p.key = t.project and "+visibleToWriter("p.key"))}
@@ -160,6 +200,9 @@ func init() {
 			table.Targets = append(table.Targets, parent, secondProjectOf(parent),
 				copiedRowOf(parent), copiedRowOf(secondProjectOf(parent)))
 		}
+		if name == "going_request_sources" {
+			table.Targets = append(table.Targets, copiedRowsOf(claimOf())...)
+		}
 		RowSecurityClasses[name] = table
 	}
 	posts := RowSecurityClasses["going_request_posts"]
@@ -176,6 +219,7 @@ func init() {
 		rowOf("artifact_versions", uuidNamed("artifact_id", "t.recovery ->> 'artifact_id'")+" and "+numberNamed("number", "t.recovery ->> 'version'")),
 		rowOf("artifacts", "p.id::text = t.recovery ->> 'artifact_id'"),
 		rowOf("definitions", uuidNamed("id", "t.recovery ->> 'definition_id'")),
+		rowOf("workflow_run_reports", uuidNamed("id", "t.recovery ->> 'receipt'")),
 		rowOf("issues", "p.key = t.recovery -> 'issue' ->> 'key' or p.key = t.recovery -> 'answer' ->> 'issue'"),
 		rowOf("projects", "p.key = t.recovery -> 'answer' ->> 'project'"),
 	})
@@ -212,13 +256,17 @@ func init() {
 	ask := rowOf("asks", "t.type like 'ask.%' and p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')")
 	event.Parents = append(copiedRowsOf(from{ask}), event.Parents...)
 	event.Targets = append(event.Targets, rowOf("agent_sessions", "t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id')"))
+	event.Targets = append(event.Targets, rowOf("issues", "t.type in ('child.added', 'child.status', 'child.removed') and p.key = t.issue_key"))
+	later := rowOf("check_results", "t.type = 'result.superseded' and "+uuidNamed("id", "t.payload ->> 'result_id'"))
+	earlier := rowOf("check_results", "t.type = 'result.superseded' and "+uuidNamed("id", "t.payload ->> 'supersedes'"))
 	event.Targets = append(event.Targets, copiedRowsOf(from{
+		later, secondProjectOf(later), earlier, secondProjectOf(earlier),
 		rowOf("issues", "t.type in ('result.recorded', 'result.retracted') and p.key = t.payload ->> 'issue'"),
 		secondProjectOf(message),
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
 		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
 	})...)
-	event.EveryProjectWhen = "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "])"
+	event.EveryProjectWhen = "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "]) or t.type <> all (array[" + QuoteLiterals(judgedEventTypes) + "])"
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	contentMigrationRegistry = beforeJoinedStage(RowSecurityClasses)
@@ -352,7 +400,7 @@ func visibleToWriter(column string) string {
 func goingEvidenceSourcePresent(classes RowSecurityList, name string, read *stampSourceCache) string {
 	var sources []string
 	for _, parent := range classes[name].Targets {
-		if !parent.Copy || parent.Second || parent.Table == "going_requests" {
+		if !parent.Copy || parent.Second || !slices.Contains(itemTables, parent.Table) {
 			continue
 		}
 		exists := "exists (select from public." + parent.Table + " p where " + parent.On + ")"
