@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,17 +14,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestTheProbeProjectsHoldTheirCountsForEachReader writes PROBEA and PROBEB through a server built
-// at the head via `loadgen copy -probe-projects -server <url>`, verifies their private visibility,
-// access lists, P95 sizing, PROBEB marker coverage, and per-project counts apart from rec.Kinds,
-// and calls every count query in K4 (copy.json) as both probe-a@probe.invalid and
-// probe-ab@probe.invalid. Each query class has one count the head answers probe-a: copy.json's
+// at the head via `loadgen copy -probe-projects -server <url>`, verifies that the step leaves both
+// public, makes them private with `loadgen copy -probe-visibility private`, verifies their access
+// lists, P95 sizing, PROBEB marker coverage, and per-project counts apart from rec.Kinds, and calls
+// every count query in K4 (copy.json), recorded while both were public, as both
+// probe-a@probe.invalid and probe-ab@probe.invalid. Each query class has one count the head answers probe-a: copy.json's
 // expectation, which leaves PROBEB's rows out, where the head holds the count to its reader
 // (search, the open asks, the references), and probe-ab's count, PROBEB's rows included, where it
 // holds none (the issue listing and the priorities read, sightUntilPrivate routes whose statements
@@ -110,15 +115,14 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 		t.Fatalf("copy.json probe.readers = %+v", diskRec.Probe.Readers)
 	}
 
-	for _, proj := range []string{probeProjectA, probeProjectB} {
-		var vis string
-		if err := database.Pool.QueryRow(ctx, `select visibility from projects where key = $1`, proj).Scan(&vis); err != nil {
-			t.Fatalf("read visibility of %s: %v", proj, err)
-		}
-		if vis != model.ProjectPrivate {
-			t.Errorf("project %s visibility = %q, want %q", proj, vis, model.ProjectPrivate)
-		}
+	requireProbeProjects(t, database, model.ProjectPublic)
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{CheckVisibility: model.ProjectPublic}); err != nil {
+		t.Errorf("a copy whose probe projects were just written is refused as one that holds a private project: %v", err)
 	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{ProbeVisibility: model.ProjectPrivate}); err != nil {
+		t.Fatalf("copyDatabase -probe-visibility private: %v", err)
+	}
+	requireProbeProjects(t, database, model.ProjectPrivate)
 	viewerA, err := access.Resolve(ctx, database.Pool, model.Actor{Kind: "user", ID: probeReaderA, Credential: &model.Credential{Scopes: model.Scopes}})
 	if err != nil {
 		t.Fatalf("access.Resolve(%s): %v", probeReaderA, err)
@@ -329,5 +333,153 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 		"-out", outDir,
 	}); err == nil || !strings.Contains(err.Error(), "-server") {
 		t.Fatalf("parseCopyCLI -probe-projects without -server: err=%v, want refusal naming -server", err)
+	}
+}
+
+func requireProbeProjects(t *testing.T, database *store.Store, visibility string) {
+	t.Helper()
+	const held = `select p.key || ' ' || p.visibility || ' ' || p.owner || ' ' || string_agg(a.principal, ' ' order by a.principal collate "C")
+		from projects p join project_access a on a.project_key = p.key where p.key in ($1, $2) group by p.key order by p.key`
+	rows, err := database.Pool.Query(t.Context(), held, probeProjectA, probeProjectB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		strings.Join([]string{probeProjectA, visibility, probeReaderAB, probeReaderA, probeReaderAB}, " "),
+		strings.Join([]string{probeProjectB, visibility, probeReaderAB, probeReaderAB}, " "),
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the probe projects (key, visibility, owner, access list) are %q, want %q", got, want)
+	}
+}
+
+func TestTheProbeProjectsSwitchBothWaysAndEachWindowsCheckReadsTheSwitch(t *testing.T) {
+	t.Parallel()
+	database, _, _ := newProbeServer(t)
+	ctx := t.Context()
+	target := newStoreTestCopyTarget(t, database)
+	for _, visibility := range []string{model.ProjectPublic, model.ProjectPublic, model.ProjectPrivate, model.ProjectPrivate, model.ProjectPublic} {
+		var printed strings.Builder
+		if err := switchProbeProjects(ctx, database.Pool, visibility, log.New(&printed, "", 0)); err != nil {
+			t.Fatalf("switch to %s: %v", visibility, err)
+		}
+		if want := "PROBEA is " + visibility + ", PROBEB is " + visibility + "\n"; printed.String() != want {
+			t.Errorf("the switch to %s printed %q, want %q", visibility, &printed, want)
+		}
+		requireProbeProjects(t, database, visibility)
+		for _, want := range model.ProjectVisibilities {
+			_, err := copyDatabase(ctx, target, copyOptions{CheckVisibility: want})
+			if want == visibility {
+				if err != nil {
+					t.Errorf("with both probe projects %s, -check-visibility %s refused: %v", visibility, want, err)
+				}
+				continue
+			}
+			if err == nil || !strings.Contains(err.Error(), "PROBEA, PROBEB") || !strings.Contains(err.Error(), "-probe-visibility "+want) {
+				t.Errorf("with both probe projects %s, -check-visibility %s answered %v, want a refusal naming both and the switch", visibility, want, err)
+			}
+		}
+	}
+}
+
+func TestACopyThatHoldsAnotherPrivateProjectOrALimitedMemberIsRefused(t *testing.T) {
+	t.Parallel()
+	database, _, _ := newProbeServer(t)
+	ctx := t.Context()
+	target := newStoreTestCopyTarget(t, database)
+	exec := func(stmt string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, stmt, args...); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	check := func() error {
+		_, err := copyDatabase(ctx, target, copyOptions{CheckVisibility: model.ProjectPublic})
+		return err
+	}
+	exec(`insert into projects (key, name, default_assignee, visibility) values ('THIRD', 'Third', 'alice', 'private'), ('OPEN', 'Open', 'alice', 'public')`)
+	if _, err := copyDatabase(ctx, target, copyOptions{ProbeVisibility: model.ProjectPublic}); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(); err == nil || !strings.Contains(err.Error(), "private projects: THIRD") || strings.Contains(err.Error(), "OPEN") {
+		t.Errorf("a copy whose one private project is THIRD answered %v, want a refusal naming THIRD alone", err)
+	}
+	exec(`update projects set visibility = 'public' where key = 'THIRD'`)
+	if err := check(); err != nil {
+		t.Errorf("a copy with no private project and no limited member is refused: %v", err)
+	}
+	if _, err := copyDatabase(ctx, target, copyOptions{ProbeVisibility: model.ProjectPrivate}); err != nil {
+		t.Fatal(err)
+	}
+	var others []string
+	if err := database.Pool.QueryRow(ctx, `select array_agg(key || ' ' || visibility order by key) from projects where key in ('THIRD', 'OPEN')`).Scan(&others); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(others, []string{"OPEN public", "THIRD public"}) {
+		t.Errorf("the switch of the probe projects left the others %v, want both public", others)
+	}
+	if _, err := copyDatabase(ctx, target, copyOptions{ProbeVisibility: model.ProjectPublic}); err != nil {
+		t.Fatal(err)
+	}
+	exec(`insert into people (email, member_kind) values ('outside@example.com', $1)`, string(model.MemberRestricted))
+	if err := check(); err == nil || !strings.Contains(err.Error(), "limited members: 1") || strings.Contains(err.Error(), "outside@example.com") {
+		t.Errorf("a copy with one limited member answered %v, want a refusal that counts and does not name the member", err)
+	}
+}
+
+func TestACopyThatLacksAProbeProjectIsNotSwitched(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('PROBEA', 'Probe Project A', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	target := newStoreTestCopyTarget(t, database)
+	for name, opts := range map[string]copyOptions{"-probe-visibility": {ProbeVisibility: model.ProjectPrivate}, "-check-visibility": {CheckVisibility: model.ProjectPrivate}} {
+		if _, err := copyDatabase(ctx, target, opts); err == nil || !strings.Contains(err.Error(), "PROBEB") {
+			t.Errorf("%s private on a copy with no PROBEB answered %v, want a refusal naming it", name, err)
+		}
+	}
+	var visibility string
+	if err := database.Pool.QueryRow(ctx, `select visibility from projects where key = 'PROBEA'`).Scan(&visibility); err != nil {
+		t.Fatal(err)
+	}
+	if visibility != model.ProjectPublic {
+		t.Errorf("the refused switch left PROBEA %s, want it unchanged, public", visibility)
+	}
+}
+
+func TestTheVisibilityModesOfCopyTakePrivateOrPublicAlone(t *testing.T) {
+	t.Parallel()
+	dsnPath := filepath.Join(t.TempDir(), "dsn")
+	if err := os.WriteFile(dsnPath, []byte("postgres://user@10.9.8.7:5432/dispatch?sslmode=disable\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range [][]string{
+		{"-target", "incluster", "-namespace", "loadtest-ns"},
+		{"-target", "cloudsql", "-instance", "scratch-1", "-instance-prefix", "scratch-", "-prod-address", "10.0.0.1"},
+	} {
+		parse := func(args ...string) (copyOptions, error) {
+			_, opts, err := parseCopyCLI(slices.Concat([]string{"-dsn-file", dsnPath}, kind, args))
+			return opts, err
+		}
+		if opts, err := parse("-probe-visibility", "private"); err != nil || opts.ProbeVisibility != model.ProjectPrivate {
+			t.Errorf("%v -probe-visibility private gave %+v, %v", kind, opts, err)
+		}
+		if opts, err := parse("-check-visibility", "public"); err != nil || opts.CheckVisibility != model.ProjectPublic {
+			t.Errorf("%v -check-visibility public gave %+v, %v", kind, opts, err)
+		}
+		for _, flag := range []string{"-probe-visibility", "-check-visibility"} {
+			if _, err := parse(flag, "hidden"); err == nil || !strings.Contains(err.Error(), flag+" \"hidden\" is neither private nor public") {
+				t.Errorf("%v %s hidden answered %v, want a refusal naming the two values", kind, flag, err)
+			}
+		}
+		if _, err := parse("-probe-visibility", "private", "-check-visibility", "private"); err == nil || !strings.Contains(err.Error(), "pass at most one of") {
+			t.Errorf("%v with both visibility modes answered %v, want a refusal", kind, err)
+		}
 	}
 }

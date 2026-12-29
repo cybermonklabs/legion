@@ -49,6 +49,8 @@ CLUSTER_TEST_PARTS = [
     "replay-mix-schedule-refusals",
     "replay-mix-scheduled",
     "replay-mix-pod",
+    "probe-visibility",
+    "replay-mix-visibility",
     "replay-mix-fault-delay",
     "replay-mix-fault-plant",
     "replay-mix-kill",
