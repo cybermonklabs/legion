@@ -95,8 +95,11 @@ launch() { launch_dispatch "$LOGS/dispatch.log" false '' "$BIN/envoy-dispatch" d
 case_migrate_step() (
   rig migrate-step
   printf '2\n' >"$ROOT/help-exit"
-  write_fixture_record "$BIN/envoy-dispatch" '{"migrate", migrateCommand},'
-  jq -e '.migrate_step == true' "$BIN/envoy-dispatch.json" >/dev/null || fail 'writer did not record migrate_step=true'
+  local row
+  for row in '{"migrate", migrateCommand},' '{name: "migrate", run: migrateCommand},'; do
+    write_fixture_record "$BIN/envoy-dispatch" "$row"
+    jq -e '.migrate_step == true' "$BIN/envoy-dispatch.json" >/dev/null || fail "writer did not record migrate_step=true for $row"
+  done
   launch
   expect_trace $'migrate\nlaunch\nreadyz\nreadyz\nreadyz\nhealthz\nhealthz'
   grep -qxF 'declare -x DISPATCH_MIGRATE_STEP="on"' "$ROOT/launch.env" || fail 'serving did not set step-on'
