@@ -1,5 +1,0 @@
-kind: Fixed
-body: Dispatch sends an issue's claimant, a thread's authors and an ask's followers their copy of a comment that mentions a role nobody holds. Before, a mention kept for the role's next holder counted as if it had reached each of them, and none was shown the comment. A session that claims the role later may be shown the comment twice.
-time: 2026-12-27T16:30:00Z
-custom:
-  Issue: INFRA-9372

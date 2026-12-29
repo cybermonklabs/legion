@@ -94,8 +94,8 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			continue
 		}
 		recorded := records[fact.Key]
-		if w.taskIssues != nil && recorded != nil && recorded.Parent != nil && *recorded.Parent == fact.Parent &&
-			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
+		if w.taskIssues != nil && recorded != nil && recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) &&
+			(recorded.Parent != nil && *recorded.Parent == fact.Parent || recorded.StoppedBy != "" && claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			settled, err := w.recoverListedTaskChildTodo(ctx, fact)
 			if err != nil {
@@ -392,7 +392,7 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 }
 
 func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
-	if recorded.StoppedBy == "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+	if recorded.StoppedBy == "" {
 		return nil, nil
 	}
 	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)

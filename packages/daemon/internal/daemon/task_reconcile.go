@@ -1006,7 +1006,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		life := *event.Lifecycle
 		switch {
 		case life.Change.Resumed || life.Change.OwnTodo:
-			if !took {
+			if !took && !held {
 				continue
 			}
 			q.work.log.Info("issue worker: a move to todo the worker missed resumes at its own event the stop this read took", "issue", snapshot.Issue,
@@ -1102,8 +1102,12 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		return false, err
 	}
 	if fact.TaskRootHistory == nil && (fact.Parent != "" || stop && snapshot.Parent != nil) {
-		if fact.TaskRootHistory, _, err = q.historyAcrossParentEdit(ctx, fact.Key, fact.Seq); err != nil {
+		var closed bool
+		if fact.TaskRootHistory, closed, err = q.historyAcrossParentEdit(ctx, fact.Key, fact.Seq); err != nil {
 			return false, err
+		}
+		if closed && !stop {
+			return false, nil
 		}
 	}
 	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
@@ -1345,9 +1349,11 @@ func (q *taskIssueQueue) sessionResumesOwnStop(ctx context.Context, snapshot dis
 	}
 	return store.ReadOnly(ctx, q.work.pool, "read the stop a session's todo may clear", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		issue, err := q.work.records.Issue(ctx, tx, snapshot.Issue)
-		if err != nil || issue == nil ||
-			claim.IsTreeRoot(issue.Key, issue.Tree) && claim.KeyOfProject(snapshot.Project, snapshot.Parent.Issue) {
+		if err != nil || issue == nil {
 			return false, err
+		}
+		if claim.IsTreeRoot(issue.Key, issue.Tree) && claim.KeyOfProject(snapshot.Project, snapshot.Parent.Issue) {
+			return false, nil
 		}
 		by, actor, err := q.work.records.IssueStop(ctx, tx, snapshot.Issue)
 		return by == snapshot.Issue && actor == change.Actor, err
