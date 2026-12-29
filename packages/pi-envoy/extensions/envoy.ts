@@ -3859,7 +3859,6 @@ function* acceptPersonTurn(
           outcome.accepted = result;
           if (result === undefined) {
             claim.releaseReservation();
-            owner.heldInputs.set(claim, held);
             outcome.input = undefined;
           } else if (outcome.input !== undefined && relayOpen(owner)) {
             outcome.input.isShell = commandKind(result.turn.body) === "shell";
