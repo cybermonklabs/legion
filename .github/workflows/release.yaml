@@ -473,8 +473,12 @@ jobs:
         run: rm -f ./*.tgz && bun pm pack
         working-directory: plugins/claude-code-cipher
 
-      - name: Check the packed tarball names the publishing repository
-        run: .github/scripts/release-check-packed-repository.sh plugins/claude-code-cipher
+      - name: Check the packed tarball
+        env:
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_code_cipher.version }}
+        run: |
+          .github/scripts/release-check-packed-repository.sh plugins/claude-code-cipher
+          tar -xzOf plugins/claude-code-cipher/*.tgz package/.claude-plugin/plugin.json | jq -e --arg v "$VERSION" '.version == $v'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -515,8 +519,12 @@ jobs:
         run: rm -f ./*.tgz && bun pm pack
         working-directory: plugins/codex-cipher
 
-      - name: Check the packed tarball names the publishing repository
-        run: .github/scripts/release-check-packed-repository.sh plugins/codex-cipher
+      - name: Check the packed tarball
+        env:
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_cipher.version }}
+        run: |
+          .github/scripts/release-check-packed-repository.sh plugins/codex-cipher
+          tar -xzOf plugins/codex-cipher/*.tgz package/.codex-plugin/plugin.json | jq -e --arg v "$VERSION" '.version == $v'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
