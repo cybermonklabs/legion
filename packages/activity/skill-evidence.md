@@ -35,19 +35,17 @@ A nested path such as `/example/skills/maple-tools/outline/SKILL.md` can belong 
 Historical qualified reads from cache layouts such as `/example/market___maple-tools___v1/skills/outline/SKILL.md` stay Unknown even when the result body was captured in full.
 A missing, mismatched or later quoted header leaves the canonical URI attempt Unknown.
 The `:raw` selector suppresses the native file header, and a resource at the same URI can also return text without a header.
+A resource whose text starts with a matching file header can look like a standalone file read in the capture.
 A matching non-guide header such as `/example/skills/maple-tools/references` identifies the `skill://maple-tools/references` request as a companion and emits no guide row.
 Line selections such as `:1-20` leave a partial read and are stripped from a reported local file path.
 
 `read` accepts semicolon lists and recorded comma or whitespace lists.
 A comma between line ranges stays part of the selector.
-An inferred list can report attempts in request order, and its members stay Unknown without a matching path-list notice.
-With a matching notice, a local file header must name the entire requested path, including spaces.
-Native URI receipts follow operand order, including companion and deeper URI slots that produce no guide rows.
-Confirmation needs all ordered native receipts or an exact named error that anchors the preceding receipts.
-A mismatched companion or error leaves the affected sequence unproved.
-Two qualified requests can load guides with the same leaf name when each ordered header identifies its own namespace.
-A single header for `skill://catalog/links/document;skill://outline` leaves `outline` Unknown.
-Two ordered headers can establish the guide read when the companion resolves to the same file and each operand has its own receipt.
+The path-list notice can establish the requested operands and their order, including local paths with spaces.
+The stored text joins the members' output with blank lines and has no record of which member produced each line.
+An earlier file or resource can contain a quoted guide header, companion header or exact file error.
+Activity reports plausible guide attempts in order and leaves a whole bundle Unknown with `bundle-result-unattributed`.
+An unrelated offer stays Unknown unless a separate read establishes that a guide loaded.
 
 The shell grammar accepts a single invocation such as `cat -- a/{x,y}/SKILL.md a/README.md`.
 It also accepts a single `cd /absolute/path &&` prefix, as recorded by the shell command tool.

@@ -49,11 +49,11 @@ const catCall = {
   resultKind: "output",
 } as const;
 
-const verifiedReadCall = (requested: string[], loaded: readonly string[]): SkillToolCall => ({
+const verifiedReadCall = (requested: readonly string[]): SkillToolCall => ({
   ...catCall,
   tool: "read",
   command: JSON.stringify({ path: requested.join(";") }),
-  members: { listHash: listed(...requested), loaded, failed: [] },
+  listHash: listed(...requested),
 });
 
 type ReadTuple = readonly [
@@ -65,6 +65,25 @@ type ReadTuple = readonly [
 
 const readTuples = (reads: readonly SkillLoad[]): readonly ReadTuple[] =>
   reads.map(({ name, method, state, reason }) => [name, method, state, reason]);
+
+test("a guide header quoted in another bundle member proves neither the read nor an unmatched offer", () => {
+  const requested = ["notes.txt:raw", "skill://maple-tools/zephyr"];
+  const call = {
+    ...verifiedReadCall(requested),
+    members: {
+      listHash: listed(...requested),
+      loaded: ["Skill file: /fixture/maple-tools/skills/zephyr/SKILL.md"],
+      failed: [],
+    },
+  };
+  const reads = parseSkillLoads(call);
+  expect(readTuples(reads)).toEqual([
+    ["maple-tools/zephyr", "skill-uri", "unknown", "bundle-result-unattributed"],
+  ]);
+  expect(unmatchedSkillOffers(["unrelated-example"], reads)).toEqual([
+    { name: "unrelated-example", state: "unknown" },
+  ]);
+});
 
 test.each([
   ["missing", { resultAt: null, resultKind: null }],
@@ -252,162 +271,28 @@ test("a file error contradicts success for an entire shell bundle", () => {
   ).toEqual(["unknown", "unknown"]);
 });
 
-test("attributes a mixed native read list to its own result headers and failure lines", () => {
-  const call = {
-    ...catCall,
-    tool: "read",
-    command: '{"path":"skill://a; skill://b; skill://c"}',
-    resultKind: "output" as const,
-    members: {
-      listHash: listed("skill://a", "skill://b", "skill://c"),
-      loaded: ["Skill file: /skills/a/SKILL.md", "Could not read skill://b"],
-      failed: ["skill://b"],
-    },
-  };
-  expect(parseSkillLoads(call).map(({ name, state }) => [name, state])).toEqual([
-    ["a", "loaded"],
-    ["b", "failed"],
-    ["c", "unknown"],
-  ]);
-});
-
-test.each([
-  [
-    ["skill://orchard-tools/atlas", "skill://watering"],
-    ["/guides/wrong/SKILL.md", "/guides/watering/SKILL.md"],
-    ["orchard-tools/atlas", "watering"],
-  ],
-  [
-    ["skill://orchard-tools/atlas", "skill://atlas"],
-    ["/guides/atlas/SKILL.md", "/guides/orchard-tools/skills/atlas/SKILL.md"],
-    ["orchard-tools/atlas", "atlas"],
-  ],
-  [
-    ["skill://orchard-tools/atlas", "skill://meadow-kit/atlas"],
-    ["/guides/orchard-tools/atlas/SKILL.md", "/guides/meadow-kit/atlas/SKILL.md"],
-    ["orchard-tools/atlas", "meadow-kit/atlas"],
-  ],
-] as const)(
-  "keeps unattributed guides Unknown in a verified list %#",
-  (requested, reported, names) => {
-    const call = verifiedReadCall(
-      [...requested],
-      reported.map((file) => `Skill file: ${file}`)
-    );
-    expect(readTuples(parseSkillLoads(call))).toEqual(
-      names.map((name) => [name, "skill-uri", "unknown", "bundle-result-unattributed"])
-    );
-  }
-);
-
-test.each([
-  ["aligned", "skill://orchard-tools/atlas", "loaded", null, "failed", "tool-error"],
-  [
-    "mismatched",
-    "skill://meadow-kit/atlas",
-    "unknown",
-    "bundle-result-unattributed",
-    "unknown",
-    "bundle-result-unattributed",
-  ],
-] as const)(
-  "anchors earlier slots with a named failure when %s",
-  (_case, failed, state, reason, failureState, failureReason) => {
-    const call = verifiedReadCall(
-      ["skill://atlas", "skill://orchard-tools/atlas", "skill://watering"],
-      ["Skill file: /guides/atlas/SKILL.md", `Could not read ${failed}`]
-    );
-    expect(readTuples(parseSkillLoads(call))).toEqual([
-      ["atlas", "skill-uri", state, reason],
-      ["orchard-tools/atlas", "skill-uri", failureState, failureReason],
-      ["watering", "skill-uri", "unknown", "bundle-result-unattributed"],
-    ]);
-  }
-);
-
-test.each([false, true])(
-  "attributes a matching companion in either order (reversed %s)",
-  (reverse) => {
-    const requested = ["skill://hollow-tools/spindle", "skill://garden-tools/spindle"];
-    const headers = [
-      "Skill file: /guides/hollow-tools/spindle",
-      "Skill file: /guides/garden-tools/skills/spindle/SKILL.md",
-    ];
-    if (reverse) {
-      requested.reverse();
-      headers.reverse();
-    }
-    const reads = parseSkillLoads(verifiedReadCall(requested, headers));
-    expect(readTuples(reads)).toEqual([["garden-tools/spindle", "skill-uri", "loaded", null]]);
-    expect(unmatchedSkillOffers(["unrelated-example"], reads)).toEqual([
-      { name: "unrelated-example", state: "not_observed" },
-    ]);
-  }
-);
-
-test.each([
-  [
-    "mismatched companion",
-    [
-      "Skill file: /guides/hazel-tools/spindle",
-      "Skill file: /guides/garden-tools/skills/spindle/SKILL.md",
-    ],
-  ],
-  [
-    "wrong order",
-    [
-      "Skill file: /guides/garden-tools/skills/spindle/SKILL.md",
-      "Skill file: /guides/hollow-tools/spindle",
-    ],
-  ],
-  ["missing guide", ["Skill file: /guides/hollow-tools/spindle"]],
-  [
-    "wrong guide namespace",
-    [
-      "Skill file: /guides/hollow-tools/spindle",
-      "Skill file: /guides/hazel-tools/skills/spindle/SKILL.md",
-    ],
-  ],
-] as const)("keeps a companion and neighboring guide unproved with %s", (_case, headers) => {
-  const requested = ["skill://hollow-tools/spindle", "skill://garden-tools/spindle"];
-  const reads = parseSkillLoads(verifiedReadCall(requested, headers));
+test("a verified native bundle preserves attempt order even with a tool error", () => {
+  const call = verifiedReadCall(["skill://a", "skill://b", "skill://c"]);
+  const reads = parseSkillLoads({ ...call, is_error: true });
   expect(readTuples(reads)).toEqual([
-    ["hollow-tools/spindle", "skill-uri", "unknown", "bundle-result-unattributed"],
-    ["garden-tools/spindle", "skill-uri", "unknown", "bundle-result-unattributed"],
-  ]);
-  expect(unmatchedSkillOffers(["unrelated-example"], reads)).toEqual([
-    { name: "unrelated-example", state: "unknown" },
+    ["a", "skill-uri", "unknown", "bundle-result-unattributed"],
+    ["b", "skill-uri", "unknown", "bundle-result-unattributed"],
+    ["c", "skill-uri", "unknown", "bundle-result-unattributed"],
   ]);
 });
 
-test("an aligned companion receipt leaves a second same-leaf operand unresolved", () => {
-  const requested = [
-    "skill://hollow-tools/spindle",
-    "skill://fir-tools/reference/spindle",
-    "skill://garden-tools/spindle",
-  ];
-  const call = verifiedReadCall(requested, [
-    "Skill file: /guides/hollow-tools/spindle",
-    "Skill file: /other/skills/spindle/SKILL.md",
-    "Skill file: /guides/garden-tools/skills/spindle/SKILL.md",
+test("keeps a plausible companion, a bare guide and qualified guides in request order", () => {
+  const call = verifiedReadCall([
+    "skill://orchard-tools/atlas",
+    "skill://atlas",
+    "skill://fir-tools/reference/atlas",
+    "skill://meadow-kit/atlas/SKILL.md",
   ]);
-  expect(readTuples(parseSkillLoads(call))).toEqual([
-    ["hollow-tools/spindle", "skill-uri", "unknown", "bundle-result-unattributed"],
-    ["garden-tools/spindle", "skill-uri", "unknown", "bundle-result-unattributed"],
-  ]);
-});
-
-test("a nested SKILL.md result leaves its qualified slot unresolved", () => {
-  const call = verifiedReadCall(
-    ["skill://hollow-tools/spindle/SKILL.md", "skill://garden-tools/spindle"],
-    [
-      "Skill file: /guides/hollow-tools/spindle/SKILL.md",
-      "Skill file: /guides/garden-tools/skills/spindle/SKILL.md",
-    ]
-  );
-  expect(readTuples(parseSkillLoads(call))).toEqual([
-    ["hollow-tools/spindle", "skill-uri", "unknown", "bundle-result-unattributed"],
-    ["garden-tools/spindle", "skill-uri", "unknown", "bundle-result-unattributed"],
+  const reads = parseSkillLoads(call);
+  expect(readTuples(reads)).toEqual([
+    ["orchard-tools/atlas", "skill-uri", "unknown", "bundle-result-unattributed"],
+    ["atlas", "skill-uri", "unknown", "bundle-result-unattributed"],
+    ["meadow-kit/atlas", "skill-uri", "unknown", "bundle-result-unattributed"],
   ]);
 });
 
@@ -416,13 +301,10 @@ test.each([
   ["full only", ["hollow-tools/reference/spindle/SKILL.md"]],
   ["both spellings", ["hollow-tools/reference/spindle/SKILL.md", "hollow-tools/reference/spindle"]],
 ] as const)("does not admit a deeper path with %s offered", (_case, offered) => {
-  const call = verifiedReadCall(
-    ["skill://hollow-tools/reference/spindle/SKILL.md", "skill://garden-tools/spindle"],
-    [
-      "Skill file: /guides/spindle/SKILL.md",
-      "Skill file: /guides/garden-tools/skills/spindle/SKILL.md",
-    ]
-  );
+  const call = verifiedReadCall([
+    "skill://hollow-tools/reference/spindle/SKILL.md",
+    "skill://garden-tools/spindle",
+  ]);
   const reads = parseSkillLoads(call);
   expect(readTuples(reads)).toEqual([
     ["garden-tools/spindle", "skill-uri", "unknown", "bundle-result-unattributed"],
@@ -433,66 +315,21 @@ test.each([
 });
 
 test.each([
-  ["aligned companion", "Skill file: /guides/hollow-tools/reference/spindle", "loaded", null],
-  [
-    "mismatched companion",
-    "Skill file: /guides/hazel-tools/reference/spindle",
-    "unknown",
-    "bundle-result-unattributed",
-  ],
-  [
-    "aligned failure",
-    "Could not read skill://hollow-tools/reference/spindle/SKILL.md",
-    "loaded",
-    null,
-  ],
-  [
-    "mismatched failure",
-    "Could not read skill://hollow-tools/reference/spindle",
-    "unknown",
-    "bundle-result-unattributed",
-  ],
-  [
-    "guide-shaped header",
-    "Skill file: /guides/hollow-tools/reference/spindle/SKILL.md",
-    "unknown",
-    "bundle-result-unattributed",
-  ],
-] as const)("checks a deeper companion slot with %s", (_case, header, state, reason) => {
-  const companion = "skill://hollow-tools/reference/spindle/SKILL.md";
-  const guide = "skill://garden-tools/spindle";
-  const guideHeader = "Skill file: /guides/garden-tools/skills/spindle/SKILL.md";
-  for (const call of [
-    verifiedReadCall([companion, guide], [header, guideHeader]),
-    verifiedReadCall([guide, companion], [guideHeader, header]),
-  ]) {
-    expect(readTuples(parseSkillLoads(call))).toEqual([
-      ["garden-tools/spindle", "skill-uri", state, reason],
-    ]);
-  }
-});
-
-test("a deep name without the filename cannot release its guide-shaped slot", () => {
-  const call = verifiedReadCall(
-    ["skill://hollow-tools/reference/spindle", "skill://garden-tools/spindle"],
-    [
-      "Skill file: /guides/spindle/SKILL.md",
-      "Skill file: /guides/garden-tools/skills/spindle/SKILL.md",
-    ]
-  );
+  "skill://hollow-tools/reference/spindle",
+  "skill://hollow-tools/reference/spindle/SKILL.md",
+  "skill://other/references%2F./review/%53KILL.md",
+])("keeps only the plausible guide in a verified list alongside %s", (companion) => {
+  const call = verifiedReadCall([companion, "skill://garden-tools/spindle"]);
   expect(readTuples(parseSkillLoads(call))).toEqual([
     ["garden-tools/spindle", "skill-uri", "unknown", "bundle-result-unattributed"],
   ]);
 });
 
 test("a doubled filename keeps its slot and cannot emit an attempt", () => {
-  const call = verifiedReadCall(
-    ["skill://hollow-tools/spindle/SKILL.md/SKILL.md", "skill://garden-tools/SKILL.md"],
-    [
-      "Skill file: /guides/hollow-tools/spindle/SKILL.md",
-      "Skill file: /guides/garden-tools/SKILL.md",
-    ]
-  );
+  const call = verifiedReadCall([
+    "skill://hollow-tools/spindle/SKILL.md/SKILL.md",
+    "skill://garden-tools/SKILL.md",
+  ]);
   expect(readTuples(parseSkillLoads(call))).toEqual([
     ["garden-tools", "skill-uri", "unknown", "bundle-result-unattributed"],
   ]);
@@ -511,16 +348,11 @@ test.each(["skill://SKILL.md", "skill://SKILL.md/SKILL.md"])(
   }
 );
 
-test.each([
-  ["link only", [], "unknown", "bundle-result-unattributed"],
-  ["link and main", ["Skill file: /guides/other/references/review/SKILL.md"], "loaded", null],
-] as const)("preserves the historical native receipt for %s", (_case, main, state, reason) => {
-  const requested = ["skill://other/links/document", "skill://review"];
-  const call = verifiedReadCall(requested, [
-    "Skill file: /guides/other/references/review/SKILL.md",
-    ...main,
+test("a deep link and a bare guide remain distinct in a verified list", () => {
+  const call = verifiedReadCall(["skill://other/links/document", "skill://review"]);
+  expect(readTuples(parseSkillLoads(call))).toEqual([
+    ["review", "skill-uri", "unknown", "bundle-result-unattributed"],
   ]);
-  expect(readTuples(parseSkillLoads(call))).toEqual([["review", "skill-uri", state, reason]]);
 });
 
 test("keeps all candidates in a list with mixed delimiters", () => {
@@ -572,53 +404,14 @@ test("keeps both attempts in an unverified semicolon list", () => {
   ]);
 });
 
-test("keeps repeated URI operands in verified result attribution", () => {
+test("keeps repeated URI operands in a verified list", () => {
   const requested = ["skill://pi-envoy/canopy", "skill://pi-envoy/canopy"];
-  const call = verifiedReadCall(requested, [
-    "Skill file: /guides/pi-envoy/skills/canopy/SKILL.md",
-    "Skill file: /guides/pi-envoy/skills/canopy/SKILL.md",
-  ]);
+  const call = verifiedReadCall(requested);
   expect(readTuples(parseSkillLoads(call))).toEqual([
-    ["pi-envoy/canopy", "skill-uri", "loaded", null],
-    ["pi-envoy/canopy", "skill-uri", "loaded", null],
+    ["pi-envoy/canopy", "skill-uri", "unknown", "bundle-result-unattributed"],
+    ["pi-envoy/canopy", "skill-uri", "unknown", "bundle-result-unattributed"],
   ]);
 });
-
-test.each([
-  [
-    "aligned",
-    [
-      "Skill file: /guides/orchard-tools/skills/atlas/SKILL.md",
-      "Skill file: /guides/meadow-kit/dist/skills/atlas/SKILL.md",
-    ],
-    "loaded",
-    null,
-  ],
-  [
-    "swapped",
-    [
-      "Skill file: /guides/meadow-kit/dist/skills/atlas/SKILL.md",
-      "Skill file: /guides/orchard-tools/skills/atlas/SKILL.md",
-    ],
-    "unknown",
-    "bundle-result-unattributed",
-  ],
-  [
-    "missing the last receipt",
-    ["Skill file: /guides/orchard-tools/skills/atlas/SKILL.md"],
-    "unknown",
-    "bundle-result-unattributed",
-  ],
-] as const)(
-  "attributes distinct same-leaf URIs with %s receipts",
-  (_case, headers, state, reason) => {
-    const requested = ["skill://orchard-tools/atlas", "skill://meadow-kit/atlas/SKILL.md"];
-    expect(readTuples(parseSkillLoads(verifiedReadCall(requested, headers)))).toEqual([
-      ["orchard-tools/atlas", "skill-uri", state, reason],
-      ["meadow-kit/atlas", "skill-uri", state, reason],
-    ]);
-  }
-);
 
 test("keeps a bare URI and a local guide with the same display name", () => {
   const call = {
@@ -660,13 +453,10 @@ test.each([
   ]);
 });
 
-test("an unresolved suffix in a verified list keeps neighboring native proof Unknown", () => {
+test("keeps the canonical stem and matches both offered spellings in a verified list", () => {
   const requested = ["skill://hollow-tools/spindle/SKILL.md", "skill://pi-envoy/watering"];
   const offered = ["hollow-tools/spindle", "hollow-tools/spindle/SKILL.md", "unrelated-example"];
-  const call = verifiedReadCall(requested, [
-    "Skill file: /guides/spindle/SKILL.md",
-    "Skill file: /guides/pi-envoy/skills/watering/SKILL.md",
-  ]);
+  const call = verifiedReadCall(requested);
   const reads = parseSkillLoads(call);
   expect(readTuples(reads)).toEqual([
     ["hollow-tools/spindle", "skill-uri", "unknown", "bundle-result-unattributed"],
@@ -674,23 +464,6 @@ test("an unresolved suffix in a verified list keeps neighboring native proof Unk
   ]);
   expect(unmatchedSkillOffers(offered, reads)).toEqual([
     { name: "unrelated-example", state: "unknown" },
-  ]);
-});
-
-test("a verified native receipt loads the stem when both spellings are offered", () => {
-  const requested = ["skill://pi-envoy/canopy/SKILL.md", "skill://pi-envoy/watering"];
-  const offered = ["pi-envoy/canopy", "pi-envoy/canopy/SKILL.md", "unrelated-example"];
-  const call = verifiedReadCall(requested, [
-    "Skill file: /guides/pi-envoy/skills/canopy/SKILL.md",
-    "Skill file: /guides/pi-envoy/dist/skills/watering/SKILL.md",
-  ]);
-  const reads = parseSkillLoads(call);
-  expect(readTuples(reads)).toEqual([
-    ["pi-envoy/canopy", "skill-uri", "loaded", null],
-    ["pi-envoy/watering", "skill-uri", "loaded", null],
-  ]);
-  expect(unmatchedSkillOffers(offered, reads)).toEqual([
-    { name: "unrelated-example", state: "not_observed" },
   ]);
 });
 
@@ -777,76 +550,50 @@ test.each([", ", "\n", " "])("reads local path lists with delimiter %j", (delimi
     ...catCall,
     tool: "read",
     command: JSON.stringify({ path }),
-    members: {
-      listHash: listed("skills/alpha/SKILL.md:1-2,5-6", "skills/beta/SKILL.md"),
-      loaded: ["skills/alpha/SKILL.md", "skills/beta/SKILL.md"],
-      failed: [],
-    },
+    listHash: listed("skills/alpha/SKILL.md:1-2,5-6", "skills/beta/SKILL.md"),
   };
   expect(parseSkillLoads(call).map(({ name, state, reason }) => [name, state, reason])).toEqual([
     ["alpha", "unknown", "partial-read"],
-    ["beta", "loaded", null],
+    ["beta", "unknown", "bundle-result-unattributed"],
   ]);
 });
 
-test.each([
-  ["repo with spaces/skills/a/SKILL.md", { state: "loaded", reason: null }],
-  ["spaces/skills/a/SKILL.md", { state: "unknown", reason: "bundle-result-unattributed" }],
-] as const)("requires the full local path when the list returns %s", (header, expected) => {
-  const requested = ["repo with spaces/skills/a/SKILL.md", "skills/b/SKILL.md"];
-  const call = verifiedReadCall(requested, [header, "skills/b/SKILL.md"]);
+test("preserves the full requested local paths in a verified list", () => {
+  const call = verifiedReadCall(["repo with spaces/skills/a/SKILL.md", "skills/b/SKILL.md"]);
   expect(parseSkillLoads(call)).toEqual([
-    { name: "a", method: "file-path", file: "repo with spaces/skills/a/SKILL.md", ...expected },
-    { name: "b", method: "file-path", file: "skills/b/SKILL.md", state: "loaded", reason: null },
-  ]);
-});
-
-test("conflicting evidence for one guide stays unknown", () => {
-  const call = {
-    ...catCall,
-    tool: "read",
-    command: '{"path":"skill://a;skill://b"}',
-    members: {
-      listHash: listed("skill://a", "skill://b"),
-      loaded: ["Skill file: /skills/a/SKILL.md", "Skill file: /skills/b/SKILL.md"],
-      failed: ["skill://a"],
+    {
+      name: "a",
+      method: "file-path",
+      file: "repo with spaces/skills/a/SKILL.md",
+      state: "unknown",
+      reason: "bundle-result-unattributed",
     },
-  };
-  expect(parseSkillLoads(call).map(({ name, state }) => [name, state])).toEqual([
-    ["a", "unknown"],
-    ["b", "loaded"],
-  ]);
-});
-
-test("a member header cannot certify success when the outer result is missing", () => {
-  const call = {
-    ...catCall,
-    tool: "read",
-    command: '{"path":"skill://a;skill://b"}',
-    is_error: null,
-    members: {
-      listHash: listed("skill://a", "skill://b"),
-      loaded: ["Skill file: /skills/a/SKILL.md"],
-      failed: [],
+    {
+      name: "b",
+      method: "file-path",
+      file: "skills/b/SKILL.md",
+      state: "unknown",
+      reason: "bundle-result-unattributed",
     },
-  };
-  expect(parseSkillLoads(call).map(({ state }) => state)).toEqual(["unknown", "unknown"]);
+  ]);
 });
 
 test.each([
+  ["missing completion", { ended_at: null }, "completion-missing"],
+  ["missing result flag", { is_error: null }, "result-missing"],
   ["missing", { resultKind: null }, "result-missing"],
   ["undated", { resultAt: null }, "result-missing"],
   ["truncated", { resultKind: "truncated" }, "partial-read"],
-] as const)("complete bundle headers cannot certify a %s receipt", (_case, receipt, reason) => {
-  const call = verifiedReadCall(
-    ["skill://a", "skill://b"],
-    ["Skill file: /skills/a/SKILL.md", "Skill file: /skills/b/SKILL.md"]
-  );
-  expect(readTuples(parseSkillLoads({ ...call, ...receipt }))).toEqual([
-    ["a", "skill-uri", "unknown", reason],
-    ["b", "skill-uri", "unknown", reason],
-  ]);
-});
+] as const)(
+  "preserves %s evidence for each attempt in a verified list",
+  (_case, receipt, reason) => {
+    const call = verifiedReadCall(["skill://a", "skill://b"]);
+    expect(readTuples(parseSkillLoads({ ...call, ...receipt }))).toEqual([
+      ["a", "skill-uri", "unknown", reason],
+      ["b", "skill-uri", "unknown", reason],
+    ]);
+  }
+);
 
 test.each([
   ["missing", { resultKind: null }, "result-missing"],
@@ -869,10 +616,11 @@ test.each([
 );
 
 test("unverified list members cannot be certified by a mismatched notice", () => {
-  const call = verifiedReadCall(
-    ["notes/README.md", "skill://orchard-tools/atlas", "/tmp/b/SKILL.md"],
-    ["Skill file: /guides/orchard-tools/skills/atlas/SKILL.md", "/tmp/b/SKILL.md"]
-  );
+  const call = verifiedReadCall([
+    "notes/README.md",
+    "skill://orchard-tools/atlas",
+    "/tmp/b/SKILL.md",
+  ]);
   const reads = parseSkillLoads({
     ...call,
     command: '{"path":"notes/README.md;skill://orchard-tools/atlas; /tmp/c/SKILL.md"}',

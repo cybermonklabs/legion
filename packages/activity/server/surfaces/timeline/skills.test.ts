@@ -61,8 +61,6 @@ const store: StoreReader = async function* (sql, params, decode) {
         false,
         start + 2,
         "output",
-        [],
-        [],
         "",
         "/guides/example/SKILL.md",
       ],
@@ -181,8 +179,6 @@ test("proof-backed standalone reads use the resolved first header without a list
           false,
           start + 2,
           "output",
-          [],
-          [],
           "",
           "/guides/garden-tools/skills/example/SKILL.md",
         ],
@@ -222,8 +218,6 @@ test("keeps unproven qualified reads and excludes a deeper offered path", async 
           false,
           start + 2,
           "output",
-          [],
-          [],
           "",
           "/guides/watering/SKILL.md",
         ],
@@ -250,8 +244,6 @@ test("keeps unproven qualified reads and excludes a deeper offered path", async 
           false,
           start + 5,
           "output",
-          [],
-          [],
           "",
           "/guides/garden-tools/skills/prune/SKILL.md",
         ],
@@ -303,7 +295,7 @@ test("keeps unproven qualified reads and excludes a deeper offered path", async 
   ]);
 });
 
-test("a verified list loads two namespaces with the same guide basename in order", async () => {
+test("a verified list preserves distinct namespaces and keeps offers Unknown", async () => {
   const verifiedPaths = [
     "skill://garden-tools/soil/SKILL.md",
     "skill://pi-envoy/soil",
@@ -333,13 +325,6 @@ test("a verified list loads two namespaces with the same guide basename in order
           false,
           start + 2,
           "output",
-          [
-            "Skill file: /guides/garden-tools/skills/soil/SKILL.md",
-            "Skill file: /guides/pi-envoy/dist/skills/soil/SKILL.md",
-            "Skill file: /guides/tool-shed/skills/prune/SKILL.md",
-            "Skill file: /guides/watering/SKILL.md",
-          ],
-          [],
           listHash,
         ],
         [
@@ -370,16 +355,16 @@ test("a verified list loads two namespaces with the same guide basename in order
     sessions: [session],
   } = await readSessionSkills(rows, target, new AbortController().signal);
   expect(session.reads.map(({ id, name, state, reason }) => [id, name, state, reason])).toEqual([
-    ["verified:0", "garden-tools/soil", "loaded", null],
-    ["verified:1", "pi-envoy/soil", "loaded", null],
-    ["verified:2", "tool-shed/prune", "loaded", null],
-    ["verified:3", "watering", "loaded", null],
+    ["verified:0", "garden-tools/soil", "unknown", "bundle-result-unattributed"],
+    ["verified:1", "pi-envoy/soil", "unknown", "bundle-result-unattributed"],
+    ["verified:2", "tool-shed/prune", "unknown", "bundle-result-unattributed"],
+    ["verified:3", "watering", "unknown", "bundle-result-unattributed"],
     ["suspected:0", "garden-tools/seeds", "unknown", "bundle-result-unattributed"],
     ["suspected:1", "tool-shed/seeds", "unknown", "bundle-result-unattributed"],
   ]);
   expect(unmatchedSkillOffers(session.offered ?? [], session.reads)).toEqual([
-    { name: "garden-tools/hidden", state: "not_observed" },
-    { name: "garden-tools/prune", state: "not_observed" },
+    { name: "garden-tools/hidden", state: "unknown" },
+    { name: "garden-tools/prune", state: "unknown" },
   ]);
 });
 
@@ -402,8 +387,6 @@ test("keeps inferred list operands in order without evidence for any member", as
           false,
           start + 2,
           "output",
-          [],
-          [],
           "",
           "/guides/watering/SKILL.md",
         ],
@@ -561,8 +544,6 @@ test("a tool result after the window end cannot prove a load inside it", async (
           false,
           target.to + 1,
           "output",
-          [],
-          [],
           "",
           "/guides/late/SKILL.md",
         ],

@@ -76,7 +76,7 @@ export type SessionSkills = z.infer<typeof sessionSkillsSchema>;
 const skillPathSegment = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
 const guideFilename = "SKILL.md";
 
-export function isSkillPathSegment(segment: string): boolean {
+function isSkillPathSegment(segment: string): boolean {
   return skillPathSegment.exec(segment)?.[0] === segment;
 }
 

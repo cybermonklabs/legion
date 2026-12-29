@@ -506,6 +506,8 @@ if (import.meta.main) {
   const guideCommand = JSON.stringify({ path: "skill://garden-tools/sample" });
   const guideHeader = "/fixture/garden-tools/skills/sample/SKILL.md";
   const guideText = `[Skill file: ${guideHeader}]\n# Guide café`;
+  const ambiguousBundleText =
+    "Note: interpreted as 2 paths: notes.txt:raw, skill://maple-tools/zephyr\n\nNotes with an example header:\n\n[Skill file: /fixture/maple-tools/skills/zephyr/SKILL.md]\n\nPlain resource text";
   const missingResultIds = [
     "native-no-result",
     "native-wrong-host",
@@ -604,6 +606,10 @@ if (import.meta.main) {
       false,
       14,
     ],
+    ["native-quoted-bundle", '{"path":"notes.txt:raw;skill://maple-tools/zephyr"}', 20, false, 15],
+    ["native-genuine-bundle", '{"path":"notes.txt:raw;skill://maple-tools/zephyr"}', 20, false, 16],
+    ["native-quoted-error", '{"path":"notes.txt:raw;skill://maple-tools/zephyr"}', 20, false, 17],
+    ["native-quoted-local", '{"path":"notes.txt:raw;skills/atlas/SKILL.md"}', 20, false, 18],
     ...missingResultIds.map((id) => [id, guideCommand, 20, false, 20] as const),
     ["native-ambiguous-line", guideCommand, 20, false, null],
     ["native-whole", guideCommand, 20, false, 20],
@@ -689,6 +695,18 @@ if (import.meta.main) {
       14,
       "Note: interpreted as 2 paths: skill://other/links/document, skill://review\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nReference\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nGuide"
     ),
+    resultRow("native-quoted-bundle", 15, ambiguousBundleText),
+    resultRow("native-genuine-bundle", 16, ambiguousBundleText),
+    resultRow(
+      "native-quoted-error",
+      17,
+      "Note: interpreted as 2 paths: notes.txt:raw, skill://maple-tools/zephyr\n\nExample:\n[Could not read skill://maple-tools/zephyr: No such file or directory]\n\nPlain resource text"
+    ),
+    resultRow(
+      "native-quoted-local",
+      18,
+      "Note: interpreted as 2 paths: notes.txt:raw, skills/atlas/SKILL.md\n\nExample:\n[skills/atlas/SKILL.md#ABCD]\n\nGuide text"
+    ),
     resultRow("native-wrong-host", 20, guideText, { host: other }),
     resultRow("native-wrong-session", 20, guideText, { session: "other" }),
     resultRow("native-wrong-file", 20, guideText, { file: "other-file.jsonl" }),
@@ -766,13 +784,17 @@ if (import.meta.main) {
     uncaptured: ["unknown", "unknown"],
     clean: ["loaded"],
     "unknown-line": ["failed"],
-    "native-list": ["loaded", "failed", "unknown"],
+    "native-list": ["unknown", "unknown", "unknown"],
     "native-reference": ["unknown"],
-    "native-spaced-path": ["unknown", "loaded"],
+    "native-spaced-path": ["unknown", "unknown"],
     "native-encoded-reference": ["unknown"],
-    "native-encoded-and-main": ["loaded"],
+    "native-encoded-and-main": ["unknown"],
     "native-link-only": ["unknown"],
-    "native-link-and-main": ["loaded"],
+    "native-link-and-main": ["unknown"],
+    "native-quoted-bundle": ["unknown"],
+    "native-genuine-bundle": ["unknown"],
+    "native-quoted-error": ["unknown"],
+    "native-quoted-local": ["unknown"],
     ...Object.fromEntries(missingResultIds.map((id) => [id, ["unknown"]])),
     "native-ambiguous-line": ["unknown"],
     "native-whole": ["loaded"],
@@ -788,27 +810,42 @@ if (import.meta.main) {
   });
   const projected = new Map(evidenceRow.candidates.map((candidate) => [candidate[0], candidate]));
   const reasons = new Map(evidence.reads.map(({ id, reason }) => [id, reason]));
+  for (const id of [
+    "native-quoted-bundle",
+    "native-genuine-bundle",
+    "native-quoted-error",
+    "native-quoted-local",
+    "native-list",
+    "native-spaced-path",
+    "native-encoded-and-main",
+    "native-link-and-main",
+  ]) {
+    const candidate = projected.get(id);
+    const reads = evidence.reads.filter((read) => read.id.startsWith(`${id}:`));
+    assert(candidate && reads.length > 0, id);
+    assert.equal(candidate.length, 12, id);
+    assert.match(String(candidate[10]), /^[A-F0-9]{64}$/, id);
+    assert.equal(candidate[11], null, id);
+    for (const read of reads) assert.equal(read.reason, "bundle-result-unattributed", read.id);
+  }
+  assert.deepEqual(
+    projected.get("native-quoted-bundle")?.slice(1),
+    projected.get("native-genuine-bundle")?.slice(1)
+  );
   for (const id of [...missingResultIds, "native-ambiguous-line"]) {
-    assert.deepEqual(projected.get(id)?.slice(8), [null, null, [], [], "", null], id);
+    assert.deepEqual(projected.get(id)?.slice(8), [null, null, "", null], id);
     assert.equal(reasons.get(`${id}:0`), "result-missing", id);
   }
   assert.equal(Number(projected.get("native-whole")?.[8]), at + 20);
-  assert.deepEqual(projected.get("native-whole")?.slice(9), ["output", [], [], "", guideHeader]);
-  assert.equal(projected.get("native-quoted")?.[13], null);
+  assert.deepEqual(projected.get("native-whole")?.slice(9), ["output", "", guideHeader]);
+  assert.equal(projected.get("native-quoted")?.[11], null);
   assert.equal(
-    projected.get("native-wrong-namespace")?.[13],
+    projected.get("native-wrong-namespace")?.[11],
     "/fixture/tool-shed/skills/sample/SKILL.md"
   );
   assert.equal(reasons.get("native-quoted:0"), "reader-not-supported");
   assert.equal(reasons.get("native-wrong-namespace:0"), "reader-not-supported");
-  assert.deepEqual(projected.get("native-undated")?.slice(8), [
-    null,
-    "output",
-    [],
-    [],
-    "",
-    guideHeader,
-  ]);
+  assert.deepEqual(projected.get("native-undated")?.slice(8), [null, "output", "", guideHeader]);
   assert.equal(reasons.get("native-undated:0"), "result-missing");
   assert.equal(Number(projected.get("native-blank")?.[8]), at + 20);
   assert.equal(projected.get("native-blank")?.[9], null);
@@ -827,14 +864,9 @@ if (import.meta.main) {
   assert.equal(projected.get("missing")?.[9], "file-error");
   assert.equal(projected.get("completed")?.[9], "launch");
   assert.equal(reasons.get("completed:0"), "shell-output-unverified");
-  assert.deepEqual(projected.get("native-link-and-main")?.[10], [
-    "Skill file: /plugins/pkg/other/references/review/SKILL.md",
-    "Skill file: /plugins/pkg/other/references/review/SKILL.md",
-  ]);
-  assert.equal(projected.get("native-link-and-main")?.[13], null);
   assert(!JSON.stringify(evidenceRows).includes("No such file or directory"));
   console.log(
-    "skill result control: exact receipt keys, standalone and ordered headers, truncated output"
+    "skill result control: exact receipt keys, standalone header, unattributed bundle text, truncated output"
   );
 
   const historicalCalls = `values(${quote(evidenceFields)},

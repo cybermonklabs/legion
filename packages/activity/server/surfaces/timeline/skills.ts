@@ -197,10 +197,6 @@ function skillEvidenceQuery(period: SkillPeriod) {
           'truncated',
         match(m.text, '[^[:space:]]'), 'output', NULL)),
         if(startsWith(m.text, 'Note: interpreted as '),
-          extractAll(m.text, '(?m)^\\[(Skill file: [^\\r\\n\\]]+|Could not read skill://[^\\r\\n\\]]+?|(?:[^\\r\\n\\]]*/)?[A-Za-z0-9_.-]+/SKILL[.]md)(?:: |(?:#[0-9A-Fa-f]+)?\\][[:blank:]]*$)'), []),
-        if(startsWith(m.text, 'Note: interpreted as '),
-          extractAll(m.text, '(?m)^\\[Could not read ([A-Za-z0-9_./,:+%~ -]+?): '), []),
-        if(startsWith(m.text, 'Note: interpreted as '),
           hex(SHA256(extract(m.text, '(?s)^Note: interpreted as ([0-9]+ paths: .*?)(?:\\r?\\n\\r?\\n|$)'))), ''),
         nullIf(extract(m.text, '^\\[Skill file: ([^\\r\\n\\]]+)\\](?:\\r?\\n|$)'), '')
       ), m.batch) AS receipt
@@ -220,7 +216,7 @@ function skillEvidenceQuery(period: SkillPeriod) {
     SELECT session_id,
       groupArray((call_id, toUnixTimestamp64Milli(assumeNotNull(at)), reader, arguments,
         toUnixTimestamp64Milli(outcome.1), outcome.2, outcome.3, outcome.4,
-        receipt.2.1, receipt.2.2, receipt.2.3, receipt.2.4, receipt.2.5, receipt.2.6)) AS candidates
+        receipt.2.1, receipt.2.2, receipt.2.3, receipt.2.4)) AS candidates
     FROM (
       SELECT c.session_id AS session_id, c.call_id AS call_id, c.at AS at,
         c.reader AS reader, c.arguments AS arguments, c.outcome AS outcome,
@@ -293,8 +289,6 @@ const callGroup = z.object({
       z.boolean().nullable(),
       int.nullable(),
       z.enum(["output", "file-error", "launch", "truncated"]).nullable(),
-      z.array(z.string()).optional(),
-      z.array(z.string()).optional(),
       z.string().optional(),
       text.optional(),
     ])
@@ -372,8 +366,6 @@ export async function readSessionSkills(
           isAsync,
           resultAt,
           resultKind,
-          loaded,
-          failed,
           listHash,
           resultHeader,
         ]) =>
@@ -390,7 +382,7 @@ export async function readSessionSkills(
             resultAt,
             resultKind,
             resultHeader: resultHeader ?? null,
-            ...(listHash && loaded && failed ? { members: { listHash, loaded, failed } } : {}),
+            ...(listHash ? { listHash } : {}),
           }).map((read, index) => ({
             ...read,
             id: `${id}:${index}`,
