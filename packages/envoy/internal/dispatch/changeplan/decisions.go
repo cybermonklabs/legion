@@ -76,7 +76,7 @@ func (p *planner) intent() (intent, error) {
 		"this":      noul("Does `request` point at the open page's issue without its key, with words such as this, it, here or this issue?"),
 		"children":  noul("Does `request` ask to change or move the sub-issues or children that an issue has already, as a group, without naming each of them by key? Answer no when it only asks to put issues under another one."),
 		"described": noul("Does `request` ask to change existing issues that it describes by label, status, priority, assignee, kind or subject and not by key, such as every open bug, the login issues, or the P3s in the backlog? Answer yes also when it names other issues by key beside them."),
-		"beyond":    noul("Does `request` ask, beside or instead of changes to the fields of issues, comments on issues and messages to agents, to ask a person (not an agent) a question, to write or edit a spec or another document, to delete something, or to run something?"),
+		"beyond":    noul("Does `request` ask, beside or instead of changes to the fields of issues, comments on issues and messages to agents, to ask a person (not an agent) a question, to write or edit a spec or another document, to delete something, or to run something? Answer no for a question to an agent, such as asking the planner, the reviewer, the implementer, the triage agent or the agent on an issue something: that is a message to an agent."),
 		"relies":    noul("Must someone read an issue's spec, description or comments to learn which value or which parts `request` asks for, because the request does not state them?"),
 		"mixed":     noul("Does `request` ask for one change to some of the existing issues it describes and a different change to others, such as closing one kind and setting the priority of another kind? Answer no when every issue it describes gets the same change or the same changes."),
 	}
@@ -511,25 +511,43 @@ func (p *planner) noteUnplanned(asked intent) error {
 			return err
 		}
 	}
-	var missing []string
+	for _, line := range p.unplanned(asked) {
+		if err := p.source.Note(p.ctx, "Left out: "+line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// unplanned names the changes that the request asks for firmly and that the plan holds no row for,
+// for no reason that another line gives.
+func (p *planner) unplanned(asked intent) []string {
+	var lines, missing []string
 	for _, operation := range operations {
 		if p.settled[operation.id] || !asked.strongly[operation.id] || slices.ContainsFunc(operation.rows, func(row string) bool { return p.planned[row] }) || operation.change == "" || len(p.doubted(operation.id)) != 0 {
 			continue
 		}
 		if operation.id == "status" && len(p.created) != 0 && !asked.this {
-			if err := p.source.Note(p.ctx, "Left out: a new issue cannot get its status in the plan that makes it"); err != nil {
-				return err
-			}
+			lines = append(lines, "a new issue cannot get its status in the plan that makes it")
 			continue
 		}
 		if !slices.Contains(missing, operation.change) {
 			missing = append(missing, operation.change)
 		}
 	}
-	if len(missing) == 0 {
-		return nil
+	if len(missing) != 0 {
+		lines = append(lines, "I found nothing to change for "+listed(missing))
 	}
-	return p.source.Note(p.ctx, "Left out: I found nothing to change for "+listed(missing))
+	return lines
+}
+
+// shutLines name, for each closed issue, the fields the request asks to change that cannot change.
+func (p *planner) shutLines() []string {
+	var lines []string
+	for _, key := range slices.Sorted(mapsKeys(p.shut)) {
+		lines = append(lines, fmt.Sprintf("%s is closed, so its %s cannot change", key, listed(p.shut[key])))
+	}
+	return lines
 }
 
 func (p *planner) values(asked intent) error {
@@ -647,7 +665,7 @@ func (p *planner) holds(key, field, choice string) bool {
 func (p *planner) noteDoubts() error {
 	for _, field := range []string{"status", "priority", "assignee", "due"} {
 		if keys := p.doubted(field); len(keys) != 0 {
-			if err := p.source.Note(p.ctx, "Left out: I was not sure of the "+doubtNames[field]+" of "+joined(keys)); err != nil {
+			if err := p.leftOut("I was not sure of the " + doubtNames[field] + " of " + joined(keys)); err != nil {
 				return err
 			}
 		}
@@ -779,13 +797,13 @@ func (p *planner) blocks(asked intent) error {
 			p.waits[best.key] = []string{best.other}
 			doubted = slices.DeleteFunc(doubted, func(two pair) bool { return two == best })
 		} else if !asked.fields["unblock"] {
-			if err := p.source.Note(p.ctx, "Left out: I could not tell which issue blocks which"); err != nil {
+			if err := p.leftOut("I could not tell which issue blocks which"); err != nil {
 				return err
 			}
 		}
 	}
 	for _, two := range doubted {
-		if err := p.source.Note(p.ctx, "Left out: I was not sure that "+p.called(two.other)+" blocks "+p.called(two.key)); err != nil {
+		if err := p.leftOut("I was not sure that " + p.called(two.other) + " blocks " + p.called(two.key)); err != nil {
 			return err
 		}
 	}
@@ -903,7 +921,7 @@ func (p *planner) createValues() error {
 		for _, other := range slices.Sorted(slices.Values(p.waits[id])) {
 			made := needed(other)
 			if len(made) != 0 && made[0] > index {
-				if err := p.source.Note(p.ctx, fmt.Sprintf("Left out: “%s” cannot wait for “%s”, which this plan makes after it", issue.Title, p.created[made[0]].Title)); err != nil {
+				if err := p.leftOut(fmt.Sprintf("“%s” cannot wait for “%s”, which this plan makes after it", issue.Title, p.created[made[0]].Title)); err != nil {
 					return err
 				}
 				continue
@@ -1310,7 +1328,7 @@ func (p *planner) fieldChanges(found answers, key string, words []string) error 
 			return err
 		}
 	} else if p.releaseDoubted && issue.Claimed && found["release:"+key].Noul > perhaps {
-		if err := p.source.Note(p.ctx, "Left out: I was not sure that you asked to release "+key); err != nil {
+		if err := p.leftOut("I was not sure that you asked to release " + key); err != nil {
 			return err
 		}
 	}

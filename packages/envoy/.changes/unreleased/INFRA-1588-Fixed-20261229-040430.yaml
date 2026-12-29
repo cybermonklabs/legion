@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar weighs hundreds of agents a batch at a time, the closest to the request's words first, and says that it did not read the agents of further issues only when the request asks to message them. A question to an agent no longer reads as a question to a person."
+time: 2026-12-29T04:04:30Z
+custom:
+  Issue: INFRA-1588

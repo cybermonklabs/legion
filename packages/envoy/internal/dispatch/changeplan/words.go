@@ -31,15 +31,6 @@ var (
 )
 
 func sharedWords(asked, held string) int {
-	stems := func(words string) map[string]bool {
-		found := map[string]bool{}
-		for _, word := range strings.FieldsFunc(strings.ToLower(words), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
-			if word = strings.TrimSuffix(word, "s"); len(word) > 2 {
-				found[word] = true
-			}
-		}
-		return found
-	}
 	shared, holds := 0, stems(held)
 	for word := range stems(asked) {
 		if holds[word] {
@@ -47,6 +38,17 @@ func sharedWords(asked, held string) int {
 		}
 	}
 	return shared
+}
+
+// stems are the lower-case words of more than two letters or digits, without a plural s.
+func stems(words string) map[string]bool {
+	found := map[string]bool{}
+	for _, word := range strings.FieldsFunc(strings.ToLower(words), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		if word = strings.TrimSuffix(word, "s"); len(word) > 2 {
+			found[word] = true
+		}
+	}
+	return found
 }
 
 func issueKeys(words string) []string {
