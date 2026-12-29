@@ -1,10 +1,15 @@
 {
   "join-run-list.md": "3564031be23724d8f625f3c4d50a26904282310d8c463785de76474b71e68f1a",
   "final-carry-reader-result.txt": "84356e42fcef941ab1d502ec23d1d1499960ca3c68801a9a0009e9e545d98c4d",
+  "stage-join.py": "3670d143560da40e141d8aeeee0b6a122f82670bd57be109bce30a27d8ca9e02",
   "launch-final.py": "f4ed8bde2ed7091441b2a701469a1482f791502d14e5310d13df89ffdaa3c682",
   "burst-final.py": "fe4f0a2060a7decc5c07ea1253c62e7abf45dca03183019593e92e8f3de55721",
+  "join-additions.md": "15466b882c7f391b32012911799543e453c29833b6aa08de9379395bec7e1b39",
   "launch-roll27.py": "81a9f2fb224f0709675e5d03356ca53688c342cf0a8578ab484cb1804b677e29",
   "roll-join.py": "8a4399c4abaf1528434bd4332dde21239aadbfe8e2df5bcfd3246c3f09cdc6a5",
+  "join-missing-small.labels": "a6bcc243e38e3b3ca867e5e853cbffd77b0ef8598d66f73b0c18d1dd75e3a52c",
+  "launch-x.sh": "10d308f897157c4707d08279cca280f4f1e0e702753359317a7da8fa19015660",
+  "join-twobuild.labels": "de7254169e678e0ad27acda2d02888c6540b201ae170fe1bf7208cec340b2870",
   "burst-join.py": "4f8103438cf47a349b274739e57294f5a1396598a0aba84ef0e538dbf00d654d",
   "launch-label-final.py": "270adfb70bde64fcff04c50d65c2c5b1f8629982f835e5cf93e3408e832500b8",
   "records/cburst-observed.txt": "f8978b10e3e2efc64e2d7d850428d5e2fd84912ee14277995e4d4f7da5723be1",
@@ -12,5 +17,9 @@
   "records/f36-control-diagnosis.txt": "5c2739e2b76e6813ade4b13ba1ac99d74f9013977aede2726560f95345eeffd8",
   "records/corder-failed-observed.txt": "f831bc30fa6eff3d5a6187625b8d38e0e1fa765e6b6dc30eca2d61fd2c518d2c",
   "records/completed-qualification.json": "c938d603ee8f7b7856484a6d696ebac549eea4825494091c06cd600315f173f4",
-  "records/outcome.md": "b82f7570d71f634cbbc963a06585941230254131eedc3c6bf0e514ab16ef3ebd"
+  "records/outcome.md": "b82f7570d71f634cbbc963a06585941230254131eedc3c6bf0e514ab16ef3ebd",
+  "records/536e62d8/dispatch-outcome.md": "1c9fd68691ad7d50591fb2bfad6f1e98700be62155971f94b60c686d3268ee4a",
+  "records/536e62d8/fixture-carry.md": "0b214d872618a9406c984efd4255024bcb857b9759ad142c42c3632de0d3e415",
+  "records/536e62d8/baseline-failures.md": "b3dbdb88c79e32e0ea1793aa85a4fd689c25eded6a5a1142a1f89d92f1578c18",
+  "records/536e62d8/outcome.md": "21b384309a5c578e9b170feae6f51af8984c7ba317fb5570f7a91b5a208ce607"
 }
