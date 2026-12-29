@@ -1,6 +1,6 @@
 # nats-presence-dispatch-writer: the listener beside Dispatch may write the presence of sessions.
 # package: ./natsgrant/
-# must fail: TestEarlyFamilyGrants/Dispatch/$KV.envoy_presence.>
+# must fail: TestEarlyFamilyGrants
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
 @@ -106,7 +106,7 @@
