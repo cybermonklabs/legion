@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -90,6 +91,127 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 	if err := r.pool.QueryRow(ctx, `select exists (select from ci_check_runs where check_run_id=9123 and delivery='dedicated-copy')`).Scan(&recorded); err != nil || !recorded {
 		t.Fatalf("dedicated copy recorded=%t, err=%v, want true", recorded, err)
 	}
+}
+
+func TestAReceiptBatchLetsOtherHeadsReadWholeBeforeTheNextPull(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
+	r.tuning.fetchWait = ciFetchWait
+	makeDedicatedTestStream(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsSubjects)
+	makeDedicatedTestConsumer(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsSubjects)
+
+	const repo = "octo-org/other-repo"
+	head := strings.Repeat("b", 40)
+	cieventstest.New(t, r.pool).Head(cieventstest.Run{
+		Repo: repo, SHA: head, Name: "unit", ID: 4001, SuiteID: 4101, Conclusion: "success",
+	})
+	readerClient := r.connectIntake()
+	t.Cleanup(readerClient.Close)
+	reader := cievents.NewServingReader(r.pool, readerClient)
+	ctx := testwait.Context(t)
+
+	batch, next, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer close(done)
+	fetched := func(n int) {
+		if n == 0 {
+			return
+		}
+		select {
+		case batch <- struct{}{}:
+		case <-done:
+			return
+		}
+		select {
+		case <-next:
+		case <-done:
+		}
+	}
+	r.tuning.fetched.Store(&fetched)
+	r.startLane(cievidence.ReceiptsDurable)
+	testwait.Until(t, "the unrelated head to read whole before any receipt arrives", func() (string, bool) {
+		h, err := reader.Read(ctx, repo, head)
+		return fmt.Sprintf("known=%t, gaps=%+v, error=%v", h.Known, h.Missing, err), err == nil && h.Known && h.Whole()
+	})
+
+	// Sample after each completed batch. Have the next receipt ready before the
+	// next pull, so no empty pull can update the checkpoint between batches.
+	cadence := time.NewTicker(time.Second)
+	defer cadence.Stop()
+	for i := 1; i <= 3; i++ {
+		testwait.Receive(t, "the next receipt's publication time", cadence.C)
+		seq := r.publish(laneReceipt(fmt.Sprintf("steady-receipt-%d", i), 5000+i, i))
+		if i > 1 {
+			select {
+			case next <- struct{}{}:
+			case <-ctx.Done():
+				t.Fatalf("release the next receipt pull: %v", ctx.Err())
+			}
+		}
+		testwait.Receive(t, "the receipt batch to finish", batch)
+		testwait.Until(t, "the broker to acknowledge the receipt batch", func() (string, bool) {
+			info, err := r.js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+			if err != nil {
+				return err.Error(), false
+			}
+			return fmt.Sprintf("ack floor %d, unacknowledged %d", info.AckFloor.Stream, info.NumAckPending),
+				info.AckFloor.Stream == seq && info.NumAckPending == 0
+		})
+		position, err := readCIPosition(ctx, r.pool, cievidence.ReceiptsDurable, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := reader.Read(ctx, repo, head)
+		t.Logf("batch %d: broker acknowledged %d, PostgreSQL checkpoint %d, unrelated head whole=%t", i, seq, position.lastAppliedSeq, h.Whole())
+		if err != nil || !h.Known || !h.Whole() || position.lastAppliedSeq != seq {
+			t.Errorf("after the acknowledged batch %d and before the next pull, checkpoint=%d, known=%t, gaps=%+v, err=%v; want checkpoint %d and a whole head", i, position.lastAppliedSeq, h.Known, h.Missing, err, seq)
+		}
+	}
+}
+
+func TestAReceiptCheckpointStopsBeforeAnUnacknowledgedReceipt(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
+	r.tuning.fetchWait = ciFetchWait
+	stream, durable := cievidence.ReceiptsStream, cievidence.ReceiptsDurable
+	makeDedicatedTestStream(t, r.js, stream, cievidence.ReceiptsSubjects)
+	makeDedicatedTestConsumer(t, r.js, stream, durable, cievidence.ReceiptsSubjects)
+
+	earlier := r.publish(laneReceipt("held-receipt", 5101, 1))
+	sub, err := r.js.PullSubscribe(cievidence.ReceiptsSubjects, "", natsgo.Bind(stream, durable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	held, err := sub.Fetch(1, natsgo.Context(testwait.Context(t)))
+	if err != nil || len(held) != 1 {
+		t.Fatalf("hold the first receipt before Dispatch starts: %d messages, %v", len(held), err)
+	}
+	later := r.publish(laneReceipt("later-receipt", 5102, 2))
+	batch := make(chan struct{}, 1)
+	fetched := func(n int) {
+		if n > 0 {
+			select {
+			case batch <- struct{}{}:
+			default:
+			}
+		}
+	}
+	r.tuning.fetched.Store(&fetched)
+	intake, _ := r.startLane(durable)
+	testwait.Receive(t, "Dispatch to finish the nonempty receipt batch", batch)
+	info := testwait.Until(t, "Dispatch to acknowledge the later receipt while the first remains pending", func() (*natsgo.ConsumerInfo, bool) {
+		info, err := r.js.ConsumerInfo(stream, durable)
+		return info, err == nil && info.Delivered.Stream == later && info.NumAckPending == 1
+	})
+	position, err := readCIPosition(t.Context(), r.pool, durable, false)
+	if err != nil || !position.stored || position.lastAppliedSeq >= earlier || info.AckFloor.Stream >= earlier {
+		t.Fatalf("with receipt %d held and %d acknowledged: checkpoint=%d, broker floor=%d, error=%v; want both below %d",
+			earlier, later, position.lastAppliedSeq, info.AckFloor.Stream, err, earlier)
+	}
+	if err := held[0].Nak(); err != nil {
+		t.Fatalf("hand the first receipt to Dispatch: %v", err)
+	}
+	r.awaitLane(intake, later, info.Created)
 }
 
 func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
@@ -267,6 +389,139 @@ func TestAPrefixTheOperatorPurgedIsOneGapCountedOnce(t *testing.T) {
 					t.Errorf("the re-creation's row ends at sequence %d and time %v, err=%v; want 11 and %v, as the re-creation's check wrote it",
 						last, gapTo, err, now.Add(2*time.Minute))
 				}
+			}
+		})
+	}
+}
+
+func TestAReplacementReceiptConsumerStartsAtItsOwnAcknowledgmentFloor(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	watch := func(created int64, floor uint64) ciPosition {
+		t.Helper()
+		_, _, err := watchCIPosition(ctx, pool, cievidence.ReceiptsDurable, func(context.Context) (ciStreamReading, error) {
+			return ciStreamReading{
+				epoch: 101, consumerCreated: created, firstSeq: 1, lastSeq: 10, ackFloor: floor, metadataOnly: true,
+			}, nil
+		}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := readCIPosition(ctx, pool, cievidence.ReceiptsDurable, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if p := watch(201, 10); !p.stored || p.consumerCreated != 201 || p.lastAppliedSeq != 10 {
+		t.Fatalf("first consumer's position = %+v, want creation 201 and floor 10", p)
+	}
+	if p := watch(202, 2); !p.stored || p.epoch != 101 || p.consumerCreated != 202 || p.lastAppliedSeq != 2 || p.fetchedSeq != 2 {
+		t.Fatalf("replacement consumer's position = %+v, want epoch 101, creation 202, and floor 2", p)
+	}
+}
+
+func TestReceiptCoverageRejectsConsumersThatCanSkipReceipts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		ack        natsgo.AckPolicy
+		deliver    natsgo.DeliverPolicy
+		maxDeliver int
+	}{
+		{name: "implicit acknowledgments", ack: natsgo.AckNonePolicy, deliver: natsgo.DeliverAllPolicy, maxDeliver: -1},
+		{name: "skip retained receipts", ack: natsgo.AckExplicitPolicy, deliver: natsgo.DeliverNewPolicy, maxDeliver: -1},
+		{name: "finite delivery attempts", ack: natsgo.AckExplicitPolicy, deliver: natsgo.DeliverAllPolicy, maxDeliver: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
+			stream, durable := cievidence.ReceiptsStream, cievidence.ReceiptsDurable
+			makeDedicatedTestStream(t, r.js, stream, cievidence.ReceiptsSubjects)
+			var earlier uint64
+			if tc.deliver == natsgo.DeliverNewPolicy || tc.maxDeliver > 0 {
+				earlier = r.publish(laneReceipt("unapplied-receipt", 6101, 1))
+			}
+			info, err := r.js.AddConsumer(stream, &natsgo.ConsumerConfig{
+				Durable: durable, FilterSubject: cievidence.ReceiptsSubjects, AckPolicy: tc.ack,
+				DeliverPolicy: tc.deliver, MaxDeliver: tc.maxDeliver,
+				AckWait: time.Second,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			initialFloor := uint64(0)
+			if tc.deliver == natsgo.DeliverNewPolicy {
+				initialFloor = earlier
+			}
+			if info.AckFloor.Stream != initialFloor {
+				t.Fatalf("initial acknowledgment floor is %d, want %d from the delivery policy", info.AckFloor.Stream, initialFloor)
+			}
+			client := r.connectIntake()
+			t.Cleanup(client.Close)
+			ctx := testwait.Context(t)
+			if tc.maxDeliver > 0 {
+				sub, err := r.js.PullSubscribe(cievidence.ReceiptsSubjects, "", natsgo.Bind(stream, durable))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = sub.Unsubscribe() })
+				msgs, err := sub.Fetch(1, natsgo.Context(ctx))
+				if err != nil || len(msgs) != 1 {
+					t.Fatalf("fetch the receipt without acknowledging it: %d messages, %v", len(msgs), err)
+				}
+				expired := testwait.Until(t, "JetStream to exhaust delivery attempts without an acknowledgment", func() (*natsgo.ConsumerInfo, bool) {
+					got, err := r.js.ConsumerInfo(stream, durable)
+					return got, err == nil && got.Delivered.Stream == earlier && got.NumAckPending == 0
+				})
+				later := r.publish(laneReceipt("later-receipt", 6102, 2))
+				msgs, err = sub.Fetch(1, natsgo.Context(ctx))
+				if err != nil || len(msgs) != 1 {
+					t.Fatalf("fetch the later receipt: %d messages, %v", len(msgs), err)
+				}
+				metadata, err := msgs[0].Metadata()
+				if err != nil || metadata.Sequence.Stream != later {
+					t.Fatalf("expected receipt %d after exhausting receipt %d: metadata=%+v, error=%v", later, earlier, metadata, err)
+				}
+				if err := msgs[0].AckSync(natsgo.Context(ctx)); err != nil {
+					t.Fatalf("acknowledge only the later receipt: %v", err)
+				}
+				info = testwait.Until(t, "the acknowledgment floor to reach the later receipt", func() (*natsgo.ConsumerInfo, bool) {
+					got, err := r.js.ConsumerInfo(stream, durable)
+					return got, err == nil && got.AckFloor.Stream == later
+				})
+				t.Logf("after receipt %d ran out of delivery attempts, acknowledging only receipt %d moved the floor from %d to %d",
+					earlier, later, expired.AckFloor.Stream, info.AckFloor.Stream)
+			}
+			if earlier != 0 {
+				if _, err := r.js.GetMsg(stream, earlier); err != nil {
+					t.Fatalf("the unacknowledged receipt %d must still be stored: %v", earlier, err)
+				}
+				var debts int
+				if err := r.pool.QueryRow(ctx, `select count(*) from ci_receipt_debts`).Scan(&debts); err != nil || debts != 0 {
+					t.Fatalf("the receipt fixture applied unexpected receipts: debts=%d, error=%v", debts, err)
+				}
+				t.Logf("receipt %d is still in JetStream, with no debt in PostgreSQL and acknowledgment floor %d (initial floor %d)", earlier, info.AckFloor.Stream, initialFloor)
+			}
+			lane := newCILane(r.tuning, client, r.pool, storetest.RawLeases(t, r.pool), r.registry, stream, durable, durable)
+			if err := lane.ensureCIDurable(ctx); err == nil {
+				t.Error("receipt intake accepted a durable that can skip receipts")
+			}
+			if _, _, err := lane.readDedicatedCIStream(ctx, nil); err == nil {
+				t.Error("the receipt watch accepted a durable that can skip receipts")
+			}
+			streamInfo, err := r.js.StreamInfo(stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(ctx, `insert into ci_event_positions
+				(durable, worker, stream_epoch, consumer_created, last_applied_seq, last_applied_published_at, last_commit_at)
+				values ($1, 0, $2, $3, $4, now(), now())`, durable, streamInfo.Created.UnixMicro(), info.Created.UnixMicro(), int64(info.AckFloor.Stream)); err != nil {
+				t.Fatal(err)
+			}
+			reader := cievents.NewServingReader(r.pool, client)
+			if _, covered, err := reader.AtReceiptBoundary(ctx); err != nil || covered {
+				t.Errorf("receipt coverage = %t, error = %v, want incomplete coverage", covered, err)
 			}
 		})
 	}

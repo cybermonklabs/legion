@@ -262,15 +262,11 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 // as a suite the record does not hold, and a gone stub of a run touches the names of the suite its
 // workflow job names, and every name where none does.
 func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
-	lane, err := laneOf(ctx, q, repo, sha)
+	lane, receiptGaps, err := laneOf(ctx, q, repo, sha)
 	if err != nil {
-		return Head{}, fmt.Errorf("cievents: read the lane's state at %s@%s: %w", repo, sha, err)
+		return Head{}, fmt.Errorf("cievents: read the lane's state and receipts at %s@%s: %w", repo, sha, err)
 	}
 	cutoff, ruled := lane.cutoff()
-	receiptGaps, err := readReceiptGaps(ctx, q, repo, sha)
-	if err != nil {
-		return Head{}, fmt.Errorf("cievents: read the receipt gaps of %s@%s: %w", repo, sha, err)
-	}
 	held, err := collect(ctx, q, headRows, func(r *runRow) []any { return r.scanTargets() }, repo, sha)
 	if err != nil {
 		return Head{}, fmt.Errorf("cievents: read the record of %s@%s: %w", repo, sha, err)

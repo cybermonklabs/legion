@@ -449,13 +449,18 @@ func (b *costBuildEvent) deliverSixth(t *testing.T) {
 
 func (b *costBuildEvent) requireStored(t *testing.T, issue string, head costHeadEvent, check, state, ciCase string) {
 	t.Helper()
+	wake := b.server.checkStateRetryWake(t)
 	testwait.Until(t, fmt.Sprintf("the stored state of %s of %s at %s to read %s (%s)", check, issue, head.commit(), state, ciCase), func() (string, bool) {
 		var stored, storedCase string
 		err := b.server.database.Pool.QueryRow(testwait.Context(t), `
 			select state, ci_case from check_states
 			where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = $4`,
 			issue, rulesRepoEvent, head.commit(), check).Scan(&stored, &storedCase)
-		return fmt.Sprintf("%s (%s), %v", stored, storedCase, err), err == nil && stored == state && storedCase == ciCase
+		ready := err == nil && stored == state && storedCase == ciCase
+		if !ready {
+			wake(issue)
+		}
+		return fmt.Sprintf("%s (%s), %v", stored, storedCase, err), ready
 	})
 }
 

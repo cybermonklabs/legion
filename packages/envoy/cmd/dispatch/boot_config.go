@@ -95,7 +95,6 @@ type bootConfig struct {
 	DBSampleInterval              time.Duration
 	DBSizeInterval                time.Duration
 	DBSizeRetry                   time.Duration
-	CIReceiptFetchWait            time.Duration
 	IntakeTakeDeadline            clock.Deadline
 	DeliveryShortHolds            bool
 	DeliveryStandbyReports        bool

@@ -132,8 +132,6 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "How often the legacy CI reconcile runs in a test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", Default: "the CI reconcile interval after the pass starts", Required: "no",
 			Description: "When a legacy CI reconcile pass ends in a test process. Accepts an RFC 3339 moment or `none` for no end. Set only with `DISPATCH_TEST_HOOKS=1`."},
-		{Name: "DISPATCH_TEST_CI_RECEIPT_FETCH_WAIT", Default: "`5s`", Required: "no",
-			Description: "How long the CI receipt intake waits for a fetch in a test process. Use a positive Go duration. Requires `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_DB_SAMPLE_INTERVAL", Default: "`1m`", Required: "no",
 			Description: "How often a test process's database sampler reads the transaction ids, the WAL position and the CI reconcile's oldest owed head that `/metrics` serves, in place of the minute a deployment reads them at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_DB_SIZE_INTERVAL", Default: "`24h`", Required: "no",

@@ -79,7 +79,6 @@ func startRulesServerEvent(t *testing.T) *rulesServerEvent {
 	bustest.ProvisionURL(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
-	env["DISPATCH_TEST_CI_RECEIPT_FETCH_WAIT"] = "100ms"
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: env, SigningKey: rulesSigningKeyEvent})
 	logOutputOnFailureEvent(t, "envoy-dispatch", process)
 	process.waitHealthy(t)

@@ -50,20 +50,9 @@ func CIIntakeDuties() []string {
 	return names
 }
 
-type CIIntakeOption func(*CIIntake)
-
-// WithTestReceiptFetchWait shortens the receipt intake's fetch window in a test process.
-func WithTestReceiptFetchWait(wait time.Duration) CIIntakeOption {
-	return func(intake *CIIntake) {
-		if wait > 0 && intake.stream == cievidence.ReceiptsStream {
-			intake.tuning.fetchWait = wait
-		}
-	}
-}
-
 // StartDedicatedCIIntake starts the copy, receipt and repair consumers, each with its own
 // hold and position. After ctx ends the returned function joins all three and closes the client.
-func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow, options ...CIIntakeOption) (stop func(), err error) {
+func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, met *metrics.Registry, window CIWindow) (stop func(), err error) {
 	client, err := connect(ciIntakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI intake: %w", err)
@@ -77,9 +66,6 @@ func StartDedicatedCIIntake(ctx context.Context, connect func(name string) (*bus
 		intake := newCILane(newCIIntakeTuning(), client, pool, leases, registry, lane.stream, lane.durable, lane.positionKey)
 		if lane.stream != cievidence.ReceiptsStream {
 			intake.window = window
-		}
-		for _, option := range options {
-			option(intake)
 		}
 		intakes = append(intakes, intake)
 	}
@@ -286,11 +272,13 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		if !state.Exists {
 			return errCIDurableGone
 		}
-		want := cievidence.CopiesSubjects
 		if c.stream == cievidence.ReceiptsStream {
-			want = cievidence.ReceiptsSubjects
+			if !state.IsReceiptConsumer() {
+				return errCIReceiptConsumer
+			}
+			return nil
 		}
-		return requireCIFilter(state.Config, want)
+		return requireCIFilter(state.Config, cievidence.CopiesSubjects)
 	}
 	want := bus.DispatchCIDurableConfig()
 	if c.durable == bus.DispatchCINotificationsDurable {
@@ -448,7 +436,9 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 			c.pause(delivering)
 		}
 		if delivering.Err() == nil {
-			if !checked {
+			// The pre-batch watch saw the old ACK floor. Record the receipts that
+			// just committed before another pull can keep serving reads waiting.
+			if !checked || c.stream == cievidence.ReceiptsStream && len(messages) > 0 {
 				if err := c.watch(delivering); err != nil && delivering.Err() == nil {
 					c.tuning.log.Error("dispatch ci intake: watch the stream", "error", err)
 				}
@@ -617,8 +607,30 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 	}
 	c.backoff = 0
 	c.metrics.applySeconds.Observe(time.Since(began).Seconds(), [2]string{"size", ciBatchSize(len(messages))})
+	lastReceiptAck := -1
+	if c.stream == cievidence.ReceiptsStream {
+		// JetStream processes this durable's ACKs in order. Confirm the last
+		// ACK once per committed batch before the watcher reads the floor.
+		for i, result := range slices.Backward(results) {
+			if result.Outcome == cievents.Acknowledge {
+				lastReceiptAck = i
+				break
+			}
+		}
+	}
 	for i, result := range results {
-		c.settle(messages[i], result, epoch)
+		msg := messages[i]
+		if i == lastReceiptAck {
+			bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
+			msg = msg.WithAckConfirmation(bounded)
+			c.settle(msg, result, epoch)
+			if err := msg.WaitForAckConfirmation(); err != nil && ctx.Err() == nil {
+				c.tuning.log.Warn("dispatch ci intake: acknowledge receipt", "stream_seq", msg.StreamSeq, "error", err)
+			}
+			cancel()
+		} else {
+			c.settle(msg, result, epoch)
+		}
 	}
 	c.recordWindow(ctx, results)
 }
@@ -929,6 +941,9 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 	}
 	if !consumer.Exists {
 		return ciStreamReading{}, consumer, errCIDurableGone
+	}
+	if c.stream == cievidence.ReceiptsStream && !consumer.IsReceiptConsumer() {
+		return ciStreamReading{}, consumer, errCIReceiptConsumer
 	}
 	after, err := c.nats.CIStreamInfo(ctx, c.stream)
 	if err != nil {

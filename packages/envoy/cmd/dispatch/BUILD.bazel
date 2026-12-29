@@ -600,11 +600,14 @@ _DISPATCH_TEST_PARTS = [
             size = "medium",
             timeout = "moderate",
             of = "dispatch_test",
-            deadline = 120,
             case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_bus_handshake_start_test.tsv",
+            deadline = 120,
             services = ["postgres_dispatch"],
             shared = True,
-            tools = ["git", "jq"],
+            tools = [
+                "git",
+                "jq",
+            ],
         ),
     ),
     dict(

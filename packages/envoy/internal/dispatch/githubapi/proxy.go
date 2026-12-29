@@ -366,10 +366,14 @@ func storedCIUnavailable(w http.ResponseWriter, path string, err error) {
 	if err != ErrStoredCIUnavailable && !accesslog.ClosedByClient(w, err) {
 		slog.Warn("dispatch: GitHub proxy could not verify CI receipt coverage", "path", path, "error", err)
 	}
-	api.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	if err := json.NewEncoder(w).Encode(map[string]string{
 		"error": ErrStoredCIUnavailable.Error(),
 		"code":  codeStorageUnavailable,
-	})
+	}); err != nil {
+		slog.Warn("dispatch: write json failed", "error", err)
+	}
 }
 
 func refusePath(w http.ResponseWriter) {

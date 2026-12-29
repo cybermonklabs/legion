@@ -523,9 +523,8 @@ func readReceiptCoverage(ctx context.Context, q store.Queryer, b *bus.Client) (r
 	}
 	r := receiptCoverage{stream: after, epochChanged: before.Epoch != after.Epoch}
 	r.fromLeader = before.FromLeader && after.FromLeader
-	if r.epochChanged || after.Epoch <= 0 || before.LastSeq > math.MaxInt64 || after.LastSeq < before.LastSeq || !consumer.Exists ||
-		consumer.Created <= 0 || consumer.Config.FilterSubject != cievidence.ReceiptsSubjects ||
-		len(consumer.Config.FilterSubjects) != 0 || consumer.AckFloorStreamSeq < before.LastSeq {
+	if r.epochChanged || after.Epoch <= 0 || before.LastSeq > math.MaxInt64 || after.LastSeq < before.LastSeq ||
+		!consumer.IsReceiptConsumer() || consumer.AckFloorStreamSeq < before.LastSeq {
 		return r, nil
 	}
 	err = q.QueryRow(ctx, `select exists (select 1 from ci_event_positions

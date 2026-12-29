@@ -168,11 +168,27 @@ func (s *rulesServerEvent) makeCheckStateRetriesDue(ctx context.Context, issues 
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (s *rulesServerEvent) requireStoredStates(t *testing.T, wants ...rulesStateWantEvent) {
+func (s *rulesServerEvent) checkStateRetryWake(t *testing.T) func(...string) {
 	t.Helper()
 	s.listener.awaitCIReceiptCoverage(t)
 	ctx := testwait.Context(t)
-	madeDue := map[string]bool{}
+	return func(issues ...string) {
+		if len(issues) == 0 {
+			return
+		}
+		woken, err := s.makeCheckStateRetriesDue(ctx, issues)
+		if err != nil && ctx.Err() == nil {
+			t.Fatalf("make check-state retries due: %v", err)
+		}
+		if len(woken) != 0 {
+			t.Logf("made existing check-state retries due for %v", woken)
+		}
+	}
+}
+
+func (s *rulesServerEvent) requireStoredStates(t *testing.T, wants ...rulesStateWantEvent) {
+	t.Helper()
+	wake := s.checkStateRetryWake(t)
 	unmet := testwait.Until(t, "the check states settler to store each state the test wants", func() ([]string, bool) {
 		var unmet []string
 		var retryIssues []string
@@ -180,23 +196,10 @@ func (s *rulesServerEvent) requireStoredStates(t *testing.T, wants ...rulesState
 			stored, found := s.storedState(t, want.Issue, want.Repo, want.Head, want.Check)
 			if !found || !stored.equal(want.Want) {
 				unmet = append(unmet, fmt.Sprintf("%s of %s at %s: stored %+v (found %t), want %+v", want.Check, want.Issue, want.Head, stored, found, want.Want))
-				if !madeDue[want.Issue] {
-					retryIssues = append(retryIssues, want.Issue)
-				}
+				retryIssues = append(retryIssues, want.Issue)
 			}
 		}
-		if len(retryIssues) != 0 {
-			issues, err := s.makeCheckStateRetriesDue(ctx, retryIssues)
-			if err != nil && ctx.Err() == nil {
-				t.Fatalf("make check-state retries due: %v", err)
-			}
-			for _, issue := range issues {
-				madeDue[issue] = true
-			}
-			if len(issues) != 0 {
-				t.Logf("made existing check-state retries due for %v", issues)
-			}
-		}
+		wake(retryIssues...)
 		return unmet, len(unmet) == 0
 	})
 	for _, line := range unmet {

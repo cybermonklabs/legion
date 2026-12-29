@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -142,6 +143,7 @@ func ciPositionStart(reading ciStreamReading) uint64 {
 }
 
 var errCIDurableGone = errors.New("the durable is no longer on the hub")
+var errCIReceiptConsumer = errors.New("the CI receipt durable must deliver all retained receipts with explicit acknowledgments and unlimited redelivery")
 
 func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context) (ciStreamReading, error),
 	now time.Time) (ciGapFinding, []ciGap, error) {
@@ -162,6 +164,11 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 	watchLoss := positionKey == bus.DispatchCIDurable || positionKey == bus.DispatchCICopiesPosition
 	if !watchLoss {
 		finding.gaps = nil
+	}
+	if positionKey == cievidence.ReceiptsDurable && stored.stored && !finding.recreated &&
+		stored.consumerCreated != reading.consumerCreated {
+		finding.recreated = true
+		finding.position = findCIGaps(ciPosition{}, reading, now).position
 	}
 	ackAdvance := !watchLoss && reading.ackFloor > finding.position.lastAppliedSeq
 	if ackAdvance {

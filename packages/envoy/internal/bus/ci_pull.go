@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 )
 
@@ -23,9 +24,66 @@ type CIMessage struct {
 	Published    time.Time
 	NumDelivered uint64
 	msg          *nats.Msg
+	conn         *nats.Conn
+	confirmation *ciAckConfirmation
 }
 
-func (m CIMessage) Ack() error { return m.msg.Ack() }
+type ciAckConfirmation struct {
+	ctx     context.Context
+	reply   *nats.Subscription
+	sendErr error
+}
+
+// WithAckConfirmation returns a copy that requests a broker reply when Ack sends.
+func (m CIMessage) WithAckConfirmation(ctx context.Context) CIMessage {
+	m.confirmation = &ciAckConfirmation{ctx: ctx}
+	return m
+}
+
+func (m CIMessage) Ack() error {
+	if confirmation := m.confirmation; confirmation != nil {
+		if confirmation.reply != nil {
+			return nats.ErrMsgAlreadyAckd
+		}
+		confirmation.reply, confirmation.sendErr = m.sendAckRequest(confirmation.ctx)
+		return confirmation.sendErr
+	}
+	return m.msg.Ack()
+}
+
+func (m CIMessage) sendAckRequest(ctx context.Context) (*nats.Subscription, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if m.conn == nil {
+		return nil, nats.ErrMsgNotBound
+	}
+	reply, err := m.conn.SubscribeSync(m.conn.NewInbox())
+	if err != nil {
+		return nil, err
+	}
+	if err := m.msg.RespondMsg(&nats.Msg{Reply: reply.Subject, Data: []byte("+ACK")}); err != nil {
+		_ = reply.Unsubscribe()
+		return nil, err
+	}
+	return reply, nil
+}
+
+// WaitForAckConfirmation waits for the reply to this message's Ack and closes its inbox.
+func (m CIMessage) WaitForAckConfirmation() error {
+	confirmation := m.confirmation
+	if confirmation == nil || confirmation.reply == nil && confirmation.sendErr == nil {
+		return errors.New("bus: no CI acknowledgment has been sent for confirmation")
+	}
+	if confirmation.sendErr != nil {
+		return fmt.Errorf("send CI acknowledgment: %w", confirmation.sendErr)
+	}
+	defer func() { _ = confirmation.reply.Unsubscribe() }()
+	if _, err := confirmation.reply.NextMsgWithContext(confirmation.ctx); err != nil {
+		return fmt.Errorf("confirm CI acknowledgment: %w", err)
+	}
+	return nil
+}
 
 func (m CIMessage) Nak() error { return m.msg.Nak() }
 
@@ -42,6 +100,13 @@ type CIConsumerState struct {
 	DeliveredStreamSeq uint64
 	Created            int64
 	Config             nats.ConsumerConfig
+}
+
+// IsReceiptConsumer reports whether the durable delivers all retained receipts until explicitly acknowledged.
+func (s CIConsumerState) IsReceiptConsumer() bool {
+	return s.Exists && s.Created > 0 && s.Config.AckPolicy == nats.AckExplicitPolicy &&
+		s.Config.DeliverPolicy == nats.DeliverAllPolicy && s.Config.MaxDeliver == -1 &&
+		s.Config.FilterSubject == cievidence.ReceiptsSubjects && len(s.Config.FilterSubjects) == 0
 }
 
 func (c *Client) CIConsumerInfo(ctx context.Context, durable string) (CIConsumerState, error) {
@@ -143,6 +208,7 @@ func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max in
 			StreamSeq: meta.Sequence.Stream, ConsumerSeq: meta.Sequence.Consumer, Published: meta.Timestamp,
 			NumDelivered: meta.NumDelivered,
 			msg:          msg,
+			conn:         conn,
 		})
 	}
 	return messages, nil

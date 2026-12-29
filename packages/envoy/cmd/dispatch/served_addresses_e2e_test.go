@@ -198,9 +198,14 @@ type e2eServer struct {
 
 func (r *e2eRig) start(t *testing.T, settings map[string]string) *e2eServer {
 	t.Helper()
+	return r.startWithNATS(t, settings, "")
+}
+
+func (r *e2eRig) startWithNATS(t *testing.T, settings map[string]string, natsURL string) *e2eServer {
+	t.Helper()
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Binary: r.binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
+		Binary: r.binary, Env: settings, NATSURL: natsURL, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	process.waitHealthy(t)
 	server := &e2eServer{rig: r, process: process, issues: map[string]string{}}

@@ -120,18 +120,33 @@ type laneState struct {
 }
 
 const readLaneState = `with latest as (
-		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1)
+		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1
+	), receipt_gaps as (
+		select context, bool_and(kind = $3) as from_status from ci_receipt_uncovered
+		where repo = lower($1) and head_sha = $2 group by context
+	)
 	select coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
 		coalesce((select generation from latest), 0), (select recorded_at from latest),
 		exists (select 1 from ci_lane_covers c, latest l where c.generation = l.generation and c.repo = lower($1) and c.head_sha = $2),
 		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2),
 		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2
-			and h.cause_kind <> $3)`
+			and h.cause_kind <> $3),
+		array(select context from receipt_gaps order by context),
+		array(select from_status from receipt_gaps order by context)`
 
-func laneOf(ctx context.Context, q store.Queryer, repo, sha string) (laneState, error) {
+func laneOf(ctx context.Context, q store.Queryer, repo, sha string) (laneState, []Gap, error) {
 	var l laneState
-	err := q.QueryRow(ctx, readLaneState, repo, sha, contracts.GithubStatusKind).Scan(&l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck)
-	return l, err
+	var names []string
+	var statuses []bool
+	if err := q.QueryRow(ctx, readLaneState, repo, sha, contracts.GithubStatusKind).
+		Scan(&l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck, &names, &statuses); err != nil {
+		return laneState{}, nil, err
+	}
+	gaps := make([]Gap, len(names))
+	for i, name := range names {
+		gaps[i] = Gap{Name: name, FromStatus: statuses[i], Reason: GapCICopyNotApplied}
+	}
+	return l, gaps, nil
 }
 
 const holdOnReplace = `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)

@@ -79,16 +79,6 @@ type receiptDebt struct {
 	delivery   string
 }
 
-func readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha string) ([]Gap, error) {
-	gaps, err := collect(ctx, q, `select context, bool_and(kind = 'status') from ci_receipt_uncovered
-		where repo = lower($1) and head_sha = $2 group by context order by context`,
-		func(g *Gap) []any { return []any{&g.Name, &g.FromStatus} }, repo, sha)
-	for i := range gaps {
-		gaps[i].Reason = GapCICopyNotApplied
-	}
-	return gaps, err
-}
-
 func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applied) error {
 	r := msg.Repair
 	if r == nil || !r.IsRead() || r.Status != http.StatusOK || r.Phase == contracts.RepairPhaseToken || r.TooLarge ||

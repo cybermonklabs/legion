@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -227,6 +228,42 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 	if err != nil || len(empty) != 0 {
 		t.Fatalf("a pull of a durable with nothing pending = %d messages, %v; want none and no error", len(empty), err)
 	}
+}
+
+func TestACIAcknowledgmentReportsTheSendEvenWhenItsConfirmationIsLost(t *testing.T) {
+	t.Parallel()
+	owner := ciPullClient(t, true)
+	seq := publishCIRuns(t, owner, 1)[0]
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	client, err := Connect([]string{hold.URL()}, WithEnvironment(testnats.SeedOnly("")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	ctx := rowWait(t)
+	msgs, err := client.FetchCI(ctx, ciPullTestDurable, 1, testwait.UntilGiveUp(t))
+	if err != nil || len(msgs) != 1 || msgs[0].StreamSeq != seq {
+		t.Fatalf("fetch receipt at sequence %d: %d messages, %v", seq, len(msgs), err)
+	}
+	held := hold.Hold("$JS.ACK.")
+	confirming, cancel := context.WithCancel(ctx)
+	defer cancel()
+	msg := msgs[0].WithAckConfirmation(confirming)
+	sent := make(chan error, 1)
+	go func() { sent <- msg.Ack() }()
+	testwait.Receive(t, "JetStream's acknowledgment reply to be withheld", held.Withheld())
+	state, err := owner.CIConsumerInfo(ctx, ciPullTestDurable)
+	if err != nil || state.AckFloorStreamSeq != seq || state.NumAckPending != 0 {
+		t.Fatalf("broker floor with confirmation withheld is %d, pending=%d, err=%v; want %d with no pending ACK", state.AckFloorStreamSeq, state.NumAckPending, err, seq)
+	}
+	if err := testwait.Receive(t, "the publication result while the reply is withheld", sent); err != nil {
+		t.Fatalf("the acknowledgment reached JetStream but its send returned %v", err)
+	}
+	cancel()
+	if err := msg.WaitForAckConfirmation(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("wait for the lost acknowledgment confirmation: %v, want context canceled", err)
+	}
+	t.Logf("JetStream acknowledged sequence %d and the send succeeded while confirmation was withheld", seq)
 }
 
 func TestAPullReturnsOnceAMessageIsThereAndAQuietPullWaitsOutItsExpiry(t *testing.T) {

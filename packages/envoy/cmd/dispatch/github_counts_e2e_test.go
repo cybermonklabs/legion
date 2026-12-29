@@ -21,12 +21,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -228,7 +231,13 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 	fake := githubtest.Serve(t, githubtest.Spec{Handle: github.serve})
 	settings := rig.settings(rig.atCanonical)
 	maps.Copy(settings, githubAppEnv(t, fake.URL))
-	server := rig.start(t, settings)
+	_, natsURL := testnats.Start(t)
+	server := rig.startWithNATS(t, settings, natsURL)
+	receiptClient, err := bus.Connect([]string{natsURL}, bus.WithName("github-counts-receipts"), bus.WithEnvironment(testnats.SeedOnly("")))
+	if err != nil {
+		t.Fatalf("connect the CI receipt reader: %v", err)
+	}
+	t.Cleanup(receiptClient.Close)
 	var session *http.Cookie
 	const title = "Read by the results read and the GitHub proxy"
 
@@ -273,11 +282,13 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 			t.Fatalf("connect to the process's database to seed its CI record: %v", err)
 		}
 		defer pool.Close()
-		cieventstest.ServeForTest(t, store.NewPool(pool))
-		cieventstest.New(t, store.NewPool(pool)).Head(cieventstest.Run{
+		record := store.NewPool(pool)
+		cieventstest.ServeForTest(t, record)
+		cieventstest.New(t, record).Head(cieventstest.Run{
 			Repo: "acme/results", SHA: countsHeadSHA, Name: countsCICheck, ID: 9001, SuiteID: 9101, Conclusion: "success",
 			URL: "https://github.com/acme/results/runs/9001", Title: "go-checks passed", Summary: "Every check passed.",
 		})
+		awaitCIReceiptCoverage(t, cievents.NewServingReader(record, receiptClient))
 	})
 
 	t.Run("dispatch results reads the head's check from Dispatch's CI record and asks GitHub nothing for CI", func(t *testing.T) {

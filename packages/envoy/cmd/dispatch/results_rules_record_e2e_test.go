@@ -156,9 +156,14 @@ func (l *rulesListenerEvent) awaitCIApplied(t testing.TB) {
 
 func (l *rulesListenerEvent) awaitCIReceiptCoverage(t testing.TB) {
 	t.Helper()
+	awaitCIReceiptCoverage(t, l.receiptReader)
+}
+
+func awaitCIReceiptCoverage(t testing.TB, reader cievents.StoreReader) {
+	t.Helper()
 	ctx := testwait.Context(t)
 	testwait.Until(t, "Dispatch's CI intake to apply every CI receipt and record its checkpoint", func() (string, bool) {
-		_, covered, err := l.receiptReader.AtReceiptBoundary(ctx)
+		_, covered, err := reader.AtReceiptBoundary(ctx)
 		return fmt.Sprintf("receipt coverage=%t, err=%v", covered, err), covered && err == nil
 	})
 }
@@ -574,9 +579,14 @@ func (s *rulesServerEvent) ciSettled(t *testing.T, issue string, number int, hea
 
 func (s *rulesServerEvent) awaitMarksTaken(t *testing.T, issue string) {
 	t.Helper()
+	wake := s.checkStateRetryWake(t)
+	ctx := testwait.Context(t)
 	testwait.Until(t, "the check states settler to take every mark of "+issue, func() (string, bool) {
 		var marks int
-		err := s.database.Pool.QueryRow(t.Context(), `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&marks)
+		err := s.database.Pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&marks)
+		if err == nil && marks != 0 {
+			wake(issue)
+		}
 		return fmt.Sprintf("check_states_owed holds %d marks of %s (%v)", marks, issue, err), err == nil && marks == 0
 	})
 }

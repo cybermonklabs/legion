@@ -259,17 +259,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{name: "none"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
-	"DISPATCH_TEST_CI_RECEIPT_FETCH_WAIT": func(t *testing.T) {
-		const name = "DISPATCH_TEST_CI_RECEIPT_FETCH_WAIT"
-		if boot := resolveWith(t, nil); boot.CIReceiptFetchWait != 0 {
-			t.Errorf("%s unset: CIReceiptFetchWait = %v, want zero to use the production fetch wait", name, boot.CIReceiptFetchWait)
-		}
-		const wait = 100 * time.Millisecond
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: wait.String()}); boot.CIReceiptFetchWait != wait {
-			t.Errorf("%s: CIReceiptFetchWait = %v, want %v", name, boot.CIReceiptFetchWait, wait)
-		}
-		refusedWith(t, map[string]string{name: wait.String()}, "DISPATCH_TEST_HOOKS=1 required with "+name)
-	},
 	"DISPATCH_TEST_DB_SAMPLE_INTERVAL": func(t *testing.T) {
 		if boot := resolveWith(t, nil); boot.DBSampleInterval != 0 {
 			t.Errorf("DISPATCH_TEST_DB_SAMPLE_INTERVAL unset: DBSampleInterval = %v, want zero", boot.DBSampleInterval)
