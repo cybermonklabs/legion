@@ -412,7 +412,7 @@ func TestACrashAfterTheEffectOwesTheReplayNoReadAndNotifiesNobodyTwice(t *testin
 	published := &countingPublisher{Publisher: stream}
 	l.Bucket, l.Publisher, l.Now = c, published, func() time.Time { return now }
 	github := &countingGitHub{}
-	reader := &Reader{Bucket: func() (Bucket, error) { return c, nil }, GitHub: github, Now: l.Now, Log: slog.New(slog.DiscardHandler)}
+	reader := &Reader{Bucket: func() (Bucket, error) { return c, nil }, GitHub: github, Installation: byOwner, Now: l.Now, Log: slog.New(slog.DiscardHandler)}
 	sync := pullRequestBody("synchronize", "open", "main")
 	if err := l.Observe(context.Background(), "guid-sync", "pull_request", sync); !errors.Is(err, errCrash) || !c.died {
 		t.Fatalf("UNKNOWN: the synchronize answered %v, want the crash at its receipt: the listener wrote no receipt to die at", err)
