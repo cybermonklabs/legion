@@ -348,9 +348,6 @@ func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string)
 		return nil, fmt.Errorf("reserve the session names the configuration fixes: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('oauthstore.ReserveSessions', 0))`); err != nil {
-		return nil, fmt.Errorf("reserve the session names the configuration fixes: wait for another broker's pass: %w", err)
-	}
 	rows, err := tx.Query(ctx, `select session from oauth_session_bindings
 		where expires_at = `+heldByConfiguration+` and session <> all($1) order by session for update`, sessions)
 	if err != nil {
