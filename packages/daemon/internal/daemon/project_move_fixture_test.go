@@ -324,7 +324,7 @@ func (m *projectMove) unheldProcesses(t *testing.T, tokens []claim.Token) string
 
 func (m *projectMove) taskLaunchRows(t *testing.T, token claim.Token) string {
 	t.Helper()
-	rows, err := m.rig.pool.Query(t.Context(), `select issue, task_key, launch, session, process_generation, ended_at is null
+	rows, err := m.rig.pool.Query(t.Context(), `select issue, task_key, attempt::text, launch, session, process_generation, ended_at is null
 		from task_agent_launches where claim_token = $1 order by launch desc limit 4`, string(token))
 	if err != nil {
 		t.Fatalf("read the task launches of %s: %v", token, err)
@@ -332,14 +332,14 @@ func (m *projectMove) taskLaunchRows(t *testing.T, token claim.Token) string {
 	defer rows.Close()
 	read := []string{}
 	for rows.Next() {
-		var issue, task, session string
+		var issue, task, attempt, session string
 		var launch, generation int64
 		var open bool
-		if err := rows.Scan(&issue, &task, &launch, &session, &generation, &open); err != nil {
+		if err := rows.Scan(&issue, &task, &attempt, &launch, &session, &generation, &open); err != nil {
 			t.Fatalf("read a task launch of %s: %v", token, err)
 		}
-		read = append(read, fmt.Sprintf("%s/%s launch %d session %q process generation %d open %t",
-			issue, task, launch, session, generation, open))
+		read = append(read, fmt.Sprintf("%s/%s attempt %s launch %d session %q process generation %d open %t, %d workflow reads of that attempt",
+			issue, task, attempt, launch, session, generation, open, m.rig.tasks.foldsOf(issue, attempt)))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the task launches of %s: %v", token, err)

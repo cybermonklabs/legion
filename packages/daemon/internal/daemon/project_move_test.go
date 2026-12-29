@@ -222,23 +222,27 @@ func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *move
 		})
 	}
 	letWakesRun()
-	var missing string
+	var missing []claim.Token
 	defer func() {
-		if t.Failed() && missing != "" {
-			t.Logf("the claims that did not run again in the cluster %s: %s", cluster.prefix, missing)
+		if t.Failed() && len(missing) != 0 {
+			now := m.claimsNow()
+			for _, token := range missing {
+				c := now[token]
+				t.Logf("the claim %s did not run again in the cluster %s: state=%s pod=%s registered=%d (was %d), holding %s",
+					token, cluster.prefix, c.state, c.pod, c.registered, rd.before[token].registered, m.taskLaunchRows(t, token))
+			}
 		}
 	}()
 	moveEventually(t, "each claim the "+rd.name+" release stopped running again in the cluster "+cluster.prefix, func() bool {
 		now := m.claimsNow()
-		behind := []string{}
+		behind := []claim.Token{}
 		for _, token := range rd.stopped {
 			c := now[token]
 			if !idleRigRunningWord(c.state) || !strings.HasPrefix(c.pod, cluster.prefix) || c.registered <= rd.before[token].registered {
-				behind = append(behind, fmt.Sprintf("%s state=%s pod=%s registered=%d (was %d)",
-					token, c.state, c.pod, c.registered, rd.before[token].registered))
+				behind = append(behind, token)
 			}
 		}
-		missing = strings.Join(behind, "; ")
+		missing = behind
 		return len(behind) == 0
 	})
 	t.Logf("moved claims registered and ready after %s", time.Since(rd.restarted))
