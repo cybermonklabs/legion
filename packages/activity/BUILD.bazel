@@ -130,7 +130,7 @@ bun_test(
         "Surface tests need a matching server/surfaces/<name>/index.ts. Files without one include " +
         ", ".join(_UNASSIGNED_SURFACE_TESTS),
     ),
-    data = _TEST_DATA,
+    data = _TEST_DATA + ["scripts/prepare-comparison-calibration.ts"],
 )
 
 bun_test(
