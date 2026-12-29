@@ -2233,51 +2233,75 @@ func TestARefusalAtCommitLeavesTheKeyToTheNewLeader(t *testing.T) {
 		})
 	}
 
-	t.Run("a status change that had committed a step", func(t *testing.T) {
-		t.Parallel()
-		rig := newFenceRig(t)
-		requireFenceAnswer(t, "the old leader's raise", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
-		parent := rig.issues[fenceTestProject]
-		child := createdIssue(t, "file a child of "+parent, rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": fenceTestProject, "title": "The part of the work that closes first", "parent": parent, "force": true,
-		})).Key
-		var steps []int
-		rig.served.statusChangeAfterStep = func(_ context.Context, step int) {
-			steps = append(steps, step)
-			if len(steps) == 1 {
-				requireFenceAnswer(t, "the new leader's raise between two steps", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
+	for _, row := range []struct {
+		name       string
+		raiseAfter int
+	}{
+		{"a status change that had committed a step", 1},
+		{"a status change that had committed every step and not its closing comment", 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newFenceRig(t)
+			requireFenceAnswer(t, "the old leader's raise", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
+			parent := rig.issues[fenceTestProject]
+			child := createdIssue(t, "file a child of "+parent, rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": fenceTestProject, "title": "The part of the work that closes first", "parent": parent, "force": true,
+			})).Key
+			var steps []int
+			rig.served.statusChangeAfterStep = func(_ context.Context, step int) {
+				steps = append(steps, step)
+				if len(steps) == row.raiseAfter {
+					requireFenceAnswer(t, "the new leader's raise after a step", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
+				}
 			}
-		}
-		change := func(epoch int64) *httptest.ResponseRecorder {
-			request := rig.daemonWrite(t, http.MethodPost, "/api/v1/issues/"+parent+"/status-change", epoch, map[string]any{
-				"status": "done", "include_children": true, "actor": daemonSessionOf(fenceTestProject),
-			})
-			request.Header.Set(contracts.IdempotencyKeyHeader, key)
-			return rig.serve(request)
-		}
-		refused := change(2)
-		if code, text := refusalOf(t, refused); refused.Code != http.StatusConflict || code != contracts.StaleEpochCode {
-			t.Fatalf("the change that the raise overtakes after its first step answered %d %s %s, want 409 %s", refused.Code, code, text, contracts.StaleEpochCode)
-		}
-		requireEachClosedOnce(t, rig.database, child)
-		if closed := issueEventCount(t, rig.database, parent, "issue.closed"); closed != 0 {
-			t.Fatalf("the refused step closed %s, want it open", parent)
-		}
-		if rows := rig.keyRows(t, key); rows != 1 {
-			t.Fatalf("the refused change left %d rows of its key, want the one that holds its committed step", rows)
-		}
-		repeat := wantStatus(t, "the new leader's repeat", change(3), http.StatusOK)
-		if replayed(repeat) {
-			t.Error("the repeat that ran the owed step is marked replayed")
-		}
-		if got, want := changedOf(t, repeat), []string{child + " done under " + parent, parent + " done under "}; !slices.Equal(got, want) {
-			t.Errorf("the repeat names %q as changed, want %q: the step the refused change committed, then the owed one", got, want)
-		}
-		requireEachClosedOnce(t, rig.database, child, parent)
-		if len(steps) != 2 {
-			t.Errorf("the change and its repeat committed %d steps, want the child's once and %s's once", len(steps), parent)
-		}
-	})
+			change := func(epoch int64) *httptest.ResponseRecorder {
+				request := rig.daemonWrite(t, http.MethodPost, "/api/v1/issues/"+parent+"/status-change", epoch, map[string]any{
+					"status": "done", "include_children": true, "actor": daemonSessionOf(fenceTestProject),
+				})
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.serve(request)
+			}
+			requireClosingComments := func(when string, want int64) {
+				t.Helper()
+				stored := countRows(t, rig.database, `select count(*) from comments where issue_key = $1`, parent)
+				if logged := int64(issueEventCount(t, rig.database, parent, "comment.created")); stored != want || logged != want {
+					t.Errorf("%s, %s holds %d comments and %d events of one, want %d of each", when, parent, stored, logged, want)
+				}
+			}
+			refused := change(2)
+			if code, text := refusalOf(t, refused); refused.Code != http.StatusConflict || code != contracts.StaleEpochCode {
+				t.Errorf("the change that the raise overtakes after step %d answered %d %s %s, want 409 %s", row.raiseAfter, refused.Code, code, text, contracts.StaleEpochCode)
+			}
+			requireClosingComments("after the refused change", 0)
+			order := []string{child, parent}
+			requireEachClosedOnce(t, rig.database, order[:row.raiseAfter]...)
+			for _, open := range order[row.raiseAfter:] {
+				if closed := issueEventCount(t, rig.database, open, "issue.closed"); closed != 0 {
+					t.Fatalf("the refused step closed %s, want it open", open)
+				}
+			}
+			if rows := rig.keyRows(t, key); rows != 1 {
+				t.Fatalf("the refused change left %d rows of its key, want the one that holds its committed steps", rows)
+			}
+			repeat := wantStatus(t, "the new leader's repeat", change(3), http.StatusOK)
+			if replayed(repeat) {
+				t.Error("the repeat that ran what the change owed is marked replayed")
+			}
+			if got, want := changedOf(t, repeat), []string{child + " done under " + parent, parent + " done under "}; !slices.Equal(got, want) {
+				t.Errorf("the repeat names %q as changed, want %q: each step once, whoever committed it", got, want)
+			}
+			requireEachClosedOnce(t, rig.database, order...)
+			requireClosingComments("after the new leader's repeat", 1)
+			if len(steps) != 2 {
+				t.Errorf("the change and its repeat committed %d steps, want the child's once and %s's once", len(steps), parent)
+			}
+			if second := wantStatus(t, "a second repeat", change(3), http.StatusOK); !replayed(second) {
+				t.Error("a second repeat ran again, want the first repeat's answer replayed")
+			}
+			requireClosingComments("after a second repeat", 1)
+		})
+	}
 
 	t.Run("a write that had marked its key on a route that does not resume", func(t *testing.T) {
 		t.Parallel()
