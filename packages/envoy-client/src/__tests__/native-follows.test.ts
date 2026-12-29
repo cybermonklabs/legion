@@ -1134,6 +1134,22 @@ test("rule 13: after changed to a whole list without a base the sign-in waits fo
   expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, base: { list_seq: 3n } });
 });
 
+test("rule 13: where nothing is added again after a lower number, the sign-in goes out before the save, and a second answer leaves it owed", () => {
+  const savedList = { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T"] };
+  const first = send(forgotten(newFollows({ changes: [], isNew: false, savedList })));
+  const again = send(retryList(first.state));
+  const lower: ListAnswer = changed(list(12, ["T"]));
+  let state = wholeList(
+    takeAnswer(again.state, first.call, lower, 0, () => 0),
+    [follow("t", "T")]
+  );
+  expect(state.news.at(-1)?.news.takenOn).toEqual([]);
+  const signIn = { start: true, whole: false, base: { list_seq: 12n } };
+  expect(nextList(retryList(state), 0)).toMatchObject(signIn);
+  state = takeAnswer(state, again.call, lower, 0, () => 0);
+  expect(nextList(state, 0)).toMatchObject(signIn);
+});
+
 test("rule 13: a topic that the host has ended since is not told as added again", () => {
   const savedList = { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] };
   let state = answer(
