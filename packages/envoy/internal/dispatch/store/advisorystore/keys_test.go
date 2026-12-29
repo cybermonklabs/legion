@@ -272,6 +272,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		}
 		return LockGoingRuns(in["login"])
 	case &GoingPlanWrites:
+		if mode == Tried {
+			return TryGoingPlanWrites(in["run"])
+		}
 		return LockGoingPlanWrites(in["run"])
 	case &ExternalLink:
 		return LockExternalLink(in["link"])

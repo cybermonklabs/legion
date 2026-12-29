@@ -10,6 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -220,6 +222,46 @@ func TestParentApprovalDoesNotApproveAnotherProjectsRoot(t *testing.T) {
 	if person.Kind != "person" || person.Version != 1 || person.State != "approved" {
 		t.Fatalf("a person could not approve the other project's root: %+v", person)
 	}
+}
+
+func TestAFullQueueDoesNotNameAParentThatTheCallerMayNotSee(t *testing.T) {
+	t.Parallel()
+	f := newParentApprovalFixture(t)
+	createTestProject(t, f.rig.handler, "HIDE")
+	parent := asOfIssue(t, f.rig.handler, map[string]any{"project": "HIDE", "title": "Unseen archive"})
+	child := asOfIssue(t, f.rig.handler, map[string]any{"project": brokerTestProject, "title": "Read the archive title", "parent": parent.Key})
+	if _, err := f.rig.database.Pool.Exec(t.Context(), `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`); err != nil {
+		t.Fatalf("make the parent's project private: %v", err)
+	}
+	limits := f.rig.database.Pool.TurnLimits()
+	limits.Requests = 1
+	f.rig.database.Pool.SetTurnLimitsForTest(limits)
+	hold := holdIssueElsewhere(t, storetest.SecondProcess(t, f.rig.database), parent.Key)
+	comment := func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, f.rig.handler, http.MethodPost, "/api/v1/issues/"+parent.Key+"/comments", map[string]any{"body": "It waits."}, "alice")
+	}
+	waiting := make(chan *httptest.ResponseRecorder, 1)
+	go func() { waiting <- comment() }()
+	storetest.WaitForLockWaiters(t, hold.Tx, 1)
+
+	for _, test := range []struct {
+		caller, says string
+		refused      *httptest.ResponseRecorder
+	}{
+		{"a session outside the parent's project", "an item of this write is busy", f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{"spec_version": 1})},
+		{"a person of the parent's project", "issue " + parent.Key + " is busy", comment()},
+	} {
+		requireTaken(t, test.caller+" finds the parent's queue full", test.refused, http.StatusTooManyRequests)
+		body := test.refused.Body.String()
+		if code, _ := refusalOf(t, test.refused); code != "EDIT_QUEUE_FULL" || !strings.Contains(body, test.says) {
+			t.Errorf("%s is told %s, want EDIT_QUEUE_FULL and %q", test.caller, body, test.says)
+		}
+		if strings.HasPrefix(test.says, "an item") && strings.Contains(body, "HIDE") {
+			t.Errorf("%s is told %s, which names what it may not see", test.caller, body)
+		}
+	}
+	hold.Release()
+	requireTaken(t, "the comment that waited", testwait.Receive(t, "the comment to be stored", waiting), http.StatusCreated)
 }
 
 func TestParentApprovalReportsAnOldVersionAndTakesTheCurrentOne(t *testing.T) {
