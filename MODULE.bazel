@@ -25,6 +25,7 @@ single_version_override(
     patch_strip = 1,
     patches = [
         "//patches:rules_go-action-memory.patch",
+        "//patches:rules_go-stripped-archives.patch",
         "//patches:rules_go-case-cap.patch",
         "//patches:rules_go-sdk-test-srcs.patch",
         "//patches:rules_go-nogo-facts-decoder.patch",
@@ -259,6 +260,7 @@ use_repo(
     "com_github_stretchr_testify",
     "com_github_swaggest_jsonschema_go",
     "com_github_swaggest_openapi_go",
+    "com_github_synadia_io_orbit_go_jetstreamext",
     "com_github_testcontainers_testcontainers_go",
     "com_github_testcontainers_testcontainers_go_modules_nats",
     "com_github_wasilibs_go_pgquery",
@@ -568,7 +570,7 @@ registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_i
 
 registry_inputs(name = "registry_inputs")
 
-registry_head_bazel = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_head_bazel")
+registry_head_bazel = use_repo_rule("//tools/moves/registry:head_bazel.bzl", "registry_head_bazel")
 
 registry_head_bazel(name = "registry_head_bazel")
 
@@ -690,4 +692,19 @@ pmdoc_comparison_proxy(
     name = "pmdoc_comparison_proxy",
     base_state = "@pmdoc_base_modules//:state",
     head_pins = pmdoc_module_pins,
+)
+
+go_module_cache_repository = use_repo_rule("//bazel/go:module_cache.bzl", "go_module_cache_repository")
+
+go_module_cache_repository(
+    name = "legion_release_modules",
+    module = "packages/daemon",
+    module_files = ["@@//:go_work"],
+    packages = [
+        "./cmd/legion",
+        "./cmd/legiond",
+    ],
+    platform_key = "legion",
+    platform_manifest = "//:.github/go-release-targets.json",
+    skeleton = "@@//packages/daemon/cmd/legion:release_import_skeleton",
 )

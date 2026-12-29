@@ -224,6 +224,7 @@ import {
   type DispatchMessageCardDetails,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
+import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children";
 import { isHandoffPrompt, isSideTurn } from "@legion/pi-shared/context-request";
 import {
   liveContext,
@@ -384,6 +385,7 @@ import { registerStaleAsksStop, STALE_ASKS_PROMPTED_ENTRY } from "../src/stale-a
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn } from "../src/stop-withdrawn";
+import { SubagentTranscripts } from "../src/subagent-transcripts";
 import { refuseStep, stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
   AGENT_STREAM_BRANCH_ENTRY,
@@ -2192,8 +2194,8 @@ function installUnwrittenFrames(
     },
   });
   later.unwritten = unwritten;
-  const sendNotice = (content: string): void => {
-    if (!vars.shuttingDown) unwritten.sendNotice(content);
+  const sendNotice = (content: string): "stored" | undefined => {
+    if (!vars.shuttingDown) return unwritten.sendNotice(content);
   };
 
   const showReplayCard = (
@@ -4772,9 +4774,9 @@ function installDelivery(
   };
   later.transcriptSessionID = transcriptSessionID;
 
-  const tellGapNotice = (notice: ConsumerGapNotice): void => {
+  const tellGapNotice = (notice: ConsumerGapNotice): "stored" | undefined => {
     logger.warn(`envoy: ${notice.message}`);
-    sendNotice(gapNoticeText(notice));
+    return sendNotice(gapNoticeText(notice));
   };
 
   const ledger: DeliveryLedger | undefined =
@@ -5932,6 +5934,12 @@ function installAgentStream(
   };
   later.refreshAgentStreamSettings = refreshAgentStreamSettings;
 
+  const agentStreamChildren = new AgentStreamChildren();
+  const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
+  const subagentTranscripts = new SubagentTranscripts({
+    sessionFile,
+    storage: () => vars.activeSessionContext?.sessionManager.getStorage?.(),
+  });
   const agentStreamWork = new SessionWork({
     publish: (plan, subagents) => {
       const session = vars.sessionID;
@@ -5940,7 +5948,8 @@ function installAgentStream(
       ring.setPlan(agentStreamFramesSubject(session), plan);
       ring.setSubagents(agentStreamFramesSubject(session), subagents);
     },
-    sessionFile: () => vars.activeSessionContext?.sessionManager.getSessionFile(),
+    sessionFile,
+    hostMoved: () => !sessionOpen(vars.sessionID),
     failed: (action, error) =>
       logger.warn(
         action === "read"
@@ -5948,6 +5957,11 @@ function installAgentStream(
           : "envoy: could not publish the agent stream's to-do list and subagents",
         { error: messageFor(error), sessionID: vars.sessionID }
       ),
+    transcriptCursor: (file) => agentStreamChildren.cursor(file, subagentTranscripts.source(file)),
+    cleared: () => {
+      agentStreamChildren.clear();
+      subagentTranscripts.clear();
+    },
   });
   later.agentStreamWork = agentStreamWork;
   const rereadPlanSoon = (context: SessionContext): void => {
@@ -6078,7 +6092,9 @@ function installAgentStream(
       return decision === undefined || decision.kind === "continued";
     };
     if (!current()) return;
-    const answer = await ring.history(session, before);
+    const answer = agentStreamChildren.owns(before)
+      ? await agentStreamChildren.history(session, before)
+      : await ring.history(session, before);
     if (answer !== undefined && current()) {
       transport.publish(reply, codec.encode(JSON.stringify(answer)));
     }
