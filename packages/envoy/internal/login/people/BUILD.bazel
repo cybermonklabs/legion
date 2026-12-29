@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "access.go",
         "apply.go",
+        "cuts.go",
         "source.go",
         "store.go",
     ],
@@ -12,7 +13,9 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/accesswire",
+        "//packages/envoy/internal/cipher/ends",
         "//packages/envoy/internal/cipher/logindb",
+        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/login/people/rights",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -28,6 +31,8 @@ go_test(
         "apply_test.go",
         "contact_order_test.go",
         "contact_test.go",
+        "cut_finish_test.go",
+        "cuts_test.go",
         "events_test.go",
         "first_preparation_test.go",
         "pending_contact_test.go",

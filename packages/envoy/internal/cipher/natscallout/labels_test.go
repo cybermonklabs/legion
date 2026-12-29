@@ -338,3 +338,13 @@ func TestAUserCarriesNoTagWithoutALabel(t *testing.T) {
 	require.Nil(t, refused)
 	require.Empty(t, user.Tags)
 }
+
+func TestAPersonLabelIsRecognisedWithoutItsIdentity(t *testing.T) {
+	t.Parallel()
+	label := newLabel(t, labelKey(0))
+	for _, kind := range []string{"token", "credential", "signin", "registration", "binding", "person", "service", "pod", "path", "list", "member", "future"} {
+		t.Run(kind, func(t *testing.T) {
+			require.Equal(t, kind == "person", IsPersonLabel(label(kind, "example")), "person-label-kind: %s", kind)
+		})
+	}
+}
