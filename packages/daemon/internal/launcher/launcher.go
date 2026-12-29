@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -906,6 +907,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		command.Argv = resumeArgv(command.Argv, command.ResumeSession, file)
 		command.ResumeFile = file
 	}
+	if resumed := cmp.Or(command.ResumeSession, command.ResumeSessionID); resumed != "" {
+		command.Argv = shimFlagged(command.Argv, "--"+shimwire.ResumedSessionFlag+"="+resumed)
+	}
 	if keeper, err = newClaudeKeeper(env, command.ResumeFile, clientURL, m.stderr); err != nil {
 		return abandon(err)
 	}
@@ -1146,11 +1150,13 @@ func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProc
 
 const reapOrphansFlag = "--" + shimwire.ReapOrphansFlag
 
-func reapingShim(argv []string) []string {
+func reapingShim(argv []string) []string { return shimFlagged(argv, reapOrphansFlag) }
+
+func shimFlagged(argv []string, flag string) []string {
 	if len(argv) < 2 || argv[1] != shimArgument {
 		return argv
 	}
-	return slices.Concat(argv[:2], []string{reapOrphansFlag}, argv[2:])
+	return slices.Concat(argv[:2], []string{flag}, argv[2:])
 }
 
 func (m *manager) wait(cmd *exec.Cmd, active *child) {
@@ -1485,7 +1491,7 @@ func resumable(ctx context.Context, env []string, file, clientURL string, lookup
 	created, ok, err := workspace.Created(dir)
 	if err != nil {
 		if log != nil {
-			fmt.Fprintf(log, "legion launcher: resume session %s: %v; the workspace is taken as not recreated\n", file, err)
+			fmt.Fprintf(log, "legion launcher: resume session %q: %v; the workspace is taken as not recreated\n", file, err)
 		}
 		return false, conn, nil
 	}
@@ -1528,7 +1534,7 @@ func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup
 		return "", fmt.Errorf("resume session %s: %w", id, shimwire.SessionGone)
 	}
 	if unlisted && log != nil {
-		fmt.Fprintf(log, "legion launcher: warning: resume session %s: the id table leads to no file of the session, which was found by its name: %s\n", id, file)
+		fmt.Fprintf(log, "legion launcher: warning: resume session %q: the id table leads to no file of the session, which was found by its name: %q\n", id, file)
 	}
 	return file, nil
 }

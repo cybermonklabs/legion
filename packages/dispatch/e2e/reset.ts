@@ -92,6 +92,7 @@ const tables = [
   "issues_never_appended",
   "projects",
   "project_rank_orders",
+  "project_repository_ids",
   "core_outage_items",
   "delivery_rank_issue_revisions",
   "delivery_rank_project_revisions",
@@ -153,9 +154,6 @@ const tables = [
   "github_pending_links",
   "github_repository_generations",
   "github_repository_visibility",
-  "repository_default_branches",
-  "repository_default_branch_read_retries",
-  "project_repository_ids",
   "github_reader_proofs",
   "github_snippet_files",
   "github_snippet_refs",
@@ -192,6 +190,8 @@ const tables = [
   "merge_window_reconcile_attempts",
   "merge_window_repairs",
   "merge_window_repositories",
+  "repository_default_branches",
+  "repository_default_branch_read_retries",
   "workflow_task_readiness_base_tips",
   "merge_window_stack_lending",
   "merge_window_verdicts",
@@ -320,10 +320,6 @@ const kept: Readonly<Record<string, string>> = {
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_process_version_forms:
     "each live server process's registration that it reads delta rows (migration 20261222010750), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
-  qualified_need_legacy_instances:
-    "each server process that registered below the qualified-need floor, which its migration copies from server_processes and the trigger on server_processes writes at the process's registration (migration 20261228190652_qualified_need_activation), keyed by no row a scenario writes: emptied, finish_qualified_need_activation would take a list of departed processes that leaves out one still registered",
-  qualified_need_activation:
-    "the qualified-need rollout's one row, which its migration inserts and only the deployer's begin, finish and cancel functions change (migration 20261228190652_qualified_need_activation), never a scenario: emptied, begin_qualified_need_activation would fence nothing and no process would read the fleet as sharing the graph (internal/dispatch/api/qualified_need_fleet.go)",
   workflow_task_readiness_repositories:
     "the repositories each live server process's GitHub readiness reader watches, which it writes at boot from DISPATCH_MERGE_WINDOW_REPOS (cmd/dispatch/startup_database.go), keyed by no row a scenario writes: emptied, no readiness would be owed and no base tip advanced for a watched repository until a process restarted",
   server_build_announcements:
@@ -384,6 +380,10 @@ const kept: Readonly<Record<string, string>> = {
   // kept for one release: one-source-ref-repair
   refs_one_source_seed_cursor:
     "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
+  qualified_need_legacy_instances:
+    "each live process below block schema 25, written by the trigger on its server_processes registration (migration 20261228190652_qualified_need_activation) and kept with that row: the deployer's fence compares its own inventory with this list, and no row of it is a scenario's",
+  qualified_need_activation:
+    "the one rollout row of the qualified-need floor, which its migration inserts (20261228190652): emptied, begin_qualified_need_activation would update no row and answer null for every fence, and qualified_need_fleet_shares_graph would read the fleet as never activated",
 };
 
 const slowStatementMs = 1000;

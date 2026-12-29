@@ -22,6 +22,7 @@ read by `asks_search` or by any search leg.
 import argparse
 import json
 import os
+import re
 import subprocess
 import urllib.parse
 
@@ -220,8 +221,19 @@ order by 1
 
 
 def replace_database(dsn, database):
-    parts = urllib.parse.urlsplit(dsn)
-    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, "/" + database, parts.query, parts.fragment))
+    """The postgres:// URL dsn with database in place of the one it names, every other byte kept.
+
+    A dbname= in the query string overrides the path, and so does a database= in pgx, which
+    envoy-dispatch reads the URL with, so neither is kept. It refuses what pg.split_dsn refuses:
+    a key=value string names its database in no path."""
+    pg.split_dsn(dsn)
+    scheme, _, rest = dsn.partition("://")
+    at = rest.partition("/")[0].find("@") + 1
+    hosts = re.split(r"[/?]", rest[at:], maxsplit=1)[0]
+    query = "&".join(param for param in rest[at + len(hosts):].partition("?")[2].split("&")
+                     if urllib.parse.unquote(param.partition("=")[0].strip(" ")) not in ("dbname", "database"))
+    location = f"{scheme}://{rest[:at]}{hosts}/{urllib.parse.quote(database, safe='')}"
+    return f"{location}?{query}" if query else location
 
 
 if __name__ == "__main__":
