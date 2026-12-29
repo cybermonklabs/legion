@@ -114,6 +114,7 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 					pgdsn.ConnectError(dsnFileSetting, conn.c.Config().ConnString(), err), nil)
 			}
 			conn.openingVersion = openingUnread
+			conn.reopened++
 		}
 		if conn.openingVersion == openingUnread {
 			version := parseOpeningVersion(conn.c.ServerVersion())
@@ -324,6 +325,7 @@ type Conn struct {
 	c              *pg.SessionStoreConn
 	closed         bool
 	openingVersion openingVersion
+	reopened       int
 	evidenceSocket *evidenceSocket
 }
 
@@ -336,6 +338,8 @@ func (c *Conn) Close(ctx context.Context) error {
 }
 
 func (c *Conn) IsClosed() bool { return c.closed || c.c.IsClosed() }
+
+func (c *Conn) Reopened() int { return c.reopened }
 
 func Connect(ctx context.Context, dsnFile string) (*Conn, error) {
 	dsn, err := ReadDSN(dsnFile)
@@ -438,11 +442,19 @@ func firstNaming(ctx context.Context, p pinned, key string, parts bool, candidat
 		if err != nil {
 			return "", err
 		}
-		if named, ok := headerID(head); ok && named == key && filepath.IsAbs(path) && strings.HasSuffix(path, ".jsonl") {
+		if named, ok := headerID(head); ok && named == key && IsSessionFile(path) {
 			return path, nil
 		}
 	}
 	return "", nil
+}
+
+// IsSessionFile reports whether path is the absolute path of a file <name>.jsonl. Oh My Pi can take a row's
+// path of another form for a session id.
+func IsSessionFile(path string) bool {
+	_, name := filepath.Split(path)
+	stem, ok := strings.CutSuffix(name, ".jsonl")
+	return ok && stem != "" && filepath.IsAbs(path)
 }
 
 const byIDTable = "SELECT i.path FROM public.omp_session_files_ids i JOIN public.omp_session_files f USING (path) " +
@@ -635,40 +647,54 @@ func Append(ctx context.Context, conn *Conn, path string, saved int64, content [
 		return fmt.Errorf("write session %s: the table holds no row to append to", path)
 	}
 	return write(ctx, conn, path, saved, func(p pinned) error {
-		if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
-			path, saved, string(content)); err != nil {
-			return err
-		}
-		if _, err := p.exec(ctx, "UPDATE public.omp_session_files SET byte_len = $2, mtime_ms = $3 WHERE path = $1",
-			path, saved+int64(len(content)), mtime.UnixMilli()); err != nil {
-			return err
-		}
-		return keys(ctx, p, path, content, saved, false)
+		return appendContent(ctx, p, path, saved, content, mtime)
 	})
 }
 
 func Replace(ctx context.Context, conn *Conn, path string, saved int64, content []byte, mtime time.Time) error {
 	return write(ctx, conn, path, saved, func(p pinned) error {
-		if _, err := p.exec(ctx, "UPDATE public.omp_session_files SET content = '', byte_len = $2, mtime_ms = $3 WHERE path = $1",
-			path, len(content), mtime.UnixMilli()); err != nil {
-			return err
-		}
-		if _, err := p.exec(ctx, "DELETE FROM public.omp_session_files_parts WHERE path = $1", path); err != nil {
-			return err
-		}
-		for start := 0; start < len(content); {
-			end := min(start+partBytes, len(content))
-			for end < len(content) && content[end]&0xc0 == 0x80 {
-				end--
-			}
-			if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
-				path, start, string(content[start:end])); err != nil {
-				return err
-			}
-			start = end
-		}
-		return keys(ctx, p, path, content, 0, true)
+		return replaceContent(ctx, p, path, content, mtime)
 	})
+}
+
+func insertParts(ctx context.Context, p pinned, path string, start int64, content []byte) error {
+	for len(content) > 0 {
+		end := min(partBytes, len(content))
+		for back := 1; back < utf8.UTFMax && end < len(content) && !utf8.RuneStart(content[end]); back++ {
+			end--
+		}
+		if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
+			path, start, string(content[:end])); err != nil {
+			return err
+		}
+		start, content = start+int64(end), content[end:]
+	}
+	return nil
+}
+
+func appendContent(ctx context.Context, p pinned, path string, saved int64, content []byte, mtime time.Time) error {
+	if err := insertParts(ctx, p, path, saved, content); err != nil {
+		return err
+	}
+	if _, err := p.exec(ctx, "UPDATE public.omp_session_files SET byte_len = $2, mtime_ms = $3 WHERE path = $1",
+		path, saved+int64(len(content)), mtime.UnixMilli()); err != nil {
+		return err
+	}
+	return keys(ctx, p, path, content, saved, false)
+}
+
+func replaceContent(ctx context.Context, p pinned, path string, content []byte, mtime time.Time) error {
+	if _, err := p.exec(ctx, "UPDATE public.omp_session_files SET content = '', byte_len = $2, mtime_ms = $3 WHERE path = $1",
+		path, len(content), mtime.UnixMilli()); err != nil {
+		return err
+	}
+	if _, err := p.exec(ctx, "DELETE FROM public.omp_session_files_parts WHERE path = $1", path); err != nil {
+		return err
+	}
+	if err := insertParts(ctx, p, path, 0, content); err != nil {
+		return err
+	}
+	return keys(ctx, p, path, content, 0, true)
 }
 
 func write(ctx context.Context, conn *Conn, path string, saved int64, apply func(p pinned) error) error {
