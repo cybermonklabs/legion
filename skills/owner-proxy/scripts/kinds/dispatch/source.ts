@@ -140,13 +140,17 @@ async function readEvent(
   };
   const actor = object(detail.actor);
   const answer = object(ask.answer);
-  const owner = scope.config.owner.email.toLowerCase();
-  if (
-    event.type === "ask.answered" && ask.state === "answered" && ask.restored !== true &&
-    actor?.kind === "user" && text(actor.id)?.toLowerCase() === owner &&
-    answer && text(answer.user)?.toLowerCase() === owner && !actor.act && !answer.act
-  ) {
-    result.ownerAnswer = answer;
+  const author = text(answer?.user)?.toLowerCase();
+  if (detail.type === "ask.answered" && state === "closed" && ask.state === "answered" && ask.restored !== true &&
+      actor?.kind === "user" && author && author === text(actor.id)?.toLowerCase() && answer) {
+    const at = timestamp(answer.at, "answer time");
+    const selected = Array.isArray(answer.selected) && answer.selected.length === 1 ? answer.selected[0] : undefined;
+    const outcome = kind === "question" ? "answered"
+      : selected === "Approve" ? "approved"
+      : selected === "Request changes" ? "changes_requested"
+      : undefined;
+    if (outcome) result.answer = { at, receipt: `/api/v2/events/${id}`, outcome };
+    if (outcome && author === scope.config.owner.email.toLowerCase() && !actor.act && !answer.act) result.ownerAnswer = answer;
   }
   return result;
 }

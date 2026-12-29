@@ -1,6 +1,6 @@
-import type { Mode } from "./config.ts";
+import type { Mode, ProxyConfig } from "./config.ts";
 import type { ProxyFailure } from "./failure-report.ts";
-import type { EventIndexRow, JsonValue, SourceEvent, SourceItem, SourceResult } from "../kinds/registry.ts";
+import type { EventIndexRow, GitHubReviewDelivery, JsonValue, SourceEvent, SourceItem, SourceResult } from "../kinds/registry.ts";
 
 export type Discovery = "event" | "waiting_read" | "reconcile" | "gap";
 
@@ -21,6 +21,7 @@ export interface WakeScope {
   waiting(): Promise<SourceResult>;
   full(): Promise<SourceResult>;
   fromEvent?(event: EventIndexRow): Promise<SourceEvent | null>;
+  readGitHubEvent?(delivery: GitHubReviewDelivery): Promise<SourceItem | null>;
   cap?: number;
   verdictDueMs?: number;
 }
@@ -35,6 +36,10 @@ export interface WakeRuntime {
     events(cursor: number): Promise<readonly EventIndexRow[]>;
   };
   append(fields: WakeFields): Promise<WakeEntry>;
+  config?: ProxyConfig;
+  githubDelivery?: GitHubReviewDelivery;
+  beforeWork?(state: WakeState): Promise<void>;
+  overdueWork?(state: WakeState): Promise<ReadonlySet<string>>;
   report(failure: ProxyFailure): Promise<void>;
   alwaysAsk: readonly string[];
   judgeRunning?(session: string): boolean;
@@ -77,8 +82,17 @@ export class WakeState {
   readonly at: string;
 
   constructor(readonly runtime: WakeRuntime) {
-    this.records = [...runtime.records].sort((a, b) => a.at.localeCompare(b.at));
+    this.records = [];
     this.at = runtime.now.toISOString();
+    this.refresh(runtime.records);
+  }
+
+  refresh(records: readonly WakeEntry[]): void {
+    const ordered = [...records].sort((a, b) => a.at.localeCompare(b.at));
+    this.records.splice(0, this.records.length, ...ordered);
+    this.latest.clear();
+    this.found.clear();
+    this.handledEvents.clear();
     for (const entry of this.records) this.index(entry);
   }
 
@@ -118,7 +132,7 @@ export class WakeState {
     const arrived = item.arrived;
     if (!Number.isFinite(Date.parse(arrived))) throw new Error(`Invalid arrival time for ${item.item}`);
     const noticeKey = JSON.stringify([key, stableRevision(item.revision)]);
-    if (!alreadyFound && foundBy !== "event" && scope.fromEvent) {
+    if (!alreadyFound && foundBy !== "event" && (scope.fromEvent || scope.readGitHubEvent)) {
       await this.report({
         type: "missed_event",
         key: `missed_event:${noticeKey}`,

@@ -10,6 +10,7 @@ export { resumeJudge, startJudge } from "./judge-runtime.ts";
 
 interface JudgeCommandDependencies<WorkItem> {
   preparePackets?: (work: WorkItem, config: ProxyConfig) => Promise<string>;
+  registeredJudge?: (kind: string) => ((work: WorkItem, config: ProxyConfig) => Promise<{ session: string; pid: number }>) | undefined;
 }
 
 export async function judgeCommand<WorkItem>(
@@ -24,6 +25,9 @@ export async function judgeCommand<WorkItem>(
   const config = loadConfig(configPath);
   if (values["work-json"] === "-") {
     const raw: unknown = JSON.parse(await Bun.stdin.text());
+    const kind = field(raw, "kind");
+    const registeredJudge = typeof kind === "string" ? deps.registeredJudge?.(kind) : undefined;
+    if (registeredJudge) return await registeredJudge(raw as WorkItem, config);
     const work = readWork(raw);
     if (field(raw, "reason") === "resume") {
       const latest = (await openLedger(config.ledger).readDays()).findLast((entry) => matchesWork(entry, work));

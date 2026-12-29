@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type WakeEntry, type WakeScope, runWake } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { type WakeEntry, type WakeScope, type WakeRuntime, runWake } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import type { EventIndexRow, SourceEvent, SourceResult } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 
 const at = "2026-12-29T10:00:00.000Z";
@@ -19,6 +19,9 @@ function fixture(options: {
   now?: string;
   alwaysAsk?: string[];
   judgeRunning?(session: string): boolean;
+  source?: Partial<WakeScope>;
+  githubDelivery?: WakeRuntime["githubDelivery"];
+  overdueWork?: WakeRuntime["overdueWork"];
 } = {}) {
   const records = [...(options.records ?? fakeRecords)];
   const calls: string[] = [];
@@ -38,6 +41,7 @@ function fixture(options: {
       calls.push(`event:${row.id}`);
       return options.details?.find((detail) => detail.id === row.id) ?? null;
     },
+    ...options.source,
   };
   const execute = () => runWake({
     now: new Date(options.now ?? at),
@@ -64,6 +68,8 @@ function fixture(options: {
     report: async ({ type }) => { notices.push(type); },
     alwaysAsk: options.alwaysAsk ?? [],
     judgeRunning: options.judgeRunning,
+    githubDelivery: options.githubDelivery,
+    overdueWork: options.overdueWork,
   });
   return { records, calls, notices, execute };
 }
@@ -75,6 +81,43 @@ describe("one owner-proxy wake", () => {
     expect((await run.execute()).work).toEqual([]);
     expect(run.calls).toEqual([]);
     expect(run.records).toHaveLength(count);
+  });
+
+  test("opens only the pull request named in a GitHub event without polling sources", async () => {
+    const delivery = { repository: "example/release", number: 7, at, action: "review_requested" };
+    const item = { ...first, item: "https://github.com/example/release/pull/7", revision: "a23b" };
+    const calls: unknown[] = [];
+    const run = fixture({
+      githubDelivery: delivery,
+      source: {
+        kind: "code_owner_reviews",
+        readGitHubEvent: async (event) => {
+          calls.push(event);
+          return item;
+        },
+      },
+    });
+    const result = await run.execute();
+    expect(calls).toEqual([delivery]);
+    expect(run.calls).toEqual([]);
+    expect(result.cursor).toBe(10);
+    expect(result.work.map((work) => work.item)).toEqual([item.item]);
+    expect(run.records.find((record) => record.type === "found")?.found_by).toBe("event");
+  });
+
+  test("hands off only overdue items that the follow-through preflight found pending", async () => {
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        { type: "next_due", id: "pending", kind: "questions", at, due: waited, ...first },
+        { type: "next_due", id: "already-advanced", kind: "questions", at, due: waited, ...second },
+      ],
+      overdueWork: async () => new Set(["pending"]),
+    });
+    const result = await run.execute();
+    expect(result.work.map(({ item, reason, slot }) => [item, reason, slot])).toEqual([
+      [first.item, "overdue", undefined],
+    ]);
   });
 
   test("stores an event's found state before advancing its cursor and deduplicates on replay", async () => {

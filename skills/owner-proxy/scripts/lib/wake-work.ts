@@ -48,7 +48,7 @@ function keyForRevision(entry: WakeEntry): string {
   return JSON.stringify([entry.kind, entry.item, stableRevision(entry.revision as JsonValue)]);
 }
 
-export async function listWork(state: WakeState) {
+export async function listWork(state: WakeState, eligibleOverdue?: ReadonlySet<string>) {
   const now = state.runtime.now.getTime();
   const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
   const judges = currentJudges(state);
@@ -58,10 +58,20 @@ export async function listWork(state: WakeState) {
       recordedSlots.set(keyForRevision(entry), entry.free_at);
     }
   }
+  const candidates = new Map(state.latest);
+  if (eligibleOverdue?.size) {
+    for (const due of state.records) {
+      if (due.type !== "next_due" || typeof due.item !== "string" || !eligibleOverdue.has(due.id)) continue;
+      const key = itemKey(due.kind, due.item);
+      const current = candidates.get(key);
+      if (!current || ["next_due", "owner_answer", "handled", "followed"].includes(current.type)) candidates.set(key, due);
+    }
+  }
   const work = new Map<string, WorkItem>();
   const inFlight: WorkItem[] = [];
+  const followThrough: WorkItem[] = [];
   const queue = [];
-  for (const [key, entry] of state.latest) {
+  for (const [key, entry] of candidates) {
     if (typeof entry.item !== "string" || typeof entry.project !== "string" || entry.revision === undefined) continue;
     const found = state.found.get(key) ?? entry;
     const scope = scopes.get(entry.kind);
@@ -70,12 +80,16 @@ export async function listWork(state: WakeState) {
     const arrived = typeof found.arrived === "string" ? found.arrived : found.at;
     const reason = workReason(entry, found, now);
     const judgeSession = typeof entry.judge_session === "string" ? entry.judge_session : undefined;
-    if (!reason) continue;
+    if (!reason || (reason === "overdue" && eligibleOverdue && !eligibleOverdue.has(entry.id))) continue;
     const freeAt = recordedSlots.get(keyForRevision(entry)) ?? (typeof found.free_at === "string" ? found.free_at : null);
     const item: WorkItem = {
       kind: entry.kind, item: entry.item, entry_id: entry.id, revision: entry.revision as JsonValue,
       mode, arrived, free_at: freeAt, reason, project: entry.project, judge_session: judgeSession,
     };
+    if (reason === "overdue" || reason === "intent") {
+      followThrough.push(item);
+      continue;
+    }
     if (entry.type === "judging" && judgeSession && judges.get(judgeSession)?.ended === undefined) {
       inFlight.push(item);
       continue;
@@ -100,10 +114,10 @@ export async function listWork(state: WakeState) {
     });
   }
   return {
-    work: plan.work.flatMap(({ id }) => {
+    work: [...plan.work.flatMap(({ id }) => {
       const item = work.get(id);
       return item ? [item] : [];
-    }),
+    }), ...followThrough],
     in_flight: inFlight,
     limit: plan.limit,
     running: plan.running,
@@ -114,6 +128,7 @@ export async function reportDeadlines(state: WakeState, work: readonly WorkItem[
   const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
   const now = state.runtime.now.getTime();
   for (const item of work) {
+    if (!["new", "changed", "resume"].includes(item.reason)) continue;
     const found = state.found.get(itemKey(item.kind, item.item));
     const arrived = Date.parse(item.arrived);
     const freeAt = item.free_at === null ? undefined : Date.parse(item.free_at);
@@ -134,7 +149,7 @@ export async function reportDeadlines(state: WakeState, work: readonly WorkItem[
     const deadline = due !== undefined ? arrived + due
       : discoveredLate !== undefined ? discoveredLate + VERDICT_AFTER_FREE_MS
       : Math.min(arrived + VERDICT_AFTER_ARRIVAL_MS, (freeAt ?? Infinity) + VERDICT_AFTER_FREE_MS);
-    if (now >= deadline && ["new", "changed", "resume"].includes(item.reason)) {
+    if (now >= deadline) {
       await state.report({
         type: "verdict_late",
         key: `verdict_late:${key}`,

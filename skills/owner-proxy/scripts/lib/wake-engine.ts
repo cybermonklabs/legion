@@ -28,10 +28,36 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     const last = lastOf(state.records, "cursor")?.cursor;
     return { wake: null, cursor: typeof last === "number" ? last : null, sources: {}, work: [], running: 0, limit: 4, reports: [], stopped };
   }
-  const { cursor, gap } = await replayEvents(state);
-  const { sources, fullSources } = await readSources(state, gap);
+  const delivery = runtime.githubDelivery;
+  const source = delivery && runtime.sources.find((scope) => scope.kind === "code_owner_reviews");
+  let cursor: number | null;
+  let sources: WakeResult["sources"];
+  let fullSources: string[];
+  if (delivery) {
+    const prior = lastOf(state.records, "cursor")?.cursor;
+    cursor = typeof prior === "number" ? prior : null;
+    sources = {};
+    fullSources = [];
+    if (source?.readGitHubEvent) {
+      try {
+        const item = await source.readGitHubEvent(delivery);
+        if (item) await state.discover(source, item, "event");
+      } catch (error) {
+        await state.report({
+          kind: source.kind, type: "source_unreadable",
+          message: `The review event for ${delivery.repository}#${delivery.number} could not be read: ${String(error)}`,
+        });
+      }
+    }
+  } else {
+    const replay = await replayEvents(state);
+    cursor = replay.cursor;
+    ({ sources, fullSources } = await readSources(state, replay.gap));
+    await runtime.beforeWork?.(state);
+  }
   await state.applyOwnerHolds();
-  const work = await listWork(state);
+  const eligibleOverdue = delivery ? new Set<string>() : await runtime.overdueWork?.(state);
+  const work = await listWork(state, eligibleOverdue);
   await reportDeadlines(state, [...work.work, ...work.in_flight]);
   const wake = await state.append({
     kind: "proxy", type: "wake", cursor, sources, ...work, full: fullSources.length > 0, full_sources: fullSources,

@@ -1,4 +1,5 @@
 import type { EventIndexRow } from "../kinds/registry.ts";
+import { observeDispatchDecision } from "./wake-hooks.ts";
 import { lastOf, type WakeScope, type WakeState } from "./wake-state.ts";
 
 export const DISPATCH_KINDS = ["approvals", "questions"] as const;
@@ -86,7 +87,9 @@ export async function replayEvents(state: WakeState): Promise<{ cursor: number |
             event_at: event.at,
           };
           if (event.state === "waiting") await state.discover(scope, event.item, "event", id);
-          if (event.ownerAnswer !== undefined && !state.records.some((entry) => entry.type === "owner_answer" && entry.event_id === id)) {
+          const observedOwnerAnswer = event.state === "closed" && await observeDispatchDecision(state, event, scope);
+          if (!observedOwnerAnswer && event.ownerAnswer !== undefined &&
+              !state.records.some((entry) => entry.type === "owner_answer" && entry.event_id === id)) {
             await state.append({ ...fields, type: "owner_answer", owner_answer: event.ownerAnswer });
           }
           await state.append({ ...fields, type: "handled" });

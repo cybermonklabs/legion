@@ -143,6 +143,7 @@ test("questions exclude graph asks on the server and preserve the document refer
   expect(await source.readWaiting(scope)).toEqual({ ok: true, count: 1, items: [questionItem] });
   expect(await source.fromEvents?.({ id: 42, project: "LIVE", kind: "question", type: "ask.answered" }, scope)).toEqual({
     id: 42, at: eventAt, item: questionItem, state: "closed", ownerAnswer: answer,
+    answer: { at: eventAt, receipt: "/api/v2/events/42", outcome: "answered" },
   });
   expect(await source.fromEvents?.({ id: 43, project: "LIVE", kind: "question", type: "ask.opened" }, scope)).toBeNull();
   expect(await source.fromEvents?.({ id: 44, project: "OFF", kind: "question", type: "ask.opened" }, scope)).toBeNull();
@@ -161,7 +162,26 @@ test("an answer with an agent act closes the item without teaching from it", asy
   }));
   const event = await source.fromEvents?.({ id: 42, project: "LIVE", kind: "question", type: "ask.answered" }, scope);
   expect(event?.state).toBe("closed");
+  expect(event?.answer).toEqual({ at: eventAt, receipt: "/api/v2/events/42", outcome: "answered" });
   expect(event?.ownerAnswer).toBeUndefined();
+});
+
+test("only a real answer to an approval request is a final decision receipt", async () => {
+  for (const [selected, restored, outcome] of [
+    [["Approve"], false, "approved"],
+    [["Request changes"], false, "changes_requested"],
+    [["Approve"], true, undefined],
+    [["Dismiss"], false, undefined],
+  ] as const) {
+    const [source] = createDispatchKindSources(async () => ({
+      id: 45, project: "LIVE", created_at: eventAt, type: "ask.answered",
+      payload: { ...approval, state: "answered", restored, answer: { user: "bob@example.org", at: eventAt, selected } },
+      actor: { kind: "user", id: "bob@example.org" },
+    }));
+    const event = await source.fromEvents?.({ id: 45, project: "LIVE", kind: "approval", type: "ask.answered" }, scope);
+    expect(event?.answer).toEqual(outcome ? { at: eventAt, receipt: "/api/v2/events/45", outcome } : undefined);
+    expect(event?.ownerAnswer).toBeUndefined();
+  }
 });
 
 test("a malformed approval is unreadable instead of disappearing from the Inbox", async () => {

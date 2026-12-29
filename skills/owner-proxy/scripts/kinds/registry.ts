@@ -35,6 +35,14 @@ export interface SourceEvent {
   item: SourceItem;
   state: "waiting" | "closed" | "agent";
   ownerAnswer?: unknown;
+  answer?: { at: string; receipt: string; outcome: "approved" | "changes_requested" | "answered" | "rejected" };
+}
+
+export interface GitHubReviewDelivery {
+  repository: string;
+  number: number;
+  at: string;
+  action: string;
 }
 
 export interface Source {
@@ -42,6 +50,7 @@ export interface Source {
   readWaiting(scope: SourceScope): Promise<SourceResult>;
   readFull(scope: SourceScope): Promise<SourceResult>;
   fromEvents?(event: EventIndexRow, scope: SourceScope): Promise<SourceEvent | null>;
+  readGitHubEvent?(scope: SourceScope, delivery: GitHubReviewDelivery): Promise<SourceItem | null>;
 }
 
 export type WorkReason = "new" | "changed" | "resume" | "intent" | "overdue" | "teach" | "review";
