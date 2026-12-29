@@ -583,7 +583,10 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		head.preserveProviderIDs = true
 		if identity != nil {
 			head.HeadRepo, head.HeadRepoID, head.refusedRepositoryID = locked.name, locked.id, nil
-			head.ReadVia, head.VerifiedHeadRepository = "", ""
+			if stored {
+				head.ReadVia = ""
+			}
+			head.VerifiedHeadRepository = ""
 		}
 	}
 	applied, issue, err := upsertHeadRow(ctx, tx, head)
@@ -2309,7 +2312,8 @@ const settleSameRepositoryHeadsQuery = `
 			where s.read_via is null and s.state in ('open', 'merged') and s.checked_at is not null
 				and ` + sameRepositoryRuleRaiseProof + `
 			order by s.state <> 'open', s.checked_at, s.repo, s.number
-			limit $2)
+			limit $2
+			for no key update of s skip locked)
 		returning 1
 	)
 	select count(*) from settled`
@@ -2824,9 +2828,9 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	}
 	inputs := attributionInputsFrom(facts)
 	attributed.inputsDigest = readInputsDigest(inputs)
-	ownRepository := headInOwnRepository(facts.row.Repo, headRepo) && !facts.ids.heldToHead
+	canWaitForRepositoryID := attributed.ownHead && (!facts.ids.heldToHead || facts.ids.heldID() > 0)
 	var kept *creditBefore
-	if ownRepository {
+	if canWaitForRepositoryID {
 		var err error
 		if kept, err = unidentifiedCredit(ctx, db, facts); err != nil {
 			return attributed, err
@@ -2849,7 +2853,7 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	if err == nil {
 		attributed.keepUnidentified(kept)
 	}
-	if err == nil && ownRepository && attributed.issueKey == nil {
+	if err == nil && canWaitForRepositoryID && attributed.issueKey == nil {
 		if attributed.creditableByID = len(candidates) > 0 || inputs.nameAnIssue(); !attributed.creditableByID {
 			attributed.creditableByID, err = repositoryIDUnrecorded(ctx, db, facts.ids.heldID())
 		}

@@ -800,12 +800,17 @@ func TestARenamedThenDeletedForkKeepsTheIssue(t *testing.T) {
 	}
 }
 
-// TestARepositorysOwnPullRequestKeepsNoIssueThatMoved holds rows A28 and A29: the fork's own pull
-// request, a base head, is judged by today's rule and never keeps an issue that moved away.
-func TestARepositorysOwnPullRequestKeepsNoIssueThatMoved(t *testing.T) {
+// TestARepositorysOwnPullRequestWaitsForTheMovedIssuesRepositoryID holds rows A28 and A29.
+// A pull request keeps its issue until the project's recorded repository ID confirms the move.
+func TestARepositorysOwnPullRequestWaitsForTheMovedIssuesRepositoryID(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t, true)
 	p := r.serve(writerPull{repo: forkRepo, number: 411, headRepo: forkRepo, headID: writerBaseID, headRef: "legion/" + r.issue, title: "Fix the popup"})
+	r.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", p.repo, p.number), func(w http.ResponseWriter, _ *http.Request) {
+		payload := p.json()
+		payload["base"].(map[string]any)["sha"] = "7373737373737373737373737373737373737373"
+		mustEncode(t, w, payload)
+	})
 	r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: writerBaseID})
 	if err := r.refresh(p); err != nil {
 		t.Fatal(err)
@@ -818,7 +823,25 @@ func TestARepositorysOwnPullRequestKeepsNoIssueThatMoved(t *testing.T) {
 	if err := r.refresh(p); err != nil {
 		t.Fatal(err)
 	}
-	r.check("A29, after the issue moved", p, writerWant{headRepo: forkRepo, headRepoID: writerBaseID, commits: -1})
+	r.check("A29, while the project's new repository ID is unknown", p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerBaseID, commits: -1})
+	if head := readHead(t, r.ctx, r.pool, p.repo, p.number); head.attributionRule != attributionRuleUnidentified {
+		t.Errorf("while the destination ID is unknown, attribution rule = %d, want 0", head.attributionRule)
+	}
+	if due, err := ListStalePullRequestHeads(r.ctx, r.pool, PullRequestHeadBatch); err != nil || len(due) != 0 {
+		t.Errorf("stale heads while the destination ID is unknown = %+v, %v, want none", due, err)
+	}
+	seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, "acme/elsewhere", writerOtherID)
+	if due, err := ListStalePullRequestHeads(r.ctx, r.pool, PullRequestHeadBatch); err != nil ||
+		len(due) != 1 || due[0].Repo != p.repo || due[0].Number != p.number {
+		t.Errorf("stale heads after recording a different destination ID = %+v, %v, want %s alone", due, err, p.key())
+	}
+	if err := r.refresh(p); err != nil {
+		t.Fatal(err)
+	}
+	r.check("A29, after the project's new repository ID confirms the move", p, writerWant{headRepo: forkRepo, headRepoID: writerBaseID, commits: -1})
+	if head := readHead(t, r.ctx, r.pool, p.repo, p.number); head.attributionRule != attributionRuleUncredited {
+		t.Errorf("after a refresh with the different destination ID, attribution rule = %d, want -1", head.attributionRule)
+	}
 }
 
 func TestARepositorysOwnPullRequestWithAnotherIdIsJudgedAsToday(t *testing.T) {

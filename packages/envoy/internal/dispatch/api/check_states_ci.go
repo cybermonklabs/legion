@@ -35,6 +35,7 @@ type checkStateHead struct {
 	checks       []displaymodel.CheckBlock
 	pullRequests []checkStatePullRequest
 	pullChecks   []workflowstore.PullCheckScope
+	recordPulls  ciRecordPullRequests
 	ciMap        cichecks.Map
 	ciMaps       map[string]cichecks.Map
 	keepExpired  bool
@@ -48,6 +49,29 @@ type checkStatePullRequest struct {
 	isFormer  bool
 	rowRepo   string
 	wholeRead string
+}
+
+type ciRecordPullRequests map[ciHeadKey][]checkStatePullRequest
+
+func (r ciRecordPullRequests) add(repo, sha string, pulls []checkStatePullRequest) {
+	for _, pr := range pulls {
+		key := ciHeadKeyOf(cmp.Or(pr.rowRepo, repo), sha)
+		r[key] = append(r[key], pr)
+	}
+}
+
+func (r ciRecordPullRequests) at(record delivery.NewestHead, aliases []checkStatePullRequest) []checkStatePullRequest {
+	pulls := r[ciHeadKeyOf(record.Repo, record.HeadSHA)]
+	withAlias := pulls
+	for _, pr := range aliases {
+		if pr.number == record.Number && pr.rowRepo != "" && !strings.EqualFold(pr.rowRepo, record.Repo) {
+			if len(withAlias) == len(pulls) {
+				withAlias = slices.Clone(pulls)
+			}
+			withAlias = append(withAlias, pr)
+		}
+	}
+	return withAlias
 }
 
 type checkStateCI struct {
@@ -207,6 +231,11 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		return nil, ciExpiry{}, ciWholeReads{}, nil
 	}
 	candidates, current, _ := ciRecordCandidates(head)
+	recordPulls := head.recordPulls
+	if recordPulls == nil {
+		recordPulls = make(ciRecordPullRequests)
+		recordPulls.add(head.repo, head.sha, head.pullRequests)
+	}
 	type recordGroup struct {
 		repo string
 		head checkStateHead
@@ -218,16 +247,27 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		eligible := slices.DeleteFunc(slices.Clone(candidates), func(pr delivery.NewestHead) bool {
 			return !match(pr.Repo, pr.Number)
 		})
-		record := ciRecordHead(read.at, ciRepoScope(p.check), eligible, nil, current, listenerCIFacts(ctx, head.resultStore, eligible))
+		scope := ciRepoScope(p.check)
+		record := ciRecordHead(read.at, scope, eligible, nil, current, listenerCIFacts(ctx, head.resultStore, eligible))
 		if record.Repo == "" {
 			ci := ciUnconcluded(p.check, p.name, &read.at, model.CIStateUnread, ciCaseReadFailed, ciScopedRecordMissing, lineWords{})
 			answers[p.check.BlockID] = checkStateCI{ci: ci}
 			continue
 		}
 		parent := !strings.EqualFold(record.Repo, head.repo)
-		pulls := slices.DeleteFunc(slices.Clone(head.pullRequests), func(pr checkStatePullRequest) bool {
-			return !match(cmp.Or(pr.rowRepo, head.repo), pr.number) || parent && !strings.EqualFold(pr.rowRepo, record.Repo)
-		})
+		var aliases []checkStatePullRequest
+		if !parent {
+			selected, found := delivery.CIHeadFor(eligible, scope, func(delivery.NewestHead) bool { return true }, current)
+			if found {
+				record.Number = selected.Number
+				for _, pr := range head.pullRequests {
+					if pr.number == record.Number && match(cmp.Or(pr.rowRepo, head.repo), pr.number) {
+						aliases = append(aliases, pr)
+					}
+				}
+			}
+		}
+		pulls := recordPulls.at(record, aliases)
 		index := slices.IndexFunc(groups, func(group recordGroup) bool {
 			return strings.EqualFold(group.repo, record.Repo) && slices.Equal(group.head.pullRequests, pulls)
 		})

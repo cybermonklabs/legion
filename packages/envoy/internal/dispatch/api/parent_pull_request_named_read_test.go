@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -233,5 +235,99 @@ func TestScopedCIRecordDoesNotFallBackToAnotherRepository(t *testing.T) {
 		if direct.Repo != tc.want {
 			t.Errorf("nonmatching candidate with ci_repo %q: repository %q, want %q", tc.scope, direct.Repo, tc.want)
 		}
+	}
+}
+
+func siblingListenerRecord(repo string, jobs ...cistore.Check) cistore.State {
+	state := parentAbsenceState(repo, jobs...)
+	state.Number = "71"
+	state.SettledHash = state.Hash()
+	return state
+}
+
+func seedOtherForkAtSharedCommit(t *testing.T, r *parentAbsenceRig) {
+	t.Helper()
+	writeHead(t, r.database, matrixParent, 71, eachHeadH1, "open", "")
+	r.exec(t, `update pull_request_heads set head_ref = 'fix', head_repo = $1, head_repo_id = 4243
+		where repo = $2 and number = 71`, matrixThird, matrixParent)
+	r.exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		r.issue, "https://github.com/"+matrixParent+"/pull/71")
+	r.records.set(siblingListenerRecord(matrixParent))
+}
+
+func TestResultsReadBranchChecksShareTheWholeParentListenerRecord(t *testing.T) {
+	t.Parallel()
+	const attributes = ciCheckOrdinary + ` ci_check="` + checkStatesJob + `" ci_repo="` + matrixParent + `"`
+	verification := checkStatesBlock("first", attributes+` branches="`+matrixFork+`:fix"`, "CI builds the first fork's fix.") + "\n" +
+		checkStatesBlock("second", attributes+` branches="`+matrixThird+`:fix"`, "CI builds the second fork's fix.")
+	r := newParentAbsenceRigOf(t, true, verification, true, false)
+	seedOtherForkAtSharedCommit(t, r)
+	passes := []struct {
+		check, id string
+		number    int
+	}{
+		{"first", storedParentAbsence(t, r.checkStatesRig, "first", eachHeadH1, matrixFork), 70},
+		{"second", storedParentAbsence(t, r.checkStatesRig, "second", eachHeadH1, matrixThird), 71},
+	}
+	control := readResults(t, r.route, r.issue)
+	for _, pass := range passes {
+		stands := checkOf(t, control, pass.check).PassStands
+		if len(stands.Subjects) != 1 {
+			t.Fatalf("control: %s has subjects %+v, want only #%d", pass.check, stands.Subjects, pass.number)
+		}
+		subject := stands.Subjects[0]
+		if subject.Basis.PullRequest == nil || *subject.Basis.PullRequest != pass.number || subject.Answer != model.PassStandsYes ||
+			!slices.Contains(subject.Results, pass.id) {
+			t.Fatalf("control: %s's subject %+v must stand at #%d on fallback %s", pass.check, subject, pass.number, pass.id)
+		}
+	}
+
+	for _, failed := range []string{"71", "70"} {
+		first, second := parentAbsenceState(matrixParent), siblingListenerRecord(matrixParent)
+		if failed == "71" {
+			second = siblingListenerRecord(matrixParent, parentAbsenceJob("failure"))
+		} else {
+			first = parentAbsenceState(matrixParent, parentAbsenceJob("failure"))
+		}
+		r.records.set(first)
+		r.records.set(second)
+		read := readResults(t, r.route, r.issue)
+		for _, pass := range passes {
+			stands := checkOf(t, read, pass.check).PassStands
+			if len(stands.Subjects) != 1 {
+				t.Fatalf("with failure at #%s, %s has subjects %+v, want only #%d", failed, pass.check, stands.Subjects, pass.number)
+			}
+			subject := stands.Subjects[0]
+			if subject.Answer != model.PassStandsNo || slices.Contains(subject.Results, pass.id) ||
+				subject.CI == nil || subject.CI.State != model.CIStateFail || subject.CI.Result != "ci-run:912" {
+				t.Errorf("with failure at #%s, %s stands %+v with CI %+v, want no on failed run 912", failed, pass.check, subject, subject.CI)
+			}
+		}
+	}
+}
+
+func TestResultsReadAtCommitCountsAFormerSiblingInTheParentListenerRecord(t *testing.T) {
+	t.Parallel()
+	r := newParentAbsenceRig(t, true)
+	seedOtherForkAtSharedCommit(t, r)
+	id := storedParentAbsence(t, r.checkStatesRig, "pa", eachHeadH1, matrixParent)
+	pushHead(t, r.database, matrixParent, 71, eachHeadH1, eachHeadH2, "", time.Now().Add(time.Hour))
+	var former bool
+	if err := r.database.Pool.QueryRow(t.Context(), `select exists (
+		select 1 from pull_request_former_heads f join pull_request_heads h using (repo, number)
+		where f.repo = $1 and f.number = 71 and f.head_sha = $2 and h.head_sha = $3 and h.head_repo = $4)`,
+		matrixParent, eachHeadH1, eachHeadH2, matrixThird).Scan(&former); err != nil || !former {
+		t.Fatalf("control: #71 must be a former head of %s at %s and now at %s: found=%v err=%v", matrixThird, eachHeadH1, eachHeadH2, former, err)
+	}
+	control := checkOf(t, readResultsAt(t, r.route, r.issue, eachHeadH1), "pa").PassStands
+	if control.Answer != model.PassStandsYes || !slices.Contains(control.Results, id) {
+		t.Fatalf("control: pa stands %+v, want its fallback %s to stand while both records prove absence", control, id)
+	}
+
+	r.records.set(siblingListenerRecord(matrixParent, parentAbsenceJob("failure")))
+	check := checkOf(t, readResultsAt(t, r.route, r.issue, eachHeadH1), "pa")
+	if check.PassStands.Answer != model.PassStandsNo || slices.Contains(check.PassStands.Results, id) ||
+		check.CI == nil || check.CI.State != model.CIStateFail || check.CI.Result != "ci-run:912" {
+		t.Errorf("pa stands %+v with CI %+v, want no on former #71's failed run 912", check.PassStands, check.CI)
 	}
 }

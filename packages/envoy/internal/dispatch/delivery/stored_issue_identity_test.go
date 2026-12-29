@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -616,37 +617,134 @@ func TestATaskOwnsNoPullRequestThatOnlyKeepsItsIssue(t *testing.T) {
 func TestAMergedParentPullRequestIsReadAgainOnceItsRepositoryIDIsRecorded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		credited bool
-		rule     int
+		name        string
+		credited    bool
+		projectID   int64
+		creditAfter bool
 	}{
-		{name: "it keeps its issue", credited: true, rule: attributionRuleUnidentified},
-		{name: "it is credited to nobody", rule: attributionRuleUncredited},
+		{name: "keeps existing credit", credited: true, projectID: writerForkID, creditAfter: true},
+		{name: "waits for new credit", projectID: writerForkID, creditAfter: true},
+		{name: "clears credit when the ID differs", credited: true, projectID: writerOtherID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			var issue *string
-			if key := seedHeadIssue(t, ctx, pool, 78); tc.credited {
-				issue = &key
+			r, p, reads := newUninstalledMergedParentRig(t)
+			seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, forkRepo, 0)
+			var issue string
+			rule := attributionRuleUncredited
+			if tc.credited {
+				issue, rule = r.issue, attributionRuleUnidentified
 			}
-			seedProjectRepositoryID(t, ctx, pool, deliveryProject, deliveryRepo, 0)
-			checked := time.Now().Add(-2 * time.Hour)
-			if _, err := pool.Exec(ctx, `
-				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url,
-					read_via, checked_at, facts_at, attribution_rule, attribution_complete, pull_repository_id, pull_request_id, held_repository_id)
-				values ($1, 85, $2, 'legion/work', 'main', 'merged', $3, 'branch', 'the work', $4, $5, $6, $6, $7, true, 41, 4185, $8)
-			`, parentRepo, fmt.Sprintf("%040x", 85), issue, "https://github.com/"+parentRepo+"/pull/85", deliveryRepo, checked,
-				tc.rule, creditedRepository); err != nil {
+			r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, readVia: forkRepo, issue: issue})
+			attributor, broker := NewAttributor(), events.NewBroker()
+			now := time.Now()
+			firstRead := now.Add(-2 * ParentPullRequestReadEvery).Truncate(time.Microsecond)
+			if err := attributor.RefreshPullRequestHead(r.ctx, r.pool, r.client, broker, nil, p.repo, p.number, firstRead); err != nil {
 				t.Fatal(err)
 			}
-			for _, want := range []int{0, 1} {
-				due, err := listDueParentPullRequests(ctx, pool, checked, 100)
-				if err != nil || len(due) != want {
-					t.Errorf("the parent pass offers %+v, %v, want %d", due, err, want)
-				}
-				seedProjectRepositoryID(t, ctx, pool, deliveryProject, deliveryRepo, creditedRepository)
+			r.check("after reading before the project records an ID", p, writerWant{
+				issue: issue, headRepo: forkRepo, headRepoID: writerForkID, readVia: forkRepo, commits: -1,
+			})
+			if head := readHead(t, r.ctx, r.pool, p.repo, p.number); head.State != "merged" || head.attributionRule != rule {
+				t.Errorf("the first read stored state %s and rule %d, want merged and rule %d", head.State, head.attributionRule, rule)
 			}
+			var parentID, forkID int64
+			var factsAt time.Time
+			var projects []string
+			if err := r.pool.QueryRow(r.ctx, `
+				select pull_repository_id, held_repository_id, facts_at,
+					array(select b.project from project_repository_ids b
+						where b.repository_id = coalesce(h.held_repository_id, h.pull_repository_id) order by b.project)
+				from pull_request_heads h where h.repo = $1 and h.number = $2
+			`, p.repo, p.number).Scan(&parentID, &forkID, &factsAt, &projects); err != nil {
+				t.Fatalf("read the stored repository IDs and first read time: %v", err)
+			}
+			if parentID != testRepositoryID(parentRepo) || forkID != writerForkID || !factsAt.Equal(firstRead) || len(projects) != 0 {
+				t.Errorf("first read stored parent ID %d, held fork ID %d, facts_at %s, and matching projects %v, want IDs %d and %d at %s with no matching project",
+					parentID, forkID, factsAt, projects, testRepositoryID(parentRepo), writerForkID, firstRead)
+			}
+			reconcile := NewReconcile(r.pool, r.client, broker, attributor)
+			if err := reconcile.ReadParentPullRequests(r.ctx, now); err != nil {
+				t.Fatalf("parent pass while the project ID is unknown: %v", err)
+			}
+			if got := reads.Load(); got != 1 {
+				t.Errorf("pull request reads before the project ID is recorded = %d, want 1 (the initial refresh)", got)
+			}
+			if head := readHead(t, r.ctx, r.pool, p.repo, p.number); head.CheckedAt == nil || !head.CheckedAt.Equal(firstRead) {
+				t.Errorf("before a project records the fork ID, checked_at = %v, want the first read time %s", head.CheckedAt, firstRead)
+			}
+
+			seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, forkRepo, tc.projectID)
+			if err := reconcile.ReadParentPullRequests(r.ctx, now); err != nil {
+				t.Fatalf("parent pass after recording the project ID: %v", err)
+			}
+			if got := reads.Load(); got != 2 {
+				t.Errorf("pull request reads after the project ID is recorded = %d, want 2 (including the eligible retry)", got)
+			}
+			issue = ""
+			if tc.creditAfter {
+				issue = r.issue
+			}
+			r.check("after the parent pass retries with a recorded project ID", p, writerWant{
+				issue: issue, headRepo: forkRepo, headRepoID: writerForkID, readVia: forkRepo, commits: -1,
+			})
 		})
 	}
+}
+
+func TestAFirstParentReadThroughKeepsTheForkWhenItsCreditIsOvertaken(t *testing.T) {
+	t.Parallel()
+	r, p, reads := newUninstalledMergedParentRig(t)
+	seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, forkRepo, writerForkID)
+	attributor, broker := NewAttributor(), events.NewBroker()
+	pulls, err := attributor.ReadCommitPulls(r.ctx, r.pool, r.client, nil, forkRepo, p.sha(), time.Now())
+	if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 {
+		t.Fatalf("read through the fork: got %+v, %v, want one parent head", pulls, err)
+	}
+	if head := pulls.Heads[0]; head.Repo != p.repo || head.ReadVia != forkRepo || creditedTo(head.IssueKey) != r.issue {
+		t.Fatalf("the read returned %+v, want %s read via %s and credited to %s", head, p.repo, forkRepo, r.issue)
+	}
+	if row := r.row(p.repo, p.number); row.found {
+		t.Fatalf("the parent already has a row: %+v", row)
+	}
+
+	seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, forkRepo, 0)
+	if written, err := StoreCommitPulls(r.ctx, r.pool, broker, pulls); err != nil || written != 1 {
+		t.Fatalf("store the overtaken read: wrote %d rows, %v, want one", written, err)
+	}
+	if row := r.row(p.repo, p.number); !row.found || row.issue != "" || row.complete || row.read || row.readVia != forkRepo {
+		t.Errorf("first row after the recheck refused credit: %+v, want unread and uncredited with read_via %s", row, forkRepo)
+	}
+
+	seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, forkRepo, writerForkID)
+	if err := NewReconcile(r.pool, r.client, broker, attributor).ReadParentPullRequests(r.ctx, time.Now()); err != nil {
+		t.Fatalf("retry the overtaken read: %v", err)
+	}
+	if got := reads.Load(); got != 1 {
+		t.Errorf("the retry read the parent pull request %d times, want 1 using the fork's installation", got)
+	}
+	r.check("after the parent pass retries the overtaken read", p, writerWant{
+		issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, readVia: forkRepo, commits: -1,
+	})
+}
+
+func newUninstalledMergedParentRig(t *testing.T) (*writerRig, writerPull, *atomic.Int32) {
+	t.Helper()
+	r := newWriterRig(t, false)
+	seedProjectRepositoryID(t, r.ctx, r.pool, "OMP", writerRenamed, 0)
+	p := r.serve(writerPull{number: 85, headRepo: forkRepo, headID: writerForkID, headRef: "legion/" + r.issue, title: "the work"})
+	payload := parentPullJSON(p.number, p.title, p.headRef, p.sha(), "closed")
+	payload["merged"], payload["merged_at"], payload["merge_commit_sha"] = true, writerReadAt, p.sha()
+	r.fake.handle(fmt.Sprintf("GET /repos/%s/commits/%s/pulls", forkRepo, p.sha()), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{payload})
+	})
+	reads := &atomic.Int32{}
+	r.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, p.number), func(w http.ResponseWriter, req *http.Request) {
+		if got := installationIDFromToken(req); got != r.fake.installID {
+			t.Errorf("parent pull request read used installation %d, want the fork's installation %d", got, r.fake.installID)
+		}
+		reads.Add(1)
+		mustEncode(t, w, payload)
+	})
+	return r, p, reads
 }

@@ -67,6 +67,15 @@ func (s *server) resultCISubject(ctx context.Context, check resolvedCheck, sha s
 	if err != nil {
 		return checkStateSubject{}, checkStateSubject{}, err
 	}
+	var listenerPulls ciRecordPullRequests
+	if !event {
+		listenerPulls = make(ciRecordPullRequests)
+		for _, subject := range subjects {
+			if subject.head == sha {
+				listenerPulls.add(subject.repo, subject.head, subject.pullRequests)
+			}
+		}
+	}
 	if check.Attributes.When == docs.CheckWhenBeforeMerge {
 		var blocks []displaymodel.CheckBlock
 		if check.approvedDocumentVersion != 0 {
@@ -111,18 +120,31 @@ func (s *server) resultCISubject(ctx context.Context, check resolvedCheck, sha s
 		return checkStateSubject{}, checkStateSubject{}, refused(fmt.Sprintf("Dispatch knows no current or former pull request head of %s at commit %s", check.IssueKey, sha))
 	}
 	var hasFact func(string) (bool, error)
+	var listenerNumber int
 	if event {
 		hasFact = func(repo string) (bool, error) {
 			known, err := parentCheckEvidence(ctx, s.deps.ciEvidence(), repo, sha)
 			return known || err != nil, err
 		}
 	} else {
-		candidates, _, _ := ciRecordCandidates(checkStateHead{repo: subject.repo, sha: subject.head, pullRequests: subject.pullRequests})
+		candidates, current, _ := ciRecordCandidates(checkStateHead{repo: subject.repo, sha: subject.head, pullRequests: subject.pullRequests})
+		if selected, found := delivery.CIHeadFor(candidates, scope, func(delivery.NewestHead) bool { return true }, current); found {
+			listenerNumber = selected.Number
+		}
 		hasFact = listenerCIFacts(ctx, s.deps.Store.Pool, candidates)
 	}
 	record = ciRecordSubject(*subject, scope, hasFact)
 	if record.repo == "" {
 		return checkStateSubject{}, checkStateSubject{}, refused(ciScopedRecordMissing)
+	}
+	if !event {
+		at := delivery.NewestHead{Repo: record.repo, HeadSHA: sha, Number: listenerNumber}
+		var aliases []checkStatePullRequest
+		if strings.EqualFold(at.Repo, subject.repo) {
+			aliases = subject.pullRequests
+		}
+		record.pullRequests = listenerPulls.at(at, aliases)
+		record.current = slices.ContainsFunc(record.pullRequests, func(pr checkStatePullRequest) bool { return !pr.isFormer })
 	}
 	return *subject, record, nil
 }
@@ -255,10 +277,10 @@ func (s *server) requireListenerCIAbsence(ctx context.Context, check resolvedChe
 	name := check.Attributes.CICheck
 	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
 	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: tested.head, pullRequests: tested.pullRequests})
+	if bucket.problem != "" {
+		return refused(bucket.problem)
+	}
 	if cichecks.IsWholeSuiteJob(name) {
-		if bucket.problem != "" {
-			return refused(bucket.problem)
-		}
 		return nil
 	}
 	maps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, []string{refs.RepoKey(tested.repo)})
@@ -543,9 +565,17 @@ func (h checkStateHead) recordAt(record string) checkStateHead {
 // readBridgeCIAt is the CI answer of check at head, whose CI-absent result Dispatch verifies against
 // subject, the head as the record the check reads holds it (checkStateHead.recordAt).
 func (s *server) readBridgeCIAt(ctx context.Context, subject checkStateHead, at *ciAtHead,
-	check displaymodel.CheckBlock, name string, head, record delivery.NewestHead, listed bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
+	check displaymodel.CheckBlock, name string, head, record delivery.NewestHead, listed, verifyPulls bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
 ) (checkStateCI, error) {
-	if at.bucket == nil {
+	if verifyPulls {
+		numbers := ciRecordNumbers(nil, subject)
+		if at.bucket == nil || len(at.bridgePulls) != len(numbers) || slices.ContainsFunc(numbers, func(number int) bool {
+			return !slices.Contains(at.bridgePulls, number)
+		}) {
+			bucket := readHeadCIRecords(ctx, s.deps.CIRecords, subject)
+			at.bucket, at.bridgePulls = &bucket, numbers
+		}
+	} else if at.bucket == nil {
 		bucket := readHeadCIRecords(ctx, s.deps.CIRecords, subject)
 		at.bucket = &bucket
 	}

@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -501,4 +503,62 @@ func requireParityParentRow(t *testing.T, stack *parityStack, issue string) {
 		t.Fatalf("control: on %s's stack, %s#22415 at %.7s has the head repository %q and the issue %q (%v), want %s and %s",
 			stack.who, parityParentRepo, headCommit, headRepo, credited, err, parityRepo, issue)
 	}
+}
+
+func newBranchAbsenceRig(t *testing.T) (*checkStatesRig, *parentAbsenceRecords) {
+	t.Helper()
+	const attributes = ciCheckOrdinary + ` ci_check="` + checkStatesJob + `" branches="fix"`
+	records := &parentAbsenceRecords{}
+	r := newCheckStatesRigOf(t, checkStatesBlock("build", attributes, "CI builds the fix branch."),
+		checkStatesRigOptions{}, settlerServerOptions{ciRecords: records}, nil)
+	writeHead(t, r.database, ciJobRepository, 70, eachHeadH1, "open", r.issue)
+	writeHead(t, r.database, ciJobRepository, 71, eachHeadH1, "open", r.issue)
+	r.exec(t, `update pull_request_heads set head_ref = case number when 70 then 'fix' else 'other' end where repo = $1`, ciJobRepository)
+	records.set(parentAbsenceState(ciJobRepository))
+	records.set(siblingListenerRecord(ciJobRepository))
+	return r, records
+}
+
+func TestCIAbsenceWriterCountsTheSameRepositoryFailureOnAnotherBranch(t *testing.T) {
+	t.Parallel()
+	r, records := newBranchAbsenceRig(t)
+	_, base := newGitHubTrap(t)
+	route, _, _, _ := newRegisteredTestServer(t, testServerOptions{
+		store: r.database, app: &auth.AppConfig{ClientID: "Iv1.route", PEM: fixtureAppPEM(t)}, githubAPIBase: base,
+		stagedCI: true, ciRecords: records,
+	})
+	body := resultBody("build", "pass", eachHeadH1, map[string]any{"role": "tester"})
+	control := recordResult(t, route, r.issue, body)
+	if control.Code != http.StatusCreated {
+		t.Fatalf("control: with the job absent in both listener records, got %d %s, want a recorded CI-absent pass", control.Code, control.Body)
+	}
+	id := decodeBody[recordedResult](t, control).Result.ID
+	var absent bool
+	if err := r.database.Pool.QueryRow(t.Context(), `select ci_absent from check_results where id = $1::uuid`, id).
+		Scan(&absent); err != nil || !absent {
+		t.Fatalf("control: result %s was not stored as CI-absent: absent=%v err=%v", id, absent, err)
+	}
+
+	records.set(siblingListenerRecord(ciJobRepository, parentAbsenceJob("failure")))
+	response := recordResult(t, route, r.issue, body)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("with a counted failure on the other branch, got %d %s, want 409 CHECK_PROVED_BY_CI", response.Code, response.Body)
+	}
+	if code, _ := refusalOf(t, response); code != "CHECK_PROVED_BY_CI" {
+		t.Errorf("with a counted failure on the other branch, got %s, want CHECK_PROVED_BY_CI", code)
+	}
+}
+
+func TestCIAbsenceSettlerCountsTheSameRepositoryFailureOnAnotherBranch(t *testing.T) {
+	t.Parallel()
+	r, records := newBranchAbsenceRig(t)
+	storedParentAbsence(t, r, "build", eachHeadH1, ciJobRepository)
+	r.owe(t, r.issue)
+	settleOwed(t, r)
+	wantPublished(t, "control: the job is absent in both listener records", r, "build", ciJobRepository, eachHeadH1, routeYes)
+
+	records.set(siblingListenerRecord(ciJobRepository, parentAbsenceJob("failure")))
+	r.owe(t, r.issue)
+	settleOwed(t, r)
+	wantPublished(t, "the other branch has a counted failure", r, "build", ciJobRepository, eachHeadH1, parentCIFail)
 }

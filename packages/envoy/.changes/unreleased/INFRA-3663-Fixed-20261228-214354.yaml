@@ -18,10 +18,11 @@ body: |-
   there for the commit. In listener mode, it selects the parent's record when the App is installed
   on the parent, even if that record is missing. Otherwise the check reads the fork's record.
   Where one commit heads several applicable pull requests, the results route and the settler
-  prefer a current head, then the lowest pull request number. The merge gate reads its own pull
-  request's record. A whole read of the fork's record lists the fork's check runs. A parent's row
-  at a fork's commit holds off the read of the fork's own pull requests only where it is the
-  result's basis. A manual fallback backed by verified CI absence at an installed parent's head
+  prefer a current head, then the lowest pull request number. Once a check selects a repository's
+  listener record, Dispatch checks its own current and former pull requests at the commit.
+  When the selected record is the parent's legacy key in the fork, Dispatch reads only that
+  pull request under that key because the fork's other pull request numbers belong to the fork.
+  A manual fallback backed by verified CI absence at an installed parent's head
   counts again. Dispatch checks absence and supersession in the CI record the check reads. A fallback stored under
   the parent before this release keeps its standing there, also at the read of a former head, for
   a check scoped to the parent and for one with no `ci_repo`, and where another repository's own

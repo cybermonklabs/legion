@@ -702,6 +702,13 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if c.stagedCI && len(mapRepos) > 0 {
 		event, modeErr = cievents.Serving(ctx, c.pool)
 	}
+	var recordPulls ciRecordPullRequests
+	if !event && modeErr == nil {
+		recordPulls = make(ciRecordPullRequests)
+		for _, subject := range subjects {
+			recordPulls.add(subject.repo, subject.head, subject.pullRequests)
+		}
+	}
 	var ciMaps map[string]cichecks.Map
 	mapFailed := modeErr
 	if modeErr == nil {
@@ -719,6 +726,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		head := checkStateHead{repo: subject.repo, sha: subject.head, checks: reads[index].ciChecks,
 			pullRequests: subject.pullRequests, pullChecks: reads[index].pullChecks, ciMap: ciMaps[refs.RepoKey(subject.repo)], ciMaps: ciMaps,
 			keepExpired: !subject.current, resultStore: c.pool}
+		head.recordPulls = recordPulls
 		var cis map[string]checkStateCI
 		err := mapFailed
 		switch {
@@ -732,7 +740,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			if len(expiry.byPR) > 0 {
 				computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR})
 			}
-			if len(whole.ask) > 0 || len(whole.clear) > 0 {
+			if len(whole.ask) > 0 || len(whole.keep) > 0 || len(whole.clear) > 0 {
 				computed.wholeReads = append(computed.wholeReads, checkStateWholeReads{repo: subject.repo, head: subject.head, reads: whole})
 			}
 		}
@@ -1141,9 +1149,15 @@ func (c *checkStatesSettler) writeFenced(ctx context.Context, write func(tx pgx.
 
 func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
 	var asks []delivery.CIWholeRead
+	pending := make(map[delivery.CIWholeRead]bool)
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.ask {
-			asks = append(asks, delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head})
+			read := delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head}
+			asks = append(asks, read)
+			pending[read] = true
+		}
+		for _, row := range subject.reads.keep {
+			pending[delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head}] = true
 		}
 	}
 	if len(asks) > 0 {
@@ -1153,6 +1167,9 @@ func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []che
 	}
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.clear {
+			if pending[delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head}] {
+				continue
+			}
 			if err := c.writeFenced(ctx, func(tx pgx.Tx) error {
 				return delivery.ClearCIWholeRead(ctx, tx, row.repo, row.number, subject.head)
 			}); err != nil {

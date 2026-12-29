@@ -10,9 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var pullNumberInPath = regexp.MustCompile(`/pulls/([0-9]+)`)
@@ -185,6 +189,82 @@ func TestARuleRaiseSettlesVerifiedHeadsWithoutReadingItsOverflow(t *testing.T) {
 	}
 }
 
+func TestRuleSettlementDoesNotOverwriteANewerMergeDecision(t *testing.T) {
+	t.Parallel()
+	r := newCreditedPullRig(t, "merged", &creditedIssue, creditedIssue+": the work", false)
+	at, err := time.Parse(time.RFC3339, r.updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const uncontested = creditedPull + 1
+	control := attributedHeadRow(uncontested, nil, sourceNone)
+	control.State, control.EventAt, control.CheckedAt, control.MergedAt = "merged", &at, &at, &at
+	control.MergeCommitSHA = fmt.Sprintf("%040x", uncontested)
+	if err := UpsertPullRequestHead(r.ctx, r.pool, nil, control); err != nil {
+		t.Fatal(err)
+	}
+	r.exec(`
+		update pull_request_heads
+		set attribution_rule = $3, pull_repository_id = $4, pull_request_id = $4::bigint * 10000 + number,
+			head_repo = repo, head_repo_id = $4
+		where repo = $1 and number in ($2, $5)
+	`, r.repo, creditedPull, headRepositoryRule-1, creditedRepository, uncontested)
+
+	type settlement struct {
+		count int64
+		err   error
+	}
+	done := make(chan settlement, 1)
+	ctx := r.ctx
+	var started bool
+	r.ctx = store.WithBeforeCommit(ctx, func(_ context.Context, tx pgx.Tx) error {
+		var rule int
+		var issue *string
+		if err := tx.QueryRow(ctx, `
+			select attribution_rule, issue_key from pull_request_heads where repo = $1 and number = $2
+		`, r.repo, creditedPull).Scan(&rule, &issue); err != nil {
+			return err
+		}
+		if rule != attributionRuleUnidentified || !sameText(issue, &creditedIssue) {
+			return fmt.Errorf("the merge writer has rule %d and credit %q before commit, want rule 0 and credit %q",
+				rule, creditedTo(issue), creditedIssue)
+		}
+		started = true
+		go func() {
+			count, err := settleSameRepositoryHeads(ctx, r.pool)
+			done <- settlement{count: count, err: err}
+		}()
+		return testwait.Until(t, "settlement to finish or wait behind the merge writer's row lock", func() (error, bool) {
+			if len(done) != 0 {
+				return nil, true
+			}
+			waiters, err := storetest.LockWaiters(ctx, tx)
+			return err, err != nil || waiters > 0
+		})
+	})
+	r.event(at.Add(time.Second).Format(time.RFC3339), map[string]string{
+		"head_sha": "7171717171717171717171717171717171717171", "title": creditedIssue + ": the work",
+		"url": "https://github.com/" + r.repo + "/pull/772", "state": "closed", "merged": "true",
+		"merged_at": r.updated, "merge_commit_sha": "7272727272727272727272727272727272727272",
+	})
+	if !started {
+		t.Fatal("the merge writer did not reach its commit hook")
+	}
+	got := <-done
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	head := readHead(t, ctx, r.pool, r.repo, creditedPull)
+	if head.attributionRule != attributionRuleUnidentified || !sameText(head.IssueKey, &creditedIssue) {
+		t.Errorf("settlement left the newer decision with rule %d and credit %q, want rule 0 and credit %q",
+			head.attributionRule, creditedTo(head.IssueKey), creditedIssue)
+	}
+	if control := readHead(t, ctx, r.pool, r.repo, uncontested); got.count != 1 || control.attributionRule != headRepositoryRule {
+		t.Errorf("settled %d rows and left the unlocked row at rule %d, want 1 row at rule %d",
+			got.count, control.attributionRule, headRepositoryRule)
+	}
+}
+
 // ruleRaiseRig is open pull requests of acme/widgets stored under the rule before this one, whose
 // pages (the pull request, five pages of its commits and the comparison of its base and head)
 // GitHub answers 502 failures times in a pass before it answers each. It counts every request of
@@ -216,7 +296,6 @@ func newRuleRaiseRig(t *testing.T, rows, failures int) *ruleRaiseRig {
 		number := 911 + index
 		rig.numbers = append(rig.numbers, number)
 		head := attributedHeadRow(number, nil, sourceNone)
-		// Use a branch that cannot name a Dispatch issue, so the rule raise settles it.
 		head.HeadRef, head.Title = fmt.Sprintf("tidy/%d", number), "Tidy the popup"
 		head.EventAt, head.CheckedAt = &at, &at
 		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {

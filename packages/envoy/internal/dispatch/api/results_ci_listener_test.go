@@ -400,7 +400,7 @@ func TestOwnRepositoryCIAbsenceStandsAtAReplacedHead(t *testing.T) {
 	state.SettledHash = state.Hash()
 	record := &listenerBridgeFixture{}
 	record.set(state, true, nil)
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: record, stagedCI: true})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: record, stagedCI: true})
 	issue := issueInRepository(t, handler, "CIREADY", repo, "Keep a verified result at the replaced head")
 	writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("opened", headCommit, 0))
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -415,6 +415,12 @@ func TestOwnRepositoryCIAbsenceStandsAtAReplacedHead(t *testing.T) {
 	standing := checkOf(t, readResultsAt(t, handler, issue.Key, headCommit), "fixture").PassStands
 	if standing.Answer != model.PassStandsYes || !slices.Contains(standing.Results, id) {
 		t.Errorf("standing at the replaced head: %+v, want yes on result %s", standing, id)
+	}
+	gate, err := NewGateReader(deps, nil).ResultsAt(t.Context(), issue.Key, headCommit, repo, "main", 70)
+	wantKeys := []string{cistore.RevisionKey("acme", "widgets", "70", headCommit)}
+	if err != nil || gate.StaleHead == nil || gate.StaleHead.Stored != newHeadCommit ||
+		gate.StaleHead.Asked != headCommit || !slices.Equal(gate.RecordKeys, wantKeys) {
+		t.Fatalf("gate at the replaced head: %+v, %v, want stale %s and record %v", gate, err, newHeadCommit, wantKeys)
 	}
 }
 
