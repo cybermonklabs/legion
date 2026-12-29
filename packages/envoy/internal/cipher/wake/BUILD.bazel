@@ -8,7 +8,6 @@ go_library(
     deps = [
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/redact",
-        "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
     ],
 )
@@ -21,7 +20,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
-        "//packages/envoy/listenerconn/listenerconntest",
         "//packages/envoy/listenerwire",
     ],
 )

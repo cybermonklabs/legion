@@ -1,21 +1,15 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { decideDelivery, effectTime, type HandledIdentity } from "./identity";
 import { createDeliveryCoordinator } from "./record-delivery";
-import {
-  type Binding,
-  type ConfirmedHostRecords,
-  type ConfirmedOutcome,
-  type HostRead,
-  type HostRecord,
-  type HostRecordKind,
-  type HostRecordPayloads,
-  type OwedAnswer,
-  projectRecords,
-  type RowReference,
-  stoppedByPerson,
+import type {
+  Binding,
+  ConfirmedHostRecords,
+  ConfirmedOutcome,
+  HostRead,
+  HostRecord,
+  RowReference,
 } from "./records";
 import { REPEAT_CASES } from "./repeat-cases";
-import { savedFollows } from "./saved-follows";
 
 export type RecordsConformanceHarness = {
   readonly binding: Binding;
@@ -30,9 +24,6 @@ export type RecordsConformanceHarness = {
   rebind(): Promise<void>;
   close(): Promise<void>;
 };
-export type EntryRecordsConformanceHarness = RecordsConformanceHarness & {
-  copyRecords(records: readonly HostRecord[]): Promise<void>;
-};
 export type FileRecordsConformanceHarness = RecordsConformanceHarness & {
   appendTornTail(fragment: string): Promise<void>;
   killMutationOwner(fragment: string): Promise<void>;
@@ -42,7 +33,7 @@ export type RecordsConformanceFactory =
       readonly name: string;
       readonly implementation: "deterministic-test-store" | "real-adapter";
       readonly family: "entries";
-      create(): Promise<EntryRecordsConformanceHarness>;
+      create(): Promise<RecordsConformanceHarness>;
     }
   | {
       readonly name: string;
@@ -64,15 +55,9 @@ export const RECORDS_CONFORMANCE_CASES = [
   "complete corruption",
   "mandatory unsupported",
   "admission ordering",
-  "native news across a restart",
-  "the saved list across a restart",
-  "native news whole or not at all",
-  "records that a fork copied",
-  "native words, answers and final outcomes",
   "torn tail predecessors",
   "two appenders",
   "killed mutation owner",
-  "torn native news",
 ] as const;
 export type RecordsConformanceCoverage = {
   readonly name: string;
@@ -83,23 +68,6 @@ export type RecordsConformanceCoverage = {
 function value<T>(read: HostRead<T>): T {
   if (read.kind !== "found") throw new Error(`Expected found, got ${read.kind}`);
   return read.value;
-}
-
-function optional<Kind extends HostRecordKind>(
-  binding: Binding,
-  id: string,
-  kind: Kind,
-  payload: HostRecordPayloads[Kind]
-): HostRecord<Kind> {
-  return {
-    format: 1,
-    required: false,
-    ...binding,
-    id,
-    recordedAt: 1,
-    kind,
-    payload,
-  } as HostRecord<Kind>;
 }
 
 export function recordsConformance(factory: RecordsConformanceFactory): RecordsConformanceCoverage {
@@ -390,218 +358,6 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
       firstEffect.resolve({ kind: "passed-over", shown: false, reason: "first" });
       await Promise.all([first.effect, second.effect]);
     });
-    const numbered = {
-      topics: ["notifications.team.deploys"],
-      at: { logId: "log-a", listSeq: "9007199254740993" },
-    };
-    const follow = (id: string, topic: string) => ({ id, topic, kind: "follow" as const });
-    const follows = { operation: "replace", topics: numbered.topics } as const;
-    register("native news across a restart", async (harness) => {
-      const { binding } = harness;
-      const asked = optional(binding, "asked", "native-session", {
-        wholeList: "asked",
-        changes: [follow("z", "notifications.team.z"), follow("a", "notifications.team.a")],
-        replaces: [{ session: "older", path: "native", connectedAt: 1, lastHandledStoredAt: 2 }],
-        connectedAt: 3,
-      });
-      const answered = optional(binding, "answered", "follow-change", {
-        ...follows,
-        native: {
-          changes: [follow("b", "notifications.team.a")],
-          answered: ["a"],
-          list: numbered,
-          pathChangeSaved: "move-7_a.b",
-          replaced: [{ session: "older", answer: "later" }],
-          projectRecord: "a value that only the library reads",
-          notices: [{ id: "lost:INFRA:4", text: "This session can no longer see project INFRA." }],
-          repeats: ["message-a"],
-        },
-      });
-      for (const news of [asked, answered])
-        expect((await (await harness.open()).append(binding, [news])).kind).toBe("committed");
-      const view = value(await (await harness.open()).read(binding));
-      expect(savedFollows(view).state).toEqual({ topics: numbered.topics });
-      const { native } = view;
-      expect([...native.changes.keys()]).toEqual(["z", "b"]);
-      expect(native.list).toEqual(numbered);
-      expect(native).toMatchObject({
-        wholeListAsked: true,
-        pathChangeSaved: "move-7_a.b",
-        connectedAt: 3,
-        projectRecord: "a value that only the library reads",
-        replaced: [
-          {
-            session: "older",
-            path: "native",
-            connectedAt: 1,
-            lastHandledStoredAt: 2,
-            answer: { session: "older", answer: "later" },
-          },
-        ],
-      });
-      expect([...native.notices.keys()]).toEqual(["lost:INFRA:4"]);
-      expect(native.messageIds).toEqual(new Set(["message-a"]));
-    });
-    const takenOff = { id: "taken-off", text: "This session no longer follows team.deploys." };
-    register("the saved list across a restart", async (harness) => {
-      const { binding } = harness;
-      const reopenedAfter = async (saved: HostRecord) => {
-        expect((await (await harness.open()).append(binding, [saved])).kind).toBe("committed");
-        return value(await (await harness.open()).read(binding));
-      };
-      const wish = follow("a", "notifications.team.a");
-      const newer = { topics: [], at: { logId: "log-a", listSeq: "9007199254740994" } };
-      await reopenedAfter(
-        optional(binding, "list", "follow-change", { ...follows, native: { list: numbered } })
-      );
-      const wished = await reopenedAfter(
-        optional(binding, "wish", "follow-change", {
-          operation: "change",
-          added: { topics: [wish.topic] },
-          removed: {},
-          native: { changes: [wish] },
-        })
-      );
-      expect(savedFollows(wished).state?.topics).toEqual([...numbered.topics, wish.topic]);
-      expect([...wished.native.changes.values()]).toEqual([wish]);
-      expect(wished.native.list).toEqual(numbered);
-      const ended = await reopenedAfter(
-        optional(binding, "ended", "follow-change", {
-          operation: "change",
-          added: { unfollowed: numbered.topics },
-          removed: { topics: numbered.topics },
-          native: { list: newer, notices: [takenOff] },
-        })
-      );
-      expect([...ended.native.changes.values()]).toEqual([wish]);
-      expect(ended.native.list).toEqual(newer);
-      expect([...ended.native.notices.values()]).toEqual([takenOff]);
-      const { row } = await harness.show(identity(binding), true);
-      const records = await harness.open();
-      const effect = value(await records.confirmRow(binding, row));
-      const shown = optional(binding, "shown", "notice-shown", { noticeId: takenOff.id, effect });
-      expect((await records.append(binding, [shown])).kind).toBe("committed");
-      const told = value(await (await harness.open()).read(binding));
-      expect(told.native.notices.size).toBe(0);
-      expect(told.native.noticeIds).toEqual(new Set([takenOff.id]));
-      expect(told.native.list).toEqual(newer);
-    });
-    register("native news whole or not at all", async (harness) => {
-      const { binding } = harness;
-      const saved = optional(binding, "saved", "native-session", { list: numbered });
-      expect((await (await harness.open()).append(binding, [saved])).kind).toBe("committed");
-      const half = {
-        ...optional(binding, "half", "follow-change", follows),
-        payload: {
-          ...follows,
-          native: {
-            changes: [follow("a", "notifications.team.a")],
-            list: { topics: [], at: { logId: "log-b" } },
-          },
-        },
-      } as unknown as HostRecord;
-      expect((await (await harness.open()).append(binding, [half])).kind).toBe("unavailable");
-      const view = value(await (await harness.open()).read(binding));
-      expect(savedFollows(view).state).toBeUndefined();
-      const { native } = view;
-      expect(native.list).toEqual(numbered);
-      expect(native.changes.size).toBe(0);
-    });
-    register("native words, answers and final outcomes", async (harness) => {
-      const { binding } = harness;
-      const { row } = await harness.show(identity(binding), true);
-      const records = await harness.open();
-      const effect = value(await records.confirmRow(binding, row));
-      const replay = (id: string, givenAt: number) =>
-        optional(binding, id, "operator-replay", { messageId: "m", givenAt, effect });
-      const ended = (
-        id: string,
-        outcome: ConfirmedOutcome,
-        owes?: OwedAnswer
-      ): HostRecord<"completion"> => ({
-        format: 1,
-        required: true,
-        ...binding,
-        id,
-        recordedAt: 1,
-        kind: "completion",
-        payload: {
-          identity: { sessionId: binding.sessionId, source: "dispatch", eventId: id },
-          confirmation: "confirmed",
-          outcome,
-          owes,
-        },
-      });
-      const refusal = { kind: "agent_input_refused", case: "other_session" } as const;
-      const post = { resource: "comment", id: "post", attempt: 1 } as const;
-      const answer = { kind: "dispatch-answer", ...post, confirmedAt: 1 } as const;
-      const owes: OwedAnswer = {
-        id: "answer",
-        delivery: { ...post, mode: "steer", replyFields: {}, issueKey: null, body: "!make" },
-        result: { body: "made", command_outcome: "ran" },
-      };
-      const written = await records.append(binding, [
-        optional(binding, "words", "native-session", {
-          notices: [
-            { id: "told", text: "a word that stands in the conversation" },
-            { id: "waits", text: "a word that waits" },
-          ],
-        }),
-        optional(binding, "line", "notice-shown", { noticeId: "told", effect }),
-        replay("first", 5),
-        replay("second", 6),
-        ended("refused", { kind: "refused", shown: false, reason: "not for it", refusal }),
-        ended("stopped", { kind: "withdrawn", shown: false, reason: "a Stop" }),
-        ended("ran", { kind: "answered-command", shown: false, answer }, owes),
-      ]);
-      expect(written.kind).toBe("committed");
-      const { native, completions } = value(await (await harness.open()).read(binding));
-      expect([...native.notices.keys()]).toEqual(["waits"]);
-      expect(native.replays.get("m")).toEqual(new Set([5, 6]));
-      expect(completions[0]?.outcome).toMatchObject({ kind: "refused", refusal });
-      expect(completions.map(({ outcome }) => stoppedByPerson(outcome))).toEqual([
-        false,
-        true,
-        false,
-      ]);
-      expect([...native.owed]).toEqual([["answer", owes]]);
-      const sent = optional(binding, "sent", "native-session", { answersSent: ["answer"] });
-      expect((await (await harness.open()).append(binding, [sent])).kind).toBe("committed");
-      const after = value(await (await harness.open()).read(binding));
-      expect(after.native.owed.size).toBe(0);
-      expect(after.completions.map(({ id }) => id)).toEqual(["refused", "stopped", "ran"]);
-    });
-    if (factory.family === "entries") {
-      const name = "records that a fork copied";
-      reached.push(name);
-      test(name, async () => {
-        const harness = await factory.create();
-        try {
-          const { binding } = harness;
-          const first = { sessionId: "forked-from", journalId: "journal-of-the-first" };
-          await harness.copyRecords([
-            optional(first, "copied-list", "follow-change", {
-              ...follows,
-              native: {
-                changes: [follow("a", "notifications.team.a")],
-                list: numbered,
-                projectRecord: "a value of the first session",
-                notices: [{ id: "word", text: "a word for the first session" }],
-              },
-            }),
-            optional(first, "copied-asked", "native-session", { wholeList: "asked" }),
-          ]);
-          const own = await (await harness.open()).append(binding, [record(binding, "own")]);
-          expect(own.kind).toBe("committed");
-          const view = value(await (await harness.open()).read(binding));
-          expect(view.completions.map(({ id }) => id)).toEqual(["own"]);
-          expect(savedFollows(view).state).toBeUndefined();
-          expect(view.native).toEqual(value(projectRecords(binding, [])).native);
-        } finally {
-          await harness.close();
-        }
-      });
-    }
     if (factory.family === "files") {
       const fileCase = (
         name: string,
@@ -655,28 +411,6 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         expect(
           value(await recovered.read(harness.binding)).completions.map((entry) => entry.id)
         ).toEqual(["before-kill", "after-kill"]);
-      });
-      fileCase("torn native news", async (harness) => {
-        const { binding } = harness;
-        const saved = optional(binding, "saved", "native-session", {
-          changes: [follow("a", "notifications.team.a")],
-        });
-        await (await harness.open()).append(binding, [saved]);
-        const torn = JSON.stringify(
-          optional(binding, "torn", "follow-change", {
-            ...follows,
-            native: { answered: ["a"], list: numbered, notices: [takenOff] },
-          })
-        );
-        await harness.appendTornTail(torn.slice(0, -1));
-        const reopened = await harness.open();
-        await reopened.append(binding, [record(binding, "after-tail")]);
-        const view = value(await reopened.read(binding));
-        expect(savedFollows(view).state).toBeUndefined();
-        const { native } = view;
-        expect([...native.changes.keys()]).toEqual(["a"]);
-        expect(native.list).toBeUndefined();
-        expect(native.notices.size).toBe(0);
       });
     }
   });

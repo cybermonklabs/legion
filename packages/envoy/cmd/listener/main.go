@@ -38,7 +38,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/webhook"
-	"github.com/sjawhar/envoy/listenerconn"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/topology"
@@ -749,7 +748,7 @@ func ciCopiesLine(github *webhook.GitHubWebhook) (string, []slog.Attr) {
 func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server {
 	return &http.Server{
 		Handler:           handler,
-		ReadHeaderTimeout: storeRequestWaitOr(listenerconn.FirstRequestLimit),
+		ReadHeaderTimeout: storeRequestWaitOr(10 * time.Second),
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      max(storeRequestWaitOr(10*time.Second), sendRequestBound(10*time.Second)),
 		IdleTimeout:       listenerIdleTimeout,
@@ -1121,6 +1120,7 @@ func main() {
 		mux.Handle(hook.path, webhookGate)
 	}
 	apiAuthConfig.requests = newListenerRequests(met)
+	rolePassStands := newRolePassGauge(met)
 	apiAuthConfig.proxyRefusals = newProxyRefusals(met)
 	apiAuthConfig.directRefusals = newDirectRefusals(met)
 	registerIssuerGauge(met, apiAuthConfig)
@@ -1584,6 +1584,7 @@ func main() {
 		legionKeyPolicy:              legionKeys,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
+	parts.rolePass = startRolePass(ready, os.LookupEnv, rolePassStands, apiAuthConfig.requests, logger)
 
 	observeBeforeBind(stopping)
 	bind, err := bindStartupListenerDurable(stopping, clock.Real(), ready, jetStreamDeliveryHandler(deliveryConfig), logger, bindings.acquire())
@@ -1837,6 +1838,7 @@ type listenerParts struct {
 	profile     *http.Server
 	client      *bus.Client
 	lane        roleLane
+	rolePass    *rolePass
 	delivery    *sessionDelivery
 	relays      *sessionRelays
 	sockets     *relaySockets
@@ -1867,6 +1869,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if loops.stop != nil {
 		loops.stop()
 	}
+	parts.rolePass.drain()
 	parts.rewrites.stopping()
 	if parts.stopWakes != nil {
 		parts.stopWakes()
@@ -1885,6 +1888,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	}
 	if err := parts.server.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("http shutdown error", slog.String("error", err.Error()))
+	}
+	if !parts.rolePass.await(shutdownCtx) {
+		logger.Warn("role sends handed over still running at shutdown")
 	}
 	parts.delivery.awaitDeletes(shutdownCtx)
 	parts.delivery.drain(shutdownCtx)

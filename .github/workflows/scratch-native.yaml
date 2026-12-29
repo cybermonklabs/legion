@@ -7,22 +7,6 @@ permissions:
   contents: read
 cache-mode: read
 jobs:
-  records:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: "5f7c3d648afcee1b84a1448f25355f395079c2e3"
-          persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - name: Run scoped proof
-        shell: bash
-        run: |
-          set -euo pipefail
-          bun install --frozen-lockfile --ignore-scripts
-          bunx biome check --diagnostic-level=warn --max-diagnostics=none packages/envoy-client/src/host/records.ts packages/envoy-client/src/host/records-conformance.ts packages/envoy-client/src/host/records-conformance.test.ts packages/envoy-client/src/host/records-test-fixtures.ts packages/envoy-client/src/host/records-native.test.ts
-          bun scripts/semantic-line-breaks.ts packages/envoy-client/ARCHITECTURE.md
   selector:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -37,6 +21,7 @@ jobs:
         run: |
           set -euo pipefail
           bun install --frozen-lockfile --ignore-scripts
+          bun packages/contracts/scripts/gen-api.ts
           (cd packages/envoy-client && bun test src/__tests__/dispatch-http.test.ts -t "only an authenticated exact report read")
           proof=$(mktemp -d "$RUNNER_TEMP/native-n3.XXXXXXXX")
           trap 'rm -rf -- "$proof"' EXIT

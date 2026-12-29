@@ -129,19 +129,19 @@ def cache(args):
     branches = ask(f"commits/{sha}/branches-where-head")
     if not isinstance(branches, list) or not all(map(heads_at_the_commit, branches)):
         raise ValueError(f"GitHub answered with no list of branches whose head is {sha}")
-    repository_commit = bool(branches)
-    if not repository_commit:
+    use = bool(branches)
+    if not use:
         comparison = ask(f"compare/main...{sha}?per_page=1")
         standing = comparison.get("status") if isinstance(comparison, dict) else None
         if standing not in ("ahead", "behind", "diverged", "identical"):
             raise ValueError(f"GitHub did not say where {sha} stands against main")
-        repository_commit = standing in ("behind", "identical")
-    write_json(args.output / "cache.json", {
-        "tested_sha": sha, "shared_cache": False, "repository_commit": repository_commit,
-    })
+        use = standing in ("behind", "identical")
+    write_json(args.output / "cache.json", {"tested_sha": sha, "shared_cache": use})
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        output.write("use=false\n")
-    print(f"repository provenance for {sha}: {'repository' if repository_commit else 'fork'}")
+        output.write(f"use={str(use).lower()}\n")
+    print(f"shared build cache for {sha}: " + (
+        "used" if use else f"not used, since the commit is neither the head of a branch of {repository} nor on main"
+    ))
 
 
 def base_snapshots(output):

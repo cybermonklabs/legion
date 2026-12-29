@@ -8,11 +8,13 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-var sessionAddressingType = reflect.TypeFor[routing.SessionAddressing]()
+type sessionAddressing interface {
+	sessionsAddressed(r *http.Request) []string
+}
+
+var sessionAddressingType = reflect.TypeFor[sessionAddressing]()
 
 func bodyTypes(body requestBody) []reflect.Type {
 	var types []reflect.Type
@@ -25,17 +27,7 @@ func bodyTypes(body requestBody) []reflect.Type {
 }
 
 func addressesSessions(body requestBody) bool {
-	return slices.ContainsFunc(bodyTypes(body), func(typ reflect.Type) bool { return reflect.PointerTo(typ).Implements(sessionAddressingType) })
-}
-
-// sessionsAddressedBy asks a pointer to body, so that it finds the method of either receiver.
-func sessionsAddressedBy(body any, r *http.Request) []string {
-	value := reflect.New(reflect.TypeOf(body))
-	value.Elem().Set(reflect.ValueOf(body))
-	if addressing, ok := value.Interface().(routing.SessionAddressing); ok {
-		return addressing.SessionsAddressed(r)
-	}
-	return nil
+	return slices.ContainsFunc(bodyTypes(body), func(typ reflect.Type) bool { return typ.Implements(sessionAddressingType) })
 }
 
 // is 403 OAUTH_SCOPE_REQUIRED naming the scope, under the challenge refuseMissingScope gives it; a
@@ -81,8 +73,8 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 				return
 			}
 		}
-		if sessions {
-			for _, session := range sessionsAddressedBy(decoded.body, r) {
+		if addressing, ok := decoded.body.(sessionAddressing); ok {
+			for _, session := range addressing.sessionsAddressed(r) {
 				if s.refusesSessionOtherThanProved(w, r, method, pattern, session) {
 					return
 				}

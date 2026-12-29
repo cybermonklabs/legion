@@ -22,5 +22,4 @@ bun run dispatch:local
 
 ## Tests
 
-Run `bazel test //packages/envoy/cmd/dispatch:dispatch_test` from the repository root for the first shard of this package's untagged tests, and `:dispatch_test_shard_<n>` for each other one.
-`bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists every test target.
+Run `bazel test //packages/envoy/cmd/dispatch:dispatch_test` from the repository root.

@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const (
@@ -27,15 +26,9 @@ type issueDependencyMembers struct {
 	owner            string
 }
 
-var (
-	_ routing.JSONBodyValidator = (*createIssueInput)(nil)
-	_ routing.JSONBodyValidator = (*updateIssueInput)(nil)
-	_ routing.JSONBodyValidator = (*patchIssueV2Input)(nil)
-
-	_ routing.JSONFaultNamer = (*createIssueInput)(nil)
-	_ routing.JSONFaultNamer = (*updateIssueInput)(nil)
-	_ routing.JSONFaultNamer = (*patchIssueV2Input)(nil)
-)
+type issueDependencyBody interface {
+	dependencyMembers() issueDependencyMembers
+}
 
 func (input *createIssueInput) dependencyMembers() issueDependencyMembers {
 	return issueDependencyMembers{needs: input.Needs, blockedBy: input.BlockedBy, owner: "createIssueInput"}
@@ -49,34 +42,22 @@ func (input *patchIssueV2Input) dependencyMembers() issueDependencyMembers {
 	return issueDependencyMembers{needs: input.Needs, blockedBy: input.BlockedBy, owner: "patchIssueV2Input"}
 }
 
-func (input *createIssueInput) ValidateJSONBody(body []byte) error {
+func (input *createIssueInput) validateJSONBody(body []byte) error {
 	var err error
 	input.waits, err = decodeIssueWaits(input.dependencyMembers(), body)
 	return err
 }
 
-func (input *updateIssueInput) ValidateJSONBody(body []byte) error {
+func (input *updateIssueInput) validateJSONBody(body []byte) error {
 	var err error
 	input.waits, err = decodeIssueWaits(input.dependencyMembers(), body)
 	return err
 }
 
-func (input *patchIssueV2Input) ValidateJSONBody(body []byte) error {
+func (input *patchIssueV2Input) validateJSONBody(body []byte) error {
 	var err error
 	input.waits, err = decodeIssueWaits(input.dependencyMembers(), body)
 	return err
-}
-
-func (input *createIssueInput) FirstJSONFault(body []byte, decodeErr error) error {
-	return firstDependencyFault(input.dependencyMembers(), body, decodeErr)
-}
-
-func (input *updateIssueInput) FirstJSONFault(body []byte, decodeErr error) error {
-	return firstDependencyFault(input.dependencyMembers(), body, decodeErr)
-}
-
-func (input *patchIssueV2Input) FirstJSONFault(body []byte, decodeErr error) error {
-	return firstDependencyFault(input.dependencyMembers(), body, decodeErr)
 }
 
 func (members issueDependencyMembers) selectsNeeds() bool {
@@ -121,17 +102,22 @@ func absentOrNull(raw json.RawMessage) bool {
 	return len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
-func firstDependencyFault(members issueDependencyMembers, body []byte, decodeErr error) error {
+func dependencyFaultFirst(value any, body []byte, decodeErr error) error {
+	input, ok := value.(issueDependencyBody)
 	var first *json.UnmarshalTypeError
-	if !errors.As(decodeErr, &first) || len(members.blockedBy) == 0 || members.selectsNeeds() {
-		return decodeErr
+	if !ok || !errors.As(decodeErr, &first) {
+		return nil
+	}
+	members := input.dependencyMembers()
+	if len(members.blockedBy) == 0 || members.selectsNeeds() {
+		return nil
 	}
 	_, err := decodeBlockedByJSON(body, members.owner)
 	var dependency *json.UnmarshalTypeError
 	if errors.As(err, &dependency) && dependency.Offset < first.Offset {
-		return err
+		return invalidJSONBody(err)
 	}
-	return decodeErr
+	return nil
 }
 
 func resolveIssueWaits(input issueWaitsInput) (issueWaitsInput, error) {
