@@ -3,6 +3,7 @@ package architecture
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -223,6 +225,48 @@ func TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch(t *testing.T) {
 		t.Fatalf("one push cost %d installation lookups and %d head lookups; want 2 and 2, one each for CORE's and OPS's source", installations, heads)
 	}
 	requireNothingOwed(t, database, "every read the push woke")
+}
+
+// A push the intake handles under a hold that another process has since taken marks nothing: the
+// transaction of its marks reads the hold's generation first (duty.BeginFenced), as the intake's
+// other writes do. The successor's push of the same branch marks the source.
+func TestAPushOfAProcessThatLostTheIntakeHoldMarksNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles()}
+	importer, database := newImporterFixture(t, fake)
+	marks := func() (n int64) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select read_marks from architecture_sources where project_key = 'CORE' and repo = $1`, archRepo).Scan(&n); err != nil {
+			t.Fatalf("read the source's marks: %v", err)
+		}
+		return n
+	}
+	hold := func() context.Context {
+		t.Helper()
+		fence, err := duty.AdvanceGeneration(ctx, database.Pool, delivery.PushIntakeHold())
+		if err != nil {
+			t.Fatalf("take the intake's hold: %v", err)
+		}
+		handling, end := duty.WithFence(ctx, fence)
+		t.Cleanup(end)
+		return handling
+	}
+	before := marks()
+	former, successor := hold(), hold()
+	if err := importer.Pushed(former, archRepo, "main", nil); !errors.Is(err, duty.ErrFenced) {
+		t.Errorf("the push of the process that lost the hold answered %v; want %v", err, duty.ErrFenced)
+	}
+	if after := marks(); after != before {
+		t.Errorf("the push of the process that lost the hold left the source at %d marks; want %d", after, before)
+	}
+	if err := importer.Pushed(successor, archRepo, "main", nil); err != nil {
+		t.Fatalf("control: the successor's push answered %v; want nil", err)
+	}
+	if after := marks(); after != before+1 {
+		t.Errorf("control: the successor's push left the source at %d marks; want %d", after, before+1)
+	}
+	waitForPushWorkers(t, importer)
 }
 
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
