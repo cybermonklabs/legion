@@ -414,11 +414,12 @@ Where that test and `ClassOf` disagree, change the reader and not the record.
 
 ## What a transaction wrote
 
-Each transaction that a `Pool` gives, and each savepoint of one, is one type (`classedTx`), which keeps whether it wrote: a statement of the class `Write` or `Copy`, alone or in a batch, sets the record.
+Each transaction that `Begin`, `BeginTx` or `BeginTxWithAcquireBound` of a `Pool` gives, and each savepoint of one, is one type (`classedTx`), which keeps whether it wrote: a statement of the class `Write` or `Copy`, alone or in a batch, sets the record.
 A read, a lock and a write of a bookkeeping table leave it as it is.
 The release of a savepoint hands its record to the level outside, and a rollback to it drops the record.
 An end of a savepoint that failed keeps the record, because the server may have rolled nothing back.
-A `BEGIN` of a caller's own (`pgx.TxOptions.BeginQuery`) counts by the statements after its first one.
+A begin query of a caller's own (`pgx.TxOptions.BeginQuery`) counts by the statements after its first one, and as a write where that first one is more than `begin` and words in lower case.
+The transaction of a `ReadSnapshot` is not the type: it is read-only, so Postgres refuses a write in it, and its commit takes no step.
 
 At `COMMIT` the type takes the steps of the context (`WithBeforeCommit`) only where the record holds a write, and the mark of a request's `Idempotency-Key` is such a step.
 So a transaction of bookkeeping alone marks no key.
@@ -426,9 +427,10 @@ A write beside the request, which must not mark its key, begins under `AsideFrom
 A key that a write left unmarked lets the repeat write a second time, and a key marked for nothing answers the repeat `409 KEY_COMMITTED`: so a statement in doubt counts as a write.
 The mark itself also asks whether Postgres gave the transaction an id, so an update that changed no row marks nothing unless a row lock or another statement took one.
 
-A statement that the type does not see would leave the record wrong, so the type refuses what goes past it: `Conn`, `LargeObjects`, `Prepare` and the `Conn` of its rows, an argument that rewrites the statement (`pgx.QueryRewriter`), a `COMMIT` of a caller's own, and a statement that begins or ends a transaction or a savepoint.
+A statement that the type does not see would leave the record wrong, so the type refuses what goes past it: `Conn`, `LargeObjects`, `Prepare` and the `Conn` of its rows, an argument that rewrites the statement (`pgx.QueryRewriter`), a `COMMIT` of a caller's own, and a statement that begins or ends a transaction or a savepoint, in a begin query too.
+A batch on the pool that begins a transaction (`pgx.Batch.BeginTx`) is refused as well.
 Use `BackendPID`, `TxStatus` and `ConnClosed` for what a caller reads from the connection, and `Begin`, `Commit`, `Rollback` and `RollbackAndRelease` for a savepoint.
-The rows of a batch still give their connection.
+The rows of a batch still give their connection, and so do the rows that a `pgx.RowScanner` gets from `Scan` or from the row of a `QueryRow`.
 A statement on the pool itself, or on a connection that `Acquire` or a separate pool gives, reaches no record and marks no key.
 
 To hold the record to the database, set `DISPATCH_TEST_WRITE_ORACLE=on` for a test run: each commit whose record holds no write then asks `pg_locks` for a table that it wrote, and fails where it finds one.

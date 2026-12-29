@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -132,8 +133,9 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 		t.Run(read, func(t *testing.T) {
 			t.Parallel()
 			logs, logger := serverLog()
+			sent := new(storetest.SentStatements)
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				clock: clocktest.Held(), settle: pastTheRun, logger: logger,
+				store: storetest.SentStore(t, storetest.Open(t), sent), clock: clocktest.Held(), settle: pastTheRun, logger: logger,
 			})
 			issueKey, _, _ := issueWithADeclinedAsk(t, handler, "LOST", "session-lost")
 
@@ -155,6 +157,7 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 				}
 				return nil
 			}
+			before := len(sent.Savepoints())
 			advice := served.writeAdvice(ctx, tx, "POST /api/v1/issues/{key}/asks", issueKey, model.Actor{Kind: "session", ID: "session-lost"},
 				adviceAsks{}, model.IssueStatusTriage, "ask.opened", true)
 			if !end.failed {
@@ -171,10 +174,13 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 			if advice != nil {
 				t.Fatalf("advice = %#v, want none: a read nested in it lost its savepoint", advice)
 			}
-			const adviceSavepoint = "sp_1"
-			_, err = store.ConnForTest(write).Exec(ctx, "release savepoint "+adviceSavepoint)
+			opened := sent.Savepoints()[before:]
+			if len(opened) < 2 {
+				t.Fatalf("the advice opened the savepoints %q, want its own and then the read's", opened)
+			}
+			_, err = store.ConnForTest(write).Exec(ctx, "release savepoint "+opened[0])
 			if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "3B001" {
-				t.Fatalf("release savepoint %s after the advice: %v, want 3B001: the advice left its savepoint open", adviceSavepoint, err)
+				t.Fatalf("release savepoint %s after the advice: %v, want 3B001: the advice left its savepoint open", opened[0], err)
 			}
 		})
 	}

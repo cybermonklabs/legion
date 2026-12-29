@@ -181,10 +181,13 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 	if options.CommitQuery != "" {
 		return nil, &RefusedMethodError{Method: "BeginTx with a CommitQuery"}
 	}
+	wrote, err := beginWrites(options.BeginQuery)
+	if err != nil {
+		return nil, err
+	}
 	pool := c.p.pgxFor(ctx)
 	acquireCtx, _ := ctx.Value(acquireBoundKey{}).(context.Context)
 	var tx pgx.Tx
-	var err error
 	var releaseConn func()
 	if acquireCtx == nil {
 		tx, err = pool.BeginTx(ctx, options)
@@ -194,7 +197,7 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 	if err != nil {
 		return nil, err
 	}
-	return newClassedTx(ctx, tx, options, releaseConn), nil
+	return newClassedTx(ctx, tx, wrote, releaseConn), nil
 }
 
 func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
@@ -2020,6 +2023,10 @@ func (p *Pool) CopyFrom(
 func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
 		return errBatchResults{err: err}
+	}
+	refusal := &RefusedMethodError{Method: "Batch.BeginTx"}
+	if pgx.FailedBatchResults(batch, refusal).Tx() != nil {
+		return errBatchResults{err: refusal}
 	}
 	return p.conn.SendBatch(ctx, batch)
 }

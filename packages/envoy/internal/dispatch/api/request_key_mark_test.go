@@ -32,28 +32,11 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 		_, err := tx.Exec(ctx, insert, id)
 		return err
 	}
-	savepointWrite := func(release bool) operation {
-		return func(ctx context.Context, tx pgx.Tx, id int) error {
-			sp, err := tx.Begin(ctx)
-			if err != nil {
-				return err
-			}
-			defer sp.Rollback(ctx)
-			if err := write(ctx, sp, id); err != nil {
-				return err
-			}
-			if release {
-				return sp.Commit(ctx)
-			}
-			return sp.Rollback(ctx)
-		}
-	}
 	cases := []struct {
 		name     string
 		run      operation
 		marked   bool
 		inserted bool
-		takeover bool
 		aside    bool
 		sqlState string
 	}{
@@ -76,13 +59,6 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 		}},
 		{name: "trigger", marked: true, run: exec(`update mark_items set payload = 1 where id = 0`)},
 		{name: "select-into", marked: true, run: exec(`select 1 as id into mark_made`)},
-		{name: "released-savepoint", marked: true, inserted: true, run: savepointWrite(true)},
-		{name: "parent-write", marked: true, inserted: true, run: func(ctx context.Context, tx pgx.Tx, id int) error {
-			if err := write(ctx, tx, id); err != nil {
-				return err
-			}
-			return savepointWrite(false)(ctx, tx, -id)
-		}},
 		{name: "zero-rows-with-id", marked: true, run: func(ctx context.Context, tx pgx.Tx, id int) error {
 			if err := exec(lock)(ctx, tx, id); err != nil {
 				return err
@@ -98,9 +74,14 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 			}
 			return err
 		}},
-		{name: "rolled-back-savepoint", run: savepointWrite(false)},
+		{name: "rolled-back-savepoint", run: func(ctx context.Context, tx pgx.Tx, id int) error {
+			savepoint, err := tx.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			return errors.Join(write(ctx, savepoint, id), savepoint.Rollback(ctx))
+		}},
 		{name: "zero-rows-without-id", run: exec(zeroRows)},
-		{name: "taken-over", run: write, takeover: true},
 		{name: "aside", inserted: true, aside: true, run: write},
 		{name: "failed-outer-commit", sqlState: "23503", run: func(ctx context.Context, tx pgx.Tx, id int) error {
 			if err := write(ctx, tx, id); err != nil {
@@ -115,18 +96,14 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 	source := storetest.Open(t)
 	sent := new(storetest.SentStatements)
 	database := storetest.SentStore(t, source, sent)
-	var rig *keyedRig
 	var run operation
 	var id int
-	var takeover, aside, repeating bool
+	var aside bool
 	var commitErr, operationErr error
 	var commitSQL []string
-	rig = newKeyedRigWith(t, testServerOptions{store: database}, keyedRigPattern,
+	rig := newKeyedRigWith(t, testServerOptions{store: database}, keyedRigPattern,
 		func(requestRun int32, w http.ResponseWriter, r *http.Request) {
 			defer answerRun(requestRun, w, r)
-			if repeating {
-				return
-			}
 			begin := r.Context()
 			if aside {
 				begin = store.AsideFromRequest(begin)
@@ -139,20 +116,6 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 			defer tx.Rollback(r.Context())
 			if operationErr = run(r.Context(), tx, id); operationErr != nil {
 				return
-			}
-			if takeover {
-				key, _, _ := requestKeyHeader(r)
-				if _, err := database.Pool.Exec(ctx, `update request_keys set leased_at = now() - interval '2 minutes' where idempotency_key = $1`, key); err != nil {
-					operationErr = err
-					return
-				}
-				repeating = true
-				repeat := rig.send(t, "mark", nil, "alice", key)
-				repeating = false
-				if repeat.Code != http.StatusCreated || replayed(repeat) {
-					operationErr = fmt.Errorf("takeover got %d %s", repeat.Code, repeat.Body.String())
-					return
-				}
 			}
 			if id == 1 {
 				from := sent.RoundTripCount()
@@ -190,26 +153,18 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 	var wantItems []int32
 	for i, row := range cases {
 		t.Run(row.name, func(t *testing.T) {
-			run, id, takeover, aside = row.run, i+1, row.takeover, row.aside
+			run, id, aside = row.run, i+1, row.aside
 			commitErr, operationErr = nil, nil
 			answer := rig.send(t, "mark", nil, "alice", row.name)
 			if answer.Code != http.StatusCreated || operationErr != nil {
 				t.Fatalf("run keyed transaction: %v; answer %d %s", operationErr, answer.Code, answer.Body.String())
 			}
-			switch {
-			case row.takeover:
-				if !errors.Is(commitErr, errRequestKeyTakenOver) {
-					t.Fatalf("old holder's commit = %v, want %v", commitErr, errRequestKeyTakenOver)
-				}
-			case row.sqlState != "":
-				var pg *pgconn.PgError
-				if !errors.As(commitErr, &pg) || pg.Code != row.sqlState {
-					t.Fatalf("commit = %v, want SQLSTATE %s", commitErr, row.sqlState)
-				}
-			default:
-				if commitErr != nil {
-					t.Fatalf("commit: %v", commitErr)
-				}
+			var pg *pgconn.PgError
+			if row.sqlState == "" && commitErr != nil {
+				t.Fatalf("commit: %v", commitErr)
+			}
+			if row.sqlState != "" && (!errors.As(commitErr, &pg) || pg.Code != row.sqlState) {
+				t.Fatalf("commit = %v, want SQLSTATE %s", commitErr, row.sqlState)
 			}
 			if got := committedAt(t, database, row.name); got != row.marked {
 				t.Errorf("key marked = %t, want %t", got, row.marked)

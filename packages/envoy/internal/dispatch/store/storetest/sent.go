@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -228,6 +229,17 @@ func (r *SentStatements) RoundTripsSince(from int) []RoundTrip {
 		trip.Refused = slices.Clone(trip.Refused)
 	}
 	return trips
+}
+
+// Savepoints is the name of each savepoint that a statement of its own opened, in the order sent.
+func (r *SentStatements) Savepoints() []string {
+	var names []string
+	for _, statement := range r.Statements() {
+		if name, opened := strings.CutPrefix(statement.SQL, "savepoint "); opened {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func (r *SentStatements) Blind() []string {

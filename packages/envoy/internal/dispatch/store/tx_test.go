@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -166,6 +167,7 @@ func TestATransactionCountsWhatItsBeginSent(t *testing.T) {
 		"begin; create table begun (id int)":                                             true,
 		"begin; set local statement_timeout = 5000; insert into begun_before values (1)": true,
 		"start transaction; select 1":                                                    true,
+		"begin /* ; */; create table begun_behind_a_comment (id int)":                    true,
 	} {
 		t.Run(begin, func(t *testing.T) {
 			if _, err := pool.Exec(ctx, `create table if not exists begun_before (id int)`); err != nil {
@@ -194,8 +196,32 @@ func TestATransactionRefusesWhatGoesPastItsRecord(t *testing.T) {
 	ctx := t.Context()
 	sent := new(storetest.SentStatements)
 	pool := storetest.SentStore(t, store.OpenTestStore(t), sent).Pool
+	if _, err := pool.Exec(ctx, `create table tx_items (id bigint generated always as identity, note text not null)`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.BeginTx(ctx, pgx.TxOptions{CommitQuery: "commit; select 1"}); !refusedMethod(err) {
 		t.Errorf("a transaction with a commit of its caller's own: %v, want it refused", err)
+	}
+	var control *store.TransactionControlError
+	if tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; insert into tx_items (note) values ('lost'); commit; begin"}); !errors.As(err, &control) {
+		t.Errorf("a begin query that commits what it wrote: %v, want a *store.TransactionControlError", err)
+		if err == nil {
+			_ = tx.Rollback(ctx)
+		}
+	}
+	var opening pgx.Batch
+	opening.BeginTx(pgx.TxOptions{})
+	opening.Queue(recordedWrite)
+	begun := pool.SendBatch(ctx, &opening)
+	if tx := begun.Tx(); tx != nil {
+		t.Errorf("a batch on the pool gave the transaction that it began, a %T", tx)
+		_ = begun.Close()
+		_ = tx.Rollback(ctx)
+	} else if err := begun.Close(); !refusedMethod(err) {
+		t.Errorf("a batch on the pool that begins a transaction: %v, want it refused", err)
+	}
+	if ran := sent.Statements(); slices.ContainsFunc(ran, func(statement storetest.SentStatement) bool { return strings.HasPrefix(statement.SQL, "begin") }) {
+		t.Errorf("a refused begin was sent: %v", ran)
 	}
 	outer, err := pool.Begin(ctx)
 	if err != nil {
@@ -265,6 +291,49 @@ func TestATransactionRefusesWhatGoesPastItsRecord(t *testing.T) {
 	}
 }
 
+func TestAStepThatPanicsLosesNoConnection(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.SingleConnection(t, store.OpenTestStore(t)).Pool
+	if _, err := pool.Exec(ctx, `create table tx_items (id bigint generated always as identity, note text not null)`); err != nil {
+		t.Fatal(err)
+	}
+	panicking := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error { panic("a step that panics") })
+	for name, begin := range map[string]func() (pgx.Tx, error){
+		"Begin":                   func() (pgx.Tx, error) { return pool.Begin(panicking) },
+		"BeginTxWithAcquireBound": func() (pgx.Tx, error) { return pool.BeginTxWithAcquireBound(panicking, ctx, pgx.TxOptions{}) },
+	} {
+		func() {
+			defer func() {
+				if recovered := recover(); recovered == nil {
+					t.Errorf("%s: the commit did not reach its step", name)
+				}
+			}()
+			tx, err := begin()
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if err := execOf(recordedWrite)(ctx, tx); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			_ = tx.Commit(ctx)
+		}()
+		if held := pool.Stat().AcquiredConns(); held != 0 {
+			t.Fatalf("%s: the pool lacks %d of its connections after the panic, want none", name, held)
+		}
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin after the panics: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var stored int
+	if err := tx.QueryRow(ctx, `select count(*) from tx_items`).Scan(&stored); err != nil || stored != 0 {
+		t.Errorf("the transactions whose step panicked stored %d rows, %v; want none", stored, err)
+	}
+}
+
 func refusedMethod(err error) bool {
 	var refused *store.RefusedMethodError
 	return errors.As(err, &refused)
@@ -273,7 +342,8 @@ func refusedMethod(err error) bool {
 func TestRollbackAndReleaseLeavesNoSavepoint(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	pool := store.OpenTestStore(t).Pool
+	sent := new(storetest.SentStatements)
+	pool := storetest.SentStore(t, store.OpenTestStore(t), sent).Pool
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -303,8 +373,12 @@ func TestRollbackAndReleaseLeavesNoSavepoint(t *testing.T) {
 	if err := execOf(`select 1`)(ctx, tx); err != nil {
 		t.Fatalf("the transaction after its savepoint: %v", err)
 	}
-	if _, err := store.ConnForTest(tx).Exec(ctx, `release savepoint sp_1`); !store.ReadSQLState(err).Is(pgerrcode.InvalidSavepointSpecification) {
-		t.Errorf("release the ended savepoint: %v, want no such savepoint", err)
+	opened := sent.Savepoints()
+	if len(opened) != 1 {
+		t.Fatalf("the transaction opened the savepoints %q, want one", opened)
+	}
+	if _, err := store.ConnForTest(tx).Exec(ctx, `release savepoint `+opened[0]); !store.ReadSQLState(err).Is(pgerrcode.InvalidSavepointSpecification) {
+		t.Errorf("release the ended savepoint %s: %v, want no such savepoint", opened[0], err)
 	}
 }
 
@@ -325,5 +399,24 @@ func TestTheClassesOfStatementsAreKeptWithinTheirBound(t *testing.T) {
 	}
 	if kept.Class(text(19)); kept.Bytes() != sizes[19] {
 		t.Errorf("a text that was kept was kept again: %d bytes, want %d", kept.Bytes(), sizes[19])
+	}
+
+	alone, together := store.NewClassCacheForTest(), store.NewClassCacheForTest()
+	alone.Class(text(0))
+	var misses sync.WaitGroup
+	start := make(chan struct{})
+	for range 4 {
+		misses.Go(func() {
+			<-start
+			together.Class(text(0))
+		})
+	}
+	close(start)
+	misses.Wait()
+	if alone.Bytes() != together.Bytes() {
+		t.Errorf("a text that four readers missed at once counts %d bytes, want %d", together.Bytes(), alone.Bytes())
+	}
+	if class := alone.Class("select 1 /* " + strings.Repeat("0", store.ClassedTextKept) + " */"); class != store.Read || alone.Bytes() != together.Bytes() {
+		t.Errorf("a text longer than the bound is a %v and leaves %d bytes, want a %v and %d: it is not kept", class, alone.Bytes(), store.Read, together.Bytes())
 	}
 }

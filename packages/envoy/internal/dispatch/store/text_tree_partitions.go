@@ -270,6 +270,7 @@ func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, version i
 }
 
 func ensureTextTreePartition(ctx context.Context, pool *Pool, version int) error {
+	ctx = AsideFromRequest(ctx)
 	name := textTreePartitionName(version)
 	for range 3 {
 		err := ensureTextTreePartitionTry(ctx, pool, version, name)
@@ -367,7 +368,7 @@ func attachTextTreePartitionSQL(name string, from, to int) string {
 }
 
 func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, name string) error {
-	return withTextTreePartitionKey(AsideFromRequest(ctx), pool, func(tx pgx.Tx, partitions []TextTreePartition) error {
+	return withTextTreePartitionKey(ctx, pool, func(tx pgx.Tx, partitions []TextTreePartition) error {
 		if p, covered := coveringTextTreePartition(partitions, version); covered {
 			if p.DetachPending {
 				return textTreePendingError{partition: p}

@@ -237,9 +237,6 @@ func runLoadStatement(ctx context.Context, tx pgx.Tx, sql string) error {
 	if err != nil {
 		return stepFailed(err)
 	}
-	if store.TxStatus(tx) != 'T' || tag.String() == "COMMIT" || tag.String() == "ROLLBACK" {
-		return fmt.Errorf("%s ended the plan's transaction: %w", tag, errLoadMayBeWritten)
-	}
 	if !tag.Insert() && !tag.Update() && !tag.Delete() {
 		return fmt.Errorf("%s is not an insert, an update or a delete", tag)
 	}

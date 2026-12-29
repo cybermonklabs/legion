@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -122,21 +123,28 @@ type transactionState struct {
 
 var _ pgx.Tx = (*classedTx)(nil)
 
+// A comment or a quote in the first statement can hide where it ends.
+var plainBegin = regexp.MustCompile(`^begin[a-z ]*$`)
+
 var writeOracle func(ctx context.Context, conn *pgx.Conn, recorded bool) error
 
-func newClassedTx(ctx context.Context, inner pgx.Tx, options pgx.TxOptions, releaseConn func()) *classedTx {
+func newClassedTx(ctx context.Context, inner pgx.Tx, wrote bool, releaseConn func()) *classedTx {
 	state := &transactionState{beforeCommit: beforeCommitOf(ctx), release: poolguard.Hold(ctx), releaseConn: releaseConn}
-	state.root = classedTx{inner: inner, state: state, wrote: beginWrites(options.BeginQuery)}
+	state.root = classedTx{inner: inner, state: state, wrote: wrote}
 	state.active = &state.root
 	return &state.root
 }
 
-func beginWrites(query string) bool {
+func beginWrites(query string) (bool, error) {
 	if query == "" {
-		return false
+		return false, nil
 	}
 	begin, rest, _ := strings.Cut(query, ";")
-	return !strings.HasPrefix(begin, "begin") || statementClasses.of(rest).writes()
+	after := statementClasses.of(rest)
+	if after.control != "" {
+		return false, &TransactionControlError{Command: after.control}
+	}
+	return !plainBegin.MatchString(begin) || after.writes(), nil
 }
 
 func (s *transactionState) holdsWrite() bool {
@@ -180,21 +188,24 @@ func (t *classedTx) Commit(ctx context.Context) error {
 		t.endSavepoint(true)
 		return err
 	}
-	defer t.state.end()
+	// The state stays open until COMMIT returns: where a step panics, the caller's deferred Rollback
+	// still ends the transaction and gives its connection back.
 	wrote := t.state.holdsWrite()
 	if writeOracle != nil {
 		if err := writeOracle(ctx, t.inner.Conn(), wrote); err != nil {
-			_ = t.inner.Rollback(ctx)
+			_ = t.Rollback(ctx)
 			return err
 		}
 	}
 	if step := t.state.beforeCommit; step != nil && wrote && t.inner.Conn().PgConn().TxStatus() == 'T' {
 		if err := step(ctx, t); err != nil {
-			_ = t.inner.Rollback(ctx)
+			_ = t.Rollback(ctx)
 			return &BeforeCommitError{Err: err}
 		}
 	}
-	return t.inner.Commit(ctx)
+	err := t.inner.Commit(ctx)
+	t.state.end()
+	return err
 }
 
 func (t *classedTx) Rollback(ctx context.Context) error {

@@ -38,13 +38,16 @@ func (c *classCache) of(sql string) statementClass {
 	class = statementClass{class: read.SentClass(), control: sql[read.ControlStart:read.ControlEnd]}
 	size := len(sql) + classedTextEntry
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, kept := c.kept[sql]; kept || size > classedTextKept {
+		return class
+	}
 	if c.bytes+size > classedTextKept {
 		clear(c.kept)
 		c.bytes = 0
 	}
 	c.kept[sql] = class
 	c.bytes += size
-	c.mu.Unlock()
 	return class
 }
 
