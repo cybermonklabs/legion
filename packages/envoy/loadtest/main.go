@@ -28,6 +28,7 @@ var loadgenCommands = []struct {
 	{"ci-lane", "Read a guarded copy's CI lane: its mode, latest control and CI record's size", func(args []string) error { return runCILaneRead(args, os.Stdout) }},
 	{"mix-fetch", "Capture a day's request and session mix", runMixFetch},
 	{"mix-top-up", "Write per-route rate floors from a mix and an hour's request counters", runMixTopUpFile},
+	{"search-prepare", "Prepare private search pools and an aggregate availability plan before load", runSearchPrepare},
 	{"mix-redact", "Redact a captured request-log entry or HTTP response to a fixture", runMixRedact},
 	{"sample-filter", "Keep only the fields a stand-in reads from a sample before it enters the run", runSampleFilter},
 	{"mix-credentials", "Create throwaway caller credentials for a guarded test copy", runMixCredentialsCommand},
