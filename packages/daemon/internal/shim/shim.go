@@ -182,7 +182,6 @@ type shim struct {
 	childExited chan struct{}
 	thumbprint  string
 	enrollment  string
-	refused     map[string]bool
 	endRenewal  context.CancelFunc
 
 	renewers sync.WaitGroup

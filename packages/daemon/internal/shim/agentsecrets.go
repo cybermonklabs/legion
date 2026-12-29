@@ -163,19 +163,10 @@ func writeEnrollment(dir, id string) error {
 	return nil
 }
 
-func (s *shim) refuseEnrollment(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.refused == nil {
-		s.refused = map[string]bool{}
-	}
-	s.refused[id] = true
-}
-
 func (s *shim) startRenewer(enrollmentID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.enrollment == enrollmentID || s.refused[enrollmentID] {
+	if s.enrollment == enrollmentID {
 		return
 	}
 	if s.endRenewal != nil {
@@ -207,7 +198,6 @@ func (s *shim) renew(ctx context.Context, a *AgentSecrets, enrollmentID string) 
 				return
 			}
 			if procgroup.Ended(err).ExitedWith(permanentRenewExitCode) {
-				s.refuseEnrollment(enrollmentID)
 				s.log.Printf("[worker-shim] agent-secrets: renewer permanently refused for enrollment %s (exit %d): %q; not restarting", enrollmentID, permanentRenewExitCode, tail.Last())
 				return
 			}

@@ -222,18 +222,23 @@ func TestAnEnrollmentAfterARefusedOneGetsARenewerOfItsOwn(t *testing.T) {
 	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-1", OK: true})
 	r.log.await(t, "renewer permanently refused for enrollment enr-1", 1)
 
-	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-2", EnrollmentID: "enr-2"})
+	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-2", EnrollmentID: "enr-1"})
 	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-2", OK: true})
-	r.log.await(t, "renewer started", 2)
+	time.Sleep(sameEnrollmentSettles)
+	clock.idle(t)
+	if started := r.log.count("renewer started"); started != 1 {
+		t.Fatalf("the shim ran %d renewers, want the refused enrollment to get none again:\n%s", started, r.log)
+	}
+
+	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-3", EnrollmentID: "enr-2"})
+	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-3", OK: true})
+	r.log.await(t, "for enrollment enr-2", 1)
 	if got, err := os.ReadFile(filepath.Join(keyDir, "enrollment")); err != nil || strings.TrimSpace(string(got)) != "enr-2" {
 		t.Fatalf("enrollment file %q (%v), want the enrollment the daemon made after the refusal", got, err)
 	}
-
-	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-3", EnrollmentID: "enr-1"})
-	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-3", OK: true})
 	clock.idle(t)
 	if started := r.log.count("renewer started"); started != 2 {
-		t.Fatalf("the shim ran %d renewers, want the refused enrollment to get none again:\n%s", started, r.log)
+		t.Fatalf("the shim ran %d renewers, want one for each enrollment:\n%s", started, r.log)
 	}
 	r.stop(t)
 }
