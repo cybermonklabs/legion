@@ -24,7 +24,8 @@
 - **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
   Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
 
-- **Local Go runs:** Report a finding when a pull request's test evidence is a `go build`, `go test` or `go vet` run in a pod or on a dev box, not a run of [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md), `"$LEGION_REMOTE_TEST"` or `ci`.
+- **Where test evidence ran:** Ask that a pull request's test evidence names where each run happened.
+  Where a test is sensitive to its environment and a reading is in dispute, a run of [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md), `"$LEGION_REMOTE_TEST"` or `ci` settles it.
 
 - **Architecture records.** `ARCHITECTURE.md` records what the code cannot show: the component's purpose, boundaries and what crosses them, invariants, decisions behind them, and how to build and run it.
   - A change to any of those updates the package's `ARCHITECTURE.md` in the same pull request.
