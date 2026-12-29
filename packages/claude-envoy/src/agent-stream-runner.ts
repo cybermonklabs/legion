@@ -409,16 +409,18 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         if (!current()) return
         if (runtimeSession !== undefined) childPages?.reads(path, runtimeSession)
         const follow = options.followChild ?? followClaudeChild
-        children = new ChildFollowers((agentId) =>
-          follow({
+        children = new ChildFollowers((agentId) => {
+          const record = claudeChildTranscript(path, agentId)
+          if (record === undefined) return { stop: () => undefined }
+          return follow({
             hold: () => (transcript === owner ? hold.hold() : () => undefined),
-            path: claudeChildTranscript(path, agentId),
+            path: record,
             row: (row) => {
               if (current()) work.child(agentId, row)
             },
             warn,
-          }),
-        )
+          })
+        })
         childRecord = path
         joinChildren()
       },

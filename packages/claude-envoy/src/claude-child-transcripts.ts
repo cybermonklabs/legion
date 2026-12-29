@@ -32,7 +32,12 @@ export interface ClaudeChildPagesOptions {
   readonly warn: (text: string) => void
 }
 
-export function claudeChildTranscript(transcript: string, agentId: string): string {
+const CHILD_AGENT_ID = "[\\w-]{1,128}"
+const CHILD_AGENT = new RegExp(`^${CHILD_AGENT_ID}$`)
+const CHILD_META = new RegExp(`^agent-(${CHILD_AGENT_ID})\\.meta\\.json$`)
+
+export function claudeChildTranscript(transcript: string, agentId: string): string | undefined {
+  if (!CHILD_AGENT.test(agentId)) return undefined
   return join(
     dirname(transcript),
     basename(transcript, ".jsonl"),
@@ -40,8 +45,6 @@ export function claudeChildTranscript(transcript: string, agentId: string): stri
     `agent-${agentId}.jsonl`,
   )
 }
-
-const CHILD_META = /^agent-([\w-]{1,128})\.meta\.json$/
 
 export async function readClaudeChildCalls(
   transcript: string,
@@ -146,6 +149,7 @@ export class ClaudeChildPages {
     const record = this.#record
     if (record === undefined) return undefined
     const path = claudeChildTranscript(record.transcript, agentId)
+    if (path === undefined) return undefined
     let source = this.#sources.get(path)
     if (source === undefined) {
       source = childSource(
