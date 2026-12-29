@@ -429,7 +429,7 @@ or below the gone horizon logs one warning at its start that names both values a
 ### The presence record
 
 The bucket `envoy_presence` holds one record for each process of a session, under the key `<session id>.<client instance id>` with the instance id in base64url, or `<session id>._` for a registration that names none.
-The role service reads these records to decide whether a role's holder is alive, and a holder with no record counts as gone; the listener's own `state` still comes from `envoy_sessions` alone.
+The role service reads these records to decide whether a role's holder is alive, and a holder with no record counts as gone, but for the five minutes after the store of the records was made anew, in which nobody knows; the listener's own `state` still comes from `envoy_sessions` alone.
 The read service writes the records of sessions that send it heartbeats, and it can be away itself: for such a session, a missing or old record says that the session is away only while `presence.ServiceRecord.AbsenceKnown` is true.
 The presence observer ("The presence observer", below), which reads the message stream, has nothing to do with them.
 

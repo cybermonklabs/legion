@@ -17,7 +17,7 @@ import (
 var (
 	subjectsOutsideTheTable = map[string][]string{
 		bus.Stream:             bus.StreamCarriedSubjects(),
-		native.MailboxStream:   {"notifications.envoy.mailbox.>"},
+		native.MailboxStream:   {native.SessionMailboxPrefix + ">", bus.MailboxHoldBarrier},
 		topology.ControlStream: {"notifications.envoy.control.>"},
 	}
 	streamsNoCodeGivesSubjects = []string{natsgrant.HoldBarrierStream, topology.CatchupRequestsStream}

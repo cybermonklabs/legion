@@ -23,9 +23,6 @@ const (
 	maxCalls     = 256
 	laterMs      = 5_000
 	unreadableMs = 60_000
-
-	holdersVerb = "holders"
-	chainVerb   = "successors"
 )
 
 type call struct {
@@ -88,7 +85,7 @@ func calls() []call {
 		func(ctx context.Context, e *roleservice.Engine, by rolelease.Caller, q native.RoleReleaseRequest) native.RoleEndAnswer {
 			return e.Release(ctx, by, q)
 		}, endOf)
-	holders := callOf(holdersVerb, []string{native.RoleCallerDispatch}, native.DecodeRoleHoldersRequest, native.EncodeRoleHoldersAnswer,
+	holders := callOf(native.RoleHoldersVerb, []string{native.RoleCallerDispatch}, native.DecodeRoleHoldersRequest, native.EncodeRoleHoldersAnswer,
 		func(ctx context.Context, e *roleservice.Engine, _ rolelease.Caller, q native.RoleHoldersRequest) native.RoleHoldersAnswer {
 			return e.Holders(ctx, q)
 		},
@@ -119,7 +116,7 @@ func readCall() call {
 
 func chainCall() call {
 	return call{
-		verb: chainVerb, scopeless: true,
+		verb: native.RoleChainVerb, scopeless: true,
 		from: func(subject, reply string) (native.RoleServiceCaller, bool) {
 			kind, identity, ok := native.ParseRoleChainSubject(subject)
 			inbox, err := native.RoleChainReplyPrefix(kind, identity)

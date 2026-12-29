@@ -398,6 +398,8 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/config",

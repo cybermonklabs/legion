@@ -219,7 +219,7 @@ func breakCall(s *scene, row actRow, want any, nth int, call storetest.Call, fau
 	if !s.dead() {
 		result := resultOf(first)
 		heard = result != "unavailable"
-		unsure := !call.Writes() && slices.Contains(row.unsure, result)
+		unsure := !call.Writes() && slices.Contains(row.unsure, result) || fault == storetest.LandsAndIsRefused && slices.Contains(row.repeat, result)
 		if !reflect.DeepEqual(first, want) && result != "unavailable" && !unsure {
 			s.fails("the act = %+v, want %+v or unavailable", first, want)
 		}

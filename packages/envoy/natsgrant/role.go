@@ -17,8 +17,6 @@ const RoleServiceInbox = ReplyRoot + ".role-service"
 // admits it.
 const MailLoginLife = 600 * time.Second
 
-const roleHoldersVerb = "holders"
-
 var roleHolderVerbs = []string{
 	native.RoleCallVerbClaim, native.RoleCallVerbRead, native.RoleCallVerbCatchup,
 	native.RoleCallVerbReceipt, native.RoleCallVerbRefuse, native.RoleCallVerbRelease,
@@ -35,7 +33,7 @@ var roleHolderVerbs = []string{
 // no JetStream call and no notification topic.
 func RoleService() Permissions {
 	subscribe := []string{RoleServiceInbox + ".>"}
-	for _, verb := range append([]string{native.RoleSendVerb, roleHoldersVerb, native.RoleChainVerb}, roleHolderVerbs...) {
+	for _, verb := range append([]string{native.RoleSendVerb, native.RoleHoldersVerb, native.RoleChainVerb}, roleHolderVerbs...) {
 		subscribe = append(subscribe, native.RoleServicePrefix+verb+".> "+native.RoleServiceName)
 	}
 	for _, verb := range []string{"PING", "INFO", "STATS"} {

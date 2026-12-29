@@ -27,27 +27,20 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 	}, natsgrant.CatchupAnswer(), "CatchupAnswer()")
 }
 
-func storedSubjects() []string {
-	stored := append([]string{"$KV.>", "$O.>", "$JS.>"}, bus.StreamCarriedSubjects()...)
-	for _, store := range topology.Declared() {
-		stored = append(stored, store.Config().Subjects...)
-	}
-	return stored
-}
-
-func reachesAStore(grant natsgrant.Permissions) []string {
-	return slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool {
-		return !slices.ContainsFunc(storedSubjects(), func(stored string) bool { return natsgrant.SubjectsOverlap(entry, stored) })
-	})
-}
-
 func TestNoAnswerOfTheReadServiceReachesAStore(t *testing.T) {
 	t.Parallel()
-	require.Empty(t, reachesAStore(natsgrant.CatchupAnswer()), "CatchupAnswer() publishes on a subject that a store keeps")
-	for _, kept := range []string{"$KV." + native.PresenceBucket + ".ses_a.a1", "notifications.agent.ses_a", ">"} {
+	stored := storedByStream(t)
+	require.Empty(t, storedBy(natsgrant.CatchupAnswer(), stored), "CatchupAnswer() publishes on a subject that a store keeps")
+	mail := topology.RoleMailStreamOf("ACME", "reviewer")
+	for kept, stream := range map[string]string{
+		"$KV." + native.PresenceBucket + ".ses_a.a1": "KV_" + native.PresenceBucket,
+		"notifications.agent.ses_a":                  bus.Stream,
+		native.SessionMailboxPrefix + "ses_a.m1":     native.MailboxStream,
+		mail.Prefix() + "ACME.reviewer.m1":           mail.Name(),
+	} {
 		grant := natsgrant.CatchupAnswer()
 		grant.Publish = append(grant.Publish, kept)
-		require.Equal(t, []string{kept}, reachesAStore(grant), "control: a grant that reaches a store")
+		require.Equal(t, []string{kept + " is stored by " + stream}, storedBy(grant, stored), "control: a grant that reaches a store")
 	}
 }
 

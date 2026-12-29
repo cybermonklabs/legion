@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -155,4 +158,36 @@ func TestTheCountOfAKeysValuesRefusesAPageThatListsAnotherSubject(t *testing.T) 
 		listed, _, err := kv.valuesListed(testwait.Context(t), "asked")
 		return listed, err
 	})
+}
+
+// Not parallel: it installs the event log of the process.
+func TestADeletionThatTheServerRefusesWritesItsLine(t *testing.T) {
+	const bucket = "kv_refused_deletion"
+	lines := eventlinetest.Install(t, eventline.Listener, "a", time.Hour)
+	client, err := Connect([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddStream(&nats.StreamConfig{Name: "KV_" + bucket, Subjects: []string{"$KV." + bucket + ".>"}, Storage: nats.MemoryStorage, MaxMsgsPerSubject: 1, DenyPurge: true}); err != nil {
+		t.Fatal(err)
+	}
+	kv, err := OpenKeyValue(t.Context(), client.Conn, js, bucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := kv.DeleteThrough(testwait.Context(t), "a", 1); deleted || err == nil {
+		t.Fatalf("a deletion in a bucket that allows none = %t, %v", deleted, err)
+	}
+	found := testwait.Until(t, "the line of the refusal", func() ([]eventlinetest.APIError, bool) {
+		found := lines.APIErrors(t)
+		return found, len(found) > 0
+	})
+	if len(found) != 1 || found[0].Family != "STREAM.PURGE" {
+		t.Errorf("the lines are %+v, want one of STREAM.PURGE", found)
+	}
 }

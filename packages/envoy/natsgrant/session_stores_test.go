@@ -10,5 +10,5 @@ import (
 
 func TestNoStoreKeepsAHeartbeat(t *testing.T) {
 	t.Parallel()
-	require.Empty(t, reachesAStore(natsgrant.Permissions{Publish: []string{natsgrant.CatchupHeartbeats}}), "a store keeps the heartbeats, so its receipt would reach a session as an answer")
+	require.Empty(t, storedBy(natsgrant.Permissions{Publish: []string{natsgrant.CatchupHeartbeats}}, storedByStream(t)), "a store keeps the heartbeats, so its receipt would reach a session as an answer")
 }

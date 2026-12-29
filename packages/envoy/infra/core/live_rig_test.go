@@ -417,7 +417,7 @@ type rigSession struct {
 
 func startSessionsRoute(t *testing.T) *rigSessionsRoute {
 	t.Helper()
-	authority, err := json.Marshal(sessionAuthority)
+	authority, err := native.EncodeTokenAnswer(sessionAuthority)
 	require.NoError(t, err)
 	r := &rigSessionsRoute{sessions: map[string]rigSession{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

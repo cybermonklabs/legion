@@ -7,6 +7,8 @@ import (
 	"fmt"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // ErrNoGoodValue says that every value which a bucket still has of a key is spoiled, and that a good one
@@ -136,6 +138,7 @@ func (kv KeyValue) askLeader(ctx context.Context, call, key string, ask, answer 
 		return named(err)
 	}
 	if refused.Error != nil {
+		eventline.APIErrorCode("KeyValue.askLeader", call, int(refused.Error.ErrorCode))
 		return refused.Error
 	}
 	if err := json.Unmarshal(reply.Data, answer); err != nil {

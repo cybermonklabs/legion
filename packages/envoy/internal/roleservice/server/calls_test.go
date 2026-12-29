@@ -338,7 +338,7 @@ func TestAForeignInboxGetsNoAnswer(t *testing.T) {
 	victim, err := s.admin.SubscribeSync("_INBOX_envoy.session.ses_victim.>")
 	require.NoError(t, err)
 	require.NoError(t, s.admin.PublishRequest(subject, "_INBOX_envoy.session.ses_victim.x", []byte("{}")))
-	ofDispatch := native.RoleServicePrefix + holdersVerb + ".session.ses_victim." + contextID
+	ofDispatch := native.RoleServicePrefix + native.RoleHoldersVerb + ".session.ses_victim." + contextID
 	require.NoError(t, s.admin.PublishRequest(ofDispatch, "_INBOX_envoy.session.ses_victim."+contextID+".x", []byte("{}")))
 	testwait.Until(t, "both refusals in the log", func() (string, bool) {
 		logs := s.logs.String()

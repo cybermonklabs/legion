@@ -91,6 +91,10 @@ Move in this order, so that each program finds what it uses:
 
 4. The programs that send to it.
 
+A release of the role service can need a right that only the auth service of the same release gives.
+So bring the auth service to a new release before the role service, also where the role service runs already, and take the role service back before the auth service.
+The other way round, NATS refuses the message that tells a holder that mail waits, and the holder finds its mail only when it reads next.
+
 Go back in the other order:
 
 1. The programs that send to it.
@@ -252,7 +256,7 @@ In that time a message can wait behind an older one that NATS can read, and one 
 Beside the sends, the service answers `claim`, `read`, `catchup`, `receipt`, `refuse` and `release` on `envoy.roles.v1.<call>.session.<session>.<context>`, `read` from a daemon and from Dispatch too, `holders` from Dispatch alone, and `successors` from a listener and from `catchup`.
 Behind the auth service neither a listener nor `catchup` hears the answer of `successors` yet, since the service's grant holds no publish into their inboxes.
 The requests and the answers are in `packages/envoy/listenerwire/native` (`role_calls.go`, `leaseread.go` and `role_chain.go`).
-Each call states the caller's scope in the header `Envoy-Role-Authority`.
+Each call but `successors` states the caller's scope in the header `Envoy-Role-Authority`.
 
 | What the service meets | What the caller hears |
 | --- | --- |

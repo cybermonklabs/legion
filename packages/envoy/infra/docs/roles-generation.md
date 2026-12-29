@@ -53,9 +53,9 @@ The object's body is compact JSON with exactly five keys, in this order:
 | --- | --- |
 | `generation` | The holder generation, an integer from 1 to 9007199254740991 (2^53-1), the largest integer a JSON reader that keeps numbers as doubles reads exactly. It only rises. |
 | `recovery_id` | The recovery that wrote the generation, a non-empty string, which makes an advance idempotent. |
-| `state` | `moving`, which an advance or a create writes, while the role service has not finished its move to the generation; `serving`, which the role service writes once it has. |
+| `state` | `moving`, which an advance or a create writes, or `serving`, for a generation whose move has ended. No program writes `serving`: the role service does not open this object. |
 | `from` | The generation a move copied from: null until a move sets it, and 0 when the move had no source. |
-| `stamp` | The stamp the role service wrote when its move ended, a string, or null until then. |
+| `stamp` | The stamp of a move that has ended, a string, or null. No program writes one. |
 
 Every update is a compare-and-set on the object's Cloud Storage generation, which never repeats.
 `advance` reads the body and that number, then writes with `ifGenerationMatch` set to the number, so its write lands only on the copy it was decided from.

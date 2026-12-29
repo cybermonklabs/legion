@@ -95,6 +95,9 @@ type RoleEndAnswer struct {
 	RetryAfterMs uint64
 }
 
+// RoleHoldersVerb is the role service's verb of Dispatch's read of the held roles.
+const RoleHoldersVerb = "holders"
+
 // RoleHoldersRequest reads the held roles of the groups that the service serves, and those alone: the
 // listener lists the roles of its own groups. After is empty for the first page, else the Next
 // of the page before.

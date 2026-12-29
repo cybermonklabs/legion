@@ -47,7 +47,7 @@ func rights() []string {
 		storetest.NoticeSubject,
 	}
 	for n := range topology.RoleMailStreams {
-		allow = append(allow, "$JS.API.STREAM.INFO."+n.Name())
+		allow = append(allow, "$JS.API.STREAM.INFO."+n.Name(), "$JS.API.STREAM.MSG.GET."+n.Name(), n.Prefix()+">")
 	}
 	for _, stream := range []string{leasesStream, linksStream, groupsStream} {
 		allow = append(allow, "$JS.API.STREAM.PURGE."+stream)

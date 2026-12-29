@@ -3,6 +3,7 @@ package rolestore_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 var errNobodyKnows = errors.New("nobody can say what the record holds")
@@ -44,16 +47,131 @@ func isHeld(ctx context.Context, stores roleservice.Stores, key string) error {
 	return err
 }
 
+type again struct {
+	stream string
+	act    func(ctx context.Context, stores roleservice.Stores) error
+}
+
+func heard(result, want string) error {
+	switch result {
+	case want:
+		return nil
+	case rolelease.SendUnavailable:
+		return errNobodyKnows
+	}
+	return fmt.Errorf("it is answered %q, want %q", result, want)
+}
+
+func writeOnce(t *testing.T, stores roleservice.Stores) map[string]again {
+	t.Helper()
+	const topic = "notifications.role.ACME.planner"
+	planner := rolelease.Role{Project: "ACME", Name: "planner"}
+	world := func() *storetest.World {
+		w := storetest.NewWorldOn(time.Now)
+		w.Private("ACME", rolelease.Yes)
+		w.Seen("ses_old", "p1")
+		w.Seen("ses_new", "p1")
+		return w
+	}
+	by := func(session string) rolelease.Caller {
+		return rolelease.Caller{Kind: rolelease.CallerSession, Principal: "ann", Session: session, Projects: []string{"ACME"}}
+	}
+	claims := func(ctx context.Context, e *roleservice.Engine, session, role string) (uint64, error) {
+		ask := native.RoleClaimRequest{Role: role, Project: "ACME", ClientInstanceID: "p1", Mode: native.RoleClaimModeHard}
+		if session == "ses_new" {
+			ask.PreviousSessionID = "ses_old"
+		}
+		got := e.Claim(ctx, by(session), ask)
+		return got.HolderEpoch, heard(got.Result, native.RoleClaimResultHeld)
+	}
+	sends := func(ctx context.Context, e *roleservice.Engine, id, want string) error {
+		body, err := json.Marshal(contracts.Envelope{
+			EventID: id, Source: "agent", SourceEventID: id, TraceID: id, SourceSession: "ses_sender", IssuedAt: 1, Topic: topic, DedupeKey: id, PayloadSummary: "waits",
+		})
+		if err != nil {
+			return err
+		}
+		got, err := e.Send(ctx, by("ses_sender"), roleservice.SendRequest{Role: planner.Name, Project: planner.Project, ID: id, Origin: topic, Mode: native.RoleDeliveryOrdinary, Envelope: body})
+		if err != nil {
+			return err
+		}
+		return heard(got.Result, want)
+	}
+	must := func(step string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+	}
+	ctx := testwait.Context(t)
+
+	links := world()
+	linking := func(stores roleservice.Stores) *roleservice.Engine {
+		mine := links.Stores()
+		mine.Links = stores.Links
+		return links.EngineOn(mine)
+	}
+	for _, claim := range [][2]string{{"ses_old", "planner"}, {"ses_old", "critic"}, {"ses_new", "planner"}} {
+		_, err := claims(ctx, linking(stores), claim[0], claim[1])
+		must("the claim of "+claim[1]+" by "+claim[0], err)
+	}
+
+	ended := world()
+	ending := func(stores roleservice.Stores) *roleservice.Engine {
+		mine := ended.Stores()
+		mine.Outcomes = stores.Outcomes
+		return ended.EngineOn(mine)
+	}
+	epoch, err := claims(ctx, ending(stores), "ses_new", "planner")
+	must("the claim before the end", err)
+	must("the send that ends", sends(ctx, ending(stores), "ended", rolelease.SendDelivered))
+	held := native.HeldRole{Role: planner.Name, Project: planner.Project, HolderEpoch: epoch}
+	page := ending(stores).Page(ctx, by("ses_new"), native.RoleCatchupRequest{HeldRole: held})
+	if len(page.Copies) != 1 {
+		t.Fatalf("the holder reads %+v, want one message", page)
+	}
+	refused := ending(stores).Refuse(ctx, by("ses_new"), native.RoleRefuseRequest{
+		RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[0].Copy, Seq: page.Copies[0].Seq}, Reason: native.DeadLetterReason{Kind: "unreadable"},
+	})
+	must("the end", heard(refused.Result, native.RoleEndResultDone))
+
+	first, lost := world(), world()
+	storing := func(w *storetest.World, stores roleservice.Stores) *roleservice.Engine {
+		mine := w.Stores()
+		mine.Mail = stores.Mail
+		return w.EngineOn(mine)
+	}
+	for _, w := range []*storetest.World{first, lost} {
+		_, err := claims(ctx, storing(w, stores), "ses_new", "planner")
+		must("the claim before the copy", err)
+	}
+	must("the send whose copy stays", sends(ctx, storing(first, stores), "waiting", rolelease.SendDelivered))
+
+	return map[string]again{
+		"a claim that writes a link": {linksStream, func(ctx context.Context, stores roleservice.Stores) error {
+			_, err := claims(ctx, linking(stores), "ses_new", "critic")
+			return err
+		}},
+		"a send whose message has ended": {outcomesStream, func(ctx context.Context, stores roleservice.Stores) error {
+			return sends(ctx, ending(stores), "ended", rolelease.SendEnded)
+		}},
+		"a send whose copy is stored": {topology.RoleMailStreamOf(planner.Project, planner.Name).Name(), func(ctx context.Context, stores roleservice.Stores) error {
+			return sends(ctx, storing(lost, stores), "waiting", rolelease.SendDelivered)
+		}},
+	}
+}
+
 // The server says "not found" for a record in a block that it cannot open. A role whose lease is read that
-// way has a holder, and the same holds for each other record. The byte limit gives small blocks, so that
-// four fillers close the one with the records.
+// way has a holder, and the same holds for each other record: none is written over, and no message is stored a
+// second time. The byte limit gives small blocks, so that four fillers close the one with the records.
 func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root opens every file")
 	}
 	const broken = 2
 	r := start(t)
-	streams := []string{leasesStream, groupsStream, presenceStream, projectsStream, marksStream}
+	mail := topology.RoleMailStreamOf("ACME", "planner")
+	streams := []string{leasesStream, groupsStream, presenceStream, projectsStream, marksStream, linksStream, outcomesStream, mail.Name()}
 	for _, stream := range streams {
 		small := rolestoretest.Configs()[stream]
 		small.MaxBytes = 100_000
@@ -68,11 +186,26 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	suspended := rolelease.MarkName{Owner: storetest.MarkOwner, Session: "ses_1"}
 	rolestoretest.MarksOver(t, r.conn).Suspend(suspended, strings.Repeat("a", 32), time.Now())
 
+	before := map[string]uint64{}
+	for _, stream := range streams {
+		before[stream] = r.last(t, stream)
+	}
+	acts := writeOnce(t, r.open(t, r.client(t, r.cluster.URL())))
+	for name, again := range acts {
+		if r.last(t, again.stream) == before[again.stream] {
+			t.Fatalf("%s: the first one stored nothing in %s", name, again.stream)
+		}
+	}
+
 	var blocks []string
 	for _, stream := range streams {
-		bucket := stream[len("KV_"):]
-		for range 4 {
-			r.put(t, bucket, "filler", make([]byte, 10_000))
+		bucket, kv := strings.CutPrefix(stream, "KV_")
+		for n := range 4 {
+			if kv {
+				r.put(t, bucket, "filler", make([]byte, 10_000))
+			} else if _, err := r.cluster.JetStream(t).Publish(fmt.Sprintf("%sACME.filler.%d", mail.Prefix(), n), make([]byte, 10_000)); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if stream == projectsStream {
 			r.put(t, bucket, bus.PrivateProjectsSyncedKey, nil)
@@ -139,6 +272,15 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			t.Errorf("%s in a block that does not open: %v", name, err)
 		}
 	}
+	for name, again := range acts {
+		last := r.last(t, again.stream)
+		if err := again.act(testwait.Context(t), stores); !errors.Is(err, errNobodyKnows) {
+			t.Errorf("%s, with its record in a block that does not open: %v", name, err)
+		}
+		if after := r.last(t, again.stream); after != last {
+			t.Errorf("%s wrote beside the record that nobody can read: %s went from %d to %d", name, again.stream, last, after)
+		}
+	}
 	if record, err := stores.Leases.Read(testwait.Context(t), "nobody"); err != nil || record.Found {
 		t.Errorf("a key that nobody wrote is read as %+v (%v), want none", record, err)
 	}
@@ -156,6 +298,11 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	chmod(0o640)
 	for name, read := range reads {
 		if err := read(testwait.Context(t)); err != nil {
+			t.Errorf("%s once its block opens again: %v", name, err)
+		}
+	}
+	for name, again := range acts {
+		if err := again.act(testwait.Context(t), stores); err != nil {
 			t.Errorf("%s once its block opens again: %v", name, err)
 		}
 	}

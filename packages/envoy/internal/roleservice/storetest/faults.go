@@ -22,6 +22,11 @@ func (c Call) Writes() bool {
 	return slices.Contains([]string{"Write", "Delete", "Put", "End", "EndStray", "Store", "Push", "Take"}, does)
 }
 
+func (c Call) expects() bool {
+	store, does, _ := strings.Cut(c.Name, ".")
+	return c.Name == "Mail.Put" || (does == "Write" || does == "Delete") && slices.Contains([]string{"Leases", "Links", "Outcomes"}, store)
+}
+
 // Hook decides what becomes of a call. do makes the call and says whether it failed. The engine gets the
 // error that the hook returns, and without one the answer of the call, which the hook has made then. The
 // hook may keep do and make the call later. Projects.Public has no error, and gives Unknown for one.
@@ -61,11 +66,19 @@ func (b aroundBucket) Read(ctx context.Context, key string) (roleservice.Record,
 }
 
 func (b aroundBucket) Write(ctx context.Context, key string, value []byte, read uint64) (bool, error) {
-	return around(ctx, b.hook, Call{b.name + ".Write", key}, func() (bool, error) { return b.Bucket.Write(ctx, key, value, read) })
+	return changes(ctx, b.hook, Call{b.name + ".Write", key}, func() (bool, error) { return b.Bucket.Write(ctx, key, value, read) })
 }
 
 func (b aroundBucket) Delete(ctx context.Context, key string, read uint64) (bool, error) {
-	return around(ctx, b.hook, Call{b.name + ".Delete", key}, func() (bool, error) { return b.Bucket.Delete(ctx, key, read) })
+	return changes(ctx, b.hook, Call{b.name + ".Delete", key}, func() (bool, error) { return b.Bucket.Delete(ctx, key, read) })
+}
+
+func changes(ctx context.Context, hook Hook, call Call, do func() (bool, error)) (bool, error) {
+	landed, err := around(ctx, hook, call, do)
+	if errors.Is(err, rolemailbox.ErrThere) {
+		return false, nil
+	}
+	return landed, err
 }
 
 func (b aroundBucket) Keys(ctx context.Context, filter string) ([]string, error) {
@@ -189,16 +202,23 @@ const (
 	NothingLanded Fault = "is lost"
 	// LandsLate loses the answer, and the write lands only after the next read.
 	LandsLate Fault = "lands after the next read and its answer is lost"
+	// LandsAndIsRefused lets a write that expects a revision land, and the engine hears that another one came
+	// first, as from a leader that the other servers no longer follow.
+	LandsAndIsRefused Fault = "lands and is refused"
 	// Dies ends the service after the call. No later call of it reaches a store.
 	Dies Fault = "is the last one of the service"
 )
 
 // FaultsOf are the faults that a call can have. A read lands nothing, so each way to lose its answer is one.
 func FaultsOf(call Call) []Fault {
-	if call.Writes() {
-		return []Fault{Refused, AnswerLost, NothingLanded, LandsLate, Dies}
+	if !call.Writes() {
+		return []Fault{Refused, NothingLanded, Dies}
 	}
-	return []Fault{Refused, NothingLanded, Dies}
+	faults := []Fault{Refused, AnswerLost, NothingLanded, LandsLate, Dies}
+	if call.expects() {
+		faults = append(faults, LandsAndIsRefused)
+	}
+	return faults
 }
 
 var errLost = fmt.Errorf("%w: the answer was lost", rolemailbox.ErrTryAgain)
@@ -264,6 +284,9 @@ func (f *Faults) hook(_ context.Context, call Call, do func() error) error {
 		return f.refuse(call, do)
 	case AnswerLost:
 		_ = do()
+	case LandsAndIsRefused:
+		_ = do()
+		return rolemailbox.ErrThere
 	case LandsLate:
 		f.late, f.lost = do, true
 	case Dies:
