@@ -71,6 +71,9 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{"create the projects", `insert into projects (key, name, default_assignee) values ('PUB', 'PUB', 'alice'), ('PRIV', 'PRIV', 'alice')`},
 		{"make PRIV private", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`},
 		{"list carol on PRIV", `insert into project_access (project_key, principal_kind, principal, added_by) values ('PRIV', 'person', 'carol', ` + alice + `)`},
+		{"make the sessions", `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values
+			('` + accessPrivateSession + `', 'PRIV', true, 'alice', array['PRIV']),
+			('` + accessPublicSession + `', 'PUB', true, null, array['PUB'])`},
 		{"create the issues", `insert into issues (key, project_key, number, title, created_by, rank) values
 			('PUB-1', 'PUB', 1, 'The issue every case cites', ` + alice + `, 'U'),
 			('PUB-2', 'PUB', 2, 'Another issue of PUB', ` + alice + `, 'U'),
@@ -158,6 +161,7 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 type nodeAccessCase struct {
 	kind              string
 	byRefKey          bool
+	underPolicies     bool
 	hidden, readable  []string
 	outsider, insider model.Actor
 }
@@ -174,7 +178,8 @@ func nodeAccessCases() []nodeAccessCase {
 		{kind: "ask_block", hidden: []string{itemBlock("ask", accessPrivateAsk)}, readable: []string{itemBlock("ask", accessPublicAsk)}},
 		{kind: "comment", hidden: []string{accessPrivateComment}, readable: []string{accessPublicComment}},
 		{kind: "comment_block", hidden: []string{itemBlock("comment", accessPrivateComment)}, readable: []string{itemBlock("comment", accessPublicComment)}},
-		{kind: "message", hidden: []string{accessPrivateMessage, accessDirectMessage}, readable: []string{accessPublicMessage}},
+		{kind: "message", hidden: []string{accessPrivateMessage}, readable: []string{accessPublicMessage}},
+		{kind: "message", underPolicies: true, hidden: []string{accessPrivateMessage, accessDirectMessage}, readable: []string{accessPublicMessage}},
 		{kind: "message_block", hidden: []string{itemBlock("message", accessPrivateMessage)}, readable: []string{itemBlock("message", accessPublicMessage)}},
 		{kind: "component", hidden: []string{"PRIV/vault"}, readable: []string{"PUB/gate"}},
 		{kind: ResultNodeKind, hidden: []string{accessResultOnPrivate, accessResultOfPrivate}, readable: []string{accessPublicResult}},
@@ -212,7 +217,8 @@ func (c nodeAccessCase) check(t *testing.T, ctx context.Context, q store.Queryer
 		{"the outsider " + c.outsider.ID, c.outsider, c.readable},
 		{"the insider " + c.insider.ID, c.insider, slices.Concat(c.hidden, c.readable)},
 	} {
-		nodes, err := resolveNodes(ctx, q, reader.who, c.byRefKey, allScopes, rows)
+		readCtx := store.WithViewer(ctx, store.Viewer{Person: reader.who.Viewer.Person, Sees: reader.who.Viewer.Sees, Open: reader.who.Viewer.Open})
+		nodes, err := resolveNodes(readCtx, q, reader.who, c.byRefKey, allScopes, rows)
 		if err != nil {
 			t.Fatalf("resolve the %s nodes for %s: %v", c.kind, reader.name, err)
 		}
@@ -235,6 +241,7 @@ func TestEveryResolvedKindHoldsItsNodeToTheReadersAccess(t *testing.T) {
 	ctx := WithResultNodes(context.Background())
 	database := storetest.Open(t)
 	seedNodeAccess(t, ctx, database.Pool)
+	requests := storetest.Request(t, database)
 	cases := nodeAccessCases()
 	for _, kind := range ResolvableKinds() {
 		t.Run(kind, func(t *testing.T) {
@@ -242,7 +249,11 @@ func TestEveryResolvedKindHoldsItsNodeToTheReadersAccess(t *testing.T) {
 			for _, kindCase := range cases {
 				if kindCase.kind == kind {
 					seeded = true
-					kindCase.check(t, ctx, database.Pool)
+					pool := database.Pool
+					if kindCase.underPolicies {
+						pool = requests.Pool
+					}
+					kindCase.check(t, ctx, pool)
 				}
 			}
 			if !seeded {
@@ -334,7 +345,7 @@ func TestTheRegistryRefusesAResolvedKindWithNoAccessRule(t *testing.T) {
 }
 
 func readsANode(statement string) bool {
-	return (strings.Contains(statement, VisibilityMarker) || strings.Contains(statement, "going_request_sources")) &&
+	return strings.Contains(statement, VisibilityMarker) &&
 		!strings.Contains(statement, EdgesTag) && statement != ClosureTag+linksOutQuery() && statement != ClosureTag+linksInQuery()
 }
 
@@ -343,14 +354,15 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedNodeAccess(t, ctx, database.Pool)
+	outsider := replayReader(t, ctx, database.Pool, model.BrowserActor("bob"))
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	run, _ := seedShortCardReplayRun(t, ctx, tx, accessOutsider)
-	if _, err := tx.Exec(ctx, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'issue', $2)`, run, accessIssue); err != nil {
-		t.Fatal(err)
+	run := seedReplayRun(t, ctx, tx, outsider)
+	if written, err := graphstore.WriteRun(ctx, tx, run); err != nil || !written.Held {
+		t.Fatalf("write the saved run's node: %+v, error %v", written, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -370,18 +382,16 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 				_, err := Closure(ctx, q, who, accessIssue, text.Origins{})
 				return err
 			},
-			"ShortCardSourcesReadable": func(q *recordingQueryer) error {
-				_, err := ShortCardSourcesReadable(ctx, q, *who.Viewer, run)
-				return err
-			},
-			"interactionFrames": func(q *recordingQueryer) error {
-				_, err := interactionFrames(ctx, q, who, run)
-				return err
-			},
 			"Node of saved interaction": func(q *recordingQueryer) error {
 				_, _, err := Node(ctx, q, who, graphstore.KindInteraction, run, false)
 				return err
 			},
+		}
+		if access.SeesEveryRow(*who.Viewer) {
+			reads["interactionFrames"] = func(q *recordingQueryer) error {
+				_, err := interactionFrames(ctx, q, who, run)
+				return err
+			}
 		}
 		statements := map[string][]string{}
 		for name, read := range reads {
@@ -405,7 +415,7 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 			}
 		}
 	}
-	for read, statements := range record(accessOutsider) {
+	for read, statements := range record(outsider) {
 		nodeReads := 0
 		for index, statement := range statements {
 			if !readsANode(statement) {

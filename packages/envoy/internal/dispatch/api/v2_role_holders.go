@@ -30,13 +30,17 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 	putIssueRoleHoldersFrom(s, w, r, body, sessionRoleHolderShape, true)
 }
 
-func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
+func roleHolderSetUnchanged[A roleHolderAnswer[A]](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
 	var zero A
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return false, zero, err
 	}
 	defer tx.Rollback(ctx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return false, zero, err
+	}
 	var held bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
 		return false, zero, fmt.Errorf("read whether the issue exists: %w", err)
@@ -64,5 +68,9 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 	if !sameRoleHolders(copied, fold) {
 		return false, zero, nil
 	}
-	return true, shape.answer(storedSession.Issue, fold, storedSession.Holders), nil
+	if err := tx.Rollback(ctx); err != nil {
+		return false, zero, err
+	}
+	answer, err := visibleRoleHolderAnswer(ctx, s, viewer, shape.answer(storedSession.Issue, fold, storedSession.Holders))
+	return err == nil, answer, err
 }

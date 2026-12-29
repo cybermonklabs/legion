@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
@@ -28,6 +29,8 @@ func (h *deliveryHub) work(g *hubGeneration) {
 		}
 	}()
 	for {
+		accessEpoch := h.server.socketAccess.Epoch()
+		renewed := h.refreshSocketReaders(g, accessEpoch)
 		for h.runDue(g) {
 		}
 		now := h.clock.Now()
@@ -35,6 +38,9 @@ func (h *deliveryHub) work(g *hubGeneration) {
 		h.judgeLocked(g, now)
 		next, ok := h.nextWakeLocked(g, now)
 		h.mu.Unlock()
+		if retry := now.Add(deliveryLiveRetry); !renewed && (!ok || retry.Before(next)) {
+			next, ok = retry, true
+		}
 		if timer != nil {
 			timer.Stop()
 			timer = nil
@@ -45,6 +51,7 @@ func (h *deliveryHub) work(g *hubGeneration) {
 		select {
 		case <-g.ctx.Done():
 			return
+		case <-accessEpoch:
 		case <-g.wakeWork:
 		}
 	}
@@ -158,7 +165,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	now := h.clock.Now()
 	h.mu.Lock()
 	view.computing, view.readingSeq = false, 0
-	noProject := refused && spec.reader == nil && code == apicode.ProjectNotFound.V1Name()
+	noProject := refused && code == apicode.ProjectNotFound.V1Name() && read.viewer != nil && access.SeesEveryRow(*read.viewer)
 	if err == nil || refused && !noProject {
 		h.holdLegionSubsLocked(g, view, checks, now)
 	}
@@ -170,7 +177,11 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	switch {
 	case g.views[spec.key] != view:
 	case (err == nil || refused) && read.viewer != nil && !spec.answers(*spec.reader, *read.viewer):
-		view.spec.readerEpoch = nil
+		view.takeReaderLocked(checks)
+		checked := checkedSubs(checks)
+		for sub := range view.subs {
+			h.joinedUncheckedLocked(g, sub, checked, now)
+		}
 		h.markDirtyLocked(g, view, now, deliveryMarkRetry)
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
@@ -237,17 +248,6 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	classes := spec.classes()
 	var read deliveryViewRead
 	started := time.Now()
-	if spec.reader != nil {
-		if current := h.server.socketAccess.Epoch(); spec.readerEpoch != current {
-			reader := *spec.reader
-			viewer, err := h.server.viewerOf(ctx, reader)
-			if err != nil {
-				return read, err
-			}
-			reader.Viewer = &viewer
-			spec.reader, spec.readerEpoch = &reader, current
-		}
-	}
 	head, err := delivery.ChangesHead(ctx, pool)
 	read.times.read = time.Since(started)
 	if err != nil {
@@ -257,7 +257,6 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	h.note(deliveryHubNote{what: "recompute position", view: spec.key, through: read.seq})
 	h.mu.Lock()
 	view.readingSeq, view.reading = read.seq, true
-	view.spec.reader, view.spec.readerEpoch = spec.reader, spec.readerEpoch
 	if g.epoch == epoch {
 		view.dirty, view.immediate = false, false
 		read.marks, view.marks = view.marks, nil
@@ -274,13 +273,11 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 			return read, err
 		}
 	}
-	if spec.reader != nil {
-		ctx = h.server.requestContext(socketReaderContext(ctx, *spec.reader))
-	} else {
-		ctx = asServer(ctx)
-	}
 	now := h.clock.Now()
 	started = time.Now()
+	if ctx, err = h.readerContext(ctx, spec); err != nil {
+		return read, err
+	}
 	body, err := classes.read(h, ctx, spec, now, &read)
 	read.times.read += time.Since(started) - read.times.compute
 	if err != nil {
@@ -293,11 +290,10 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 }
 
 func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
+	viewer := viewerFrom(ctx)
+	read.viewer = &viewer
 	if _, err := h.server.loadProject(ctx, h.server.deps.Store.Pool, spec.project); err != nil {
 		return nil, err
-	}
-	if spec.reader != nil {
-		read.viewer = spec.reader.Viewer
 	}
 	board, err := h.server.readLegionBoard(ctx, spec.project, spec.visible, now)
 	if err != nil {
@@ -313,9 +309,7 @@ func (h *deliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 
 func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	answer, err := h.server.readLegionIssue(ctx, spec.issue, nil)
-	if spec.reader != nil {
-		read.viewer = &answer.readFor
-	}
+	read.viewer = &answer.readFor
 	if err != nil {
 		return nil, err
 	}
@@ -524,6 +518,11 @@ func (h *deliveryHub) joinedUncheckedLocked(g *hubGeneration, sub *deliverySub, 
 }
 
 func (h *deliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
+	if epochEnded(sub.readerEpoch) {
+		sub.withheld = true
+		signal(g.wakeWork)
+		return false
+	}
 	sent := h.answerBodyLocked(sub)
 	if sub.needsVerdict {
 		sub.needsVerdict = false

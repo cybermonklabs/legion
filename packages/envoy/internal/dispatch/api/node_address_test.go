@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -54,7 +55,10 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record the reader's run: %v", err)
 	}
-	if node, found, err := refs.Node(ctx, pool, reader, graphstore.KindInteraction, run.ID, true); err != nil || !found || node.IssueKey != nil {
+	seedMember(t, fixture.database, Deps{}, reader.ID, "full", "")
+	requests := storetest.Request(t, fixture.database)
+	readCtx, replayReader := goingReplayReaderForTest(t, pool, model.BrowserActor(reader.ID))
+	if node, found, err := refs.Node(readCtx, requests.Pool, replayReader, graphstore.KindInteraction, run.ID, true); err != nil || !found || node.IssueKey != nil {
 		t.Fatalf("the reader reads its run as %+v (found %t, %v), want it, under no issue", node, found, err)
 	}
 

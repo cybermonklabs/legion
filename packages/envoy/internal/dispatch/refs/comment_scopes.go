@@ -63,6 +63,24 @@ func CommentScopes(first int, param string) string {
 	return commentScopes(listed, placeholder(4)+`::uuid[]`, param)
 }
 
+// CommentScopeAsks is the select of the ids (text) of the asks that CommentScopes(first, param) reads: those that a
+// listed comment replies to, and those that hold a block it quotes.
+func CommentScopeAsks(first int) string {
+	return `select id::text from unnest($` + strconv.Itoa(first+4) + `::uuid[]) id union ` + quotedHolders(first, "ask")
+}
+
+// CommentScopeParents is the select of the ids (text) of the comments outside the list that CommentScopes(first, param)
+// reads first: those that a listed comment replies to, and those that hold a block it quotes.
+func CommentScopeParents(first int) string {
+	return `(select id::text from unnest($` + strconv.Itoa(first+5) + `::uuid[]) id union ` + quotedHolders(first, "comment") + `
+		except select id::text from unnest($` + strconv.Itoa(first) + `::uuid[]) id)`
+}
+
+func quotedHolders(first int, kind string) string {
+	holder, id := replyBlockHolder(`quoted.block`)
+	return `select (` + id + `)::text from unnest($` + strconv.Itoa(first+6) + `::text[]) quoted(block) where ` + holder + ` = '` + kind + `'`
+}
+
 // CommentScopesForRows reads the same scopes over distinct comments already held by a statement.
 // rows selects the comment columns that CommentScopes takes; askIDs is an array of their ask IDs.
 func CommentScopesForRows(rows, askIDs, param string) string {

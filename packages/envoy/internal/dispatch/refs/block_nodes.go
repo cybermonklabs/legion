@@ -217,7 +217,7 @@ func (b *BlockIndexing) planBlockNodes(
 			b.stated.Tuples = append(b.stated.Tuples, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
 				FromKind: BlockNodeKind, FromID: blockNodeAddress(refKey, id), Kind: graphstore.TupleCopiedFrom,
 				ToKind: graphstore.KindAsk, ToID: ask, At: versionAt, Who: writer, Asserted: false,
-			}})
+			}, Cited: true})
 		}
 	}
 	return statement, typedTuples, nil
@@ -406,7 +406,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 			FromKind: fromKind, FromID: address, Kind: link.kind,
 			ToKind: link.target.Kind, ToID: link.target.ID,
 			At: b.versionAt, Who: writer, Asserted: false,
-		}})
+		}, Cited: true})
 	}
 	var cited map[Target]citedRef
 	var heldTargets map[Target]bool
@@ -511,7 +511,7 @@ func (b *BlockIndexing) rehome(link indexedLink, pair blockPair, writer model.Ac
 			FromKind: heldKind, FromID: held, Kind: link.kind,
 			ToKind: link.target.Kind, ToID: link.target.ID,
 			At: b.versionAt, Who: writer, Asserted: false,
-		}})
+		}, Cited: true})
 		named = graphstore.AddressFits(wanted)
 	} else if link.fromFits(b.refKey) || !pair.fromFits(b.refKey) || !graphstore.AddressFits(link.target.ID) {
 		return link, nil
@@ -531,31 +531,35 @@ type blockPublication struct {
 }
 
 func blockPublications(ctx context.Context, q store.Queryer, artifactID string) (map[blockPairKey]blockPublication, error) {
-	rows, err := q.Query(ctx, `
+	var publications map[blockPairKey]blockPublication
+	err := store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
 		select b.block_id, b.kind, b.to_kind, b.to_id, newest.legacy_source_seq, newest.source_event
 		from block_refs b
 		cross join lateral (`+graphstore.CurrentTupleRead(
-		blockRefTupleRelation,
-		`t.legacy_source_seq, t.source_event, t.asserted`,
-		blockRefTupleFilter)+`
+			blockRefTupleRelation,
+			`t.legacy_source_seq, t.source_event, t.asserted`,
+			blockRefTupleFilter)+`
 		) newest
 		where b.artifact_id = $1 and b.source_seq is null and b.node_kind is not null and newest.asserted
 	`, artifactID)
-	if err != nil {
-		return nil, fmt.Errorf("read the published block mentions of %s: %w", artifactID, err)
-	}
-	defer rows.Close()
-	publications := map[blockPairKey]blockPublication{}
-	for rows.Next() {
-		var key blockPairKey
-		var publication blockPublication
-		if err := rows.Scan(&key.blockID, &key.kind, &key.target.Kind, &key.target.ID,
-			&publication.sequence, &publication.cause); err != nil {
-			return nil, fmt.Errorf("scan a published block mention of %s: %w", artifactID, err)
+		if err != nil {
+			return fmt.Errorf("read the published block mentions of %s: %w", artifactID, err)
 		}
-		publications[key] = publication
-	}
-	return publications, rows.Err()
+		defer rows.Close()
+		publications = map[blockPairKey]blockPublication{}
+		for rows.Next() {
+			var key blockPairKey
+			var publication blockPublication
+			if err := rows.Scan(&key.blockID, &key.kind, &key.target.Kind, &key.target.ID,
+				&publication.sequence, &publication.cause); err != nil {
+				return fmt.Errorf("scan a published block mention of %s: %w", artifactID, err)
+			}
+			publications[key] = publication
+		}
+		return rows.Err()
+	})
+	return publications, err
 }
 
 type citedRef struct {
@@ -564,24 +568,28 @@ type citedRef struct {
 }
 
 func documentRefs(ctx context.Context, q store.Queryer, artifactID string) (map[Target]citedRef, error) {
-	rows, err := q.Query(ctx, `
+	var cited map[Target]citedRef
+	err := store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
 		select to_kind, to_id, created_at, source_seq from refs
 		where from_kind = 'artifact' and from_id = $1::uuid::text
 	`, artifactID)
-	if err != nil {
-		return nil, fmt.Errorf("read the references of %s: %w", artifactID, err)
-	}
-	defer rows.Close()
-	cited := map[Target]citedRef{}
-	for rows.Next() {
-		var target Target
-		var ref citedRef
-		if err := rows.Scan(&target.Kind, &target.ID, &ref.createdAt, &ref.sourceSeq); err != nil {
-			return nil, fmt.Errorf("scan a reference of %s: %w", artifactID, err)
+		if err != nil {
+			return fmt.Errorf("read the references of %s: %w", artifactID, err)
 		}
-		cited[target] = ref
-	}
-	return cited, rows.Err()
+		defer rows.Close()
+		cited = map[Target]citedRef{}
+		for rows.Next() {
+			var target Target
+			var ref citedRef
+			if err := rows.Scan(&target.Kind, &target.ID, &ref.createdAt, &ref.sourceSeq); err != nil {
+				return fmt.Errorf("scan a reference of %s: %w", artifactID, err)
+			}
+			cited[target] = ref
+		}
+		return rows.Err()
+	})
+	return cited, err
 }
 
 func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graphstore.UncausedTuple {
@@ -593,6 +601,7 @@ func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graph
 			At: link.createdAt, Who: writer, LegacySourceSeq: link.sourceSeq, Asserted: true,
 		},
 		LegacyFromCause: b.publicationSeq == nil,
+		Cited:           true,
 	}
 }
 
@@ -627,17 +636,18 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	if b.scope != nil {
 		scopeKinds, scopeBlocks = b.scope.kinds, b.scope.blocks
 	}
-	batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
+	store.QueueAsOwner(batch, store.OwnerWritesTextReferences, func(batch *store.WriteBatch) {
+		batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
 		delete from block_refs r
 		where r.artifact_id = $1 and not exists (
 			select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
 			where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
 		  and ($6::text[] is null or (r.kind = any($6::text[]) and r.block_id = any($7::text[])))
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, scopeKinds, scopeBlocks)
-	if len(pairs) == 0 {
-		return
-	}
-	batch.Queue(fmt.Sprintf("record the block mentions of version %d of %s", b.version, b.artifactID), `
+		if len(pairs) == 0 {
+			return
+		}
+		batch.Queue(fmt.Sprintf("record the block mentions of version %d of %s", b.version, b.artifactID), `
 		insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, to_types, created_version, created_at, source_seq)
 		select $1::uuid, p.block_id, a.ref_key || '#' || p.block_id,
 		       case when octet_length(p.to_id) > $11 then null
@@ -653,13 +663,13 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		on conflict (artifact_id, block_id, to_kind, to_id, kind) do update set to_types = excluded.to_types
 		where block_refs.to_types is distinct from excluded.to_types
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, createdAts, sourceSeqs, toTypes, BlockNodeKind, MaxBlockNodeBytes,
-		nodeKinds, nodeAddresses)
-	b.queueCopied(batch)
-	b.queueRehomed(batch)
-	if !b.namesSurvivingRows {
-		return
-	}
-	batch.Queue(fmt.Sprintf("name the nodes of the block mentions of %s that name none at version %d", b.artifactID, b.version), `
+			nodeKinds, nodeAddresses)
+		b.queueCopied(batch)
+		b.queueRehomed(batch)
+		if !b.namesSurvivingRows {
+			return
+		}
+		batch.Queue(fmt.Sprintf("name the nodes of the block mentions of %s that name none at version %d", b.artifactID, b.version), `
 		update block_refs r
 		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id)
 		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $10::text[])
@@ -669,6 +679,7 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
 		  and octet_length(r.to_id) <= $8
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
+	})
 }
 
 func (b BlockIndexing) queueCopied(batch *store.WriteBatch) {

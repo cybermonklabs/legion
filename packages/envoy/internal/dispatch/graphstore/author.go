@@ -232,6 +232,15 @@ func AuthorCredentialIsSQL(column, param string) string {
 	return `coalesce((` + namesCredentialSQL(column) + `) and ` + authorNameSQL(column) + ` = ` + actingCredentialSQL(param) + `, false)`
 }
 
+// RunAuthorIsSQL is AuthorCredentialIsSQL over the author a run records, with its logins in their
+// canonical form: an earlier build stored them as they were typed, and SameCredential, which
+// admits the run's reader, compares them folded.
+func RunAuthorIsSQL(column, param string) string {
+	return AuthorCredentialIsSQL(`(`+column+` || jsonb_strip_nulls(jsonb_build_object(`+
+		`'owner', user_threads_login(`+column+`->>'owner'), `+
+		`'id', case when `+column+`->>'kind' = 'user' then user_threads_login(`+column+`->>'id') end)))`, param)
+}
+
 // NamesCredential reports whether a recorded actor names a credential at all: an id, an owner or
 // a workload. It is the test a run's owner is held to beside model.Actor.SameCredential (api's
 // goingRunIsTheCallers), as AuthorCredentialIsSQL holds it in SQL (namesCredentialSQL): the

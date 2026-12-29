@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -154,7 +155,8 @@ func TestADefinitionRecoveryAndDeliverySweepSendOneSideQuestion(t *testing.T) {
 	rig.listener.mu.Lock()
 	rig.listener.sendHold, rig.listener.sendArrived = hold, arrived
 	rig.listener.mu.Unlock()
-	if err := rig.served.resumeDefinition(ctx, defined.ID, "alice"); err != nil {
+	reading := rig.served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice")))
+	if err := rig.served.resumeDefinition(reading, defined.ID, "alice"); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -163,7 +165,7 @@ func TestADefinitionRecoveryAndDeliverySweepSendOneSideQuestion(t *testing.T) {
 		t.Fatal("the recovered worker never started sending")
 	}
 	swept := make(chan error, 1)
-	go func() { swept <- rig.served.settleOwedDeliveries(ctx) }()
+	go func() { swept <- rig.served.background().SettleDeliveries(ctx) }()
 	select {
 	case err := <-swept:
 		if err != nil {
