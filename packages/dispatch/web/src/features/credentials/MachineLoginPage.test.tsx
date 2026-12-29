@@ -721,7 +721,7 @@ test("a Dispatch sign-in looked up once approved names what it asked for, not wh
   }
 });
 
-test("a NO_SUCH_CODE lookup failure renders inline under the input", async () => {
+test("a NO_SUCH_CODE lookup failure renders inline under the input and describes it", async () => {
   const user = userEvent.setup();
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockRejectedValue(
     new ApiError(404, { code: "NO_SUCH_CODE", error: "No pending request matches that code." })
@@ -736,6 +736,9 @@ test("a NO_SUCH_CODE lookup failure renders inline under the input", async () =>
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
     expect(await screen.findByText("No pending request matches that code.")).toBeDefined();
+    expect(screen.getByLabelText("Code shown on the machine")).toHaveAccessibleDescription(
+      "No pending request matches that code."
+    );
     expect(screen.queryByText("worker-7.example.com")).not.toBeInTheDocument();
   } finally {
     cleanup();

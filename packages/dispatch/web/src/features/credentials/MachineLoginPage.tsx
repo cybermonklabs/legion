@@ -1,7 +1,7 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
 import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/types";
@@ -92,6 +92,7 @@ interface ApprovalPress {
 
 export function MachineLoginPage(): ReactNode {
   const [code, setCode] = useState("");
+  const lookupErrorId = useId();
   const queryClient = useQueryClient();
   const [ticked, setTicked] = useState<readonly string[]>([]);
   const submitGuard = useSubmitGuard();
@@ -197,7 +198,10 @@ export function MachineLoginPage(): ReactNode {
     <section className="space-y-6">
       <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>Enter machine login code</h1>
       <form className="flex flex-wrap items-end gap-3" onSubmit={submit}>
-        <Field label="Code shown on the machine">
+        <Field
+          label="Code shown on the machine"
+          {...(lookup.isError ? { describedBy: lookupErrorId } : {})}
+        >
           <Input
             mono
             onChange={(event) => {
@@ -224,7 +228,7 @@ export function MachineLoginPage(): ReactNode {
         </Button>
       </form>
       {lookup.isError ? (
-        <p className={dangerText}>
+        <p className={dangerText} id={lookupErrorId}>
           {lookup.error instanceof SendStoppedError
             ? stoppedWriteNote("the lookup of that code", "made", {
                 anew: "Look up sends the code in the field as a new lookup.",
