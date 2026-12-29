@@ -134,7 +134,15 @@ import {
   type StoredMail,
 } from "@legion/envoy-client/host/follows";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
-import { decideDelivery, type HandledIdentity, wordsKey } from "@legion/envoy-client/host/identity";
+import {
+  decideDelivery,
+  type HandledIdentity,
+  heldAs,
+  MAY_BE_A_REPEAT,
+  repeats,
+  STILL_HELD,
+  wordsKey,
+} from "@legion/envoy-client/host/identity";
 import { decideCommand } from "@legion/envoy-client/host/legacy-takeover";
 import type { CommandPayload, DeliveryWork, RecordView } from "@legion/envoy-client/host/records";
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage";
@@ -936,7 +944,6 @@ const failedOutcome = (reason: string): HandledOutcome => ({
 const COMMAND_NOT_KNOWN_REPLY =
   "This session cannot tell whether the command ran before. The result is unknown. Pi did not run it now. Send it as a new message to run it.";
 
-const WRITTEN_WAIT_MS = 1_000;
 
 class FrameReturnedError extends Error {
   constructor(readonly refusal: RefusalClass) {
@@ -1109,7 +1116,6 @@ interface EnvoyExtensionLater {
   leaveOwnFollows: () => void;
   PASS_AFTER_DIAL_MS: number;
   unanswered: Set<SessionInbound>;
-  within: <T>(promise: Promise<T>, ms: number, what: string) => Promise<T>;
   disconnected: WeakSet<SessionInbound>;
   transcriptSessionID: () => string | undefined;
   ledger: DeliveryLedger | undefined;
@@ -1248,7 +1254,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const inboundDialPart = installInboundDial({ ...setup, ...envoyClientPart }, vars, later);
   const dispatchReplyPart = installDispatchReply(setup, vars, later);
   const cardsPart = installCards({ ...setup, ...envoyClientPart }, vars, later);
-  const writtenMessagesPart = installWrittenMessages(setup, vars, later);
+  const writtenMessagesPart = installWrittenMessages(setup);
   const unwrittenFramesPart = installUnwrittenFrames(
     { ...setup, ...dispatchReplyPart, ...cardsPart },
     vars,
@@ -2174,9 +2180,7 @@ function installCards(
     deliverAs: CardDelivery,
     identity: HandledIdentity,
     dispatchMessageId: string | undefined
-  ): Promise<HandledOutcome> | undefined => {
-    const records = recordsFor({ vars, session: identity.sessionId });
-    if (records === undefined) throw new Error("the records of its session are closed");
+  ): void => {
     const known = {
       ...ledgerIdentity({
         event_id: identity.eventId,
@@ -2185,12 +2189,13 @@ function installCards(
         source_event_id: identity.sourceEventId,
       }),
       envoyIdentity: identity,
+      ...(deliverAs === "notice" ? LOCAL_ENVOY_NOTICE : {}),
       ...(dispatchMessageId === undefined
         ? {}
         : ({ dispatchMessageId } satisfies DispatchMessageCardDetails)),
     };
     const { details, ...options } =
-      deliverAs === "inert"
+      deliverAs === "inert" || deliverAs === "notice"
         ? {
             details: { handOver: "inert" } satisfies Pick<EnvoyCardMarker, "handOver">,
             deliverAs: "steer" as const,
@@ -2203,9 +2208,7 @@ function installCards(
       display: true,
       details: { ...known, ...details },
     };
-    if (records.confirmed) return records.showCard(identity, message, options);
     void pi.sendMessage(message, options);
-    return undefined;
   };
 
   const hostSettled = (): boolean => {
@@ -2231,22 +2234,15 @@ function installCards(
 
 type CardsPart = ReturnType<typeof installCards>;
 
-function installWrittenMessages(
-  scope: EnvoyExtensionSetup,
-  vars: EnvoyExtensionState,
-  later: EnvoyExtensionLater
-) {
+function installWrittenMessages(scope: EnvoyExtensionSetup) {
   const { logger } = scope;
-  const within: EnvoyExtensionLater["within"] = (...args) => later.within(...args);
-  const settleWritten = async (session: string, writing: Promise<void>): Promise<void> => {
-    const settling = writing.catch((error: unknown) => {
+  const settleWritten = (session: string, writing: Promise<void>): void => {
+    writing.catch((error: unknown) => {
       logger.warn("envoy: a written message could not be settled", {
         error: messageFor(error),
         sessionID: session,
       });
     });
-    if (recordsFor({ vars, session })?.confirmed === true) return;
-    await within(settling, WRITTEN_WAIT_MS, "settling a written message").catch(() => undefined);
   };
 
   return { settleWritten };
@@ -3328,7 +3324,6 @@ interface OpenFrame {
   readonly frame: ConsumerFrame;
   readonly answered: Promise<void>;
   identity?: HandledIdentity;
-  kept?: true;
 }
 
 interface SeenAttempt {
@@ -3368,6 +3363,31 @@ function seenAttemptsOf(view: RecordView): SeenAttempts {
   return seen;
 }
 
+interface EarlierHandOvers {
+  readonly cards: readonly HandledIdentity[];
+  readonly attempts: ReadonlySet<string>;
+}
+
+function earlierHandOvers(view: RecordView): EarlierHandOvers {
+  const isOpen = (identity: HandledIdentity): boolean =>
+    decideDelivery(view, identity, undefined, Date.now()).kind === "unseen";
+  const attempts = [...view.attempts.values()].flatMap(({ payload: { identity } }) => {
+    const { person } = identity;
+    return isTargetedPost(person) && isOpen(identity)
+      ? [handledAttemptKey(person.id, person.attempt)]
+      : [];
+  });
+  return { cards: view.handOvers.filter(isOpen), attempts: new Set(attempts) };
+}
+
+function withRepeatNote(
+  content: string | readonly ContentBlock[]
+): string | readonly ContentBlock[] {
+  return typeof content === "string"
+    ? `${content}\n${MAY_BE_A_REPEAT}`
+    : [...content, { type: "text", text: MAY_BE_A_REPEAT }];
+}
+
 interface Relay {
   readonly sessionID: string;
   readonly delivery: ConsumerDelivery;
@@ -3378,6 +3398,7 @@ interface Relay {
   readonly attempts: Map<string, number>;
   readonly seen: SeenAttempts;
   readonly stoppedAttempts: ReadonlySet<string>;
+  readonly earlier: EarlierHandOvers;
   readonly directMail: Map<string, { readonly identity: HandledIdentity; ended: boolean }>;
   /** The attempts that Dispatch is being asked for. A copy of one waits for its answer. */
   readonly asking: Set<string>;
@@ -3518,6 +3539,7 @@ interface PersonTurnOutcome {
   accepted: HandoffAcceptance | undefined;
   input: PendingDispatchInput | undefined;
   settledHere: boolean;
+  mayBeRepeat: boolean;
 }
 
 function newPendingInput(scope: {
@@ -3633,6 +3655,9 @@ function* acceptPersonTurn(
     accepted: undefined,
     input: undefined,
     settledHere: false,
+    mayBeRepeat: owner.earlier.cards.some((card) =>
+      repeats(heldAs(card, STILL_HELD), identity, 0)
+    ),
   };
   let acceptance: Promise<void> | undefined;
   if (claim !== undefined && held !== undefined && isUserTurnCandidate(rendered)) {
@@ -3705,6 +3730,8 @@ function* acceptPersonTurn(
         });
         return undefined;
       }
+      outcome.mayBeRepeat =
+        shown?.delivery.accepted_at != null && owner.earlier.attempts.has(key);
       const queued = queuedCommand(view, identity);
       const taken = shown?.delivery.accepted_at != null ? shown.body : undefined;
       const body = queued?.command ?? taken ?? delivery.body;
@@ -4421,7 +4448,6 @@ function installDelivery(
         admitted.resolve();
         effect.resolve(outcome);
         if (
-          open.kept !== true &&
           vars.stoppedRelay === owner &&
           transcriptSessionID() === session
         ) {
@@ -4595,7 +4621,9 @@ function installDelivery(
           outcome.accepted,
           command.start,
           returnBtw,
-          outcome.input
+          outcome.input,
+          held,
+          outcome.mayBeRepeat
         );
       });
       owner.handoff = handoff.catch(() => undefined);
@@ -4622,7 +4650,9 @@ function installDelivery(
     accepted: HandoffAcceptance | undefined,
     startCommand: StartCommand,
     returnBtw: (() => boolean) | undefined,
-    input: PendingDispatchInput | undefined
+    input: PendingDispatchInput | undefined,
+    held: PendingDispatchInput | undefined,
+    mayBeRepeat: boolean
   ): Promise<void> => {
     const session = owner.sessionID;
     let rendered = initial;
@@ -4764,13 +4794,15 @@ function installDelivery(
             armAskAwarenessForPersonInput,
           }))
             await arming;
-          await untilAnswering();
+          const note = () => owner.records.save("hand-over", { identity });
+          await (held === undefined ? note() : heldByRecords(owner, held, note));
+          if (inputWithdrawn({ input: held })) return;
           if (vars.shuttingDown) {
             relayed.nak("shutdown");
             return;
           }
           const outcome = showCard(
-            card.content,
+            mayBeRepeat ? withRepeatNote(card.content) : card.content,
             rendered.delivery?.mode === "aside" ? "aside" : "card"
           );
           if (outcome !== "closed") markPicturesShown(shownPictures(session), card.shown);
@@ -4982,7 +5014,6 @@ function installDelivery(
       clearTimeout(timer);
     }
   };
-  later.within = within;
 
   const BACKGROUND_CONFIRM_CAP_MS = 10 * 60_000;
 
@@ -5436,7 +5467,7 @@ function installDelivery(
       await deliver(owner, frame, open);
     });
   };
-  let compatibilityLogged = false;
+  let savesUntoldLogged = false;
   const createRelay = (
     id: string,
     records: RecordRuntime,
@@ -5448,20 +5479,29 @@ function installDelivery(
       ledger: [],
       ...(restored.state === undefined ? {} : { state: restored.state }),
     });
-    if (!records.confirmed && !compatibilityLogged) {
-      compatibilityLogged = true;
+    if (!records.tellsSaves && !savesUntoldLogged) {
+      savesUntoldLogged = true;
       logger.info(
-        "envoy: this Oh My Pi does not confirm its entries, so this session's records are kept without that confirmation"
+        "envoy: this Oh My Pi cannot say when a line is saved, so each line of this session counts as saved once it is written"
       );
     }
     let gapRegistrationPending = false;
-    const durableGap: ConsumerDeliveryHost["durableGap"] = records.confirmed
-      ? async (notice) => {
-          logger.warn(`envoy: ${notice.message}`);
-          await records.gap(notice);
-          gapRegistrationPending = true;
-        }
-      : undefined;
+    const showNotice = (identity: HandledIdentity, content: string): Promise<HandledOutcome> => {
+      const shown = Promise.withResolvers<HandledOutcome>();
+      unwritten.sendCard(id, content, "notice", identity, {
+        settle: async (outcome) => {
+          shown.resolve(outcome);
+          return true;
+        },
+        release: () => shown.reject(new Error("the notice came back unwritten")),
+      });
+      return shown.promise;
+    };
+    const durableGap: ConsumerDeliveryHost["durableGap"] = async (notice) => {
+      logger.warn(`envoy: ${notice.message}`);
+      await records.gap(notice, showNotice);
+      gapRegistrationPending = true;
+    };
     const delivery: ConsumerDelivery = createConsumerDelivery({
       sessionID: id,
       ledger: {
@@ -5481,7 +5521,7 @@ function installDelivery(
         deliver: (frame) => deliverRelayed(delivery, frame),
         gap: tellGapNotice,
         isForSubagent: (mail) => followingSubagents(mail).length > 0,
-        ...(durableGap === undefined ? {} : { durableGap }),
+        durableGap,
         log: (message, error) =>
           logger.warn(
             `envoy: ${message}`,
@@ -5537,6 +5577,7 @@ function installDelivery(
         })
       ),
       seen: seenAttemptsOf(view),
+      earlier: earlierHandOvers(view),
       stoppedAttempts: new Set(
         [...view.attempts.values()].flatMap(({ payload: { identity, stoppedAt } }) => {
           const { person } = identity;
@@ -5623,22 +5664,9 @@ function installDelivery(
     owner.waitingHandoffs.clear();
     for (const input of owner.pendingInputs.values()) input.claim.release();
     const refusal = closedRelayRefusal();
-    const kept = [...owner.frames].filter(
-      ({ identity }) => identity !== undefined && owner.records.cardOut(identity)
-    );
-    for (const open of kept) open.kept = true;
-    if (kept.length === 0) owner.delivery.close(refusal);
-    else {
-      for (const open of owner.frames) if (open.kept !== true) open.frame.nak(refusal);
-      void Promise.all(kept.map(({ answered }) => answered)).then(() =>
-        owner.delivery.close(refusal)
-      );
-    }
+    owner.delivery.close(refusal);
     owner.closing.abort(new Error("the relay closed"));
-    if (!vars.shuttingDown) {
-      if (kept.length === 0) owner.records.close();
-      else owner.records.leave();
-    }
+    if (!vars.shuttingDown) owner.records.close();
     const subscription = owner.subscription;
     owner.subscription = undefined;
     subscription?.unsubscribe();
@@ -7161,7 +7189,7 @@ function installAgentStream(
       context.sessionManager.getSessionId(),
       () => context.sessionManager.getBranch?.() ?? []
     );
-    if (mayMatchDispatch) await settleWritten(host, unwritten.written(message));
+    if (mayMatchDispatch) settleWritten(host, unwritten.written(message));
     if (storedTag(message) !== undefined) {
       void recordsFor({ vars, session: host })
         ?.confirmLateRows()
@@ -9896,7 +9924,7 @@ function installRunHooks(
     const lastReply = event.messages?.findLast((message) => message.role === "assistant");
     if (lastReply?.stopReason === "aborted") unwritten.runAborted();
     endInjectedUserTurns(vars.sessionID);
-    await settleWritten(id, unwritten.textTurnsEnded());
+    settleWritten(id, unwritten.textTurnsEnded());
     endRunAnnouncement({ vars, event, id, lastReply });
     const ask = sideTurn(context);
     if (

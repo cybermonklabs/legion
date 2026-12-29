@@ -32,16 +32,6 @@ export interface JournalRow {
   readonly [field: string]: unknown;
 }
 
-interface JournalBinding {
-  readonly sessionId: string;
-  readonly journalId: string;
-}
-
-interface EntryReference {
-  readonly binding: JournalBinding;
-  readonly entryId: string;
-}
-
 interface HostMessage {
   readonly customType: string;
   readonly content: string;
@@ -49,15 +39,13 @@ interface HostMessage {
   readonly details?: Readonly<Record<string, unknown>>;
 }
 
+/** A session's journal as Oh My Pi has it: a row is listed once it is written, and on the disk once a save took it. */
 export class ConfirmedJournal {
   readonly rows: JournalRow[];
   readonly #stored = new Set<string>();
   readonly #offBranch = new Set<string>();
   readonly #released = new Set<string>();
   readonly #waiting = new Map<string, JournalRow>();
-  readonly #bindings = new WeakSet<object>();
-  readonly #references = new WeakMap<object, string>();
-  readonly #withheld = new Map<string, () => void>();
   #holds: ((row: JournalRow) => boolean) | undefined;
   #failure: Error | undefined;
   #fails: (row: Readonly<Record<string, unknown>>) => boolean = () => true;
@@ -68,8 +56,7 @@ export class ConfirmedJournal {
 
   constructor(
     rows: readonly JournalRow[] = [],
-    readonly sessionId = RECORDED_SESSION,
-    readonly journalId = `journal-${sessionId}`
+    readonly sessionId = RECORDED_SESSION
   ) {
     this.rows = [...rows];
     for (const row of rows) this.#stored.add(row.id);
@@ -87,55 +74,23 @@ export class ConfirmedJournal {
     return row;
   }
 
-  binding(): JournalBinding {
-    const binding = Object.freeze({ sessionId: this.sessionId, journalId: this.journalId });
-    this.#bindings.add(binding);
-    return binding;
-  }
-
-  requireBinding(binding: JournalBinding): void {
-    if (!this.#written || !this.#bindings.has(binding)) {
-      throw new Error(`journal ${binding.journalId} is no longer written here`);
-    }
-  }
-
-  reference(binding: JournalBinding, entryId: string): EntryReference {
-    this.requireBinding(binding);
-    const row = this.rows.find((candidate) => candidate.id === entryId);
-    if (row === undefined) throw new Error(`the journal holds no entry ${entryId}`);
-    const reference = Object.freeze({ binding, entryId });
-    this.#references.set(reference, JSON.stringify(row));
-    return reference;
-  }
-
-  async confirm(reference: EntryReference): Promise<EntryReference> {
-    const line = this.#references.get(reference);
-    if (line === undefined) throw new Error("the entry reference was not made by this journal");
-    for (;;) {
-      this.requireBinding(reference.binding);
-      const row = this.rows.find((candidate) => candidate.id === reference.entryId);
-      if (row !== undefined) this.refuse(row);
-      if (row === undefined || JSON.stringify(row) !== line) {
-        throw new Error(`entry ${reference.entryId} changed after it was referenced`);
+  /**
+   * What `flushSyncThenConfirm` waits for: the store takes the rows in their order. Oh My Pi answers for
+   * the session that it has open now, so a save that is under way when the session is left says yes.
+   */
+  async save(): Promise<void> {
+    while (this.#written) {
+      const next = this.rows.find((row) => !this.#stored.has(row.id));
+      if (next === undefined) return;
+      this.refuse(next);
+      if (this.#isHeld(next)) {
+        this.#waiting.set(next.id, next);
+        await this.#changed.promise;
+        continue;
       }
-      if (!this.#isHeld(row)) {
-        this.#waiting.delete(row.id);
-        for (const earlier of this.rows) {
-          if (!this.#isHeld(earlier)) this.#stored.add(earlier.id);
-          if (earlier === row) break;
-        }
-        const hand = this.#withheld.get(row.id);
-        this.#withheld.delete(row.id);
-        hand?.();
-        return reference;
-      }
-      this.#waiting.set(row.id, row);
-      await this.#changed.promise;
+      this.#waiting.delete(next.id);
+      this.#stored.add(next.id);
     }
-  }
-
-  withhold(row: JournalRow, hand: () => void): void {
-    this.#withheld.set(row.id, hand);
   }
 
   branch(): JournalRow[] {
@@ -207,8 +162,7 @@ export class ConfirmedJournal {
     const kept = this.rows.filter((row) => rows === "all" || this.#stored.has(row.id));
     return new ConfirmedJournal(
       JSON.parse(JSON.stringify(kept)) as JournalRow[],
-      this.sessionId,
-      this.journalId
+      this.sessionId
     );
   }
 
@@ -318,14 +272,9 @@ export function personMail(mail: PersonMail = {}): string {
   });
 }
 
-export interface HeldReceipt {
-  record(into?: ConfirmedJournal): Promise<void>;
-  resolve(): void;
-  reject(): void;
-}
-
 export interface RecordedHostOptions {
-  readonly confirms?: boolean;
+  /** Whether this Oh My Pi can say when a row is saved. */
+  readonly tellsSaves?: boolean;
   readonly cwd?: string;
   readonly dispatch?: RecordedDispatch;
   readonly followedAtListener?: readonly string[];
@@ -341,22 +290,6 @@ interface QueuedInput {
   readonly write: () => Promise<void>;
 }
 
-export const confirmCalls = (journal: () => ConfirmedJournal) => ({
-  confirmEntry: (reference: EntryReference) => journal().confirm(reference),
-  getEntryReference: (binding: JournalBinding, id: string) => journal().reference(binding, id),
-  getJournalBinding: () => journal().binding(),
-  appendEntryConfirmed: async (
-    binding: JournalBinding,
-    customType: string,
-    data?: unknown
-  ): Promise<EntryReference> => {
-    const written = journal();
-    written.requireBinding(binding);
-    const row = written.append("custom", { customType, data });
-    return await written.confirm(written.reference(binding, row.id));
-  },
-});
-
 export async function bootRecordedHost(
   label: string,
   first: ConfirmedJournal,
@@ -366,7 +299,7 @@ export async function bootRecordedHost(
   stillOn(ownRow, "booting a session on its journal");
   process.env.DISPATCH_URL = "http://dispatch.test";
   process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
-  const confirms = options.confirms !== false;
+  const tellsSaves = options.tellsSaves !== false;
   const dispatch = options.dispatch ?? new RecordedDispatch();
   const listed = new Map([[first.sessionId, new Set(options.followedAtListener)]]);
   const registrations: {
@@ -439,12 +372,10 @@ export async function bootRecordedHost(
   let busy = false;
   let inboxes = 0;
   const queued: QueuedInput[] = [];
-  let receipts: HeldReceipt[] | undefined;
   const intervals: (() => void)[] = [];
   const typed: { readonly text: string; readonly tag: string | undefined }[] = [];
 
   const base = sessionContext(first.sessionId, false);
-  const { appendEntryConfirmed, ...confirming } = confirmCalls(() => journal);
   const sessionManager = {
     ...base.sessionManager,
     getBranch: () => journal.branch(),
@@ -455,7 +386,7 @@ export async function bootRecordedHost(
     getSessionId: () => journal.sessionId,
     isHistoryLoaded: () => journal.isReadable(),
     loadHistory: () => Promise.reject(journal.refusal()),
-    ...(confirms && confirming),
+    ...(tellsSaves && { flushSyncThenConfirm: () => journal.save() }),
   };
   const context: SessionContext = {
     ...base,
@@ -499,50 +430,6 @@ export async function bootRecordedHost(
       write: () => insert(message, sendOptions, journal.append("custom_message", { ...message })),
     });
   };
-  const sendMessageConfirmed = (
-    message: HostMessage,
-    sendOptions: { readonly binding: JournalBinding }
-  ) => {
-    const admitted = Promise.withResolvers<void>();
-    const durable = Promise.withResolvers<EntryReference>();
-    for (const receipt of [admitted.promise, durable.promise]) receipt.catch(() => undefined);
-    const { binding } = sendOptions;
-    if (receipts !== undefined) {
-      const sentTo = journal;
-      let stored: EntryReference | undefined;
-      admitted.resolve();
-      receipts.push({
-        record: async (into = sentTo) => {
-          const row = into.append("custom_message", { ...message });
-          stored = await into.confirm(into.reference(into.binding(), row.id));
-          await insert(message, sendOptions, row);
-        },
-        resolve: () => {
-          if (stored === undefined) throw new Error("no row of this card was stored");
-          durable.resolve(stored);
-        },
-        reject: () => durable.reject(new Error("the host gave the card up")),
-      });
-      return { admitted: admitted.promise, durable: durable.promise };
-    }
-    const store = async (): Promise<void> => {
-      try {
-        journal.requireBinding(binding);
-        const row = journal.append("custom_message", { ...message });
-        const reference = journal.reference(binding, row.id);
-        journal.withhold(row, () => {
-          void takeOrQueue({ tag: undefined, write: () => insert(message, sendOptions, row) });
-        });
-        admitted.resolve();
-        durable.resolve(await journal.confirm(reference));
-      } catch (error) {
-        admitted.reject(error);
-        durable.reject(error);
-      }
-    };
-    void store();
-    return { admitted: admitted.promise, durable: durable.promise };
-  };
   const sendUserInput: NonNullable<PiApi["sendUserInput"]> = async (text, sendOptions) => {
     const tag = sendOptions?.tag;
     typed.push({ text, tag });
@@ -566,18 +453,12 @@ export async function bootRecordedHost(
   await envoyExtension({
     ...fixture.pi,
     appendEntry: (customType: string, data: unknown) => {
-      if (!confirms) journal.refuse({ customType });
+      if (!tellsSaves) journal.refuse({ customType });
       journal.append("custom", { customType, data });
     },
     getCommands: () => [],
     sendMessage,
     sendUserInput: options.sendUserInput ?? sendUserInput,
-    get sendMessageConfirmed() {
-      return started && confirms ? sendMessageConfirmed : undefined;
-    },
-    get appendEntryConfirmed() {
-      return started && confirms ? appendEntryConfirmed : undefined;
-    },
   } as unknown as PiApi);
   const stop = rowSessionShutdown(fixture, context);
   started = true;
@@ -612,6 +493,7 @@ export async function bootRecordedHost(
       ),
     listed: (topic: string) => listed.get(journal.sessionId)?.has(topic) === true,
     queued: (tag: string) => queued.some((input) => input.tag === tag),
+    queuedCards: () => queued.filter(({ tag }) => tag === undefined).length,
     replies: published,
     settled: (inbox: string) =>
       published(inbox).filter((reply) => reply === "done" || reply === "nak"),
@@ -650,6 +532,15 @@ export async function bootRecordedHost(
       control().push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
       await settle();
       await emit("agent_start");
+      await settle();
+    },
+    /** The running turn ends a step: Oh My Pi gives it one steer, and then every card that waits. */
+    step: async (): Promise<void> => {
+      const steer = queued.findIndex(({ tag }) => tag !== undefined);
+      const taken = steer === -1 ? [] : queued.splice(steer, 1);
+      const cards = queued.filter(({ tag }) => tag === undefined);
+      queued.splice(0, queued.length, ...queued.filter(({ tag }) => tag !== undefined));
+      for (const input of [...taken, ...cards]) await input.write();
       await settle();
     },
     endTurn: async (): Promise<void> => {
@@ -705,13 +596,6 @@ export async function bootRecordedHost(
       stillOn(ownRow, "ticking the heartbeat");
       for (const interval of intervals) interval();
       await settle();
-    },
-    holdReceipts: (): readonly HeldReceipt[] => {
-      receipts ??= [];
-      return receipts;
-    },
-    takeReceipts: (): void => {
-      receipts = undefined;
     },
     shutDown: stop,
     kill: async (): Promise<void> => {
