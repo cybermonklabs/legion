@@ -276,7 +276,7 @@ func (r *outbox) unreadKept(ctx context.Context, reported reportedNotice, reason
 		if err != nil {
 			return err
 		}
-		if err := r.records.ReleaseNoticeClaims(ctx, tx, reported.issue, source, *reported.notice.CatchUp.Kept); err != nil {
+		if _, err := r.records.ReleaseKeptClaims(ctx, tx, source); err != nil {
 			return err
 		}
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
