@@ -27,8 +27,7 @@ async function recordCopies(page: Page, browserName: string) {
   }
 }
 
-/** Safari takes no focus when a button is pressed; the default of `mousedown` is that focus. */
-const pressesTakeNoFocus = (page: Page) =>
+const pressesTakeNoFocusAsInSafari = (page: Page) =>
   page.addInitScript(() =>
     window.addEventListener("mousedown", (event) => event.preventDefault(), { capture: true })
   );
@@ -135,7 +134,7 @@ test("a copy the browser refuses after a newer copy does not copy over it", asyn
       return true;
     };
   });
-  await pressesTakeNoFocus(page);
+  await pressesTakeNoFocusAsInSafari(page);
   await open(page, 1440);
   const newer = page.getByTestId("narrow").getByRole("button");
   await sessionId(page).click();
@@ -153,7 +152,7 @@ test("a copy the hidden text box takes puts the focus on the button", async ({ p
     navigator.clipboard.writeText = () => Promise.reject(new Error("refused"));
     document.execCommand = () => true;
   });
-  await pressesTakeNoFocus(page);
+  await pressesTakeNoFocusAsInSafari(page);
   await open(page, 1440);
   const button = sessionId(page);
   await button.click();
