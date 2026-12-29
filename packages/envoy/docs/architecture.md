@@ -1146,11 +1146,13 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
 3. With `num_deleted` above 0, under either retention, the cycle selects the owed messages at or above the first sequence that the relay has not acknowledged and whose successful read is not cached since the first sequence or `num_deleted` last changed.
    A read of a message the relay acknowledged counts nothing (step 4), so such a message stays in the gauge of the oldest owed message, and in the awaiting gauge where no receipt of it was counted, but takes none of the cycle's reads, and acknowledged messages never hold back the read of an unacknowledged one behind them.
    Reads are shared across sessions by stream and sequence, at most 256 a cycle.
-   They go in sweeps, in the order of the sequences: a sweep reaches to the highest sequence owed when it began, each cycle goes on where the one before it stopped, and what comes later waits for the next sweep.
+   They go in sweeps, in the order of the sequences: a sweep reaches to the highest sequence owed when it began, each of its cycles goes on where the one before it stopped, and what comes later waits for the next sweep.
    So each owed message has its turn, also where new messages keep coming and `num_deleted` changes before every cycle, as it can under interest retention.
    A read that gets no answer ends its cycle's reads and leaves that cycle without the final observation (step 4).
-   The next cycle then reads only those of its messages that had answered and are not settled, so a read that fails keeps no other message from its proof.
-   Where that cycle ends so too, the next one reads the same messages without the one that failed, and after them the sweep goes on where it stopped.
+   Where messages of that cycle had answered and are not settled, the next cycle repeats them alone, as far as they are still selected, so a read that fails keeps no other message from its proof.
+   A repeat that ends so too is followed by another without the message that failed, which keeps those that had answered and those not yet read.
+   Once every read of a repeat got an answer, the sweep goes on where it stopped, also where the final observation failed: what that leaves unresolved waits for the next sweep.
+   A cycle with nothing to read ends a repeat too.
    `bus.Client.ReadSequencePresence` collects those exact GETs before taking at most one final `STREAM.INFO {"deleted_details":true}` observation for ambiguous not-found candidates.
    Readable GETs are positive and need no detailed observation.
    The rest wait for a later cycle, and `envoy_session_delivery_presence_backlog` serves the exact unresolved and unselected count.

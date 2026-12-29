@@ -97,15 +97,12 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 			delete(o.present, seq)
 		}
 	}
-	if state.NumDeleted == 0 {
-		o.relays.outcomes().presenceBacklog(0)
-		return
-	}
 	queue := slices.DeleteFunc(owed, func(seq uint64) bool {
 		_, present := o.present[seq]
 		return present
 	})
-	if len(queue) == 0 {
+	if state.NumDeleted == 0 || len(queue) == 0 {
+		o.again = nil
 		o.relays.outcomes().presenceBacklog(0)
 		return
 	}
