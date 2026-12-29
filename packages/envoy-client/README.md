@@ -303,6 +303,10 @@ meanwhile, so it holds up no other message. A read, lookup, append or confirmati
 handling pending rather than throwing into the relay's three-failure path. The relay continues
 progress while it waits.
 
+`recordsOutage({show, stopping})` is the one line that a host shows its agent while the records do
+not answer: after more than a minute, only where a message waits or a start cannot open the
+records, once for each outage, and once more when they answer again.
+
 Adapters return `found`, `absent` or `unavailable` when reading records and looking up a
 conversation row. Only a complete successful search proves absence. An initialized missing
 file, corruption or unsupported required record is unavailable, not a fresh store.
