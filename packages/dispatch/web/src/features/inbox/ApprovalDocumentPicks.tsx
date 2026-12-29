@@ -20,11 +20,7 @@ export function DocumentTabs({
   if (documents.length < 2) return null;
   return (
     <Tabs value={shown}>
-      <TabList
-        activateOnFocus={false}
-        aria-label={REQUEST_DOCUMENTS_LABEL}
-        className="mb-2 border-b-0"
-      >
+      <TabList aria-label={REQUEST_DOCUMENTS_LABEL} className="mb-2 border-b-0">
         {documents.map((document) => (
           <Tab
             data-approval-document-tab={document.artifact_id}
