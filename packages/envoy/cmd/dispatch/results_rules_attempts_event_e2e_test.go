@@ -190,6 +190,9 @@ func attemptsCIReads(requests []string) []string {
 		method, target, _ := strings.Cut(called, " ")
 		_, rest, inRepository := rulesRepoPathEvent(target)
 		switch {
+		case inRepository && strings.HasPrefix(rest, "/actions/jobs/") && strings.HasSuffix(rest, "/logs"):
+			// A job's log, which the job-log reader downloads for each failed job, is no CI read
+			// (githubtest counts it Other): no head's CI is decided from it.
 		case method == http.MethodPost && target == "/graphql",
 			inRepository && (strings.Contains(rest, "/check-runs") || strings.Contains(rest, "/check-suites") ||
 				strings.HasSuffix(rest, "/status") || strings.Contains(rest, "/statuses") || strings.HasPrefix(rest, "/actions/")):
@@ -605,6 +608,9 @@ func TestResultsRulesRecordEachWorkflowRunAttemptInEventMode(t *testing.T) {
 			if flagged := attemptsCIReads([]string{read}); len(flagged) != 1 {
 				t.Fatalf("attemptsCIReads does not flag %q, a CI read", read)
 			}
+		}
+		if log := "GET /repos/" + rulesRepoEvent + "/actions/jobs/1/logs"; len(attemptsCIReads([]string{log})) != 0 {
+			t.Fatalf("attemptsCIReads flags %q, the job-log reader's download of a job's log, which is no CI read", log)
 		}
 		before := len(server.github.served())
 		server.process.call(t, http.MethodGet, "/api/v1/github/app-installation/acme/bench", "", http.StatusOK)
