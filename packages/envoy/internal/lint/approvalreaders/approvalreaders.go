@@ -124,6 +124,8 @@ var Anchors = []Anchor{
 	{"G24", "envoy/internal/dispatch/docs/approval_review.go", "func (l *Ledger) PlanParentReview("},
 	{"G25", "envoy/loadtest/copy_rules.go", "\"artifact_reviews\": {"},
 	{"G25", "envoy/loadtest/copy_multiply.go", "{\"artifact_reviews\"},"},
+	{"G25", "envoy/loadtest/copy_version_text.go", "func writeReviewSums("},
+	{"G25", "envoy/loadtest/copy_texts.go", "var copyStoredTexts ="},
 	{"G25", "envoy/loadtest/mix_targets.go", "mixApprovedAtNewest"},
 	{"G26", "envoy/loadtest/failover_match.go", "func readFailoverBase("},
 	{"G26", "envoy/loadtest/failover_rules.go", "var failoverRowsOfDocuments ="},

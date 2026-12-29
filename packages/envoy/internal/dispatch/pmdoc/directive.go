@@ -295,10 +295,6 @@ func storedBareOpener(line string) (string, bool) {
 	return name, colons >= 3 && IsTypedBlock(name)
 }
 
-// parseDirectiveAttributes reads the attributes between a typed block opener's braces, and
-// records the byte range of each named attribute's value it reads in spans, where the caller holds
-// one (parseTypedDirectiveOpenAt). The ranges are into value, moved by at, which is where value
-// stands in the line the caller reads ranges of.
 func parseDirectiveAttributes(value string, spans map[string][2]int, at int) (BlockValues, error) {
 	attrs := BlockValues{}
 	for offset := 0; offset < len(value); {
@@ -319,6 +315,7 @@ func parseDirectiveAttributes(value string, spans map[string][2]int, at int) (Bl
 				return nil, fmt.Errorf("invalid id attribute")
 			}
 			attrs[BlockIDAttr] = value[start:offset]
+			recordAttributeSpan(spans, at, BlockIDAttr, start, offset)
 		case '.':
 			start := offset + 1
 			offset = start
@@ -351,6 +348,7 @@ func parseDirectiveAttributes(value string, spans map[string][2]int, at int) (Bl
 				if attrs[BlockIDAttr] != nil {
 					return nil, fmt.Errorf("invalid id attribute")
 				}
+				recordAttributeSpan(spans, at, BlockIDAttr, offset+len(`="`), end-len(`"`))
 				attrs[BlockIDAttr], offset = id, end
 				break
 			}

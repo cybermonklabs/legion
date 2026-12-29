@@ -21,15 +21,88 @@ type copyRename struct{ old, new string }
 type copyNameForm struct {
 	before, after string
 	fold          bool
+	name          func(byte) bool
+	gitSuffix     bool
 }
 
 var copyRepoNameForm = copyNameForm{
-	before: `(^|[^A-Za-z0-9_.-])`,
-	after:  `(?=$|[^A-Za-z0-9_.-]|\.(?:git)?(?:$|[^A-Za-z0-9_.-]))`,
-	fold:   true,
+	before:    `(^|[^A-Za-z0-9_.-])`,
+	after:     `(?=$|[^A-Za-z0-9_.-]|\.(?:git)?(?:$|[^A-Za-z0-9_.-]))`,
+	fold:      true,
+	name:      func(c byte) bool { return copyAlnum(c) || c == '_' || c == '.' || c == '-' },
+	gitSuffix: true,
 }
 
-var copyKeyNameForm = copyNameForm{before: `(^|[^A-Za-z0-9])`, after: `(?=$|[^A-Za-z0-9])`}
+var copyKeyNameForm = copyNameForm{before: `(^|[^A-Za-z0-9])`, after: `(?=$|[^A-Za-z0-9])`, name: copyAlnum}
+
+func copyAlnum(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+func (form copyNameForm) renameIn(text string, renames []copyRename) string {
+	for _, rename := range renames {
+		if rename.old == "" {
+			continue
+		}
+		var out strings.Builder
+		last := 0
+		for at := 0; at+len(rename.old) <= len(text); at++ {
+			if !form.holds(text, at, rename.old) {
+				continue
+			}
+			out.WriteString(text[last:at])
+			out.WriteString(rename.new)
+			at += len(rename.old) - 1
+			last = at + 1
+		}
+		if last > 0 {
+			out.WriteString(text[last:])
+			text = out.String()
+		}
+	}
+	return text
+}
+
+func (form copyNameForm) holds(text string, at int, name string) bool {
+	end := at + len(name)
+	held := text[at:end] == name
+	if form.fold {
+		held = asciiFoldEqual(text[at:end], name)
+	}
+	if !held || at > 0 && form.name(text[at-1]) {
+		return false
+	}
+	if end == len(text) || !form.name(text[end]) {
+		return true
+	}
+	if !form.gitSuffix || text[end] != '.' {
+		return false
+	}
+	end++
+	if end+3 <= len(text) && asciiFoldEqual(text[end:end+3], "git") {
+		end += 3
+	}
+	return end == len(text) || !form.name(text[end])
+}
+
+func asciiFoldEqual(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for index := range len(a) {
+		x, y := a[index], b[index]
+		if 'A' <= x && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+		if 'A' <= y && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
+}
 
 func renameFunctionsSQL(form copyNameForm) string {
 	held, flags := "strpos(o, m.old) > 0", "g"
@@ -129,7 +202,7 @@ func keptTextColumns(ctx context.Context, pool *store.Pool) (map[string][]copyRe
 	var c copyRepoColumn
 	if _, err := pgx.ForEachRow(rows, []any{&c.table, &c.name, &c.typ, &c.category, &c.array}, func() error {
 		rule, ok := copyRules[c.table]
-		if !ok || (rule.Table != copyRuleReplicate && rule.Table != copyRuleGlobal) || slices.Contains(copyDocumentRoomTables, c.table) {
+		if !ok || (rule.Table != copyRuleReplicate && rule.Table != copyRuleGlobal) || slices.Contains(copyDocumentRoomTables, c.table) || copyVersionTextColumns[c.table] == c.name {
 			return nil
 		}
 		if c.category == "C" {
@@ -165,7 +238,10 @@ func renameWholeNames(ctx context.Context, tx pgx.Tx, byTable map[string][]copyR
 	var updates []string
 	versions := "select null::uuid where false"
 	for _, table := range slices.Sorted(maps.Keys(byTable)) {
-		cols := byTable[table]
+		cols := slices.DeleteFunc(slices.Clone(byTable[table]), func(c copyRepoColumn) bool { return copyBranchColumn(table, c.name) })
+		if len(cols) == 0 {
+			continue
+		}
 		helds := make([]string, len(cols))
 		for i, c := range cols {
 			_, helds[i], _ = repoValueSQL(c, form.fold)
@@ -184,8 +260,8 @@ func renameWholeNames(ctx context.Context, tx pgx.Tx, byTable map[string][]copyR
 		for i, c := range cols {
 			if holds[i] {
 				set, held, _ := repoValueSQL(c, form.fold)
-				if (table == "pull_request_heads" && (c.name == "repo" || c.name == "title" || c.name == "head_ref" || c.name == "head_sha" || c.name == "base_ref")) ||
-					(table == "pull_request_texts" && (c.name == "repo" || c.name == "title" || c.name == "body" || c.name == "head_ref")) {
+				if (table == "pull_request_heads" && (c.name == "repo" || c.name == "title" || c.name == "head_sha")) ||
+					(table == "pull_request_texts" && (c.name == "repo" || c.name == "title" || c.name == "body")) {
 					inputsChanged = append(inputsChanged, fmt.Sprintf("%s is distinct from %s", quoteIdent(c.name), set))
 				}
 				sets = append(sets, fmt.Sprintf("%s = %s", quoteIdent(c.name), set))
