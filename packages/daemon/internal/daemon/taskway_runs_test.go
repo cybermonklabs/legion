@@ -37,7 +37,7 @@ func TestAStateOfItsLauncherWorksAClaimOfTheNewWay(t *testing.T) {
 	}
 	runs := newTaskwayRuns()
 	registry := taskway.NewRegistry()
-	runs.serve(taskway.NewAgents(), registry, sup.post, quietLogger())
+	runs.serve(taskway.NewAgents(), registry, sup.post, recordsRuns{}, time.Now, quietLogger())
 	registry.Ordered(token, taskway.Run{Generation: 7, PodUID: "pod-uid-" + string(token)})
 	child := shimwire.LauncherChild{Generation: 7, PID: 42,
 		AgentSecrets: &shimwire.AgentSecretsHello{Thumbprint: "thumb", PodToken: "pod-token"},
@@ -57,6 +57,32 @@ func wantMachineState(t *testing.T, sup *supervisor, m *supervise.Machine, want 
 	testwait.Receive(t, "the claim's machine to take what its launcher told", drained)
 	if got := m.Claim().State; got != want {
 		t.Fatalf("the claim is %s after %s, want %s", got, why, want)
+	}
+}
+
+type recordsRuns struct{ err error }
+
+func (r recordsRuns) TaskwayRun(context.Context, claim.Token) (store.TaskwayRun, bool, error) {
+	return store.TaskwayRun{}, false, nil
+}
+
+func (r recordsRuns) RecordTaskwayRun(context.Context, store.TaskwayRun, time.Time) error {
+	return r.err
+}
+
+func TestARunIsNotOrderedWhenItsRecordIsNotWritten(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	registry := taskway.NewRegistry()
+	unwritten := errors.New("the store did not take the run")
+	runs := newTaskwayRuns()
+	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true },
+		recordsRuns{err: unwritten}, time.Now, quietLogger())
+	if err := runs.Ordered(t.Context(), token, "pod-1", 7, ""); !errors.Is(err, unwritten) {
+		t.Fatalf("Ordered = %v, want the failed record", err)
+	}
+	if _, held := registry.AgentRun(token); held {
+		t.Fatal("the registry holds a run whose record was not written")
 	}
 }
 
@@ -133,11 +159,13 @@ func TestARunOrderedWithAnAgentProgramIsHeldBeforeItStarts(t *testing.T) {
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	registry := taskway.NewRegistry()
 	runs := newTaskwayRuns()
-	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true }, quietLogger())
+	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true }, recordsRuns{}, time.Now, quietLogger())
 	if _, held := registry.AgentRun(token); held {
 		t.Fatal("the registry holds a run before any was ordered")
 	}
-	runs.Ordered(token, taskway.Run{Generation: 7, PodUID: "pod-1"})
+	if err := runs.Ordered(t.Context(), token, "pod-1", 7, ""); err != nil {
+		t.Fatal(err)
+	}
 	if run, held := registry.AgentRun(token); !held || run.Generation != 7 || run.PodUID != "pod-1" {
 		t.Fatalf("the registry holds %+v (%v), want run 7 in pod-1", run, held)
 	}
@@ -214,7 +242,7 @@ func TestOnlyARunTheDaemonOrderedThisWayWorksTheClaimsMachine(t *testing.T) {
 			}
 			told := newToldEvents(true)
 			runs := newTaskwayRuns()
-			runs.serve(taskway.NewAgents(), registry, told.post, quietLogger())
+			runs.serve(taskway.NewAgents(), registry, told.post, recordsRuns{}, time.Now, quietLogger())
 			runs.AgentStateTold(token, "pod-1", 3, agentChild(7, "turn-1"))
 			switch events := told.of(token); {
 			case tc.told && len(events) != 2:
@@ -234,13 +262,13 @@ func TestAStateToldBeforeTheMachinesAreThereIsToldAgainWhenThePumpStarts(t *test
 	agents := taskway.NewAgents()
 	early := newToldEvents(false)
 	runs := newTaskwayRuns()
-	runs.serve(agents, registry, early.post, quietLogger())
+	runs.serve(agents, registry, early.post, recordsRuns{}, time.Now, quietLogger())
 	runs.AgentStateTold(token, "pod-1", 3, agentChild(7, "turn-1"))
 	if events := early.of(token); len(events) != 0 {
 		t.Fatalf("a machine that is not there yet took %v", events)
 	}
 	told := newToldEvents(true)
-	runs.serve(agents, registry, told.post, quietLogger())
+	runs.serve(agents, registry, told.post, recordsRuns{}, time.Now, quietLogger())
 	runs.pumping()
 	events := told.of(token)
 	if len(events) != 2 {
@@ -248,5 +276,63 @@ func TestAStateToldBeforeTheMachinesAreThereIsToldAgainWhenThePumpStarts(t *test
 	}
 	if _, ok := events[0].(supervise.StreamHello); !ok {
 		t.Fatalf("the first event is %T, want the hello of the launcher", events[0])
+	}
+}
+
+type keptTaskwayRuns map[claim.Token]store.TaskwayRun
+
+func (r keptTaskwayRuns) TaskwayRun(_ context.Context, token claim.Token) (store.TaskwayRun, bool, error) {
+	run, held := r[token]
+	return run, held, nil
+}
+
+func (r keptTaskwayRuns) RecordTaskwayRun(_ context.Context, run store.TaskwayRun, _ time.Time) error {
+	r[run.Claim] = run
+	return nil
+}
+
+func TestTheRecordOfANewRunKeepsTheConversationItsOrderGoesOnWith(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	for _, tc := range []struct {
+		name, orders string
+		want         store.TaskwayRun
+	}{
+		{name: "an order that goes on with it", orders: "conv-1",
+			want: store.TaskwayRun{Claim: token, Generation: 7, Session: "ses-1", Conversation: "conv-1"}},
+		{name: "an order that opens a new one", want: store.TaskwayRun{Claim: token, Generation: 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			kept := keptTaskwayRuns{token: {Claim: token, Generation: 6, Session: "ses-1", Conversation: "conv-1"}}
+			runs := newTaskwayRuns()
+			runs.serve(taskway.NewAgents(), taskway.NewRegistry(), newToldEvents(true).post, kept, time.Now, quietLogger())
+			if err := runs.Ordered(t.Context(), token, "pod-1", 7, tc.orders); err != nil {
+				t.Fatal(err)
+			}
+			if kept[token] != tc.want {
+				t.Fatalf("the record of the new run is %+v, want %+v", kept[token], tc.want)
+			}
+		})
+	}
+}
+
+func TestAStateKeptFromTheStartIsNotToldAfterANewerOne(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	registry := taskway.NewRegistry()
+	registry.Ordered(token, taskway.Run{Generation: 7, PodUID: "pod-1"})
+	told := newToldEvents(false)
+	runs := newTaskwayRuns()
+	runs.serve(taskway.NewAgents(), registry, told.post, keptTaskwayRuns{}, time.Now, quietLogger())
+	runs.AgentStateTold(token, "pod-1", 3, agentChild(7, "turn-1"))
+	told.mu.Lock()
+	told.takes = true
+	told.mu.Unlock()
+	runs.AgentStateTold(token, "pod-1", 3, agentChild(7, ""))
+	before := len(told.of(token))
+	runs.pumping()
+	if events := told.of(token); len(events) != before {
+		t.Fatalf("the start told %v after the newer state, which had ended that turn", events[before:])
 	}
 }

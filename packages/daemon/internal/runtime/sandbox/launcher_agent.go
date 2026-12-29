@@ -22,6 +22,10 @@ var errTurnEndsNotSaved = errors.New("this daemon saves no turn ends")
 // end is saved, because the launcher then forgets it. AgentStateTold runs in the reader of the
 // launcher's connection, so it must not wait for anything.
 type AgentRuns interface {
+	// Ordered records a run the daemon is about to order, and returns only when that record stands.
+	// The order goes out after it, so the claim's connection is the launcher's from the first word
+	// of the run.
+	Ordered(ctx context.Context, token claim.Token, podUID string, generation uint64, conversation string) error
 	StartTask(ctx context.Context, token claim.Token, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer
 	TurnEnded(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error
 	AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild)

@@ -200,7 +200,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			return nil, err
 		}
 		if p.agentRuns != nil {
-			p.agentRuns.serve(taskway.NewAgents(), agentRuns, sup.post, log)
+			p.agentRuns.serve(taskway.NewAgents(), agentRuns, sup.post, st, p.clock.Now, log)
 		}
 	}
 	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, p.repository, st, cached, p.release.held)

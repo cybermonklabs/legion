@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -25,12 +26,16 @@ var errTurnEndsUnwired = errors.New("this daemon keeps no end of a turn yet")
 // soon as it has it. Until then it answers as a daemon that decides nothing: the launcher waits and
 // keeps what it saved.
 type taskwayRuns struct {
-	mu      sync.RWMutex
-	agents  *taskway.Agents
-	runs    *taskway.Registry
-	post    func(claim.Token, supervise.Event) bool
-	log     *slog.Logger
-	waiting map[claim.Token]agentStateOfPod
+	telling sync.Mutex
+
+	mu       sync.RWMutex
+	agents   *taskway.Agents
+	runs     *taskway.Registry
+	post     func(claim.Token, supervise.Event) bool
+	log      *slog.Logger
+	recorder taskwayRunRecorder
+	now      func() time.Time
+	waiting  map[claim.Token]agentStateOfPod
 }
 
 // agentStateOfPod is a state the daemon could not give a machine yet, with the pod it came from.
@@ -41,10 +46,20 @@ type agentStateOfPod struct {
 
 func newTaskwayRuns() *taskwayRuns { return &taskwayRuns{} }
 
-func (t *taskwayRuns) serve(agents *taskway.Agents, runs *taskway.Registry, post func(claim.Token, supervise.Event) bool, log *slog.Logger) {
+// taskwayRunRecorder keeps the run the daemon orders, so that the boot of a later daemon finds it.
+// An order that goes on with a conversation keeps the session that opened it: the record then still
+// says which session the launcher is to give back.
+type taskwayRunRecorder interface {
+	TaskwayRun(ctx context.Context, token claim.Token) (store.TaskwayRun, bool, error)
+	RecordTaskwayRun(ctx context.Context, run store.TaskwayRun, at time.Time) error
+}
+
+func (t *taskwayRuns) serve(agents *taskway.Agents, runs *taskway.Registry, post func(claim.Token, supervise.Event) bool,
+	recorder taskwayRunRecorder, now func() time.Time, log *slog.Logger,
+) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.agents, t.runs, t.post, t.log = agents, runs, post, log
+	t.agents, t.runs, t.post, t.recorder, t.now, t.log = agents, runs, post, recorder, now, log
 }
 
 func (t *taskwayRuns) held() (*taskway.Agents, *taskway.Registry, func(claim.Token, supervise.Event) bool) {
@@ -57,6 +72,8 @@ func (t *taskwayRuns) held() (*taskway.Agents, *taskway.Registry, func(claim.Tok
 // it once, where it begins to take events, so that a launcher that connected during the start does
 // not wait for its agent's next change to be known.
 func (t *taskwayRuns) pumping() {
+	t.telling.Lock()
+	defer t.telling.Unlock()
 	t.mu.Lock()
 	waiting := t.waiting
 	t.waiting = nil
@@ -64,6 +81,13 @@ func (t *taskwayRuns) pumping() {
 	for token, held := range waiting {
 		t.told(token, held.podUID, held.state)
 	}
+}
+
+// forget drops a state the daemon kept for the start, because a newer one has been read since.
+func (t *taskwayRuns) forget(token claim.Token) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.waiting, token)
 }
 
 func (t *taskwayRuns) keep(token claim.Token, podUID string, state taskway.AgentState) {
@@ -85,6 +109,8 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
 	}
+	t.telling.Lock()
+	defer t.telling.Unlock()
 	t.told(token, podUID, state)
 }
 
@@ -104,7 +130,9 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 	if !ordered || run.Generation != state.Generation || run.PodUID != podUID {
 		return
 	}
-	for _, ev := range agents.Took(token, state) {
+	events := agents.Took(token, state)
+	t.forget(token)
+	for _, ev := range events {
 		if post(token, ev) {
 			continue
 		}
@@ -124,12 +152,33 @@ func (t *taskwayRuns) TurnEnded(context.Context, claim.Token, shimwire.LauncherT
 	return errTurnEndsUnwired
 }
 
-// Ordered records a run the daemon is about to order, so that the claim's connection is the
-// launcher's from the moment the order goes out.
-func (t *taskwayRuns) Ordered(token claim.Token, run taskway.Run) {
-	if _, runs, _ := t.held(); runs != nil {
-		runs.Ordered(token, run)
+// Ordered writes the run the daemon is about to order, first to the store, which a later daemon
+// reads at its boot, and then to the registry, which this daemon reads now. A run the store does not
+// take is not ordered at all: a launcher would then hold a run that no daemon of a later boot knows.
+func (t *taskwayRuns) Ordered(ctx context.Context, token claim.Token, podUID string, generation uint64, conversation string) error {
+	t.mu.RLock()
+	runs, recorder, now := t.runs, t.recorder, t.now
+	t.mu.RUnlock()
+	if runs == nil || recorder == nil {
+		return fmt.Errorf("record the agent run of %s: this daemon holds no agent runs yet", token)
 	}
+	record := store.TaskwayRun{Claim: token, Generation: generation}
+	if conversation != "" {
+		held, kept, err := recorder.TaskwayRun(ctx, token)
+		if err != nil {
+			return err
+		}
+		if kept && held.Conversation == conversation {
+			record.Session, record.Conversation = held.Session, held.Conversation
+		} else {
+			record.Conversation = conversation
+		}
+	}
+	if err := recorder.RecordTaskwayRun(ctx, record, now()); err != nil {
+		return err
+	}
+	runs.Ordered(token, taskway.Run{Generation: generation, PodUID: podUID})
+	return nil
 }
 
 // Forgot drops a claim that no longer runs this way, so that its connection is its own again.

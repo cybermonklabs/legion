@@ -496,6 +496,9 @@ func (e startRefusal) Unwrap() error {
 }
 
 func (d *launchers) start(ctx context.Context, token claim.Token, session *launcherSession, command shimwire.LauncherStart) error {
+	if err := d.recordAgentRun(ctx, token, session, command); err != nil {
+		return err
+	}
 	answer, _, err := d.requestSession(ctx, session, command, command.ID)
 	if err != nil {
 		return err
@@ -757,6 +760,43 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 	return "", nil
 }
 
+// agentAdapterArgv is the command the launcher speaks ACP to for a Claude Code run: the adapter
+// alone, with no flag of the claude command line. The program's standard output is that connection.
+var agentAdapterArgv = []string{"/usr/local/bin/node",
+	"/opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"}
+
+const (
+	// skillInstaller installs the skills of a run's role type before each start of its program.
+	skillInstaller = "/opt/legion/bin/activate-role"
+	// agentNewTries is how many times in a row the launcher starts the program again after a model
+	// error. It is the run of such turns at which today's way tells a person (providerErrorRunTold
+	// of internal/supervise).
+	agentNewTries = 6
+)
+
+// agentOrder is the order of a run whose program the pod's launcher runs itself. The launcher gets
+// the agent's login, so the start carries no shim: its argv is the adapter with the start script
+// around it, as today's argv carries the agent's own command.
+func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
+	slot := l.slot()
+	order := shimwire.LauncherAgentOrder{
+		Program: l.spec.AgentProgram, Issue: l.spec.Issue, Role: string(l.spec.Role), RoleType: l.spec.RoleType,
+		Directory: l.workspace, Conversation: l.spec.AgentConversation,
+		Executable: claudeCodeBinary(roleStateHome(slot), l.spec.Generation), Model: l.spec.Model,
+		RoleTextFile: systemPromptPath(l.spec.Generation), PluginDirs: []string{claudePluginDir},
+		SkillInstaller: skillInstaller, NewTries: agentNewTries,
+	}
+	if r.mountsProviders() {
+		order.ProviderEnvDir = ProvidersDir
+	}
+	for _, name := range slices.Sorted(maps.Keys(l.claude.servers)) {
+		server := l.claude.servers[name]
+		order.ToolServers = append(order.ToolServers,
+			shimwire.LauncherToolServer{Name: name, Command: server.Command, Args: server.Args, Env: server.Env})
+	}
+	return &order
+}
+
 func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	dir := generationDir(l.spec.Generation)
 	shim := []string{r.tools.Legion, "worker-shim", connectFlag, r.streamURL, "--boot-token-file", dir + "/" + bootTokenKey, "--pod-safety", "--stop-grace", r.terminationGrace.String()}
@@ -810,6 +850,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		files[claudeMCPFile] = l.claude.mcp
 	}
 	agent := l.agentArgv(r.agent)
+	if l.spec.AgentProgram != "" {
+		agent = slices.Clone(agentAdapterArgv)
+	}
 	agentArgv := startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
 		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
 	command := shimwire.LauncherStart{
@@ -817,6 +860,13 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		TaskScope: l.spec.TaskScope,
 		Argv:      append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
 		GitHubCredential: l.gitHubCredential,
+	}
+	if l.spec.AgentProgram != "" {
+		// The launcher runs this program itself and holds its connection: no shim starts it, and
+		// nothing resumes a session of the shim's way.
+		command.Argv = agentArgv
+		command.Agent = agentOrder(l, r)
+		return command
 	}
 	if !l.runsCodex() {
 		command.ResumeFile = l.spec.ResumeSessionFile
@@ -828,6 +878,26 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		command.AgentExecutable = agent[0]
 	}
 	return command
+}
+
+// recordAgentRun holds a start that orders an agent program until the daemon has recorded the run.
+// A launcher that does not name the program never gets such an order: it would not know what to do
+// with it, and the claim would wait for a program that never starts.
+func (d *launchers) recordAgentRun(ctx context.Context, token claim.Token, session *launcherSession, command shimwire.LauncherStart) error {
+	if command.Agent == nil {
+		return nil
+	}
+	if !slices.Contains(session.agentPrograms, command.Agent.Program) {
+		return fmt.Errorf("launcher %s start: its launcher in pod %s runs the programs %v, and not %s",
+			token, session.podUID, session.agentPrograms, command.Agent.Program)
+	}
+	if d.agentRuns == nil {
+		return fmt.Errorf("launcher %s start: this daemon records no run of a %s program", token, command.Agent.Program)
+	}
+	if err := d.agentRuns.Ordered(ctx, token, session.podUID, command.Generation, command.Agent.Conversation); err != nil {
+		return fmt.Errorf("record the agent run of %s in pod %s before its start: %w", token, session.podUID, err)
+	}
+	return nil
 }
 
 func (l launch) checkStartFrame(command shimwire.LauncherStart) error {

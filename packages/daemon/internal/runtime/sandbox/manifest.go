@@ -449,6 +449,7 @@ type claudeInputs struct {
 	session string
 	resume  bool
 	mcp     string
+	servers map[string]claudelaunch.Server
 }
 
 type ompInputs struct {
@@ -535,6 +536,10 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if !spec.PhaseCommits.Known {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
+	if spec.AgentProgram != "" && spec.Role != claim.RoleImplementer {
+		return launch{}, refuse("the %s reads no task of its own from Dispatch, and only the %s runs its program through the launcher: order the %s without an agent program",
+			spec.Role, claim.RoleImplementer, spec.Role)
+	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	where := r.sandboxConfig.Controller()
@@ -577,7 +582,8 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		if err != nil {
 			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
 		}
-		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp)}
+		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp),
+			servers: claudelaunch.MCPServers(claudeBun, claudePluginDir, claudeConfigDir(slot))}
 		if spec.ResumeSessionFile != "" {
 			session, err := claudelaunch.ResumeSession(claudeConfigDir(slot), spec.ResumeSessionFile)
 			if err != nil {

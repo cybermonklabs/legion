@@ -218,6 +218,10 @@ type tellingAgentRuns struct {
 	states []shimwire.LauncherChild
 }
 
+func (r *tellingAgentRuns) Ordered(context.Context, claim.Token, string, uint64, string) error {
+	return nil
+}
+
 func (a *tellingAgentRuns) StartTask(context.Context, claim.Token, shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
 	return shimwire.LauncherStartTaskAnswer{State: shimwire.StartTaskWait}
 }
