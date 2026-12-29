@@ -373,6 +373,8 @@ func TestOneRunsReceiptsReachEveryDestinationAndNoOtherCaller(t *testing.T) {
 		t.Fatalf("a caller that is not the recorder answered %d %s; want 403 %s",
 			stranger.Code, stranger.Body, apicode.DeployReceiptForbidden.Name())
 	}
+	rig.refusal("v2", "another-session", receiptBody(receiptProgram, afterMergeC1, "other-session", applied),
+		http.StatusForbidden, apicode.DeploysOnlyToken)
 	rig.refusal("v2", receiptSession,
 		withReceiptField(receiptBody(receiptProgram, afterMergeC1, "elsewhere", applied), "origin_repository_id", "12345"),
 		http.StatusBadRequest, apicode.DeployReceiptInvalid)

@@ -195,6 +195,11 @@ func TestOrderingAtAPairThatHoldsAReceipt(t *testing.T) {
 		t.Fatalf("an Apply at the incumbent's second answered %s and owes fan-out %t; want same_clock and no debt",
 			tied.Outcome, owesFanOut(tied.Deploy.ID))
 	}
+	inside := post("inside-a-microsecond", 7, applied.Add(time.Minute).Add(500*time.Nanosecond))
+	if inside.Outcome != OrderSameClock || pointerOf(t, ctx, pool, "renderer") != later.Deploy.ID || owesFanOut(inside.Deploy.ID) {
+		t.Fatalf("an Apply 500 ns after the incumbent answered %s, left the pointer at %d and owes fan-out %t; want same_clock, the pointer held and no debt, since PostgreSQL stores both at the same microsecond",
+			inside.Outcome, pointerOf(t, ctx, pool, "renderer"), owesFanOut(inside.Deploy.ID))
+	}
 
 	stamped := routeDeploy("worker", 5)
 	stamped.DeployedAt = applied.Add(time.Hour)

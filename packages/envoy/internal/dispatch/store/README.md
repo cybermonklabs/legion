@@ -103,10 +103,9 @@ Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no ru
 Read its header first, since a down file can delete data for good, and run it only once no process serves a build that uses what it removes.
 
 Eight cases walk those files, one for each eighth of the migration history
-(`TestEveryDownFileOfThe{First,Second,Third,Fourth,Fifth,Sixth,Seventh,Last}EighthOfTheMigrationsRestoresTheSchemaBeforeItsUp` in `down_files_test.go`), each a Bazel target of its own that runs under the 60 s a small test gets.
-One case that walked them all took about 74 s against the 60 s a case gets (`bazel/slow_tests.py`), and the walk grows with every migration.
-A first split into four parts was measured on CI on 29 December 2026: three parts passed and the third, with two ranges of about 36 s each, ran out of its 60 s outer deadline, so the walk now runs 16 ranges over 8 parts.
-`TestTheDownFileWalksTogetherRunEveryDownFile` reads the migrations directory and fails for a down file that no part holds.
+(`TestEveryDownFileOfThe{First,Second,Third,Fourth,Fifth,Sixth,Seventh,Last}EighthOfTheMigrationsRestoresTheSchemaBeforeItsUp` in `down_files_test.go`), each a Bazel target of its own.
+A case gets 60 s (`bazel/slow_tests.py`) and a part's target gets a 60 s outer deadline, of which a wait of `testwait` may use about 25 s, so each part walks two of the 16 ranges and the walk stays within both as the migrations grow.
+`TestTheDownFileWalksTogetherRunEveryDownFile` reads the migrations directory and fails for a down file that no part holds, and `downWalkCases` keeps the case count equal to `downWalkParts`.
 
 **A SQL function runs wherever a trigger calls it, not only for the table in its name.**
 Before you say what a migration that replaces a function costs, search the migrations for the function's callers, up to the triggers and their tables.

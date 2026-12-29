@@ -13,7 +13,7 @@ var routePostV1Deploys = declareRoute(routeDecl{
 	Pattern: "/api/v1/deploys",
 	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightOpenOnly,
-	Description: "Record a program's deployed build {repo, program, commit, deployed_at?, url?, generation?, image_digest?, config_fingerprint?}; 201 carries the new deploy and its credential-resolved writer, 200 the unchanged current build, or the stored deploy of a generation named again, 400 DEPLOY_INPUT or DEPLOY_COMMIT_UNKNOWN, 409 DEPLOY_NOT_NEWEST. A deploy that names a generation (1 or more) is keyed by its program and its generation: a new generation is a new deploy whatever its commit, and one below the program's newest, or deployed before the program's current deploy, is 409. image_digest is sha256: and 64 lowercase hexadecimal characters, config_fingerprint 1 to 128 characters. A project-scoped credential cannot write a deployment-wide fact." +
+	Description: "Record a program's deployed build {repo, program, commit, deployed_at?, url?, generation?, image_digest?, config_fingerprint?, apply_receipt?}; 201 carries the new deploy and its credential-resolved writer, 200 the unchanged current build, or the stored deploy of a generation named again, 400 DEPLOY_INPUT, DEPLOY_COMMIT_UNKNOWN or DEPLOY_RECEIPT_INVALID, 403 DEPLOY_RECEIPT_FORBIDDEN, 409 DEPLOY_NOT_NEWEST, DEPLOY_RECEIPT_CONFLICT or DEPLOY_RECEIPTS_NOT_ADMITTED. A deploy that names a generation (1 or more) is keyed by its program and its generation: a new generation is a new deploy whatever its commit, and one below the program's newest, or deployed before the program's current deploy, is 409. image_digest is sha256: and 64 lowercase hexadecimal characters, config_fingerprint 1 to 128 characters. A project-scoped credential cannot write a deployment-wide fact." +
 		"\n\n" +
 		"Use dispatch deploy or send {repo, program, commit, deployed_at?, url?, generation?, image_digest?, " +
 		"config_fingerprint?} directly to this route. generation is an integer of 1 or more; each of the three is " +
@@ -39,6 +39,18 @@ var routePostV1Deploys = declareRoute(routeDecl{
 		"precedes the program's current deploy gives 409 DEPLOY_NOT_NEWEST too, and any other generation records a " +
 		"new deploy whatever its commit, so a roll of the same build with a new config opens a new observation " +
 		"window. The record takes the advisory lock of its repository and program and no issue-owner lock.\n\n" +
+		"apply_receipt records the Apply a verifier proved: origin_repository_id, run_id and run_attempt of the " +
+		"workflow run, each a positive decimal number as a string, record_key, 1 to 64 lowercase letters, digits " +
+		"or hyphens, and archive_digest, sha256: and 64 lowercase hexadecimal characters. With it, this " +
+		"repository and program's configured recorder is the only writer (403 DEPLOY_RECEIPT_FORBIDDEN), " +
+		"deployed_at is required and is the Apply's completion, and no generation is taken (400 " +
+		"DEPLOY_RECEIPT_INVALID). The same receipt with the same facts answers 200 the stored row, and with " +
+		"other facts 409 DEPLOY_RECEIPT_CONFLICT. Before the deployment admits receipts, a post carrying " +
+		"apply_receipt is 409 DEPLOY_RECEIPTS_NOT_ADMITTED.\n\n" +
+		"Once the pair holds a receipt, 201 says the row is stored, not that it is current. order_outcome on the " +
+		"answered deploy says which: current where the Apply completed after the current build's, superseded " +
+		"where it completed earlier, same_clock where the two completed in the same microsecond, and " +
+		"order_unresolved where no proved completion orders the two. Only current moves the current build.\n\n" +
 		"The delivery timeline records program delivery after the configured production job succeeds, from the " +
 		"intake and the reconcile, under that same lock. The workflow run's conclusion alone does not establish job " +
 		"success.\n\n" +

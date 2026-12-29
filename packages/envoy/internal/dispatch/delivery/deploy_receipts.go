@@ -233,14 +233,15 @@ func receiptIncumbent(ctx context.Context, tx pgx.Tx, repo, program string) (dis
 }
 
 func receiptOutcome(incumbent displaymodel.Deploy, backed bool, completed time.Time) OrderOutcome {
+	stored := completed.Truncate(time.Microsecond)
 	switch {
 	case incumbent.ID == 0:
 		return OrderCurrent
-	case completed.After(incumbent.DeployedAt):
+	case stored.After(incumbent.DeployedAt):
 		return OrderCurrent
 	case !backed:
 		return OrderUnresolved
-	case completed.Equal(incumbent.DeployedAt):
+	case stored.Equal(incumbent.DeployedAt):
 		return OrderSameClock
 	}
 	return OrderSuperseded
