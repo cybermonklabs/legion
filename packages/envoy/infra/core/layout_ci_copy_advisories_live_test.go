@@ -123,6 +123,7 @@ func TestTheWebhookListenerHostSeesTheCICopyStreamsAdvisories(t *testing.T) {
 				require.Zero(t, dropped, "%s dropped delete advisories", observer.name)
 			}
 			require.Equal(t, [2]int64{ciCopyLifecycles, ciCopyLifecycles}, ciCopyAdvisoryCounts(t, r.s.srv, holder, ciCopyCreatedAdvisory, observers, ordinaryID))
+			require.NoError(t, ctx.Err(), "advisory observation deadline")
 			matched := 0
 			for i, lifecycle := range lifecycles {
 				from, to := lifecycle.deletes[0], lifecycle.deletes[1]
@@ -254,8 +255,8 @@ collect:
 				record(from, <-observer.deletes)
 			}
 		}
-		require.NoError(t, ctx.Err(), "advisory observation deadline")
 		want := routed()
+		require.NoError(t, ctx.Err(), "advisory observation deadline")
 		for from := range observers {
 			require.GreaterOrEqual(t, want[from], collected[from], "%s delete subscription count", observers[from].name)
 		}
