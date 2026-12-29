@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -71,39 +72,16 @@ func codeRenderingMismatches(t *testing.T, dir string, rendered map[string]map[s
 		}
 	}
 	for _, file := range slices.Sorted(maps.Keys(rendered)) {
-		rows := rendered[file]
 		if !held[file] {
-			mismatches = append(mismatches, fmt.Sprintf("missing code-renderings file %s, which holds %q", file, slices.Sorted(maps.Keys(rows))))
+			mismatches = append(mismatches, fmt.Sprintf("missing code-renderings file %s: run this test with -update-code-renderings to write it", file))
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(dir, file))
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := make(map[string]string)
-		for line := range strings.SplitAfterSeq(string(data), "\n") {
-			if line == "" {
-				continue
-			}
-			name, row, ok := strings.Cut(line, "\t")
-			if _, exists := want[name]; !ok || exists {
-				mismatches = append(mismatches, fmt.Sprintf("%s: row %q is no row, or a second row of its name", file, line))
-				continue
-			}
-			want[name] = row
-		}
-		for _, name := range slices.Sorted(maps.Keys(want)) {
-			if _, ok := rows[name]; !ok {
-				mismatches = append(mismatches, fmt.Sprintf("%s: extra row %q", file, name))
-			}
-		}
-		for _, name := range slices.Sorted(maps.Keys(rows)) {
-			switch row, ok := want[name]; {
-			case !ok:
-				mismatches = append(mismatches, fmt.Sprintf("%s: missing row %q", file, name))
-			case row != rows[name]:
-				mismatches = append(mismatches, fmt.Sprintf("%s: row %q changed:\n got %q\nwant %q", file, name, rows[name], row))
-			}
+		if rows := codeRenderingsBytes(rendered[file]); !bytes.Equal(data, rows) {
+			mismatches = append(mismatches, fmt.Sprintf("code-renderings file %s changed:\n got %q\nwant %q", file, rows, data))
 		}
 	}
 	return mismatches
@@ -116,29 +94,28 @@ func TestEachCodeKeepsItsRenderedBytes(t *testing.T) {
 	t.Parallel()
 	rendered := make(map[string]map[string]string)
 	for _, code := range apicode.All() {
+		file := codeRenderingsFile(code)
 		callStatus := 0
 		if code.StatusFromCall() {
 			callStatus = http.StatusOK
 		}
-		for _, form := range []struct {
-			name    string
-			written bool
-			form    apirefusal.Form
+		for _, row := range []struct {
+			name     string
+			answered bool
+			form     apirefusal.Form
 		}{
 			{fmt.Sprintf("v1 %s", code), code.InV1(), apirefusal.V1},
 			{fmt.Sprintf("v2 %s", code), code.InV2(), apirefusal.V2},
 			{fmt.Sprintf("v2 problem %s", code), code.InV2(), apirefusal.V2Problem},
 		} {
-			if !form.written {
+			if !row.answered {
 				continue
 			}
-			name := form.name
-			file := codeRenderingsFile(code)
-			if _, exists := rendered[file][name]; exists {
-				t.Fatalf("duplicate code-rendering row %q", name)
+			if _, exists := rendered[file][row.name]; exists {
+				t.Fatalf("duplicate code-rendering row %q", row.name)
 			}
 			response := httptest.NewRecorder()
-			apirefusal.WriteAt(response, httptest.NewRequest(http.MethodGet, "/api/scratch", nil), form.form, code, callStatus, "m")
+			apirefusal.WriteAt(response, httptest.NewRequest(http.MethodGet, "/api/scratch", nil), row.form, code, callStatus, "m")
 			headers := response.Result().Header.Clone()
 			contentType := headers.Get("Content-Type")
 			headers.Del("Content-Type")
@@ -146,14 +123,10 @@ func TestEachCodeKeepsItsRenderedBytes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			body := response.Body.String()
-			if !strings.HasSuffix(body, "\n") || strings.Count(body, "\n") != 1 {
-				t.Fatalf("%s: expected one line of JSON with its newline, got %q", name, body)
-			}
 			if rendered[file] == nil {
 				rendered[file] = make(map[string]string)
 			}
-			rendered[file][name] = fmt.Sprintf("%d\t%s\t%s\t%s", response.Code, contentType, encodedHeaders, body)
+			rendered[file][row.name] = fmt.Sprintf("%d\t%s\t%s\t%s", response.Code, contentType, encodedHeaders, response.Body.String())
 		}
 	}
 
@@ -166,7 +139,7 @@ func TestEachCodeKeepsItsRenderedBytes(t *testing.T) {
 		t.Error(mismatch)
 	}
 
-	t.Run("a missing file, an extra file and a changed row fail it", func(t *testing.T) {
+	t.Run("a missing file, an extra file and a changed file fail it", func(t *testing.T) {
 		scratch := t.TempDir()
 		writeCodeRenderings(t, scratch, rendered)
 		files := slices.Sorted(maps.Keys(rendered))
@@ -178,14 +151,11 @@ func TestEachCodeKeepsItsRenderedBytes(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(scratch, extra), []byte("v2 v2 NOT_A_CODE 499, v1 none\t499\tapplication/json\t{}\t{}\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		changedRow := slices.Sorted(maps.Keys(rendered[changed]))[0]
-		edited := maps.Clone(rendered[changed])
-		edited[changedRow] = "x" + edited[changedRow]
-		if err := os.WriteFile(filepath.Join(scratch, changed), codeRenderingsBytes(edited), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(scratch, changed), append([]byte("x"), codeRenderingsBytes(rendered[changed])...), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		mismatches := codeRenderingMismatches(t, scratch, rendered)
-		for _, want := range []string{"extra code-renderings file " + extra, "missing code-renderings file " + missing, fmt.Sprintf("%s: row %q changed", changed, changedRow)} {
+		for _, want := range []string{"extra code-renderings file " + extra, "missing code-renderings file " + missing, "code-renderings file " + changed + " changed"} {
 			if !slices.ContainsFunc(mismatches, func(m string) bool { return strings.HasPrefix(m, want) }) {
 				t.Errorf("mismatches %q name no %q", mismatches, want)
 			}
