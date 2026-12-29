@@ -2,11 +2,13 @@ package delivery
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -117,5 +119,77 @@ func TestAChangeAnotherWriterHoldsIsLeftForALaterPrune(t *testing.T) {
 			reconcile := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
 			requirePruneSkipsAHeldRow(t, ctx, pool, "delivery_changes", `ref = 'held'`, tc.prune(pool, reconcile))
 		})
+	}
+}
+
+func TestAChecksRowAnotherWriterHoldsIsLeftForALaterWindowPass(t *testing.T) {
+	t.Parallel()
+	for _, table := range []string{"pull_request_window_checks", "pull_request_event_window_checks"} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			if _, err := r.pool.Exec(ctx, `insert into `+table+` (repo, number, head_sha, settlement, failed_checks, updated_at)
+				values ('acme/widgets', 98, 'head-98', '{}', '{}', now() - interval '30 days'),
+					('acme/widgets', 99, 'head-99', '{}', '{}', now() - interval '30 days')`); err != nil {
+				t.Fatalf("seed %s: %v", table, err)
+			}
+			requirePruneSkipsAHeldRow(t, ctx, r.pool, `(select * from `+table+` where number in (98, 99)) aged`, `number = 98`, r.Pass)
+		})
+	}
+}
+
+func TestAMergedHeadsRunsAreWrittenInKeyOrder(t *testing.T) {
+	t.Parallel()
+	const number = 146
+	pool, ctx := deliveryTestPool(t)
+	head := sha("e")
+	storeMarksHead(t, ctx, pool, deliveryRepo, number, head, "merged", "")
+	keys := []string{"check-a", "check-b", "check-c", "check-d", "check-e", "check-f", "check-g", "check-h"}
+	record := func(answered cistore.Check) cistore.State {
+		answered.URL, answered.Status, answered.AppID = "https://github.com/acme/widgets/runs/1", "completed", keptAppID
+		checks := make(map[string]cistore.Check, len(keys))
+		for _, key := range keys {
+			answered.Name = key
+			checks[key] = answered
+		}
+		return cistore.State{Checks: checks}
+	}
+	passed := record(cistore.Check{CheckRunID: 100, Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
+	failed := record(cistore.Check{CheckRunID: 200, Conclusion: "failure", ObservedAt: "2026-12-01T10:00:00Z"})
+	if err := RecordMergedHeadCI(ctx, pool, deliveryRepo, number, head, passed, mergedHeadSourceMerge); err != nil {
+		t.Fatalf("keep the head's first runs: %v", err)
+	}
+
+	const middle = 4
+	const row = `select 1 from ci_merged_head_runs where head_sha = $1 and check_key = $2`
+	holder := holdOneRow(t, ctx, pool, row, head, keys[middle])
+	one, pid := oneConnectionPool(t, pool)
+	done := make(chan error, 1)
+	go func() {
+		done <- RecordMergedHeadCI(ctx, one, deliveryRepo, number, head, failed, mergedHeadSourceSettlement)
+	}()
+	if err, ended := storetest.WaitForQueuedBehind(t, holder, pid, done); ended {
+		t.Fatalf("the later runs were kept (%v) while %s was held", err, keys[middle])
+	}
+	var locked []string
+	for _, key := range keys {
+		if rowLockedByAnother(t, ctx, pool, row, head, key) {
+			locked = append(locked, key)
+		}
+	}
+	if want := keys[:middle+1]; !slices.Equal(locked, want) {
+		t.Errorf("waiting at %s, the write and its holder lock %v, want %v: the rows are not taken in key order", keys[middle], locked, want)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release %s: %v", keys[middle], err)
+	}
+	if err := testwait.Receive(t, "the later runs to be kept", done); err != nil {
+		t.Fatalf("keep the head's later runs: %v", err)
+	}
+	for key, run := range keptRuns(t, ctx, pool, head) {
+		if run.conclusion != "failure" || run.source != mergedHeadSourceSettlement {
+			t.Errorf("%s is kept as %+v, want the settlement's failure", key, run)
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 )
 
 func (s *server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
@@ -19,23 +20,26 @@ func (s *server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.readyPool(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	viewer, err := s.viewerAt(r.Context(), caller)
+	ctx, tx, viewer, err := s.beginItemRead(withRequestViewer(r.Context(), caller))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	groups, err := s.deps.MergeBot.DayGroups(r.Context(), repo, day)
+	defer tx.Rollback(ctx)
+	groups, err := mergebotstore.NewReader(tx).DayGroups(ctx, repo, day)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	answer := mergeBotGroupsV2{Groups: make([]mergeBotGroupV2, len(groups))}
+	var texts []*string
 	for k, group := range groups {
 		answer.Groups[k] = mergeBotGroupV2Of(group, viewer)
+		texts = append(texts, mergeBotGroupText(&answer.Groups[k])...)
+	}
+	if err := s.projectRelationshipText(ctx, tx, texts...); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }

@@ -17,3 +17,8 @@ const OwnerReadsGitHubFactSettings OwnerRule = "read whether stored CI answers a
 // OwnerReadsGitHubFactIntegrity returns bounded lane state and check-gap booleans, not CI content.
 // Completeness cannot be established from request-filtered server repair records.
 const OwnerReadsGitHubFactIntegrity OwnerRule = "read complete integrity metadata for stored GitHub checks"
+
+// OwnerReadsMergeBatches reads the batches and the queue reads of the merge bot. One such row lists many pull requests,
+// and one pull request stands in thousands of rows, so the rows store no keys and no request may read them. The read
+// gives the caller the rows whose every pull request it may read (PullRequestSight), and no trace of another row.
+const OwnerReadsMergeBatches OwnerRule = "read the merge batches whose every pull request the caller may read"

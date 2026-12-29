@@ -144,6 +144,7 @@ type runtimeScenario struct {
 	CIRuns                    map[int][]runtimeCIRun
 	Overflowed                []int
 	NoRecordRow               []int
+	Server                    *previousBuild // the build that serves, in place of this tree's
 }
 type mergeBotRuntime struct {
 	t                                                                *testing.T
@@ -462,7 +463,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	var declaredServer bool
 	h.binary, declaredServer = runtimeDeclaredBinary(t, runtimeBuildsEnv, server)
 	var commit string
-	if declaredServer {
+	if older := scenario.Server; older != nil {
+		h.binary, commit = older.path("envoy-dispatch"), older.commit
+	} else if declaredServer {
 		dir := filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(os.Getenv(runtimeBuildsEnv)))
 		stamp, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
 		if err != nil {
@@ -475,7 +478,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	} else {
 		commit = h.origin.Git(t, runtimeSource(t), "rev-parse", "HEAD")
 	}
-	if !declaredServer || *mergeBotRuntimeControl != "" {
+	if scenario.Server == nil && (!declaredServer || *mergeBotRuntimeControl != "") {
 		command := cmdtest.StampedCommand("envoy-dispatch-merge-bot-runtime", commit, serverTag)
 		command.Flags = append(command.Flags, h.overlayFlags("server")...)
 		h.binary = cmdtest.BuildCommand(t, command)
@@ -612,7 +615,11 @@ func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 			break
 		}
 	}
-	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
+	pull := map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}
+	if p.Merged {
+		maps.Copy(pull, map[string]any{"state": "closed", "merged": true, "merged_at": p.MergedAt, "merge_commit_sha": p.MergeCommit, "updated_at": p.MergedAt})
+	}
+	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": pull})
 }
 
 func (h *mergeBotRuntime) headRef(number int) string {

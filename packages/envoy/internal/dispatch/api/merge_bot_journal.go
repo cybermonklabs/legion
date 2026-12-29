@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 )
 
 type mergeBotJournalReads interface {
@@ -54,6 +55,10 @@ func mergeBotRefusedKindSentence() string {
 }
 
 func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
 	if s.deps.MergeBot == nil {
 		writeError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return
@@ -62,24 +67,54 @@ func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	merges, err := s.deps.MergeBot.DayMergeJournal(r.Context(), repo, day)
+	ctx, tx, viewer, err := s.beginItemRead(withRequestViewer(r.Context(), caller))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer := mergeBotJournalV2{Entries: make([]mergeBotJournalEntryV2, len(merges))}
-	for i, a := range merges {
+	defer tx.Rollback(ctx)
+	merges, err := mergebotstore.NewReader(tx).DayMergeJournal(ctx, repo, day)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var numbers []int
+	for _, merge := range merges {
+		for _, layer := range merge.Layers {
+			numbers = append(numbers, layer.Number)
+		}
+	}
+	visible, err := s.readMergeBotVisibility(ctx, tx, viewer, repo, numbers)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	answer := mergeBotJournalV2{Entries: make([]mergeBotJournalEntryV2, 0, len(merges))}
+	for _, a := range merges {
 		staging := ""
 		if a.Staging != uuid.Nil {
 			staging = a.Staging.String()
 		}
-		layers := make([]mergeBotJournalLayerV2, len(a.Layers))
-		for j, l := range a.Layers {
-			layers[j] = mergeBotJournalLayerV2{Number: l.Number, Head: l.Head, Commit: l.Commit, LandedAt: mergeBotTime(l.LandedAt)}
+		layers := make([]mergeBotJournalLayerV2, 0, len(a.Layers))
+		for _, l := range a.Layers {
+			if visible.sees(l.Number) {
+				layers = append(layers, mergeBotJournalLayerV2{Number: l.Number, Head: l.Head, Commit: l.Commit, LandedAt: mergeBotTime(l.LandedAt)})
+			}
 		}
-		answer.Entries[i] = mergeBotJournalEntryV2{ID: a.ID, Staging: staging, Action: a.Action, MainBefore: a.Main, Layers: layers,
+		if len(layers) != len(a.Layers) {
+			a.Refused = ""
+		}
+		answer.Entries = append(answer.Entries, mergeBotJournalEntryV2{ID: a.ID, Staging: staging, Action: a.Action, MainBefore: a.Main, Layers: layers,
 			RefusedKind: a.RefusedKind, RefusedReason: a.Refused, IntendedAt: a.IntendedAt.UTC(), PostedAt: mergeBotTime(a.PostedAt),
-			ConfirmedAt: mergeBotTime(a.ConfirmedAt), RefusedAt: mergeBotTime(a.RefusedAt), FailurePostedAt: mergeBotTime(a.FailurePostedAt)}
+			ConfirmedAt: mergeBotTime(a.ConfirmedAt), RefusedAt: mergeBotTime(a.RefusedAt), FailurePostedAt: mergeBotTime(a.FailurePostedAt)})
+	}
+	texts := make([]*string, 0, len(answer.Entries))
+	for i := range answer.Entries {
+		texts = append(texts, &answer.Entries[i].RefusedReason)
+	}
+	if err := s.projectRelationshipText(ctx, tx, texts...); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }

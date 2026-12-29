@@ -12,7 +12,7 @@ import (
 // DayTreeChecks answers checks intended on the UTC day, including unfinished rows.
 func (s *Store) DayTreeChecks(ctx context.Context, repo string, day time.Time) ([]mergebot.TreeCheck, error) {
 	start, end := dayBounds(day)
-	rows, err := s.pool.Query(ctx, `select repo,id,kind,head_sha,head_ref,base_sha,members,
+	rows, err := s.q.Query(ctx, `select repo,id,kind,head_sha,head_ref,base_sha,members,
   coalesce(verdict,''),coalesce(staging,'00000000-0000-0000-0000-000000000000'::uuid),state,
   coalesce(check_run,0),coalesce(ci_run,0),ci_sends,coalesce(conclusion,''),intended_at,sending_at
   from merge_bot_tree_checks where repo=$1 and intended_at >= $2 and intended_at < $3
@@ -65,7 +65,7 @@ func (s *Store) DayEndedStagingLeft(ctx context.Context, repo string, day time.T
 // falls on the day.
 func (s *Store) stagingLeft(ctx context.Context, at, repo string, day time.Time) ([]mergebot.StagingLeftTold, error) {
 	start, end := dayBounds(day)
-	rows, err := s.pool.Query(ctx, `select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.named_pull_requests,
+	rows, err := s.q.Query(ctx, `select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.named_pull_requests,
   t.told_at is not null,coalesce(t.comment_id,'')
   from merge_bot_stagings s join merge_bot_staging_left l on l.repo=s.repo and l.staging=s.id
   left join merge_bot_tells t on t.repo=l.repo and t.staging=l.staging and t.number=l.number and t.head=l.head

@@ -273,8 +273,9 @@ Both help forms accept `-h` and exit successfully without reading an API.
   not themselves judged; the summary counts omissions without a bounding group.
   Redacted checks and unreadable heads, pass times or base histories are UNKNOWN.
   A wrong row takes precedence over UNKNOWN in the exit
-  status. Use a Dispatch token that can see every project: a narrower token
-  redacts checks and cannot give a clean result.
+  status. Use a Dispatch token that sees every project. Dispatch leaves out a group
+  that lists a pull request the token may not read, and its answer does not say so.
+  With a narrower token the check can therefore pass on the groups that are left.
 - `goal` checks R10 over `--days` days (7) from `--from`, the cutover's time in RFC 3339
   (`2026-12-09T05:00:00Z`): the windows start at that time, not at a day boundary. A pull
   request is ready when the latest recorded group lists it as a member, leaves it out
@@ -302,8 +303,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   before the groups read answered ranks takes the rank of the pull request's earliest record that
   has one, and the report counts those. A rank not read, redacted, never recorded, or with an issue
   and no `ranked` (the ordering inputs `mergewindow.CompareRank` reads, which the groups and staging
-  reads answer) gives UNKNOWN, so use a Dispatch token that sees every project. A wait runs from the
-  first ready time to GitHub's `merged_at`, or to the window's end. The check fails when the
+  reads answer) gives UNKNOWN. Use a Dispatch token that sees every project: Dispatch leaves out a
+  group or a staging that lists a pull request the token may not read, and its answer does not say
+  so. With a narrower token the check can therefore pass without it. A wait runs from the first
+  ready time to GitHub's `merged_at`, or to the window's end. The check fails when the
   top-ranked 10% (rounded up, by
   `mergewindow.CompareRank`) wait over 2 hours at the median; when, at any hourly reading, the
   oldest of them ready and not merged has waited over 4 hours; when merges a day fall below the
