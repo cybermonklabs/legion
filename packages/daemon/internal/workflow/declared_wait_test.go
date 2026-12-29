@@ -379,6 +379,8 @@ func TestAdmissionReadsTheRetroPhaseOnlyWhenTheMergeWaitNoLongerStands(t *testin
 	t.Parallel()
 	rig, root := retroAtTheMerge(t)
 	records := rig.engine.store
+	seedRunAt(t, rig.pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceMerge},
+		agentClaim(t, root.Key, "merger"), record.RunEntry{Entry: 1, Task: "merge", Given: "merge"}, stepClock, true)
 	var runs []record.Run
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		var err error
@@ -394,6 +396,7 @@ func TestAdmissionReadsTheRetroPhaseOnlyWhenTheMergeWaitNoLongerStands(t *testin
 		seedOpenRunWait(t, rig.pool, run, id, id)
 	}
 	retro := runs[1]
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: root.Key, Role: retro.Role, Claim: retro.Claim})
 	blocked := runWaitOf(t, rig.pool, retro.Ref).Wait
 	blocked.Blockers = []string{firstBlocker}
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {

@@ -23,6 +23,7 @@ A failure on the schemas says nothing about the rows, because that test compares
 A failure that names no pair clears no pair: a third migration, or a later write to a differing table, can keep the replay of a guilty pair from reproducing the whole set's difference.
 The replay of a pair can show a clock difference in a column that a later migration drops or rewrites, because the test reads each column of a table that the finished databases hold as it reads it there.
 Keep the sequence number of a graph fact in the comparison unless its predicate's history holds only schema values with no source event: a finding's sequence number orders it within its lens.
+`baseline prove` compares graph facts by the same rule, `dbcompare.GraphFactPosition`: an insert that selects its facts with no `order by` numbers them in the order in which it reads the rows, and an upgraded database can hold the same rows in another order than a new one.
 
 The digests in `testdata/older_migration_bodies.txt` are `migrationBodyChecksum` of each file that `testdata/older_migrations.txt` lists, at commit `8e961beb11c11a026ebb7451afc514909a70033c`; never refresh one to make a changed migration pass.
 
@@ -287,6 +288,11 @@ Under a cut the pool refuses each connection that it hands out and each copy, be
 The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send through the shared pool's decorators.
 
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) gives the compatibility rules for the other shared surfaces.
+
+**A migration that adds a table, a partition or a view states its class.**
+Dispatch will let a person make a project private, and a table without a class gets no rule that hides the project's rows.
+So the same pull request adds the table's line to `table_classes.txt`, whose head lists the classes, and a migration that drops a table takes its line out; `TestEveryTableStatesItsClass` compares the file with the schema.
+If you do not know the class, write `open`: the test passes, and a comment on #14294 tells those who decide it.
 
 **A migration that adds a column or a table grants the read role the columns it may read.**
 The read role `dispatch_reader` reads by column, and only the columns a migration grants it by name (`20261224052013_dispatch_reader_columns`); a deployment makes its operators' read-only login a member.

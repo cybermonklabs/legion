@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const webhookApp = "901"
@@ -116,11 +117,11 @@ func TestAStatusTheStoreCannotWriteIsAnsweredByItsError(t *testing.T) {
 	})
 	t.Run("a record past its bounds", func(t *testing.T) {
 		logged := captureLog(t)
-		refused := fmt.Errorf("publish: %w: a record would be past its bound", bus.ErrTooLarge)
+		refused := fmt.Errorf("%w: %w: a record would be past its bound", contracts.ErrCIRecordBound, bus.ErrTooLarge)
 		recorder := &mockRecorder{statusRecords: []cistore.HeldRecord{{Decision: cistore.DecisionNew, Changed: true}}, statusErr: refused}
 		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(webhookApp))
 		response, lines := postStatus(t, handler, logged, body, appDelivery(webhookApp))
-		if failures := linesStarting(lines, "github ci status record "); response.Code != http.StatusOK || len(failures) != 1 {
+		if failures := linesStarting(lines, "github ci status record refused: "); response.Code != http.StatusOK || len(failures) != 1 {
 			t.Fatalf("status=%d failure lines=%q, want 200 and one `github ci status record` refusal line", response.Code, failures)
 		}
 		want := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", "status-gate", webhookApp, "ci-recorded", 1)
