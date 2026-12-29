@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "answer": {
+      "$ref": "#/components/schemas/IssueTreeAnswer"
+    },
     "attributes": {
       "additionalProperties": {
         "type": "string"
@@ -61,6 +64,9 @@
         "string"
       ]
     },
+    "on": {
+      "$ref": "#/components/schemas/IssueTreeOn"
+    },
     "parent": {
       "anyOf": [
         {
@@ -95,8 +101,18 @@
         "string"
       ]
     },
+    "rejected_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "rejected_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
     "replies_to_block": {
       "$ref": "#/components/schemas/IssueTreeEnd"
+    },
+    "revision": {
+      "type": "string"
     },
     "role": {
       "enum": [
@@ -106,13 +122,22 @@
       ],
       "type": "string"
     },
+    "serves": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "state": {
       "enum": [
         "live",
         "gone",
         "proposed",
         "settled",
-        "overtaken"
+        "overtaken",
+        "rejected",
+        "withdrawn",
+        "deleted"
       ],
       "type": "string"
     },
@@ -135,12 +160,22 @@
       ],
       "type": "object"
     },
+    "under": {
+      "type": "string"
+    },
     "visibility": {
       "enum": [
         "project",
         "author"
       ],
       "type": "string"
+    },
+    "withdrawn_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "withdrawn_by": {
+      "$ref": "#/components/schemas/Actor"
     }
   },
   "required": [
