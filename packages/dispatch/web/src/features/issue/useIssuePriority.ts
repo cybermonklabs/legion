@@ -20,6 +20,7 @@ export function useIssuePriority(issueKey: string, host: PriorityView): IssuePri
           ...pickLook({ field: "priority", issueKey, value: own }).fields,
         });
   return {
+    discard: write.discard,
     failed: write.failed,
     pending: write.pending,
     retry: write.retry,

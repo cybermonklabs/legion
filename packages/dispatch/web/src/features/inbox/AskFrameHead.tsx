@@ -15,7 +15,7 @@ import {
   MoreIcon,
 } from "../../components/design-controls";
 import { firstFocusableIn } from "../../components/focus-place";
-import { armHeldClick, heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { armHeldClick, useHeldThroughAnswer } from "../../components/held-press";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
 import { UrgencyHeadWord } from "../../components/list/urgency";
@@ -42,12 +42,14 @@ import {
 } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { AskAssignWritesContext, useAskAssign } from "./AssignToMe";
 import { approvalAnswer } from "./ask-approval-answer";
 import { isDecisionAsk } from "./ask-decision";
 import type { AskOrdinal, OwnedAsk } from "./ask-name";
 import { useInboxWrites } from "./ask-writes";
 import { DismissControl } from "./DismissControl";
+import { useHeadNote } from "./head-note";
 import { MarkCheckbox } from "./MarkCheckbox";
 import { PaneItemHead, usePaneItemHead } from "./pane-item-nav";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -283,13 +285,18 @@ function HeadAssign({
   const refusalHost = useContext(RefusalHost);
   if (!unassigned && !write.pending && !write.failed) return null;
   const inHostRow = refusalHost !== null;
-  const note = !write.failed ? null : (
-    <QueryError
-      message={write.error ?? `Could not assign ${issueKey} to you.`}
-      oneLine={inHostRow}
+  const message = write.error ?? `Could not assign ${issueKey} to you.`;
+  const note = !write.failed ? null : inHostRow && write.discard !== undefined ? (
+    <KeptWriteNotice
+      alert
+      message={message}
+      oneLine
+      onDiscard={write.discard}
       onRetry={write.retry}
       retrying={held}
     />
+  ) : (
+    <QueryError message={message} onRetry={write.retry} retrying={held} />
   );
   return (
     <span className="relative inline-flex shrink-0 items-center xl:any-pointer-coarse:min-h-11">
@@ -607,6 +614,7 @@ export function AskFrameHead({
   const issue = useQuery({ ...issueQuery(issueKey ?? undefined), enabled: needsIssue }).data;
   const issueTitle = head.issue?.title ?? row.issue?.title ?? issue?.title;
   const issueStatus = rowStatus ?? issue?.status;
+  const issueClosed = issue === undefined ? issueStatus === "done" : issue.closed_at !== null;
   const facts = head.priority ?? (hasRowPriority ? row : issue);
   const priority = issueKey === null || facts === undefined ? undefined : issuePriority(facts);
   const kind = askKind(ask);
@@ -724,6 +732,7 @@ export function AskFrameHead({
     state,
     word,
   ]);
+  useHeadNote(frame, refusalHost);
 
   const issuePart = showIssue ? (
     <span className="flex min-w-0 items-center gap-2" data-ask-head-issue="">
@@ -774,6 +783,7 @@ export function AskFrameHead({
             <PriorityControl
               chevron={state === "open"}
               compact
+              disabled={issueClosed}
               issueKey={issueKey}
               priority={priority}
               variant="design"
@@ -865,8 +875,8 @@ export function AskFrameHead({
   );
   const refusalPart = (
     <span
-      // biome-ignore lint/plugin/literal-style: the head's lasting notes take their own line under the head's words, at their right edge and sized to their own words, so they cover no question, no answer control and no open menu
-      className={`${inPaneHead ? "col-span-full " : ""}mt-1 ml-auto block w-max max-w-full rounded-md border p-2 empty:hidden ${pageHairBorder} ${pagePaperBg}`}
+      // biome-ignore lint/plugin/literal-style: the head's lasting notes lie over the head band's issue line (useHeadNote places them), never below it and never in flow, so nothing moves and they cover no question and no answer control; z-20 keeps them over the head's words and under main's page menus (pageMenu, z-30), so the open More menu paints over them and takes the presses
+      className={`absolute z-20 flex flex-col overflow-y-auto rounded-md border px-2 *:my-auto empty:hidden ${pageHairBorder} ${pagePaperBg}`}
       data-ask-head-refusal=""
       ref={setRefusalHost}
     />
@@ -899,8 +909,8 @@ export function AskFrameHead({
         {controlsPart}
         {kindPart}
         {reads}
+        {refusalPart}
       </div>
-      {refusalPart}
     </div>
   );
 }
