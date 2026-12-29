@@ -49,11 +49,15 @@ const rulesGoPlaceholderBuildID = "00000000000000000000/00000000000000000000/000
 const (
 	elfGoBuildIDSection = ".note.go.buildid"
 	elfGoBuildIDTag     = 4
+	elfGNUBuildIDTag    = 3
 	elfNotesLimit       = 4096
 	elfHeadersWindow    = 32 * 1024
 )
 
-var elfGoNoteName = []byte("Go\x00\x00")
+var (
+	elfGoNoteName  = []byte("Go\x00\x00")
+	elfGNUNoteName = []byte("GNU\x00")
+)
 
 func contentBuildID(exePath string) (string, bool, error) {
 	exe, err := os.Open(exePath)
@@ -127,6 +131,9 @@ func segmentGoBuildID(exe *os.File) (string, bool) {
 			if isGoBuildIDNote(order, notes) {
 				return wellFormedGoBuildID(order, notes)
 			}
+			if gnuNoteDescriptorWraps(order, notes) {
+				return "", false
+			}
 			size := uint64(12 + (order.Uint32(notes[0:4])+3)&^3 + (order.Uint32(notes[4:8])+3)&^3)
 			if filesz <= size {
 				break
@@ -139,7 +146,7 @@ func segmentGoBuildID(exe *os.File) (string, bool) {
 				}
 				size, at = size+aligned-at, aligned
 			}
-			if size == 0 || size >= filesz {
+			if size == 0 || size > filesz {
 				return "", false
 			}
 			filesz, notes = filesz-size, notes[size:]
@@ -172,6 +179,13 @@ func isGoBuildIDNote(order binary.ByteOrder, note []byte) bool {
 		16+order.Uint32(note[4:8]) <= uint32(len(note)) &&
 		order.Uint32(note[8:12]) == elfGoBuildIDTag &&
 		bytes.Equal(note[12:16], elfGoNoteName)
+}
+
+func gnuNoteDescriptorWraps(order binary.ByteOrder, note []byte) bool {
+	return order.Uint32(note[0:4]) == uint32(len(elfGNUNoteName)) &&
+		16+order.Uint32(note[4:8]) < 16 &&
+		order.Uint32(note[8:12]) == elfGNUBuildIDTag &&
+		bytes.Equal(note[12:16], elfGNUNoteName)
 }
 
 func wellFormedGoBuildID(order binary.ByteOrder, note []byte) (string, bool) {

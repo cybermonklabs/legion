@@ -129,6 +129,10 @@ func TestAnUnstampedReleaseBuildIsTheExecutablesContentBuildID(t *testing.T) {
 			{name: "a note segment of 4,096 bytes", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID), segments: segments(grown(goNote(goBuildID), elfNotesLimit)), noted: goBuildID, id: goBuildID},
 			{name: "a note segment of 4,100 bytes", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID), segments: segments(grown(goNote(goBuildID), elfNotesLimit+4)), noted: goBuildID},
 			{name: "a note segment of 4,100 bytes before the go build ID", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID), segments: segments(grown(note("GNU\x00", 3, goBuildID[:20]), elfNotesLimit+4), goNote(goBuildID)), noted: goBuildID},
+			{name: "a go build ID behind a GNU note whose description size wraps", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID), segments: segments(slices.Concat(sizes(4, 0xfffffffd, 3), []byte("GNU\x00"), goNote(goBuildID))), goFails: true},
+			{name: "a go build ID behind an empty GNU note", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID), segments: segments(slices.Concat(sizes(4, 0, 3), []byte("GNU\x00"), goNote(goBuildID))), noted: goBuildID, id: goBuildID},
+			{name: "a go build ID behind a note segment its alignment fills exactly", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID), segments: []noteSegment{{notes: slices.Concat(note("GNU\x00", 3, goBuildID[:20]), make([]byte, 4)), align: 8}, {notes: goNote(goBuildID), align: 4}}, noted: goBuildID, id: goBuildID},
+			{name: "a note segment whose alignment runs past its end", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID), segments: []noteSegment{{notes: slices.Concat(note("GNU\x00", 3, goBuildID[:20]), make([]byte, 2)), align: 8}, {notes: goNote(goBuildID), align: 4}}, goFails: true},
 		} {
 			t.Run(layout.name+"/"+tc.name, func(t *testing.T) {
 				path := filepath.Join(dir, layout.name+"-"+strings.ReplaceAll(tc.name, " ", "-"))

@@ -1658,16 +1658,17 @@ What most of the release passes leave, and how some of them fail:
   `.note.go.buildid` section and the first Go build ID note behind its `PT_NOTE` program headers
   (the note `go tool buildid` reads) hold the same ID, that ID has the four 20-character chunks a
   default `go build` or Bazel link derives from the linked bytes, and it is not rules_go's all-zero
-  placeholder; and otherwise the executable's SHA-256. The reader walks the `PT_NOTE` headers as
-  `go tool buildid` walks them, with the same arithmetic and the same first 32 KiB of the file,
-  and it keeps the SHA-256 wherever that walk would read outside what it holds. So when an
-  unstamped build is named by a build ID, `go tool buildid` prints that ID for the same file. The
-  rule holds in that direction only: more files keep the SHA-256 than `go tool buildid` leaves
-  without an ID. An executable keeps its SHA-256 when it is not ELF, keeps its build ID elsewhere,
-  holds the ID in only one of those two notes or two different IDs in them, holds that
-  placeholder, was linked with `-buildid=redacted`, carries more than 4,096 bytes of notes behind
-  one `PT_NOTE` program header, or keeps its program header table past the first 32 KiB of the
-  file.
+  placeholder; and otherwise the executable's SHA-256. The reader walks the `PT_NOTE` headers
+  with the arithmetic of `go tool buildid` over the same first 32 KiB of the file, and it keeps the
+  SHA-256 wherever that tool would panic, fail or never advance. So when an unstamped build is
+  named by a build ID, `go tool buildid` prints that ID for the same file. The rule holds in that
+  direction only: the reader is not a copy of the tool, and more files keep the SHA-256 than
+  `go tool buildid` leaves without an ID. An executable keeps its SHA-256 when it is not ELF,
+  keeps its build ID elsewhere, holds the ID in only one of those two notes or two different IDs
+  in them, holds that placeholder, was linked with `-buildid=redacted`, has a `PT_NOTE` program
+  header with more than 4,096 bytes of notes that the walk reaches before the Go note, holds a
+  note that makes `go tool buildid` panic, or keeps its program header table past the first
+  32 KiB of the file.
   Two builds stamped with one commit share their receipts, and so do two unstamped builds that are
   each named by one build ID: two links with one hand-set `-buildid` of that shape, and a binary
   and its `strip`ped copy, which keep one build ID.
