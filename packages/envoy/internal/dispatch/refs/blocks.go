@@ -1361,11 +1361,10 @@ type blockState struct {
 // decided before the locks, so the transaction takes its transaction id here and holds it only to
 // the commit (WriteDocumentWindows, WriteItemWindows).
 //
-// The windows go through jsonb_to_recordset in the
-// top-level select; the state query, the stamp of what it returns and the delete are common table
-// expressions, and Postgres runs a data-modifying one exactly once and to completion whether or not
-// the select reads it. The delete cannot race the enqueue: it names only ids the new set does not
-// hold, and the enqueue writes only ids it does.
+// The state query, the stamp of what it returns and the delete are common table expressions, and
+// Postgres runs a data-modifying one exactly once and to completion whether or not the select reads
+// it. The delete cannot race the enqueue: it names only ids the new set does not hold, and the
+// enqueue writes only ids it does.
 //
 // The lock and the delete name the kind twice, as the parameter and in the literal list of every
 // window kind, because a generic plan knows nothing of what the parameter holds: the literal list

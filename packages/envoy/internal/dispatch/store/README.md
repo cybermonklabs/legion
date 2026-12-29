@@ -361,8 +361,10 @@ Require `kind = 'file'` when reading `file_text`: an older build can convert a f
 A file that an agent session owns has no row there, because search is meant to read only the files of issues and projects.
 
 **Search upkeep keeps the embedding queue and the coverage counts outside the request's transaction.**
-A write records a mark in its own transaction, and the worker applies each committed mark and deletes it in one later transaction.
-`embedding_queue` holds waiting text and retry state apart from `embeddings`, so that a queue step does not write the row that holds the vector again.
+While marking is on, a write records a mark in its own transaction, and the worker applies each committed mark and deletes it in one later transaction.
+While the previous release's triggers stand and a process of that release runs, marking is off: a write records no mark, and the worker deletes the waiting marks without applying them.
+`embedding_queue` holds waiting text and retry state apart from `embeddings`, so that a retry does not write the row that holds the vector again.
+While the previous release's triggers stand, a changed text and a dead item are written to that row too, for a rollback.
 Use `DELETE` on `embedding_queue`: its trigger refuses a truncate.
 `server_process_search_upkeep` is a table of its own and no column of `server_processes`, so that its migration takes no lock on that table.
 During the expand release the previous release's triggers still do their work in the write's transaction; `kepttriggers/drop.sql` lets tests use the schema that the next release's contract step leaves.
