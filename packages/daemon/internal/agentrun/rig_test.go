@@ -541,6 +541,8 @@ type daemon struct {
 	answer   agentrun.StartAnswer
 	onEnd    func()
 	onChange func(agentrun.State)
+
+	sendTakes, askTakes time.Duration
 }
 
 var errDown = errors.New("the daemon is down")
@@ -572,10 +574,25 @@ func (d *daemon) ends() []journal.End {
 	return slices.Clone(d.got)
 }
 
-func (d *daemon) StartTask(context.Context) (agentrun.StartAnswer, error) {
+func after(ctx context.Context, takes time.Duration) error {
+	select {
+	case <-time.After(takes):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (d *daemon) StartTask(ctx context.Context) (agentrun.StartAnswer, error) {
+	d.mu.Lock()
+	d.asked++
+	takes := d.askTakes
+	d.mu.Unlock()
+	if err := after(ctx, takes); err != nil {
+		return agentrun.StartAnswer{}, err
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.asked++
 	if d.down {
 		return agentrun.StartAnswer{}, errDown
 	}
@@ -595,10 +612,16 @@ func (d *daemon) TurnEnded(_ context.Context, end journal.End) error {
 	return nil
 }
 
-func (d *daemon) SendReport(_ context.Context, report json.RawMessage) (int, string, error) {
+func (d *daemon) SendReport(ctx context.Context, report json.RawMessage) (int, string, error) {
+	d.mu.Lock()
+	d.reports = append(d.reports, string(report))
+	takes := d.sendTakes
+	d.mu.Unlock()
+	if err := after(ctx, takes); err != nil {
+		return 0, "", err
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.reports = append(d.reports, string(report))
 	if d.down || d.noReport {
 		return 0, "", errDown
 	}

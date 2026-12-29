@@ -20,6 +20,10 @@ const (
 	acceptAgain  = time.Second
 )
 
+// startReportsTimeout is how long start-task waits for the final answers to the agent's reports. The
+// daemon may take 25 seconds to say whether the agent may start, and both fit in DaemonTimeout.
+const startReportsTimeout = 5 * time.Second
+
 type line struct {
 	net.Conn
 	mu sync.Mutex
@@ -215,7 +219,11 @@ func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTas
 	if r.isClosing() {
 		return wait("This agent is being ended. There is nothing to start now.")
 	}
-	if r.forwardSaved(ctx, false) {
+	sending, sent := context.WithTimeout(ctx, startReportsTimeout)
+	left := r.forwardSaved(sending, false)
+	sent()
+	if left {
+		r.poke()
 		return wait("A report that you saved has no answer of Dispatch yet, or cannot be read. The launcher tries again until it has one. There is nothing to start until then.")
 	}
 	answer, err := r.daemon.StartTask(ctx)

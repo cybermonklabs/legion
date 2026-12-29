@@ -103,6 +103,41 @@ func TestStartTaskWaitsForAReportWithoutAnAnswer(t *testing.T) {
 	})
 }
 
+func TestASlowReportTakesNoTimeFromTheDaemonsAnswer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
+		r.daemon.sendTakes, r.daemon.askTakes = 4*time.Second, 24*time.Second
+		r.save(report())
+		if answer, may := r.startTask().(launcherwire.MayStart); !may {
+			t.Fatalf("got the answer %+v, want may-start: the report has its answer after 4 seconds, and the daemon may take 25", answer)
+		}
+	})
+}
+
+func TestStartTaskDoesNotAskTheDaemonAfterAReportThatTakesTooLong(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
+		r.daemon.sendTakes = 10 * time.Second
+		key := r.save(report())
+		asked := time.Now()
+		answer, waits := r.startTask().(launcherwire.MustWait)
+		if !waits || !strings.Contains(answer.Reason, "A report that you saved has no answer") || r.daemon.asked != 0 {
+			t.Fatalf("got the answer %+v, and the daemon was asked %d times, want wait for the report and no question", answer, r.daemon.asked)
+		}
+		if took := time.Since(asked); took != 5*time.Second {
+			t.Errorf("the answer came after %s, want 5s: the daemon needs the other 25 of the 30 seconds", took)
+		}
+		pass(time.Minute)
+		if _, err := os.Stat(filepath.Join(r.settings.Saved, key+launcherwire.SavedAnswerSuffix)); err != nil {
+			t.Errorf("the send did not go on after the answer to the agent: %v", err)
+		}
+	})
+}
+
 func TestStartTaskDoesNotWaitForASavedWait(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

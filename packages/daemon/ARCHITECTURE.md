@@ -42,7 +42,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`) and the agent's records on the disk (`journal`). No launcher calls it yet.
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
   The content or the ID of a message proves that the conversation shows it, and a time only limits the search.
-  A saved report goes to the daemon as its file has it, again and again until it has a final answer, and `dispatch start-task` waits for that answer.
+  A saved report goes to the daemon as its file has it, again and again until it has a final answer.
+  `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
   The daemon sends it to Dispatch only under a launch that its own record gives to the role that asks, because Dispatch lets the daemon report for each session.
   The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
   A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back `dispatch start-task` but no end.
