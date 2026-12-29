@@ -331,6 +331,41 @@ func TestCodegraphRetireReceiptRequiresBothIndexesToHaveNoListedGenerations(t *t
 	}
 }
 
+func TestCodegraphInitializerReceiptRequiresStrictReadback(t *testing.T) {
+	f := newReceiptStorage(t)
+	request := receiptRequest()
+	request.Kind, request.Target, request.RunSequence = codegraphsched.KindInitializeIndex, "", 0
+	f.westReceipt["buckets"] = map[string]any{"us-west1": map[string]string{"result": "ok"}}
+	f.centralReceipt["buckets"] = map[string]any{"us-central1": map[string]string{"result": "ok"}}
+	f.centralIndexEmpty = true
+	f.centralIndexEntriesField = "Entries"
+
+	result, err := f.backend.RunResult(t.Context(), request)
+	if err != nil || result == nil {
+		t.Fatalf("initializer observation = %+v, %v", result, err)
+	}
+	central := result.Buckets["us-central1"]
+	if result.Buckets["us-west1"].Result != "ok" || central.Result != "unresolved" ||
+		!strings.Contains(strings.ToLower(central.Reason), "entries") {
+		t.Fatalf("initializer receipt accepted malformed readback: %+v", result.Buckets)
+	}
+
+	f.centralIndexEntriesField = ""
+	result, err = f.backend.RunResult(t.Context(), request)
+	if err != nil || result == nil || result.Buckets["us-central1"].Result != "ok" ||
+		result.Buckets["us-west1"].Result != "ok" {
+		t.Fatalf("initializer receipt refused strict readback: %+v, %v", result, err)
+	}
+	drift := request
+	drift.Source.Test = true
+	drift.Engine.Settings = map[string]string{"CODEGRAPH_VALUE_REFS": "1"}
+	chain := codegraphsched.Chain{Source: drift.Source, Engine: drift.Engine}
+	states, err := f.backend.ReadState(t.Context(), chain)
+	if err == nil || !errors.Is(err, codegraphbases.ErrObjectIntegrity) || states[0].Readable || states[1].Readable {
+		t.Fatalf("index inventory accepted a different engine settings row: %+v, %v", states, err)
+	}
+}
+
 func TestCodegraphRetireReceiptRefusesMisCasedIndexEntries(t *testing.T) {
 	f := newReceiptStorage(t)
 	f.centralIndexEmpty = true
@@ -346,6 +381,37 @@ func TestCodegraphRetireReceiptRefusesMisCasedIndexEntries(t *testing.T) {
 	central := result.Buckets["us-central1"]
 	if central.Result != "unresolved" || !strings.Contains(strings.ToLower(central.Reason), "entries") {
 		t.Fatalf("retirement with a mis-cased index = %+v; want unreadable entries", central)
+	}
+}
+
+func TestCodegraphMissingIndexDoesNotProveRetirementOrFreshness(t *testing.T) {
+	f := newReceiptStorage(t)
+	request := receiptRequest()
+	request.Source.Test = true
+	request.Kind = codegraphsched.KindRetire
+	f.westReceipt["buckets"] = map[string]any{"us-west1": map[string]string{"result": "ok"}}
+	f.centralReceipt["buckets"] = map[string]any{"us-central1": map[string]string{"result": "ok"}}
+	f.centralIndexEmpty = true
+	f.backend.metrics = &codegraphMetrics{lag: make(map[codegraphMetricKey]codegraphLagSample)}
+	chain := codegraphsched.Chain{Source: request.Source, Engine: request.Engine}
+	freshness := func() error {
+		states, err := f.backend.ReadState(t.Context(), chain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.backend.ObserveLag(t.Context(), chain, receiptCommit, states)
+	}
+	if err := freshness(); err != nil || len(f.backend.metrics.lagSamples(true)) != 2 {
+		t.Fatalf("complete inventory did not produce two known eligibility samples: %v", err)
+	}
+	f.centralIndexMissing = true
+	if err := freshness(); err == nil || !strings.Contains(err.Error(), "us-central1: UNKNOWN") ||
+		len(f.backend.metrics.lagSamples(true)) != 1 {
+		t.Fatalf("missing Central index was counted in the eligibility population: %v", err)
+	}
+	result, err := f.backend.RunResult(t.Context(), request)
+	if err != nil || result == nil || result.Buckets["us-central1"].Result != "unresolved" {
+		t.Fatalf("missing index accepted as a completed retirement: %+v, %v", result, err)
 	}
 }
 
@@ -474,7 +540,7 @@ func receiptRequest() codegraphsched.JobRequest {
 	return codegraphsched.JobRequest{
 		Kind: codegraphsched.KindUpdate, Name: receiptJob, RunID: receiptRun, Attempt: 2, RunSequence: 7, Test: true,
 		Source: codegraphsched.Source{Repo: receiptRepo, RepositoryID: receiptRepoID},
-		Engine: codegraphsched.Engine{Hash: receiptEngine}, Target: receiptCommit,
+		Engine: codegraphsched.Engine{Hash: receiptEngine, Release: "v1.2.3", Settings: map[string]string{}}, Target: receiptCommit,
 	}
 }
 
@@ -486,6 +552,7 @@ type receiptStorage struct {
 	centralSequence                                        int64
 	refuseCentral, missingCentralVersion, withdrawnCentral bool
 	centralIndexEmpty                                      bool
+	centralIndexMissing                                    bool
 	centralIndexEntriesField                               string
 	centralRetired                                         []codegraphbases.RetiredEntry
 	refuseCentralSeedPage                                  bool
@@ -611,6 +678,10 @@ func newReceiptStorage(t *testing.T) *receiptStorage {
 		manifest := receiptIndexRoot + "generations/" + generation + "/manifest.json"
 		database := receiptIndexRoot + "generations/" + generation + "/codegraph.db.zst"
 		if path == "/"+receiptIndexRoot+"index.json" && r.URL.Query().Get("alt") == "media" {
+			if central && f.centralIndexMissing {
+				http.NotFound(w, r)
+				return
+			}
 			w.Header().Set("X-Goog-Generation", "31")
 			ref := func(name string, version int) map[string]any {
 				return map[string]any{"object": name, "objectGeneration": version, "size": 51, "sha256": receiptEngine}

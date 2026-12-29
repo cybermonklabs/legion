@@ -23,13 +23,14 @@ import (
 type Kind string
 
 const (
-	Update     Kind = "update"
-	Full       Kind = "full"
-	List       Kind = "list"
-	Withdraw   Kind = "withdraw"
-	BucketGC   Kind = "bucket-gc"
-	Retire     Kind = "retire"
-	FetchProbe Kind = "fetch-probe"
+	Update          Kind = "update"
+	Full            Kind = "full"
+	InitializeIndex Kind = "initialize-index"
+	List            Kind = "list"
+	Withdraw        Kind = "withdraw"
+	BucketGC        Kind = "bucket-gc"
+	Retire          Kind = "retire"
+	FetchProbe      Kind = "fetch-probe"
 )
 
 const (
@@ -279,7 +280,7 @@ func placement(opts Options) (int64, string, error) {
 	deadline := int64(2700)
 	class := opts.SpotClass
 	switch opts.Kind {
-	case Update, List, Withdraw, BucketGC, Retire:
+	case Update, InitializeIndex, List, Withdraw, BucketGC, Retire:
 	case Full:
 		deadline = 14400
 		class = opts.OnDemandClass

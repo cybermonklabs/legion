@@ -11,6 +11,7 @@ const (
 	otherProfileEngine = "6db82624db7dcf340104bab8d98340107addfd7e658abd1c34385bc70ff0cade"
 	updateDiskJSON     = `{"version":1,"repositoryId":91,"engineHash":"` + profileEngine + `","mode":"update","computeClass":"fixture-spot","requiredBytes":13,"requestBytes":17,"limitBytes":19,"availableBytes":23}`
 	fullDiskJSON       = `{"version":1,"repositoryId":91,"engineHash":"` + profileEngine + `","mode":"full","computeClass":"fixture-standard","requiredBytes":29,"requestBytes":31,"limitBytes":37,"availableBytes":41}`
+	initializeDiskJSON = `{"version":1,"repositoryId":91,"engineHash":"` + profileEngine + `","mode":"initialize-index","computeClass":"fixture-spot","requiredBytes":13,"requestBytes":17,"limitBytes":19,"availableBytes":23}`
 	listDiskJSON       = `{"version":1,"mode":"list","computeClass":"fixture-spot","requiredBytes":13,"requestBytes":17,"limitBytes":19,"availableBytes":23}`
 )
 
@@ -51,14 +52,16 @@ func TestDiskProfilesMatchActualJobExactly(t *testing.T) {
 	}
 }
 
-func TestDiskProfilesRequireBothBuildModesForEnrollment(t *testing.T) {
+func TestDiskProfilesRequireBuildAndInitializerModesForEnrollment(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		rows        string
 		wantInvalid bool
 	}{
-		{"both qualified", updateDiskJSON + "," + fullDiskJSON, false},
+		{"every mode qualified", updateDiskJSON + "," + fullDiskJSON + "," + initializeDiskJSON, false},
+		{"initializer measured for another repository", updateDiskJSON + "," + fullDiskJSON + "," + strings.Replace(initializeDiskJSON, `"repositoryId":91`, `"repositoryId":90`, 1), true},
+		{"initializer missing", updateDiskJSON + "," + fullDiskJSON, true},
 		{"only update", updateDiskJSON, true},
 		{"only full", fullDiskJSON, true},
 		{"full measured for a different class", updateDiskJSON + "," + strings.Replace(fullDiskJSON, "fixture-standard", "fixture-spot", 1), true},
@@ -70,7 +73,7 @@ func TestDiskProfilesRequireBothBuildModesForEnrollment(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = catalog.RequireBuildPair(91, profileEngine, "fixture-spot", "fixture-standard")
+			err = catalog.RequireChainProfiles(91, profileEngine, "fixture-spot", "fixture-standard")
 			if tc.wantInvalid && !errors.Is(err, ErrInvalid) || !tc.wantInvalid && err != nil {
 				t.Fatalf("enrollment validation: got %v, want refusal %t", err, tc.wantInvalid)
 			}

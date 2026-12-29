@@ -38,7 +38,7 @@ func Execute(ctx context.Context, kind jobspec.Kind, req Request, stderr io.Writ
 	var roleErr error
 	if !req.Test && kind != jobspec.FetchProbe {
 		req.Buckets, roleErr = verifyProductionBuckets(ctx, store, originalBuckets)
-		if len(req.Buckets) == 0 {
+		if len(req.Buckets) == 0 || (kind == jobspec.InitializeIndex && roleErr != nil) {
 			return roleErr
 		}
 	}
@@ -191,6 +191,9 @@ func (e *stageFailure) Unwrap() error { return e.err }
 
 func (j *buildJob) run(ctx context.Context, ops jobOperations) error {
 	regions := j.request.Buckets.Regions()
+	if j.kind == jobspec.InitializeIndex {
+		return j.publishRegions(ctx, regions, nil, ops, preparedBuild{})
+	}
 	build := j.kind == jobspec.Full || j.kind == jobspec.Update
 	hold := build && j.fault.holds(j.now())
 	var lists map[string]<-chan regionOutcome
@@ -301,9 +304,12 @@ func (j *buildJob) startLists(ctx context.Context, regions []string, write func(
 
 func (j *buildJob) publishRegions(ctx context.Context, regions []string, lists map[string]<-chan regionOutcome, ops jobOperations, prepared preparedBuild) error {
 	outcomes := parallelRegions(regions, func(region string) regionOutcome {
-		list := <-lists[region]
-		if list.err != nil {
-			return regionOutcome{list: list.phase, err: fmt.Errorf("publish sources: %w", list.err)}
+		var list regionOutcome
+		if lists != nil {
+			list = <-lists[region]
+			if list.err != nil {
+				return regionOutcome{list: list.phase, err: fmt.Errorf("publish sources: %w", list.err)}
+			}
 		}
 		if j.kind == jobspec.List {
 			return regionOutcome{list: list.phase, result: codegraphbases.BucketResult{Result: "ok"}}

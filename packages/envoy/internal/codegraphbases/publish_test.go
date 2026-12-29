@@ -41,6 +41,12 @@ func objectTestEngine() Engine {
 	return Engine{Hash: objectTestEngineHash, Release: "v1.0.0", Settings: map[string]string{}}
 }
 
+func seedEmptyObjectTestIndex(fake *objectTestServer) int64 {
+	return fake.putJSON(objectTestIndexName(), Index{
+		Engine: objectTestEngine(), Entries: []Entry{}, Withdrawn: []string{}, Retired: []RetiredEntry{},
+	})
+}
+
 func TestPublishAndDownloadPreserveEngineOwnedResolutionInputs(t *testing.T) {
 	want := readObjectGolden(t, "manifest")
 	var manifest map[string]any
@@ -86,7 +92,8 @@ func TestPublishAndDownloadPreserveEngineOwnedResolutionInputs(t *testing.T) {
 		t.Fatalf("manifest schema imposed fields on an engine-owned resolver input: %v", err)
 	}
 
-	_, store := newObjectTestStore(t)
+	fake, store := newObjectTestStore(t)
+	seedEmptyObjectTestIndex(fake)
 	sealed, entry := objectTestSealed(t)
 	engine := objectTestEngine()
 	result, published, err := store.PublishGeneration(t.Context(), objectTestBucket, objectTestRepo, engine, entry, sealed)
@@ -111,6 +118,7 @@ func TestPublishGenerationRereadsAfterIndexPreconditionAndKeepsWithdrawal(t *tes
 	sealed, entry := objectTestSealed(t)
 	engine := objectTestEngine()
 	indexName := objectTestIndexName()
+	initialGeneration := seedEmptyObjectTestIndex(fake)
 	var raceGeneration int64
 	concurrent, err := jsonv2.Marshal(Index{
 		Engine: engine, Withdrawn: []string{entry.Generation},
@@ -132,7 +140,7 @@ func TestPublishGenerationRereadsAfterIndexPreconditionAndKeepsWithdrawal(t *tes
 		{"media", indexName, ""},
 		{"upload", objectTestGenerationPrefix(entry.Generation) + "manifest.json", "0"},
 		{"upload", objectTestGenerationPrefix(entry.Generation) + "codegraph.db.zst", "0"},
-		{"upload", indexName, "0"},
+		{"upload", indexName, strconv.FormatInt(initialGeneration, 10)},
 		{"media", indexName, ""},
 		{"upload", indexName, strconv.FormatInt(raceGeneration, 10)},
 	}
@@ -152,6 +160,7 @@ func TestPublishGenerationDoesNotIndexFailedImmutableUploads(t *testing.T) {
 	for _, scenario := range []string{"create collision", "bad return CRC32C", "second upload refused"} {
 		t.Run(scenario, func(t *testing.T) {
 			fake, store := newObjectTestStore(t)
+			original := seedEmptyObjectTestIndex(fake)
 			sealed, entry := objectTestSealed(t)
 			manifestName := objectTestGenerationPrefix(entry.Generation) + "manifest.json"
 			databaseName := objectTestGenerationPrefix(entry.Generation) + "codegraph.db.zst"
@@ -172,9 +181,9 @@ func TestPublishGenerationDoesNotIndexFailedImmutableUploads(t *testing.T) {
 					t.Fatal("failed immutable upload attempted to expose a partial generation")
 				}
 			}
-			_, _, err = store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
-			if !errors.Is(err, storage.ErrObjectNotExist) {
-				t.Fatalf("failed immutable upload changed the index: %v", err)
+			index, version, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
+			if err != nil || version != original || len(index.Entries) != 0 {
+				t.Fatalf("failed immutable upload changed the index: generation=%d index=%+v error=%v", version, index, err)
 			}
 		})
 	}
@@ -364,8 +373,40 @@ func TestWithdrawStopsAfterFivePreconditionRetries(t *testing.T) {
 	}
 }
 
+func TestPublishPreparedGenerationRefusesMissingIndex(t *testing.T) {
+	for _, name := range []string{"before_upload", "during_index_update"} {
+		t.Run(name, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			if name == "during_index_update" {
+				seedEmptyObjectTestIndex(fake)
+				fake.beforeUpload = func(object string) {
+					if object == objectTestIndexName() {
+						delete(fake.live, object)
+					}
+				}
+			}
+			sealed, entry := objectTestSealed(t)
+			prepared, err := PrepareGeneration(t.Context(), sealed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = prepared.Close() })
+			result, _, err := store.PublishPreparedGeneration(t.Context(), objectTestBucket, objectTestRepo, objectTestEngine(), entry, prepared, nil)
+			if result != "upload" || !errors.Is(err, storage.ErrObjectNotExist) {
+				t.Fatalf("ordinary publication accepted a missing index: %q, %v", result, err)
+			}
+			for _, req := range fake.history() {
+				if req.kind == "upload" && (name == "before_upload" || req.name == objectTestIndexName() && req.generation == "0") {
+					t.Fatalf("ordinary publication attempted to recreate a missing index: %+v", req)
+				}
+			}
+		})
+	}
+}
+
 func TestPublishPreparedGenerationRunsHookBeforeAppendOnlyOnce(t *testing.T) {
 	fake, store := newObjectTestStore(t)
+	seedEmptyObjectTestIndex(fake)
 	sealed, entry := objectTestSealed(t)
 	prepared, err := PrepareGeneration(t.Context(), sealed)
 	if err != nil {

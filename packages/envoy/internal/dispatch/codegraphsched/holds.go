@@ -118,7 +118,7 @@ func (a *Admin) InspectHold(ctx context.Context, scope HoldScope) (HoldStatus, e
 			   join codegraph_attempts a using (run_id)
 			   where target.test and target.engine_hash = e.hash and ($2 = 0 or target.repository_id = $2)
 			     and r.state = 'open' and a.finished_at is null
-			     and r.kind in ('update', 'full', 'retire', 'bucket-gc', 'withdraw')
+			     and r.kind in ('update', 'full', 'initialize-index', 'retire', 'bucket-gc', 'withdraw')
 			     and (a.job_create_started_at is not null or a.job_created_at is not null)
 			   order by a.job_name)
 		from codegraph_engines e left join codegraph_chains c
@@ -138,7 +138,7 @@ func (a *Admin) InspectHold(ctx context.Context, scope HoldScope) (HoldStatus, e
 
 func holdKind(kind JobKind) string {
 	switch kind {
-	case KindUpdate, KindFull:
+	case KindUpdate, KindFull, KindInitializeIndex:
 		return HoldReplacement
 	case KindRetire, KindBucketGC:
 		return HoldRetirement
@@ -164,7 +164,7 @@ func jobHeld(ctx context.Context, db queries, test bool, chainID string, kind Jo
 var errWriterDeferred = errors.New("CodeGraph writer is held or no longer queued")
 
 func (s *Scheduler) permitWriter(ctx context.Context, request JobRequest, ownsLease func() error) func() error {
-	if !request.Test || (holdKind(request.Kind) == "" && request.Kind != KindWithdraw) {
+	if request.Kind != KindInitializeIndex && (!request.Test || (holdKind(request.Kind) == "" && request.Kind != KindWithdraw)) {
 		return ownsLease
 	}
 	admitted := false
@@ -173,7 +173,7 @@ func (s *Scheduler) permitWriter(ctx context.Context, request JobRequest, ownsLe
 			return err
 		}
 		err := duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
-			if err := lockTenant(ctx, tx, true); err != nil {
+			if err := lockTenant(ctx, tx, request.Test); err != nil {
 				return err
 			}
 			now := s.now().UTC()
@@ -182,7 +182,7 @@ func (s *Scheduler) permitWriter(ctx context.Context, request JobRequest, ownsLe
 			} else if held {
 				return errWriterDeferred
 			}
-			if buildKind(request.Kind) {
+			if buildKind(request.Kind) || request.Kind == KindInitializeIndex {
 				if allowed, err := submissionAllowed(ctx, tx, request); err != nil {
 					return err
 				} else if !allowed {
@@ -190,9 +190,9 @@ func (s *Scheduler) permitWriter(ctx context.Context, request JobRequest, ownsLe
 				}
 			}
 			updated, err := tx.Exec(ctx, `update codegraph_attempts a set job_create_started_at = $2
-				from codegraph_runs r where a.run_id = r.run_id and r.test and r.state = 'open'
+				from codegraph_runs r where a.run_id = r.run_id and r.test = $3 and r.state = 'open'
 				  and a.job_name = $1 and a.finished_at is null and a.job_created_at is null
-				  and not (a.request ? 'JobMismatch')`, request.Name, now)
+				  and not (a.request ? 'JobMismatch')`, request.Name, now, request.Test)
 			if err == nil && updated.RowsAffected() == 0 {
 				return errWriterDeferred
 			}

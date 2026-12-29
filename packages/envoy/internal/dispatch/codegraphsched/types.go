@@ -124,6 +124,7 @@ type Entry struct {
 // RunSequences includes the authoritative sequence of each listed and retired generation.
 type BucketState struct {
 	Readable           bool
+	IndexMissing       bool
 	Newest             *Entry
 	Withdrawn          []string
 	RunSequences       map[string]int64
@@ -138,13 +139,14 @@ type SeedReceipts [2]map[string]string
 type JobKind string
 
 const (
-	KindUpdate     JobKind = "update"
-	KindFull       JobKind = "full"
-	KindList       JobKind = "list"
-	KindWithdraw   JobKind = "withdraw"
-	KindBucketGC   JobKind = "bucket-gc"
-	KindRetire     JobKind = "retire"
-	KindFetchProbe JobKind = "fetch-probe"
+	KindUpdate          JobKind = "update"
+	KindFull            JobKind = "full"
+	KindInitializeIndex JobKind = "initialize-index"
+	KindList            JobKind = "list"
+	KindWithdraw        JobKind = "withdraw"
+	KindBucketGC        JobKind = "bucket-gc"
+	KindRetire          JobKind = "retire"
+	KindFetchProbe      JobKind = "fetch-probe"
 )
 
 // JobNormalizationVersion identifies the comparison applied to newly sealed Job specs.

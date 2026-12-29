@@ -15,6 +15,7 @@ import (
 var retryWait = [...]time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute}
 
 const jobSpecMismatchOutcome = "job-spec-mismatch"
+const indexInitializationFailed = "index-initialization"
 
 func attemptOutcome(request JobRequest, result *Result) string {
 	if result == nil {
@@ -67,6 +68,10 @@ func (s *Scheduler) settle(ctx context.Context, attempt attemptRow, result *Resu
 	return errors.Join(inspectionErr, s.settleObserved(ctx, attempt, result, outcome, now, generation, ownsLease))
 }
 
+func updateFallback(kind JobKind, outcome string) bool {
+	return kind == KindUpdate && (outcome == "invariant" || outcome == "parent-missing")
+}
+
 func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, result *Result, outcome string, now time.Time, generation int64, ownsLease func() error) error {
 	request := attempt.request
 	if outcome == "" {
@@ -74,6 +79,15 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 	}
 	var state [2]BucketState
 	var readErr error
+	var fallbackReadErr error
+	if updateFallback(request.Kind, outcome) {
+		state, readErr = s.ports.ReadState(ctx, Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine})
+		if missing := missingIndexRegions(state); len(missing) > 0 {
+			fallbackReadErr = fmt.Errorf("chain %s: UNKNOWN: initialized regional index missing in %v", request.ChainID, missing)
+		} else if !state[0].Readable && !state[1].Readable {
+			fallbackReadErr = fmt.Errorf("chain %s: UNKNOWN: neither regional index is readable", request.ChainID)
+		}
+	}
 	if result != nil && (request.Kind == KindWithdraw || request.Kind == KindBucketGC) {
 		state, readErr = s.ports.ReadState(ctx, Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine})
 		joined := *result
@@ -82,6 +96,8 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 			bucket := result.Buckets[region]
 			if success(bucket.Result) {
 				switch {
+				case request.Kind == KindBucketGC && state[i].IndexMissing:
+					bucket.Result, bucket.Reason = "unresolved", "UNKNOWN: regional index missing"
 				case !state[i].Readable:
 					bucket.Result, bucket.Reason = "unresolved", "regional index or generation inventory unreadable"
 				case request.Kind == KindWithdraw && !slices.Contains(state[i].Withdrawn, request.Generation):
@@ -121,6 +137,9 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 		if err != nil {
 			return err
 		}
+		if fallbackReadErr != nil && chain.accepts(request) {
+			return fallbackReadErr
+		}
 		failure, err := finishBuild(ctx, tx, chain, attempt, outcome, now)
 		if failure {
 			failed = &chain.Chain
@@ -156,7 +175,7 @@ func finishBuild(ctx context.Context, tx pgx.Tx, chain chainState, attempt attem
 		}
 		return false, endRun(ctx, tx, attempt.runID, "done", outcome, now)
 	}
-	if request.Kind == KindUpdate && (outcome == "invariant" || outcome == "parent-missing") {
+	if updateFallback(request.Kind, outcome) {
 		if err := endRun(ctx, tx, attempt.runID, "fallback", outcome, now); err != nil {
 			return false, err
 		}
@@ -195,6 +214,15 @@ func finishAuxiliary(ctx context.Context, tx pgx.Tx, attempt attemptRow, outcome
 		switch request.Kind {
 		case KindFetchProbe:
 			if outcome != jobSpecMismatchOutcome || request.Attempt > len(retryWait) {
+				return endRun(ctx, tx, attempt.runID, "failed", outcome, now)
+			}
+		case KindInitializeIndex:
+			if outcome != "disabled" && (outcome == "refused" || request.Attempt > len(retryWait)) {
+				if _, err := tx.Exec(ctx, `update codegraph_chains
+					set last_error = $3, state = 'failing', covered_version = due_version
+					where test = $1 and chain_id = $2`, request.Test, request.ChainID, indexInitializationFailed); err != nil {
+					return err
+				}
 				return endRun(ctx, tx, attempt.runID, "failed", outcome, now)
 			}
 		case KindBucketGC:

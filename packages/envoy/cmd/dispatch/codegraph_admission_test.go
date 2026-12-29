@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/codegraphbases"
@@ -59,6 +61,12 @@ func TestCodegraphAdmissionDryRunsEachBuilderCommand(t *testing.T) {
 		} else if err := wire.Validate(jobspec.Kind(args[1])); err != nil {
 			t.Errorf("builder refused the dry-run request for %s: %v", args[1], err)
 		}
+		if args[1] == string(jobspec.InitializeIndex) &&
+			(wire.RunSequence != 0 || wire.RepositoryID <= 0 || wire.Commit != "" ||
+				wire.Bundle != nil || wire.BrokerURL != "" || wire.BrokerProfile != "" ||
+				pod.NodeSelector["cloud.google.com/compute-class"] != "example-spot") {
+			t.Errorf("initializer must run unsequenced on the builder account without source transport: %+v", wire)
+		}
 		if args[1] == string(jobspec.List) {
 			if wire.Sources.Revision <= 0 || len(wire.Sources.Sources) != 1 ||
 				wire.Sources.Sources[0].Repo != "github.com/example/admission-probe" ||
@@ -97,8 +105,8 @@ func TestCodegraphAdmissionDryRunsEachBuilderCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	profiles, err := codegraphsched.ParseDiskProfiles(fixtureDiskProfilesJSON(807, strings.Repeat("8", 64), "example-spot", "example-ondemand",
-		codegraphsched.KindUpdate, codegraphsched.KindFull, codegraphsched.KindList, codegraphsched.KindWithdraw,
-		codegraphsched.KindBucketGC, codegraphsched.KindRetire, codegraphsched.KindFetchProbe))
+		codegraphsched.KindUpdate, codegraphsched.KindFull, codegraphsched.KindInitializeIndex, codegraphsched.KindList,
+		codegraphsched.KindWithdraw, codegraphsched.KindBucketGC, codegraphsched.KindRetire, codegraphsched.KindFetchProbe))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,9 +129,84 @@ func TestCodegraphAdmissionDryRunsEachBuilderCommand(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	slices.Sort(commands)
-	want := []string{"bucket-gc", "fetch-probe", "full", "list", "retire", "update", "withdraw"}
+	want := []string{"bucket-gc", "fetch-probe", "full", "initialize-index", "list", "retire", "update", "withdraw"}
 	if !slices.Equal(commands, want) {
 		t.Fatalf("dry run reached builder commands %v, want %v", commands, want)
+	}
+}
+
+func TestCodegraphInitializerUsesSealedBuilderJob(t *testing.T) {
+	f := newReceiptStorage(t)
+	b := &f.backend
+	b.config.image, b.config.queue = "example.test/builder:fixture", "example"
+	b.config.spotClass, b.config.onDemandClass = "example-spot", "example-full"
+	b.config.production = codegraphbases.BucketPair{"us-west1": "fixture-prod-west", "us-central1": "fixture-prod-central"}
+	b.config.privateSources = []string{receiptRepo}
+	b.config.brokerURL, b.config.brokerProfile = "https://broker.example.invalid", "GITHUB_CODEGRAPH_BASES_READ"
+	request := receiptRequest()
+	request.Kind, request.Target, request.RunSequence = codegraphsched.KindInitializeIndex, "", 0
+	request.ChainID, request.Name = "fixture-chain", "cgb-initialize-index-fixture"
+	request.Source.Test, request.Source.DefaultBranch = true, "main"
+	request.Engine.Release, request.Engine.Settings = "v1.2.3", map[string]string{}
+	request.List = codegraphsched.SourceList{Revision: 1, Sources: []codegraphsched.Source{request.Source}}
+
+	configureProfiles := func(modes ...codegraphsched.JobKind) {
+		t.Helper()
+		profiles, err := codegraphsched.ParseDiskProfiles(fixtureDiskProfilesJSON(
+			receiptRepoID, receiptEngine, b.config.spotClass, b.config.onDemandClass, modes...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.config.diskProfiles = profiles
+	}
+	configureProfiles(codegraphsched.KindList)
+	if _, err := b.RenderJob(request); !errors.Is(err, codegraphsched.ErrJobRefused) {
+		t.Fatalf("initializer used the list disk profile: %v", err)
+	}
+	configureProfiles(codegraphsched.KindInitializeIndex)
+	var posts atomic.Int32
+	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/apis/batch/v1/namespaces/proof-builds/jobs" || r.URL.RawQuery != "" {
+			t.Errorf("unexpected manager request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		posts.Add(1)
+		var job batchv1.Job
+		if err := json.NewDecoder(r.Body).Decode(&job); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		pod := job.Spec.Template.Spec
+		if pod.ServiceAccountName != "proof-builder" || pod.AutomountServiceAccountToken == nil || *pod.AutomountServiceAccountToken ||
+			job.Annotations[codegraphJobSpecAnnotation] == "" || len(pod.Containers) != 1 {
+			t.Errorf("unexpected initializer Job identity: service account %q, Job %q", pod.ServiceAccountName, job.Name)
+		}
+		job.UID = "initializer-uid"
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(job)
+	}))
+	t.Cleanup(manager.Close)
+	batch, err := batchclient.NewForConfig(&rest.Config{Host: manager.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.jobs = batch.Jobs(b.config.namespace)
+	request.JobManifest, err = b.RenderJob(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.centralProductionMarker.Store(true)
+	if _, err := b.CreateJob(t.Context(), request, func() error { return nil }); err == nil ||
+		!strings.Contains(err.Error(), `has role "production"`) || posts.Load() != 0 || f.observationReads.Load() != 0 {
+		t.Fatalf("initializer marker refused too late: error=%v POSTs=%d other object reads=%d", err, posts.Load(), f.observationReads.Load())
+	}
+	f.centralProductionMarker.Store(false)
+	job, err := b.CreateJob(t.Context(), request, func() error { return nil })
+	if err != nil || posts.Load() != 1 || job.UID != "initializer-uid" {
+		t.Fatalf("sealed initializer returned %+v, %v after %d POSTs", job, err, posts.Load())
 	}
 }
 

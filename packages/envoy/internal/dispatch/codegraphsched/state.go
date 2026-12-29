@@ -14,19 +14,20 @@ import (
 
 type chainState struct {
 	Chain
-	dueVersion     int64
-	coveredVersion int64
-	lastSequence   int64
-	lastError      string
-	nextGC         time.Time
-	retiredAt      *time.Time
-	gcStopped      bool
+	dueVersion           int64
+	coveredVersion       int64
+	lastSequence         int64
+	indexesInitializedAt *time.Time
+	lastError            string
+	nextGC               time.Time
+	retiredAt            *time.Time
+	gcStopped            bool
 }
 
 const selectChains = `
 	select c.chain_id::text, s.repo, s.repository_id, s.default_branch, s.test, s.enabled, s.authorization_only,
 	       e.hash, e.release, e.archive_sha256, e.engine_json, e.settings, e.state, e.version, e.activated_at, e.retire_at,
-	       c.due_version, c.covered_version, c.last_run_sequence, c.last_error, c.next_gc_at, c.retired_at, c.gc_stopped
+	       c.due_version, c.covered_version, c.last_run_sequence, c.indexes_initialized_at, c.last_error, c.next_gc_at, c.retired_at, c.gc_stopped
 	from codegraph_chains c join codegraph_sources s using (test, repository_id)
 	join codegraph_engines e on (e.test, e.hash) = (c.test, c.engine_hash) `
 
@@ -37,7 +38,7 @@ func readChain(row pgx.Row) (chainState, error) {
 		&chain.Source.Test, &chain.Source.Enabled, &chain.Source.AuthorizationOnly,
 		&chain.Engine.Hash, &chain.Engine.Release, &chain.Engine.ArchiveSHA256, &raw, &chain.Engine.Settings,
 		&chain.Engine.State, &chain.Engine.Version, &chain.Engine.ActivatedAt, &chain.Engine.RetireAt,
-		&chain.dueVersion, &chain.coveredVersion, &chain.lastSequence, &chain.lastError, &chain.nextGC, &chain.retiredAt, &chain.gcStopped)
+		&chain.dueVersion, &chain.coveredVersion, &chain.lastSequence, &chain.indexesInitializedAt, &chain.lastError, &chain.nextGC, &chain.retiredAt, &chain.gcStopped)
 	chain.Engine.Test = chain.Source.Test
 	chain.Engine.JSON = json.RawMessage(raw)
 	return chain, err
@@ -72,6 +73,10 @@ const noCurrentBuild = `not exists (
 	select 1 from codegraph_runs r where r.test = c.test and r.work_key = 'build:' || c.chain_id::text and r.state = 'open'
 	and (not exists (select 1 from codegraph_attempts a where a.run_id = r.run_id)
 	     or exists (select 1 from codegraph_attempts a where a.run_id = r.run_id and a.finished_at is null)))`
+
+const noCurrentIndexInitializer = `not exists (
+	select 1 from codegraph_runs r where r.test = c.test and r.chain_id = c.chain_id
+	and r.kind = 'initialize-index' and r.state = 'open')`
 
 type runRow struct {
 	id      string

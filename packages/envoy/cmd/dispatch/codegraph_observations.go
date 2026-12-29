@@ -109,15 +109,20 @@ func (b *codegraphBackend) ReadSeedReceipts(ctx context.Context, chain codegraph
 	return receipts, nil
 }
 
+func storedCodegraphEngine(engine codegraphsched.Engine) codegraphbases.Engine {
+	return codegraphbases.Engine{Hash: engine.Hash, Release: engine.Release, Settings: engine.Settings}
+}
+
 func (b *codegraphBackend) readBucketState(ctx context.Context, bucket string, chain codegraphsched.Chain) (codegraphsched.BucketState, error) {
 	read, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
 	defer cancel()
 	var state codegraphsched.BucketState
-	index, _, err := b.store.ReadIndex(read, bucket, chain.Source.Repo, chain.Source.RepositoryID, chain.Engine.Hash)
+	index, err := b.store.ReadIndexForEngine(read, bucket, chain.Source.Repo, chain.Source.RepositoryID, storedCodegraphEngine(chain.Engine))
 	if err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
 		return state, err
 	}
 	state.Readable = true
+	state.IndexMissing = errors.Is(err, storage.ErrObjectNotExist)
 	state.Withdrawn = index.Withdrawn
 	state.RunSequences = make(map[string]int64, len(index.Entries)+len(index.Retired))
 	recordSequence := func(generation string, sequence int64) error {
@@ -154,7 +159,7 @@ func (b *codegraphBackend) readBucketState(ctx context.Context, bucket string, c
 		state.Newest = &codegraphsched.Entry{Generation: entry.Generation, Commit: entry.Commit, RunSequence: entry.RunSequence}
 		break
 	}
-	if chain.Engine.State == codegraphsched.Retired && len(index.Entries) == 0 {
+	if !state.IndexMissing && chain.Engine.State == codegraphsched.Retired && len(index.Entries) == 0 {
 		prefix, err := codegraphbases.GenerationsPrefix(chain.Source.Repo, chain.Source.RepositoryID, chain.Engine.Hash)
 		if err != nil {
 			state.Readable = false
@@ -431,6 +436,12 @@ func (b *codegraphBackend) verifyTerminalRegion(ctx context.Context, bucket stri
 			return "", errors.New("receipt did not prove a fetch on the pinned cluster")
 		}
 		return "", nil
+	case codegraphsched.KindInitializeIndex:
+		if status.Result != "ok" || status.Entry != "" {
+			return "", errors.New("initializer receipt must report ok without a published generation")
+		}
+		_, err := b.store.ReadIndexForEngine(ctx, bucket, request.Source.Repo, request.Source.RepositoryID, storedCodegraphEngine(request.Engine))
+		return "", err
 	case codegraphsched.KindWithdraw, codegraphsched.KindBucketGC:
 		if status.Result != "ok" {
 			return "", fmt.Errorf("unexpected %s outcome %q", request.Kind, status.Result)
@@ -440,12 +451,12 @@ func (b *codegraphBackend) verifyTerminalRegion(ctx context.Context, bucket stri
 		if status.Result != "ok" {
 			return "", fmt.Errorf("unexpected retirement outcome %q", status.Result)
 		}
-		index, _, err := b.store.ReadIndex(ctx, bucket, request.Source.Repo, request.Source.RepositoryID, request.Engine.Hash)
-		if errors.Is(err, storage.ErrObjectNotExist) || (err == nil && len(index.Entries) == 0) {
-			return "", nil
-		}
+		index, err := b.store.ReadIndexForEngine(ctx, bucket, request.Source.Repo, request.Source.RepositoryID, storedCodegraphEngine(request.Engine))
 		if err != nil {
 			return "", err
+		}
+		if len(index.Entries) == 0 {
+			return "", nil
 		}
 		return "", errors.New("retirement left listed generations")
 	case codegraphsched.KindUpdate, codegraphsched.KindFull:

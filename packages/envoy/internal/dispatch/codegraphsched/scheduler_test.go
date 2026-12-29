@@ -42,6 +42,7 @@ type fakePorts struct {
 	indexes           map[string]*[2][]Entry
 	retired           [2][]Entry
 	seedReceipts      SeedReceipts
+	duringSeedRead    func()
 	withdrawn         map[string]*[2][]string
 	missing           map[string]bool
 	created           []JobRequest
@@ -75,6 +76,11 @@ func (f *fakePorts) Head(_ context.Context, _ Source) (string, error) {
 }
 
 func (f *fakePorts) ReadSeedReceipts(context.Context, Chain) (SeedReceipts, error) {
+	if f.duringSeedRead != nil {
+		read := f.duringSeedRead
+		f.duringSeedRead = nil
+		read()
+	}
 	receipts := f.seedReceipts
 	for i := range receipts {
 		if receipts[i] == nil {
@@ -94,6 +100,7 @@ func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, e
 		}
 		state[i].Readable = true
 		if f.indexMissing[i] {
+			state[i].IndexMissing = true
 			continue
 		}
 		state[i].RunSequences = make(map[string]int64)
@@ -1187,6 +1194,174 @@ func TestNewChainInitializesIndexesBeforeAllocating(t *testing.T) {
 	}
 }
 
+func TestInitializerRecoversAReceiptAfterTheJobExpires(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.ports.indexMissing[1] = true
+	f.tick()
+	jobs := jobsOf(f.ports, KindInitializeIndex, engineA)
+	if len(jobs) != 1 {
+		t.Fatalf("want one initializer before restart, got %+v", jobs)
+	}
+	f.ports.indexMissing[1] = false
+	f.ports.finish(t, jobs[0], regionalSuccess())
+	delete(f.ports.jobs, jobs[0].Name)
+	f.now = f.now.Add(25 * time.Hour)
+	f.restart()
+	f.tick()
+	if builds := f.ports.builds(); len(builds) != 1 || builds[0].RunSequence != 1 ||
+		len(jobsOf(f.ports, KindInitializeIndex, engineA)) != 1 {
+		t.Fatalf("retained receipt did not release first allocation: %+v", builds)
+	}
+}
+
+func TestFirstAllocationRefusesCentralIndexLossDuringSeedScan(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lose func(*fakePorts)
+	}{
+		{"missing", func(f *fakePorts) { f.indexMissing[1] = true }},
+		{"unreadable", func(f *fakePorts) { f.blind[1] = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			f.add(true, engineA)
+			const seed = "8c4476c4-c498-450e-ae26-900d2a755e5b"
+			f.ports.seedReceipts[0] = map[string]string{"gs://test-west/seed-receipts/" + seed + ".json": seed}
+			f.ports.retired[0] = []Entry{{Generation: seed, RunSequence: 41}}
+			f.ports.duringSeedRead = func() { tc.lose(f.ports) }
+			err := f.scheduler().Tick(f.ctx)
+			var sequence int64
+			var initialized bool
+			requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence, indexes_initialized_at is not null
+				from codegraph_chains where test`).Scan(&sequence, &initialized))
+			if sequence != 0 || initialized || len(f.ports.builds()) != 0 || len(jobsOf(f.ports, KindInitializeIndex, engineA)) != 0 {
+				t.Fatalf("Central index loss during seed scan allowed allocation: sequence=%d initialized=%t jobs=%+v",
+					sequence, initialized, f.ports.builds())
+			}
+			if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), "us-central1") {
+				t.Fatalf("Central index loss during seed scan did not report UNKNOWN: %v", err)
+			}
+			f.ports.indexMissing[1], f.ports.blind[1] = false, false
+			var chainID string
+			requireOK(t, f.db.QueryRow(f.ctx, `select chain_id::text from codegraph_chains where test`).Scan(&chainID))
+			const replacement = "c03ee8c9-3326-432b-8951-543fdcbfbf3b"
+			f.ports.duringSeedRead = func() {
+				f.ports.indexes[chainID] = &[2][]Entry{{}, {{Generation: replacement, Commit: commitB, RunSequence: 57}}}
+			}
+			f.tick()
+			if got := f.ports.builds(); len(got) != 1 || got[0].RunSequence != 58 || got[0].Predecessor != replacement {
+				t.Fatalf("after Central was restored, want the newly observed predecessor and sequence 58: %+v", got)
+			}
+		})
+	}
+}
+
+func exhaustInitializer(t *testing.T) *fixture {
+	t.Helper()
+	f := setup(t)
+	f.add(true, engineA)
+	f.ports.indexMissing[1] = true
+	f.tick()
+	for attempt := 1; attempt <= len(retryWait)+1; attempt++ {
+		jobs := jobsOf(f.ports, KindInitializeIndex, engineA)
+		if len(jobs) != attempt || jobs[attempt-1].Attempt != attempt {
+			t.Fatalf("initializer attempt %d: %+v", attempt, jobs)
+		}
+		f.ports.finish(t, jobs[attempt-1], nil)
+		f.tick()
+		if attempt <= len(retryWait) {
+			f.now = f.now.Add(retryWait[attempt-1])
+			f.tick()
+		}
+	}
+	var open, failed int
+	requireOK(t, f.db.QueryRow(f.ctx, `select count(*) filter (where state = 'open'), count(*) filter (where state = 'failed')
+		from codegraph_runs where test and kind = 'initialize-index'`).Scan(&open, &failed))
+	if open != 0 || failed != 1 || len(f.ports.builds()) != 0 {
+		t.Fatalf("exhausted initializer did not fail cleanly: open=%d failed=%d", open, failed)
+	}
+	return f
+}
+
+func TestInitializerStopsAfterTheRetryBudgetAndRepairReadsTheIndexes(t *testing.T) {
+	f := exhaustInitializer(t)
+	f.repair()
+	f.tick()
+	if got := jobsOf(f.ports, KindInitializeIndex, engineA); len(got) != len(retryWait)+1 {
+		t.Fatalf("repair restarted the initializer while Central was still missing: %+v", got)
+	}
+	f.ports.indexMissing[1] = false
+	f.repair()
+	f.tick()
+	if builds := f.ports.builds(); len(builds) != 1 || builds[0].RunSequence != 1 {
+		t.Fatalf("repair did not use the restored empty indexes: %+v", builds)
+	}
+}
+
+func TestInitializerRepairsAlreadyCurrentIndexesAfterExhaustion(t *testing.T) {
+	f := exhaustInitializer(t)
+	f.ports.indexMissing[1] = false
+	var chainID string
+	requireOK(t, f.db.QueryRow(f.ctx, `select chain_id::text from codegraph_chains where test`).Scan(&chainID))
+	restored := Entry{Generation: "8c4476c4-c498-450e-ae26-900d2a755e5b", Commit: f.ports.head, RunSequence: 17}
+	f.ports.indexes[chainID] = &[2][]Entry{{restored}, {restored}}
+	f.repair()
+	f.tick()
+	if builds := f.ports.builds(); len(builds) != 1 || builds[0].RunSequence != 18 ||
+		builds[0].Target != restored.Commit || builds[0].Predecessor != restored.Generation {
+		t.Fatalf("repair skipped already-current indexes after initializer exhaustion: %+v", builds)
+	}
+	var initialized bool
+	requireOK(t, f.db.QueryRow(f.ctx, `select indexes_initialized_at is not null from codegraph_chains where test`).Scan(&initialized))
+	if !initialized {
+		t.Fatal("repair did not record initialization after verifying both restored indexes")
+	}
+}
+
+func TestInitializerDoesNotRestartWhenRestoredIndexDisappears(t *testing.T) {
+	for _, name := range []string{"after-repair", "after-unjoined-seed"} {
+		t.Run(name, func(t *testing.T) {
+			f := exhaustInitializer(t)
+			f.ports.indexMissing[1] = false
+			f.repair()
+			if name == "after-unjoined-seed" {
+				const seed = "8c4476c4-c498-450e-ae26-900d2a755e5b"
+				f.ports.seedReceipts[1] = map[string]string{"gs://test-central/seed-receipts/" + seed + ".json": seed}
+				err := f.scheduler().Tick(f.ctx)
+				if err == nil || !strings.Contains(err.Error(), "seed-receipt-unjoined") {
+					t.Fatalf("restored indexes did not report the unjoined Central receipt: %v", err)
+				}
+				f.ports.seedReceipts[1] = nil
+			}
+			f.ports.indexMissing[1] = true
+			err := f.scheduler().Tick(f.ctx)
+			var runs, attempts int
+			requireOK(t, f.db.QueryRow(f.ctx, `select count(distinct r.run_id), count(a.run_id)
+				from codegraph_runs r left join codegraph_attempts a using (run_id)
+				where r.test and r.kind = 'initialize-index'`).Scan(&runs, &attempts))
+			if runs != 1 || attempts != 5 {
+				t.Fatalf("repair restarted the exhausted initializer after Central disappeared: runs=%d attempts=%d", runs, attempts)
+			}
+			var sequence int64
+			var initialized bool
+			requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence, indexes_initialized_at is not null
+				from codegraph_chains where test`).Scan(&sequence, &initialized))
+			if sequence != 0 || initialized || len(f.ports.builds()) != 0 {
+				t.Fatalf("repair allocated a build with Central missing: sequence=%d initialized=%t", sequence, initialized)
+			}
+			if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), "us-central1") {
+				t.Fatalf("repair did not report the missing Central index: %v", err)
+			}
+			f.ports.indexMissing[1] = false
+			f.tick()
+			if got := f.ports.builds(); len(got) != 1 || got[0].RunSequence != 1 {
+				t.Fatalf("restoring Central did not release the first allocation: %+v", got)
+			}
+		})
+	}
+}
+
 func TestInitializedChainRefusesAMissingIndex(t *testing.T) {
 	f := setup(t)
 	f.add(true, engineA)
@@ -1194,8 +1369,8 @@ func TestInitializedChainRefusesAMissingIndex(t *testing.T) {
 	first := f.latest()
 	f.ports.publish(t, first)
 	f.tick()
-	f.ports.indexMissing[1] = true
 	f.push(commitB)
+	f.ports.onHead = func() { f.ports.indexMissing[1] = true }
 	err := f.scheduler().Tick(f.ctx)
 	if buildCount := len(f.ports.builds()); buildCount != 1 {
 		t.Fatalf("initialized chain allocated another build with an absent index: %d builds", buildCount)
@@ -1253,7 +1428,8 @@ func TestSeededChainWaitsForAnUnjoinedReceipt(t *testing.T) {
 		t.Fatalf("missing seed sequence conflict diagnostic for %s: %v", receipt, err)
 	}
 
-	f.ports.retired[0] = nil
+	f.ports.retired[0] = []Entry{{Generation: seed, RunSequence: 52}}
+	f.ports.duringSeedRead = func() { f.ports.retired[0] = nil }
 	err = f.scheduler().Tick(f.ctx)
 	if got := f.ports.builds(); len(got) != 0 {
 		t.Fatalf("restored West index without its seed witness allocated %d build Jobs", len(got))

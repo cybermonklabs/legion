@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"time"
 
@@ -56,6 +57,18 @@ const (
 func (s Store) ReadIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (Index, int64, error) {
 	index, generation, _, err := s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexAdministrative)
 	return index, generation, err
+}
+
+// ReadIndexForEngine reads a strict index and verifies its registered release and settings.
+func (s Store) ReadIndexForEngine(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine) (Index, error) {
+	index, _, err := s.ReadIndex(ctx, bucket, repo, repositoryID, engine.Hash)
+	if err != nil {
+		return Index{}, err
+	}
+	if index.Engine.Release != engine.Release || !maps.Equal(index.Engine.Settings, engine.Settings) {
+		return Index{}, fmt.Errorf("%w: index in %s disagrees with the registered engine row", ErrObjectIntegrity, bucket)
+	}
+	return index, nil
 }
 
 // ReadParentCandidates reads the index for builder parent selection without a

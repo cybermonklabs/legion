@@ -230,6 +230,7 @@ func TestPublishGenerationStampsSuccessfulIndexWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	var conflictAt, acceptedAt time.Time
+	seedEmptyObjectTestIndex(fake)
 	attempts := 0
 	fake.beforeUpload = func(name string) {
 		if name != indexName {

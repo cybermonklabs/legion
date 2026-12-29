@@ -26,11 +26,18 @@ func TestPublicationInterruptedPodsAndLateRun(t *testing.T) {
 	fake.advance(now)
 	for _, bucket := range []string{publicationWest, publicationCentral} {
 		t.Run(bucket, func(t *testing.T) {
+			if err := store.InitializeIndex(t.Context(), bucket, publicationRepo, publicationRepositoryID, engine); err != nil {
+				t.Fatal(err)
+			}
 			for sequence := 1; sequence <= 2; sequence++ {
 				stopped := publicationEntry(2*sequence-1, sequence, now)
 				stoppedCommit := stopped.Commit
 				leftover := publicationObject(engine, stopped.Generation, "manifest.json")
 				database := publicationObject(engine, stopped.Generation, "codegraph.db.zst")
+				beforeIndex, exists := fake.object(bucket, publicationIndex(engine))
+				if !exists {
+					t.Fatal("publication fixture has no canonical index")
+				}
 				stop, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				fake.beforeWrite(bucket, database, func() {
@@ -47,9 +54,9 @@ func TestPublicationInterruptedPodsAndLateRun(t *testing.T) {
 				if !exists {
 					t.Fatal("interrupted publication left no manifest")
 				}
-				idx, _, err := store.ReadIndex(t.Context(), bucket, publicationRepo, publicationRepositoryID, engine.Hash)
-				if sequence == 1 && !errors.Is(err, storage.ErrObjectNotExist) || sequence > 1 && (err != nil || len(idx.Entries) != sequence-1) {
-					t.Fatalf("interrupted publication changed the index: %+v, %v", idx, err)
+				afterIndex, exists := fake.object(bucket, publicationIndex(engine))
+				if !exists || afterIndex.generation != beforeIndex.generation || !bytes.Equal(afterIndex.body, beforeIndex.body) {
+					t.Fatal("interrupted publication changed the canonical index")
 				}
 				result, _, err = store.PublishPreparedGeneration(t.Context(), bucket, publicationRepo, engine, stopped, preparePublicationFixture(t, stopped, "different retry bytes"), nil)
 				var collision *googleapi.Error
@@ -240,6 +247,9 @@ func TestPublicationRereadsWithdrawalOnFirstIndexWrite(t *testing.T) {
 	fake, store := newPublicationStore(t)
 	engine := publicationEngine()
 	entry := publicationEntry(1, 1, fake.now())
+	if err := store.InitializeIndex(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine); err != nil {
+		t.Fatal(err)
+	}
 	fake.beforeWrite(publicationWest, publicationIndex(engine), func() {
 		if err := store.Withdraw(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine, entry.Generation); err != nil {
 			t.Errorf("withdraw before first publication: %v", err)
@@ -331,6 +341,55 @@ func TestPublicationSourcesRevisionRaceThenEqualAndDelayedList(t *testing.T) {
 	list, _, err = store.ReadSources(t.Context(), publicationWest)
 	if err != nil || list.Revision != 6 || len(list.Sources) != 0 {
 		t.Fatalf("empty list = %+v, %v", list, err)
+	}
+}
+
+func TestIndexInitializationCreatesEmptyOrKeepsConcurrentHistory(t *testing.T) {
+	for _, concurrentHistory := range []bool{false, true} {
+		name := "empty"
+		if concurrentHistory {
+			name = "concurrent_history"
+		}
+		t.Run(name, func(t *testing.T) {
+			fake, store := newPublicationStore(t)
+			engine := publicationEngine()
+			key := publicationIndex(engine)
+			previous := publicationGeneration(1)
+			var history publicationStoredObject
+			if concurrentHistory {
+				fake.beforeWrite(publicationWest, key, func() {
+					fake.putJSON(publicationWest, key, codegraphbases.Index{
+						Engine: engine, Entries: []codegraphbases.Entry{}, Withdrawn: []string{previous},
+						Retired: []codegraphbases.RetiredEntry{{Generation: previous, RunSequence: 41, LeftAt: fake.now()}},
+					}, fake.now())
+					history, _ = fake.object(publicationWest, key)
+				})
+			}
+
+			backend := jobStorage{store: store, request: Request{
+				Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine,
+			}, stderr: io.Discard}
+			ops := backend.operations(jobspec.Kind("initialize-index"), "", "", "")
+			if err := ops.maintain(t.Context(), publicationWest); err != nil {
+				t.Fatal(err)
+			}
+			index, version, err := store.ReadIndex(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine.Hash)
+			if err != nil || version <= 0 {
+				t.Fatalf("initializer did not establish a readable index: version %d, error %v", version, err)
+			}
+			if len(index.Entries) != 0 || index.Engine.Hash != engine.Hash {
+				t.Fatalf("unexpected initialized index: %+v", index)
+			}
+			if concurrentHistory {
+				observed, _ := fake.object(publicationWest, key)
+				if version != history.generation || !bytes.Equal(observed.body, history.body) ||
+					fake.preconditions(publicationWest, key) != 1 {
+					t.Fatal("initialize-index did not refuse overwriting concurrent index history")
+				}
+			} else if len(index.Retired) != 0 || len(index.Withdrawn) != 0 {
+				t.Fatalf("fresh index carried history: %+v", index)
+			}
+		})
 	}
 }
 

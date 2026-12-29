@@ -101,6 +101,15 @@ func TestBucketGCKeepsQuietNewestAndHonorsBothGraces(t *testing.T) {
 			now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
 			retired := codegraphbases.Engine{Hash: strings.Repeat("d", 64), Release: active.Release, Settings: active.Settings}
 			preparing := codegraphbases.Engine{Hash: strings.Repeat("e", 64), Release: active.Release, Settings: active.Settings}
+			if err := store.InitializeIndex(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, preparing); err != nil {
+				t.Fatal(err)
+			}
+			preparingKey := publicationIndex(preparing)
+			originalIndex, exists := fake.object(publicationWest, preparingKey)
+			if !exists || originalIndex.generation <= 0 {
+				t.Fatal("preparing engine has no initialized index")
+			}
+			originalBytes := bytes.Clone(originalIndex.body)
 			fake.advance(now.Add(-72 * time.Hour))
 			quiet := publishFixture(t, store, publicationWest, publicationEntry(1, 1, fake.now()), "quiet database")
 			fake.seedEntry(t, publicationWest, retired, publicationEntry(2, 1, fake.now()))
@@ -147,9 +156,9 @@ func TestBucketGCKeepsQuietNewestAndHonorsBothGraces(t *testing.T) {
 			if quietLost != (lifecyclePrefix == generationPrefix) {
 				t.Fatalf("lifecycle prefix %q: quiet base lost = %v", lifecyclePrefix, quietLost)
 			}
-			_, _, err := store.ReadIndex(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, preparing.Hash)
-			if !errors.Is(err, storage.ErrObjectNotExist) {
-				t.Fatalf("garbage collection of an unlisted engine created an index: %v", err)
+			currentIndex, exists := fake.object(publicationWest, preparingKey)
+			if !exists || currentIndex.generation != originalIndex.generation || !bytes.Equal(currentIndex.body, originalBytes) {
+				t.Fatalf("garbage collection changed the preparing index at %s", preparingKey)
 			}
 		})
 	}
@@ -195,6 +204,20 @@ func TestBucketGCScopesConditionalDeleteToListedObjectVersion(t *testing.T) {
 		if _, exists := fake.object(publicationWest, object); !exists {
 			t.Fatalf("garbage collection removed %s", object)
 		}
+	}
+}
+
+func TestBucketGCRefusesMissingIndex(t *testing.T) {
+	fake, store := newPublicationStore(t)
+	now := fake.now()
+	engine := publicationEngine()
+	name := publicationObject(engine, publicationGeneration(1), "manifest.json")
+	old := fake.put(publicationWest, name, []byte("historical base"), now.Add(-48*time.Hour))
+	if _, err := BucketGC(t.Context(), store, publicationWest, publicationRepo, publicationRepositoryID, engine, now); !errors.Is(err, storage.ErrObjectNotExist) {
+		t.Fatalf("garbage collection accepted a missing index: %v", err)
+	}
+	if got, exists := fake.object(publicationWest, name); !exists || got.generation != old.generation {
+		t.Fatal("garbage collection deleted a base without a readable index")
 	}
 }
 

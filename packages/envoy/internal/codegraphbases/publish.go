@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -83,11 +84,15 @@ func (s Store) WriteIndex(ctx context.Context, bucket, repo string, repositoryID
 }
 
 // UpdateIndex reapplies edit to a fresh index whenever a conditional write loses a race.
-// The engine initializes an absent index. The edit can return false to skip the write.
+// An absent index is refused. The edit can return false to skip the write.
 func (s Store) UpdateIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, edit func(*Index) (bool, error)) error {
+	return s.updateIndex(ctx, bucket, repo, repositoryID, engine, false, edit)
+}
+
+func (s Store) updateIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, createIfMissing bool, edit func(*Index) (bool, error)) error {
 	for attempt := 0; ; attempt++ {
 		index, generation, err := s.ReadIndex(ctx, bucket, repo, repositoryID, engine.Hash)
-		if errors.Is(err, storage.ErrObjectNotExist) {
+		if createIfMissing && errors.Is(err, storage.ErrObjectNotExist) {
 			index, generation, err = Index{Engine: engine}, 0, nil
 		}
 		if err != nil {
@@ -105,12 +110,45 @@ func (s Store) UpdateIndex(ctx context.Context, bucket, repo string, repositoryI
 	}
 }
 
+// InitializeIndex creates a canonical empty index only if the chain has no index or seed history in this bucket.
+// Success requires a strict read of the existing or newly created index.
+func (s Store) InitializeIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine) error {
+	_, err := s.ReadIndexForEngine(ctx, bucket, repo, repositoryID, engine)
+	if errors.Is(err, storage.ErrObjectNotExist) {
+		receipts, receiptErr := s.ReadSeedReceipts(ctx, bucket, repo, repositoryID, engine.Hash)
+		if receiptErr != nil {
+			return receiptErr
+		}
+		if receipts == nil {
+			return fmt.Errorf("UNKNOWN: cannot verify seed receipts before initializing the index in %s", bucket)
+		}
+		if len(receipts) != 0 {
+			return fmt.Errorf("UNKNOWN: index missing in %s with existing seed receipt %s", bucket, slices.Sorted(maps.Keys(receipts))[0])
+		}
+		writeErr := s.WriteIndex(ctx, bucket, repo, repositoryID, Index{Engine: engine}, 0)
+		if writeErr != nil && !storePreconditionFailed(writeErr) {
+			return writeErr
+		}
+		_, err = s.ReadIndexForEngine(ctx, bucket, repo, repositoryID, engine)
+	}
+	return err
+}
+
 // Withdraw records a generation ID even in buckets that never listed it.
 func (s Store) Withdraw(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, generation string) error {
+	return s.withdraw(ctx, bucket, repo, repositoryID, engine, generation, true)
+}
+
+// WithdrawFromExistingIndex records a withdrawal without recreating a missing index.
+func (s Store) WithdrawFromExistingIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, generation string) error {
+	return s.withdraw(ctx, bucket, repo, repositoryID, engine, generation, false)
+}
+
+func (s Store) withdraw(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, generation string, createIfMissing bool) error {
 	if !ValidGeneration(generation) {
 		return fmt.Errorf("invalid withdrawn generation %q", generation)
 	}
-	return s.UpdateIndex(ctx, bucket, repo, repositoryID, engine, func(index *Index) (bool, error) {
+	return s.updateIndex(ctx, bucket, repo, repositoryID, engine, createIfMissing, func(index *Index) (bool, error) {
 		changed := false
 		if !slices.Contains(index.Withdrawn, generation) {
 			index.Withdrawn = append(index.Withdrawn, generation)
@@ -274,7 +312,7 @@ func (s Store) publishGeneration(ctx context.Context, bucket, repo string, engin
 	}
 	var result string
 	var published Entry
-	err := s.UpdateIndex(ctx, bucket, repo, entry.RepositoryID, engine, func(index *Index) (bool, error) {
+	err := s.updateIndex(ctx, bucket, repo, entry.RepositoryID, engine, exactFixture, func(index *Index) (bool, error) {
 		var err error
 		result, err = s.publicationDecision(ctx, bucket, repo, *index, entry, exactFixture)
 		if err != nil || result != "ok" {

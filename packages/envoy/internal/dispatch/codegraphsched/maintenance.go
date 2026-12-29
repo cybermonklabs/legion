@@ -26,7 +26,7 @@ func (s *Scheduler) advanceRetirements(ctx context.Context, now time.Time) error
 				from codegraph_chains c join codegraph_sources s using (test, repository_id)
 				join codegraph_engines e on (c.test, c.engine_hash) = (e.test, e.hash)
 				where (r.test, r.chain_id) = (c.test, c.chain_id) and r.test = $1
-				and r.state = 'open' and r.kind in ('update','full')
+				and r.state = 'open' and r.kind in ('update','full','initialize-index')
 				and (not s.enabled or s.authorization_only or e.state not in ('preparing','active')
 				     or r.request->'Source'->>'defaultBranch' is distinct from s.default_branch
 				     or r.request->'Source'->>'repo' is distinct from s.repo
@@ -81,7 +81,7 @@ func scheduleRetirement(ctx context.Context, tx pgx.Tx, chain chainState, now ti
 	var busy bool
 	if err := tx.QueryRow(ctx, `select exists (
 		select 1 from codegraph_runs r join codegraph_chains c using (test, chain_id)
-		where r.state = 'open' and r.kind in ('update','full') and c.test = $1 and c.engine_hash = $2
+		where r.state = 'open' and r.kind in ('update','full','initialize-index') and c.test = $1 and c.engine_hash = $2
 	)`, chain.Source.Test, chain.Engine.Hash).Scan(&busy); err != nil || busy {
 		return err
 	}

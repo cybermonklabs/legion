@@ -3,6 +3,7 @@ package codegraphsched
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -151,6 +152,13 @@ func TestUpdateFallbackPreservesTargetAndPredecessor(t *testing.T) {
 			}
 			f.push(commitC)
 			f.ports.finish(t, update, &Result{Outcome: outcome})
+			f.ports.indexMissing[1] = true
+			err := f.scheduler().Tick(f.ctx)
+			if got := f.latest(); got.Name != update.Name || err == nil || !strings.Contains(err.Error(), "UNKNOWN") ||
+				!strings.Contains(err.Error(), "us-central1") {
+				t.Fatalf("fallback advanced with a missing Central index: job=%s error=%v", got.Name, err)
+			}
+			f.ports.indexMissing[1] = false
 			f.tick()
 			full := f.latest()
 			if full.Kind != KindFull || full.Target != commitB || full.Predecessor != update.Predecessor || full.RunSequence != 3 || full.Attempt != 1 {

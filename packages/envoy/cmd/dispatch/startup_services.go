@@ -271,7 +271,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.CodegraphTestGuard = boot.CodegraphAPI.testBucketGuard()
 	built.CodegraphBuildProfile = func(repositoryID int64, engineHash string) error {
 		config := boot.CodegraphAPI
-		return config.diskProfiles.RequireBuildPair(repositoryID, engineHash, config.spotClass, config.onDemandClass)
+		return config.diskProfiles.RequireChainProfiles(repositoryID, engineHash, config.spotClass, config.onDemandClass)
 	}
 	built.AccessAccounts = boot.AccessAccounts
 	built.PrivacyStores = boot.PrivacyStores

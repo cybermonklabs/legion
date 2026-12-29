@@ -123,11 +123,17 @@ func (b *codegraphBackend) ObserveLag(ctx context.Context, chain codegraphsched.
 	var problems []error
 	for i, region := range codegraphRegions {
 		state := states[i]
-		if !state.Readable {
-			continue
-		}
 		now := time.Now()
 		key := codegraphMetricKey{repo: chain.Source.Repo, engine: chain.Engine.Hash, bucket: buckets[region], test: chain.Source.Test}
+		if !state.Readable || state.IndexMissing {
+			b.metrics.mu.Lock()
+			delete(b.metrics.lag, key)
+			b.metrics.mu.Unlock()
+			if state.IndexMissing {
+				problems = append(problems, fmt.Errorf("%s: UNKNOWN: regional index missing", region))
+			}
+			continue
+		}
 		published := chain.Engine.State == codegraphsched.Active && len(state.RunSequences) != 0
 		observation := codegraphLagSample{
 			observed: now, eligibilityKnown: !published || b.queueKnown,

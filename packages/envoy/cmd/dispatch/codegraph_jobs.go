@@ -314,7 +314,7 @@ func (b *codegraphBackend) checkAdmission(ctx context.Context) error {
 	const generation = "0b6f4c1e-2d0d-4f7e-9a51-3c8e7d2b9f10"
 	var problems []error
 	for _, kind := range []codegraphsched.JobKind{
-		codegraphsched.KindUpdate, codegraphsched.KindFull, codegraphsched.KindList, codegraphsched.KindWithdraw,
+		codegraphsched.KindUpdate, codegraphsched.KindFull, codegraphsched.KindInitializeIndex, codegraphsched.KindList, codegraphsched.KindWithdraw,
 		codegraphsched.KindBucketGC, codegraphsched.KindRetire, codegraphsched.KindFetchProbe,
 	} {
 		request := codegraphsched.JobRequest{
@@ -323,6 +323,9 @@ func (b *codegraphBackend) checkAdmission(ctx context.Context) error {
 		source := codegraphsched.Source{Repo: "github.com/example/admission-probe", RepositoryID: 1, DefaultBranch: "main", Test: true}
 		if kind == codegraphsched.KindList {
 			request.List = codegraphsched.SourceList{Revision: 1, Sources: []codegraphsched.Source{source}}
+		} else if kind == codegraphsched.KindInitializeIndex {
+			request.Source = source
+			request.Engine = codegraphsched.Engine{Hash: engineHash, Release: "v1.0.0-fork.1", Settings: map[string]string{}, Test: true}
 		} else {
 			request.Source = source
 			request.Engine = codegraphsched.Engine{Release: "v1.0.0-fork.1", ArchiveSHA256: engineHash, Test: true}

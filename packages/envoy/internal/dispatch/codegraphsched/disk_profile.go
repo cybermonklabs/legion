@@ -80,7 +80,7 @@ func validateDiskProfile(profile DiskProfile) error {
 	}
 	switch profile.Mode {
 	case KindList:
-	case KindUpdate, KindFull, KindWithdraw, KindBucketGC, KindRetire, KindFetchProbe:
+	case KindUpdate, KindFull, KindInitializeIndex, KindWithdraw, KindBucketGC, KindRetire, KindFetchProbe:
 		if profile.RepositoryID <= 0 || !hashPattern.MatchString(profile.EngineHash) {
 			return fmt.Errorf("%s needs a positive repositoryId and a lowercase 64-digit engineHash", profile.Mode)
 		}
@@ -106,12 +106,15 @@ func (p DiskProfiles) Lookup(repositoryID int64, engineHash string, mode JobKind
 		ErrJobRefused, repositoryID, engineHash, mode, computeClass)
 }
 
-// RequireBuildPair checks both modes before the scheduler enrolls a source and engine together.
-func (p DiskProfiles) RequireBuildPair(repositoryID int64, engineHash, spotClass, onDemandClass string) error {
+// RequireChainProfiles checks all modes needed before using an enrolled source and engine.
+func (p DiskProfiles) RequireChainProfiles(repositoryID int64, engineHash, spotClass, onDemandClass string) error {
 	if _, err := p.Lookup(repositoryID, engineHash, KindFull, onDemandClass); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	if _, err := p.Lookup(repositoryID, engineHash, KindUpdate, spotClass); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if _, err := p.Lookup(repositoryID, engineHash, KindInitializeIndex, spotClass); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	return nil
