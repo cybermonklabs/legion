@@ -16,6 +16,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, AskApproval, InboxRow } from "../../api/types";
 import { dsGhostControl } from "../../components/design-controls";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { QueryError } from "../../components/QueryError";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import type { AskAnswered } from "../ask-body/ask-writes";
@@ -29,6 +30,7 @@ import { VersionView } from "../doc/VersionView";
 import { useAgentText } from "../refs/AgentName";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { ApprovalDocumentFloor } from "./ApprovalDocumentFloor";
+import { DOCUMENT_READ_FAILED, DocumentTabs, VersionControl } from "./ApprovalDocumentPicks";
 import {
   ApprovalRequestReview,
   HeldApprove,
@@ -207,6 +209,8 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>, of: string):
   return marked.of === of ? marked.count : 0;
 }
 
+type MarkedAgainst = { by?: NonNullable<AskApproval["approved"]>["by"]; version: number };
+
 function MarkingLine({
   approved,
   changes,
@@ -214,7 +218,7 @@ function MarkingLine({
   onNextChange,
   version,
 }: {
-  approved: AskApproval["approved"];
+  approved: MarkedAgainst | null | undefined;
   changes: ChangeReading;
   name: string;
   onNextChange: (() => void) | undefined;
@@ -258,58 +262,79 @@ function ApprovalBody({
 }: PaneFlowProps & { approval: AskApproval; artifactId: string }): ReactNode {
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const nextChangeAt = useRef({ askId: ask.id, at: 0 });
+  const nextChangeAt = useRef({ at: 0, of: "" });
   const hold = useRef<SectionHold | undefined>(undefined);
-  const settled = useSettledOnDocument(artifactId);
-  const approvedVersion = approval.approved?.version;
+  const [asked, setAsked] = useState<
+    { artifactId: string; askId: string; version?: number } | undefined
+  >(undefined);
+  const askedHere = asked?.askId === ask.id ? asked : undefined;
+  const shownId = askedHere?.artifactId ?? artifactId;
+  const settled = useSettledOnDocument(shownId);
+  const leadSettled = useSettledOnDocument(artifactId);
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
 
   const user = useQuery(whoAmIQuery()).data;
-  const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
+  const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: leadSettled });
+  const artifact = artifactQuery.data;
+  const documents = useRequestDocuments(approval, artifact !== undefined);
+  const shownQuery = useQuery({ ...artifactQueryOptions(shownId), enabled: settled });
+  const shownArtifact = shownQuery.data;
+  const shownVersions =
+    shownArtifact === undefined ? [] : versionsNewestFirst(shownArtifact.versions);
+  const latestVersion = shownVersions[0]?.number;
+  const shownVersion = askedHere?.version ?? latestVersion;
+  const shownMark: MarkedAgainst | null | undefined =
+    shownId === artifactId
+      ? approval.approved
+      : shownArtifact?.approval?.state === "approved" &&
+          typeof shownArtifact.approval.version === "number"
+        ? { version: shownArtifact.approval.version }
+        : undefined;
+  const approvedVersion = shownMark?.version;
   const baselineQuery = useQuery({
     enabled: settled && approvedVersion !== undefined,
     queryFn: () => {
       if (approvedVersion === undefined) {
         throw new Error("A baseline read needs the approved version.");
       }
-      return api.getArtifactVersion(artifactId, approvedVersion);
+      return api.getArtifactVersion(shownId, approvedVersion);
     },
-    queryKey: ["artifact", artifactId, "version", approvedVersion],
+    queryKey: ["artifact", shownId, "version", approvedVersion],
   });
 
-  const artifact = artifactQuery.data;
-  const documents = useRequestDocuments(approval, artifact !== undefined);
   const baselineText = isText(baselineQuery.data) ? baselineQuery.data : undefined;
   const changeBaseline =
     baselineText === undefined
       ? undefined
       : { markdown: baselineText.markdown, tree: baselineText.markdown_tree };
-  const latestVersion =
+  const leadVersion =
     artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
-  const failed = artifactQuery.isError || (artifact !== undefined && latestVersion === undefined);
+  const failed = artifactQuery.isError || (artifact !== undefined && leadVersion === undefined);
+  const documentFailed =
+    shownQuery.isError || (shownArtifact !== undefined && latestVersion === undefined);
   const versionQuery = useQuery({
-    enabled: settled && latestVersion !== undefined,
+    enabled: settled && shownVersion !== undefined,
     queryFn: () => {
-      if (latestVersion === undefined) {
-        throw new Error("A version read needs the latest version.");
+      if (shownVersion === undefined) {
+        throw new Error("A version read needs the version to read.");
       }
-      return api.getArtifactVersion(artifactId, latestVersion);
+      return api.getArtifactVersion(shownId, shownVersion);
     },
-    queryKey: ["artifact", artifactId, "version", latestVersion],
+    queryKey: ["artifact", shownId, "version", shownVersion],
   });
-  const issueKey = artifact?.issue_key ?? null;
+  const issueKey = shownArtifact?.issue_key ?? null;
   const readsAsks =
     settled &&
-    artifact !== undefined &&
+    shownArtifact !== undefined &&
     isText(versionQuery.data) &&
     versionQuery.data.markdown.includes(":ask{");
   const asksQuery = useQuery({
-    ...ownerAsksQueryOptions(artifactId, issueKey),
+    ...ownerAsksQueryOptions(shownId, issueKey),
     enabled: readsAsks,
   });
-  const liveTextQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: readsAsks });
+  const liveTextQuery = useQuery({ ...liveTextQueryOptions(shownId), enabled: readsAsks });
   const servedAsk = (blockId: string): ServedAsk | undefined =>
-    servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifactId, blockId);
+    servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, shownId, blockId);
   const opened = isText(versionQuery.data) ? ask.id : undefined;
   useEffect(() => {
     const column = scroller.current;
@@ -333,8 +358,8 @@ function ApprovalBody({
     held.release();
   }, [opened]);
 
-  const askId = ask.id;
-  const marked = useMarkedBlocks(content, askId);
+  const stepping = `${ask.id}:${shownId}:${shownVersion ?? ""}`;
+  const marked = useMarkedBlocks(content, stepping);
   const changes = useChangeReading(baselineQuery, versionQuery);
 
   const nextChange = useCallback(() => {
@@ -343,27 +368,30 @@ function ApprovalBody({
     if (column === null || drawn === null) {
       return;
     }
-    if (nextChangeAt.current.askId !== askId) {
-      nextChangeAt.current = { askId, at: 0 };
+    if (nextChangeAt.current.of !== stepping) {
+      nextChangeAt.current = { at: 0, of: stepping };
     }
     const found = drawn.querySelectorAll(MARKED_CHANGES);
     const block = found[nextChangeAt.current.at % found.length];
     if (block === undefined) {
       return;
     }
-    nextChangeAt.current = { askId, at: (nextChangeAt.current.at + 1) % found.length };
+    nextChangeAt.current = { at: (nextChangeAt.current.at + 1) % found.length, of: stepping };
     scrollElementToTop(block, column);
-  }, [askId]);
+  }, [stepping]);
 
   const offersNextChange = typeof changes === "number" && changes > 0 && marked > 0;
   const gate = rowApprovalGate({ ask, kind: "ask" });
   const opening =
     !settled ||
-    artifact === undefined ||
+    shownArtifact === undefined ||
     user === undefined ||
-    latestVersion === undefined ||
+    shownVersion === undefined ||
     (approvedVersion !== undefined && baselineQuery.isPending);
   const drawn = !opening && isText(versionQuery.data);
+  const shownName =
+    documents.find(({ document }) => document.artifact_id === shownId)?.document.name ??
+    approval.name;
   const head = columnHead({ ask, onAnswered, viewer });
 
   return (
@@ -395,39 +423,63 @@ function ApprovalBody({
                     <RequestAwaits documents={documents} />
                   </div>
                 ) : null}
-                {opening ? (
+                <DocumentTabs
+                  documents={documents.map(({ document }) => document)}
+                  onPick={(picking) => setAsked({ artifactId: picking, askId: ask.id })}
+                  shown={shownId}
+                />
+                {shownVersion === undefined ? null : (
+                  <VersionControl
+                    onPick={(picked) =>
+                      setAsked({ artifactId: shownId, askId: ask.id, version: picked })
+                    }
+                    shown={shownVersion}
+                    versions={shownVersions}
+                  />
+                )}
+                {documentFailed ? (
+                  <QueryError
+                    message={DOCUMENT_READ_FAILED}
+                    onRetry={() => {
+                      void shownQuery.refetch();
+                      void versionQuery.refetch();
+                    }}
+                    retrying={shownQuery.isFetching || versionQuery.isFetching}
+                  />
+                ) : opening ? (
                   <div className="min-h-[calc(24rem+3.5rem)]">
-                    <LoadingSkeleton label={`Opening ${approval.name}`} />
+                    <LoadingSkeleton label={`Opening ${shownName}`} />
                   </div>
                 ) : (
                   <>
                     <MarkingLine
-                      approved={approval.approved}
+                      approved={shownMark}
                       changes={changes}
-                      name={approval.name}
+                      name={shownName}
                       onNextChange={offersNextChange ? nextChange : undefined}
-                      version={latestVersion}
+                      version={shownVersion}
                     />
                     <VersionView
-                      artifactId={artifact.id}
+                      artifactId={shownArtifact.id}
                       asks={[]}
                       changeBaseline={changeBaseline}
                       createdAt={
-                        (artifact.versions ?? []).find(
-                          (version) => version.number === latestVersion
+                        (shownArtifact.versions ?? []).find(
+                          (version) => version.number === shownVersion
                         )?.created_at
                       }
-                      definePlace={documentPlace(artifact)}
+                      definePlace={documentPlace(shownArtifact)}
                       highlight={undefined}
-                      issueKey={artifact.issue_key}
+                      issueKey={shownArtifact.issue_key}
+                      key={`${shownArtifact.id}:${shownVersion}`}
                       keyScope="inbox"
                       owner={
-                        artifact.issue_key === null
-                          ? { project: artifact.project, slug: artifact.slug }
+                        shownArtifact.issue_key === null
+                          ? { project: shownArtifact.project, slug: shownArtifact.slug }
                           : undefined
                       }
                       servedAsk={servedAsk}
-                      version={latestVersion}
+                      version={shownVersion}
                     />
                   </>
                 )}

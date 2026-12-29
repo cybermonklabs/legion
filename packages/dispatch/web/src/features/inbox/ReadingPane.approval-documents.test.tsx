@@ -3,6 +3,7 @@ import type { ChangeDecorations } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -30,6 +31,8 @@ import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 const SPEC_V3 = "# Spec\n\nThe first rule waits.\n\nThe second rule waits.\n";
 const SPEC_V4 = "# Spec\n\nThe first rule ships.\n\nThe second rule ships.\n";
 const NOTES = "# Notes\n\nThe notes hold.\n";
+const VERIFICATION_V1 = "# Verification\n\nThe check reads the log.\n";
+const VERIFICATION_V2 = "# Verification\n\nThe check reads the ledger.\n";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -105,7 +108,19 @@ const NOTES_DOCUMENT: Artifact = {
   versions: [version(2), version(1)],
 };
 
-const DOCUMENTS: readonly Artifact[] = [SPEC, NOTES_DOCUMENT];
+const VERIFICATION: Artifact = {
+  ...SPEC,
+  approval: { carries_version: null, latest_version: 2, state: "approved", version: 1 },
+  id: "artifact-v",
+  name: "verification.md",
+  primary: false,
+  ref_key: "CORE-1/verification-md",
+  role: "verification",
+  slug: "verification-md",
+  versions: [version(2), version(1)],
+};
+
+const DOCUMENTS: readonly Artifact[] = [SPEC, NOTES_DOCUMENT, VERIFICATION];
 
 let texts: Record<string, ArtifactVersionText> = {};
 
@@ -115,6 +130,8 @@ beforeEach(() => {
     "artifact-1:4": versionText(4, SPEC_V4),
     "artifact-n:1": versionText(1, NOTES),
     "artifact-n:2": versionText(2, NOTES),
+    "artifact-v:1": versionText(1, VERIFICATION_V1),
+    "artifact-v:2": versionText(2, VERIFICATION_V2),
   };
   getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id: string) => {
     const found = DOCUMENTS.find((artifact) => artifact.id === id);
@@ -221,6 +238,26 @@ function notesApproval(): InboxRow {
     id: "ask-notes",
     kind: "approval",
     question: "Approve notes.md at version 2?",
+  });
+}
+
+function twoDocumentApproval(): InboxRow {
+  return issueAsk({
+    approval: {
+      approved: { ...EARLIER_APPROVAL, version: 3 },
+      artifact_id: "artifact-1",
+      documents: [
+        { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
+        { artifact_id: "artifact-v", name: "verification.md", requested_version: 1, version: 2 },
+      ],
+      name: "spec.md",
+      requested_version: 4,
+      version: 4,
+    },
+    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+    id: "ask-both",
+    kind: "approval",
+    question: "Approve spec.md (version 4) and verification.md (version 1)?",
   });
 }
 
@@ -423,6 +460,102 @@ test("a read of the version that failed says the changes could not be read, with
       expect(markingLine().textContent).toContain("spec.md v4: could not read the changes since v3")
     );
     expect(markingLine().textContent).not.toMatch(/\d+ changes? since/);
+    expect(nextChangeOnLine()).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+function tabs(): HTMLElement[] {
+  return within(screen.getByRole("tablist", { name: "Documents of the request" })).getAllByRole(
+    "tab"
+  );
+}
+
+test("a request over two documents draws a tab for each, and a tab press draws the other document", async () => {
+  const user = userEvent.setup();
+  const { view } = renderApproval(twoDocumentApproval());
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    expect(tabs().map((tab) => tab.textContent)).toEqual(["spec.md v4", "verification.md v2"]);
+    expect(tabs().map((tab) => tab.getAttribute("aria-selected"))).toEqual(["true", "false"]);
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
+    );
+
+    await user.click(screen.getByRole("tab", { name: "verification.md v2" }));
+
+    expect(await screen.findByLabelText("Document version 2")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Document version 4")).toBeNull();
+    expect(tabs().map((tab) => tab.getAttribute("aria-selected"))).toEqual(["false", "true"]);
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("verification.md v2: 1 change since v1")
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the version picker lists every version of the shown document, and picking an older one draws it", async () => {
+  const user = userEvent.setup();
+  const { view } = renderApproval(twoDocumentApproval());
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    const picker = screen.getByRole("combobox", { name: "Version 4" });
+    expect(picker).toHaveAttribute("data-approval-version", "");
+    expect(
+      within(picker)
+        .getAllByRole("option")
+        .map((option) => option.textContent)
+    ).toEqual(["Version 4", "Version 3"]);
+
+    await user.selectOptions(picker, "3");
+
+    expect(await screen.findByLabelText("Document version 3")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Document version 4")).toBeNull();
+    expect(screen.getByRole("combobox", { name: "Version 3" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "verification.md v2" }));
+
+    expect(await screen.findByLabelText("Document version 2")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("combobox", { name: "Version 2" }))
+        .getAllByRole("option")
+        .map((option) => option.textContent)
+    ).toEqual(["Version 2", "Version 1"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the change count and Next change follow the document and version the reader chose", async () => {
+  const user = userEvent.setup();
+  const { view } = renderApproval(twoDocumentApproval());
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
+    );
+    expect(nextChangeOnLine()).not.toBeNull();
+
+    await user.click(screen.getByRole("tab", { name: "verification.md v2" }));
+    expect(await screen.findByLabelText("Document version 2")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("verification.md v2: 1 change since v1")
+    );
+    expect(nextChangeOnLine()).not.toBeNull();
+
+    await user.click(screen.getByRole("tab", { name: "spec.md v4" }));
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3");
+
+    expect(await screen.findByLabelText("Document version 3")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("spec.md v3: 0 changes since v3")
+    );
     expect(nextChangeOnLine()).toBeNull();
   } finally {
     view.unmount();
