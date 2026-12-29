@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -18,50 +17,41 @@ const issueListRollbackBound = 5 * time.Second
 const preferIndexReads = `set_config('random_page_cost', '1.1', true)`
 
 type issueListRead struct {
-	conn   *pgxpool.Conn
-	tx     pgx.Tx
-	ended  bool
-	unmark func()
+	pool     *store.Pool
+	snapshot *store.ReadSnapshot
+	tx       pgx.Tx
 }
 
 func (s *server) takeIssueListRead(ctx context.Context) (context.Context, *issueListRead, error) {
-	conn, err := s.deps.Store.Pool.Acquire(ctx)
-	if err != nil {
+	if err := poolguard.Check(ctx); err != nil {
 		return ctx, nil, err
 	}
-	ctx, unmark := poolguard.HoldsConnection(ctx)
-	return ctx, &issueListRead{conn: conn, unmark: unmark}, nil
+	ctx = poolguard.WithTransactionTracking(ctx)
+	return ctx, &issueListRead{pool: s.deps.Store.Pool}, nil
 }
 
 func (read *issueListRead) begin(ctx context.Context, queue func(batch *pgx.Batch)) error {
 	batch := &pgx.Batch{}
-	batch.BeginTx(readOneSnapshot)
 	queue(batch)
-	results := read.conn.SendBatch(ctx, batch)
-	err := results.Close()
-	read.tx = results.Tx()
-	return err
+	snapshot, err := read.pool.ReadSnapshotWithRollbackBound(ctx, batch, issueListRollbackBound)
+	if err != nil {
+		return err
+	}
+	read.snapshot, read.tx = snapshot, snapshot.Transaction()
+	return nil
 }
 
 func (read *issueListRead) send(ctx context.Context, batch *pgx.Batch, last bool) error {
 	if last {
-		store.QueueExec(batch, "end the transaction of an issue listing", "commit")
+		return read.snapshot.Commit(ctx, batch)
 	}
-	if err := read.tx.SendBatch(ctx, batch).Close(); err != nil {
-		return err
-	}
-	read.ended = last
-	return nil
+	return read.tx.SendBatch(ctx, batch).Close()
 }
 
 func (read *issueListRead) release(ctx context.Context) {
-	if read.tx != nil && !read.ended {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), issueListRollbackBound)
-		defer cancel()
-		_ = read.tx.Rollback(rollback)
+	if read.snapshot != nil {
+		read.snapshot.Rollback(ctx)
 	}
-	read.conn.Release()
-	read.unmark()
 }
 
 func (s *server) readIssuePageByKeys(ctx context.Context, query string, arguments []any, moved bool, beside func(batch *pgx.Batch, keys []string) []string) ([]displaymodel.IssueSummary, error) {

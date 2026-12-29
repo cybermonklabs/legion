@@ -434,7 +434,13 @@ The release of a savepoint hands its record to the level outside, and a rollback
 An end of a savepoint that failed keeps the record, because the server may have rolled nothing back.
 A begin query or a commit query of a caller's own (`pgx.TxOptions`) is refused, and so is an `IsoLevel`, an `AccessMode` or a `DeferrableMode` that is none of `pgx`'s constants, since `pgx` sends each as it stands.
 Begin a transaction that needs a setting before its first statement with `Pool.BeginSet`, which sends the settings in one message behind the begin.
-The transaction of a `ReadSnapshot` is not the type: it is read-only, so Postgres refuses a write in it, and its commit takes no step.
+`Snapshot` opens that type read-only at repeatable read and refuses every non-Read statement and every setting that `asof.Bind` does not admit before sending it.
+Its savepoints keep those refusals.
+`ReadSnapshot` shares its begin and commit round trips with its first and last batches, judging all their items before either batch is sent.
+Its middle batches and rows have the same refusals.
+
+`DECLARE` carries the class of its query, and `WITH HOLD` is a Write because it can run the query during commit; `FETCH`, `MOVE` and `CLOSE` are Read because the declaration already carried the query's effects.
+An unknown cursor form is a Write.
 
 At `COMMIT` the type takes the steps of the context (`WithBeforeCommit`) only where the record holds a write, and the mark of a request's `Idempotency-Key` is such a step.
 So a transaction of bookkeeping alone marks no key.

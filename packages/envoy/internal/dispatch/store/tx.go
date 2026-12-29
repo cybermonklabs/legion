@@ -113,6 +113,7 @@ type transactionState struct {
 	releaseConn  func()
 	readOnly     bool
 	sending      bool
+	snapshot     bool
 	savepoints   int
 	statements   []RecordedStatement
 }
@@ -350,10 +351,17 @@ func (s *transactionState) record(sql string, class Class) {
 }
 
 func (s *transactionState) admittedClass(sql string, args []any) (Class, error) {
+	class, err := admittedClass(sql, args)
+	if err != nil {
+		return class, err
+	}
+	if s.snapshot {
+		return class, refuseInSnapshot(statementClasses.of(sql))
+	}
 	if s.readOnly && statementClasses.of(sql).setsModes {
 		return Read, &RefusedMethodError{Method: "a text that can set the modes of a transaction that began read-only"}
 	}
-	return admittedClass(sql, args)
+	return class, nil
 }
 
 func admittedClass(sql string, args []any) (Class, error) {
@@ -409,6 +417,9 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
 	if _, err := t.sendsOn(); err != nil {
 		return 0, err
+	}
+	if t.state.snapshot {
+		return 0, &SnapshotError{Class: Copy}
 	}
 	t.state.record("copy", Copy)
 	t.state.sending = true
