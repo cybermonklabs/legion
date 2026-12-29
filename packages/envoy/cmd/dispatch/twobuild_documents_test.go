@@ -607,9 +607,9 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 
 	for _, order := range [][2]documentSide{{previous, current}, {current, previous}} {
 		for _, picture := range []string{plain, linked} {
+			_, artifactID := createDocument(t, order[0].process, project, "A picture", document(picture))
 			t.Run(fmt.Sprintf("the %s writes %s first", order[0].name, picture), func(t *testing.T) {
 				t.Parallel()
-				_, artifactID := createDocument(t, order[0].process, project, "A picture", document(picture))
 				want := document(picture)
 				if order[0].name == previous.name && !keepsTheLink {
 					want = document(plain)
@@ -627,10 +627,11 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 		}
 	}
 
+	decided := strings.Replace(document(linked), "The last line.\n", ":::decision{#d1 replaced=\"false\"}\nThe census runs first.\n:::\n\nThe last line.\n", 1)
+	_, approved := createDocument(t, current.process, project, "An approved picture", decided)
 	t.Run("an approved document with a decision", func(t *testing.T) {
 		t.Parallel()
-		want := strings.Replace(document(linked), "The last line.\n", ":::decision{#d1 replaced=\"false\"}\nThe census runs first.\n:::\n\nThe last line.\n", 1)
-		_, artifactID := createDocument(t, current.process, project, "An approved picture", want)
+		want, artifactID := decided, approved
 		requireReadings(t, artifactID, "the document's creation", want)
 		current.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
 		last := "The last line."
@@ -642,9 +643,9 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 		}
 	})
 
+	issue, _ := createDocument(t, current.process, project, "A picture's link", "The picture stands in a file.\n")
 	t.Run("a link set and removed again", func(t *testing.T) {
 		t.Parallel()
-		issue, _ := createDocument(t, current.process, project, "A picture's link", "The picture stands in a file.\n")
 		const name = "picture.md"
 		uploads := "/api/v1/issues/" + issue + "/artifacts"
 		uploadReadOn := func(reader, writer documentSide, picture string) string {
