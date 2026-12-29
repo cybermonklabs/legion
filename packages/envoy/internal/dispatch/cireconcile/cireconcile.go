@@ -263,6 +263,15 @@ type Reconciler struct {
 	// never a pass, and a head is forgotten verifyForget after its last failure.
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
+	// readShort is the heads whose read left them short of a completed suite's runs in the suite's
+	// first attempt (readShortAgain), by head, each with how many reads more the loop spent on it
+	// (failures), when it reads the head again (retryAt) and when it last read it (at). Only Verify
+	// touches it, and a head is forgotten readShortForget after its last read.
+	readShort map[string]verifyFailure
+	// verifyPassCalls is how many requests to GitHub the verify pass under way has sent (answer), so
+	// that the first request of each answer but the pass's first waits the pace too (pace). Only
+	// Verify touches it.
+	verifyPassCalls int
 	// verifyCurrentness remembers the last named-pull read of an exact verify request, and whether
 	// its episode was retired, so a failed delete can be retried without another read or stop.
 	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.

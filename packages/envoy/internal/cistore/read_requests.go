@@ -41,7 +41,9 @@ const (
 	// legion's CI ran longer.
 	readBackstop = 2 * time.Hour
 	// rerunAskFor is how long after a short re-run's last event the listener still asks a read of
-	// it (readRerun), so that a restart does not ask for every old re-run.
+	// it (readRerun), so that a restart does not ask for every old re-run. A record whose plan is
+	// only short suites' attempts that reads have spent asks on the doubling wait for as long
+	// (readAsk.next).
 	rerunAskFor = 6 * time.Hour
 )
 
@@ -59,7 +61,8 @@ const (
 	readRunEnded
 	// readSuiteShort: a completed GitHub Actions suite counts more check runs than the record holds
 	// (heldSuiteShort), as when GitHub never sent a job's check_run deliveries. Its plan asks one
-	// read of each attempt, readGrace after that attempt's run ended (readAsk.next).
+	// read of each attempt at its due, readGrace after that attempt's run ended, and then on the
+	// doubling wait until rerunAskFor after the record's last event (readAsk.next).
 	readSuiteShort
 	// readRerun: a re-run whose only holds are short suites, as one that keeps jobs of the attempt
 	// before (cachedRecord.rerun), asks once the debounce has passed since its last event and then
@@ -471,8 +474,10 @@ func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revisio
 // read of that request starts at or after servedAt, so it serves each due at or before servedAt and
 // no later one, and a due learned after an ask whose time falls between servedAt and that ask is
 // still owed. An ask whose write failed serves nothing and moves neither. spent holds each short
-// suite's attempt (readSuiteShort) whose due a request served: no plan asks for that attempt again,
-// wherever a later plan puts its due. A loop that starts again holds none of this.
+// suite's attempt (readSuiteShort) whose due a request served: no plan asks for that attempt at its
+// due again, wherever a later plan puts its due. until is rerunAskFor after the record's last event,
+// past which a plan of spent short attempts asks no more (next). A loop that starts again holds none
+// of this.
 type readAsk struct {
 	snapshot [sha256.Size]byte
 	dues     []readDue
@@ -481,23 +486,26 @@ type readAsk struct {
 	servedAt int64
 	nextAt   int64
 	spent    []suiteAttempt
+	until    int64
 }
 
-// next answers when a covered record asks after its asks so far: readNever where every due of its
-// plan is a short suite's (readSuiteShort) and none it has not spent comes after the newest request
-// it left (servedAt), so a suite that a read leaves short, as a job GitHub counts and lists no run of
-// would, costs one read of each attempt.
+// next answers when a covered record asks after its asks so far. Where every due of its plan is a
+// short suite's (readSuiteShort) and none it has not spent comes after the newest request it left
+// (servedAt), it asks on the doubling wait until until, rerunAskFor after the record's last event,
+// as a short re-run does (readRerun), and then never (readNever): a read can find GitHub listing a
+// suite's runs short, as when it lists a job's check run some time after the suite completed, so a
+// later read may find the rest, and a job GitHub counts and never lists costs a bounded number of
+// reads.
 func (a readAsk) next() int64 {
 	if a.asks == 0 {
 		return a.dues[0].at
 	}
-	due, ok := a.dueAfter(a.servedAt)
-	if !ok && !slices.ContainsFunc(a.dues, func(d readDue) bool { return d.why != readSuiteShort }) {
-		return readNever
-	}
 	next := a.lastAt + readAskAfter(a.asks).Milliseconds()
-	if ok {
-		next = min(next, due.at)
+	if due, ok := a.dueAfter(a.servedAt); ok {
+		return min(next, due.at)
+	}
+	if next >= a.until && !slices.ContainsFunc(a.dues, func(d readDue) bool { return d.why != readSuiteShort }) {
+		return readNever
 	}
 	return next
 }
@@ -570,7 +578,9 @@ type owedRead struct {
 // answer leaves (DoneReading) does not show when the read it answered started, and a request still
 // pending stands for the ask only where it was asked at or after the latest due
 // (Store.requestRead). A plan that changes keeps the asks so far, and the dues the newest request
-// served stay served. Until askOwedReads knows what its write left in the bucket, an ask moves the
+// served stay served. A plan whose dues are all short suites' attempts that reads spent asks on the
+// doubling wait until rerunAskFor after the record's last event (readAsk.next), and a later event
+// moves that end. Until askOwedReads knows what its write left in the bucket, an ask moves the
 // next ask on as though a request asked at now were served. A re-run whose only holds are short
 // suites (cachedRecord.rerun) asks once the debounce has passed since the record's last event and
 // then on the doubling wait, until rerunAskFor after that event. Any other record asks none.
@@ -579,13 +589,19 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) (int64
 	why := readHeld
 	switch {
 	case r.waiting && r.readDues != nil:
+		until := r.LastEventAt + rerunAskFor.Milliseconds()
 		switch {
 		case !held || ask.dues == nil:
-			ask = readAsk{dues: r.readDues, nextAt: r.readDues[0].at}
+			ask = readAsk{dues: r.readDues, nextAt: r.readDues[0].at, until: until}
 		case !slices.Equal(ask.dues, r.readDues):
-			ask.dues = r.readDues
+			ask.dues, ask.until = r.readDues, until
 			ask.served(ask.servedAt)
 			ask.nextAt = ask.next()
+		case ask.until != until:
+			ask.until = until
+			if ask.nextAt == readNever {
+				ask.nextAt = ask.next()
+			}
 		}
 	case r.waiting:
 		if !held || ask.dues != nil || ask.snapshot != r.snapshot {

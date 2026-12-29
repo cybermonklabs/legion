@@ -3,7 +3,10 @@ package cireconcile
 import "time"
 
 type counts struct {
-	paced        bool
+	paced bool
+	// calledBefore says a request of the same verify pass came before this count's first, so that
+	// first request waits the pace too (pace).
+	calledBefore bool
 	marks        bool
 	marksRead    bool
 	unread       int
