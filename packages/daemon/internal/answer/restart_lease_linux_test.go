@@ -6,10 +6,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func holdLease(t *testing.T, home, session string) {
@@ -32,6 +34,12 @@ func holdLease(t *testing.T, home, session string) {
 func TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, anthropicMessages)
+	if r.engine.leaseWait != 0 {
+		t.Fatalf("New bounds the wait for a held lease at %s, want 0, which leaves it to Oh My Pi", r.engine.leaseWait)
+	}
+	// Oh My Pi waits 35 s for the lease before it stops; the subtest below
+	// holds the engine's reading of that stop with no bound set.
+	r.engine.leaseWait = 2 * time.Second
 	holdLease(t, filepath.Join(r.dir, "engine", "home"), r.session)
 	before := len(r.stand.requests())
 	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
@@ -51,6 +59,15 @@ func TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease(t *testing.T) {
 	if running := processesResuming(t, r.session); len(running) > 0 {
 		t.Errorf("Oh My Pi processes still resume the session after the answer: %v", running)
 	}
+
+	t.Run("with no bound set, Oh My Pi's own stop after its wait", func(t *testing.T) {
+		t.Parallel()
+		e := peerEngine(t, "waits", 2*time.Minute, filepath.Join(t.TempDir(), "report"))
+		reply := testwait.ReceiveWithin(t, 30*time.Second, "the answer's reply", "the answer waits on a process that stopped at start", startPeerAnswer(t, e))
+		if reply.Fault != Lease || reply.Text != "" || !strings.Contains(reply.Detail, "at start") || !strings.Contains(reply.Detail, peerSession) {
+			t.Fatalf("reply = %+v; want the lease fault at start, naming the session, and nothing to post", reply)
+		}
+	})
 }
 
 func TestAnswerWhoseSessionIsReplacedMeanwhileIsALease(t *testing.T) {

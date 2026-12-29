@@ -163,6 +163,10 @@ type Engine struct {
 	start   procgroup.Starter
 	log     *slog.Logger
 	keyDir  string
+	// leaseWait, when set, bounds how long an answer waits at start once Oh My
+	// Pi has said another process holds the session's lease. New leaves it 0,
+	// so Oh My Pi's own wait for the lease bounds it; a test sets it.
+	leaseWait time.Duration
 
 	configMu sync.Mutex
 	mu       sync.Mutex
