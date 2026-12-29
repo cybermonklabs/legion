@@ -126,8 +126,8 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 			return err
 		}
 	}
-	end := func(ending Ending) func() error {
-		return func() error { _, err := j.EndTurn(turn, ending); return err }
+	end := func(ending Ending, keys ...string) func() error {
+		return func() error { _, err := j.EndTurn(turn, ending, keys); return err }
 	}
 	busy := func(message string) func() error {
 		return func() error { _, err := j.Busy(message); return err }
@@ -143,8 +143,7 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 		{"SetLaunch", func() error { return j.SetLaunch(launch(1)) }},
 		{"Busy", busy("message-2")},
 		{"Read", func() error { return j.Read(turn, "message-2") }},
-		{"Saved", func() error { return j.Saved("report-1") }},
-		{"EndTurn completed", func() error { first = turn; return end(Ending{Reason: launcherwire.EndReasonCompleted})() }},
+		{"EndTurn completed", func() error { first = turn; return end(Ending{Reason: launcherwire.EndReasonCompleted}, "report-1")() }},
 		{"BeginTurn of a compaction", begin(KindCompact, "")},
 		{"EndTurn failed", end(Ending{Reason: launcherwire.EndReasonFailed, NextTry: start.Add(time.Hour)})},
 		{"BeginTurn of the program", begin(KindProgram, "")},
@@ -197,6 +196,39 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 	}
 }
 
+func TestAKillAroundEndTurnLeavesEachKeyInOneEnd(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.end(r.begin(""), launcherwire.EndReasonCompleted, "a")
+	turn := r.begin("")
+	k := &killer{t: t, dir: r.dir, disk: r.disk}
+	r.disk = k.watched()
+	r.end(turn, launcherwire.EndReasonCompleted, "a", "b")
+	k.kill("after EndTurn returned", true)
+	if len(k.kills) != 8 {
+		t.Errorf("the test killed %d times, want 8", len(k.kills))
+	}
+	for _, kill := range k.kills {
+		next := &rig{t: t, dir: kill.dir, at: start}
+		next.reopen()
+		if _, open := next.OpenTurn(); open == kill.renamed {
+			t.Errorf("killed %s: the turn is open: %v", kill.step, open)
+		} else if open {
+			next.end(turn, launcherwire.EndReasonInterrupted, "a", "b")
+		}
+		next.end(next.begin(""), launcherwire.EndReasonCompleted, "a", "b", "c")
+		next.reopen()
+		var keys []string
+		for _, end := range next.Unconfirmed() {
+			keys = append(keys, end.Saved...)
+		}
+		if !slices.Equal(keys, []string{"a", "b", "c"}) {
+			t.Errorf("killed %s: the ends have the keys %q, want each one once", kill.step, keys)
+		}
+		next.must(next.Close())
+	}
+}
+
 func TestAFailedSaveChangesNothingInMemory(t *testing.T) {
 	t.Parallel()
 	failure := errors.New("the disk is full")
@@ -215,7 +247,7 @@ func TestAFailedSaveChangesNothingInMemory(t *testing.T) {
 			turn := r.begin("message-1")
 			before, working := written(t, r.Journal), r.disk
 			fail(&r.disk)
-			if _, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonCompleted}); !errors.Is(err, failure) {
+			if _, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonCompleted}, []string{"report-1"}); !errors.Is(err, failure) {
 				t.Errorf("EndTurn = %v, want the error of the disk", err)
 			}
 			if err := r.SetLaunch(launch(2)); !errors.Is(err, failure) {
@@ -276,14 +308,13 @@ func TestAChangeCountsWhenOnlyTheSyncOfItsDirectoryFails(t *testing.T) {
 	if busy != turn.ID {
 		t.Errorf("Busy gave the turn %q, want %q", busy, turn.ID)
 	}
-	check("Saved", r.Saved("report-1"))
-	end, err := r.EndTurn(turn.ID, Ending{Reason: launcherwire.EndReasonFailed, NextTry: start.Add(time.Hour)})
+	end, err := r.EndTurn(turn.ID, Ending{Reason: launcherwire.EndReasonFailed, NextTry: start.Add(time.Hour)}, []string{"report-1"})
 	check("EndTurn", err)
 	if !errors.Is(err, ErrNoNewTry) || end.Turn != turn.ID || end.Number != 1 {
 		t.Errorf("EndTurn = %+v, %v, want end 1 of %q with ErrNoNewTry too", end, err, turn.ID)
 	}
-	if saves != 4 {
-		t.Errorf("the journal saved %d times for 4 changes", saves)
+	if saves != 3 {
+		t.Errorf("the journal saved %d times for 3 changes", saves)
 	}
 
 	check("SetLaunch", r.SetLaunch(launch(1)))
