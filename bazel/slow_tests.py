@@ -14,17 +14,18 @@ failed, an attempt that failed itself is named, not judged. Exit status:
   2  it refused nothing, but could not read everything it had to: a test.xml that does not parse,
      holds no case or gives a time that is no finite number of seconds; an attempt that ran and left
      no test.xml; a target that timed out with Bazel's own report alone; a build event file without
-     Bazel's last event; or no test.xml at all.
+     Bazel's last event; a test.xml with suites that rules_go writes beside others; or no test.xml.
 
 A test.xml is rules_go's where its root is a bare <testsuites> and each <testsuite> is one rules_go
 writes: named <package>.<test> for a top-level test named as Go names a test function, holding that
-test's own case and its subtests'. Another report (pytest's, say) is read case by case. A Go
+test's own case and its subtests', of class path.Base(<package>). Another report (pytest's, say) is
+read case by case. A Go
 top-level test's time is its <testsuite time> (RUN to PASS, its parallel subtests included) when it
 never paused; when test.log shows `=== PAUSE <test>`, the suite time also counts the wait, so its
-time is the longest <testcase time> in its suite. test.log is read as Go's test2json splits and reads
+time is the longest <testcase time> in its suite. test.log is read as Go's test2json cuts and reads
 it: once a line of Go's own framing (=== RUN and the like) comes framed with ^V (the -test.v=test2json
 that rules_go passes), only framed lines are Go's, since a test's own output can print the same text;
-and a pause counts only after its test's RUN. A top-level test that calls t.Parallel()
+and a pause counts only after its test's RUN, in its last run. A top-level test that calls t.Parallel()
 is so timed by its longest subtest, not by the wall time its parallel subtests take together. ci
 keeps no test.log of a passing attempt, and a log can be lost. Without it, no pause can be read, so
 the test keeps its suite time: no reading of the report alone tells a pause from time a serial test
@@ -55,6 +56,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 import xml.etree.ElementTree as ElementTree
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -179,27 +181,78 @@ def go_times(root, log, threshold=LIMIT):
 GO_FRAMES = ("=== RUN   ", "=== PAUSE ", "=== CONT  ", "=== NAME  ", "=== PASS  ", "=== FAIL  ", "=== SKIP  ",
              "=== ATTR  ", "=== ARTIFACTS ")  # Go's cmd/internal/test2json: updates
 GO_REPORTS = ("--- PASS: ", "--- FAIL: ", "--- SKIP: ", "--- BENCH: ")  # and reports, which may be indented
-GO_LINE = 4096  # test2json's line buffer: a longer line is output, never framing
+GO_BUFFER = 4096  # test2json's input buffer (inBuffer): a line that does not fit is cut into parts
+GO_EOL = re.compile(rb"[\n\x16\x1b]")
 
 
 def go_lines(data):
-    """Each line of test output as Go's test2json splits it (lineBuffer.indexEOL): at \\n, and before an
-    unescaped ^V that does not begin a line (^[ escapes the next byte); with whether it is a whole line,
-    which a line longer than test2json's buffer, or the last line without its end, is not."""
-    start, escaped = 0, False
-    for at, byte in enumerate(data):
-        if byte == 0x0A:
-            yield data[start:at + 1], at + 1 - start <= GO_LINE
-            start = at + 1
-        elif escaped:
-            escaped = False
-        elif byte == 0x1B:
+    """Each piece of test output as Go's test2json cuts it (lineBuffer.write, all output in one write), with
+    whether test2json reads it as a line (handleInputLine); a part of a long line is output, never framing.
+    A line ends at \\n, and before an unescaped ^V that does not begin the buffer's rest (indexEOL); a line
+    that does not fit the buffer, and output without its end, is cut into parts."""
+    buffer, at, mid, escaped = b"", 0, False, False
+    while at < len(data):
+        buffer, at = buffer + data[at:at + GO_BUFFER - len(buffer)], at + GO_BUFFER - len(buffer)
+        start = 0
+        while start < len(buffer):
+            end, width, escaped = go_eol(buffer, start, escaped)
+            if end < 0:
+                tab = buffer.find(b"\t", start)
+                if not mid and tab >= 0 and go_benchmark(buffer[start:tab].rstrip(b" ")):
+                    yield buffer[start:tab + 1], False
+                    mid, start = True, tab + 1
+                break
+            yield buffer[start:end + width], not mid
+            mid, start = False, end + width
+        if start == 0 and len(buffer) == GO_BUFFER:
+            cut = go_utf8_cut(buffer)
+            yield buffer[:cut], False
+            buffer, mid = buffer[cut:], True
+        else:
+            buffer = buffer[start:]
+    if buffer:
+        yield buffer, False
+
+
+def go_eol(buffer, start, escaped):
+    """test2json's lineBuffer.indexEOL from start: (where the line ends or -1, the width of its end, escaped)."""
+    at = start
+    while at < len(buffer):
+        if escaped:  # ^[ escapes the next byte, unless that is a \n
+            if buffer[at] == 0x0A:
+                return at, 1, escaped
+            escaped, at = False, at + 1
+            continue
+        found = GO_EOL.search(buffer, at)
+        if not found:
+            break
+        at = found.start()
+        if buffer[at] == 0x0A:
+            return at, 1, escaped
+        if buffer[at] == 0x1B:
             escaped = True
-        elif byte == 0x16 and at > start:
-            yield data[start:at], at - start <= GO_LINE
-            start = at
-    if start < len(data):
-        yield data[start:], False
+        elif at > start:
+            return at, 0, escaped
+        at += 1
+    return -1, 0, escaped
+
+
+def go_benchmark(name):
+    """test2json's isBenchmarkName."""
+    rest = name.removeprefix(b"Benchmark")
+    return rest != name and (not rest or unicodedata.category(rest.decode(errors="replace")[0]) != "Ll")
+
+
+def go_utf8_cut(buffer):
+    """test2json's trimUTF8: the length of buffer without a UTF-8 sequence its end cuts."""
+    for back in range(1, min(4, len(buffer) + 1)):
+        byte = buffer[-back]
+        if byte & 0xC0 != 0x80:
+            if (byte & 0xE0 == 0xC0 and back < 2 or byte & 0xF0 == 0xE0 and back < 3
+                    or byte & 0xF8 == 0xF0 and back < 4):
+                return len(buffer) - back
+            break
+    return len(buffer)
 
 
 def go_frame(line):
@@ -216,7 +269,8 @@ def read_paused(log):
     """The top-level tests that test.log shows paused, as Go's test2json splits and reads it, or None
     without the log. Once a framing line comes framed with ^V (Go writes its own lines so under
     -test.v=test2json), a line without ^V is the test's own output; before that, a plain framing line is
-    Go's, as in `go test -v` output. A pause counts only after its test's RUN, as Go writes them."""
+    Go's, as in `go test -v` output. A pause counts only after its test's RUN, as Go writes them, and only
+    in its last run, the one rules_go's report times."""
     if not log.is_file():
         return None
     names, ran, framed = set(), set(), False
@@ -229,8 +283,9 @@ def read_paused(log):
             continue
         framed |= mark
         action, _, name = line[len("=== "):].partition(" ") if line.startswith("=== ") else ("", "", "")
-        if action == "RUN":
+        if action == "RUN":  # under -test.count, the report holds the last run of a test: so does names
             ran.add(name.strip())
+            names.discard(name.strip())
         elif action == "PAUSE" and name.strip() in ran:
             names.add(name.strip())
     return names
@@ -262,21 +317,26 @@ def bun_times(start):
 GO_TEST = re.compile(r"(?:Test|Example|Fuzz|Benchmark)(?:(?![a-z])\w+)?")  # a Go test function's name
 
 
-def rules_go_suites(root):
-    """Whether each testsuite is one that rules_go writes (go/tools/bzltestutil/xml.go, toXML): a suite for
-    each top-level test, named <package>.<test>, that holds the test's own case and its subtests'. go_times
-    charges a suite's time to that test, so another report (a pytest suite of several tests, whose names
-    may hold a / or look like Go's) is read case by case."""
-    for suite in root.iter("testsuite"):
-        cases = suite.findall("testcase")
-        tops = {case.get("name", "").split("/")[0] for case in cases}
-        if not cases:
-            continue
-        top = tops.pop()
-        if (tops or not GO_TEST.fullmatch(top) or not suite.get("name", "").endswith(f".{top}")
-                or not any(case.get("name") == top for case in cases)):
-            return False
-    return True
+def go_base(path):
+    """Go's path.Base."""
+    return "." if not path else path.rstrip("/").rpartition("/")[2] or "/"
+
+
+def rules_go_suite(suite):
+    """Whether a testsuite is one that rules_go writes (go/tools/bzltestutil/xml.go, toXML), or None for
+    one without a case: a suite for one top-level test, named <package>.<test> for a test that Go names,
+    holding the test's own case and its subtests', each of class path.Base(<package>). go_times charges
+    the suite's time to that test, so another runner's suite (pytest's, of several tests, whose names may
+    hold a / or look like Go's) is read case by case."""
+    cases = suite.findall("testcase")
+    if not cases:
+        return None
+    top = cases[0].get("name", "").split("/")[0]
+    package = suite.get("name", "").removesuffix(f".{top}")
+    return (GO_TEST.fullmatch(top) is not None and package != suite.get("name", "")
+            and any(case.get("name") == top for case in cases)
+            and all(case.get("name", "").split("/")[0] == top and case.get("classname") == go_base(package)
+                    for case in cases))
 
 
 def case_times(xml, threshold=LIMIT):
@@ -293,7 +353,11 @@ def case_times(xml, threshold=LIMIT):
     if (len(cases) == len(suites) == 1 and cases[0].get("duration") is not None
             and cases[0].get("name") == suites[0].get("name")):
         return "bazel", []  # Bazel's own report for a runner that writes none: one case named as its suite.
-    if root.tag != "testsuites" or root.attrib or not rules_go_suites(root):
+    kinds = {rules_go_suite(suite) for suite in root.iter("testsuite")} - {None}
+    if root.tag == "testsuites" and not root.attrib and kinds == {True, False}:
+        raise ValueError(f"{xml} holds suites that rules_go writes and suites that it does not; no runner writes "
+                         "both, so how to time its cases is unknown")
+    if root.tag != "testsuites" or root.attrib or False in kinds:
         return "other", list(bun_times([root] if root.tag == "testsuite" else root))  # Playwright's or pytest's, say
     log = xml.with_suffix(".log") if xml.name != "test.xml" else xml.with_name("test.log")
     return "go", list(go_times(root, log, threshold))

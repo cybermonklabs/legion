@@ -74,7 +74,7 @@ class CaseTimes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as top:
             for path, text in files.items():
                 Path(top, path).parent.mkdir(parents=True, exist_ok=True)
-                Path(top, path).write_text(text)
+                Path(top, path).write_bytes(text) if isinstance(text, bytes) else Path(top, path).write_text(text)
             events = None
             if bep is not None or bep_text is not None:
                 events = Path(top, "bep.json")
@@ -130,9 +130,26 @@ class CaseTimes(unittest.TestCase):
                 ("an escaped ^V", "\x16=== RUN   TestSlow\nlog \x1b\x16=== PAUSE TestSlow\n", 1),
                 # Go writes a test's PAUSE after its RUN
                 ("a plain pause before the test's RUN", "=== PAUSE TestSlow\n\x16=== RUN   TestSlow\n", 1),
+                ("a framed pause of a test that never ran", "\x16=== PAUSE TestSlow\n\x16=== CONT  TestSlow\n", 1),
                 # test2json reads a line longer than its 4096-byte buffer as output
                 ("a framed pause in a line over 4096 bytes",
-                 "\x16=== RUN   TestSlow\n\x16=== PAUSE TestSlow" + " " * 4096 + "\n", 1)):
+                 "\x16=== RUN   TestSlow\n\x16=== PAUSE TestSlow" + " " * 4096 + "\n", 1),
+                # output that fills the buffer is a part of a long line, which a ^V at the buffer's start continues
+                *((f"a framed pause after {size} bytes of output", "\x16=== RUN   TestSlow\n" + "x" * size
+                   + "\x16=== PAUSE TestSlow\n\x16=== CONT  TestSlow\n", expected)
+                  for size, expected in ((4095, 0), (4096, 1), (4097, 0), (8192, 1))),
+                # a buffer that ends inside a UTF-8 sequence is cut before it; a benchmark's line is cut at its tab
+                ("a framed pause after a buffer cut before a UTF-8 sequence", b"\x16=== RUN   TestSlow\n" + b"x" * 4095
+                 + b"\xc3\x16=== PAUSE TestSlow\n\x16=== CONT  TestSlow\n", 0),
+                *((f"a framed pause 4096 bytes into a line that starts {start!r}", "\x16=== RUN   TestSlow\n" + start
+                   + "y" * (4096 - len(start)) + "\x16=== PAUSE TestSlow\n\x16=== CONT  TestSlow\n", expected)
+                  for start, expected in (("BenchmarkX\t", 0), ("Benchmarkx\t", 1))),
+                # under -test.count a test runs again: rules_go's report times its last run
+                ("a pause in an earlier run of the test", "\x16=== RUN   TestSlow\n\x16=== PAUSE TestSlow\n"
+                 "\x16=== CONT  TestSlow\n\x16--- PASS: TestSlow (1.00s)\n\x16=== RUN   TestSlow\n"
+                 "\x16--- PASS: TestSlow (70.00s)\n", 1),
+                ("a pause in the last run of the test", "\x16=== RUN   TestSlow\n\x16--- PASS: TestSlow (1.00s)\n"
+                 "\x16=== RUN   TestSlow\n\x16=== PAUSE TestSlow\n\x16=== CONT  TestSlow\n", 0)):
             with self.subTest(name):
                 status, output = self.judge({"logs/pkg/go_test/test.xml": report, "logs/pkg/go_test/test.log": log})
                 self.assertEqual(status, expected, output)
@@ -143,10 +160,13 @@ class CaseTimes(unittest.TestCase):
         # pytest writes a bare <testsuites> root as rules_go does, with one suite of all its tests. Read as
         # rules_go's, the suite's time went to its first case: an unlisted 61 s case passed under the row of
         # the first case (named as that reading named it), and two 31 s cases were refused as one 62 s test.
-        def pytest(first, second, names=("test_first", "test_second"), suite="pytest"):
+        def pytest(first, second, names=("test_first", "test_second"), suite="pytest", classname="t"):
             return (f'<testsuites><testsuite name="{suite}" tests="2" time="62.000">'
-                    f'<testcase classname="t" name="{names[0]}" time="{first}"/>'
-                    f'<testcase classname="t" name="{names[1]}" time="{second}"/></testsuite></testsuites>')
+                    f'<testcase classname="{classname}" name="{names[0]}" time="{first}"/>'
+                    f'<testcase classname="{classname}" name="{names[1]}" time="{second}"/></testsuite></testsuites>')
+        go_beside_pytest = go_report(82.902, ("TestSlow", 59.07)).replace(
+            "</testsuites>", '<testsuite name="pytest" tests="1" time="1"><testcase classname="t" name="test_other" '
+            'time="1"/></testsuite></testsuites>')
         listed = LISTED + "//pkg:py_test\ttest_first\t75\tslow\n"
         ids = ("test_lookup[zone/us]", "test_lookup[zone/eu]")  # one name before the first /, but two tests
         for name, report, rows, expected, line in (
@@ -161,13 +181,20 @@ class CaseTimes(unittest.TestCase):
                  LISTED + "//pkg:py_test\tTestLookup\t75\tslow\n", 1, "pytest > TestLookup/zone/eu took 61.0 s"),
                 ("Go-looking ids under 60 s", pytest(31, 31, ("TestLookup/zone/us", "TestLookup/zone/eu")), LISTED, 0, None),
                 ("Go-looking ids in a suite named for their test, one slow",
-                 pytest(1, 61, ("TestLookup/zone/us", "TestLookup/zone/eu"), "tests.TestLookup"),
+                 pytest(1, 61, ("TestLookup/zone/us", "TestLookup/zone/eu"), "tests.TestLookup", "tests"),
                  LISTED + "//pkg:py_test\tTestLookup\t75\tslow\n", 1, "TestLookup/zone/eu took 61.0 s"),
                 ("a suite named for a test whose name Go does not give, one slow",
-                 pytest(1, 61, ("test_lookup", "test_lookup/eu"), "tests.test_lookup"),
+                 pytest(1, 61, ("test_lookup", "test_lookup/eu"), "tests.test_lookup", "tests"),
                  LISTED + "//pkg:py_test\ttest_lookup\t75\tslow\n", 1, "test_lookup/eu took 61.0 s"),
+                ("a test and its subtests of a class that rules_go does not give, one slow",
+                 pytest(1, 61, ("TestLookup", "TestLookup/zone/eu"), "com.acme.TestLookup", "com.acme.TestLookup"),
+                 LISTED + "//pkg:py_test\tTestLookup\t75\tslow\n", 1, "TestLookup/zone/eu took 61.0 s"),
+                # no runner writes a suite of rules_go's beside another's, so neither reading of it can be trusted
+                ("a rules_go suite beside another runner's", go_beside_pytest, LISTED, 2,
+                 "holds suites that rules_go writes and suites that it does not"),
                 # a test and its subtests in a suite that rules_go would name example.com/pkg.TestX
-                ("a test and its subtests in a suite named for no test", pytest(31, 31, ("TestX", "TestX/a")), LISTED, 0, None),
+                ("a test and its subtests in a suite named for no test",
+                 pytest(31, 31, ("TestX", "TestX/a"), classname="pytest"), LISTED, 0, None),
                 ("one test and its subtests stay rules_go's", go_report(62, ("TestX", 0.01), ("TestX/a", 31), ("TestX/b", 31)),
                  LISTED, 1, "TestX took 62.0 s")):
             with self.subTest(name):
