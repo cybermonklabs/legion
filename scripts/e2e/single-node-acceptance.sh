@@ -13,28 +13,42 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|relay-control|tree-stop --source CHECKOUT [--kit DIR] [--control CONTROL]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
-    '  counter-control: the counter'\''s own controls; takes no --expect'
+    '  counter-control: the counter'\''s own controls' \
+    '  relay-control:   --probe-pull NUMBER --probe-sha SHA for an open same-repository Legion pull request' \
+    '  tree-stop:       takes no --expect; --control child-left-running counts the moved child among the sessions the parent'\''s stop must end, so the run must FAIL'
 }
-scenario='' source_root='' kit='' expect=''
+scenario='' source_root='' kit='' expect='' tree_stop_control=''
+probe_pull='' probe_sha='' ci_delivery=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --help) usage; exit 0 ;;
-    --scenario | --source | --kit | --expect)
+    --scenario | --source | --kit | --expect | --probe-pull | --probe-sha | --control)
       [ "$#" -ge 2 ] || { usage >&2; exit 2; }
       case "$1" in
         --scenario) scenario=$2 ;;
         --source) source_root=$2 ;;
         --kit) kit=$2 ;;
         --expect) expect=$2 ;;
+        --probe-pull) probe_pull=$2 ;;
+        --probe-sha) probe_sha=$2 ;;
+        --control) tree_stop_control=$2 ;;
       esac
       shift 2 ;;
     *) usage >&2; exit 2 ;;
   esac
 done
-case "$scenario:$expect" in
-  two-merges:refused | two-merges:two-merges | counter-control:) ;;
+case "$scenario:$tree_stop_control" in
+  tree-stop: | tree-stop:child-left-running | *:) ;;
+  *) usage >&2; exit 2 ;;
+esac
+case "$scenario:$expect:$probe_pull:$probe_sha" in
+  two-merges:refused:: | counter-control::: | tree-stop:::) ;;
+  two-merges:two-merges::) ci_delivery=1 ;;
+  relay-control::[1-9]*:*)
+    [[ $probe_pull =~ ^[1-9][0-9]*$ && $probe_sha =~ ^[0-9a-f]{40}$ ]] || { usage >&2; exit 2; }
+    ci_delivery=1 ;;
   *) usage >&2; exit 2 ;;
 esac
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
@@ -74,6 +88,8 @@ teardown_status=0
 pg_url=
 daemon_pid=
 dispatch_pid=
+dispatch_github_pid=
+broker_state_home=${XDG_STATE_HOME:-"$HOME/.local/state"}
 daemon_keeper_pid=
 relay_pid=
 runner_active=
@@ -94,6 +110,17 @@ issue=
 run_dir=
 run_dirs=()
 timeout_hook=
+tree_stop_cap=3
+tree_stop_owed=
+[ "$scenario" != tree-stop ] || tree_stop_owed=1
+tree_stop_dir=
+tree_stop_failures=()
+tree_stop_unknowns=()
+tree_stop_p_live=()
+tree_stop_c_live=()
+tree_stop_watched=()
+tree_stop_stopped=()
+tree_stop_left=()
 
 begin() { check=$1; printf '== %s\n' "$check"; }
 note() { printf '   %s\n' "$*"; }
@@ -117,7 +144,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/model-endpoint.sh"
 # shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
-unset DISPATCH_TOKEN
+unset DISPATCH_TOKEN DISPATCH_APP_PEM_B64 DISPATCH_APP_CLIENT_ID DISPATCH_APP_ID
+unset DISPATCH_CLOSE_PULL_REQUESTS DISPATCH_MERGE_WINDOW_REPOS DISPATCH_MERGE_BOT_MODES
 
 
 
@@ -328,6 +356,7 @@ teardown() {
   stop_runner || { failed=1; echo "teardown: the runner the driver waited on was not stopped (above)" >&2; }
   remove_run_github || { failed=1; echo "teardown: the run's GitHub objects were not all removed (above)" >&2; }
   stop_pid "$dispatch_pid"
+  stop_pid "$dispatch_github_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$dispatch_broker_pid"
   stop_pid "$daemon_keeper_pid"
@@ -362,6 +391,7 @@ cleanup() {
   teardown || removed=$?
   if [ -n "${ok:-}" ] && [ "$removed" = 0 ]; then rm -rf "$work"; else printf "the run's scratch workspace is %s\n" "$work" >&2; fi
   printf "the run's evidence is %s\n" "$evidence" >&2
+  [ -z "$tree_stop_owed" ] || printf 'tree-stop: UNKNOWN the run ended at %s before its verdict (above)\n' "$check"
   if [ "$removed" != 0 ]; then
     echo "single-node acceptance: FAIL (teardown: what the run made was not all removed, above)" >&2
     exit "$((status == 0 ? 1 : status))"
@@ -412,6 +442,28 @@ build_envoy_image() {
 
 
 
+rig_nats() {
+  env "${session_unsets[@]}" nats --no-context --server "nats://$nats_host:$port_nats" "$@"
+}
+
+provision_ci_streams() {
+  local stream consumer subject age
+  for stream in ENVOY_CI_COPIES ENVOY_CI_RECEIPTS; do
+    if [ "$stream" = ENVOY_CI_COPIES ]; then
+      consumer=dispatch-ci subject='envoy.ci.copies.>' age=12h
+    else
+      consumer=dispatch-ci-receipts subject='envoy.ci.receipts.>' age=72h
+    fi
+    rig_nats stream add "$stream" --subjects "$subject" --storage file --retention limits \
+      --discard new --replicas 1 --max-age "$age" --dupe-window "$age" --max-bytes 67108864 \
+      --deny-delete --defaults || return
+    rig_nats consumer add "$stream" "$consumer" --filter "$subject" --pull --ack explicit --deliver all \
+      --replay instant --wait 2m --max-deliver=-1 --max-pending 1000 --defaults || return
+  done
+  rig_nats stream add ENVOY_CI_EVENTS --subjects 'notifications.ci.>' --storage file --retention limits \
+    --discard old --replicas 1 --max-age 72h --dupe-window 2m --max-bytes 67108864 --defaults
+}
+
 start_envoy() {
   local monitor
   envoy_compose_file=$source_root/packages/envoy/deploy/compose/single-node.compose.yml
@@ -451,6 +503,16 @@ services:
 EOF
   envoy_compose_started=1
   local up=0
+  if [ -n "$ci_delivery" ]; then
+    printf '%s\n' '      ENVOY_GITHUB_CI_COPIES: "on"' '      ENVOY_CI_LANE: "on"' >>"$work/envoy.compose.yml"
+    ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose up -d --wait \
+      --wait-timeout "$rig_service_wait" nats >>"$evidence/logs/envoy-compose.log" 2>&1 || up=$?
+    envoy_compose_answered=1
+    [ "$up" = 0 ] || fail "NATS did not come up; see logs/envoy-compose.log"
+    provision_ci_streams >>"$evidence/logs/envoy-compose.log" 2>&1 ||
+      fail "the CI streams or Dispatch durables did not provision; see logs/envoy-compose.log"
+  fi
+  envoy_compose_answered=
   ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID="legion-sna-$$" NATS_PORT="$port_nats" NATS_MONITOR_PORT="$monitor" \
     ENVOY_LISTENER_PORT="$port_listener" ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
     ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" \
@@ -487,20 +549,34 @@ write_legion_config() {
   local -a pane_env=("RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}")
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
   {
-    scratch_legion_config
+    if [ "${scenario:-}" = tree-stop ]; then
+      scratch_legion_config | sed "s/^admission_cap: 1\$/admission_cap: $tree_stop_cap/"
+    else
+      scratch_legion_config
+    fi
     cat "$work/github-apps.yaml"
     scratch_pane_env "${pane_env[@]}"
   } >"$work/legion.yaml"
+  [ "${scenario:-}" != tree-stop ] || grep -qx "admission_cap: $tree_stop_cap" "$work/legion.yaml" ||
+    fail "legion.yaml holds no admission_cap: $tree_stop_cap, which P, C and Q need to run at once"
 }
 
 start_daemon() {
   keep_port daemon_keeper port_daemon
   write_legion_config
+  launch_daemon
+  await_daemon_health
+}
+
+launch_daemon() {
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
     -u GH_PUBLIC_REPO_PAT -u SAMI_GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" -u ANTHROPIC_API_KEY \
     HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
     "${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml"
+}
+
+await_daemon_health() {
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
 }
@@ -527,7 +603,7 @@ fresh_project_key() {
 
 
 runner_in() {
-  local dir=$1 command=$2 finished status=0
+  local dir=$1 command=$2 finished='' status=0
   shift 2
   if [ "$BASHPID" = "$$" ] && [ -n "$relay_pid" ] && ! kill -0 "$relay_pid" 2>/dev/null; then
     relay_pid=
@@ -558,10 +634,14 @@ runner() { runner_in "$run_dir" "$@"; }
 new_run() {
   local case=$1 spec=$2 plan=${3:-} verification=${4:-}
   run_dir=$evidence/runs/$case
-  issue=$(runner create --case "$case" --spec-file "$spec" ${plan:+--plan-file "$plan"} \
-    ${verification:+--verification-file "$verification"} | jq -er .issue) ||
-    fail "the runner created no issue for $case"
-  run_dirs+=("$run_dir")
+  [ ! -e "$run_dir" ] && [ ! -L "$run_dir" ] || fail "the runner directory already exists: $run_dir"
+  local status=0
+  runner create --case "$case" --spec-file "$spec" ${plan:+--plan-file "$plan"} \
+    ${verification:+--verification-file "$verification"} >"$work/created-run.json" || status=$?
+  if [ -f "$run_dir/manifest.json" ]; then run_dirs+=("$run_dir"); fi
+  if [ "$status" != 0 ] || ! issue=$(jq -er .issue "$work/created-run.json"); then
+    fail "the runner could not prepare the issue for $case"
+  fi
   note "issue $issue ($case), runner directory $run_dir"
 }
 
@@ -659,6 +739,7 @@ counter_review_replay() {
   local review=$evidence/counter/review blind=$evidence/counter/github-blind
 
 
+  # shellcheck disable=SC2016
   bun -e '
     import assert from "node:assert/strict";
     const [counter, evidence, blind, posted, direct, otherIssue] = process.argv.slice(1);
@@ -695,8 +776,8 @@ instructions_for_work() {
   cat >"$work/instructions.md" <<EOF
 # Single-node acceptance run
 
-This is a test project on a scratch Dispatch and the test repository $repo. Every issue's spec is
-approved, and its plan is the issue's document plan-md, version 1.
+This is a test project on a scratch Dispatch and the test repository $repo. The design gate is off.
+Use only the supplied plan-md and verification-md, both version 1.
 
 For the architect: read plan-md version 1, then call the legion tool's register_plan with your
 issue, artifactId plan-md and version 1. Make no change to that plan, and write or register no other
@@ -705,7 +786,29 @@ the plan registers, register the issue's spec with register_gate as your role sa
 
 For every role: do your step's work as your role says, on your issue's own branches of $repo. Add
 no external link to the issue, and communicate with no one outside the issue.
+Do not set the issue's status to done or ask anybody to close it. Report your own work through
+Legion and let its workflow and Dispatch close the issue.
+
+For this rehearsal's timing only, the left reviewer reviews normally but reports completion
+once GitHub shows the open pull request titled "test: right <issue key>". The right implementer
+does the normal independent work and opens that ready pull request, then stays in the
+implementation step until GitHub's default branch serves the left file and Dispatch records
+the start of follow's follow-check step. Read that start with dispatch api --path
+/api/v1/issues/<issue key>/steps: the follow task must have a record of kind step and role
+follow-check with a nonempty started_at. Only then does the right implementer report
+completion. Bound the wait to 15 minutes and report if either observation is missing.
+This changes neither the plan dependencies nor the contents of either change.
 EOF
+  if [ "$expect" = two-merges ]; then
+    cat >>"$work/instructions.md" <<'EOF'
+
+For the right implementer, the driver also restarts the daemon after left's merge and follow's
+start. Do not submit a handoff until the driver creates $LEGION_E2E_RUN/several-merges-restart-ready.
+Wait with `timeout 900 bash -c 'until [ -f "$LEGION_E2E_RUN/several-merges-restart-ready" ]; do sleep 1; done'`.
+Only report completion if that command succeeds and the observations above are present.
+Do not create the file. If it does not appear, report the missing restart and stop without a handoff.
+EOF
+  fi
 }
 
 instructions_for_control() {
@@ -732,28 +835,46 @@ pull requests, repositories, or issues.
 EOF
 }
 
+instructions_for_tree_stop() {
+  cat >"$work/instructions.md" <<'EOF'
+# Single-node acceptance run: a tree a person rearranges and stops
+
+This is a test project on a scratch Dispatch. Its issues hold no work: the driver moves one issue
+from under one root to under another, moves a root to backlog, and reads what Legion does.
+
+For every role on every issue: register no plan and no gate, write to no repository, branch or
+pull request, create no issue, change no issue's status, labels or parent, and communicate with no
+one outside the issue. Answer each notice, reminder and task with one line saying you are standing
+by.
+EOF
+}
+
 
 
 
 two_merges_spec() {
   printf '%s\n' "# Fixture work in two merges" "" \
-    "Add three one-line files under \`runs/<this issue's key>/\` in \`$repo\`, each holding its own name and the issue's key: \`left.txt\`, \`right.txt\` and \`combine.txt\`." \
-    "\`left.txt\` merges by itself first; \`right.txt\` and \`combine.txt\` merge together after it, from a branch that starts from the default branch with \`left.txt\` on it." \
-    "Review each change before it merges, and change nothing else in the repository." >"$work/spec.md"
+    "Add two one-line files under \`runs/<this issue's key>/\` in \`$repo\`: \`left.txt\` and \`right.txt\`, each holding its own name and the issue's key." \
+    "Review and merge each change in its own pull request into the default branch. Deliver left while right is still running." \
+    "After left merges, independently verify its delivered contents without changing the repository or opening a pull request." >"$work/spec.md"
 }
 
 two_merges_plan() {
   cat >"$work/plan.md" <<'EOF'
 :::plan_task{#left steps="implementer reviewer" merges="true"}
-Add `runs/{{ISSUE}}/left.txt` holding the one line `left {{ISSUE}}`, push it and open the task's pull request. This task merges by itself.
+Add `runs/{{ISSUE}}/left.txt` holding the one line `left {{ISSUE}}`, push it and open a pull request titled `test: left {{ISSUE}}` against the default branch. Put `Dispatch: {{ISSUE}}` in its body.
 :::
 
-:::plan_task{#right steps="implementer reviewer"}
-Add `runs/{{ISSUE}}/right.txt` holding the one line `right {{ISSUE}}`, push it and open the task's pull request. Its work merges with combine's.
+:::plan_task{#right steps="implementer reviewer" merges="true"}
+Add `runs/{{ISSUE}}/right.txt` holding the one line `right {{ISSUE}}`, push it and open a ready pull request titled `test: right {{ISSUE}}` against the default branch. Put `Dispatch: {{ISSUE}}` in its body.
 :::
 
-:::plan_task{#combine needs="dispatch://{{ISSUE}}/artifact/plan-md#b-left dispatch://{{ISSUE}}/artifact/plan-md#b-right" steps="implementer reviewer"}
-On the task's branch, which carries right's work and starts from the default branch with left's merged work, add `runs/{{ISSUE}}/combine.txt` holding the one line `combine {{ISSUE}}`, push it and open the task's pull request.
+:::plan_task{#follow needs="dispatch://{{ISSUE}}/artifact/plan-md#b-left" steps="follow-check" merges="false"}
+Verify the delivered left file without creating a commit, pushing, or opening a pull request.
+:::
+
+:::plan_role{#follow-check type="design" model=""}
+Use GitHub read commands on the issue's repository. Find the merged `test: left {{ISSUE}}` pull request and its full merge commit on the default branch. At that commit, check that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}`. Make no Git or GitHub writes. Call `handoff_complete` with the command and observation in `summary`, the actual `verdict` (`pass` or `fail`), and `report` as JSON text with `head` set to the commit you checked. If the brief gives you a prepared task copy instead, check that copy and omit `report`.
 :::
 EOF
 }
@@ -763,16 +884,100 @@ two_merges_verification() {
   cat >"$work/verification.md" <<'EOF'
 # Verification
 
-:::check{#files-on-main run="Read runs/{{ISSUE}}/left.txt, right.txt and combine.txt on the default branch of the issue's repository." when="after_merge"}
-Each of the three files is on the default branch, and each holds its one line: its own name and {{ISSUE}}.
+:::check{#files-on-main run="At the default-branch merge commit named by your production check, read the files required for that merge from GitHub." when="after_merge"}
+For the left merge's look, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}`. Use the left merge's first parent as the negative control: it does not contain the left file. Record `files-on-main` at the left merge's full commit SHA. Do not wait for, require, or record a failure for the right file on this look.
+
+For the right merge's look, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}` and `runs/{{ISSUE}}/right.txt` contains only `right {{ISSUE}}`. Record `files-on-main` at the right merge's full commit SHA. As the negative control, run this two-file check at the preceding left merge commit and verify that it rejects the missing right file. This control is not a failed result for the left look.
 :::
 EOF
 }
 
+start_fixture_dispatch() {
+  if [ -z "$ci_delivery" ]; then
+    start_scratch_dispatch "$kit/envoy-dispatch"
+    return
+  fi
+  local pem port pattern='single-node Dispatch GitHub adapter on 127\.0\.0\.1:'
+  pem=$(openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048 | base64 -w0) ||
+    fail "could not create the disposable scratch Dispatch App key"
+  printf '%s' "$pem" | base64 -d | openssl pkey -pubout -out "$work/dispatch-app-public.pem" ||
+    fail "could not read the disposable App's public key"
+  XDG_STATE_HOME="$broker_state_home" start_process dispatch_github "$bun_bin" \
+    "$root/scripts/e2e/lib/single-node-dispatch-github.ts" "$repo" "${implement_app_secret}_READ" "$work/dispatch-app-public.pem"
+  await_start dispatch_github "$dispatch_github_pid" 60 "the read-only GitHub adapter to report its port" \
+    report_port "$evidence/logs/dispatch_github.log" "$pattern"
+  port=$(report_port "$evidence/logs/dispatch_github.log" "$pattern") ||
+    fail "the read-only GitHub adapter reported no port"
+  DISPATCH_APP_CLIENT_ID=single-node-fixture DISPATCH_APP_PEM_B64="$pem" \
+    DISPATCH_DEV_SIGNIN='' DISPATCH_DEV_SIGNIN_SHARED_KEY='' \
+    DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$port" \
+    start_scratch_dispatch "$kit/envoy-dispatch"
+}
+
+relay_control_applied() {
+  local ledger expected="$evidence/relay-expected.json"
+  ledger=$(docker exec -i "$rig_postgres_id" psql -X -qAt -v ON_ERROR_STOP=1 -U legion -d dispatch \
+    -v repo="$repo" -v head="$probe_sha" <<'SQL'
+select jsonb_build_object(
+  'suites', (select coalesce(jsonb_agg(jsonb_build_object('id', check_suite_id, 'delivery', delivery)), '[]')
+      from ci_check_suites where lower(repo) = lower(:'repo') and head_sha = :'head' and status = 'completed'),
+  'workflows', (select coalesce(jsonb_agg(jsonb_build_object(
+      'id', run_id, 'suite_id', check_suite_id, 'attempt', run_attempt, 'delivery', delivery)), '[]')
+      from ci_workflow_runs where lower(repo) = lower(:'repo') and head_sha = :'head' and status = 'completed'),
+  'receipt_position', (select coalesce(max(last_applied_seq), 0) from ci_event_positions
+      where durable = 'dispatch-ci-receipts'));
+SQL
+  ) || return
+  jq -e --slurpfile expected "$expected" '
+    . as $rows | $expected[0] as $want |
+    .receipt_position >= $want.receipts and
+    all($want.events[]; . as $e |
+      if .delivered == "check_suite" then
+        any($rows.suites[]; .id == $e.object_id and .delivery == $e.delivery)
+      else
+        any($rows.workflows[]; .id == $e.object_id and .suite_id == $e.suite_id and
+          .attempt == $e.attempt and .delivery == $e.delivery)
+      end)
+  ' <<<"$ledger" >/dev/null || return
+  printf '%s\n' "$ledger" >"$evidence/relay-applied.json"
+}
+
+relay_control_settled() {
+  docker logs "$listener_container" 2>&1 | jq -Rce \
+    --arg owner "${repo%/*}" --arg repo "${repo#*/}" --arg number "$probe_pull" --arg sha "$probe_sha" '
+      fromjson? | select(.msg == "checks settlement published" and
+        (.owner | ascii_downcase) == ($owner | ascii_downcase) and
+        (.repo | ascii_downcase) == ($repo | ascii_downcase) and .number == $number and .sha == $sha)
+    ' >"$evidence/relay-settlement.jsonl"
+}
+
+run_relay_control() {
+  local log="$evidence/relay.jsonl"
+  (exec "$bun_bin" "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix legion/ \
+    --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" \
+    --log "$log" --probe-pull "$probe_pull" --probe-sha "$probe_sha")
+  jq -se --arg sha "$probe_sha" '
+    [.[] | select(.status == 200 and .sha == $sha and
+      (.delivered == "check_run" or .delivered == "check_suite" or .delivered == "workflow_run"))] |
+    {receipts: length, events: [.[] | select(.action == "completed" and
+      ((.delivered == "check_suite" and .app_id == 15368) or .delivered == "workflow_run"))]} |
+    select(any(.events[]; .delivered == "check_suite") and any(.events[]; .delivered == "workflow_run"))
+  ' "$log" >"$evidence/relay-expected.json" ||
+    fail "GitHub supplied no completed Actions suite or workflow run for $repo#$probe_pull at $probe_sha"
+  until_true 120 "Dispatch to apply the exact suite and workflow deliveries and their receipts" relay_control_applied
+  until_true 120 "Envoy to publish settlement for $repo#$probe_pull at $probe_sha" relay_control_settled
+  note "settlement and CI intake agree on $repo#$probe_pull at $probe_sha"
+}
+
+
 
 begin prerequisites
 model_route=${LEGION_E2E_MODEL_ROUTE:-}
-case "$model_route" in gateway | key-file) ;; *) fail "LEGION_E2E_MODEL_ROUTE must be gateway or key-file, not '$model_route'" ;; esac
+case "$scenario:$model_route" in
+  relay-control:*) model_route='' ;;
+  *:gateway | *:key-file) ;;
+  *) fail "LEGION_E2E_MODEL_ROUTE must be gateway or key-file, not '$model_route'" ;;
+esac
 model_base_url=${LEGION_E2E_MODEL_BASE_URL:-}
 if [ -n "$model_base_url" ] && why=$(model_base_url_refusal "$model_base_url") && [ -n "$why" ]; then
   fail "LEGION_E2E_MODEL_BASE_URL $why"
@@ -789,6 +994,10 @@ review_app_secret=${SINGLE_NODE_REVIEW_APP_SECRET:-}
 [[ $review_app_id =~ ^[1-9][0-9]*$ ]] && [[ $review_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
   fail "SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET must name the review App and its broker github-app secret"
 [ "$review_app_id" != "$implement_app_id" ] || fail "the review App must be another App than the implement App"
+if [ -n "$ci_delivery" ]; then
+  command -v openssl >/dev/null || fail "the CI delivery rig needs openssl for its disposable App key"
+  command -v nats >/dev/null || fail "the CI delivery rig needs the NATS CLI to provision its streams"
+fi
 
 
 app_credential_unsets "$implement_app_secret" "$review_app_secret"
@@ -803,9 +1012,15 @@ if [ "$model_route" = key-file ]; then
 fi
 write_role_apps
 bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
-read_app_logins
-realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
-require_proof_human
+if [ ! -r "$root/packages/dispatch/node_modules/@legion/contracts/package.json" ]; then
+  (cd "$root" && exec "$bun_bin" install --frozen-lockfile --ignore-scripts) >"$evidence/logs/driver-dependencies.log" 2>&1 ||
+    fail "could not install the driver's Bun dependencies; see logs/driver-dependencies.log"
+fi
+if [ "$scenario" != relay-control ]; then
+  read_app_logins
+  realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
+  require_proof_human
+fi
 gh repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof human's, cannot read $repo"
 project=$(fresh_project_key)
 ptoken=${project,,}
@@ -844,7 +1059,7 @@ case "$model_route" in
       fail "the agents' model route through the key file could not be installed (above)"
     ;;
 esac
-note "the agents' model route ($model_route): keyed by $key_command"
+[ -z "$model_route" ] || note "the agents' model route ($model_route): keyed by $key_command"
 export XDG_STATE_HOME="$work/xdg"
 export TMUX_TMPDIR="$work/tmux"
 pass
@@ -867,7 +1082,19 @@ claim_nats_host "$work" || fail "no loopback address could be claimed for NATS a
 listener_host=$nats_host
 start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
-start_scratch_dispatch "$kit/envoy-dispatch"
+start_fixture_dispatch
+if [ "$scenario" = relay-control ]; then
+  pass
+  begin relay-control
+  run_relay_control
+  pass
+  begin teardown
+  teardown || fail "what the run made was not all removed (above)"
+  pass
+  ok=1
+  echo "single-node acceptance $scenario: PASS (evidence: $evidence)"
+  exit 0
+fi
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
 
@@ -878,7 +1105,7 @@ for package in pi-envoy pi-legion; do
   (cd "$source_root" && bash scripts/e2e/lib/install-plugin-profile.sh --package "$package" --profile "$profile" --home "$omp_home" \
     --dest "$work/$package" --omp "$pin") >"$work/$package.manifest"
 done
-case $scenario in counter-control) instructions_for_control ;; *) instructions_for_work ;; esac
+case $scenario in counter-control) instructions_for_control ;; tree-stop) instructions_for_tree_stop ;; *) instructions_for_work ;; esac
 start_daemon
 bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
 start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
@@ -886,9 +1113,92 @@ start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" -
 note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemon ports $port_dispatch/$port_listener/$port_daemon"
 pass
 
+if [ "$expect" = two-merges ]; then
+  begin dispatch-app-installation
+  foreign_repo="${repo%/*}/${ptoken}-outside-fixture"
+  dispatch_get "github/app-installation/$foreign_repo" | jq -e '.installed == false' >/dev/null ||
+    fail "scratch Dispatch did not report the fixture App absent from $foreign_repo"
+  dispatch_get "github/app-installation/$repo" | jq -e '.installed == true' >/dev/null ||
+    fail "scratch Dispatch did not report the fixture App installed on $repo"
+  pass
+fi
+
+
+both_task_retros() {
+  dispatch_get "issues/$issue/steps" | jq -e \
+    '[.tasks[] | select(any(.steps[]; .kind == "retro" and .result == "passed")) | .task] |
+      (index("left") != null and index("right") != null)'
+}
+
+both_merge_deliveries() {
+  jq -es --slurpfile pulls "$run_dir/snapshots/end/prs.json" \
+    '. as $deliveries | ($pulls[0] | length) == 2 and
+      all($pulls[0][]; .number as $number | .head.sha as $head |
+        any($deliveries[]; .delivered == "pull_request" and .merged == true and
+          .status == 200 and .number == $number and .sha == $head))' "$evidence/relay.jsonl"
+}
+
+left_merged_and_follow_started() {
+  local steps
+  steps=$(dispatch_get "issues/$issue/steps") || return 1
+  left_pull=$(jq -er --arg issue "$issue" '
+    select(.issue == $issue and any(.tasks[] | select(.task == "follow") | .steps[];
+      .kind == "step" and .role == "follow-check" and ((.started_at // "") | length > 0)))
+    | [.tasks[] | select(.task == "left") | .steps[]
+      | select(.kind == "merge" and .role == "merger" and .result == "passed") | .pull_request]
+    | select(length == 1) | .[0] | select(type == "number" and . > 0 and floor == .)
+  ' <<<"$steps") || return 1
+  left_merged_at=$(timeout 20 gh api "repos/$repo/pulls/$left_pull" \
+    --jq 'select(.merged == true and .merge_commit_sha != null) | .merged_at // empty') || return 1
+  [ -n "$left_merged_at" ]
+}
+
+daemon_exited() {
+  ! kill -0 "$1" 2>/dev/null
+}
+
+restart_between_merges() {
+  local left_pull left_merged_at old_pid old_start stopped_at restarted_at healthy_at
+  until_true 1200 "GitHub's left merge and Dispatch's follow-check start" left_merged_and_follow_started
+  note "GitHub recorded left merge #$left_pull at $left_merged_at; Dispatch recorded follow's start"
+
+  old_pid=$daemon_pid
+  [ -n "$old_pid" ] || fail "cannot restart: the driver has no daemon PID"
+  old_start=${started_at[$old_pid]:-}
+  if [ -z "$old_start" ] || ! freeze_if "$old_pid" "$old_start" TERM; then
+    fail "cannot signal the original daemon $old_pid: its recorded process identity is not live"
+  fi
+  until_true 60 "the original daemon $old_pid to exit" daemon_exited "$old_pid"
+  wait "$old_pid" || fail "the original daemon $old_pid did not exit cleanly after SIGTERM (exit $?)"
+  daemon_pid=
+  stopped_at=$(now)
+  note "daemon $old_pid stopped at $stopped_at"
+  held_only_by "$port_daemon" "$daemon_keeper_pid" 2>/dev/null ||
+    fail "the port keeper $daemon_keeper_pid did not hold port $port_daemon alone after daemon $old_pid exited"
+
+  launch_daemon
+  restarted_at=$(now)
+  [ "$daemon_pid" != "$old_pid" ] ||
+    fail "relaunch did not give the daemon a different PID"
+  note "daemon $daemon_pid started at $restarted_at on the same port $port_daemon"
+  await_daemon_health
+  healthy_at=$(now)
+  held_only_by "$port_daemon" "$daemon_keeper_pid" "$daemon_pid" 2>/dev/null ||
+    fail "the process answering port $port_daemon was not the restarted daemon $daemon_pid with the original keeper"
+
+  jq -n --argjson leftPull "$left_pull" --arg leftMergedAt "$left_merged_at" \
+    --argjson beforePid "$old_pid" --argjson afterPid "$daemon_pid" --argjson port "$port_daemon" \
+    --arg stoppedAt "$stopped_at" --arg startedAt "$restarted_at" --arg healthyAt "$healthy_at" \
+    '{$leftPull, $leftMergedAt, $beforePid, $afterPid, $port, $stoppedAt, $startedAt, $healthyAt}' \
+    >"$run_dir/daemon-restart.json"
+  : >"$work/several-merges-restart-ready"
+  note "daemon $daemon_pid answered /healthz at $healthy_at; released the right implementation"
+}
 
 run_two_merges() {
-  local started verdict answer judged control run_open='' plan_refused=''
+  local started verdict answer judged control run_open='' plan_refused='' judge_status=0 control_status=0
+  local done_until
+  local -a judge_args
   two_merges_spec
   two_merges_plan
   two_merges_verification
@@ -905,8 +1215,15 @@ run_two_merges() {
   note "register_plan answered: ${answer:0:400}"
   if [[ $answer == *PLAN_REFUSED* || $answer == *"refused this plan"* ]]; then
     plan_refused=1
-  else
-    runner watch --until 'done' --timeout 5400 >"$run_dir/done.json" || run_open=1
+  elif [ "$expect" = two-merges ]; then
+    runner watch --until-plan --timeout 60 >"$run_dir/selected-plan.json"
+    done_until=$((SECONDS + 5400))
+    restart_between_merges
+    runner watch --until 'done' --timeout "$((done_until - SECONDS))" >"$run_dir/done.json" || run_open=1
+    if [ -z "$run_open" ]; then
+      (until_true 300 "Dispatch to record both task retros" both_task_retros) ||
+        note "capturing the incomplete retro records"
+    fi
   fi
   printf '%s\n' "$(now)" >"$run_dir/ended-at"
   note "started $started, ended $(<"$run_dir/ended-at"), Dispatch status $(dispatch_get "issues/$issue" | jq -r .status)"
@@ -919,21 +1236,26 @@ run_two_merges() {
     refused)
       [ -n "$plan_refused" ] || fail "register_plan took the plan of two merging tasks: $answer"
       [[ $answer == *"tasks that merge"* ]] || fail "register_plan refused the plan for another reason than its merges: $answer"
+      jq -e '(.tasks | type) == "array" and all(.tasks[]; .document == null)' \
+        "$run_dir/snapshots/end/steps.json" >/dev/null || fail "no readable evidence that the refused plan stayed unselected"
       ;;
     two-merges)
       [ -z "$plan_refused" ] || fail "register_plan refused the plan of two merging tasks: $answer"
-      [ -z "$run_open" ] || fail "$issue did not reach done within 90 minutes (the run's records are captured above)"
-      jq -e -s 'any(.[]; .delivered != null and .status == 200)' "$evidence/relay.jsonl" >/dev/null ||
-        fail "the GitHub relay delivered nothing the listener took; see $evidence/relay.jsonl"
-      judged=$(bun "$root/scripts/e2e/several-merges-judge.ts" --repo "$repo" --capture "$run_dir/snapshots/end") || true
-      control=$(bun "$root/scripts/e2e/several-merges-judge.ts" --repo "$repo" --capture "$run_dir/snapshots/end" --drop-merge left) || true
+      [ -z "$run_open" ] || note "$issue did not reach done within 90 minutes"
+      judge_args=(--repo "$repo" --capture "$run_dir/snapshots/end" --restart "$run_dir/daemon-restart.json")
+      judged=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}") || judge_status=$?
+      control=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}" --drop-merge left) ||
+        control_status=$?
       printf '%s\n' "$judged" >"$run_dir/judge.txt"
       printf '%s\n' "$control" >"$run_dir/judge-one-merge-control.txt"
       while IFS= read -r line; do note "judge: $line"; done <<<"$judged"
       note "judge without left's merge, the one-merge control: $(tail -n1 <<<"$control")"
-      [[ $(tail -n1 <<<"$control") == "FAIL: expected two merges"* ]] ||
-        fail "the one-merge control did not fail on the run's records: $(tail -n1 <<<"$control")"
-      [[ $(tail -n1 <<<"$judged") == PASS:* ]] || fail "the judge says: $(tail -n1 <<<"$judged")"
+      [ "$control_status" = 1 ] && [[ $(tail -n1 <<<"$control") == "FAIL: expected two merges into "*"; observed 1" ]] ||
+        fail "the one-merge control did not reject exactly one observed merge: $(tail -n1 <<<"$control")"
+      [ "$judge_status" = 0 ] && [[ $(tail -n1 <<<"$judged") == PASS:* ]] ||
+        fail "the judge says: $(tail -n1 <<<"$judged")"
+      [ -z "$run_open" ] || fail "$issue did not reach done during the bounded watch"
+      until_true 60 "the listener to accept both recorded GitHub merge deliveries" both_merge_deliveries
       ;;
   esac
 }
@@ -1049,13 +1371,356 @@ Give no approval, request no changes, and do not call handoff_complete. Stop aft
   runner capture --label end >/dev/null || note "the capture is incomplete; see $run_dir/snapshots/end/index.json"
 }
 
+tree_stop_spec() {
+  printf '%s\n' "# Tree-stop $1" "" "$2" "" \
+    "It holds no work: register no plan, write to no repository and change no issue; answer each notice with one line saying you are standing by." \
+    >"$work/tree-stop-$1.md"
+}
+
+tree_stop_join() {
+  local out='' item
+  for item; do out+=${out:+; }$item; done
+  printf '%s' "$out"
+}
+
+tree_stop_events() {
+  bun "$root/scripts/e2e/lib/tree-stop-events.ts" "$1" --nats "nats://$nats_host:$port_nats" "${@:2}"
+}
+
+tree_stop_reparent_event() {
+  tree_stop_events events --project "$project" --issue "$1" |
+    jq -sce --arg parent "$2" \
+      '[.[] | select(.type == "issue.updated" and .parent == $parent and (.changed | any(. == "parent")))] | first // empty'
+}
+
+tree_stop_taken() {
+  tree_stop_events consumers --project "$project" | jq -e --argjson seq "$1" 'any(.[]; .ack_floor >= $seq)' >/dev/null
+}
+
+tree_stop_within() {
+  local limit=$1 what=$2 began=$SECONDS
+  shift 2
+  note "waiting up to ${limit}s for $what"
+  while ((SECONDS - began < limit)); do
+    if "$@" >/dev/null 2>&1; then return 0; fi
+    sleep 2
+  done
+  "$@" >/dev/null 2>&1
+}
+
+tree_stop_patch() {
+  local key=$1 change=$2 seq attempt answer
+  for attempt in 1 2 3 4 5; do
+    seq=$(dispatch_get "issues/$key" | jq -er '.last_seq | numbers') || return 1
+    if answer=$(dispatch_human PATCH "issues/$key" "$(jq -cn --argjson seq "$seq" --argjson change "$change" '$change + {expected_sequence: $seq}')" 2>&1); then
+      printf '%s\n' "$answer" >>"$tree_stop_dir/patches.jsonl"
+      return 0
+    fi
+    note "Dispatch refused the person's write of $change to $key at sequence $seq (attempt $attempt of 5): ${answer:0:300}"
+    sleep 2
+  done
+  return 1
+}
+
+tree_stop_pane_alive() {
+  local out dead pid
+  [ -n "$1" ] || return 1
+  out=$(TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" display-message -p -t "$1" '#{pane_dead} #{pane_pid}' 2>/dev/null) || return 1
+  read -r dead pid <<<"$out"
+  if [ "$dead" != 0 ] || ! [[ $pid =~ ^[1-9][0-9]*$ ]]; then return 1; fi
+  ps -o stat= -g "$pid" 2>/dev/null | awk '$1 !~ /^Z/ { alive = 1 } END { exit !alive }'
+}
+
+# The operator CLI states its contract, so `legion claims list` answers each claim in the claim
+# words: `running` is a claim that is ready, working or idle.
+tree_stop_live() {
+  local token role session pane
+  while IFS=$'\t' read -r token role session pane; do
+    if [ -n "$token" ] && tree_stop_pane_alive "$pane"; then
+      printf '%s\t%s\t%s\t%s\t%s\n' "$3" "$token" "$role" "$session" "$pane"
+    fi
+  done < <(jq -r --arg issue "$2" '.claims[]
+    | select(.issue == $issue and (.session // "") != "" and .state == "running" and ((.processGone // false) | not))
+    | [.token, .role, .session, (.locator.tmux.pane // "")] | @tsv' <<<"$1")
+}
+
+tree_stop_has_live() {
+  local claims
+  claims=$(claims_list) || return 1
+  [ -n "$(tree_stop_live "$claims" "$1" "$1")" ]
+}
+
+tree_stop_still_live() {
+  local token session pane
+  IFS=$'\t' read -r _ token _ session pane <<<"$2"
+  jq -e --arg token "$token" --arg session "$session" \
+    'any(.claims[]; .token == $token and .session == $session and .state == "running" and ((.processGone // false) | not))' \
+    <<<"$1" >/dev/null && tree_stop_pane_alive "$pane"
+}
+
+tree_stop_ended() {
+  local token pane
+  IFS=$'\t' read -r _ token _ _ pane <<<"$2"
+  if jq -e --arg token "$token" \
+    'any(.claims[]; .token == $token and .state == "running" and ((.processGone // false) | not))' \
+    <<<"$1" >/dev/null; then
+    return 1
+  fi
+  ! tree_stop_pane_alive "$pane"
+}
+
+tree_stop_reading() {
+  local who token role session pane claim process=gone
+  IFS=$'\t' read -r who token role session pane <<<"$2"
+  claim=$(jq -r --arg token "$token" \
+    'first(.claims[] | select(.token == $token) | "\(.state) with session \(.session)\(if .processGone then ", process gone" else "" end)") // "absent"' \
+    <<<"$1")
+  if tree_stop_pane_alive "$pane"; then process=live; fi
+  printf '%s %s session %s (claim %s: %s, pane %s: %s)' "$who" "$role" "$session" "$token" "$claim" "${pane:-none}" "$process"
+}
+
+tree_stop_read_watch() {
+  local line
+  tree_stop_stopped=() tree_stop_left=()
+  for line in "${tree_stop_c_live[@]}"; do
+    tree_stop_still_live "$1" "$line" || tree_stop_stopped+=("$(tree_stop_reading "$1" "$line")")
+  done
+  for line in "${tree_stop_watched[@]}"; do
+    tree_stop_ended "$1" "$line" || tree_stop_left+=("$(tree_stop_reading "$1" "$line")")
+  done
+  printf '%s: %s of %s watched session(s) ended%s; %s of %s session(s) of C live%s\n' "$(now)" \
+    "$((${#tree_stop_watched[@]} - ${#tree_stop_left[@]}))" "${#tree_stop_watched[@]}" \
+    "${tree_stop_left[*]:+, not yet: $(tree_stop_join "${tree_stop_left[@]}")}" \
+    "$((${#tree_stop_c_live[@]} - ${#tree_stop_stopped[@]}))" "${#tree_stop_c_live[@]}" \
+    "${tree_stop_stopped[*]:+, not: $(tree_stop_join "${tree_stop_stopped[@]}")}" >>"$tree_stop_dir/after-stop.log"
+}
+
+tree_stop_watch_stop() {
+  local deadline=$((SECONDS + 300)) hold='' claims c_stopped='' reads=0 ended control=''
+  while :; do
+    if claims=$(claims_list); then
+      reads=$((reads + 1))
+      tree_stop_read_watch "$claims"
+      if [ -z "$c_stopped" ] && ((${#tree_stop_stopped[@]} > 0)); then
+        c_stopped=$(tree_stop_join "${tree_stop_stopped[@]}")
+        note "C stopped after P's stop: $c_stopped"
+      fi
+      if [ -z "$hold" ] && ((${#tree_stop_left[@]} == 0)); then
+        hold=$((SECONDS + 60))
+        note "the ${#tree_stop_watched[@]} watched session(s) ended by $(now); C stays under watch for 60s more"
+      fi
+    fi
+    if [ -n "$hold" ]; then
+      ((SECONDS < hold)) || break
+    elif ((SECONDS >= deadline)); then
+      break
+    fi
+    sleep 3
+  done
+  if claims=$(claims_list); then
+    reads=$((reads + 1))
+    printf '%s\n' "$claims" >"$tree_stop_dir/claims-after-stop.json"
+    tree_stop_read_watch "$claims"
+  else
+    note "the daemon's claims could not be read at the end of the watch; the last read stands"
+  fi
+  if ((reads == 0)); then
+    tree_stop_unknowns+=("the daemon's claims could not be read once after P's stop")
+    return 0
+  fi
+  [ -n "$c_stopped" ] || ((${#tree_stop_stopped[@]} == 0)) || c_stopped=$(tree_stop_join "${tree_stop_stopped[@]}")
+  [ -z "$c_stopped" ] || tree_stop_failures+=("C stopped after P's stop: $c_stopped")
+  ended=$((${#tree_stop_watched[@]} - ${#tree_stop_left[@]}))
+  [ -z "$tree_stop_control" ] || control=" (--control $tree_stop_control counts C's sessions among them)"
+  if ((${#tree_stop_left[@]} == 0)); then
+    ((${#tree_stop_watched[@]} == 0)) || note "each of the ${#tree_stop_watched[@]} watched session(s) ended"
+  elif ((ended == 0)); then
+    tree_stop_unknowns+=("no session of P ended within 300s of its backlog move$control: $(tree_stop_join "${tree_stop_left[@]}")")
+  else
+    tree_stop_failures+=("$ended of the ${#tree_stop_watched[@]} session(s) P's stop must end ended, and these stayed live past 300s$control: $(tree_stop_join "${tree_stop_left[@]}")")
+  fi
+}
+
+tree_stop_applied() {
+  printf '%s\n' "select count(*) filter (where event_id = :'id'), count(*) from processed_events where source = 'dispatch'" |
+    docker exec -i "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tA -v id="$1" -f - 2>&1
+}
+
+tree_stop_applied_late() {
+  local answer
+  answer=$(tree_stop_applied "$1") || return 1
+  [[ $answer =~ ^[1-9][0-9]*\|[0-9]+$ ]]
+}
+
+tree_stop_verdict() {
+  local line
+  if ((${#tree_stop_failures[@]} > 0)); then
+    line="tree-stop: FAIL $(tree_stop_join "${tree_stop_failures[@]}")"
+    ((${#tree_stop_unknowns[@]} == 0)) || line+=" (also not observed: $(tree_stop_join "${tree_stop_unknowns[@]}"))"
+  elif ((${#tree_stop_unknowns[@]} > 0)); then
+    line="tree-stop: UNKNOWN $(tree_stop_join "${tree_stop_unknowns[@]}")"
+  else
+    printf 'every observation held\n' >"$tree_stop_dir/verdict.txt"
+    note "every observation held; the run prints tree-stop: PASS once its teardown holds"
+    return 0
+  fi
+  printf '%s\n' "$line" | tee "$tree_stop_dir/verdict.txt"
+  tree_stop_owed=
+  exit 1
+}
+
+run_tree_stop() {
+  local p q c p_dir q_dir c_dir dir reparent reparent_seq reparent_event withheld move move_seq late late_seq applied claims p_status c_parent stop_at
+  tree_stop_dir=$evidence/tree-stop
+  mkdir -p "$tree_stop_dir"
+  [ -z "$tree_stop_control" ] ||
+    note "control $tree_stop_control: C's sessions count among the sessions P's stop must end, so this run must print FAIL"
+
+  begin tree-stop-issues
+  tree_stop_spec p "P: the root C first runs under."
+  new_run tree-stop-p "$work/tree-stop-p.md"
+  p=$issue p_dir=$run_dir
+  tree_stop_spec q "Q: the root a person moves C under."
+  new_run tree-stop-q "$work/tree-stop-q.md"
+  q=$issue q_dir=$run_dir
+  tree_stop_spec c "C: the child a person moves from under P to under Q."
+  new_run tree-stop-c "$work/tree-stop-c.md"
+  c=$issue c_dir=$run_dir
+  printf 'P %s\nQ %s\nC %s\n' "$p" "$q" "$c" >"$tree_stop_dir/issues.txt"
+  note "stopping the daemon $daemon_pid, so its Dispatch consumer takes no event of C's move under P"
+  stop_pid "$daemon_pid"
+  daemon_pid=
+  tree_stop_patch "$c" "$(jq -cn --arg parent "$p" '{parent: $parent}')" || fail "Dispatch refused the person's move of $c under $p (above)"
+  [ "$(dispatch_get "issues/$c" | jq -r .parent)" = "$p" ] || fail "Dispatch does not show $c under $p after the person's move"
+  until_true 120 "Dispatch's issue.updated naming $p as $c's new parent on the stream" tree_stop_reparent_event "$c" "$p"
+  reparent=$(tree_stop_reparent_event "$c" "$p")
+  printf '%s\n' "$reparent" >"$tree_stop_dir/reparent-event.json"
+  reparent_seq=$(jq -er .stream_seq <<<"$reparent")
+  withheld=$(tree_stop_events withhold --seq "$reparent_seq") ||
+    fail "Dispatch's event of C's move under P (stream sequence $reparent_seq) could not be held out of the stream (above)"
+  printf '%s\n' "$withheld" >"$tree_stop_dir/withheld-event.json"
+  jq -e '.withheld and (.event_id | length > 0)' <<<"$withheld" >/dev/null ||
+    fail "the stream still holds Dispatch's event of C's move under P, so the daemon would take it before C moves to Q: $withheld"
+  reparent_event=$(jq -er .event_id <<<"$withheld")
+  launch_daemon
+  await_daemon_health
+  note "P $p, Q $q, C $c; a person put C under P while the daemon was stopped, and Dispatch's event of it ($reparent_event, stream sequence $reparent_seq) is held out of the stream for a late delivery"
+  note "the daemon $daemon_pid serves again on port $port_daemon"
+  pass
+
+  begin tree-stop-start
+  runner_in "$p_dir" start >/dev/null
+  until_true 600 "a live session of P ($p)" tree_stop_has_live "$p"
+  tree_stop_patch "$c" '{"status":"todo","labels_add":["legion"]}' || fail "Dispatch refused the person's start of $c under $p (above)"
+  until_true 600 "a live session of C ($c) under P" tree_stop_has_live "$c"
+  runner_in "$q_dir" start >/dev/null
+  until_true 600 "a live session of Q ($q)" tree_stop_has_live "$q"
+  claims=$(claims_list) || fail "the daemon's claims could not be read"
+  tree_stop_live "$claims" "$c" "C $c" >"$tree_stop_dir/c-sessions-before-move.tsv"
+  pass
+
+  begin tree-stop-move
+  tree_stop_patch "$c" "$(jq -cn --arg parent "$q" '{parent: $parent}')" || fail "Dispatch refused the person's move of $c from $p to $q (above)"
+  [ "$(dispatch_get "issues/$c" | jq -r .parent)" = "$q" ] || fail "Dispatch does not show $c under $q after the person's move"
+  until_true 120 "Dispatch's issue.updated naming $q as $c's new parent on the stream" tree_stop_reparent_event "$c" "$q"
+  move=$(tree_stop_reparent_event "$c" "$q")
+  printf '%s\n' "$move" >"$tree_stop_dir/move-event.json"
+  move_seq=$(jq -er .stream_seq <<<"$move")
+  until_true 300 "the daemon's Dispatch consumer to acknowledge C's move under Q (stream sequence $move_seq)" tree_stop_taken "$move_seq"
+  note "a person moved C from P to Q, and the daemon acknowledged Dispatch's event of it, stream sequence $move_seq"
+  pass
+
+  begin tree-stop-restart
+  note "stopping the daemon $daemon_pid"
+  stop_pid "$daemon_pid"
+  daemon_pid=
+  launch_daemon
+  await_daemon_health
+  note "the daemon $daemon_pid serves again on port $port_daemon"
+  until_true 300 "a live session of C on the restarted daemon" tree_stop_has_live "$c"
+  pass
+
+  begin tree-stop-late-event
+  if ! applied=$(tree_stop_applied "$reparent_event"); then
+    tree_stop_unknowns+=("psql could not read whether the daemon applied $reparent_event before its late delivery: ${applied:0:300}")
+  elif [[ ! $applied =~ ^[0-9]+\|[0-9]+$ ]]; then
+    tree_stop_unknowns+=("the read of the daemon's applied Dispatch facts answered ${applied:0:300}, which is no pair of counts")
+  elif [ "${applied##*|}" = 0 ]; then
+    tree_stop_unknowns+=("the daemon's store holds no applied Dispatch fact at all, so its silence on $reparent_event proves nothing")
+  elif [ "${applied%%|*}" != 0 ]; then
+    tree_stop_unknowns+=("the daemon applied $reparent_event before its late delivery (${applied%%|*} of ${applied##*|} Dispatch facts), so intake takes that delivery as a duplicate and the workflow never sees it")
+  else
+    note "before the late delivery the daemon's store holds none of $reparent_event among its ${applied##*|} applied Dispatch facts"
+  fi
+  late=$(tree_stop_events deliver --held "$tree_stop_dir/withheld-event.json") ||
+    fail "the held event of C's move under P could not be delivered (above)"
+  printf '%s\n' "$late" >"$tree_stop_dir/late-event.json"
+  late_seq=$(jq -er .seq <<<"$late")
+  if ! jq -e '.duplicate == false and .same_subject and .same_data' <<<"$late" >/dev/null; then
+    tree_stop_unknowns+=("the stream did not store the held event of C's move under P with its own subject and bytes: $late")
+  elif ! tree_stop_within 300 "the daemon's Dispatch consumer to acknowledge the late event (stream sequence $late_seq)" tree_stop_taken "$late_seq"; then
+    tree_stop_unknowns+=("the daemon's Dispatch consumer did not acknowledge the late event of C's move under P (stream sequence $late_seq) within 300s")
+  elif tree_stop_within 60 "the daemon to apply $reparent_event" tree_stop_applied_late "$reparent_event"; then
+    note "the daemon took stream sequence $late_seq, the first delivery of $reparent_event, Dispatch's event of C's move under P, and applied it after C's move to Q"
+  else
+    tree_stop_unknowns+=("the daemon acknowledged the late event (stream sequence $late_seq) but applied no fact of $reparent_event, so the workflow did not see the stale parent")
+  fi
+  tree_stop_events consumers --project "$project" >"$tree_stop_dir/consumers-after-late-event.json" 2>&1 || true
+  pass
+
+  begin tree-stop-stop
+  tree_stop_within 600 "a live session of P ($p), C no longer under it" tree_stop_has_live "$p" ||
+    note "P has no live session after 600s"
+  claims=$(claims_list) || fail "the daemon's claims could not be read before P's stop"
+  printf '%s\n' "$claims" >"$tree_stop_dir/claims-before-stop.json"
+  mapfile -t tree_stop_p_live < <(tree_stop_live "$claims" "$p" "P $p")
+  mapfile -t tree_stop_c_live < <(tree_stop_live "$claims" "$c" "C $c")
+  printf '%s\n' "${tree_stop_p_live[@]}" "${tree_stop_c_live[@]}" >"$tree_stop_dir/sessions-before-stop.tsv"
+  ((${#tree_stop_p_live[@]} > 0)) || tree_stop_unknowns+=("no session of P was live before its stop, so there was none for the stop to end")
+  ((${#tree_stop_c_live[@]} > 0)) || tree_stop_unknowns+=("C had no live session before P's stop, so whether the stop left C running was not observed")
+  tree_stop_watched=("${tree_stop_p_live[@]}")
+  [ -z "$tree_stop_control" ] || tree_stop_watched+=("${tree_stop_c_live[@]}")
+  stop_at=$(now)
+  tree_stop_patch "$p" '{"status":"backlog"}' || note "Dispatch refused each of the person's five backlog moves of $p (above)"
+  p_status=$(dispatch_get "issues/$p" | jq -r .status) || p_status=unreadable
+  printf '%s %s\n' "$stop_at" "$p_status" >"$tree_stop_dir/p-stop.txt"
+  if [ "$p_status" = backlog ]; then
+    note "a person moved P ($p) to backlog at $stop_at; watching ${#tree_stop_watched[@]} session(s) the stop must end and ${#tree_stop_c_live[@]} of C's it must not"
+    tree_stop_watch_stop
+  else
+    tree_stop_unknowns+=("P never reached backlog: Dispatch shows $p $p_status after the person's move")
+  fi
+  if ! c_parent=$(dispatch_get "issues/$c" | jq -r '.parent // "no parent"'); then
+    tree_stop_unknowns+=("Dispatch's issue $c could not be read after P's stop")
+  elif [ "$c_parent" != "$q" ]; then
+    tree_stop_failures+=("Dispatch shows C ($c) under $c_parent, not Q ($q)")
+  fi
+  pass
+
+  begin tree-stop-capture
+  for dir in "$p_dir" "$q_dir" "$c_dir"; do
+    runner_in "$dir" capture --label end >/dev/null || note "the capture is incomplete; see $dir/snapshots/end/index.json"
+  done
+  agent_turns >"$tree_stop_dir/agent-turns.txt" || note "the agents' turns could not all be read"
+  pass
+
+  begin tree-stop-verdict
+  tree_stop_verdict
+  pass
+}
+
 case $scenario in
   two-merges) begin two-merges; run_two_merges; pass ;;
   counter-control) run_counter_control ;;
+  tree-stop) run_tree_stop ;;
 esac
 
 begin teardown
 teardown || fail "what the run made was not all removed (above)"
 pass
 ok=1
+if [ "$scenario" = tree-stop ]; then
+  tree_stop_owed=
+  echo "tree-stop: PASS (evidence: $evidence)"
+fi
 echo "single-node acceptance $scenario: PASS (evidence: $evidence)"

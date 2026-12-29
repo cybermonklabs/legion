@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch with its `ci-backfill` command, Envoy's listener and the intake receiver connect to NATS
+  again at once when the server ends their login, which the auth service does after at most 15
+  minutes. Before, each waited a second first, and published and received nothing in that time.
+  Against a server that keeps refusing them, the waits grow to at most 2 seconds.
+  A listener that signs in with a seed also keeps its connection when the server refuses the seed
+  twice in a row. Before, that closed the connection for good, and the listener answered 503 to
+  every broker token until it was restarted.
+time: 2026-12-28T11:00:00Z
+custom:
+  Issue: INFRA-9626
