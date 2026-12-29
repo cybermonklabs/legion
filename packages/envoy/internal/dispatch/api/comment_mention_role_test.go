@@ -18,6 +18,7 @@ import (
 // issues.route, which appends issue.updated in the same transaction) and writes a comment that
 // mentions s1. s1 follows no topic family, so it takes the earlier event only when the outbox
 // sends it to s1 as the route on its retry; the mention's send waits until then.
+// Only unmarked events follow a route that changes after commit.
 func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing.T) {
 	t.Parallel()
 	t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
@@ -51,6 +52,7 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 		"body": "the earlier event, by a person",
 	}))
 	earlier := commentEventID(t, database, earlierComment.ID)
+	unmark(t, database, earlier)
 	waitUntil(t, "the earlier event's route send backed off", func() bool {
 		attempts, _ := eventAttempts(t, database, earlier)
 		return attempts > 0
@@ -84,8 +86,8 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 // An approval request that already waits on the human, renewed unchanged by another session, makes
 // that session a follower of the request - a destination of the issue's later ask events - and
 // records it as ask.follower_added in the same transaction, so an earlier event of the issue that
-// now reaches the session holds a later comment's mention to it until the outbox has read the
-// change. The renewal still answers 200: the request stood as asked. A second unchanged renewal by
+// an older build wrote, and that now reaches the session, holds a later comment's mention to it
+// until the outbox has read the change. The renewal still answers 200: the request stood as asked. A second unchanged renewal by
 // the same session adds nothing and records nothing.
 func TestAnUnchangedApprovalRenewalThatAddsAFollowerRecordsIt(t *testing.T) {
 	t.Parallel()

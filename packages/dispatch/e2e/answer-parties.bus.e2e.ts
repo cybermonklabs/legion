@@ -6,10 +6,10 @@
  * none of what they read.
  *
  * What they hold: a person's answer to an ask goes to each agent its text names, as well as to
- * whoever asked (the answer route records the parties on `ask.answered` as `named_targets`, and
- * the outbox's `addAnswerParties` sends the event to each named session on that session's own
- * subject); an agent the answer named that replies in the ask's thread follows the ask from then
- * on, and gets the next reply there (`addFollowerRoutes`); and the ask card's box of the writing
+ * whoever asked (the answer route records the parties on `ask.answered` as `named_targets` and
+ * among the event's recipients, and the outbox sends the event to each named session on that
+ * session's own subject); an agent the answer named that replies in the ask's thread follows the
+ * ask from then on, and gets the next reply there; and the ask card's box of the writing
  * list, whose answer is held to the copy its party gets on the bus, run with the driver
  * `e2e/writing-surfaces.e2e.ts` runs every other box with (`BUS_BOXES`, e2e/writing-boxes.ts).
  *
