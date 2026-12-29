@@ -437,7 +437,7 @@ func TestMyAnswersFiltersByRoot(t *testing.T) {
 	f.require(t, "?root="+f.child+"&through_token=no", 2)
 }
 
-func TestARootPageOfALongListOfMyAnswersReadsTheListAFewTimesAtMost(t *testing.T) {
+func TestARootPageOfALongListOfMyAnswersComparesNoItemWithEachIssueOfTheTree(t *testing.T) {
 	t.Parallel()
 	recorder := &storetest.StatementArgsRecorder{}
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{tracer: recorder})
@@ -470,12 +470,12 @@ func TestARootPageOfALongListOfMyAnswersReadsTheListAFewTimesAtMost(t *testing.T
 		sent := recorder.Matching("from person_answers mine")
 		statement := sent[len(sent)-1]
 		plan, explained := analyzePlan(t, database, statement.SQL, statement.Args...)
-		var touched float64
+		var discarded float64
 		for _, node := range plan.everyNode() {
-			touched += node.Loops * (node.Rows + node.RemovedByFilter + node.RemovedByJoin + node.RemovedByRecheck)
+			discarded += node.Loops * node.RemovedByJoin
 		}
-		if most := float64(15 * (answers + issues)); touched > most {
-			t.Errorf("GET %s: its plan handles %.0f rows, want at most %.0f for %d answers and %d issues:\n%s", target, touched, most, answers, issues, explained)
+		if discarded > answers+issues {
+			t.Errorf("GET %s: its plan discards %.0f compared pairs of rows, want at most %d, the %d answers and the %d issues:\n%s", target, discarded, answers+issues, answers, issues, explained)
 		}
 	}
 }
