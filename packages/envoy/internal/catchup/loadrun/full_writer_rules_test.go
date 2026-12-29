@@ -824,7 +824,10 @@ func TestFullSearched(t *testing.T) {
 		}))
 		for _, how := range answering {
 			want[how+", "+fullLastByName], want[how+", "+fullNextByName] = said(copies[2]), said(copies[1])
-			want[how+", "+fullCountByName], want[how+", "+fullByNumber] = "3", said(copies[1])
+			want[how+", "+fullByNumber] = said(copies[1])
+		}
+		if slices.Contains(answering, "leader") {
+			want["leader, "+fullCountByName] = "3"
 		}
 		if !maps.Equal(got, want) {
 			t.Errorf("%s: the servers say %q, want %q", finding, got, want)
