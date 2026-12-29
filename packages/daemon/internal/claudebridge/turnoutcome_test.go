@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -224,4 +225,61 @@ func TestABridgeWithNoDaemonReportsNothingAndStillBridges(t *testing.T) {
 	r.expect("agent_start", nil)
 	r.untilTurnEnds()
 	r.quiet()
+}
+
+func TestAQueuedTaskPromptCannotReachClaudeAfterTheProjectPauses(t *testing.T) {
+	t.Parallel()
+	const message = "say queued workflow task"
+	var paused, checked atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/legion/v1/claims/task":
+			checked.Store(true)
+			if paused.Load() {
+				http.Error(w, "the project is paused", http.StatusConflict)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"task":"say queued workflow task","deliveryId":"d-held"}`))
+		case "/legion/v1/claims/turn-outcome":
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			t.Errorf("unexpected daemon request %s %s", req.Method, req.URL.Path)
+			http.NotFound(w, req)
+		}
+	}))
+	t.Cleanup(server.Close)
+	tokenFile := filepath.Join(t.TempDir(), "boot-token")
+	if err := os.WriteFile(tokenFile, []byte(testBootToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := startRig(t, []string{
+		"FAKE_CLAUDE_INITIALIZE=hold", "LEGION_DAEMON_URL=" + server.URL,
+		"LEGION_BOOT_TOKEN_FILE=" + tokenFile, "LEGION_GENERATION=4",
+	}, &stopClock{}, "--resume", sessionID)
+	r.sawInput(`"subtype":"initialize"`)
+	if _, err := io.WriteString(r.daemon, `{"type":"prompt","id":"held","deliveryId":"d-held","message":"`+message+`","taskLaunch":{"issue":"ACME-7","task":"work","attempt":"69326bfc-0e78-4c5e-9422-f5b742272dff","launch":1}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(r.daemon, `{"type":"get_state","id":"after-held"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	r.expect("response", map[string]any{"id": "after-held", "success": true})
+	if strings.Contains(r.recorded(), message) || checked.Load() {
+		t.Fatal("the task escaped the startup hold")
+	}
+	paused.Store(true)
+	r.release("initialize")
+	answer := r.expect("response", map[string]any{"id": "held", "command": "prompt"})
+	if answer["success"] == true {
+		r.sawInput(message)
+		t.Fatal("the previously queued task reached Claude after the daemon entered pause")
+	}
+	if !checked.Load() {
+		t.Fatal("the bridge refused the task without reading the current daemon authority")
+	}
+	r.quiet()
+	if strings.Contains(r.recorded(), message) {
+		t.Fatal("the refused task was forwarded to Claude")
+	}
 }
