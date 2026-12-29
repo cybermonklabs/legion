@@ -26,22 +26,34 @@ interface Row {
   readonly text: string;
 }
 
+/** A running session of one host, whose records can fall silent, and whose model keeps each request. */
 export interface LineSession {
   readonly relay: Relay;
   readonly id: string;
   readonly dir: string;
   readonly tag: (label: string) => string;
+  /** Asks the agent for one turn, and does not wait for its end. */
   readonly prompt: (words: string) => Promise<unknown>;
+  /** Asks for a turn with one tool call, whose first answer the model holds until the returned function is called. */
   readonly heldTurn: (words: string) => Promise<() => void>;
+  /** The text of each request to the model, in order. */
   readonly requests: () => Promise<readonly string[]>;
+  /** Each row that the conversation shows the agent, in order. */
   readonly rows: () => Promise<readonly Row[]>;
+  /** The notices that the host keeps for the agent and has not shown yet. */
   readonly kept: () => Promise<string>;
+  /** Lets each read of the records wait without an answer, or answers all of them again. */
   readonly silence: (isSilent: boolean) => Promise<void>;
+  /** When the session asked its records to read. */
   readonly asked: () => Promise<readonly number[]>;
+  /** How many turns were cut off. */
   readonly cutOff: () => Promise<number>;
   readonly capture: (label: string) => Promise<void>;
+  /** Where the line is a queued card, which starts a turn in an idle session. */
   readonly isCard?: true;
+  /** Where the agent reads a notice only at a tool call. */
   readonly readsAtToolCalls?: true;
+  /** The turn in which a working agent reads the line, where the host lets it wait for the turn's end. */
   readonly workingReadsIn?: "the next turn";
 }
 
@@ -57,6 +69,7 @@ async function requestsSince(session: LineSession, from: number): Promise<readon
   return (await session.requests()).slice(from);
 }
 
+/** The model answers at once, so an agent with no held turn rests once its requests stop. */
 async function rests(session: LineSession): Promise<number> {
   for (let seen = -1; ; ) {
     const now = (await session.requests()).length;
@@ -270,6 +283,7 @@ async function toAWorkingAgent(session: LineSession, forAMessage: number): Promi
   await session.capture("working-answered");
 }
 
+/** The line that a session's records do not answer comes to an idle agent, and then to one that works. */
 export async function lineStopsNothing(session: LineSession): Promise<void> {
   const from = await rests(session);
   const plain = session.tag("without-an-outage");
@@ -283,6 +297,7 @@ export async function lineStopsNothing(session: LineSession): Promise<void> {
 
 const WRONG_CALL = 'HOST-RECORDS-TOOL:envoy_subscribe:{"topics":7}';
 
+/** Oh My Pi refuses the held turn's tool call by itself, since a call that saves a follow would wait for the records. */
 export async function piLineStopsNothing(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay, door, model } = scenarios;
   const host = scenarios.pi(dir);

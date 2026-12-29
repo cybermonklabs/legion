@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { appendStopped } from "./host-records-pi-stopped-journal";
 import { randomUUID } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { digestOfWords } from "../../../packages/envoy-client/src/host/identity";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
-import { killedAtTheRow, watchForRow } from "./host-records-kill-at-the-row";
+import { watchForPiRow } from "./host-records-pi-sql-row-watch";
+import { killedAtTheRow } from "./host-records-kill-at-the-row";
 import type { PiHost } from "./host-records-pi-host";
 import { keptNotices, piRows, piTag, teamTopic } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
@@ -255,7 +257,7 @@ export async function manyRecords(scenarios: PiScenarios, dir: string): Promise<
         },
       };
     });
-    host.appendStopped(
+    await appendStopped(host,
       Array.from({ length: Math.ceil(load.length / 100) }, (_, batch) => ({
         customType: RECORD_ENTRY,
         data: { records: load.slice(batch * 100, (batch + 1) * 100) },
@@ -339,11 +341,14 @@ export async function twoRoutes(scenarios: PiScenarios, dir: string): Promise<vo
 }
 
 export const HOUR_MS = 3_600_000;
+/** A message that shows in a session, and how much older the driver makes what the journal holds of it. */
 export interface AgedMessage {
+  /** The person's message, or the event of a session's or a topic's message. */
   readonly id: string;
   readonly words: string;
   readonly ms: number;
 }
+/** Moves the times that a stopped session's journal holds of each message back, in its lines and in its records. No clock changes. */
 export async function age(host: PiHost, messages: readonly AgedMessage[]): Promise<void> {
   const older = messages.map(() => ({ rows: 0, records: 0 }));
   const moved = (value: Json, kind: "rows" | "records"): Json => {
@@ -390,6 +395,7 @@ export async function laterAttempts(scenarios: PiScenarios, dir: string): Promis
   await scenarios.shown(host, words, 2);
 }
 
+/** The store gives no answer from the save of a first message on. Two more come before it answers again. */
 export async function databaseAnswersAgain(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay, door } = scenarios;
   const host = scenarios.pi(dir, { storage: "sql" });
@@ -471,6 +477,7 @@ export async function databaseAnswersAgain(scenarios: PiScenarios, dir: string):
     );
 }
 
+/** The control lets the store refuse: with no message waiting, with two waiting, and at a start. */
 export async function storeGivesNoAnswer(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay } = scenarios;
   const host = scenarios.pi(dir);
@@ -540,6 +547,7 @@ export async function streamRestored(scenarios: PiScenarios, dir: string): Promi
   scenarios.note(host, "restored-stream", { lost, reused });
 }
 
+/** The plugin runs inside Oh My Pi, so the whole program is stopped as soon as the row is in its journal. */
 export async function killAtTheRow(scenarios: PiScenarios, dir: string): Promise<void> {
   const host = scenarios.pi(dir);
   await host.start();
@@ -555,11 +563,9 @@ export async function killAtTheRow(scenarios: PiScenarios, dir: string): Promise
     dir,
     tries: 12,
     stopAtTheRow: async (words, sort) => {
-      const file = host.journalFile();
-      assert(file !== undefined, "The session has no journal file");
       const { pid } = await host.state();
-      const stopped = await watchForRow({
-        file,
+      const stopped = await watchForPiRow({
+        host,
         words,
         pid,
         evidence: join(dir, `row-watch-${randomUUID()}`),
