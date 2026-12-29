@@ -1844,18 +1844,19 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
-		edit     func(*gcp.DispatchArgs)
+		args     func() *gcp.DispatchArgs
 		settings int
 	}{
-		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 4},
-		{"dialling the hub in the cluster", setInClusterNats, 3},
-		{"through the auth service", func(args *gcp.DispatchArgs) {
-			args.NatsSeedSecret, args.NatsAudience = nil, dispatchNatsAudience
-		}, 4},
+		{"through the front door's proxy", dispatchArgs, 4},
+		{"dialling the hub in the cluster", func() *gcp.DispatchArgs {
+			args := dispatchArgs()
+			setInClusterNats(args)
+			return args
+		}, 3},
+		{"through the auth service", dispatchServiceIdentityArgs, 4},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			args := dispatchArgs()
-			row.edit(args)
+			args := row.args()
 			setNatsNumbers(args)
 			args.OwnReplyInbox = true
 			m, err := runDispatch(t, args, true)
