@@ -45,7 +45,16 @@ type issueSandboxAPI struct {
 	onSecret              func(pod, slot string, data map[string][]byte)
 	projected             map[string]string
 	projectSecretsOnWrite bool
+	queuedProjections     []secretProjection
+	projectionsQueued     uint64
+	projecting            sync.Mutex
 	starting              map[string]startingPod
+}
+
+type secretProjection struct {
+	seq       uint64
+	pod, slot string
+	data      map[string][]byte
 }
 
 type kubeEvent struct {
@@ -510,9 +519,10 @@ func (a *issueSandboxAPI) putLocked(resource, name string, object map[string]any
 			owner, _ := ref.(map[string]any)
 			pod, _ := owner["name"].(string)
 			if slot, ok := slotOfSecret(pod, name); owner["kind"] == "Sandbox" && ok {
-				began := time.Now()
-				a.onSecret(pod, slot, secretData(stored))
-				fmt.Fprintf(os.Stderr, "rig kube API probe: projected %s/%s with the API lock held in %s\n", pod, slot, time.Since(began))
+				a.projectionsQueued++
+				a.queuedProjections = append(a.queuedProjections, secretProjection{
+					seq: a.projectionsQueued, pod: pod, slot: slot, data: secretData(stored),
+				})
 				break
 			}
 		}
@@ -523,6 +533,35 @@ func (a *issueSandboxAPI) putLocked(resource, name string, object map[string]any
 	}
 	a.notifyLocked(resource, kubeEvent{Type: kind, Object: stored})
 	return stored
+}
+
+func (a *issueSandboxAPI) queuedAfterLocked(before uint64) uint64 {
+	if a.projectionsQueued == before {
+		return 0
+	}
+	return a.projectionsQueued
+}
+
+func (a *issueSandboxAPI) projectQueued(through uint64) {
+	if through == 0 {
+		return
+	}
+	a.projecting.Lock()
+	defer a.projecting.Unlock()
+	for {
+		a.mu.Lock()
+		if len(a.queuedProjections) == 0 || a.queuedProjections[0].seq > through {
+			a.mu.Unlock()
+			return
+		}
+		next := a.queuedProjections[0]
+		a.queuedProjections = a.queuedProjections[1:]
+		project := a.onSecret
+		a.mu.Unlock()
+		began := time.Now()
+		project(next.pod, next.slot, next.data)
+		fmt.Fprintf(os.Stderr, "rig kube API probe: projected %s/%s with the API lock free in %s\n", next.pod, next.slot, time.Since(began))
+	}
 }
 
 func kubeClone(object map[string]any) map[string]any {
@@ -826,6 +865,7 @@ func (a *issueSandboxAPI) create(w http.ResponseWriter, r *http.Request, kind ku
 	meta["uid"], meta["generation"] = fmt.Sprintf("%suid-%s-%d", a.prefix, kind.resource, a.uids), float64(1)
 	meta["creationTimestamp"] = time.Now().UTC().Format(time.RFC3339)
 	object["apiVersion"], object["kind"] = kind.apiVersion, kind.kind
+	queued := a.projectionsQueued
 	stored := a.putLocked(kind.resource, name, object)
 	if kind.resource == "sandboxes" {
 		a.newDiskLocked(name)
@@ -837,7 +877,9 @@ func (a *issueSandboxAPI) create(w http.ResponseWriter, r *http.Request, kind ku
 			}
 		}
 	}
+	through := a.queuedAfterLocked(queued)
 	a.mu.Unlock()
+	a.projectQueued(through)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(stored)
@@ -861,8 +903,11 @@ func (a *issueSandboxAPI) replace(w http.ResponseWriter, r *http.Request, kind k
 		object["metadata"] = meta
 	}
 	object["apiVersion"], object["kind"] = kind.apiVersion, kind.kind
+	queued := a.projectionsQueued
 	stored := a.putLocked(kind.resource, name, object)
+	through := a.queuedAfterLocked(queued)
 	a.mu.Unlock()
+	a.projectQueued(through)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(stored)
 }
@@ -874,7 +919,12 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 		return
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			a.mu.Unlock()
+		}
+	}()
 	held, ok := a.objects[kind.resource][name]
 	if !ok {
 		kubeStatus(w, http.StatusNotFound, metav1.StatusReasonNotFound)
@@ -969,7 +1019,12 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 			delete(meta, "generation")
 		}
 	}
+	queued := a.projectionsQueued
 	stored := a.putLocked(kind.resource, name, object)
+	through := a.queuedAfterLocked(queued)
+	locked = false
+	a.mu.Unlock()
+	a.projectQueued(through)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(stored)
 }
