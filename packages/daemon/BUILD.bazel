@@ -87,7 +87,18 @@ bun_script_test(
         "CODEGRAPH_PLUGIN_MEMBERS": "$(rlocationpath @codegraph_plugin_checkout//:members.txt)",
     },
     install = False,
-    tags = ["x86_64"],
+    # The run is one sequential chain of about a thousand short-lived processes: each of its ~160
+    # CodeGraph CLI calls forks the launcher, node and the CLI's own git lookups. Wall time is
+    # therefore process-start latency, which is what a loaded run queue stretches first. Bazel
+    # starts this test as soon as its own cheap inputs are ready, so in the larger-package job it
+    # ran its whole life beside the job's remaining Go compiles on the runner's four processors:
+    # alone it reads 24 s, there it read 113 s and was killed at the 120 s deadline (exit 124).
+    # exclusive runs it after the build and the other tests, on the processors its deadline counts
+    # on. It is the tag for "this test's clock cannot share the machine", not a larger bound.
+    tags = [
+        "exclusive",
+        "x86_64",
+    ],
 )
 
 # keep
