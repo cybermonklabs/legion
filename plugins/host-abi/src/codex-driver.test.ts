@@ -23,6 +23,8 @@ function writeFake(
     exitEarly?: boolean;
     fileDelayMs?: number;
     spawnChild?: { pidFile: string };
+    exitCode?: number;
+    stderrBytes?: number;
   }
 ): string {
   const binPath = join(dir, "fake-codex");
@@ -31,6 +33,8 @@ function writeFake(
   const exitEarly = behavior.exitEarly ?? false;
   const fileDelayMs = behavior.fileDelayMs ?? 0;
   const spawnChild = behavior.spawnChild ? JSON.stringify(behavior.spawnChild) : "null";
+  const exitCode = behavior.exitCode ?? 0;
+  const stderrBytes = behavior.stderrBytes ?? 0;
 
   const script = `#!/usr/bin/env bun
 import { writeFileSync, mkdirSync } from "node:fs";
@@ -40,9 +44,21 @@ import { spawn } from "node:child_process";
 const responses = ${JSON.stringify(responseMap)};
 const filesToWrite = ${JSON.stringify(filesToWrite)};
 const spawnChild = ${spawnChild};
+const stderrBytes = ${JSON.stringify(stderrBytes)};
+const exitCode = ${JSON.stringify(exitCode)};
+
+if (stderrBytes > 0) {
+  const chunk = "x".repeat(Math.min(stderrBytes, 8192));
+  let written = 0;
+  while (written < stderrBytes) {
+    const remaining = stderrBytes - written;
+    process.stderr.write(remaining >= chunk.length ? chunk : chunk.slice(0, remaining));
+    written += Math.min(chunk.length, remaining);
+  }
+}
 
 if (${JSON.stringify(exitEarly)}) {
-  process.exit(0);
+  process.exit(exitCode);
 }
 
 let childProc;
@@ -57,9 +73,10 @@ process.on("SIGTERM", () => {
   if (childProc) {
     childProc.kill("SIGTERM");
   }
-  process.exit(0);
+  process.exit(exitCode);
 });
 
+let responded = 0;
 let buffer = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -74,6 +91,7 @@ process.stdin.on("data", (chunk) => {
         const id = String(msg.id);
         if (responses[id] !== undefined) {
           process.stdout.write(JSON.stringify(responses[id]) + "\\n");
+          responded++;
           if (id === "2" && Object.keys(filesToWrite).length > 0) {
             const writeFiles = () => {
               for (const [path, content] of Object.entries(filesToWrite)) {
@@ -86,6 +104,9 @@ process.stdin.on("data", (chunk) => {
             } else {
               writeFiles();
             }
+          }
+          if (exitCode !== 0 && responded >= Object.keys(responses).length) {
+            setTimeout(() => process.exit(exitCode), 50);
           }
         }
       } catch {}
@@ -516,5 +537,50 @@ describe("codex-driver", () => {
     expect(childPid).toBeGreaterThan(0);
     expect(processExists(run.result.codexPid)).toBe(false);
     expect(processExists(childPid)).toBe(false);
+  });
+
+  test("nonzero exit after valid output is visible in exit code", async () => {
+    const workDir = makeTempDir("driver-exitcode-");
+    const codexHome = makeTempDir("driver-home-");
+
+    const fakeBin = writeFake(workDir, {
+      responses: {
+        "1": { jsonrpc: "2.0", id: 1, result: {} },
+        "2": { jsonrpc: "2.0", id: 2, result: { thread: { id: "t-1", path: "/tmp/t" } } },
+      },
+      exitCode: 1,
+    });
+
+    const run = await runDriverFull({
+      CODEX_BIN: fakeBin,
+      CODEX_HOME: codexHome,
+      CODEX_DRIVER_TIMEOUT_MS: "2000",
+    });
+
+    expect(run.result.error).toBeUndefined();
+    expect(run.exitCode).not.toBe(0);
+  });
+
+  test("large stderr before stdout does not block output", async () => {
+    const workDir = makeTempDir("driver-bigstderr-");
+    const codexHome = makeTempDir("driver-home-");
+
+    const fakeBin = writeFake(workDir, {
+      responses: {
+        "1": { jsonrpc: "2.0", id: 1, result: {} },
+        "2": { jsonrpc: "2.0", id: 2, result: { thread: { id: "t-1", path: "/tmp/t" } } },
+      },
+      stderrBytes: 128 * 1024,
+    });
+
+    const run = await runDriverFull({
+      CODEX_BIN: fakeBin,
+      CODEX_HOME: codexHome,
+      CODEX_DRIVER_TIMEOUT_MS: "3000",
+    });
+
+    expect(run.result.error).toBeUndefined();
+    expect(run.result.codexPid).toBeGreaterThan(0);
+    expect(run.exitCode).toBe(0);
   });
 });

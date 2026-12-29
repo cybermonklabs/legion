@@ -368,6 +368,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
   let dispatchResult: DispatchResult | undefined;
   let codexPid: number;
   let driverProc: Subprocess | undefined;
+  let stderrDrain: Promise<string> | undefined;
 
   beforeAll(async () => {
     codexHome = mkdtempSync(join(tmpdir(), "accept-codex-host-"));
@@ -411,6 +412,8 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
       stderr: "pipe",
     });
 
+    stderrDrain = new Response(driverProc.stderr as ReadableStream).text();
+
     const driverOutput = await readFirstLine(driverProc.stdout as ReadableStream<Uint8Array>);
 
     const driverResult = JSON.parse(driverOutput.trim());
@@ -430,10 +433,8 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
 
   afterAll(async () => {
     if (!driverProc) return;
-    await driverProc.exited;
-    if (driverProc.stderr) {
-      await new Response(driverProc.stderr).text();
-    }
+    const [exitCode] = await Promise.all([driverProc.exited, stderrDrain]);
+    expect(exitCode).toBe(0);
     if (codexPid > 0) {
       expect(processExists(codexPid)).toBe(false);
     }
