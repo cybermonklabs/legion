@@ -73,6 +73,7 @@ type Kind string
 
 const (
 	NoPullRequest            Kind = "a row of no pull request"
+	UnknownCommit            Kind = "a row of a commit that Dispatch knows nothing of"
 	ShipsHidden              Kind = "a row of no pull request whose deploy shipped a pull request of HUSH"
 	ClaimsHidden             Kind = "a pull request that claims an issue of HUSH"
 	ClaimsOpen               Kind = "a pull request that claims an issue of OPEN"
@@ -107,6 +108,7 @@ var (
 // repository, and a link or an attribution of OPEN names it too.
 var readersOf = map[Kind]map[Standing][]Reader{
 	NoPullRequest:            {Closed: seeBoth, Shared: notLimited, Opened: notLimited, Free: notLimited},
+	UnknownCommit:            {Closed: seeBoth, Shared: seeBoth, Opened: notLimited, Free: notLimited},
 	ShipsHidden:              {Shared: notLimited},
 	ClaimsHidden:             {Closed: ofHidden, Shared: ofHidden},
 	ClaimsOpen:               {Closed: ofOpen, Shared: ofOpen, Opened: ofOpen},
@@ -135,8 +137,10 @@ var (
 		ClaimsHiddenLinkedByOpen, CitesWhatBothLink, UnreadLinkedByOpen, Unread, Unclaimed, AttributedToHidden,
 	}
 	commitKinds = append(slices.Clone(pullRequestKinds), FormerHeadOfHidden, FormerHeadOfBoth, NoPullRequest)
+	ciKinds     = append(slices.Clone(commitKinds), UnknownCommit)
 	deployKinds = append(slices.Clone(commitKinds), ShipsHidden)
 	listKinds   = append(slices.Clone(pullRequestKinds), ListsBothHoldsHidden, ListsUnstored, NoPullRequest)
+	groupKinds  = append(slices.DeleteFunc(slices.Clone(listKinds), func(kind Kind) bool { return kind == ListsBothHoldsHidden || kind == NoPullRequest }), UnknownCommit)
 	batchKinds  = append(slices.Clone(listKinds), ListsBothLeavesHiddenOut)
 )
 

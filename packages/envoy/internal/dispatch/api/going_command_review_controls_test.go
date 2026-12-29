@@ -567,8 +567,9 @@ func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
 	}
 }
 
-// answerHiddenNotice has bob answer, on a public issue, the notice that a role missed an event about a private
-// project's issue. The answer quotes the notice, so only a reader of that project may read it.
+// answerHiddenNotice has bob answer, on a public issue, a notice that an older build wrote about an event that a role
+// missed. Nobody can say which projects such a notice tells of, so it and the answer that quotes it are for a reader of
+// every project.
 func answerHiddenNotice(t *testing.T, database *store.Store, issue, words string) string {
 	t.Helper()
 	const missed = "A role missed an event."
@@ -576,20 +577,8 @@ func answerHiddenNotice(t *testing.T, database *store.Store, issue, words string
 	notice, answer := uuid.NewString(), uuid.NewString()
 	seedExec(t, database, "a private project", `insert into projects (key, name, default_assignee, visibility, owner)
 		values ('HIDE', 'Hidden', $1, 'private', $1)`, commandWitnessBob)
-	seedExec(t, database, "the private project's issue", `insert into issues (key, project_key, number, title, created_by, rank)
-		values ('HIDE-1', 'HIDE', 1, 'Hidden work', $1::jsonb, 'U')`, bob)
-	seedExec(t, database, "an event about the private issue", `with bumped as (
-			update issues set last_seq = last_seq + 1 where key = $1 returning last_seq
-		) insert into events (issue_key, seq, type, actor, payload, notify)
-		select $1, last_seq, 'child.status', $2::jsonb, '{"child_key":"HIDE-1","from":"todo","to":"done"}', false from bumped`, issue, bob)
-	seedExec(t, database, "the note that a role missed the event", `
-		insert into outbox_role_undelivered_notes (event_id, issue_key, role, event_type, keeps, reason, window_opened_at)
-		select id, issue_key, 'reviewer', type, 1, 'expired', now() from events where issue_key = $1 and type = 'child.status'`, issue)
-	seedExec(t, database, "the notice of the note", `insert into messages (id, issue_key, author, body, undelivered_role, undelivered_event_ids)
-		select $1::uuid, issue_key, '{"kind":"system","id":"dispatch-outbox"}', $3::text, 'reviewer', array[id]
-		from events where issue_key = $2 and type = 'child.status'`, notice, issue, missed)
-	seedExec(t, database, "the note's posted notice", `update outbox_role_undelivered_notes set message_id = $1::uuid, posted_at = now()
-		where issue_key = $2`, notice, issue)
+	seedExec(t, database, "the older build's notice", `insert into messages (id, issue_key, author, body)
+		values ($1::uuid, $2, '{"kind":"system","id":"dispatch-outbox"}', $3)`, notice, issue, missed)
 	seedExec(t, database, "bob's answer to the notice", `insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote, replies_to_occurrence)
 		values ($1::uuid, $2, $3::jsonb, $4, $5::uuid, $6, 0)`, answer, issue, bob, words, notice, missed)
 	seedExec(t, database, "the answer's event", `with bumped as (
@@ -656,7 +645,8 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 				if hidden && person == commandWitnessBob {
 					sees = append(sees, privateProject)
 				}
-				ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Sees: sees, Open: true})
+				ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Sees: sees, Open: true,
+					EveryProject: name == hiddenAnswer && person == commandWitnessBob})
 				var role string
 				var events int
 				if err := requests.Pool.QueryRow(ctx, `select current_user::text,

@@ -103,6 +103,17 @@ func (a *Attributor) SharedPullRequestItem(ctx context.Context, q store.Queryer,
 	return heads[0], targets, true, nil
 }
 
+// PullRequestWordsGone reports whether GitHub's last answer was that it does not give the words of pull. Dispatch asks
+// again, up to a day later, and a whole read takes the answer back. q reads as the tables' owner.
+func PullRequestWordsGone(ctx context.Context, q store.Queryer, pull PullRequestKey) (bool, error) {
+	var gone bool
+	if err := q.QueryRow(ctx, `select exists (select from pull_request_items
+		where repo = $1 and number = $2 and item_claims_gone_since is not null)`, refs.RepoKey(pull.Repo), pull.Number).Scan(&gone); err != nil {
+		return false, fmt.Errorf("read whether GitHub gives the words of %s#%d: %w", pull.Repo, pull.Number, err)
+	}
+	return gone, nil
+}
+
 func headAttributedQuery() string {
 	return `with recursive ` + linkedPullRequestTerms() + `
 	select exists (

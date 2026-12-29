@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -87,6 +88,15 @@ func stoppedBeforeCommit(ctx context.Context, err error) bool {
 		return pgError.Code == "57014" || pgError.Code == "55P03" || pgError.Code == "25P04"
 	}
 	return endedAtBound(ctx, err)
+}
+
+func valueLockRefusal(err error) error {
+	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		return err
+	}
+	return errorf(apicode.TransactionTimeout,
+		"a pull request that names what the request stores was being written for longer than %s, so the request was stopped before its commit, nothing was written, and sending it again is safe",
+		store.SaveLockWait)
 }
 
 func transactionTimeoutError(r *http.Request, err error) error {

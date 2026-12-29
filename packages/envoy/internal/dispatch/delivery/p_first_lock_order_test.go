@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -780,57 +782,45 @@ func TestQueueObservedPullRequestAcquiresPullRequestLockBeforeInsert(t *testing.
 			if err := lockHeadLinkReadOf(ctx, holder, "example/observed", 901); err != nil {
 				t.Fatalf("hold P: %v", err)
 			}
-			writerPool, writerPID := oneConnectionPool(t, pool)
-			var q windowDB = writerPool
-			var writerTx pgx.Tx
+			// An insert before the lock on the number would wait for this row instead, and its error names the insert.
+			if _, err := holder.Exec(ctx, `
+				insert into pull_request_items (repo, number, item_claims_unread, item_words_unread) values ('example/observed', 901, true, true)
+			`); err != nil {
+				t.Fatalf("store the item in the holder: %v", err)
+			}
+			var q windowDB = pool
+			var caller pgx.Tx
 			if inTransaction {
-				writerTx, err = writerPool.Begin(ctx)
+				caller, err = pool.Begin(ctx)
 				if err != nil {
 					t.Fatalf("begin observation transaction: %v", err)
 				}
-				defer func() { _ = writerTx.Rollback(context.Background()) }()
-				q = writerTx
+				defer func() { _ = caller.Rollback(context.Background()) }()
+				q = caller
 			}
-			done := make(chan error, 1)
-			go func() {
-				err := QueueObservedPullRequest(ctx, q, "Example/Observed.git", 901)
-				if err == nil && writerTx != nil {
-					var marked bool
-					err = writerTx.QueryRow(ctx, `
-						select current_setting('dispatch.pull_request_item_writers')::jsonb ? 'example/observed#901'
-					`).Scan(&marked)
-					if err == nil && !marked {
-						err = fmt.Errorf("observation did not retain its writer marker in the caller's transaction")
-					}
-					if err == nil {
-						err = writerTx.Commit(ctx)
-					}
-				}
-				done <- err
-			}()
-			if early, answeredEarly := storetest.WaitForQueuedBehind(t, holder, writerPID, done); answeredEarly {
-				t.Fatalf("QueueObservedPullRequest finished (%v) while normalized P was held", early)
-			}
-			if holdsTransactionID(t, pool, writerPID) {
-				t.Fatal("QueueObservedPullRequest holds a transaction id before acquiring P")
-			}
-			var touched bool
-			if err := pool.QueryRow(ctx, `
-				select exists (
-					select from pg_locks where pid = $1 and locktype = 'relation'
-						and relation = any(array['pull_request_items'::regclass,
-							'pull_request_heads'::regclass, 'delivery_pull_requests'::regclass])
-				)`, writerPID).Scan(&touched); err != nil {
-				t.Fatalf("inspect observation relation locks: %v", err)
-			}
-			if touched {
-				t.Fatal("QueueObservedPullRequest touched an item, head or delivery relation before acquiring P")
+			err = QueueObservedPullRequest(ctx, q, "Example/Observed.git", 901)
+			if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || strings.HasPrefix(err.Error(), "queue observed pull request") {
+				t.Fatalf("QueueObservedPullRequest ends with %v while normalized P is held, want P refused before the insert", err)
 			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("release P: %v", err)
 			}
-			if err := testwait.Receive(t, "the observation to finish after P release", done); err != nil {
-				t.Fatalf("QueueObservedPullRequest: %v", err)
+			if err := QueueObservedPullRequest(ctx, q, "Example/Observed.git", 901); err != nil {
+				t.Fatalf("QueueObservedPullRequest once P is free: %v", err)
+			}
+			if caller != nil {
+				var marked bool
+				if err := caller.QueryRow(ctx, `
+					select current_setting('dispatch.pull_request_item_writers')::jsonb ? 'example/observed#901'
+				`).Scan(&marked); err != nil {
+					t.Fatalf("read the writer marker: %v", err)
+				}
+				if !marked {
+					t.Fatal("observation did not retain its writer marker in the caller's transaction")
+				}
+				if err := caller.Commit(ctx); err != nil {
+					t.Fatalf("commit the observation: %v", err)
+				}
 			}
 			var unread bool
 			if err := pool.QueryRow(ctx, `

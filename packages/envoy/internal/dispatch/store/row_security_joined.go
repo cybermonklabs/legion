@@ -17,8 +17,8 @@ const (
 
 const joinedRowSecurityHeader = `-- The stamps, the propagation and the owner-run readers of every surface, from one registry. The content stages installed
 -- those that their own registry knew, and this replaces each one that differs. A row that was written to a table without a
--- stamp holds no keys until the key fill, and the fills whose progress ends in _joined_retained and _joined_sources repair
--- the rows that a content stage stamped.
+-- stamp holds no keys until the key fill, whose last walk gives the suggestions that a content stage stamped the keys of
+-- their graph nodes.
 set local lock_timeout = '500ms';
 `
 

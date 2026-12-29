@@ -40,7 +40,7 @@ func storeHeadsBesideLinkReads(t *testing.T, tx pgx.Tx, heads ...besideHead) {
 				attribution_complete, event_at, checked_at)
 			values ($1, $2, 'beside-' || $2::integer, 'work', 'main', 'open', $3, nullif($4, ''), $5, $6, now(), now())`,
 			head.repo, head.number, title, head.issue, source, !head.wordsUnread)
-		ownerExec(t, tx, `insert into pull_request_link_reads (repo, number, generation, due_at) values (lower($1), $2, $2, now())`, head.repo, head.number)
+		ownerExec(t, tx, `insert into pull_request_link_reads (repo, number, generation, due_at) values (lower($1), $2::integer, $2::integer, now())`, head.repo, head.number)
 	}
 	ownerExec(t, tx, `select settle_pull_request_item_claim_marks(repo, number) from (select distinct repo, number from pull_request_item_claim_marks) marked`)
 }

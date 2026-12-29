@@ -346,7 +346,7 @@ var checkKinds = map[string]checkClass{
 	"meaning_vectors_fill.meaning_vectors_fill_backup_ref_check":                          canonicalText,
 	"meaning_vectors_fill.meaning_vectors_fill_check":                                     rowInvariant,
 	"meaning_vectors_fill.meaning_vectors_fill_singleton_check":                           singleton,
-	"merge_bot_marks.merge_bot_marks_kind_check":                                          onlySQL("marker writers and compatibility triggers select judgement, outcome, staging or tree as SQL literals"),
+	"merge_bot_marks.merge_bot_marks_kind_check":                                          onlySQL("marker writers and compatibility triggers select judgement, outcome or staging as SQL literals"),
 	"merge_bot_marks.merge_bot_marks_check":                                               rowInvariant,
 	"merge_bot_marks.merge_bot_marks_check1":                                              rowInvariant,
 	"merge_bot_runner_event_failures.merge_bot_runner_event_failures_count":               numericInvariant,

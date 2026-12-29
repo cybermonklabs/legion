@@ -207,6 +207,7 @@ go_test(
         "short_card_credentials_test.go",
         "short_card_sources_test.go",
         "source_locks_test.go",
+        "stale_excerpts_meeting_test.go",
         "statement_access_test.go",
         "statement_bounds_test.go",
         "statement_reads_test.go",

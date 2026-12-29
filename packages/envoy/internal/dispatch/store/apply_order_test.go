@@ -924,7 +924,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"repo": "'seed-merge-mark'", "kind": "'judgement'", "judgement": "1", "claimed_at": "null", "half_cursor_at": "null", "half_cursor_id": "null", "half_cursor_ordinal": "null"},
 			{"repo": "'seed-merge-mark'", "kind": "'outcome'", "judgement": "null", "claimed_at": "'2026-01-03 00:00:00+00'", "half_cursor_at": "null", "half_cursor_id": "null", "half_cursor_ordinal": "null"},
 			{"repo": "'seed-merge-mark'", "kind": "'staging'", "judgement": "null", "claimed_at": "'2026-01-03 00:00:00+00'", "half_cursor_at": "'2026-01-02 00:00:00+00'", "half_cursor_id": "'00000000-0000-4000-8000-000000000001'", "half_cursor_ordinal": "1"},
-			{"repo": "'seed-merge-mark'", "kind": "'tree'", "judgement": "null", "claimed_at": "'2026-01-03 00:00:00+00'", "half_cursor_at": "null", "half_cursor_id": "null", "half_cursor_ordinal": "null"},
 		},
 	},
 	"merge_bot_merges.refused_kind":                {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
@@ -977,11 +976,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"message_deliveries.state": {meets: "message_deliveries_state_check", literal: "'sent'"},
 	"messages": {
-		meets: "messages_issue_or_target, an issue's message and a target's; the live stamp takes an undelivered role only with its noted events, so neither row names one",
-		rows: []map[string]string{
-			{"undelivered_role": "null", "undelivered_event_ids": "null"},
-			{"target": "'seed-target'", "undelivered_role": "null", "undelivered_event_ids": "null"},
-		},
+		meets: "messages_issue_or_target, an issue's message and a target's",
+		rows:  []map[string]string{{}, {"target": "'seed-target'"}},
 	},
 	"message_send_request_keys": {
 		meets: "the stamp requires a present message without a foreign key",
@@ -1003,23 +999,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows:  []map[string]string{{"outcome": "'kept'"}, {}},
 	},
 	"outbox_role_undelivered_notes": {
-		meets: "the live stamp keeps a note on its source event's issue; outbox_role_undelivered_notes_check, notes not yet posted",
-		rows: []map[string]string{
-			{
-				"event_id":    "(select id from events where issue_key is not null order by id limit 1)",
-				"issue_key":   "(select issue_key from events where issue_key is not null order by id limit 1)",
-				"artifact_id": "null",
-				"message_id":  "null",
-				"posted_at":   "null",
-			},
-			{
-				"event_id":    "(select id from events where issue_key is not null order by id desc limit 1)",
-				"issue_key":   "(select issue_key from events where issue_key is not null order by id desc limit 1)",
-				"artifact_id": "null",
-				"message_id":  "null",
-				"posted_at":   "null",
-			},
-		},
+		meets: "outbox_role_undelivered_notes_check, notes not yet posted",
+		rows:  []map[string]string{{"message_id": "null", "posted_at": "null"}, {"message_id": "null", "posted_at": "null"}},
 	},
 	"post_body_history": {
 		meets: "post_body_history_one_owner, a comment's history and a message's",

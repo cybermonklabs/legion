@@ -24,6 +24,11 @@ var judgedRepositoryEdges = []judgedEdge{
 		why:      "a trigger logs the change after the run or the issue that the change names",
 	},
 	{
+		children: []string{"deploys"},
+		parents:  []string{"delivery_runs"},
+		why:      "the server makes the deploy of a run from the stored run",
+	},
+	{
 		children: []string{"delivery_run_warnings"},
 		parents:  []string{"delivery_runs"},
 		why:      "the reconciliation warns of a run that it has read",
@@ -39,8 +44,8 @@ var judgedRepositoryEdges = []judgedEdge{
 		why:      "the launch that the report belongs to names the same issue by a foreign key",
 	},
 	{
-		children: []string{"outbox_role_undelivered_notes", "priority_members"},
+		children: []string{"priority_members"},
 		parents:  []string{"issues"},
-		why:      "a note is about an event of its issue, and a member of a priority is counted from the row of its issue",
+		why:      "a member of a priority is counted from the row of its issue",
 	},
 }

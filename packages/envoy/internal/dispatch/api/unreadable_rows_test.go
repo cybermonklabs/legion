@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestAProjectTokensWriteReadsTheProjectItNames: a token that names the private project writes a
@@ -113,10 +113,11 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 		}
 		return asked.ID, bodies[hit.Key()].Fields
 	}
+	requests := storetest.Request(t, database)
 	answers := func(run, login string) bool {
 		t.Helper()
-		node, found, err := refs.Node(context.Background(), database.Pool, recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: login}),
-			graphstore.KindInteraction, run, false)
+		readCtx, reader := goingReplayReaderForTest(t, database.Pool, model.BrowserActor(login))
+		node, found, err := refs.Node(readCtx, requests.Pool, reader, graphstore.KindInteraction, run, false)
 		if err != nil {
 			t.Fatalf("read %s's run: %v", login, err)
 		}

@@ -944,6 +944,9 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 				pull.repo, pull.number, url, pull.issue))
 		}
 	}
+	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+		t.Fatalf("settle the claims of the fixture: %v", err)
+	}
 	hidden := GitHubItemUse{Hidden: true}
 	items := []struct {
 		name     string

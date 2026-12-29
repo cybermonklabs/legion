@@ -15,8 +15,7 @@ type Reader interface {
 	Read(ctx context.Context, repo, sha string) (Head, error)
 }
 
-// HeadsReader also reads the record of many heads in one pass (ReadHeads): the read of CI evidence that the results routes, the
-// check states settler and the merge bot gate make.
+// HeadsReader also reads the record of many heads in one pass (ReadHeads), as an issue's results do.
 type HeadsReader interface {
 	Reader
 	ReadHeads(ctx context.Context, refs []HeadRef) ([]Head, error)

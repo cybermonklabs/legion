@@ -117,7 +117,12 @@ func TestAnEventIsReadWithTheRowThatItCopies(t *testing.T) {
 
 func TestTheSourceRuleIsAddedToTheRuleOfEveryEvent(t *testing.T) {
 	t.Parallel()
-	former, rule := copiedEventRule(t, repositoryRowRegistry, requestRowViewer), copiedEventRule(t, RowSecurityClasses, requestRowViewer)
+	before := cloneRowSecurityClasses(repositoryRowRegistry)
+	events := before["events"]
+	// The viewer of this stage holds the mark of an event for every project itself.
+	events.EveryProjectReader = false
+	before["events"] = events
+	former, rule := copiedEventRule(t, before, requestRowViewer), copiedEventRule(t, RowSecurityClasses, requestRowViewer)
 	const types = `"type" in ('merge_window.stack_lending_changed', 'deploy.written', 'deploy.recorded', ` +
 		`'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed')`
 	if added, found := strings.CutPrefix(rule, former+" and case when "+types+" then "); !found || !strings.HasSuffix(added, " else true end") {
@@ -275,6 +280,52 @@ func TestTheFirstKeysOfARowWaitForTheWalkThatFillsItsEvents(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAnUpdateLeavesAnEventWithoutItsSourceRuleAsItWas: an earlier release stored the event with its other keys. Until the
+// walk for the source rule has ended, an update keeps every key as it was, unless it changes what the keys come from.
+func TestAnUpdateLeavesAnEventWithoutItsSourceRuleAsItWas(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/free", 11, "HIDE-1", false)
+	storeCopiedEvents(t, database, "earlier", "VISA", "acme/free", 11)
+	var function string
+	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.events_row_security_stamp()'::regprocedure)`).Scan(&function); err != nil {
+		t.Fatal(err)
+	}
+	late := strings.Replace(function, "tg_name = 'zz_row_security_stamp_unfilled'", "false", 1)
+	if late == function {
+		t.Fatal("the stamp of the events has no early exit")
+	}
+	const (
+		ended = `insert into key_fills (table_name, started_at, done_at) values ('events_source_rule', now(), now())
+			on conflict (table_name) do update set started_at = excluded.started_at, done_at = excluded.done_at`
+		keys = `select string_agg(type || ' ' || array_to_string(target_project_keys, ',') || ' ' || coalesce(source_rule_required::text, 'none'), '; ' order by type)
+			from events where payload ? 'case' and type like 'deploy.%'`
+	)
+	for _, update := range []struct{ name, before, statement, want string }{
+		{"an update of another column", "", `update events set notify = not notify`, "deploy.recorded  none; deploy.written  none"},
+		{"control: without the early exit", late, `update events set notify = not notify`, "deploy.recorded HIDE none; deploy.written HIDE none"},
+		{"an update of what the keys come from", "", `update events set payload = payload || '{"again": true}'`, "deploy.recorded HIDE none; deploy.written HIDE none"},
+		{"once the walk has ended", ended, `update events set notify = not notify`, "deploy.recorded HIDE false; deploy.written HIDE false"},
+	} {
+		t.Run(update.name, func(t *testing.T) {
+			inRolledBack(t, database, func(tx pgx.Tx) {
+				ownerExec(t, tx, unfillCopiedEvents)
+				if update.before != "" {
+					ownerExec(t, tx, update.before)
+				}
+				ownerExec(t, tx, update.statement+` where payload ? 'case' and type like 'deploy.%'`)
+				var got string
+				if err := tx.QueryRow(t.Context(), keys).Scan(&got); err != nil {
+					t.Fatal(err)
+				}
+				if got != update.want {
+					t.Errorf("the events hold %q, want %q", got, update.want)
+				}
+			})
+		})
 	}
 }
 
@@ -680,7 +731,7 @@ func TestTheRowsThatTakeAnEventsTargetsKeepNoMarkerOfTheirOwn(t *testing.T) {
 	if !slices.Contains(marked["events"], EveryProjectTarget) {
 		t.Error("an event that copies a pull request with unread claims does not keep its '*'")
 	}
-	otherSources := map[string][]string{"outbox_role_copy_expiries": nil, "word_questions": nil, "outbox_role_undelivered_notes": {"artifacts"}}
+	otherSources := map[string][]string{"outbox_role_copy_expiries": nil, "word_questions": nil}
 	for name, table := range RowSecurityClasses {
 		if name == "events" || !slices.ContainsFunc(table.edges(), func(edge RowSecurityParent) bool { return edge.Table == "events" && edge.Second }) {
 			continue

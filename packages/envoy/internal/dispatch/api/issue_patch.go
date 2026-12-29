@@ -1448,7 +1448,7 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links 
 				with written as (
 					insert into issue_external_links (issue_key, url, kind)
 					select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
-					order by link.url
+					order by `+store.ValueLockKey("issue_external_links", "lower(link.url)")+`
 					on conflict do nothing
 					returning url
 				)
@@ -1464,7 +1464,7 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links 
 		}
 		return nil
 	}); err != nil {
-		return err
+		return valueLockRefusal(err)
 	}
 	if taken != "" {
 		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", taken)

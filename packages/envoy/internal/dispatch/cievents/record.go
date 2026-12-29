@@ -302,6 +302,9 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 
 // ReadHeads is what Read answers for each of refs, in their order. The number of its statements does not grow with refs, so a
 // statement that fails leaves every head unread.
+//
+// Its statements share one snapshot. A job that the intake stored between the read of the runs and the read of their suites
+// would complete the suite and be missing from the runs, so a head with a failed job would read as passed.
 func ReadHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
 	return readRecords(ctx, q, refs, false)
 }
@@ -323,10 +326,28 @@ type headRecord struct {
 	anyBefore     bool
 }
 
+// beginner is a pool or a connection. A caller's own transaction is none: its statements read as it was opened.
+type beginner interface {
+	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+}
+
 func readRecords(ctx context.Context, q store.Queryer, refs []HeadRef, checksOnly bool) ([]Head, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
+	db, begins := q.(beginner)
+	if !begins {
+		return readRecordsIn(ctx, q, refs, checksOnly)
+	}
+	var heads []Head
+	err := pgx.BeginTxFunc(store.WithoutBeforeCommit(ctx), db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (err error) {
+		heads, err = readRecordsIn(ctx, tx, refs, checksOnly)
+		return err
+	})
+	return heads, err
+}
+
+func readRecordsIn(ctx context.Context, q store.Queryer, refs []HeadRef, checksOnly bool) ([]Head, error) {
 	asked := askHeads(refs)
 	lanes, err := recordLanes(ctx, q, asked, checksOnly)
 	if err != nil {

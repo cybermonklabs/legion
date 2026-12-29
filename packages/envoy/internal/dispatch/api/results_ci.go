@@ -418,6 +418,11 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead, words)
 		answers[p.check.BlockID] = atHead
 	}
+	if reader.captureItemIdentities {
+		if err := s.withholdCIOutput(ctx, proved); err != nil {
+			return nil, err
+		}
+	}
 	return answers, nil
 }
 
@@ -1171,8 +1176,9 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 			fmt.Sprintf("CI run %s concluded %s at %s, and its job recorded its own result of %s there: the conclusion of the whole job decides no check its job records.",
 				run.name, run.conclusion, at, check.BlockID), words), nil
 	}
+	observed, withoutOutput := ciObserved(*run, ciObservedOutputRunes)
 	result := ciDerivedResult(check, head, ciResultIDPrefix+strconv.FormatInt(run.id, 10), run.name,
-		ciObserved(*run, ciObservedOutputRunes), proof.Verdict, run.app.slug, run.completedAt)
+		observed, withoutOutput, proof.Verdict, run.app.slug, run.completedAt)
 	return ciVerdict(check, name, head, proof.Verdict, run.conclusion,
 		fmt.Sprintf("CI run %s concluded %s at %s.", run.name, run.conclusion, at), run.htmlURL, result, words)
 }
@@ -1198,11 +1204,13 @@ func ciMappedResult(check displaymodel.CheckBlock, head delivery.NewestHead, run
 	ids := make([]string, len(concluded))
 	names := make([]string, len(concluded))
 	observed := make([]string, len(concluded))
+	withoutOutput := make([]string, len(concluded))
 	var createdAt time.Time
 	for index, run := range concluded {
 		ids[index] = strconv.FormatInt(run.id, 10)
 		names[index] = run.name
-		observed[index] = "CI run " + run.name + "\n" + ciObserved(*run, share)
+		whole, bare := ciObserved(*run, share)
+		observed[index], withoutOutput[index] = "CI run "+run.name+"\n"+whole, "CI run "+run.name+"\n"+bare
 		if run.completedAt.After(createdAt) {
 			createdAt = run.completedAt
 		}
@@ -1212,16 +1220,16 @@ func ciMappedResult(check displaymodel.CheckBlock, head delivery.NewestHead, run
 		jobURL = concluded[0].htmlURL
 	}
 	return ciDerivedResult(check, head, ciResultIDPrefix+strings.Join(ids, "+"), strings.Join(names, " + "),
-		strings.Join(observed, "\n\n"), verdict, concluded[0].app.slug, createdAt), jobURL
+		strings.Join(observed, "\n\n"), strings.Join(withoutOutput, "\n\n"), verdict, concluded[0].app.slug, createdAt), jobURL
 }
 
-func ciDerivedResult(check displaymodel.CheckBlock, head delivery.NewestHead, id, run, observed, verdict, appSlug string, createdAt time.Time) displaymodel.CheckResult {
+func ciDerivedResult(check displaymodel.CheckBlock, head delivery.NewestHead, id, run, observed, withoutOutput, verdict, appSlug string, createdAt time.Time) displaymodel.CheckResult {
 	return displaymodel.CheckResult{
 		ID:       id,
 		IssueKey: check.IssueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
 		CheckVersion: check.Version, CheckSHA256: check.SHA256,
-		Role: ciResultRole, Surface: check.Surface, Run: run, Observed: observed,
+		Role: ciResultRole, Surface: check.Surface, Run: run, Observed: observed, ObservedWithoutOutput: withoutOutput,
 		CommitSHA: head.HeadSHA, NegativeControl: check.NegativeControl, Verdict: verdict,
 		Screenshots: []string{}, Actor: model.Actor{Kind: ciResultActorKind, ID: appSlug},
 		CreatedAt: createdAt,
@@ -1269,18 +1277,19 @@ func ciVerdictLine(check displaymodel.CheckBlock, name, verdict, sha string, wor
 	return line + " " + tail
 }
 
-func ciObserved(run ciRun, outputRunes int) string {
-	parts := []string{"conclusion: " + run.conclusion}
+// ciObserved is what a result from run observes: whole, and without the output that the run's App wrote.
+func ciObserved(run ciRun, outputRunes int) (whole, withoutOutput string) {
+	conclusion, address := "conclusion: "+run.conclusion, ""
+	if run.htmlURL != "" {
+		address = "\n" + run.htmlURL
+	}
 	output := run.title
 	if output != "" && run.summary != "" {
 		output += "\n"
 	}
 	output += run.summary
-	if output != "" {
-		parts = append(parts, text.HeadRunes(output, outputRunes))
+	if output == "" {
+		return conclusion + address, conclusion + address
 	}
-	if run.htmlURL != "" {
-		parts = append(parts, run.htmlURL)
-	}
-	return strings.Join(parts, "\n")
+	return conclusion + "\n" + text.HeadRunes(output, outputRunes) + address, conclusion + address
 }

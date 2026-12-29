@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -82,6 +83,12 @@ func (e *goingUnfilledSources) Error() string {
 	return "the run kept no copy, because Dispatch has not stored yet who may read " + strings.Join(names, ", ") + "; try again"
 }
 
+// reservedSources says what a source is whose row has a reserved key. No project has such a key, and no fill replaces it.
+var reservedSources = map[string]string{
+	store.EveryProjectTarget: "the words of a pull request",
+	store.NobodyTarget:       "the words of an item that is not stored",
+}
+
 func (s *server) fillGoingSources(ctx context.Context, protection *goingCopyProtection) error {
 	filled, err := s.deps.Store.FillSources(asof.WithoutCut(ctx), protection.unfilled)
 	if err != nil {
@@ -138,11 +145,26 @@ func (p *goingCopyProtection) existingProjects(ctx context.Context, q store.Quer
 	}); err != nil {
 		return nil, fmt.Errorf("find the projects of a run's copy: %w", err)
 	}
-	// No project has the reserved key of what only a reader of every project may read.
-	if slices.Contains(p.projects, store.EveryProjectTarget) {
-		projects = append(projects, store.EveryProjectTarget)
+	var reserved []string
+	var refused goingUnfilledSources
+	for _, key := range []string{store.EveryProjectTarget, store.NobodyTarget} {
+		if slices.Contains(p.projects, key) {
+			reserved = append(reserved, key)
+			refused.sources = append(refused.sources, displaymodel.SearchProtection{Table: reservedSources[key], Unfilled: true})
+		}
 	}
-	return projects, nil
+	if len(reserved) == 0 {
+		return projects, nil
+	}
+	// The copy would keep such a key after its source has lost it, and hide itself from its own project.
+	hides, err := access.RecipientAccessRequired(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("read whether a copy can be hidden: %w", err)
+	}
+	if hides {
+		return nil, &refused
+	}
+	return append(projects, reserved...), nil
 }
 
 const copiedProjectsQuery = `select coalesce(array_agg(p.key order by p.key), '{}') from public.projects p

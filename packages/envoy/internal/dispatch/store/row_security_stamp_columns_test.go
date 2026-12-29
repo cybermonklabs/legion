@@ -89,10 +89,8 @@ func seedStampSources(t *testing.T, database *Store) {
 		{"search_text_versions", map[string]any{"event_seq": 2, "project_key": "SEEDB"}},
 		{"events", map[string]any{"id": 900000001, "seq": 900000001, "issue_key": "KEYCASE-2", "project_key": nil, "artifact_id": nil}},
 		{"events", map[string]any{"id": 900000002, "seq": 900000002, "issue_key": "KEYCASE-2", "project_key": nil, "artifact_id": nil}},
-		{"outbox_role_undelivered_notes", map[string]any{"event_id": 900000002, "role": "stamp-role", "issue_key": "KEYCASE-2", "artifact_id": nil, "message_id": nil, "posted_at": nil}},
-		{"outbox_role_undelivered_notes", map[string]any{"event_id": 900000002, "role": "SEEDB", "issue_key": "KEYCASE-2", "artifact_id": nil, "message_id": nil, "posted_at": nil}},
-		{"outbox_role_undelivered_notes", map[string]any{"event_id": 900000001, "role": "stamp-role", "issue_key": "KEYCASE-2", "artifact_id": nil, "message_id": nil, "posted_at": nil}},
 		{"graph_nodes", map[string]any{"kind": "handoff", "id": movedHandoff}},
+		{"graph_nodes", map[string]any{"kind": "person", "id": "stamp-person"}},
 		{"workflow_nodes", map[string]any{"kind": "step", "id": "stamp-node", "made_by": json.RawMessage(writer)}},
 		{"workflow_tuples", map[string]any{"seq": 900000001, "from_kind": "step", "from_id": "stamp-step", "kind": "part_of", "to_kind": "issue", "to_id": "KEYCASE-2"}},
 		{"request_key_steps", map[string]any{"id": 900000002, "login": "dave", "entry": json.RawMessage(`{"key":"KEYCASE-2"}`)}},
@@ -178,9 +176,9 @@ func seedTargetSources(t *testing.T, database *Store) {
 		{"ci_check_maps", map[string]any{"repo": repo, "commit_sha": "shared"}},
 		{"commit_holds", map[string]any{"repo": repo, "commit_sha": "shared", "merge_sha": "none"}},
 		{"commit_pull_reads", map[string]any{"repo": repo, "sha": "shared"}},
-		{"merge_window_merge_groups", map[string]any{"repo": repo, "head_ref": "gh-readonly-queue/main/pr-1-base", "head_sha": "none"}},
 		{"merge_window_code_owners", map[string]any{"repo": repo}},
-		{"merge_window_repositories", map[string]any{"repo": repo}},
+		{"merge_window_repositories", map[string]any{"repo": repo, "default_branch": "main", "base_sha": "tip"}},
+		{"merge_window_merge_groups", map[string]any{"repo": repo, "head_ref": "refs/heads/gh-readonly-queue/main/pr-1-base", "head_sha": "none", "base_sha": "tip"}},
 		{"merge_bot_stagings", map[string]any{"repo": repo, "members": listed, "commits": []any{}, "sha": "none"}},
 		{"merge_bot_stagings", map[string]any{"repo": repo, "id": movedVersion, "members": listedOther, "commits": []any{}, "ended_at": "2026-01-01T00:00:00Z"}},
 		{"merge_bot_merges", map[string]any{"repo": repo, "layers": listed}},
@@ -225,6 +223,9 @@ const fileOfASession = `project_key = null, issue_key = null, session_id = 'cata
 
 const namesOtherIssue = `to_kind = 'issue', to_id = 'KEYCASE-2'`
 
+// A link that says who wrote its source asks for no person, and a link of any other kind to the same person does.
+const namesAuthor = `kind = 'authored_by', to_kind = 'person', to_id = 'stamp-person'`
+
 // The forms of an event that copies a pull request, a lending of two pull requests, and a deploy that is not stored.
 const (
 	copiesPullRequest   = `type = 'issue.deployed', payload = '{"repo":"acme/widgets","number":1}'`
@@ -239,7 +240,7 @@ var stampStates = map[string][]string{
 	"messages": {
 		`issue_key = null, author = '{"kind":"user","id":"carol"}'`,
 		`in_reply_to = '` + movedMessage + `', replies_to_quote = null, replies_to_block = null`,
-		`issue_key = 'KEYCASE-2', undelivered_role = 'stamp-role', undelivered_event_ids = '{900000002}' then copied_project_keys = '{ALPHA}'`,
+		`issue_key = 'KEYCASE-2' then copied_project_keys = '{ALPHA}'`,
 		`author = '{"kind":"system","id":"dispatch-reviewer"}', body = (select id || ' again, so that' from asks where id <> '` + movedAsk + `' limit 1)`,
 	},
 	"comments":                {`issue_key = null`},
@@ -287,7 +288,7 @@ var stampStates = map[string][]string{
 	"request_keys":   {`recovery = '{}', source_relation = 'messages'`, `recovery = '{}', source_id = '` + movedMessage + `'`},
 
 	"ask_block_refs":     {namesOtherIssue},
-	"block_refs":         {namesOtherIssue},
+	"block_refs":         {namesOtherIssue, namesAuthor},
 	"comment_block_refs": {namesOtherIssue},
 	"message_block_refs": {namesOtherIssue},
 	"refs":               {`from_kind = 'issue', from_id = 'KEYCASE-1', ` + namesOtherIssue},
@@ -297,14 +298,15 @@ var stampStates = map[string][]string{
 		`from_kind = 'handoff', from_id = '` + movedHandoff + `', ` + namesOtherIssue,
 		`from_kind = 'note', from_id = 'missing-node', to_kind = 'note', to_id = 'missing-target', who = '{"kind":"user","id":"carol"}'`,
 		`to_kind = 'issue', to_id = 'KEYCASE-1', copied_owner_required = true, copied_parties = '{person:carol}'`,
+		namesAuthor,
+		`kind = 'authored_by', asserted = true, to_kind = 'session', to_id = 'unplaced-session', who = '{"kind":"session","id":"unplaced-session","project":"SEEDB"}'`,
 	},
 	"workflow_nodes": {`kind = 'step', id = 'stamp-step'`},
 	"workflow_tuples": {
 		`from_kind = 'step', from_id = 'stamp-node', ` + namesOtherIssue,
 		`from_kind = 'step', from_id = 'missing-node', to_kind = 'step', to_id = 'missing-target', who = '{"kind":"user","id":"carol"}'`,
 	},
-	"outbox_role_undelivered_notes": {`issue_key = 'KEYCASE-2', event_id = 900000002 then copied_project_keys = '{ALPHA}'`},
-	"merge_bot_tree_checks":         {`members = '[]'`},
+	"merge_bot_tree_checks": {`members = '[]'`},
 	"delivery_changes": {
 		`kind = 'pull_request', repo = 'acme/widgets', ref = '1', copied_owner_required = true`,
 		`kind = 'run', repo = 'acme/widgets', ref = '900000001'`,

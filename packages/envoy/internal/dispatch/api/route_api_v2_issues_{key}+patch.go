@@ -135,7 +135,7 @@ var _ = declareRow(func(s *server) routeRow {
 		ProjectOf: projectPathIssue,
 		KeyedFor:  s.patchIssueKeyedRoute,
 		Refusals: documentRefusals(issueFieldRefusals(
-			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal,
+			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal, transactionPastBoundRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},

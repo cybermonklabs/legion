@@ -165,7 +165,7 @@ func (l RowSecurityList) fillRows(name string) string {
 
 func (l RowSecurityList) ownSources(name string) (waits, follows []string) {
 	for _, edge := range l[name].edges() {
-		if edge.Table == name && !undeliveredSource(name, edge) && !slices.Contains(waits, edge.On) {
+		if edge.Table == name && !slices.Contains(waits, edge.On) {
 			waits = append(waits, edge.On)
 		}
 	}
@@ -572,9 +572,6 @@ func (l RowSecurityList) targetOfRow(name string, copying bool, markers []string
 	}
 	targets := "(" + live + " union all " + copied + ") targets where targets.project is not null and targets.project <> ''"
 	pending := "not (" + l.liveTargetsReady(name, read) + ") or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (" + l.copiedSourcesReadyFrom(name, read) + "))"
-	if known := liveRowSecuritySourcesKnown(name, table, "t"); known != "" {
-		pending = "not " + known + " or (" + pending + ")"
-	}
 	reaches := func(marker string) string {
 		return "exists (select from " + targets + " and targets.project = '" + marker + "')"
 	}

@@ -5,8 +5,6 @@ set local lock_timeout = '500ms';
 
 drop function if exists public.issue_external_links_value_lock();
 drop function if exists public.issues_value_lock();
-drop function if exists public.pull_request_item_heads_value_lock();
-drop function if exists public.pull_request_items_value_lock();
 drop function if exists public.maintain_pull_request_item_claims(jsonb, boolean);
 drop function if exists public.settle_pull_request_item_claim_marks(text, integer, jsonb);
 drop table if exists public.pull_request_item_claim_marks;
@@ -27,6 +25,7 @@ drop function if exists public.pull_request_items_admission(text[], integer[]);
 drop function if exists public.pull_request_item_current_claims(text, integer);
 drop function if exists public.pull_request_repository_named_unseen(text, text[]);
 drop function if exists public.refresh_pull_request_item_claims(text, integer);
+drop function if exists public.lock_unfound_item_sources(text[], bigint[]);
 drop function if exists public.settled_pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_cited_keys(text, text[]);
@@ -34,3 +33,4 @@ drop function if exists public.pull_request_item_pick(text, text[], text[], text
 
 drop table if exists public.pull_request_item_heads;
 drop table if exists public.pull_request_items;
+drop function if exists public.item_search_hashes(text[]);

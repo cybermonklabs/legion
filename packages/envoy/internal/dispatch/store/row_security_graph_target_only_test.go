@@ -135,7 +135,7 @@ func TestPullRequestTargetsShowATableWithoutItsStampOrItsPropagation(t *testing.
 	t.Parallel()
 	for _, control := range []struct{ name, without, held string }{
 		{"runs without their stamp", `drop trigger zz_row_security_stamp on ci_workflow_runs; drop trigger if exists zz_row_security_stamp_unfilled on ci_workflow_runs`, ``},
-		{"items that do not propagate", `drop trigger zz_row_security_propagate on pull_request_items; drop trigger zz_row_security_propagate on pull_request_item_heads`, `HELD`},
+		{"items that do not propagate", `drop trigger zz_row_security_propagate on pull_request_items; drop trigger zz_row_security_propagate on pull_request_item_heads`, `[] false [] true`},
 	} {
 		t.Run(control.name, func(t *testing.T) {
 			t.Parallel()
@@ -257,20 +257,27 @@ func TestEveryTargetOnlyTableFillsItsKeysAndTakesItsOwnPolicy(t *testing.T) {
 			relation := pgx.Identifier{"public", name}.Sanitize()
 			clearTargets(name)
 			changeRow(t, database, "update "+relation+" set repo = repo")
-			unfinished := targetsUnfilled(name)
+			if targetsUnfilled(name) {
+				left = append(left, name)
+			}
+			// The rows that take their keys from this table need them filled.
+			contentExec(t, database, keyFillTableSetting(name)+"; update "+relation+" set repo = repo")
 			if name == "pull_request_window_checks" || name == "pull_request_event_window_checks" {
 				before[name] = content(name)
 			} else {
 				requireContent(name)
 			}
-			if unfinished {
-				left = append(left, name)
-			}
 		}
 		return left
 	}
+	waiting := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return RowSecurityClasses.leftToFill(name) == "" })
+	if left := unfilled(); len(waiting) == 0 || !slices.Equal(left, waiting) {
+		t.Errorf("before the last fills have ended, an ordinary update leaves the targets of %v unfilled, want %v", left, waiting)
+	}
+	changeRow(t, database, "insert into key_fills (table_name, started_at, done_at) select name || '_source_rule', now(), now() from unnest(array["+QuoteLiterals(names)+
+		"]) name on conflict (table_name) do update set started_at = now(), done_at = now()")
 	if left := unfilled(); len(left) != 0 {
-		t.Errorf("an ordinary update leaves the targets of %v unfilled", left)
+		t.Errorf("once the last fills have ended, an ordinary update leaves the targets of %v unfilled", left)
 	}
 	for _, name := range names {
 		if RowSecurityClasses[name].Class == RowSecurityServer {
