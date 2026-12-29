@@ -1,0 +1,10 @@
+# nats-people-follower-applies-contradiction: an alerting answer changes the stored record and contact.
+# package: ./internal/login/people/
+# must fail: TestAnAnswerThatContradictsIsToldAtOnceAndChangesNothing
+--- a/packages/envoy/internal/login/people/apply.go
++++ b/packages/envoy/internal/login/people/apply.go
+@@ -126,3 +126,3 @@
+-		if !verdict.Outcome.RenewsContact() {
++		if !verdict.Outcome.RenewsContact() && !verdict.Outcome.Alerts() {
+ 			return Applied{Outcome: verdict.Outcome, Wait: verdict.Wait}, nil
+ 		}

@@ -1,0 +1,10 @@
+# nats-people-follower-old-record: every question names the initial empty record.
+# package: ./internal/login/people/
+# must fail: TestTheFollowerAsksOneFreshQuestionAtATime
+--- a/packages/envoy/internal/login/people/follower.go
++++ b/packages/envoy/internal/login/people/follower.go
+@@ -61,3 +61,4 @@
+ 	}
++	pending.Question.Record = accesswire.Record{}
+ 	asking, cancel := f.Clock.WithTimeout(ctx, askLasts)
+ 	defer cancel()
