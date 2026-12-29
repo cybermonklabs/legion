@@ -127,7 +127,7 @@ func (e *Engine) DeliverRunAtMerge(ctx context.Context, tx pgx.Tx, key string, p
 		return nil
 	}
 	pr := ofRun[0]
-	if delivered, err := e.store.DeliverFlowRun(ctx, tx, run.ID, *issue, pr, e.now(), e.renamePartner(pr.Repo)); err != nil || !delivered {
+	if delivered, err := e.store.DeliverFlowRun(ctx, tx, run.ID, *issue, pr, run.BeganAt, e.renamePartner(pr.Repo)); err != nil || !delivered {
 		return err
 	}
 	e.logOnCommit(ctx, "flow: delivery judged", "issue", key, "run", run.ID,
