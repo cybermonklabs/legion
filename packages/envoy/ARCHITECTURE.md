@@ -184,6 +184,8 @@ The three share one module, which pins their dependency versions, and one image;
   Both take an advisory lock on the value first, so the later of the two sees the other's row (`store/row_security_value_locks.go`).
   A row takes it in shared mode, for each commit and for each number whose item is missing; the insert of the source takes it alone.
   Each of the two then waits for the other's transaction to end, so a row that an issue write stores beside its other work holds no keys: `pull_request_link_reads` (`RowSecurityBeside`).
+  Every writer about a pull request takes its locks in one order, or two of them deadlock: the lock on its head, its head rows, the lock on its number, those on its commits by key, its item, the commits that the item retains, the merge groups from the front of the queue, the stagings, the runs of all these with their deploys, the CI rows, and last the change log (`delivery/item_locks.go`, `store/pull_request_item_locks.go`).
+  A writer of several rows of CI or several deploys takes the locks on all their commits, groups and runs before the first of them.
   A row whose commit a stored pull request has, but no item records yet, counts as unread, as a row does whose number has no item; the item's record then gives it its keys.
 
 - A stored row about a GitHub repository, such as a deploy, a run, a merge-queue record or a pull request, belongs to no project of its own.

@@ -39,6 +39,12 @@ func TestTheCheckRunLockWaitsPastTheRolesDefault(t *testing.T) {
 			return err
 		}
 	}
+	heldCommit := func(sha string) func(context.Context, pgx.Tx) error {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `insert into pull_request_item_heads (repo, number, head_sha) values ($1, 95, $2)`, run.repo, sha)
+			return err
+		}
+	}
 	headRows := func(sha string) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error {
 			var named ciRows
@@ -63,6 +69,7 @@ func TestTheCheckRunLockWaitsPastTheRolesDefault(t *testing.T) {
 		{Name: "the lane's controls (lockLaneControls)", Hold: lockLaneControls, Wait: lockLaneControls},
 		{Name: "a receipt object's claim (lockReceiptObject)", Hold: receiptObject, Wait: receiptObject},
 		{Name: "a batch's pull request heads (lockHeadRows)", Hold: heldHead("pull_request_heads", 93), Wait: headRows(headSHA(93))},
+		{Name: "a batch's commit that a first head brings (lockHeadRows)", Hold: heldCommit(headSHA(95)), Wait: headRows(headSHA(95))},
 		{Name: "a batch's retained heads (lockHeadRows)", Hold: heldHead("pull_request_item_heads", 94), Wait: headRows(headSHA(94))},
 	})
 }

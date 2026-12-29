@@ -176,8 +176,9 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 		if err := lockHeadLinkReadOf(ctx, tx, item, pull.Number); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `select settle_pull_request_item_claim_marks($1, $2)`, item, pull.Number)
-		return err
+		batch := &pgx.Batch{}
+		store.QueueItemSettlement(batch, item, pull.Number)
+		return tx.SendBatch(ctx, batch).Close()
 	}); err != nil {
 		return fmt.Errorf("settle the item claims of %s#%d before its input read: %w", pull.Repo, pull.Number, err)
 	}

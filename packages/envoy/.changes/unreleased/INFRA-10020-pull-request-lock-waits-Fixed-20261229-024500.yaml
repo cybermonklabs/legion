@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A read of results or checks, the recording of a result and a status change no longer wait without a bound for another write about a pull request that they store beside their answer.
+  A read waits 100 ms for each such lock at most, a save 1 s, and then goes on without storing it.
+time: 2026-12-29T02:45:00Z
+custom:
+  Issue: INFRA-10020

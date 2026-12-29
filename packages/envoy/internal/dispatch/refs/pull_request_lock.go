@@ -1,8 +1,8 @@
 package refs
 
-func PullRequestHeadLockKeyOf(repo string) string {
-	return `hashtextextended('pull-request-link-read:' || regexp_replace(lower(` + repo + `), '\.git$', '') || '#' || number::text, 0)`
-}
+import "github.com/sjawhar/envoy/internal/dispatch/store"
+
+func PullRequestHeadLockKeyOf(repo string) string { return store.PullRequestHeadLockKeyOf(repo) }
 
 var PullRequestHeadLockKey = PullRequestHeadLockKeyOf("$1")
 
