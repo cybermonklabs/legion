@@ -454,3 +454,5 @@ func oracleHoldsMarker(node oracleNode) bool {
 	}
 	return false
 }
+
+func vetControl(t *testing.T) { t.Logf("%d", "not a number") }
