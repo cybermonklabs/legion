@@ -486,6 +486,7 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		}
 	default:
 		ci = &r.Jobs[slices.IndexFunc(r.Jobs, func(j job) bool { return j.Name == actions.SingleJob })]
+		checkStagingRunJobs(out, id, r.Jobs, actions)
 		steps := 0
 		for _, step := range ci.Steps {
 			if step.Name == buildStep {
@@ -567,7 +568,10 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 			case conclusion.IsExactTimeout() && !exempt:
 				timedOut = true
 			}
-			if j == ci || exempt {
+			// report's conclusion never gives the verdict (the approved staging rule), so a
+			// failure of it makes the run no redder than the exempt job's does. The run's own
+			// conclusion below still reads every job's, report's too.
+			if j == ci || exempt || j.Name == stagingReportJob {
 				continue
 			}
 			switch conclusion.Class() {

@@ -60,10 +60,10 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 		case "push":
 			hasPush = true
 			pushRead = judgeEvidence(out, func() {
-				staging, alone := stagingPushFilter(config.Field("push"))
+				staging, branchesOnly := stagingPushFilter(config.Field("push"))
 				hasStagingPush = staging
-				if !alone {
-					out.fail("%s has a push trigger other than branches: ['%s'] alone", target.Workflow, stagingBranches)
+				if !branchesOnly {
+					out.fail("%s has a push trigger that does not take a branches filter alone; it must take branches and no other filter, with '%s' among them", target.Workflow, stagingBranches)
 				}
 			})
 		default:
@@ -235,9 +235,13 @@ func workflowTypes(value evidence.Value) ([]string, bool) {
 	}
 }
 
-func stagingPushFilter(push evidence.Value) (staging, alone bool) {
+// stagingPushFilter reads the push trigger of the pull-request workflow. staging reports whether
+// its branches name the bot's staging refs, which the approved rule requires to be present, beside
+// any other branch. branchesOnly reports whether the trigger takes a branches filter and no other
+// filter: a path or tag filter, or no filter at all, is no approved form.
+func stagingPushFilter(push evidence.Value) (staging, branchesOnly bool) {
 	if push.Missing() || push.Null() {
-		return true, false
+		return false, false
 	}
 	names := push.Keys()
 	branches := push.Field("branches")
@@ -245,6 +249,9 @@ func stagingPushFilter(push evidence.Value) (staging, alone bool) {
 		return false, false
 	}
 	list := branches.TextList(false, "push trigger enumerated no branches")
-	staging = slices.Contains(list, stagingBranches)
-	return staging, staging && len(names) == 1 && len(list) == 1
+	// GitHub applies an exclusion, a branch that starts with !, to every branch the list matches
+	// before it, so an exclusion can take back the staging branches the list names. No exclusion
+	// is approved here, and one makes the trigger no staging trigger.
+	excluded := slices.ContainsFunc(list, func(branch string) bool { return strings.HasPrefix(branch, "!") })
+	return slices.Contains(list, stagingBranches) && !excluded, len(names) == 1
 }

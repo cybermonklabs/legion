@@ -106,6 +106,39 @@ func runVerdictJob(jobs []job, actions mergebot.StagingConfig) (string, bool) {
 	return "", false
 }
 
+// stagingReportJob is the one job that may run beside the single job in a merge bot staging run.
+// The publisher adds report to the pull-request workflow, and GitHub lists it even where its
+// condition skips it. The run's verdict is the single job's; report's conclusion never gives it.
+const stagingReportJob = "report"
+
+// extraStagingJobs names the jobs of a one-job staging run that are neither the single job nor
+// stagingReportJob. A staging run lists no such job.
+func extraStagingJobs(jobs []job, actions mergebot.StagingConfig) []string {
+	var extra []string
+	reports := 0
+	for _, j := range jobs {
+		switch j.Name {
+		case actions.SingleJob:
+		case stagingReportJob:
+			if reports++; reports > 1 {
+				extra = append(extra, j.Name)
+			}
+		default:
+			extra = append(extra, j.Name)
+		}
+	}
+	return extra
+}
+
+// checkStagingRunJobs fails for every job of a one-job staging run beside the single job and
+// stagingReportJob.
+func checkStagingRunJobs(out *result, id int64, jobs []job, actions mergebot.StagingConfig) {
+	if extra := extraStagingJobs(jobs, actions); len(extra) > 0 {
+		out.fail("run %d lists the jobs %v beside %s; a staging run lists %s, and may list %s, and no other job",
+			id, extra, actions.SingleJob, actions.SingleJob, stagingReportJob)
+	}
+}
+
 func wrongStagingJob(name, forbid string, actions mergebot.StagingConfig) bool {
 	if forbid != "" && name == forbid {
 		return true
@@ -277,6 +310,9 @@ func checkStaging(r *stagingRecord, o options) result {
 			out.fail("missing job %s", actions.VerdictJob)
 		}
 		return out
+	}
+	if singleJob {
+		checkStagingRunJobs(&out, r.Run.ID, r.Jobs, *actions)
 	}
 	j := present[verdict]
 	if j.Status != "completed" || j.Conclusion == "" {
