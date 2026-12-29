@@ -1,0 +1,9 @@
+head-no-database	-	pass	./internal/dispatch/docs	^(TestOneRunCoversAGuardAsTwoRunsDo|TestPreconditionBlocks.*|TestAMoveOutOfASpreadListItemStoresWhatItsMarkdownReadsBack|TestAMoveLandsInsideTheListItemOrQuoteHoldingItsAnchor|TestARowInsertThatReadsBackOtherwiseIsRefused|TestAWriteReferringToALaterDefinitionIsRefusedWhereTheBatchLeavesNone)$
+head-pmdoc	-	pass	./internal/dispatch/pmdoc	.	-timeout 30m
+head-postgres	-	pass	./internal/dispatch/docs	^(TestAnEditParsesTheSameMarkdownOnce|TestAPreviewRefusesAGuardThatLeavesABlockOut|TestAcceptSuggestionLeavesASiblingItemsSpread|TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored|TestPlacementAdvice.*)$
+head-api	-	pass	./internal/dispatch/api	^(TestDocumentEditBlockPrecondition.*|TestDocumentEditContainerDeleteUsesItsOwnBlockToken|TestAMarkerDelete.*|TestADeleteThatRemovesATypedBlockIsRefusedUnlessItsGuardNamesItAsItStands|TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike|TestCommandDocument.*|TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted)$
+first-commit	as-on-main.patch	fail	./internal/dispatch/docs	^TestAnEditParsesTheSameMarkdownOnce$
+control-4	4-nothing-is-shared.patch	fail	./internal/dispatch/docs	^TestAnEditParsesTheSameMarkdownOnce$
+control-6	6-the-guard-refuses-at-once.patch	fail	./internal/dispatch/docs	^TestOneRunCoversAGuardAsTwoRunsDo$
+control-7	7-the-guard-runs-the-operations-again.patch	fail	./internal/dispatch/docs	^TestAnEditParsesTheSameMarkdownOnce$
+control-8	8-a-preview-without-its-guard.patch	fail	./internal/dispatch/docs	^TestAPreviewRefusesAGuardThatLeavesABlockOut$

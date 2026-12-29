@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/docs/edits.go
++++ b/packages/envoy/internal/dispatch/docs/edits.go
+@@ -885,6 +885,9 @@
+ 		err = refused
+ 	}
+ 	if err != nil {
++		return editBatch{}, nil, err
++	}
++	if _, err = requirePreconditionCoverage(start, ops, precondition, before); err != nil {
+ 		return editBatch{}, nil, err
+ 	}
+ 	unguarded, err = coverage.unguarded(start, before)
