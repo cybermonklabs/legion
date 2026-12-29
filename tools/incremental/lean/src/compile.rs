@@ -81,21 +81,10 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, more: &[&str]) -> 
         Err(why) => return Ok(Compiled::failed(why, start)),
     };
     let mut setup = setup;
-    let mut libs = Vec::new();
-    match crate::native::plan(project, graph, node) {
-        Ok(loads) => {
-            for load in loads {
-                let Ok(bytes) = std::fs::read(&load.file) else {
-                    return Ok(Compiled::failed(
-                        format!("it loads {}, which is not there", load.file.display()),
-                        start,
-                    ));
-                };
-                libs.push((load, sha256(&bytes)));
-            }
-        }
+    let libs = match loaded(project, graph, node) {
+        Ok(libs) => libs,
         Err(why) => return Ok(Compiled::failed(why, start)),
-    }
+    };
     setup.libs = libs.iter().map(|(load, _)| load.clone()).collect();
     let identity = identity(project, graph, node, &me.sha256, &libs)?;
     let files = Files::of(lib, module);
@@ -178,6 +167,31 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, more: &[&str]) -> 
 
 fn on(path: &Path, error: impl std::fmt::Display) -> Error {
     Error::new(format!("{}: {error}", path.display()))
+}
+
+/// The shared libraries that the compile of the module at `node` loads, in their order, each with the SHA-256 of its
+/// bytes, or why they are not known.
+fn loaded(
+    project: &Project,
+    graph: &Graph,
+    node: usize,
+) -> std::result::Result<Vec<(crate::native::Load, String)>, String> {
+    let mut libs = Vec::new();
+    for load in crate::native::plan(project, graph, node)? {
+        let bytes =
+            std::fs::read(&load.file).map_err(|_| format!("it loads {}, which is not there", load.file.display()))?;
+        libs.push((load, sha256(&bytes)));
+    }
+    Ok(libs)
+}
+
+/// The compile identity that [`compile`] gives `lean` for the module at `node` (`--qtrace-identity`). With `libs` false it
+/// leaves out the libraries that the compile loads: that is only for a check that has to find the difference.
+pub fn compile_identity(project: &Project, graph: &Graph, node: usize, libs: bool) -> Result<String> {
+    let me = graph.nodes.get(node).filter(|me| me.module.is_some());
+    let me = me.ok_or_else(|| Error::new(format!("{node} is no module of the project")))?;
+    let libs = if libs { loaded(project, graph, node).map_err(Error::new)? } else { Vec::new() };
+    identity(project, graph, node, &me.sha256, &libs)
 }
 
 /// The output `file`, the part `part` of a module of `lib`, as the engine names it (`outputOf` in `LeanPlug/Project.lean`):
@@ -1329,8 +1343,9 @@ mod tests {
         assert_eq!(out, "{\"a\":1,\"b\":\"a\\\"\\\\\\n\\r\\u0009\\u0001é\"}");
     }
 
-    /// The setup that Lake wrote for `Garden.Box.All` in a build of the garden from nothing with r27.
-    const BOX_ALL: &str = "{\"toolchainByName\": true,\n \"plugins\": [],\n \"package\": \"garden\",\n \"options\": {},\n \"name\": \"Garden.Box.All\",\n \"isModule\": true,\n \"importArtsComplete\": true,\n \"importArts\":\n {\"Garden.Box.A\":\n  {\"origin\": \"workspace\",\n   \"contrib\":\n   \"/home/someone/garden/.lake/build/lib/lean/Garden/Box/A.qcontrib\",\n   \"arts\":\n   [[\"/home/someone/garden/.lake/build/lib/lean/Garden/Box/A.olean\",\n     \"/home/someone/garden/.lake/build/lib/lean/Garden/Box/A.olean.server\",\n     \"/home/someone/garden/.lake/build/lib/lean/Garden/Box/A.olean.private\"],\n    [\"/home/someone/garden/.lake/build/lib/lean/Garden/Box/A.ir.sig\",\n     \"/home/someone/garden/.lake/build/lib/lean/Garden/Box/A.ir\"]]}},\n \"dynlibs\": []}";
+    /// The setup that Lake wrote for `Garden.Box.All` in a build of the garden from nothing with r27, with a neutral path of
+    /// exactly the length of the one at which it built: the length decides where Lean's printer breaks the lines.
+    const BOX_ALL: &str = "{\"toolchainByName\": true,\n \"plugins\": [],\n \"package\": \"garden\",\n \"options\": {},\n \"name\": \"Garden.Box.All\",\n \"isModule\": true,\n \"importArtsComplete\": true,\n \"importArts\":\n {\"Garden.Box.A\":\n  {\"origin\": \"workspace\",\n   \"contrib\":\n   \"/home/someone/projects-012345/garden/.lake/build/lib/lean/Garden/Box/A.qcontrib\",\n   \"arts\":\n   [[\"/home/someone/projects-012345/garden/.lake/build/lib/lean/Garden/Box/A.olean\",\n     \"/home/someone/projects-012345/garden/.lake/build/lib/lean/Garden/Box/A.olean.server\",\n     \"/home/someone/projects-012345/garden/.lake/build/lib/lean/Garden/Box/A.olean.private\"],\n    [\"/home/someone/projects-012345/garden/.lake/build/lib/lean/Garden/Box/A.ir.sig\",\n     \"/home/someone/projects-012345/garden/.lake/build/lib/lean/Garden/Box/A.ir\"]]}},\n \"dynlibs\": []}";
 
     fn entry_json(base: &str, rows: Rows) -> Json {
         let arts = rows
@@ -1385,7 +1400,7 @@ mod tests {
 
     #[test]
     fn a_setup_has_the_bytes_of_lakes() {
-        let base = "/home/someone/garden/.lake/build/lib/lean/Garden/Box/A";
+        let base = "/home/someone/projects-012345/garden/.lake/build/lib/lean/Garden/Box/A";
         let setup = setup_of("Garden.Box.All", &[("Garden.Box.A", base, Rows::All)]);
         assert_eq!(pretty(&render(&setup.json()), WIDTH, 0, 0), BOX_ALL);
         assert_eq!(setup.text(), BOX_ALL);

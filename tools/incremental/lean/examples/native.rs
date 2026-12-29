@@ -13,11 +13,11 @@
 //! The link needs the toolchain's native tools, as the build Job has them. It ends with 0 only where it compared files and
 //! found every one the same.
 
-use leanplug::compile::compile;
+use leanplug::compile::{compile, compile_identity};
 use leanplug::graph::Graph;
 use leanplug::native::{self, Step};
 use leanplug::project::Project;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
@@ -66,7 +66,17 @@ fn edit(tree: &Path) -> Result<(), String> {
 }
 
 /// Builds the tree with this crate: each module and step once all that it needs is there.
-fn ours(tree: &Path, lakeside: &Path, scratch: &Path, plant: bool, show: bool) -> Result<u128, String> {
+/// A module's compile identity as this crate gives it (`compile_identity`), by its source as `lean` gets it: with the
+/// libraries that it loads, without them, and whether it loads any.
+type Identity = (String, String, String, bool);
+
+fn ours(
+    tree: &Path,
+    lakeside: &Path,
+    scratch: &Path,
+    plant: bool,
+    show: bool,
+) -> Result<(u128, Vec<Identity>), String> {
     let start = Instant::now();
     let project = Project::load(lakeside, tree, &scratch.join("side")).map_err(|error| error.to_string())?;
     let graph = Graph::find(&project, &scratch.join("side")).map_err(|error| error.to_string())?;
@@ -137,7 +147,55 @@ fn ours(tree: &Path, lakeside: &Path, scratch: &Path, plant: bool, show: bool) -
         };
         done.insert(name);
     }
-    Ok(start.elapsed().as_millis())
+    let took = start.elapsed().as_millis();
+    let mut identities = Vec::new();
+    for node in modules {
+        let module = &project.modules[graph.nodes[node].module.expect("a module")];
+        let id = |libs: bool| compile_identity(&project, &graph, node, libs).map_err(|error| error.to_string());
+        let loads = !native::loads(&project, &graph, node).is_empty();
+        identities.push((module.source_name.clone(), id(true)?, id(false)?, loads));
+    }
+    Ok((took, identities))
+}
+
+/// The compile identity that Lake gave `lean` (`--qtrace-identity`) for each source that its build compiled, from its log.
+fn lake_identities(log: &Path) -> Result<HashMap<String, String>, String> {
+    let text = std::fs::read_to_string(log).map_err(|error| format!("{}: {error}", log.display()))?;
+    let mut found = HashMap::new();
+    for line in text.lines() {
+        let after = |flag: &str| line.split(flag).nth(1).and_then(|rest| rest.split(' ').next()).map(str::to_owned);
+        if let (Some(identity), Some(source)) = (after("--qtrace-identity="), after("--stdin ")) {
+            found.insert(source, identity);
+        }
+    }
+    Ok(found)
+}
+
+/// Compares each module's identity with Lake's, and, as the control, the identity without the libraries that a compile
+/// loads: that one must differ from Lake's for each module that loads any.
+fn report_identities(round: &str, log: &Path, ours: &[Identity]) -> Result<bool, String> {
+    let lake = lake_identities(log)?;
+    let (mut equal, mut compared, mut caught, mut loading) = (0, 0, 0, 0);
+    for (source, with, without, loads) in ours {
+        let Some(theirs) = lake.get(source) else { continue };
+        compared += 1;
+        if with == theirs {
+            equal += 1;
+        } else {
+            println!("  {source}: ours {with}, Lake's {theirs}");
+        }
+        if *loads {
+            loading += 1;
+            caught += usize::from(without != theirs);
+        }
+    }
+    println!(
+        "{round}: identity equal to Lake's for {equal} of {compared} compiles; control without the libraries: {caught} of {loading} that load libraries differ"
+    );
+    if compared == 0 || loading == 0 {
+        println!("{round}: UNKNOWN: no identity was compared, or no compile loads a library");
+    }
+    Ok(compared > 0 && equal == compared && loading > 0 && caught == loading)
 }
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -200,20 +258,20 @@ fn run() -> Result<bool, String> {
         let _ = std::fs::remove_dir_all(dir);
     }
     std::fs::create_dir_all(scratch).map_err(|error| error.to_string())?;
-    let copy = |to: &Path| {
-        sh(Command::new("cp").arg("-a").arg(project).arg(to)).and_then(|()| {
-            let _ = std::fs::remove_dir_all(to.join(".lake"));
-            Ok(())
-        })
+    let copy = |to: &Path| -> Result<(), String> {
+        sh(Command::new("cp").arg("-a").arg(project).arg(to))?;
+        let _ = std::fs::remove_dir_all(to.join(".lake"));
+        Ok(())
     };
     copy(&tree)?;
     let took = lake(toolchain, &tree, scratch, "lake-1.log")?;
     println!("lake build from nothing: {took} ms");
     std::fs::rename(&tree, &lake_tree).map_err(|error| error.to_string())?;
     copy(&tree)?;
-    let took = ours(&tree, lakeside, scratch, plant, true)?;
+    let (took, identities) = ours(&tree, lakeside, scratch, plant, true)?;
     println!("ours from nothing: {took} ms");
     let mut same = report("from nothing", &lake_tree.join(".lake/build"), &tree.join(".lake/build"));
+    same &= report_identities("from nothing", &scratch.join("lake-1.log"), &identities)?;
     if is_edit {
         // Lake builds at the path of its first build: its trees trade places
         std::fs::rename(&tree, &ours_tree).map_err(|error| error.to_string())?;
@@ -224,9 +282,10 @@ fn run() -> Result<bool, String> {
         std::fs::rename(&tree, &lake_tree).map_err(|error| error.to_string())?;
         std::fs::rename(&ours_tree, &tree).map_err(|error| error.to_string())?;
         edit(&tree)?;
-        let took = ours(&tree, lakeside, scratch, plant, false)?;
+        let (took, identities) = ours(&tree, lakeside, scratch, plant, false)?;
         println!("ours after the edit (all again): {took} ms");
         same &= report("after the edit", &lake_tree.join(".lake/build"), &tree.join(".lake/build"));
+        same &= report_identities("after the edit", &scratch.join("lake-2.log"), &identities)?;
     }
     Ok(same)
 }
