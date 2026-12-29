@@ -110,7 +110,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 				hold: holdDocsTableWrites(r, "events"), at: docsEventStatement,
 				takes: []docsTableLock{
 					{"events", docsRowExclusiveMode}, {"issues", docsRowExclusiveMode},
-					{"issues_never_appended", docsRowExclusiveMode},
+					{"issue_list_times", docsRowExclusiveMode}, {"issues_never_appended", docsRowExclusiveMode},
 				},
 			},
 			fenced(caused(docsStep{
