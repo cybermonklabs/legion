@@ -144,6 +144,26 @@ func TestSeedFinishTimeoutEndsAWaitOnABlockedCount(t *testing.T) {
 	}
 }
 
+func TestSeedFinishCountsEventsOnThePreviousSchema(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	ctx := t.Context()
+	if _, err := db.Pool.Exec(ctx, `
+		drop view public.event_delivery;
+		insert into events (seq, type, actor, payload, notify)
+		values (1, 'loadtest.seed_finish', '{"kind":"system","id":"test"}', '{}', false)
+	`); err != nil {
+		t.Fatal(err)
+	}
+	fin := seedFinisher{}
+	if count, err := fin.count(ctx, db.Pool, sqlUnpublishedEvents, ""); err != nil || count != 1 {
+		t.Fatalf("previous-schema unpublished count = %d, %v; want 1", count, err)
+	}
+	if _, err := fin.count(ctx, db.Pool, "select count(*) from public.absent_seed_finish_table", ""); err == nil {
+		t.Fatal("an unrelated query failure was accepted")
+	}
+}
+
 type sessionAnswering map[string][]any
 
 type scannedRow func(dest any) error

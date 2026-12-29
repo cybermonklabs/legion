@@ -208,6 +208,10 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 				case when $8::boolean then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers
+		), delivery as (
+			insert into event_delivery_state (id, published_at)
+			select id, case when $8::boolean then created_at end from appended
+			on conflict (id) do nothing
 		), marked as (
 			insert into event_recipients_written (event_id) select id from appended
 		), issue as (

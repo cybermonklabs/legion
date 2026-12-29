@@ -811,16 +811,8 @@ type outcome struct {
 	// blocker was backed off by the same batch or whose mention is still being sent; until is when
 	// a blocked one whose blocker was not due falls due, on the database's clock. A blocked event
 	// falls due at the earlier of the two.
-	delay *time.Duration
-	until *time.Time
-	// owed is what the event still owes once the batch settled it (owedKeys), which the record
-	// writes to events.owed_keys when owedKnown is set, and owedSeq the owner's last_seq the
-	// batch's read saw (pendingEvent.ownerSeq), which the record writes to events.owed_seq beside
-	// it, and only beside it. owedKnown is set where the outcome of an event the batch read is
-	// built - settled, or read as a blocker, a row that did not scan among them - and is not for
-	// an event the batch chose and did not read (deferPastWindow), of which nothing is known: the
-	// record leaves that one's owed_keys and owed_seq as they are, null or what an earlier record
-	// wrote.
+	delay     *time.Duration
+	until     *time.Time
 	owed      []string
 	owedKnown bool
 	owedSeq   int
@@ -828,27 +820,6 @@ type outcome struct {
 	recipients []eventRecipient
 }
 
-// owedKeys is what event still owes once its batch has settled it, as events.owed_keys records it
-// for the road a mention takes outside the chains, the intent pass (model.MentionCopyHolderSQL): the
-// key of every destination of its list that neither an earlier batch (batchEvent.delivered) nor
-// this one (reached) reached, by destination.key, the owner's topic family spelled
-// model.OwedTopicFamily and a session's copy on Dispatch's form spelled as the session's agent
-// subject, the key that road asks by. A destination NATS refused for good is not owed either: one
-// an earlier batch recorded refused is in batchEvent.delivered, and one this batch refused is in
-// refused. The outbox never sends it again, and planChains lets the owner's later events go past
-// it. A role route is the exception: it is recorded as its role topic, not as
-// the key of the holder it resolved to, because the holder can change before the event's next
-// record - a claim taken over, or one that could not be read becoming readable - and planChains
-// keys the route on whoever holds it at each batch; the copy's road reads the holder when it asks
-// (model.MentionCopyRolesSQL). A copy that waits on a mention is owed, and holds its key as
-// planChains holds it. A role route reached with nothing to send (roleForward.skip) and a copy the
-// batch made no send to at all (sendState skipped, batchEvent.skippedSubject) are not: nothing of
-// the event is left for that destination, so neither holds anything back. An event whose list ends
-// at a recipient read that failed owes model.OwedAnySession beside its list, the sessions that read
-// would name, as planChains holds the owner's later events from every session key it does not name.
-// An event the outbox cannot read or publish - its row did not scan, its list holds a null, or its
-// actor or payload does not decode (pendingEvent.failure) - owes nothing, as it holds nothing back.
-// Whether the record writes the answer is the outcome's owedKnown, never whether the answer is nil.
 func owedKeys(event *batchEvent, reached []string, refused []refusedDestination) []string {
 	owed := []string{}
 	if event.failure != nil {
@@ -1141,57 +1112,6 @@ func deferPastWindow(events []*batchEvent) []outcome {
 	return past
 }
 
-// recordBatch writes what each event of a batch came to, in one statement and so all of it or
-// none, and reports whether the turn's take (Deps.take) still held the publisher hold when it did.
-// The statement compares the take and not only holder, since the database can run a record late,
-// after holder has taken the hold again: a turn that has ended schedules nothing for a later one,
-// and leaves its events as they were read. What is true whoever holds the hold is written
-// regardless: the destinations an event reached by a send of its own are added to its
-// published_destinations, except a role's subject too long for that column's index (unrecordedRoles).
-// Destinations NATS refused for good are merged into its refused_destinations
-// with their errors and kept out of published_destinations, and an event that reached or was
-// refused at every destination is marked published, its publish_error cleared. A destination a fast
-// batch's answer covered (outcome.batched) is added, and an event that holds one marked, only while
-// that take holds the hold and it has not lapsed: the next take sends the event again, alone. A
-// back-off (next_attempt_at on the database's clock, the attempt count and publish_error), a
-// hold-back (next_attempt_at alone, the earlier of its delay out and its until), a release, and what
-// the event still owes (owed_keys, from outcome.owed, and beside it owed_seq, the owner's last_seq
-// the batch read, from outcome.owedSeq) are written only while that take holds it too,
-// checked in the same statement, so a process that lost the hold mid-batch schedules nothing
-// beside the holder that took it and leaves the owed keys to that holder's record: a record it
-// skipped is one whose owed_seq the owner's next event leaves behind, which holds a mention's copy
-// until that holder writes it (model.MentionCopyHolderSQL). Each row is guarded on published_at is
-// null. An event the batch read only as a blocker, not due (owedAgain), has its owed_keys and
-// owed_seq written alone, and only when either changed, so an owner whose events wait, and that no
-// event was written to since, rewrites no row a batch finds as it left it.
-//
-// Beside the events' own rows it writes what the batch delivered into the node and tuple store
-// (deliveredGraph), as further arms of this one statement (graphstore.WriteArms): the nodes of
-// the roles and sessions it reached, the pages under them, each role's held_by tuple and the
-// delivered_to tuple of every delivery. Those arms are written whoever holds the publisher
-// hold, as the reached destinations are: a delivery that happened is no schedule to make. A
-// delivery that a fast batch's answer covered (graphWrite.batched) is written only while that take
-// holds the hold, as its destination is. They
-// take no owner row - this statement runs on a pooled connection with no transaction of its own
-// - and each is repeat-safe under the store's two partial repeat keys, which is what a record
-// that is retried needs.
-//
-// The lookup path's recipient rows of an event, one for each destination the event reached
-// (lookupPathRecipients), are written only where this statement's update recorded that event
-// (recorded), and so only while it is unpublished, a guard the update re-checks on the row it
-// locks: a former holder's late row for an event another holder published would follow the
-// catch-up pass's read of that event, so the session's full read would list it and its after read
-// never would. A row follows its destination: one that a fast batch's answer covered
-// (eventRecipient.Batched) is written only while the batch's take holds the hold. The update takes
-// an event for its other rows whoever holds the hold, as it does for a destination it adds: a role
-// left out of published_destinations is recorded in its row alone. The rows are inserted in the
-// catch-up pass's (event_id, addressee_kind, addressee) order.
-//
-// A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
-// they were read, which is what a process that dies between NATS's acknowledgements and this write
-// leaves too: they are sent again by the next scan or the next holder. JetStream drops each repeat
-// inside its duplicate window by its MsgId, a role forward's included (roleForward.send), and a
-// role's holder drops a repeat forward by its dedupe key (internal/contracts/dedupe.go).
 func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (bool, error) {
 	if len(outcomes) == 0 {
 		return true, nil
@@ -1261,10 +1181,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			recipientBatched = append(recipientBatched, row.Batched)
 		}
 	}
-	// The store's arms are numbered after this statement's own parameters and bound after
-	// them, so the first arm's number is read off the list rather than written out: a column
-	// added to or dropped from the record statement would otherwise misnumber every $n the
-	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched, deps.take,
 		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows, recipientBatched}
@@ -1302,7 +1218,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			from unnest($12::bigint[], $13::text[]) with ordinality as w(id, key, position)
 			group by id
 		), refused as (
-			select id, jsonb_object_agg(subject, reason) as subjects, bool_or(reason = $18) as direct
+			select id, jsonb_object_agg(subject, reason) as subjects
 			from unnest($15::bigint[], $16::text[], $17::text[]) as f(id, subject, reason)
 			group by id
 		), recipient as (
@@ -1311,54 +1227,21 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 				as r(id, kind, addressee, reason, place, follows_thread, batched)
 			cross join event_record_hold h
 			where h.mine or not r.batched
-		), first_direct_refusal as (
-			select e.id
-			from refused f join events e on e.id = f.id
-			where f.direct and e.published_at is null
-			  and not exists (
-				select 1 from jsonb_each_text(e.refused_destinations) as previous(subject, reason)
-				where previous.reason = $18
-			  )
-			order by e.id
-			for no key update of e
-		), recorded as (
-			update events e set
-				published_destinations = e.published_destinations || array(
-					select t.topic from unnest(r.topics) with ordinality as t(topic, position)
-					where t.topic <> all(e.published_destinations)
-					order by t.position
-				),
-				refused_destinations = case
-					when f.id is null then e.refused_destinations
-					else coalesce(e.refused_destinations, '{}'::jsonb) || f.subjects
-				end,
-				published_at = case when o.marked then now() end,
-				publish_error = case
-					when o.marked then null
-					when o.state = 'backed_off' and h.mine then o.failure
-					else e.publish_error
-				end,
-				attempt_count = case when o.state = 'backed_off' and h.mine then o.attempts else e.attempt_count end,
-				next_attempt_at = case
-					when o.marked then null
-					when not h.mine then e.next_attempt_at
-					when o.state = 'backed_off' then now() + make_interval(secs => o.delay)
-					when o.state = 'blocked' then least(now() + make_interval(secs => o.delay), o.until)
-					when o.state = 'owed_again' then e.next_attempt_at
-					else null
-				end,
-				owed_keys = case when o.owed_known and h.mine then coalesce(w.keys, '{}') else e.owed_keys end,
-				owed_seq = case when o.owed_known and h.mine then o.owed_seq else e.owed_seq end
+		), ordered as materialized (
+			select o.*, h.mine, r.topics, w.keys, f.subjects
 			from outcome o
 			cross join event_record_hold h
 			left join reached r on r.id = o.id
 			left join owed w on w.id = o.id
 			left join refused f on f.id = o.id
-			left join first_direct_refusal d on d.id = o.id
-			where e.id = o.id and e.published_at is null
-			  and (o.marked or h.mine or r.id is not null or f.id is not null or o.id in (select id from recipient))
-			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
-			returning e.id as event_id, o.marked as closed, d.id as warning_id
+			order by o.id offset 0
+		), recorded as materialized (
+			select o.id as event_id, s.closed, case when s.warning then o.id end as warning_id
+			from ordered o
+			cross join lateral event_delivery_record(o.id, o.state, o.attempts, o.delay, o.until, o.failure,
+				o.topics, o.subjects, o.owed_known, o.keys, o.owed_seq, o.marked, o.mine,
+				o.id in (select id from recipient), $18) s
+			where s.recorded
 		), recipients as (
 			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
 			select e.id, r.kind, r.addressee, r.reason, r.place,

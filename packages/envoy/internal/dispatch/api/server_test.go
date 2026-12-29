@@ -772,7 +772,8 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	rows, err := database.Pool.Query(ctx, `
 		select tablename from pg_tables
 		where schemaname = 'public'
-		  and tablename not in ('duty_holds', 'duty_lease_generations', 'event_recipients_catch_up')
+		  and tablename not in ('duty_holds', 'duty_lease_generations', 'event_recipients_catch_up',
+		    'event_delivery_state', 'event_delivery_queue', 'event_delivery_publications', 'event_delivery_rollout')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
@@ -826,7 +827,8 @@ func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
 		t.Fatalf("read public table names: %v", err)
 	}
 	tables = slices.DeleteFunc(tables, func(table string) bool {
-		return table == "duty_holds" || table == "duty_lease_generations" || table == "event_recipients_catch_up"
+		return table == "duty_holds" || table == "duty_lease_generations" || table == "event_recipients_catch_up" ||
+			table == "event_delivery_state" || table == "event_delivery_queue" || table == "event_delivery_publications" || table == "event_delivery_rollout"
 	})
 	slices.Sort(tables)
 	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, tables) {

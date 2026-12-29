@@ -131,6 +131,8 @@ go_test(
         "delivery_intents_side_by_side_test.go",
         "delivery_intents_unpublished_order_test.go",
         "delivery_point_facts_test.go",
+        "delivery_state_review_test.go",
+        "delivery_state_test.go",
         "dispatch_form_test.go",
         "dispatch_subjects_test.go",
         "edit_failed_mention_test.go",

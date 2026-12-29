@@ -294,6 +294,7 @@ var checkKinds = map[string]checkClass{
 	"embeddings_rate_limit.embeddings_rate_limit_id_check":                         singleton,
 	"embeddings_write_counts.embeddings_write_counts_class_check":                  onlySQL("the write counts' trigger function writes the class literals; Go folds and sums the stored classes, and the fold's group budget is tied to this check by TestAFoldPastManySingleRowGroupsStillFolds"),
 	"embeddings_write_counts.embeddings_write_counts_n_check":                      numericInvariant,
+	"event_delivery_rollout.event_delivery_rollout_one_check":                      singleton,
 	"event_horizon.event_horizon_id_check":                                         singleton,
 	"event_recipients.event_recipients_published_check":                            rowInvariant,
 	"event_recipients.event_recipients_role_check":                                 rowInvariant,

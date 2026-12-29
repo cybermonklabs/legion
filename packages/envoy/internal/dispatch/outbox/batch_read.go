@@ -45,8 +45,6 @@ type recordIssue struct {
 const recordLanePrefix = "record-event:"
 
 const controllerFeedOwnerPrefix = "controller-feed:"
-const controllerFeedSQL = `type = '` + model.ControllerFeedEventType + `'`
-const inFlightOwnerSQL = `(case when ` + controllerFeedSQL + ` then $5 else '' end || coalesce(issue_key, artifact_id::text, project_key, ''))`
 
 type routing struct {
 	route    *string
@@ -60,20 +58,18 @@ const readBatchSQL = `
 			where name = $6 and holder = $7 and token_write = $8 and expires_at > now()
 		) as mine
 	), fresh as (
-		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
-		from events
-		where (select mine from held) and published_at is null and next_attempt_at is null
-		  and (payload ->> 'pending') is distinct from 'true'
-		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
+		select id, owner, next_attempt_at, feed
+		from event_delivery_outstanding
+		where (select mine from held) and next_attempt_at is null
+		  and (case when feed then $5 else '' end || coalesce(owner, '')) <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
 		order by id
 		limit $1
 	), retried as (
-		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
-		from events
-		where (select mine from held) and published_at is null and next_attempt_at is not null
-		  and (payload ->> 'pending') is distinct from 'true'
-		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
+		select id, owner, next_attempt_at, feed
+		from event_delivery_outstanding
+		where (select mine from held) and next_attempt_at is not null
+		  and (case when feed then $5 else '' end || coalesce(owner, '')) <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
 		  and next_attempt_at <= now()
 		order by next_attempt_at, id
@@ -94,11 +90,8 @@ const readBatchSQL = `
 		from owners o
 		cross join lateral (
 			select e.id, e.next_attempt_at
-			from events e
-			where coalesce(e.issue_key, e.artifact_id::text, e.project_key) = o.owner
-			  and (e.` + controllerFeedSQL + `) = o.feed
-			  and e.published_at is null
-			  and (e.payload ->> 'pending') is distinct from 'true'
+			from event_delivery_outstanding e
+			where e.owner = o.owner and e.feed = o.feed
 			order by e.id
 			limit $1
 		) w
@@ -122,7 +115,7 @@ const readBatchSQL = `
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
 	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `
 	from ranked r
-	cross join lateral (select * from events where id = r.id limit 1) e
+	cross join lateral (select * from event_delivery where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id
 	left join issues ai on ai.key = ar.issue_key

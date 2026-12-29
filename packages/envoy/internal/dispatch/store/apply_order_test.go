@@ -1245,6 +1245,11 @@ func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 			}
 		}
 	}
+	for _, name := range []string{"event_delivery_state", "event_delivery_queue", "event_delivery_publications"} {
+		if tables[name] != nil && tables["events"] != nil {
+			parents[name] = append(parents[name], "events")
+		}
+	}
 	needed := map[string]bool{}
 	var next []string
 	for name, table := range tables {

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/poolguard"
@@ -62,6 +63,25 @@ var bootRepairJobs = [...]bootRepairJob{
 		result, err := docs.FillReviewContentHashes(ctx, deps.Store.Pool)
 		return logBootRepair(ctx, "dispatch: fill reviews' content hashes", "dispatch: filled reviews' content hashes",
 			err, "filled", result.Filled, "unhashable", result.Unhashable)
+	}},
+	{name: "seed-event-delivery-state", run: func(ctx context.Context, deps *bootRepairDeps) bool {
+		horizon := events.NewHorizon(deps.Store.Pool)
+		for ctx.Err() == nil {
+			done, err := events.SeedDeliveryState(ctx, deps.Store, horizon, 500)
+			if err != nil {
+				if ctx.Err() != nil {
+					return false
+				}
+				return logBootRepair(ctx, "dispatch: seed event delivery state", "dispatch: seeded event delivery state", err)
+			}
+			if done {
+				return true
+			}
+			if clock.Real().Sleep(ctx, 10*time.Millisecond) != nil {
+				return false
+			}
+		}
+		return false
 	}},
 	{name: api.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		api.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)

@@ -234,7 +234,11 @@ func TestAScanNamesNATSLostWhicheverOfItsLateProbesFails(t *testing.T) {
 			testwait.Receive(t, "one batch to ask for the connection of its record with its probe unanswered", tracer.later)
 			testwait.Receive(t, "the other batch to ask for the connection of its record with its probe unanswered", tracer.later)
 			ended := []chan error{first, second}
-			if records := tracer.matching(batchRecord); len(records) > 0 && !slices.Contains(records[0].args[2].([]int64), firstEvent) {
+			records := tracer.matching(batchRecord)
+			if len(records) == 0 {
+				t.Fatal("neither batch sent its record, so their completion order was not observed")
+			}
+			if !slices.Contains(records[0].args[2].([]int64), firstEvent) {
 				slices.Reverse(ended)
 			}
 			ended[row.ended] <- publisher.silentConnection.Probe(0)

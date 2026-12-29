@@ -113,31 +113,6 @@ func fromMicroseconds(us int64) time.Time {
 	return time.UnixMicro(us).UTC()
 }
 
-// positionQuery reads the position at the horizon $1 (Position) for after reads that render the
-// window from $2 (Changes' floor), as the viewer $3 reads them (access.VisibilityArgument): the
-// newest event at or below the horizon, read backward along the primary key, and the oldest of the
-// times from which a session's rows can still change below it. Each is the time of an event the
-// viewer may read (readableEvent): the viewer's list never holds another, and its time in the
-// cursor would tell the viewer of an item it may not see.
-//
-//   - A person's event of the five types at or below it that the outbox has not published, read
-//     through the outbox's own index of the events it has not published (events_outbox_owner,
-//     which holds every unpublished event that is no pending subscription command, migration
-//     20261101143203), a handful where the outbox keeps up: the outbox's lookup path writes a
-//     session's row of an older build's event once that copy reached the session, at a record of
-//     an attempt while the event still owes others (outbox.recordBatch), and the catch-up pass
-//     records the rows of an older build's unpublished events too.
-//   - A person's published event of the five types at or below it that the catch-up pass has not
-//     passed, marked or not: an older outbox can publish a marked event to a session its commit-time
-//     rows do not name. Both published arms stop at the later of that window's start and Window
-//     before the cursor's event, since an after read re-reads no older row. The cursored arm also
-//     bounds published_at from below through events_person_words_published, from the cursor on;
-//     with no cursor, the oldest candidate is read through events_person_words_with_declines.
-//     The cursor is read with a limit of one row, which its table never exceeds (its key is the
-//     constant true): the planner prices a table it has not analyzed, as a database's new one is,
-//     at 1,810 rows, and then reads every person's event of the window rather than those past the
-//     cursor. Marks are not evidence that catch-up cannot add a row, and maintenance removes old
-//     marks altogether.
 var positionQuery = `
 	select coalesce(p.id, 0), p.created_at, least(u.unpublished, c.uncaught, n.uncursored)
 	from (select 1) one
@@ -149,7 +124,7 @@ var positionQuery = `
 	) f
 	cross join lateral (
 		select min(e.created_at) as unpublished
-		from events e
+		from event_delivery_outstanding q join event_delivery e on e.id = q.id
 		where e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
 		  and ` + personWords + `
 		  and e.id <= $1 and ` + readableEvent("$3") + `
@@ -157,20 +132,22 @@ var positionQuery = `
 	cross join lateral (
 		select min(e.created_at) as uncaught
 		from (select catch_up.published_at, catch_up.event_id from event_recipients_catch_up catch_up limit 1) k
-		join events e on (e.published_at, e.id) > (k.published_at, k.event_id)
+		join event_delivery_published d on (d.published_at, d.id) > (k.published_at, k.event_id)
+		join event_delivery e on e.id = d.id
 		where ` + personWords + `
-		  and e.published_at is not null and e.id <= $1
-		  and e.published_at >= f.event_from and e.created_at >= f.event_from
+		  and d.published_at is not null and e.id <= $1
+		  and d.published_at >= f.event_from and e.created_at >= f.event_from
 		  and ` + readableEvent("$3") + `
 	) c
 	left join lateral (
 		select e.created_at as uncursored
-		from events e
+		from event_delivery_published d
+		join event_delivery e on e.id = d.id
 		where not exists (select from event_recipients_catch_up)
 		  and ` + personWords + `
-		  and e.published_at is not null and e.id <= $1
-		  and e.created_at >= f.event_from and ` + readableEvent("$3") + `
-		order by e.created_at limit 1
+		  and d.published_at is not null and e.id <= $1
+		  and d.created_at >= f.event_from and ` + readableEvent("$3") + `
+		order by d.created_at limit 1
 	) n on true`
 
 // readableEvent is the SQL predicate, on the event e, that the viewer viewer may read what e

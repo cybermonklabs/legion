@@ -151,9 +151,9 @@ func storeKinds() []StoreKind {
 			` and created_at > ` + sizingWindow + `)`,
 	}, {
 		Name: "bus_delivery", MovedBy: movedHere, Tuples: 1,
-		Driver: "events.published_destinations of the comment events written in the window, each a session's or a role's" +
+		Driver: "event_delivery.published_destinations of the comment events written in the window, each a session's or a role's" +
 			" topic as the outbox reads one: a delivered_to for each destination the bus reached",
-		count: `(select count(*) from events e cross join lateral unnest(e.published_destinations) reached (topic)
+		count: `(select count(*) from event_delivery e cross join lateral unnest(e.published_destinations) reached (topic)
 			where e.type like 'comment.%' and e.created_at > ` + sizingWindow + `
 			  and jsonb_typeof(e.payload->'id') = 'string' and e.payload->>'id' <> ''
 			  and octet_length(e.payload->>'id') <= ` + addressBound + `
