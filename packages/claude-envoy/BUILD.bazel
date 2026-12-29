@@ -2,17 +2,43 @@ load("//bazel/bun:defs.bzl", "bun_build", "bun_output", "bun_script_test", "bun_
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
-_PACKAGE = glob(
-    ["**"],
+_CODE = glob(
+    [
+        ".claude-plugin/**",
+        ".omp-plugin/**",
+        "bin/**",
+        "codex/**",
+        "hooks/**",
+        "scripts/**",
+        "skills/**",
+        "src/**",
+    ],
+    exclude = ["**/*.test.ts"],
+) + [
+    ".mcp.json",
+    "bunfig.toml",
+    "package.json",
+    "tsconfig.json",
+]
+
+_BUILD_SCRIPT = "tests/built.sh"
+
+_TEST_FILES = glob(
+    ["tests/**"],
     exclude = [
         "**/*.test.ts",
-        ".cache/**",
-        "dist/**",
-        "legion/**",
+        _BUILD_SCRIPT,
     ],
 )
 
-_BUILD_SOURCES = _PACKAGE + [
+_GUIDES = [
+    "AGENTS.md",
+    "ARCHITECTURE.md",
+    "README.md",
+]
+
+_BUILD_SOURCES = _CODE + [
+    _BUILD_SCRIPT,
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:srcs",
@@ -44,7 +70,7 @@ _RELEASE_SCRIPTS = [
     "//:.github/scripts/repo-paths.sh",
 ]
 
-_TEST_DATA = _BUILD_DATA + _ROOT_FILES + _RELEASE_SCRIPTS + [
+_TEST_DATA = _BUILD_DATA + _TEST_FILES + _ROOT_FILES + _RELEASE_SCRIPTS + [
     "//:.github/actions/private-names-packed-plugin/action.yml",
     "//packages/contracts:reads_claude_envoy",
     "//packages/envoy-client:test_support",
@@ -96,7 +122,7 @@ bun_script_test(
         "--max-diagnostics=none",
         "--config-path=biome.json",
     ],
-    data = _PACKAGE,
+    data = _CODE + ["biome.json"],
     tools = ["node"],
 )
 
@@ -248,16 +274,16 @@ bun_test(
         size = "small",
         srcs = srcs,
         before = _UNPACK_BUILT,
-        data = _TEST_DATA + _PACKS + [":built"],
+        data = _TEST_DATA + _PACKS + guides + [":built"],
         env = _BUILT_ENV,
         script = "test:main",
         tags = ["cpu:4"],
         tmpdir_left_empty = True,
     )
-    for name, srcs in {
-        "bun_test_artifacts": _ARTIFACT_TESTS,
-        "bun_test_codex_artifacts": _CODEX_ARTIFACT_TESTS,
-    }.items()
+    for name, srcs, guides in [
+        ("bun_test_artifacts", _ARTIFACT_TESTS, _GUIDES),
+        ("bun_test_codex_artifacts", _CODEX_ARTIFACT_TESTS, []),
+    ]
 ]
 
 bun_test(
@@ -380,7 +406,8 @@ bun_script_test(
         "bash",
         "tests/pack-check.sh",
     ],
-    data = _BUILD_SOURCES + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + [
+    data = _BUILD_SOURCES + _GUIDES + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + [
+        "tests/pack-check.sh",
         ":built",
         "//:.github/actions/private-names-packed-plugin/action.yml",
         "//scripts:daemon-contract.sh",
@@ -429,7 +456,7 @@ filegroup(
 
 filegroup(
     name = "channel_server",
-    srcs = _PACKAGE + [
+    srcs = _CODE + _TEST_FILES + [
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
     ],
