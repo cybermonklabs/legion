@@ -269,14 +269,6 @@ func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, no
 	var recent bool
 	if err == nil {
 		_, err = pgx.ForEachRow(rows, []any{&repo, &sha, &until, &answeredAt, &recent}, func() error {
-			if until.Equal(CommitPullHeldForGood) && !recent {
-				if answeredAt == nil {
-					return nil
-				}
-				if until = CommitPullHeldUntil(sha, *answeredAt); !until.After(now) {
-					return nil
-				}
-			}
 			pair := [2]string{strings.ToLower(repo), sha}
 			if first, found := earliest[pair]; !found || until.Before(first) {
 				earliest[pair] = until
