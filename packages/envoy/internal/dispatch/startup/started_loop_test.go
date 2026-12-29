@@ -368,7 +368,9 @@ func TestFleetCensusDropsAnExpiredPodWhilePublishIsHeld(t *testing.T) {
 	}()
 	defer func() {
 		cancel()
-		<-finished
+		if _, released := testwait.Within(finished, 5*time.Second); !released {
+			t.Error("the held fleet pass did not stop within 5 seconds after cancellation")
+		}
 	}()
 	testwait.Receive(t, "the fleet pass to block on publication", entered)
 

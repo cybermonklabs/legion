@@ -41,7 +41,9 @@ func TestRoomFailedBeforeReadyIsRetiredAfterItBecomesReady(t *testing.T) {
 			failFirst.Do(func() {
 				service.failRoom(room, cause)
 				failed <- doc
-				<-publishReady
+				if _, released := testwait.Within(publishReady, 10*time.Second); !released {
+					t.Error("the room-failure fixture did not release the readiness callback within 10 seconds")
+				}
 			})
 		}
 	}
@@ -54,7 +56,9 @@ func TestRoomFailedBeforeReadyIsRetiredAfterItBecomesReady(t *testing.T) {
 		if room == artifactID {
 			parkFirst.Do(func() {
 				close(closing)
-				<-closeRoom
+				if _, released := testwait.Within(closeRoom, 10*time.Second); !released {
+					t.Error("the room-failure fixture did not release the original room close within 10 seconds")
+				}
 			})
 		}
 		beforeClose(room)
@@ -140,7 +144,9 @@ func TestDeletedRoomEvictionReturnsWhileDocumentWriteLockIsHeld(t *testing.T) {
 		defer close(writerDone)
 		live.Transact(func(*crdt.Transaction) {
 			close(locked)
-			<-unlock
+			if _, released := testwait.Within(unlock, 10*time.Second); !released {
+				t.Error("the deleted-room fixture did not release the document writer within 10 seconds")
+			}
 		})
 	}()
 	defer func() {
@@ -174,7 +180,9 @@ func TestDeletedRoomEvictionReturnsWhileDocumentWriteLockIsHeld(t *testing.T) {
 		if current == room {
 			parkFirst.Do(func() {
 				close(atClose)
-				<-resumeClose
+				if _, released := testwait.Within(resumeClose, 10*time.Second); !released {
+					t.Error("the deleted-room fixture did not release provider eviction within 10 seconds")
+				}
 			})
 		}
 		beforeClose(current)
@@ -204,8 +212,12 @@ func TestDeletedRoomEvictionReturnsWhileDocumentWriteLockIsHeld(t *testing.T) {
 	}
 	letClose()
 	deadline, _ := closeCtx.Deadline()
-	if _, returned := testwait.Within(closed, time.Until(deadline)+100*time.Millisecond); !returned {
-		t.Fatal("the deleted-room eviction did not return within 100 ms of its context deadline while the document write lock was held")
+	wait := time.Until(deadline) + 100*time.Millisecond
+	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
+		wait = min(wait, time.Until(giveUp))
+	}
+	if _, returned := testwait.Within(closed, wait); !returned {
+		t.Fatal("the deleted-room eviction did not return by its bounded deadline while the document write lock was held")
 	}
 	if closeErr != nil && !errors.Is(closeErr, context.DeadlineExceeded) {
 		t.Fatalf("evict the deleted room while the document write lock is held: %v", closeErr)
@@ -261,7 +273,9 @@ func (a *heldResidentRoomLoad) LoadDocContext(ctx context.Context, room string) 
 	a.loads.Add(1)
 	if residentOnly, _ := ctx.Value(residentRoomContextKey{}).(bool); residentOnly {
 		close(a.started)
-		<-a.resume
+		if _, released := testwait.Within(a.resume, 10*time.Second); !released {
+			return nil, errors.New("NORESULT: the resident-load fixture did not release the load within 10 seconds")
+		}
 	}
 	return a.servicePersistenceAdapter.LoadDocContext(ctx, room)
 }

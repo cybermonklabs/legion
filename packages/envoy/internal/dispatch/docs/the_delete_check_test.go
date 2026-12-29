@@ -19,7 +19,6 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
@@ -161,10 +160,10 @@ func TestTheDeleteCheck(t *testing.T) {
 		query url.Values
 		code  int
 	}{
-		{"before its token a page with the capability is closed with 4410", capableDeleteCheckPage("0"), contracts.DocumentDeletedCloseCode},
-		{"before its token an earlier page is closed with 4412", f0, contracts.DocumentAdmissionRevokedCloseCode},
-		{"before its token an F0 page with no count is closed with 4412", f0NoCount, contracts.DocumentAdmissionRevokedCloseCode},
-		{"before its token a v44.1.0 page is closed with 4412", v44, contracts.DocumentAdmissionRevokedCloseCode},
+		{"before its token a page with the capability is closed with 4410", capableDeleteCheckPage("0"), 4410},
+		{"before its token an earlier page is closed with 4412", f0, 4412},
+		{"before its token an F0 page with no count is closed with 4412", f0NoCount, 4412},
+		{"before its token a v44.1.0 page is closed with 4412", v44, 4412},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -298,14 +297,14 @@ func TestTheDeleteCheck(t *testing.T) {
 			if pausedScope == "readonly" {
 				sendUpdate(t, capable, rig.artifactID, typedParagraph(t, refusedEdit))
 			}
-			pausedCode := contracts.DocumentAdmissionRevokedCloseCode
+			pausedCode := 4412
 			if row.capable {
-				pausedCode = contracts.DocumentDeletedCloseCode
+				pausedCode = 4410
 			}
 			requireClosedWith(t, sockets["the paused socket"], "the paused socket", pausedCode)
-			requireClosedWith(t, sockets[capableReader], capableReader, contracts.DocumentDeletedCloseCode)
+			requireClosedWith(t, sockets[capableReader], capableReader, 4410)
 			for _, reader := range earlierReaders {
-				requireClosedWith(t, sockets[reader.name], reader.name, contracts.DocumentAdmissionRevokedCloseCode)
+				requireClosedWith(t, sockets[reader.name], reader.name, 4412)
 			}
 			requireNoneSaw(t, sockets, refusedEdit, "which the append gate refused")
 			requireNoEarlyFrame(t, "a room that outlived the delete", sockets)
@@ -362,8 +361,8 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 		settings safedeletehooks.Settings
 		earlier  int
 	}{
-		{"an earlier page's socket is closed with 4412", safedeletehooks.Settings{}, contracts.DocumentAdmissionRevokedCloseCode},
-		{"with earlier_page_close_4410 an earlier page's socket is closed with 4410", safedeletehooks.Settings{EarlierPageClose4410: true}, contracts.DocumentDeletedCloseCode},
+		{"an earlier page's socket is closed with 4412", safedeletehooks.Settings{}, 4412},
+		{"with earlier_page_close_4410 an earlier page's socket is closed with 4410", safedeletehooks.Settings{EarlierPageClose4410: true}, 4410},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -399,7 +398,7 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 			})
 			close(hold.release)
 			requireClosedWith(t, sockets["the reading socket without the capability"], "the earlier page's socket", row.earlier)
-			requireClosedWith(t, sockets["the reading socket with the capability"], "the capable page's socket", contracts.DocumentDeletedCloseCode)
+			requireClosedWith(t, sockets["the reading socket with the capability"], "the capable page's socket", 4410)
 			if err := testwait.Receive(t, "the delete's close of the room to return", closed); err != nil {
 				t.Fatalf("close the deleted document's room: %v", err)
 			}
@@ -415,9 +414,9 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 		earlier  int
 	}{
 		{"a refused append on a deleted document closes a page with the capability with 4410 and an earlier page with 4412",
-			safedeletehooks.Settings{}, contracts.DocumentAdmissionRevokedCloseCode},
+			safedeletehooks.Settings{}, 4412},
 		{"with earlier_page_close_4410 a refused append on a deleted document closes an earlier page with 4410",
-			safedeletehooks.Settings{EarlierPageClose4410: true}, contracts.DocumentDeletedCloseCode},
+			safedeletehooks.Settings{EarlierPageClose4410: true}, 4410},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -446,8 +445,8 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 				}
 				return true
 			})
-			requireClosedWith(t, sockets[writing], writing, contracts.DocumentDeletedCloseCode)
-			requireClosedWith(t, sockets["the reading socket with the capability"], "the reading socket with the capability", contracts.DocumentDeletedCloseCode)
+			requireClosedWith(t, sockets[writing], writing, 4410)
+			requireClosedWith(t, sockets["the reading socket with the capability"], "the reading socket with the capability", 4410)
 			requireClosedWith(t, sockets["the reading socket without the capability"], "the reading socket without the capability", row.earlier)
 			requireNoneSaw(t, sockets, refusedEdit, "which the append gate refused")
 			waitForRefusedAppendClose(t, rig.service)
@@ -464,11 +463,11 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 		code     int
 	}{
 		{"an earlier page's socket that joins during the delete's close is closed with 4412",
-			currentDeleteCheckPage(""), safedeletehooks.Settings{}, contracts.DocumentAdmissionRevokedCloseCode},
+			currentDeleteCheckPage(""), safedeletehooks.Settings{}, 4412},
 		{"a page with the capability's socket that joins during the delete's close is closed with 4410",
-			capableDeleteCheckPage("0"), safedeletehooks.Settings{}, contracts.DocumentDeletedCloseCode},
+			capableDeleteCheckPage("0"), safedeletehooks.Settings{}, 4410},
 		{"with earlier_page_close_4410 an earlier page's socket that joins during the delete's close is closed with 4410",
-			currentDeleteCheckPage(""), safedeletehooks.Settings{EarlierPageClose4410: true}, contracts.DocumentDeletedCloseCode},
+			currentDeleteCheckPage(""), safedeletehooks.Settings{EarlierPageClose4410: true}, 4410},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -489,7 +488,9 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 				if room == rig.artifactID {
 					admit.Do(func() {
 						close(admitted)
-						<-release
+						if _, released := testwait.Within(release, 10*time.Second); !released {
+							t.Error("the delete-close fixture did not release the late socket admission within 10 seconds")
+						}
 					})
 				}
 			}
@@ -567,7 +568,7 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 		if err := testwait.Receive(t, "the delete's close to return with the token step parked and no release", closed); err != nil {
 			t.Fatalf("close the deleted document's room: %v", err)
 		}
-		requireClosedWith(t, frames, "the parked socket", contracts.DocumentDeletedCloseCode)
+		requireClosedWith(t, frames, "the parked socket", 4410)
 		frames.mu.Lock()
 		defer frames.mu.Unlock()
 		if frames.auths != 0 {

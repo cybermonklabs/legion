@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T) {
@@ -198,7 +199,7 @@ func previousDocumentRemoval(t *testing.T, builds *twoBuilds) documentRemoval {
 
 func documentRow(t *testing.T, builds *twoBuilds, id string) (stands, marked bool) {
 	t.Helper()
-	if err := builds.database.Pool.QueryRow(context.Background(), `
+	if err := builds.database.Pool.QueryRow(testwait.Context(t), `
 		select exists (select 1 from artifacts where id = $1),
 			exists (select 1 from artifact_deletions where artifact_id = $1 and deleted_at is not null and deleted_by is not null)
 	`, id).Scan(&stands, &marked); err != nil {

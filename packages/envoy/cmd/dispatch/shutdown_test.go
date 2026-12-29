@@ -1766,7 +1766,7 @@ func (a httpAnswer) String() string {
 
 func (p *dispatchProcess) call(t *testing.T, method, path, body string, status int) []byte {
 	t.Helper()
-	answer, err := p.tryCall(method, path, body, status)
+	answer, err := p.tryCallWithin(testwait.Context(t), method, path, body, status)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1790,7 +1790,7 @@ func (p *dispatchProcess) tryCallWithin(ctx context.Context, method, path, body 
 
 func (p *dispatchProcess) send(t *testing.T, method, path, body string, header http.Header) httpAnswer {
 	t.Helper()
-	answer, err := p.trySend(method, path, body, header)
+	answer, err := p.trySendWithin(testwait.Context(t), method, path, body, header)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}

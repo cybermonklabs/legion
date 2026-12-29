@@ -313,7 +313,9 @@ func backgroundReplacedHistory(f *backgroundCensusFixture) (func(), []string) {
 		f.service.catchUps.afterRead = func(room string) {
 			if room == f.room {
 				readDone()
-				<-resume
+				if _, released := testwait.Within(resume, 10*time.Second); !released {
+					f.t.Error("the background census fixture did not release the catch-up read within 10 seconds")
+				}
 			}
 		}
 		closeReached := make(chan struct{}, 1)

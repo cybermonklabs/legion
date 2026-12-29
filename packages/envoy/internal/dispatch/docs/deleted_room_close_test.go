@@ -26,6 +26,7 @@ import (
 )
 
 type heldDeletedRoomPersistence struct {
+	t        *testing.T
 	started  chan struct{}
 	release  chan struct{}
 	onUnload bool
@@ -49,7 +50,9 @@ func (p *heldDeletedRoomPersistence) Compact(context.Context, string) error {
 
 func (p *heldDeletedRoomPersistence) wait() {
 	close(p.started)
-	<-p.release
+	if _, released := testwait.Within(p.release, 5*time.Second); !released {
+		p.t.Error("the canceled-close fixture did not release the persistence worker within 5 seconds")
+	}
 }
 
 func testCancelledDeletedRoomDrain(t *testing.T) {
@@ -60,7 +63,7 @@ func testCancelledDeletedRoomDrain(t *testing.T) {
 func checkCancelledDeletedRoomDrain(t *testing.T, onUnload bool) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
-		adapter := &heldDeletedRoomPersistence{started: make(chan struct{}), release: make(chan struct{}), onUnload: onUnload}
+		adapter := &heldDeletedRoomPersistence{t: t, started: make(chan struct{}), release: make(chan struct{}), onUnload: onUnload}
 		server := websocket.NewServerWithPersistence(adapter)
 		service := &Service{srv: newRoomServer(server)}
 		release := sync.OnceFunc(func() { close(adapter.release) })
@@ -80,7 +83,9 @@ func checkCancelledDeletedRoomDrain(t *testing.T, onUnload bool) {
 			t.Fatalf("queue a room update for the provider: %v", err)
 		}
 		if !onUnload {
-			<-adapter.started
+			if _, released := testwait.Within(adapter.started, 5*time.Second); !released {
+				t.Fatal("the canceled-close fixture did not reach its persistence worker within 5 seconds")
+			}
 		}
 		live := server.GetDoc(room)
 		if live == nil {
@@ -684,7 +689,9 @@ func TestAnExpiredDeleteCloseCannotEvictTheRoomLoadedAfterRestore(t *testing.T) 
 		if room == artifactID {
 			park.Do(func() {
 				close(parked)
-				<-release
+				if _, released := testwait.Within(release, 10*time.Second); !released {
+					t.Error("the expired-close fixture did not release its old room within 10 seconds")
+				}
 			})
 		}
 	}

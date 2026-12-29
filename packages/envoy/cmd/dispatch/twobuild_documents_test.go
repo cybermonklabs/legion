@@ -1666,7 +1666,7 @@ func removalCases(t *testing.T, builds *twoBuilds, p *dispatchProcess, project, 
 func removalFingerprint(t *testing.T, builds *twoBuilds, id string) string {
 	t.Helper()
 	var held string
-	if err := builds.database.Pool.QueryRow(context.Background(), `
+	if err := builds.database.Pool.QueryRow(testwait.Context(t), `
 		select concat_ws('|',
 			coalesce((select concat_ws(',', name, slug, kind, issue_key, project_key) from artifacts where id = $1::uuid), ''),
 			(select count(*) from artifact_versions where artifact_id = $1::uuid),
@@ -1712,7 +1712,7 @@ func requireRemovalAnswers(t *testing.T, builds *twoBuilds, p *dispatchProcess, 
 func requireNoDeletionState(t *testing.T, builds *twoBuilds, when string, seeded ...string) {
 	t.Helper()
 	var marks, restores int
-	if err := builds.database.Pool.QueryRow(context.Background(), `
+	if err := builds.database.Pool.QueryRow(testwait.Context(t), `
 		select (select count(*)::int from artifact_deletions where not (artifact_id::text = any($1::text[]))),
 		       (select count(*)::int from events where type = 'artifact.restored')
 	`, append([]string{}, seeded...)).Scan(&marks, &restores); err != nil {
@@ -1854,7 +1854,7 @@ func TestTwoBuildsS1WritesNoDeleteMark(t *testing.T) {
 		current.call(t, http.MethodPost, "/api/v1/artifacts/"+restored+"/_test/delete-mark", `{"action":"`+action+`"}`, http.StatusNoContent)
 	}
 	var count int
-	if err := builds.database.Pool.QueryRow(context.Background(), `
+	if err := builds.database.Pool.QueryRow(testwait.Context(t), `
 		select delete_count from artifact_deletions where artifact_id = $1 and deleted_at is null and deleted_by is null
 	`, restored).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("after the delete-mark hook's mark and clear, document %s holds an unmarked row of artifact_deletions with delete count %d (%v), want 1", restored, count, err)

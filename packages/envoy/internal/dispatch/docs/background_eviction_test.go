@@ -287,7 +287,9 @@ func TestABackgroundCloseDoesNotAcquireTheDocumentLock(t *testing.T) {
 		defer close(released)
 		live.Transact(func(*crdt.Transaction) {
 			close(held)
-			<-resume
+			if _, released := testwait.Within(resume, 10*time.Second); !released {
+				t.Error("the background close fixture did not release its document lock within 10 seconds")
+			}
 		}, nil)
 	}()
 	testwait.Receive(t, "the room's document lock to be held", held)
@@ -323,7 +325,9 @@ func TestAColdSocketReconnectsWhileItsOldRoomFinalizes(t *testing.T) {
 			firstUnload.Do(func() { park = true })
 			if park {
 				close(unloading)
-				<-proceed
+				if _, released := testwait.Within(proceed, 15*time.Second); !released {
+					t.Error("the reconnect fixture did not release the old room unload within 15 seconds")
+				}
 			}
 		}
 	}
@@ -401,7 +405,9 @@ func TestAnEarlierEvictionLeavesTheReplacementFailureForItsOwnClose(t *testing.T
 		if current == room {
 			firstUnload.Do(func() {
 				close(unloading)
-				<-finishUnload
+				if _, released := testwait.Within(finishUnload, 10*time.Second); !released {
+					t.Error("the earlier eviction fixture did not release the old room unload within 10 seconds")
+				}
 			})
 		}
 	}
@@ -411,7 +417,9 @@ func TestAnEarlierEvictionLeavesTheReplacementFailureForItsOwnClose(t *testing.T
 	service.beforeFailedEviction = func(current string) {
 		if current == room {
 			close(failing)
-			<-finishFailure
+			if _, released := testwait.Within(finishFailure, 10*time.Second); !released {
+				t.Error("the earlier eviction fixture did not release the replacement failure within 10 seconds")
+			}
 		}
 	}
 

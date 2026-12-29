@@ -533,6 +533,7 @@ go_test(
         "room_generation_rows_test.go",
         "room_handle_lifecycle_test.go",
         "room_handover_test.go",
+        "room_head_announcement_test.go",
         "room_head_notification_test.go",
         "room_head_test.go",
         "room_load_bench_test.go",

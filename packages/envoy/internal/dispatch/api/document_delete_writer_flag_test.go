@@ -38,27 +38,26 @@ func flagTestDocument(t *testing.T, handler http.Handler, issue, name string) st
 
 func checkDocumentFlagAnswer(t *testing.T, step string, response *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
-	if response.Code == status {
-		if code == "" {
-			return
-		}
-		if got, _ := refusalOf(t, response); got == code {
-			return
+	if response.Code != status {
+		t.Errorf("%s: status=%d body=%s, want %d %s", step, response.Code, response.Body, status, code)
+		return
+	}
+	if code != "" {
+		if got, _ := refusalOf(t, response); got != code {
+			t.Errorf("%s: refusal=%q body=%s, want %q", step, got, response.Body, code)
 		}
 	}
-	t.Errorf("%s: status=%d body=%s, want %d %s", step, response.Code, response.Body, status, code)
 }
 
 func checkDocumentFlagInRefusal(t *testing.T, step, text, excludedProject string) {
 	t.Helper()
 	hasFlag := strings.Contains(text, "document_delete")
-	if excludedProject == "" {
+	switch {
+	case excludedProject == "":
 		if hasFlag {
 			t.Errorf("%s: error = %q, want no document_delete hint", step, text)
 		}
-		return
-	}
-	if !hasFlag || !strings.Contains(text, "off for project "+excludedProject) {
+	case !hasFlag || !strings.Contains(text, "off for project "+excludedProject):
 		t.Errorf("%s: error = %q, want document_delete off for project %s", step, text, excludedProject)
 	}
 }

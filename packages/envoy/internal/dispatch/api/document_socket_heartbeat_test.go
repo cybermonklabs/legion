@@ -121,7 +121,17 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	rig.logins = &countedLogins{Identity: person}
 	broker := events.NewBroker()
 	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: person, Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), rig.documents) })
+	testcleanup.Add(t, func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), documentSocketTestWait)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- rig.documents.Shutdown(shutdown) }()
+		if err, returned := testwait.Within(done, documentSocketTestWait+time.Second); !returned {
+			t.Errorf("the document service's shutdown did not return within %s", documentSocketTestWait+time.Second)
+		} else if err != nil {
+			t.Errorf("shut down the document service: %v", err)
+		}
+	})
 	deps, err := NewDeps(DepsInput{
 		Store: rig.database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: rig.documents, Events: broker,
@@ -248,19 +258,22 @@ type verifierClock struct {
 	mu   sync.Mutex
 	from time.Time
 	held chan struct{}
+	t    *testing.T
 }
 
 func (c *verifierClock) now() time.Time {
 	now := c.fake.Now()
 	c.reads.Add(1)
 	c.mu.Lock()
-	held := c.held
+	held, owner := c.held, c.t
 	if c.from.IsZero() || now.Before(c.from) {
 		held = nil
 	}
 	c.mu.Unlock()
 	if held != nil {
-		<-held
+		if _, released := testwait.Within(held, documentSocketTestWait); !released {
+			owner.Error("the credential check fixture did not release its verifier clock")
+		}
 	}
 	return now
 }
@@ -272,7 +285,7 @@ func (c *verifierClock) hold(t *testing.T, from time.Time) (release func()) {
 	testcleanup.Add(t, release)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.from, c.held = from, held
+	c.from, c.held, c.t = from, held, t
 	return release
 }
 
@@ -468,7 +481,10 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	}()
 	testcleanup.Add(t, func() {
 		stop()
-		<-returned
+		if _, stopped := testwait.Within(returned, documentSocketTestWait); !stopped {
+			t.Error("the held document socket dial did not return after cancellation")
+			return
+		}
 		select {
 		case late := <-answered:
 			if late.conn != nil {
@@ -494,7 +510,7 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	at := opened
 	for past := opened.Add(roomReadInterval + heartbeat); at.Before(past); {
 		at = at.Add(heartbeat)
-		awaitArmedAt(t, fake, "the heartbeat while the admission waits", at)
+		awaitDocumentSocketHeartbeat(t, fake, "the heartbeat while the admission waits", at)
 		checked := rig.served.heartbeatChecks.Load()
 		fake.Set(at)
 		checksReturnAlone(t, rig.served, "the heartbeat at "+at.Format(time.RFC3339Nano)+" while the admission waits to return", checked, 1)

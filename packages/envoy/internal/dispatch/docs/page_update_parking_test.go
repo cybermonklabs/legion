@@ -180,7 +180,7 @@ func TestOptedInSocketClosesWithoutAReceiptWhenAppendFails(t *testing.T) {
 	edit := docspeer.Transact(page.doc, typeParagraph(page.doc, text))
 	page.sendSync(ygsync.EncodeUpdate(edit))
 	page.readToTheEnd("the close after the failed append")
-	if close, ok := page.closeFrame(); !ok || close.Code != contracts.DocumentAdmissionRevokedCloseCode {
+	if close, ok := page.closeFrame(); !ok || close.Code != 4412 {
 		t.Fatalf("failed append ended the socket with %v, want an admission-revoked close", page.ended)
 	}
 	for _, message := range page.stateless {

@@ -138,8 +138,8 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		edit := rig.bearerRequest(http.MethodPost, "/api/v1/artifacts/"+rig.artifactID+"/edits", token.Token,
 			map[string]any{"ops": []map[string]string{{"op": "replace", "find": "The spec.", "with": httpMarker}}})
 		edit.Header.Set(contracts.DispatchLoginHeader, agentBearerOwner)
-		if refused := rig.serve(edit); refused.Code != http.StatusForbidden || refusalCode(refused) != contracts.DispatchReadOnlyToken {
-			t.Fatalf("a text write under a read-only bearer answered %d %s, want 403 %s", refused.Code, refused.Body.String(), contracts.DispatchReadOnlyToken)
+		if refused := rig.serve(edit); refused.Code != http.StatusForbidden || refusalCode(refused) != "READ_ONLY_TOKEN" {
+			t.Fatalf("a text write under a read-only bearer answered %d %s, want 403 READ_ONLY_TOKEN", refused.Code, refused.Body.String())
 		}
 		if text := rig.documentText(t); strings.Contains(text, marker) || strings.Contains(text, httpMarker) {
 			t.Fatalf("the document reads %q after the read-only bearer's socket and HTTP write attempts", text)
@@ -171,8 +171,8 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 
 		mark := rig.bearerRequest(http.MethodPut, "/api/v1/me/documents/"+rig.artifactID+"/read", token.Token, map[string]int{"version": 1})
 		mark.Header.Set(contracts.DispatchLoginHeader, agentBearerOther)
-		if refused := rig.serve(mark); refused.Code != http.StatusConflict || refusalCode(refused) != contracts.DispatchLoginChanged {
-			t.Fatalf("a page write naming another login under the owner's bearer answered %d %s, want 409 %s", refused.Code, refused.Body.String(), contracts.DispatchLoginChanged)
+		if refused := rig.serve(mark); refused.Code != http.StatusConflict || refusalCode(refused) != "LOGIN_CHANGED" {
+			t.Fatalf("a page write naming another login under the owner's bearer answered %d %s, want 409 LOGIN_CHANGED", refused.Code, refused.Body.String())
 		}
 		if version := rig.readMark(t); version != nil {
 			t.Fatalf("the owner's read mark is version %d after a write another login pressed, want none", *version)
@@ -318,8 +318,8 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			name, code string
 			answer     ciphertoken.Introspection
 		}{
-			{"an approve-only token", contracts.DispatchApproveOnlyToken, approveOnly},
-			{"a token that reads as of a cut", contracts.DispatchAsOfTokenNotServed, cut},
+			{"an approve-only token", "APPROVE_ONLY_TOKEN", approveOnly},
+			{"a token that reads as of a cut", "AS_OF_TOKEN_NOT_SERVED", cut},
 		} {
 			rig.broker.Says(limited.name, limited.answer)
 			signed := caller.Signed(t, http.MethodGet, agentBearerOrigin+"/auth/whoami", limited.name)
@@ -357,9 +357,9 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		mark.Header.Set("Authorization", signed.Header.Get("Authorization"))
 		mark.Header.Set("DPoP", signed.Header.Get("DPoP"))
 		mark.Header.Set(contracts.DispatchLoginHeader, agentBearerOwner)
-		if refused := rig.serve(mark); refused.Code != http.StatusConflict || refusalCode(refused) != contracts.DispatchLoginChanged {
-			t.Errorf("a page write naming the owner under the owner's broker token answered %d %s, want 409 %s: only a page's own credential presses a write",
-				refused.Code, refused.Body.String(), contracts.DispatchLoginChanged)
+		if refused := rig.serve(mark); refused.Code != http.StatusConflict || refusalCode(refused) != "LOGIN_CHANGED" {
+			t.Errorf("a page write naming the owner under the owner's broker token answered %d %s, want 409 LOGIN_CHANGED: only a page's own credential presses a write",
+				refused.Code, refused.Body.String())
 		}
 		if version := rig.readMark(t); version != nil {
 			t.Errorf("the owner's read mark is version %d after a write the broker token sent, want none", *version)

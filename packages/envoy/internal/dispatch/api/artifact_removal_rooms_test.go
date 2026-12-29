@@ -179,8 +179,14 @@ func openMarkedDeletePeer(t *testing.T, handler http.Handler, document, count st
 
 func requireMarkedDeletePeerAnswers(t *testing.T, peer *docstest.Peer) {
 	t.Helper()
+	drain := time.NewTimer(5 * time.Second)
+	defer drain.Stop()
 	for len(peer.Answers) != 0 {
-		<-peer.Answers
+		select {
+		case <-peer.Answers:
+		case <-drain.C:
+			t.Fatal("the document room's queued sync answers did not drain within 5 seconds")
+		}
 	}
 	if err := peer.AskForDocument(); err != nil {
 		t.Fatalf("ask the room for its document: %v", err)
@@ -261,6 +267,7 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 type markedDeleteCommitKey struct{}
 
 type markedDeleteCommitGate struct {
+	t         *testing.T
 	once      sync.Once
 	committed chan struct{}
 	release   chan struct{}
@@ -276,13 +283,15 @@ func (gate *markedDeleteCommitGate) TraceQueryEnd(ctx context.Context, _ *pgx.Co
 	}
 	gate.once.Do(func() {
 		close(gate.committed)
-		<-gate.release
+		if _, released := testwait.Within(gate.release, 10*time.Second); !released {
+			gate.t.Error("the marked-delete fixture did not release its COMMIT within 10 seconds")
+		}
 	})
 }
 
 func TestAMarkedDeleteAnswersWhileTheRoomCloseWaitsForTheOwnerLock(t *testing.T) {
 	t.Parallel()
-	gate := &markedDeleteCommitGate{committed: make(chan struct{}), release: make(chan struct{})}
+	gate := &markedDeleteCommitGate{t: t, committed: make(chan struct{}), release: make(chan struct{})}
 	database := storetest.Open(t)
 	proxy := newPostgresProxy(t, Deps{Store: database})
 	closingStore := storetest.Reopened(t, database, func(config *pgxpool.Config) {

@@ -210,7 +210,7 @@ func TestDocumentCompactionHookFoldsStoredHistory(t *testing.T) {
 		dispatchRequest(t, handler, http.MethodPost, path, nil, "bob"), http.StatusNotFound)
 	reader := mintPersonalToken(t, handler, "alice", "compaction reader", []string{model.ScopeRead, model.ScopePerson})
 	expectRefusal(t, "the owner using a read-only credential",
-		agentRequest(t, handler, http.MethodPost, path, nil, reader.Token), http.StatusForbidden, contracts.DispatchReadOnlyToken)
+		agentRequest(t, handler, http.MethodPost, path, nil, reader.Token), http.StatusForbidden, "READ_ONLY_TOKEN")
 	if got := documentAppendCount(t, database, document.ID); got != before {
 		t.Fatalf("refused calls left %d stored updates, want the original %d", got, before)
 	}

@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -426,9 +426,9 @@ func requireAskMatchesAtCut(t *testing.T, handler http.Handler, database *store.
 	cut := databaseCut(t, database)
 	live := readBlockAsk(t, handler, askID)
 	response := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, "/api/v1/asks/"+askID, cut), nil, "alice")
-	if response.Code != http.StatusOK || response.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
+	if response.Code != http.StatusOK || response.Header().Get("Dispatch-As-Of") != cut.String() {
 		t.Fatalf("read ask %s at cut %s: status=%d body=%s, header=%q", askID, cut, response.Code, response.Body.String(),
-			response.Header().Get(contracts.DispatchAsOfHeader))
+			response.Header().Get("Dispatch-As-Of"))
 	}
 	atCut := decodeBody[struct {
 		Ask model.Ask `json:"ask"`
@@ -663,19 +663,16 @@ func TestTheRestoreAsksNoRoomFlushUnderTheDocumentsLock(t *testing.T) {
 			connected := make(chan struct{})
 			hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
 			ctx, cancel := context.WithCancel(t.Context())
-			var workers sync.WaitGroup
-			workers.Add(2)
-			go func() {
-				defer workers.Done()
-				run(ctx)
-			}()
-			go func() {
-				defer workers.Done()
-				hub.Run(ctx)
-			}()
+			var workers duty.Work
+			workers.Go(func() { run(ctx) })
+			workers.Go(func() { hub.Run(ctx) })
 			testcleanup.Add(t, func() {
 				cancel()
-				workers.Wait()
+				cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+				defer stop()
+				if err := workers.WaitContext(cleanup); err != nil {
+					t.Errorf("the restore fixture's room-sync workers did not stop within 5 seconds: %v", err)
+				}
 			})
 			testwait.Receive(t, "the second process's room-sync listener", connected)
 
