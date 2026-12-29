@@ -96,13 +96,14 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
   }
 });
 
-test("other words put the Do row at the foot, where Enter opens the first hit", async () => {
+test("other words put the Do row on top unchosen, where Enter opens the first hit", async () => {
   const bar = openBar({ hits: [astrolabe] });
   try {
     await typeWords(bar, "astrolabe history");
     const options = screen.getAllByRole("option");
-    expect(options.at(-1)?.id).toBe(DO_ROW);
-    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(options[0]?.id).toBe(DO_ROW);
+    expect(options[0]?.getAttribute("aria-selected")).toBe("false");
+    expect(options[1]?.getAttribute("aria-selected")).toBe("true");
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([]);
@@ -146,9 +147,9 @@ test("an issue whose title is the words leads the hits and is chosen", async () 
   try {
     await typeWords(bar, "close the sextant drawer");
     const options = screen.getAllByRole("option");
-    expect(options[0]?.textContent).toContain("DEMO-4");
-    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
-    expect(options.at(-1)?.id).toBe(DO_ROW);
+    expect(options[0]?.id).toBe(DO_ROW);
+    expect(options[1]?.textContent).toContain("DEMO-4");
+    expect(options[1]?.getAttribute("aria-selected")).toBe("true");
   } finally {
     bar.restore();
   }
@@ -162,9 +163,9 @@ test("an exact issue title arriving after the Do row led takes the choice, and E
     expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
     await tick(600, 50);
     const options = screen.getAllByRole("option");
-    expect(options[0]?.textContent).toContain("DEMO-4");
-    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
-    expect(options.at(-1)?.id).toBe(DO_ROW);
+    expect(options[0]?.id).toBe(DO_ROW);
+    expect(options[1]?.textContent).toContain("DEMO-4");
+    expect(options[1]?.getAttribute("aria-selected")).toBe("true");
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([]);
@@ -183,8 +184,8 @@ test("a Do row picked with an arrow key stays picked while hits arrive", async (
     expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
     await tick(600, 50);
     const options = screen.getAllByRole("option");
-    expect(options.at(-1)?.id).toBe(DO_ROW);
-    expect(options.at(-1)?.getAttribute("aria-selected")).toBe("true");
+    expect(options[0]?.id).toBe(DO_ROW);
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(writes(bar, "POST", "/api/v2/going-runs").map(wordsOf)).toEqual([
@@ -209,9 +210,9 @@ test("an action whose name starts with the words leads over the Do row, and Ente
   try {
     await typeWords(bar, "move the focus");
     const options = screen.getAllByRole("option");
-    expect(options[0]?.id).toBe("search-option-action-global-focus-pane");
-    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
-    expect(options.at(-1)?.id).toBe(DO_ROW);
+    expect(options[0]?.id).toBe(DO_ROW);
+    expect(options[1]?.id).toBe("search-option-action-global-focus-pane");
+    expect(options[1]?.getAttribute("aria-selected")).toBe("true");
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([]);
@@ -219,6 +220,24 @@ test("an action whose name starts with the words leads over the Do row, and Ente
   } finally {
     bar.restore();
     unregister();
+  }
+});
+
+test("a question never gets a Do row: with answers it gets Ask on top, without them no step row", async () => {
+  for (const [asks, first] of [
+    [true, "Ask: who owns the astrolabe"],
+    [false, undefined],
+  ] as const) {
+    const bar = openBar({ asks, hits: [astrolabe] });
+    try {
+      await typeWords(bar, "who owns the astrolabe");
+      const options = screen.getAllByRole("option");
+      expect(options.some((one) => one.textContent?.includes("Do:"))).toBe(false);
+      if (first === undefined) expect(options[0]?.id).not.toBe(DO_ROW);
+      else expect(options[0]?.textContent).toContain(first);
+    } finally {
+      bar.restore();
+    }
   }
 });
 

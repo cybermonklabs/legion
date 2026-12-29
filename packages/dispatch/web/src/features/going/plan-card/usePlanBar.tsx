@@ -531,6 +531,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const chosen = nextStep(words, input.keyOrTitle);
   const doLeads = row !== undefined && chosen === "do";
   const ask = doLeads || !input.asks || input.keyOrTitle ? undefined : step("ask");
+  const onTop = doLeads ? row : (ask ?? (chosen === "ask" ? undefined : row));
   const unread = shown?.opened === true && shown.id !== undefined && run === undefined;
   const working =
     shown !== undefined && !gone && !ended && (phase === "working" || phase === "landing");
@@ -571,7 +572,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   if (shown === undefined) {
     return {
       box: undefined,
-      foot: doLeads ? undefined : row,
+      foot: undefined,
       kept:
         mine.length === 0
           ? undefined
@@ -582,7 +583,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                 typed: kept.typed,
               })),
             },
-      lead: doLeads ? row : ask,
+      lead: onTop,
       marked: doLeads || (ask !== undefined && chosen === "ask"),
       onKeyDown,
       stop: undefined,
