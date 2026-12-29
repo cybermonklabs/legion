@@ -266,7 +266,7 @@ func runInFlightRows(t *testing.T, parallel bool, rows []inFlightRow) {
 				go gate.Decide(t.Context(), person)
 				askedAt = testwait.Receive(t, "Dispatch to receive the original question", started)
 				t.Logf("Dispatch received the original question %s into its second", askedAt.Sub(askedAt.Truncate(time.Second)))
-				timer := time.NewTimer(time.Until(askedAt.Add(hold.AskTimeout / 2)))
+				timer := time.NewTimer(time.Until(askedAt.Add(hold.AskTimeout)))
 				defer timer.Stop()
 				<-timer.C
 			}
