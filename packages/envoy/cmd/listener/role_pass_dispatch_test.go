@@ -765,8 +765,13 @@ func TestAnEventDoesNotWaitForAKeptMessageThatTheSweepNamesAndTheLeaderCannotRea
 	sweepAgain(t, *rig.deps.delivery, sweep)
 	sweepAgain(t, *rig.deps.delivery, sweep)
 	kept := rig.firstKept(t)
-	if index := rig.deps.delivery.keptIndex.view(keptLane{role: passRole}); !index.ready || !slices.Contains(index.copies, kept) {
-		t.Fatalf("the sweep's index of the lane is %+v, want it to name the kept event at %d", index, kept)
+	stream, _, last, err := rig.harness.client.StreamPosition(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's position: %v", err)
+	}
+	view, err := keptLaneView(testwait.Context(t), *rig.deps.delivery, keptLane{role: passRole}, stream, last)
+	if err != nil || !slices.ContainsFunc(view.named, func(named walkedKeptCopy) bool { return named.seq == kept }) {
+		t.Fatalf("what the sweep says of the lane is %+v (%v), want it to name the kept event at %d", view, err, kept)
 	}
 	release := rig.holdDrains(t)
 	rig.comesBack(t)
