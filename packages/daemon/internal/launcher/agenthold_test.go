@@ -146,8 +146,6 @@ func TestTheGuardKnowsTheAdapterBeforeTheFirstConversationOpens(t *testing.T) {
 	}
 }
 
-// startSleepBeside starts a process that belongs to no run of the launcher, as the control of a
-// classification.
 func startSleepBeside(t *testing.T) int {
 	t.Helper()
 	m := agentManager(t)

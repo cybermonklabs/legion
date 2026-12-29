@@ -405,8 +405,6 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	commands := newCommandQueue()
 	go func() {
 		commands.read(reader, m.frameDecoded, m.agentAnswerFrame(calls))
-		// The calls of the runner end with the connection that carries them, and not with the command
-		// loop, which a start or a stop can hold.
 		m.agentCallsEnded(calls)
 	}()
 	defer func() {
@@ -1303,9 +1301,6 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		m.sweepUntilEnded(active)
 	}
 	active.release()
-	// The commands that ran beside this generation end before anything says that the generation is
-	// over. A stop that reads no child, or a next start that the end lets through, would otherwise
-	// run while they still do.
 	m.endRoleCommands(active.generation)
 	m.mu.Lock()
 	if m.child == active {

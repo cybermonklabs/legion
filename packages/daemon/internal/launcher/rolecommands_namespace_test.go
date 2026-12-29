@@ -59,7 +59,6 @@ func newRoleCommandRig(t *testing.T) *roleCommandRig {
 	return &roleCommandRig{m: m, cover: cover, role: role, dir: dir}
 }
 
-// programLayer is where the host sees what the role's program wrote under its home.
 func (r *roleCommandRig) programLayer(name string) string {
 	return filepath.Join(r.cover.homeLayerOf(r.role), "upper", name)
 }
@@ -70,8 +69,6 @@ func (r *roleCommandRig) roleState(name string) string {
 
 func (r *roleCommandRig) stateDir() string { return filepath.Join(r.cover.FixedRoot, RoleStateDir) }
 
-// startProgram starts a generation of the role that writes into its home and then waits, as the
-// role's program does, and gives back what ends it.
 func (r *roleCommandRig) startProgram(t *testing.T) func() {
 	t.Helper()
 	argv := []string{"/bin/sh", "-c", "echo program > " + filepath.Join(r.cover.Home, "from-program") + "; exec sleep 600"}

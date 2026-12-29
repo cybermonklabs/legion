@@ -1131,15 +1131,18 @@ func TestALauncherWhoseClaimWasTakenKeepsNoConversationTheAdapterOpensAfterwards
 	write(t, first, "{\"n\":1}\n", time.Now())
 	opens(claudeSession)
 	r.save(k)
-	// The control: while it holds the claim, the launcher saves the conversation the adapter opened.
 	r.wantRow(first, "{\"n\":1}\n", "while the launcher holds the claim")
 
 	r.takeClaim(k, "role-c", 2)
+	held := r.row(first)
+	appendTo(t, first, "{\"n\":2}\n")
 	write(t, second, "{\"m\":1}\n", time.Now())
 	opens(nextClaudeSession)
-	r.save(k)
-	r.wantNoRow(second, "after a later generation took the claim")
-	r.wantRow(first, r.row(first), "after a later generation took the claim")
+	for _, when := range []string{"at the first save after a later generation took the claim", "at the save after that"} {
+		r.save(k)
+		r.wantNoRow(second, when)
+		r.wantRow(first, held, when)
+	}
 	if log := r.log.String(); !strings.Contains(log, "stops saving") {
 		t.Errorf("the keeper logged %q, want that it stops saving for the rest of the generation", log)
 	}
@@ -1174,13 +1177,9 @@ func TestALauncherWhoseClaimWasTakenWritesNothingOfEitherConversation(t *testing
 	write(t, second, "{\"m\":1}\n", time.Now())
 	opens(nextClaudeSession)
 	r.save(k)
-	// The control: while it holds the claim, the launcher writes both the conversation it is on and
-	// the one it left.
 	r.wantRow(first, "{\"n\":1}\n", "while the launcher holds the claim")
 	r.wantRow(second, "{\"m\":1}\n", "while the launcher holds the claim")
 
-	// The opening of the later generation leaves a line of its own in the row of the conversation it
-	// took, so what the old launcher must not change is what stands once that opening is done.
 	r.takeClaim(k, "role-b", 2)
 	held := map[string]string{first: r.row(first), second: r.row(second)}
 	appendTo(t, first, "{\"n\":2}\n")

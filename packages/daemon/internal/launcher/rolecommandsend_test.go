@@ -50,9 +50,6 @@ func TestACommandOfTheRoleLeavesNoProcessOfItsOwnBehind(t *testing.T) {
 				_ = syscall.Kill(pid, syscall.SIGKILL)
 				t.Errorf("the command ended and the process %d it started still runs", pid)
 			}
-			// The control: the same script, run beside the launcher by the test itself, leaves its
-			// background process running. Nothing but the launcher's own end reaches it, so this
-			// case fails when the launcher stops ending what a command of the role left.
 			control := filepath.Join(t.TempDir(), "child")
 			beside := exec.Command("/bin/sh", "-c", "sleep 600 </dev/null >/dev/null 2>&1 & echo $! > "+
 				control+".new; mv "+control+".new "+control+"; "+tc.end)
@@ -107,7 +104,6 @@ func TestEachCommandOfTheRoleTakesItsOwnHomeWithIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The first command ends while the second still runs.
 	m.clearCommandHome(first)
 	m.releaseRoleCommand(held)
 	m.clearCommandHomes()
@@ -120,8 +116,6 @@ func TestEachCommandOfTheRoleTakesItsOwnHomeWithIt(t *testing.T) {
 	if _, err := os.Stat(commands); err != nil {
 		t.Errorf("the directory the role's commands run under is gone while one of them still runs: %v", err)
 	}
-	// A command that is starting takes its hold before it makes its home, so the end of the last
-	// command that runs cannot take the directory its home stands in away from it.
 	starting, err := m.holdRoleCommand(1, func() {})
 	if err != nil {
 		t.Fatal(err)
@@ -136,8 +130,6 @@ func TestEachCommandOfTheRoleTakesItsOwnHomeWithIt(t *testing.T) {
 	if _, err := os.Stat(third); err != nil {
 		t.Errorf("the home of the command that started is gone: %v", err)
 	}
-	// The control: the directory does go once no command holds it, so this case can tell a
-	// directory that stands from one that is gone.
 	m.clearCommandHome(third)
 	m.releaseRoleCommand(starting)
 	m.clearCommandHomes()
@@ -208,7 +200,6 @@ func TestTheLoginOfARunHoldsItsOwnGeneration(t *testing.T) {
 	if _, err := r.login.Open(t.Context(), r.env); err != nil {
 		t.Fatalf("the login of generation 9 after the end of generation 8: %v", err)
 	}
-	// The control: a command of the ended generation is refused, so this case can fail.
 	if err := m.Run(t.Context(), roleCommand{Argv: []string{"/bin/true"}, Generation: 8}); !errors.Is(err, errCommandsEnded) {
 		t.Errorf("a command of generation 8 returned %v, want %v", err, errCommandsEnded)
 	}
@@ -226,11 +217,9 @@ func TestNoCommandStartsForAGenerationWhoseCommandsHaveEnded(t *testing.T) {
 	if err := m.Run(ctx, roleCommand{Argv: []string{"/bin/true"}, Generation: 7}); !errors.Is(err, errCommandsEnded) {
 		t.Errorf("a command of a generation whose commands ended returned %v, want %v", err, errCommandsEnded)
 	}
-	// The control: a command of a generation that did not end still starts and runs.
 	if err := m.Run(ctx, roleCommand{Argv: []string{"/bin/true"}, Generation: 8}); err != nil {
 		t.Errorf("a command of generation 8 returned %v, want it to run", err)
 	}
-	// The container's own stop ends the commands of every generation, and none starts after it.
 	m.endRoleCommands(0)
 	if err := m.Run(ctx, roleCommand{Argv: []string{"/bin/true"}, Generation: 8}); !errors.Is(err, errCommandsEnded) {
 		t.Errorf("a command of generation 8 after the container's stop returned %v, want %v", err, errCommandsEnded)

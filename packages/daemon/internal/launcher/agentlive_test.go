@@ -18,15 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// agentProgramArgument is the first argument of this binary when a test starts it as the agent
-// program of a run.
 const agentProgramArgument = "--legion-test-agent-program"
 
 const trueCommand = "/bin/true"
 
-// agentLive is one run of the scripted agent program under a launcher that really runs: private is
-// the launcher's own view of the role's private directory, and roleView the role's view of it, which
-// is the same without namespaces.
 type agentLive struct {
 	conn     *roleConn
 	log      *lockedBuffer

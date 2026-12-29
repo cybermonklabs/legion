@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// conversationHolder holds the conversation of the run open for as long as it lives, as Claude Code
-// holds it while a turn runs, and then runs the program of the run itself.
 const conversationHolder = `(while :; do for f in "$XDG_STATE_HOME"/claude/projects/*/*.jsonl; do
 if [ -e "$f" ]; then exec 3>>"$f"; exec sleep 600; fi; done; sleep 0.05; done) </dev/null >/dev/null 2>&1 &
 exec "$@"`
@@ -71,9 +69,6 @@ func holds(pid int, path string) bool {
 	return false
 }
 
-// launcherUnder finds the launcher of a rig among the processes of the namespace it runs in. The
-// launcher and the program of its run are the same binary here, so the program, which carries
-// agentProgramArgument, is not it.
 func launcherUnder(t *testing.T, root int, self string) int {
 	t.Helper()
 	found := 0

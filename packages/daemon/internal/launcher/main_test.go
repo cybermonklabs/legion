@@ -25,10 +25,6 @@ var helperChildVariables = []string{
 
 var mainHelpers = map[string]func(){mainHelperProbeEnv: mainHelperProbe}
 
-// startedAsTheAgentProgram says whether a test started this binary as the agent program of a run.
-// The program is named by its first argument and not by a variable of its environment: role-init is
-// this binary too and the launcher gives it the program's whole environment, so a variable would
-// make role-init itself start as the program, and the role's other processes with it.
 func startedAsTheAgentProgram() bool {
 	return len(os.Args) > 1 && os.Args[1] == agentProgramArgument
 }

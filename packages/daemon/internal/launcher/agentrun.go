@@ -23,12 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// agentPrograms are the programs that this launcher runs itself, over the Agent Client Protocol. The
-// daemon reads them in the hello and orders only one of them.
 var agentPrograms = []string{shimwire.AgentProgramClaudeCode}
 
-// agentRunner is the runner of one run: agentrun.Run, or what the manager's own field names, which
-// is how a test puts a stand-in in its place without touching the runs of every other test.
 func (m *manager) agentRunner() func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error {
 	if m.runAgent != nil {
 		return m.runAgent
@@ -43,16 +39,12 @@ const (
 	agentConfigDir  = "claude"
 )
 
-// agentEndBound is how long the launcher waits, after the program has ended, for the runner to send
-// its last ends and to return. The runner itself keeps to ten seconds.
 const agentEndBound = 15 * time.Second
 
 const agentWriteGrace = time.Second
 
 var errNoAgentRuns = errors.New("the daemon of this connection does not take the lines of an agent run")
 
-// agentProcess is one run of the agent program for the runner: its input and its output are the
-// pipes of the role's process, and End kills every process the role has.
 type agentProcess struct {
 	m      *manager
 	cmd    *roleProcess
@@ -95,8 +87,6 @@ func (p *agentProcess) End(ctx context.Context) error {
 	if p.m.namespaced && p.m.cfg.MicroVM {
 		return active.sweep()
 	}
-	// A killed process answers a signal until somebody waits for it, so the launcher's own wait runs
-	// here too; Wait serves the runner and the launcher once.
 	go func() { _ = p.Wait() }()
 	if p.m.namespaced {
 		_ = active.process.Kill()
@@ -106,8 +96,6 @@ func (p *agentProcess) End(ctx context.Context) error {
 	return goneWithin(ctx, -active.pid, fmt.Sprintf("the process group %d of the agent program", active.pid))
 }
 
-// goneWithin waits until nothing answers at target, a process or, when it is negative, a process
-// group. It says what is left when the context ends first.
 func goneWithin(ctx context.Context, target int, what string) error {
 	for {
 		if err := syscall.Kill(target, 0); errors.Is(err, syscall.ESRCH) {
@@ -121,7 +109,6 @@ func goneWithin(ctx context.Context, target int, what string) error {
 	}
 }
 
-// agentHost starts the processes of a run as the role, in the way a generation's child starts today.
 type agentHost struct {
 	m          *manager
 	generation uint64
@@ -217,7 +204,6 @@ func (h *agentHost) Start(ctx context.Context, cmd agentrun.Command) (agentrun.P
 	return running, nil
 }
 
-// refusalLocked says why this run may not start now. The manager's lock is held.
 func (h *agentHost) refusalLocked(ctx context.Context) error {
 	switch {
 	case ctx.Err() != nil:
@@ -240,7 +226,6 @@ func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 	return nil
 }
 
-// lastLines keeps the end of what a command wrote, for the error of a command that failed.
 type lastLines struct {
 	mu   sync.Mutex
 	said []byte
@@ -264,8 +249,6 @@ func (l *lastLines) text() string {
 	return string(l.said)
 }
 
-// agentDaemon is the daemon of a run, as the runner sees it. Each call goes over the connection that
-// is up now, and is answered in the goroutine that reads it.
 type agentDaemon struct {
 	m          *manager
 	generation uint64
@@ -328,10 +311,6 @@ func (d *agentDaemon) TurnEnded(ctx context.Context, end journal.End) error {
 	return nil
 }
 
-// turnEndedFrame makes the line of one saved end. The session and the generation are those in which
-// the turn ran, which the end itself names: an end that was saved before a restart, or before the
-// program lost its conversation, goes out under its own run and its own conversation, not under the
-// one that sends it. An end whose run or conversation cannot be read is refused by name.
 func turnEndedFrame(end journal.End) (shimwire.LauncherTurnEnded, error) {
 	generation, err := generationOfRun(end.Run)
 	if err != nil {
@@ -343,8 +322,6 @@ func turnEndedFrame(end journal.End) (shimwire.LauncherTurnEnded, error) {
 	return shimwire.LauncherTurnEnded{ID: randomID(), Generation: generation, Session: end.Conversation, End: turnEndOf(end)}, nil
 }
 
-// generationOfRun reads the generation out of the key of a run, which the launcher writes with
-// shimwire.GenerationDir when it starts one.
 func generationOfRun(run string) (uint64, error) {
 	spelled := strings.TrimPrefix(run, "g")
 	generation, err := strconv.ParseUint(spelled, 10, 64)
@@ -354,8 +331,6 @@ func generationOfRun(run string) (uint64, error) {
 	return generation, nil
 }
 
-// turnEndOf is the wire form of a saved end. The journal's own error and next try belong only to a
-// turn that failed, and the journal drops both when a stop makes the reason stopped.
 func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 	line := shimwire.LauncherTurnEnd{
 		Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At,
@@ -375,8 +350,6 @@ func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 	return line
 }
 
-// errWaitNotTaken is the error of a daemon that takes no declared wait. It is the runner's own, so
-// the runner keeps the wait and lets the ends of turns go on; any other error holds them back.
 var errWaitNotTaken = agentrun.ErrWaitNotTaken
 
 // DeclareWait takes no wait in the first version.
@@ -409,9 +382,6 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 	go func() { _ = d.m.state() }()
 }
 
-// agentCall sends one request of the runner and waits for its answer. The answer comes from the
-// goroutine that reads the connection, so a start or a stop never holds it up. When the connection
-// ends, the call fails and the runner makes it again on the next one.
 func (m *manager) agentCall(ctx context.Context, id string, frame shimwire.Frame) (shimwire.Frame, error) {
 	m.mu.Lock()
 	writer, runs, calls := m.writer, m.agentRuns, m.agentCalls
@@ -453,10 +423,6 @@ func (m *manager) agentCall(ctx context.Context, id string, frame shimwire.Frame
 	}
 }
 
-// agentCalls are the calls of the runner that one daemon connection carries. A call belongs to the
-// connection it was written on: an answer of a connection that has ended reaches nobody, and a call
-// made after that connection's reader ended is refused rather than left waiting for an answer that
-// cannot come.
 type agentCalls struct {
 	conn  io.Closer
 	waits map[string]chan shimwire.Frame
@@ -471,8 +437,6 @@ func (c *agentCalls) closeUnlessWritten(wrote <-chan error) {
 	}
 }
 
-// agentAnswer hands an answer to the call that waits for it. It is called in the goroutine that
-// reads the connection and returns at once.
 func (m *manager) agentAnswer(calls *agentCalls, id string, frame shimwire.Frame) {
 	m.mu.Lock()
 	answers := calls.waits[id]
@@ -483,10 +447,6 @@ func (m *manager) agentAnswer(calls *agentCalls, id string, frame shimwire.Frame
 	}
 }
 
-// agentAnswerFrame takes the answers of the daemon out of the launcher's commands. The goroutine
-// that reads the connection hands each one over itself, so a start or a stop that holds the command
-// loop never holds up a runner waiting for one. Each answer goes only to a call of the connection
-// that carried it.
 func (m *manager) agentAnswerFrame(calls *agentCalls) func(shimwire.Frame) bool {
 	return func(frame shimwire.Frame) bool {
 		switch answer := frame.(type) {
@@ -501,8 +461,6 @@ func (m *manager) agentAnswerFrame(calls *agentCalls) func(shimwire.Frame) bool 
 	}
 }
 
-// agentCallsEnded fails every open call of the runner, because the connection that carries them has
-// ended.
 func (m *manager) agentCallsEnded(calls *agentCalls) {
 	if calls == nil {
 		return
@@ -521,15 +479,8 @@ func (m *manager) agentCallsEnded(calls *agentCalls) {
 	}
 }
 
-// envoySessionVariable names the session a program of the old way reports under. The runtime knows
-// it (internal/runtime/paneenv.go), so it can reach a start of its own one day.
 const envoySessionVariable = "ENVOY_SESSION_ID"
 
-// agentEnvironment is the environment of the program of a run. The session of an agent of the new
-// way is the ID of its ACP conversation, and nothing else: Claude Code's plugin reads
-// ENVOY_SESSION_ID before the ID of the conversation, so a program whose environment carried one
-// would register under one name and report its turns under another, and its start of a task would
-// be answered "none" for ever. The launcher sets none and takes one it is given out.
 func agentEnvironment(env []string) []string {
 	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
@@ -537,11 +488,6 @@ func agentEnvironment(env []string) []string {
 	})
 }
 
-// agentSettings are the settings of one run: the paths that the role and the launcher both see, and
-// what the order says. The state directory, and Claude Code's directory in it, is one path for both:
-// the issue's volume is mounted at the same place in the launcher's container and in the role's
-// namespaces, so only the private directory of a generation has two views, which launcherPath
-// translates.
 func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, dir string) (agentrun.Settings, claudecode.Settings, error) {
 	order := command.Agent
 	env = agentEnvironment(env)
@@ -607,9 +553,6 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	return settings, claude, nil
 }
 
-// agentLog is the logger of the runner of a run. It writes the role's log, which is the launcher's
-// own error output, and leaves out what the runner says at the debug level, because a line of the
-// agent's work belongs to nobody but the agent.
 func (m *manager) agentLog() *slog.Logger {
 	out := m.stderr
 	if out == nil {
@@ -618,11 +561,6 @@ func (m *manager) agentLog() *slog.Logger {
 	return slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelInfo}))
 }
 
-// launcherPath gives the launcher's own view of a path that the order names as the role sees it.
-// The daemon writes the files of a start into the role's own private directory of the generation,
-// which the role sees at the fixed root and the launcher in the role's slot. A path that is not in
-// that directory, such as the one of another role, is refused by name: the launcher reads the files
-// of this role and of no other.
 func launcherPath(what, path, roleDir, dir string) (string, error) {
 	if path == "" || roleDir == dir {
 		return path, nil
@@ -634,10 +572,6 @@ func launcherPath(what, path, roleDir, dir string) (string, error) {
 	return filepath.Join(dir, rest), nil
 }
 
-// agentFilesOfTheImage reads that each file of a run is in this pod's image before the run begins:
-// every absolute path that is a word of the program's command, and the skill installer. A relative
-// name is for the role's PATH, and Claude Code is not read, because the start script installs it.
-// The launcher knows no name of its image, so the error names the file, the sandbox and the pod.
 func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv []string) error {
 	named := []struct{ what, path string }{
 		{"the skill installer of the role", order.SkillInstaller},
@@ -659,8 +593,6 @@ func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv [
 	return nil
 }
 
-// startAgentRun starts a run of the new way. The runner starts the program through the host, so the
-// child of the generation is the program's process.
 func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherStart, env []string, dir string, active *child, mark startMark) error {
 	if command.Agent.Program != shimwire.AgentProgramClaudeCode {
 		return fmt.Errorf("this launcher runs no agent program %q; it runs %q", command.Agent.Program, agentPrograms)
@@ -714,7 +646,6 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}
 }
 
-// agentProgramEnded says that the program of a run has ended, and gives what its wait returned.
 func (m *manager) agentProgramEnded(active *child) (bool, error) {
 	if active.runEnded == nil {
 		return false, nil

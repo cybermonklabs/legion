@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// unshownAgentArgument makes the agent program of a run the one of unshownAgentProgram.
 const unshownAgentArgument = "--unshown"
 
 const (
@@ -26,10 +25,6 @@ const (
 	waitingPrompt = "the message after the stop"
 )
 
-// unshownAgentProgram is the scripted agent whose first turn for unshownPrompt writes nothing into
-// the conversation and runs until it is cancelled, as Claude Code does when a person stops it very
-// early. A later turn for it is an ordinary one. The turn for waitingPrompt shows its prompt and
-// then runs until the file release stands in CLAUDE_CONFIG_DIR.
 func unshownAgentProgram() {
 	config := os.Getenv("CLAUDE_CONFIG_DIR")
 	var held atomic.Bool

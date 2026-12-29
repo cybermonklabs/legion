@@ -199,6 +199,17 @@ func appendParts(ctx context.Context, p pinned, path string, row []byte) ([]byte
 // AcquireKeeper gives the session to fence. In the same transaction each row gets an empty line, so that a launcher that compares only its length
 // finds that it moved, and then what unsaved gives for it. The opening holds each row as the claim left it, and when its file was written.
 func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files KeeperFiles, unsaved KeeperUnsaved) (KeeperOpening, error) {
+	return acquireKeeper(ctx, conn, nil, fence, files, unsaved)
+}
+
+// AcquireNextKeeper gives the session to fence as AcquireKeeper does, for a keeper that holds the claim of held and turns to another
+// session. The same transaction first locks the row of held and returns ErrStaleKeeper when a later generation has taken it, so a
+// launcher that lost its claim takes no fence for the next session and writes none of its rows.
+func AcquireNextKeeper(ctx context.Context, conn *Conn, held, fence KeeperFence, files KeeperFiles, unsaved KeeperUnsaved) (KeeperOpening, error) {
+	return acquireKeeper(ctx, conn, &held, fence, files, unsaved)
+}
+
+func acquireKeeper(ctx context.Context, conn *Conn, kept *KeeperFence, fence KeeperFence, files KeeperFiles, unsaved KeeperUnsaved) (KeeperOpening, error) {
 	if !fence.valid() {
 		return KeeperOpening{}, errors.New("own a session as its keeper: the fence names no claim, session, generation or owner")
 	}
@@ -207,6 +218,11 @@ func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files Kee
 	}
 	var opening KeeperOpening
 	err := keeperTransaction(ctx, conn, func(p pinned) error {
+		if kept != nil {
+			if _, err := ownKeeper(ctx, p, *kept); err != nil {
+				return err
+			}
+		}
 		if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, '{}', 0, 2) "+
 			"ON CONFLICT (path) DO NOTHING", fence.path()); err != nil {
 			return err

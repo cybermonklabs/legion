@@ -142,9 +142,6 @@ func TestACallOfTheRunnerLeavesWhenItsCallerSays(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Error("the call of the runner holds its caller while nobody reads the daemon's connection")
 	}
-	// The call left, and the half-written frame still holds the shared writer. Everything else the
-	// launcher says goes through that writer, so the connection must be closed: here the launcher's
-	// own state reaches its end rather than waiting behind the frame nobody read.
 	wrote := make(chan error, 1)
 	go func() { wrote <- m.state() }()
 	select {
@@ -251,8 +248,6 @@ func TestAnAnswerOfAnEndedConnectionReachesNoCallOfTheNextOne(t *testing.T) {
 
 func TestTheEndOfTheConnectionEndsEveryCallOfTheRunner(t *testing.T) {
 	t.Parallel()
-	// The manager needs the private directory of a role: a start whose files cannot be written is
-	// refused before it ever reaches the launcher's child, and then nothing of this case happens.
 	m := agentManager(t)
 	m.acknowledged = make(chan struct{})
 	fromLauncher, toLauncher := net.Pipe()
@@ -266,9 +261,6 @@ func TestTheEndOfTheConnectionEndsEveryCallOfTheRunner(t *testing.T) {
 		_, err := m.serve(ctx, "test", func(context.Context, string) (net.Conn, error) { return toLauncher, nil })
 		served <- err
 	}()
-	// net.Pipe carries nothing of its own: every frame the launcher writes waits for a reader, and
-	// the command loop waits behind that write. One goroutine reads them all, so no frame of the
-	// launcher's holds the start this case needs.
 	reader, writer := shimwire.NewReader(fromLauncher), shimwire.NewWriter(fromLauncher)
 	frames := make(chan shimwire.Frame, 64)
 	go func() {
@@ -341,7 +333,6 @@ func TestNoEnvoySessionReachesTheProgramOfARun(t *testing.T) {
 			t.Errorf("%s do not carry %s, so this case cannot tell one variable from another", what, kept)
 		}
 	}
-	// The old way keeps the variable as it is today: a command of the role still gets it.
 	if !slices.Contains(commandEnvironment(env), told) {
 		t.Errorf("a command of the role no longer carries %s, which the old way names its session by", told)
 	}
