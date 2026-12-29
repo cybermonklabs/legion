@@ -1,8 +1,8 @@
+import { DisclosureButton, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useMemo, useState } from "react";
 
 import { comparedTexts, useVersionText } from "../../api/artifact-version";
 import type { AskApproval } from "../../api/types";
-import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { useTooltips } from "../../components/tooltips";
 import { pageFailedText } from "../../theme/classes";
 import { dangerText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -11,7 +11,7 @@ import { ChangeView } from "../doc/ChangeView";
 import { cutDecisionBlocks } from "../doc/decision-blocks";
 import { AskAgent } from "./ask-agent";
 import { ASK_APPROVAL_WORDS } from "./ask-body-words";
-import { type AskPalette, authored, ownPart, type TextMarks } from "./ask-text";
+import { type AskPalette, authored, type TextMarks } from "./ask-text";
 
 const TONES = {
   main: { failed: dangerText, quiet: textMutedOnSurface },
@@ -103,28 +103,18 @@ export function EarlierApproval({
         {`${ASK_APPROVAL_WORDS.approved.by} `}
         <AskAgent actor={approved.by} agentNames={agentNames} inline marks={marks} />
       </p>
-      {palette === "page" ? (
-        <button
-          aria-expanded={diffOpen}
-          className={`flex min-h-11 items-center gap-1 text-sm font-medium ${tones.quiet}`}
-          onClick={() => setDiffOpen((open) => !open)}
-          type="button"
-          {...marks?.pageChrome}
-        >
-          {label}
-          <ChevronIcon expanded={diffOpen} />
-        </button>
-      ) : (
-        ownPart(
-          marks,
-          <DisclosureToggle
-            expanded={diffOpen}
-            label={label}
-            onToggle={() => setDiffOpen((open) => !open)}
-            textClassName={tones.quiet}
-          />
-        )
-      )}
+      <div className="flex text-sm font-medium">
+        <PaletteScope name={palette === "page" ? "page" : null}>
+          <DisclosureButton
+            onClick={() => setDiffOpen((open) => !open)}
+            open={diffOpen}
+            tone="inherit"
+            {...marks?.pageChrome}
+          >
+            {label}
+          </DisclosureButton>
+        </PaletteScope>
+      </div>
       {diffOpen ? (
         <ApprovedChangeView
           approvedVersion={approved.version}
