@@ -208,11 +208,11 @@ func alphabetOnly(s string) bool {
 // that still carried it after the swap names, and "" where the broker knows none: a release's
 // placeholder while its row is held, a minted capability's while its grant lives
 // (ProxyPlaceholderGrant). A read that failed is logged and names nothing: the request is refused
-// either way. ctx is the request's context, from which the read takes a bound of its own
+// either way. ctx is the call's own context, from which the read takes a bound of its own
 // (grantReads) rather than the one serveBound took for the request's other reads: it comes after
 // the command's body may have been read, for as long as the command took to send it. Its line is
 // at ERROR, but for a read whose context ended with context.Canceled, which is the caller's
-// leaving and no failure of the broker's, and is at INFO.
+// leaving or the watch's end of the call and no failure of the broker's, and is at INFO.
 func (s *Server) placeholderGrant(ctx context.Context, placeholder string) string {
 	ctx, endRead := s.grantReads(ctx)
 	defer endRead()
@@ -233,5 +233,6 @@ func (s *Server) placeholderGrant(ctx context.Context, placeholder string) strin
 const placeholderGrantFailed = "proxy: the grant of a placeholder left after the swap could not be read"
 
 // placeholderGrantCallerEnded is the message of the line that read logs at INFO in
-// placeholderGrantFailed's place when its caller went away first (placeholderGrant).
+// placeholderGrantFailed's place when its caller went away or the watch ended the call first
+// (placeholderGrant).
 const placeholderGrantCallerEnded = "proxy: the caller ended before the grant of a placeholder left after the swap could be read"

@@ -304,17 +304,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
 	},
-	"DISPATCH_TEST_CUTOVER_HOLD_DIR": func(t *testing.T) {
-		const name = "DISPATCH_TEST_CUTOVER_HOLD_DIR"
-		if boot := resolveWith(t, map[string]string{}); boot.TestCutoverHoldDirectory != "" {
-			t.Errorf("%s unset: TestCutoverHoldDirectory = %q, want none", name, boot.TestCutoverHoldDirectory)
-		}
-		dir := t.TempDir()
-		if got := resolveWith(t, map[string]string{name: dir}).TestCutoverHoldDirectory; got != dir {
-			t.Errorf("cutover hold directory = %q, want %q", got, dir)
-		}
-		refusedWith(t, map[string]string{name: "relative"}, "must name an absolute directory")
-	},
 	"DISPATCH_TEST_EXTRA_LEASE_CALLER": func(t *testing.T) {
 		const name = "DISPATCH_TEST_EXTRA_LEASE_CALLER"
 		boot := resolveWith(t, map[string]string{name: "extra test caller"})

@@ -19,7 +19,6 @@ func init() {
 
 var testSettingConfigCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_BROKER_IAM_URL":                     {"https://user:secret@iam.example", nil},
-	"DISPATCH_TEST_CUTOVER_HOLD_DIR":                   {"invalid-secret", nil},
 	"DISPATCH_TEST_SETTLE_DELAY":                       {"invalid-secret", nil},
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD":           {"invalid-secret", nil},
 	"DISPATCH_TEST_STREAM_KEEP_PERIOD":                 {"invalid-secret", nil},
