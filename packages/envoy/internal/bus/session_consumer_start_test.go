@@ -157,6 +157,14 @@ func requirePrior(t *testing.T, start SessionConsumerStart, before *jetstream.Co
 		t.Errorf("the start reports the prior consumer as delivered to %d, created at %s and %d deliveries; want %d, %s and %d, the consumer's info before the call",
 			start.PriorDelivered, start.PriorCreated, start.PriorSent, before.Delivered.Stream, before.Created, before.Delivered.Consumer)
 	}
+	if at := start.Position; !at.Created.Equal(before.Created) || at.StreamID != start.StreamID || at.Start != before.Config.OptStartSeq || at.Stream != delivered || at.Consumer != sent || at.At.Before(before.TimeStamp) {
+		t.Errorf("the start's position is %+v, want the prior consumer's: begun at %d, delivered to %d by %d deliveries, at a time from %s on", at, before.Config.OptStartSeq, delivered, sent, before.TimeStamp)
+	}
+}
+
+func withoutPosition(start SessionConsumerStart) SessionConsumerStart {
+	start.Position = SessionPosition{}
+	return start
 }
 
 func requireNoPrior(t *testing.T, start SessionConsumerStart) {
