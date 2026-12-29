@@ -1263,7 +1263,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			return nil, err
 		}
 	}
-	if refused := report.ValidateRating(a.Definition.Role == "retro", facts); refused != nil {
+	if refused := report.ValidateTaskRating(facts); refused != nil {
 		return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
 	}
 	if strings.TrimSpace(facts.Summary) == "" {

@@ -438,6 +438,18 @@ func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, 
 	return nil
 }
 
+func recordedTaskKind(taskKey string) string {
+	if duty, generated := generatedTaskOf(taskKey); generated {
+		switch duty.role {
+		case generatedMerger:
+			return StepKindMerge
+		case generatedRetro:
+			return StepKindRetro
+		}
+	}
+	return StepKindStep
+}
+
 func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]time.Time, expose func(*TaskAttempt) bool) {
 	type planVersion struct {
 		id      string
@@ -479,14 +491,9 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 		if launch == nil || launch.Session == "" {
 			continue
 		}
-		kind, place := StepKindStep, 1
-		if duty, generated := generatedTaskOf(a.TaskKey); generated {
-			switch duty.role {
-			case generatedMerger:
-				kind, place = StepKindMerge, 0
-			case generatedRetro:
-				kind, place = StepKindRetro, 0
-			}
+		kind, place := recordedTaskKind(a.TaskKey), 1
+		if kind != StepKindStep {
+			place = 0
 		}
 		key := stepKey{plan.Generation, a.Task, kind}
 		ordinals[key]++
@@ -512,7 +519,9 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 				step.EndedAt = &at
 			}
 			step.Report, step.EndCommit = textOrNull(r.Summary), textOrNull(r.Commit)
-			step.Rating, step.RatingReason = r.Rating, r.RatingReason
+			if kind == StepKindRetro {
+				step.Rating, step.RatingReason = r.Rating, r.RatingReason
+			}
 			if pull := r.PullRequest; pull != nil {
 				step.Repo, step.PullRequest = textOrNull(pull.Repository), new(pull.Number)
 			}

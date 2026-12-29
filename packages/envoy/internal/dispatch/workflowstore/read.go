@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -307,10 +308,10 @@ func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int6
 // each nil for no bound, each rounded up to the microsecond). Each issue carries its plan (the node
 // of its newest generation, nil where it has none), the rating of each retro in the order the
 // retros ran, the earliest start and the latest end its runs hold (nil where none holds one), its
-// count of failed legacy steps, its count of distinct runs or task attempts that name a
+// count of failed steps, its count of distinct runs or task attempts that name a
 // fix_check, and the experiment and variant the legacy runs of its newest
-// generation name (nil where none of them names one). It also carries the counts of its runs that
-// name an agent against their set model (SetModelSteps). A finished issue Legion never ran is
+// generation name (nil where none of them names one). It also carries the counts of its legacy
+// runs that name an agent against their set model (SetModelSteps). A finished issue Legion never ran is
 // listed with none of these. Beside the issues it counts every one the window and PlannedOrRated
 // keep, and every finished issue of the window.
 //
@@ -318,10 +319,14 @@ func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int6
 // keeps and bounds the issues itself, so it answers the rows of the issues it lists and no others:
 // the project's finished issues, those of them with a plan node or a run whose rating is not 0 when
 // PlannedOrRated asks (stepFrom's reading of a rating), the newest Limit of those, each left-joined
-// through the `part_of` tuples into it (workflow_tuples_inbound, whose predicate the literal
-// to_kind implies) to the node rows of its runs and plans. Its one row of counts stands alone when
+// through the `part_of` tuples to legacy runs and plan nodes and through exact launch and receipt
+// records to native runs. Its one row of counts stands alone when
 // it lists no issue.
 func ProjectPlans(ctx context.Context, q store.Queryer, project string, window Window, filter PlansFilter) (PlansRead, error) {
+	return ProjectPlansVisible(ctx, q, project, window, filter, func(string) bool { return true })
+}
+
+func ProjectPlansVisible(ctx context.Context, q store.Queryer, project string, window Window, filter PlansFilter, visible func(string) bool) (PlansRead, error) {
 	// A null limit, which a Limit of 0 sends, keeps every issue.
 	var limit *int
 	if filter.Limit > 0 {
@@ -361,17 +366,56 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 					and n.attributes->>'`+AttributeFixCheck+`' <> ''
 			)
 			group by a.issue_key
+		), records as (
+			select l.key, n.kind, n.id, n.attributes, n.made_by, n.made_at
+			from listed l
+			join workflow_tuples t on `+partOf+` and t.to_id = l.key
+			join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+			where t.from_kind in ('`+KindStep+`', '`+KindPlan+`')
+		), project_runs as (
+			select key, kind, id, attributes, made_by, made_at from records
+			union all
+			select a.issue_key, 'native_step', a.id::text, jsonb_build_object(
+				'task_key', a.task_key, 'team', a.team_project,
+				'generation', (plan.attributes->>'`+AttributeGeneration+`')::bigint,
+				'started_at', a.started_at, 'ended_at', coalesce(accepted.at, bound.ended_at),
+				'decision', received.task_decision, 'rating', received.rating, 'reason', received.rating_reason
+			), null, null
+			from listed l
+			join workflow_task_attempts a on a.issue_key = l.key
+			join records plan on plan.key = l.key and plan.kind = '`+KindPlan+`' and plan.id = a.plan_id
+			left join lateral (
+				select r.id, r.launch, r.task_decision, r.rating, r.rating_reason
+				from workflow_run_reports r join workflow_run_launches launch using (issue_key, run_id, launch)
+				where r.issue_key = a.issue_key and r.run_id = a.id and r.state in ('accepted', 'applied')
+				order by r.seq desc limit 1
+			) received on true
+			join lateral (
+				select launch.session, launch.ended_at
+				from workflow_run_launches launch
+				where launch.issue_key = a.issue_key and launch.run_id = a.id
+					and (received.launch is null or launch.launch = received.launch)
+				order by launch.launch desc limit 1
+			) bound on bound.session <> ''
+			left join lateral (
+				select min(e.created_at) as at
+				from events e
+				where e.issue_key = a.issue_key and e.type = $6
+					and e.payload->>'receipt' = received.id::text and e.payload->>'run' = a.id::text
+			) accepted on true
+			where not exists (
+				select from records old where old.key = a.issue_key and old.kind = '`+KindStep+`' and old.id = a.id::text
+			)
 		)
 		select (select count(*) from kept), (select count(*) from finished),
 			l.key, l.title, l.closed_at, coalesce(f.fixes, 0), n.kind, n.id, n.attributes, n.made_by, n.made_at
 		from (values (1)) as answer (one)
 		left join (listed l
 			left join native_fixes f on f.issue_key = l.key
-			left join (workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id)
-				on `+partOf+` and t.to_id = l.key and t.from_kind in ('`+KindStep+`', '`+KindPlan+`'))
+			left join project_runs n on n.key = l.key)
 			on true
 		order by l.closed_at desc, l.key
-	`, project, store.MicrosecondCeiling(window.Since), store.MicrosecondCeiling(window.Until), filter.PlannedOrRated, limit)
+	`, project, store.MicrosecondCeiling(window.Since), store.MicrosecondCeiling(window.Until), filter.PlannedOrRated, limit, report.Event)
 	if err != nil {
 		return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
 	}
@@ -408,6 +452,31 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			step, err := stepFrom(*id, attributes, madeBy, *made)
 			if err != nil {
 				return PlansRead{}, err
+			}
+			last.runs = append(last.runs, step)
+		case *kind == "native_step":
+			var run struct {
+				TaskKey    string              `json:"task_key"`
+				Team       string              `json:"team"`
+				Generation int64               `json:"generation"`
+				StartedAt  *time.Time          `json:"started_at"`
+				EndedAt    *time.Time          `json:"ended_at"`
+				Decision   report.TaskDecision `json:"decision"`
+				Rating     *int                `json:"rating"`
+				Reason     *string             `json:"reason"`
+			}
+			if err := json.Unmarshal(attributes, &run); err != nil {
+				return PlansRead{}, err
+			}
+			if run.Generation <= 0 || run.Team != "" && run.Team != project && !visible(run.Team) {
+				continue
+			}
+			step := Step{ID: *id, Generation: run.Generation, Kind: recordedTaskKind(run.TaskKey), StartedAt: run.StartedAt, EndedAt: run.EndedAt}
+			if run.Decision == report.TaskFail {
+				step.Result = ResultFailed
+			}
+			if step.Kind == StepKindRetro && run.Rating != nil && run.Reason != nil {
+				step.Rating = &StepRating{Rating: *run.Rating, Reason: *run.Reason}
 			}
 			last.runs = append(last.runs, step)
 		case *kind == KindPlan:
@@ -464,7 +533,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			if step.FixCheck != "" {
 				issue.Fixes++
 			}
-			if step.Rating != nil {
+			if step.Kind == StepKindRetro && step.Rating != nil {
 				issue.Ratings = append(issue.Ratings, Rating{Rating: step.Rating.Rating, Reason: step.Rating.Reason, StepID: step.ID, EndedAt: step.EndedAt})
 			}
 		}

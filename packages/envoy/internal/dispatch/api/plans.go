@@ -1035,7 +1035,7 @@ type finishedIssuesRead struct {
 }
 
 func projectFinishedIssues(ctx context.Context, q store.Queryer, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
-	finished, err := workflowstore.ProjectPlans(ctx, q, project, window, filter)
+	finished, err := workflowstore.ProjectPlansVisible(ctx, q, project, window, filter, referenceSeen(ctx))
 	if err != nil {
 		return finishedIssuesRead{}, err
 	}
