@@ -1,0 +1,5 @@
+kind: Fixed
+body: The merge-window check explains how to add a pull request's URL as an external link on a Dispatch issue in another repository.
+time: 2026-12-22T05:38:09Z
+custom:
+  Issue: INFRA-4192

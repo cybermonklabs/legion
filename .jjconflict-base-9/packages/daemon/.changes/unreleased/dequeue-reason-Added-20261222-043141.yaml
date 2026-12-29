@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The daemon logs the GitHub reason for a pull request's removal from the merge queue.
+  The line identifies whether the issue was merging that head and counts the read rows the removal queued.
+time: 2026-12-22T04:31:41Z
+custom:
+  Issue: dequeue-reason
