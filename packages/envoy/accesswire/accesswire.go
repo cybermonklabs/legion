@@ -120,9 +120,9 @@ type listBody struct {
 }
 
 // Encode writes the bytes of a list: projects and groups by name, each name once and in order, so
-// two lists that say the same have the same bytes. It refuses a project whose state it does not
-// know, a person's name with a capital from A to Z in it, and a list above MaxListBytes. Its errors
-// name no project and no person.
+// two lists that say the same have the same bytes. It refuses a repeated project key or group
+// name, a project whose state it does not know, a person's name with a capital from A to Z in it,
+// and a list above MaxListBytes. Its errors name no project and no person.
 func Encode(list List) ([]byte, error) {
 	if err := list.check(); err != nil {
 		return nil, fmt.Errorf("access list: %w", err)
@@ -163,9 +163,9 @@ func Hash(body []byte) string {
 }
 
 // Open reads the bytes of the list that record names. It answers ErrList where they are not that
-// list, and where they have a length, a form, a state or a person's name that Encode would not
-// write. A follower reads the list that it has stored through it. It does not check record's
-// signature: Keys.VerifyRecord does.
+// list, or where Encode would refuse their identities, length, form, state or person spelling.
+// A follower reads the list that it has stored through it. It does not check record's signature:
+// Keys.VerifyRecord does.
 func Open(record Record, body []byte) (List, error) {
 	if len(body) > MaxListBytes {
 		return List{}, fmt.Errorf("%w: more than %d bytes", ErrList, MaxListBytes)
@@ -188,7 +188,12 @@ func Open(record Record, body []byte) (List, error) {
 
 func (l List) check() error {
 	people := slices.Concat(l.Limited, l.OnHold)
+	projects := make(map[string]bool, len(l.Projects))
 	for _, project := range l.Projects {
+		if projects[project.Key] {
+			return errors.New("a project key appears more than once")
+		}
+		projects[project.Key] = true
 		switch project.State {
 		case Public, Preparing, Private:
 		default:
@@ -198,7 +203,12 @@ func (l List) check() error {
 		people = append(people, project.Named...)
 		people = append(people, project.People...)
 	}
+	groups := make(map[string]bool, len(l.Groups))
 	for _, group := range l.Groups {
+		if groups[group.Name] {
+			return errors.New("a group name appears more than once")
+		}
+		groups[group.Name] = true
 		people = append(people, group.Owner)
 		people = append(people, group.Members...)
 	}

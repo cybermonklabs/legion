@@ -537,6 +537,38 @@ func TestNoKeyIsRefusedAsAKey(t *testing.T) {
 	}
 }
 
+func TestIncompleteConfiguredKeysAreRefused(t *testing.T) {
+	t.Parallel()
+	valid := newSigning(t).key
+	for _, missing := range []string{"curve", "x", "y", "private scalar"} {
+		t.Run(missing, func(t *testing.T) {
+			key := *valid
+			switch missing {
+			case "curve":
+				key.Curve = nil
+			case "x":
+				key.X = nil
+			case "y":
+				key.Y = nil
+			case "private scalar":
+				key.D = nil
+			}
+			t.Run("signer", func(t *testing.T) {
+				if _, err := accesswire.NewSigner(&key); err == nil {
+					t.Error("made a signer from an incomplete key")
+				}
+			})
+			if missing != "private scalar" {
+				t.Run("public keys", func(t *testing.T) {
+					if _, err := accesswire.NewKeys(&key.PublicKey); err == nil {
+						t.Error("configured an incomplete public key")
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestOnlyAP256KeySigns(t *testing.T) {
 	t.Parallel()
 	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)

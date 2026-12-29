@@ -105,6 +105,9 @@ func NewSigner(key *ecdsa.PrivateKey) (Signer, error) {
 	if key == nil {
 		return Signer{}, errNoKey
 	}
+	if !(&jose.JSONWebKey{Key: key}).Valid() {
+		return Signer{}, errors.New("access list: the private key is incomplete")
+	}
 	id, err := keyID(&key.PublicKey)
 	if err != nil {
 		return Signer{}, err
@@ -195,6 +198,9 @@ func parse(compact string, typ jose.ContentType) (*jose.JSONWebSignature, error)
 func keyID(key *ecdsa.PublicKey) (string, error) {
 	if key == nil {
 		return "", errNoKey
+	}
+	if !(&jose.JSONWebKey{Key: key}).Valid() {
+		return "", errors.New("access list: the public key is incomplete")
 	}
 	if key.Curve != elliptic.P256() {
 		return "", errors.New("access list: the key is not on P-256")

@@ -155,6 +155,62 @@ func TestEncodeRefusesWhatNoFollowerReads(t *testing.T) {
 	}
 }
 
+func TestRepeatedIdentitiesAreRefused(t *testing.T) {
+	t.Parallel()
+	dispatch := newSigning(t)
+	for _, row := range []struct {
+		name string
+		put  func(*accesswire.List)
+	}{
+		{"identical project", func(list *accesswire.List) {
+			list.Projects = append(list.Projects, list.Projects[0])
+		}},
+		{"conflicting project", func(list *accesswire.List) {
+			repeated := list.Projects[0]
+			repeated.State = accesswire.Public
+			list.Projects = append(list.Projects, repeated)
+		}},
+		{"reused project key", func(list *accesswire.List) {
+			repeated := list.Projects[0]
+			repeated.CreatedAt = repeated.CreatedAt.Add(time.Second)
+			list.Projects = append(list.Projects, repeated)
+		}},
+		{"identical group", func(list *accesswire.List) {
+			list.Groups = append(list.Groups, list.Groups[0])
+		}},
+		{"conflicting group", func(list *accesswire.List) {
+			repeated := list.Groups[0]
+			repeated.Members = []string{"max@example.com"}
+			list.Groups = append(list.Groups, repeated)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			list := exampleList()
+			row.put(&list)
+			for _, reversed := range []bool{false, true} {
+				if reversed {
+					slices.Reverse(list.Projects)
+					slices.Reverse(list.Groups)
+				}
+				if _, err := accesswire.Encode(list); err == nil {
+					t.Errorf("reversed %t: encoded repeated identities", reversed)
+				}
+				body, err := json.Marshal(struct {
+					Form int `json:"form"`
+					accesswire.List
+				}{Form: 1, List: list})
+				if err != nil {
+					t.Fatal(err)
+				}
+				opened, err := accesswire.Open(dispatch.record(t, 10, body), body)
+				if !errors.Is(err, accesswire.ErrList) || !reflect.DeepEqual(opened, accesswire.List{}) {
+					t.Errorf("reversed %t: opened %+v, %v", reversed, opened, err)
+				}
+			}
+		})
+	}
+}
+
 func TestEncodeRefusesAPersonsNameInAnotherSpelling(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
