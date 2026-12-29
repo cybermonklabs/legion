@@ -222,11 +222,11 @@ func inboxListStatement(atCut, keys, narrowed bool) string {
 	columns := inboxsql.AskReadColumns + `,
 		i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
 		ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `, ` + askReaderScopeColumn(scopeParam)
-	from := inboxsql.AskReadFrom + refs.IssuePriorityJoin + snoozeJoin
+	from := inboxsql.AskReadFrom + "\n" + refs.IssuePriorityJoin + snoozeJoin
 	if keys {
 		orderTurn = inboxsql.WaitingOnExpression
 		revision := "0"
-		from = inboxsql.AskReadFrom + refs.IssuePriorityJoin
+		from = inboxsql.AskReadFrom + "\n" + refs.IssuePriorityJoin
 		if atCut {
 			waitingFilter += ` and ($2 = '' or ` + inboxsql.AskedOfPersonExpression + ` is not null)`
 		} else {

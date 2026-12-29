@@ -11,6 +11,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func checkInboxKeys(t *testing.T, row map[string]json.RawMessage, extras ...string) {
+	t.Helper()
+	keys := append([]string{"id", "issue_key", "artifact_id", "project", "kind", "created_at", "edited_at", "revision"}, extras...)
+	for key := range row {
+		if !slices.Contains(keys, key) {
+			t.Errorf("Inbox keys exposed %q: %s", key, row[key])
+		}
+	}
+	for _, key := range keys {
+		if _, ok := row[key]; !ok {
+			t.Errorf("Inbox keys omitted %q", key)
+		}
+	}
+}
+
 func TestInboxCanReadOnlyWaitingItemKeys(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -52,7 +67,8 @@ func TestInboxCanReadOnlyWaitingItemKeys(t *testing.T) {
 
 	const filter = "?assignee=me&kind=ask&waiting_on=human&exclude_question_prefix=Owner+proxy+graph+item%3A+"
 	for _, row := range read("alice", filter+"&exclude_project=OTHER&exclude_project=OFF&view=keys", question) {
-		if len(row) != 7 || string(row["kind"]) != `"question"` || string(row["project"]) != `"LIVE"` ||
+		checkInboxKeys(t, row)
+		if string(row["kind"]) != `"question"` || string(row["project"]) != `"LIVE"` ||
 			string(row["issue_key"]) != strconv.Quote(live.Key) || string(row["artifact_id"]) != `null` ||
 			string(row["edited_at"]) != `null` || len(row["created_at"]) == 0 || len(row["revision"]) == 0 {
 			t.Errorf("Inbox keys must carry only the question's identity, revision, and arrival: %v", row)
@@ -62,7 +78,8 @@ func TestInboxCanReadOnlyWaitingItemKeys(t *testing.T) {
 	read("alice", "?assignee=me&kind=ask&waiting_on=agent&project=LIVE&view=keys", agentTurn)
 	for _, row := range read("alice", "?assignee=me&kind=approval&waiting_on=human&project=OFF&project=LIVE&view=keys", request.ID) {
 		const version = `1`
-		if len(row) != 8 || string(row["kind"]) != `"approval"` {
+		checkInboxKeys(t, row, "approval")
+		if string(row["kind"]) != `"approval"` {
 			t.Errorf("approval keys are not a body-free projection: %v", row)
 		}
 		var approval map[string]json.RawMessage
@@ -121,7 +138,8 @@ func TestInboxKeysIdentifyProjectDocumentWithoutOpeningIt(t *testing.T) {
 		t.Fatalf("document question keys = %s, want one row", response.Body)
 	}
 	row := rows[0]
-	if len(row) != 8 || string(row["id"]) != strconv.Quote(ask.ID) || string(row["issue_key"]) != `null` ||
+	checkInboxKeys(t, row, "artifact_slug")
+	if string(row["id"]) != strconv.Quote(ask.ID) || string(row["issue_key"]) != `null` ||
 		string(row["artifact_id"]) != strconv.Quote(document.ID) || string(row["artifact_slug"]) != `"release-notes"` {
 		t.Errorf("document question keys = %s, want the ask ID and the owner document's ID and slug with no body", response.Body)
 	}

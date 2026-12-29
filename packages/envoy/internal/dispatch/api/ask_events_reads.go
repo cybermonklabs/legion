@@ -141,6 +141,10 @@ func (s *server) getAskEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[askEventDetailQuery](r)
+	if query.Assignee != "me" || query.Kind == "" {
+		writeError(w, r, apicode.InvalidQuery, "assignee=me and kind=ask or approval are required")
+		return
+	}
 	kind, err := inboxAskKind(query.Kind)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
