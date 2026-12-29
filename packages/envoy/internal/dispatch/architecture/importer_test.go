@@ -827,6 +827,35 @@ func TestSyncRepeatedIdenticalFailureEmitsOneEventAndRecoveryEmitsSynced(t *test
 	}
 }
 
+func TestASyncWaitsForABusyProjectWithNoConnection(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		source fakeSource
+		fails  bool
+		event  string
+	}{
+		{"to store its projection", fakeSource{files: validFiles()}, false, "architecture.synced " + commitOne},
+		{"to record its failure", fakeSource{files: validFiles(), branchMissing: true}, true, "architecture.sync_failed "},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := &fakeSource{t: t, files: row.source.files, branchMissing: row.source.branchMissing}
+			importer, database := newImporterFixture(t, fake)
+			storetest.RequireWaitWithoutConnection(t, database, store.ProjectOwner("CORE"), "a sync", func(ctx context.Context) error {
+				source, err := importer.Sync(ctx, "CORE", archRepo)
+				if row.fails && err != nil && source.LastError != nil {
+					return nil
+				}
+				return err
+			})
+			if got := projectEvents(t, database); len(got) != 1 || !strings.HasPrefix(got[0], row.event) {
+				t.Errorf("events after the wait = %#v, want one %s", got, row.event)
+			}
+		})
+	}
+}
+
 func TestSyncRemovedFileRetiresItsComponent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -20,6 +20,7 @@ type Pool interface {
 	store.Queryer
 	Begin(ctx context.Context) (pgx.Tx, error)
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	InBackground(ctx context.Context, step store.BackgroundStep) error
 }
 
 type Rebuild struct {
@@ -204,26 +205,30 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 	if fromKind == "artifact" {
 		read = unretiredDocumentRead
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
+	var found bool
 	var body string
 	var author []byte
-	found, err := readSourceUnderOwner(ctx, tx, fromKind, fromID, read, &body, &author, new(time.Time))
-	if err != nil || !found {
-		return false, err
-	}
-	writer, err := writerOf(author)
-	if err != nil {
-		return false, fmt.Errorf("read the author of %s %s: %w", fromKind, fromID, err)
-	}
-	located := NewReader(ctx, tx, writer, fromKind, fromID, origins).Mentions(body)
-	if _, err := replaceRefs(ctx, tx, fromKind, fromID, text.Refs(located), nil, false); err != nil {
-		return false, err
-	}
-	return true, tx.Commit(ctx)
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "references-rebuild", Subject: fromKind + " " + fromID, OutsidePlaces: true,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			body, author = "", nil
+			found, err = readSourceUnderOwner(ctx, tx, fromKind, fromID, read, &body, &author, new(time.Time))
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if !found {
+				return tx.Rollback(ctx)
+			}
+			writer, err := writerOf(author)
+			if err != nil {
+				return fmt.Errorf("read the author of %s %s: %w", fromKind, fromID, err)
+			}
+			located := NewReader(ctx, tx, writer, fromKind, fromID, origins).Mentions(body)
+			_, err = replaceRefs(ctx, tx, fromKind, fromID, text.Refs(located), nil, false)
+			return err
+		},
+	})
+	return found && err == nil, err
 }
 
 var rebuildArtifactSources = `
