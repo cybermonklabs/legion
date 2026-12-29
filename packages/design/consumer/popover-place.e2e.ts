@@ -78,6 +78,39 @@ test("a popover that stays in the window is there whole while a box scrolls its 
   await expect(popup.locator(":focus")).toHaveCount(1);
 });
 
+for (const side of ["left", "right"] as const) {
+  test(`a popover that stays in the window is there whole while a box scrolls its button away to the ${side}`, async ({
+    page,
+  }) => {
+    await load(page);
+    const trigger = page.locator("button", { hasText: /^Anchored$/ });
+    await trigger.evaluate((node) => {
+      node.style.marginInline = "200vw";
+      node.scrollIntoView({ block: "center", inline: "center" });
+    });
+    await open(page, "Anchored");
+    const popup = panel(page, "Anchored");
+    for (let step = 0; step < 5; step++) {
+      await page.getByRole("region", { name: "Box" }).evaluate(
+        (box, by) => {
+          box.scrollLeft += by;
+        },
+        side === "left" ? 400 : -400
+      );
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(null))));
+    }
+    const past = await trigger.evaluate((node, to) => {
+      const { left, right } = node.getBoundingClientRect();
+      return to === "left" ? -right : left - window.innerWidth;
+    }, side);
+    expect(past, `UNKNOWN: the box did not scroll the button out to the ${side}`).toBeGreaterThan(
+      0
+    );
+    await expect(popup).toBeInViewport({ ratio: 1 });
+    await expect(popup.locator(":focus")).toHaveCount(1);
+  });
+}
+
 test("the focus in a popover that stays in the window scrolls no page under it, where the page keeps its foot clear", async ({
   page,
 }) => {

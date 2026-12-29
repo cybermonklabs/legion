@@ -182,7 +182,7 @@ export function PanelTrigger({
             onFocus={handOffOnPress ? noteFocus : undefined}
             ref={content}
           >
-            {children(close)}
+            {open ? children(close) : null}
           </div>
         </PanelPopover>
       </PaletteScope>
