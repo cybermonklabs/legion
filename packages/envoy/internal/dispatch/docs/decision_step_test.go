@@ -265,7 +265,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the step's lock: %v", err)
 	}
-	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, decisionStepLock); err != nil {
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, advisorystore.DecisionStepKey); err != nil {
 		t.Fatalf("take the step's lock: %v", err)
 	}
 	if owed, err := graphcensus.AsksOwed(ctx, database); err != nil || owed {
@@ -310,7 +310,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 		t.Fatalf("%d backends wait behind the session that holds the step's lock, want the boot's", waiting)
 	}
 	var released bool
-	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, decisionStepLock).Scan(&released); err != nil || !released {
+	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, advisorystore.DecisionStepKey).Scan(&released); err != nil || !released {
 		t.Fatalf("let the step's lock go: released %t (%v)", released, err)
 	}
 	if err := testwait.Receive(t, "the boot to answer once the step's lock was let go", booted); err != nil {

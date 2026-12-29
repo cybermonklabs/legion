@@ -81,19 +81,19 @@ import (
 // standing, since no write outside the step changes a stored document's slug or issue, or undoes
 // its retirement; a write past a retired document's marks is probed apart (retiredDecisionsOwed).
 //
-// The runner takes a session advisory lock of its own (decisionStepLock) for phases 1 and 2, so
-// two processes do not run them both at once. A booting process waits for it only while phase 1
-// owes a row, so every process has phase 1 behind it before it serves. Where phase 1 owes
-// nothing, a booting process takes no lock, so a tick that holds the lock for phase 2, or a
+// The runner takes a session advisory lock of its own (advisorystore.DecisionStepKey) for phases
+// 1 and 2, so two processes do not run them both at once. A booting process waits for it only
+// while phase 1 owes a row, so every process has phase 1 behind it before it serves. Where phase 1
+// owes nothing, a booting process takes no lock, so a tick that holds the lock for phase 2, or a
 // process stalled while it holds it, keeps no boot waiting. A tick that finds the lock held skips,
 // since the holder is doing the work. Phase 3 takes a second key of its own
-// (decisionRestoreLock) once phases 1 and 2 are behind it and the first key is released, so a
-// process that boots while a pass of phase 3 runs - every owed issue, one transaction each - or
-// while someone runs it by hand waits for no part of that pass; a tick that finds the second key
-// held skips phase 3. A tick runs no phase 3 after a catch-up that failed: the restore's finder
-// reads an answer from its ask's node, and an answer the catch-up did not state there would read
-// as none. A failure on one batch of phase 1 rolls back that batch, and one on one ask of phase 2
-// that ask; either is logged with its reason and tried again at the next tick.
+// (advisorystore.DecisionRestoreKey) once phases 1 and 2 are behind it and the first key is
+// released, so a process that boots while a pass of phase 3 runs - every owed issue, one
+// transaction each - or while someone runs it by hand waits for no part of that pass; a tick that
+// finds the second key held skips phase 3. A tick runs no phase 3 after a catch-up that failed: the
+// restore's finder reads an answer from its ask's node, and an answer the catch-up did not state
+// there would read as none. A failure on one batch of phase 1 rolls back that batch, and one on one
+// ask of phase 2 that ask; either is logged with its reason and tried again at the next tick.
 // kept for one release: decisions-step
 type DecisionStep struct {
 	database  *store.Store
@@ -198,12 +198,6 @@ func (s *DecisionStep) log() *slog.Logger {
 }
 
 // kept for one release: decisions-step
-const decisionStepLock = advisorystore.DecisionStepKey
-
-// kept for one release: decisions-step
-const decisionRestoreLock = advisorystore.DecisionRestoreKey
-
-// kept for one release: decisions-step
 type stepLock struct {
 	key  int64
 	take func(advisorystore.Mode) advisorystore.Take
@@ -211,8 +205,8 @@ type stepLock struct {
 
 // kept for one release: decisions-step
 var (
-	stepPhasesLock  = stepLock{key: decisionStepLock, take: advisorystore.LockDecisionStep}
-	stepRestoreLock = stepLock{key: decisionRestoreLock, take: advisorystore.LockDecisionRestore}
+	stepPhasesLock  = stepLock{key: advisorystore.DecisionStepKey, take: advisorystore.LockDecisionStep}
+	stepRestoreLock = stepLock{key: advisorystore.DecisionRestoreKey, take: advisorystore.LockDecisionRestore}
 )
 
 // kept for one release: decisions-step

@@ -211,17 +211,10 @@ func planDocumentDecidedWordings(ctx context.Context, tx pgx.Tx, rows map[string
 	return planRestoredWordings(ctx, tx, decided)
 }
 
-func restoringAsks(rows map[string]model.Ask, restored []restoredWording) []model.Ask {
-	if len(restored) == 0 {
-		return nil
-	}
-	byID := make(map[string]model.Ask, len(rows))
-	for _, ask := range rows {
-		byID[ask.ID] = ask
-	}
+func restoringAsks(restored []restoredWording) []model.Ask {
 	asks := make([]model.Ask, 0, len(restored))
 	for _, wording := range restored {
-		asks = append(asks, byID[wording.ask])
+		asks = append(asks, model.Ask{ID: wording.ask, BlockID: wording.block, BlockArtifactID: wording.document})
 	}
 	return asks
 }

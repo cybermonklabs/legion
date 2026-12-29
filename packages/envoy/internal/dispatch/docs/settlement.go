@@ -121,7 +121,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		s.unlockState(room, state)
 	}()
 	settle.state = state
-	if step, outcome := settle.take(parent, mayLoad); step != settleOn {
+	if step, outcome := settle.take(mayLoad); step != settleOn {
 		return outcome
 	}
 	if step, outcome := settle.run(); step != settleCopyLockBusy {
@@ -186,7 +186,7 @@ func (st *settlement) run() (settleStep, settleOutcome) {
 		return settleDone, st.stoppedShort(err)
 	}
 	ctx = withOwnerVerified(ctx)
-	if step, outcome := st.readLocked(ctx, st.parent); step != settleOn {
+	if step, outcome := st.readLocked(ctx); step != settleOn {
 		return step, outcome
 	}
 	ctx = withRoomHeld(ctx)
@@ -215,7 +215,7 @@ func lockSettlementFence(ctx context.Context, tx pgx.Tx, artifactID string) erro
 	})
 }
 
-func (st *settlement) take(parent context.Context, mayLoad bool) (settleStep, settleOutcome) {
+func (st *settlement) take(mayLoad bool) (settleStep, settleOutcome) {
 	s, room, state := st.service, st.room, st.state
 	shuttingDown := s.shuttingDown(room)
 	if shuttingDown && !mayLoad && s.srv.GetDoc(room) == nil {
@@ -225,7 +225,7 @@ func (st *settlement) take(parent context.Context, mayLoad bool) (settleStep, se
 		state.mu.Lock()
 		state.settleWarming = true
 		s.unlockState(room, state)
-		warmCtx := withOwnerVerified(parent)
+		warmCtx := withOwnerVerified(st.parent)
 		if shuttingDown {
 			warmCtx = withShutdownLoad(warmCtx)
 		}

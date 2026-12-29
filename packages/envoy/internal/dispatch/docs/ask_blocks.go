@@ -556,7 +556,7 @@ func (s *Service) reconcileAskBlocks(
 	}
 	gone := goneAsks(rows, blocks, invalidBlocks)
 	retracted := retractedAsks(gone, issueClosed)
-	owed := documentAsks{artifactID: artifactID, owner: owner, asks: slices.Concat(retracted, restoringAsks(rows, restoring))}
+	owed := documentAsks{artifactID: artifactID, owner: owner, asks: slices.Concat(retracted, restoringAsks(restoring))}
 	if owed.locksProjectCopies() {
 		if err := lockProjectCopies(ctx, tx, owner); err != nil {
 			return settlementReconciliation{}, err

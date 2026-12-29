@@ -361,7 +361,16 @@ func LockDeferredIndexBuild() Take {
 // LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
 // write does before it reads the head's row.
 func LockPullRequestLinkRead(repo string, number int) Take {
-	return take(&PullRequestLinkRead, Exclusive, Transaction, repo+"#"+strconv.Itoa(number), repo, number)
+	return take(&PullRequestLinkRead, Exclusive, Transaction, linkReadIdentity(repo, int64(number)), repo, number)
+}
+
+func linkReadIdentity(repo string, number int64) string {
+	return strings.ToLower(repo) + "#" + strconv.FormatInt(number, 10)
+}
+
+func distinctKeys(keys []string) []string {
+	slices.Sort(keys)
+	return slices.Compact(keys)
 }
 
 // LockPullRequestLinkReads takes the link-read locks of numbers of repo in one statement, each key
@@ -371,8 +380,9 @@ func LockPullRequestLinkReads(repo string, numbers []int64) Take {
 	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[1], args: []any{repo, numbers}}
 	t.keys = make([]string, 0, len(numbers))
 	for _, number := range numbers {
-		t.keys = append(t.keys, repo+"#"+strconv.FormatInt(number, 10))
+		t.keys = append(t.keys, linkReadIdentity(repo, number))
 	}
+	t.keys = distinctKeys(t.keys)
 	return t
 }
 
@@ -383,8 +393,9 @@ func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
 	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[2], args: []any{repos, numbers}}
 	t.keys = make([]string, 0, len(numbers))
 	for i, number := range numbers {
-		t.keys = append(t.keys, repos[i]+"#"+strconv.Itoa(number))
+		t.keys = append(t.keys, linkReadIdentity(repos[i], int64(number)))
 	}
+	t.keys = distinctKeys(t.keys)
 	return t
 }
 
@@ -404,8 +415,7 @@ func LockRepositoryHeadWrites(repos []string) Take {
 	for _, repo := range repos {
 		t.keys = append(t.keys, strings.ToLower(repo))
 	}
-	slices.Sort(t.keys)
-	t.keys = slices.Compact(t.keys)
+	t.keys = distinctKeys(t.keys)
 	return t
 }
 
@@ -500,7 +510,7 @@ func LockMergeBotStagingStart(repo string) Take {
 
 // LockCIMergedHead takes the lock of the CI runs kept of repo's merged head at sha.
 func LockCIMergedHead(repo, sha string) Take {
-	return take(&CIMergedHead, Exclusive, Transaction, repo+":"+sha, repo, sha)
+	return take(&CIMergedHead, Exclusive, Transaction, strings.ToLower(repo)+":"+sha, repo, sha)
 }
 
 // LockSessionMoves takes the lock of the moves of session, a session id.
