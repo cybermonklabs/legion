@@ -19,7 +19,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"but leaves the stored pair for a later upgrade.",
 		Handler:  s.getNewIssueSettings,
 		Resource: "new-issue", Kind: kindSingleton,
-		Shape:    routeShape{Status: http.StatusOK, Response: newIssueSettings{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal},
+		Shape:       routeShape{Status: http.StatusOK, Response: newIssueSettings{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

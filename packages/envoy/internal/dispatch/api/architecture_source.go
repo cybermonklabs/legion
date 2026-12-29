@@ -188,6 +188,20 @@ func sourceAccessError(err error) error {
 	return err
 }
 
+func githubAccessWords(err error) string {
+	switch {
+	case errors.Is(err, githubapp.ErrNoAppKey):
+		return "the app has no private key configured"
+	case errors.Is(err, githubapp.ErrNoInstallation):
+		return "the GitHub App is not installed"
+	case errors.Is(err, githubapp.ErrNoContentsRead):
+		return "the installation lacks Contents: read"
+	case errors.Is(err, githubapp.ErrNoBranch):
+		return "the branch does not exist"
+	}
+	return ""
+}
+
 func (s *server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request) {
 	var input actorInput
 	if !s.decodeOptionalJSON(w, r, &input) {

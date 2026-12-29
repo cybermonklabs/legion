@@ -37,5 +37,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, searchCoverageTimedOutRefusal,
 			searchCoverageFoldBehindRefusal,
 			{Condition: apicode.SearchCoverageOutOfReach, Code: apicode.NotFound}},
+		RefusalForm: RefusalProblem,
 	}
 })

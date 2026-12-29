@@ -19,7 +19,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"with no broker. Needs the person scope.",
 		Handler:  s.getCredentialCapabilities,
 		Resource: "credential-broker", Kind: kindSingleton,
-		Shape:    routeShape{Status: http.StatusOK, Response: credentialCapabilities{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal},
+		Shape:       routeShape{Status: http.StatusOK, Response: credentialCapabilities{}},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

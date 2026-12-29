@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -25,8 +27,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the same rows under rows, and a 404 where this lists none for another login.",
 		Handler:  s.listPersonNodesV2,
 		Resource: "nodes", Kind: kindCollection, CrossProject: true,
-		Query:    personNodesV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[personNode]{}},
-		Refusals: listRefusals(queryProjectMalformedRefusal),
+		Query:       personNodesV2Query{},
+		Shape:       routeShape{Status: http.StatusOK, Response: page[personNode]{}},
+		Refusals:    listRefusals(queryProjectMalformedRefusal, apicode.Refusal{Condition: apicode.PersonUnnamed, Code: apicode.InvalidQuery}),
+		RefusalForm: RefusalProblem,
 	}
 })

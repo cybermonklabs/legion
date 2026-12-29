@@ -53,7 +53,7 @@ func (s *server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Reque
 func plainRewriteBody(r *http.Request) error {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes))
 	if err != nil {
-		return errorf(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one cannot be read: %v", err)
+		return errorf(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one could not be read")
 	}
 	if body = bytes.TrimSpace(body); len(body) == 0 {
 		return nil

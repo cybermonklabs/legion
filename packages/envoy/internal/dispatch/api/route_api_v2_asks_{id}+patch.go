@@ -30,7 +30,7 @@ var routePatchAsksId = declareRow(func(s *server) routeRow {
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
 		WritesContent: true,
 		IDs:           v2AskIDs(),
-		Refusals: documentRefusals(
+		Refusals: documentWriteRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, assigneeNotSignedInRefusal, valuePastBoundRefusal,
 			issueClosedRefusal, documentDeletedRefusal, askBlockMissingRefusal, documentPastSizeBoundRefusal, askInvalidRefusal,
 			earlierPageRefusedRefusal, deletedSinceReadRefusal,
@@ -40,5 +40,6 @@ var routePatchAsksId = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.PersonPodDecision, Code: apicode.PersonPodToken},
 		),
 		DecisionBlockExempt: askEditExemption,
+		RefusalForm:         RefusalProblem,
 	}
 })

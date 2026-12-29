@@ -24,5 +24,6 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs:         v2AskIDs(),
 		Authorities: []authorityRule{askMarkAuthority},
 		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, askMissingRefusal, actingSessionMismatchRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })

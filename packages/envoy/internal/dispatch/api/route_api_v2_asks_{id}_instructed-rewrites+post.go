@@ -14,6 +14,8 @@ type askRewriteInput struct {
 
 var rewriteInstructionsRefusal = apicode.Refusal{Condition: apicode.RewriteInstructionsOverBound, Code: apicode.RewriteInstructionsTooLong}
 
+var instructedRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteInstructionsBodyInvalid, Code: apicode.InvalidJSON}
+
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Caller: callerRule{Kind: callerPerson},
@@ -47,6 +49,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, documentDeletedRefusal, rewriteInstructionsRefusal,
+			instructedRewriteBodyRefusal, rewriteAskIDRefusal,
+			{Condition: apicode.RewrittenAskMissing, Code: apicode.NotFound},
 		},
+		RefusalForm: RefusalProblem,
 	}
 })

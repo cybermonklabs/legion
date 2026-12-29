@@ -62,6 +62,19 @@ func documentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 var (
+	retiredDocumentWrittenRefusal  = apicode.Refusal{Condition: apicode.RetiredDocumentWritten, Code: apicode.DocumentRetired}
+	retiredDecisionsWrittenRefusal = apicode.Refusal{Condition: apicode.RetiredDecisionsDocumentWritten, Code: apicode.DecisionsAreNodes}
+)
+
+func retiredWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(more, retiredDocumentWrittenRefusal, retiredDecisionsWrittenRefusal)
+}
+
+func documentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return documentRefusals(retiredWriteRefusals(more...)...)
+}
+
+var (
 	markdownRefusedRefusal       = apicode.Refusal{Condition: apicode.MarkdownRefused, Code: apicode.InvalidMarkdown}
 	askBlockRefusedRefusal       = apicode.Refusal{Condition: apicode.AskBlockRefused, Code: apicode.InvalidAskBlock}
 	ciCheckRuleBrokenRefusal     = apicode.Refusal{Condition: apicode.CICheckRuleBroken, Code: apicode.InvalidCICheck}

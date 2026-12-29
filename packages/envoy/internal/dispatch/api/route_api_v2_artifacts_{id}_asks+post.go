@@ -30,5 +30,6 @@ var routePostArtifactsIdAsks = declareRow(func(s *server) routeRow {
 		Refusals: askOpenRefusals(projectDocumentRefusals()...),
 
 		DecisionBlockExempt: askExemption,
+		RefusalForm:         RefusalProblem,
 	}
 })

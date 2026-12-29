@@ -22,7 +22,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusNoContent},
 		Scope: scopeProject, ProjectOf: projectPathArtifact, SessionPath: "session_id",
-		IDs:      v2DocumentIDs(),
-		Refusals: unsubscribeRefusals(projectDocumentRefusals(undeclaredKeyRefusal, unsubscribeOfAnotherSessionRefusal, documentDeletedRefusal)...),
+		IDs:         v2DocumentIDs(),
+		Refusals:    unsubscribeRefusals(projectDocumentRefusals(undeclaredKeyRefusal, unsubscribeOfAnotherSessionRefusal, documentDeletedRefusal)...),
+		RefusalForm: RefusalProblem,
 	}
 })

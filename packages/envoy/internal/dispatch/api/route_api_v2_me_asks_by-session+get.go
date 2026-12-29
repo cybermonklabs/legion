@@ -27,6 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 				"and most reads find them as they were: a read that names the tag of the counts it holds is answered " +
 				"304 with no body.",
 		},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal},
+		RefusalForm: RefusalProblem,
 	}
 })
