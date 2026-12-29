@@ -267,15 +267,18 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		_, err = r.js.Publish("$KV."+native.MarksBucket+"."+completeKey(t), []byte(`{"store":7}`))
 		require.NoError(t, err)
 		require.Contains(t, counted(), `writer="counting"} 5`)
-		for i, from := range []markstore.Position{{}, {Store: "identity-a", Number: 1}} {
-			news, err := counting.Since(ctx, from)
+		for _, from := range []struct {
+			position markstore.Position
+			counted  int
+		}{{markstore.Position{}, 6}, {markstore.Position{Store: "identity-a", Number: 1}, 8}} {
+			news, err := counting.Since(ctx, from.position)
 			require.NoError(t, err)
 			require.True(t, news.IsWhole)
-			require.Contains(t, string(registry.Text("envoy_unreadable_subject_total")), fmt.Sprintf(`writer="counting"} %d`, 6+i), "one count for each call")
+			require.Contains(t, string(registry.Text("envoy_unreadable_subject_total")), fmt.Sprintf(`writer="counting"} %d`, from.counted), "one count for each read: the second call reads the new marks, then all")
 		}
 		_, err = counting.MarksOf(ctx, owner)
 		require.NoError(t, err)
-		require.Contains(t, string(registry.Text("envoy_unreadable_subject_total")), `writer="counting"} 8`)
+		require.Contains(t, string(registry.Text("envoy_unreadable_subject_total")), `writer="counting"} 9`)
 		_, err = r.store.End(ctx, r.read(t, "ses_a"), native.MarkEndOperator, time.Now())
 		require.NoError(t, err)
 		standing, mark := r.standing(t, "ses_a")
@@ -328,7 +331,8 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 			}
 			return []byte(`{"last_by_subj":"$KV.` + native.MarksBucket + `.nothing"}`), nil
 		})
-		behind := over(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)))
+		relayed := testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1))
+		behind := over(t, relayed)
 		ctx := testwait.Context(t)
 		empty, err := behind.Read(ctx, owner, "ses_a")
 		require.NoError(t, err)
@@ -357,11 +361,11 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 			news, err := behind.Since(ctx, from)
 			require.NoError(t, err)
 			require.True(t, news.IsWhole)
-			unknown := map[string]bool{}
+			judged := map[string]marks.Standing{}
 			for _, entry := range news.Entries {
-				unknown[entry.Session] = entry.IsUnreadable
+				judged[entry.Session], _ = entry.Judge()
 			}
-			require.Equal(t, map[string]bool{"ses_a": true, "ses_b": false, "ses_c": false}, unknown, "from %+v", from)
+			require.Equal(t, map[string]marks.Standing{"ses_a": marks.Unknown, "ses_b": marks.Stands, "ses_c": marks.Stands}, judged, "from %+v", from)
 		}
 
 		beside, err := behind.Read(ctx, owner, "ses_b")
@@ -389,7 +393,41 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		standing, _ = r.standing(t, "ses_a")
 		require.Equal(t, marks.Unknown, standing)
 		require.Zero(t, r.read(t, "ses_a").Mark)
+
+		require.NoError(t, relayed.ForceReconnect())
+		testwait.Eventually(t, "the connection is back", func() bool { return relayed.Stats().Reconnects > 0 && relayed.IsConnected() })
+		_, err = behind.Set(ctx, hidden, standsAs(second))
+		require.ErrorIs(t, err, markstore.ErrReconnected, "a reading of a connection that is gone says nothing")
 	})
+	t.Run("a reading that fails has counted the mark that it could not decode", func(t *testing.T) {
+		r.make(t, "identity-a", 0)
+		key, err := native.MarkKey(owner, "ses_a")
+		require.NoError(t, err)
+		_, err = r.js.Publish("$KV."+native.MarksBucket+"."+key, []byte(`{"state":"later"}`))
+		require.NoError(t, err)
+		r.set(t, "ses_b", first)
+		relay := testnats.StartPublishRewriteRelayOn(t, cluster.URLs()[0], "$JS.API.STREAM.MSG.GET."+stream, func(data []byte) ([]byte, error) {
+			var request struct {
+				Seq uint64 `json:"seq"`
+			}
+			if err := json.Unmarshal(data, &request); err != nil || request.Seq < 2 {
+				return data, err
+			}
+			return []byte(`{"seq":"none"}`), nil
+		})
+		registry := &metrics.Registry{}
+		counting, err := markstore.New(testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)), "counting", bus.RegisterUnreadableSubjects(registry))
+		require.NoError(t, err)
+		ctx := testwait.Context(t)
+		var outage *markstore.Outage
+		_, err = counting.Since(ctx, markstore.Position{})
+		require.ErrorAs(t, err, &outage)
+		require.Contains(t, string(registry.Text("envoy_unreadable_subject_total")), `writer="counting"} 1`)
+		_, err = counting.MarksOf(ctx, owner)
+		require.ErrorAs(t, err, &outage)
+		require.Contains(t, string(registry.Text("envoy_unreadable_subject_total")), `writer="counting"} 2`)
+	})
+
 	t.Run("a first write while the store is gone is no refusal", func(t *testing.T) {
 		r.make(t, "identity-a", 0)
 		empty := r.read(t, "ses_a")
