@@ -1,0 +1,60 @@
+{
+  "properties": {
+    "approval": {
+      "$ref": "#/components/schemas/InboxApprovalKey"
+    },
+    "artifact_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "artifact_slug": {
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "edited_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "approval",
+        "question"
+      ],
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "issue_key",
+    "artifact_id",
+    "project",
+    "kind",
+    "created_at",
+    "edited_at",
+    "revision"
+  ],
+  "type": "object"
+}

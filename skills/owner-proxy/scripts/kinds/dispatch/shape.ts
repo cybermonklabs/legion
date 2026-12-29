@@ -39,7 +39,7 @@ function approvalRevision(approval: Record<string, unknown> | undefined, keys: u
     keys.push(...documentKeys(document));
     return { artifact_id: artifactId, version };
   });
-  return revision.sort((a, b) => a.artifact_id.localeCompare(b.artifact_id));
+  return { documents: revision.sort((a, b) => a.artifact_id.localeCompare(b.artifact_id)) };
 }
 
 export function askItem(value: unknown, kind: WireKind): SourceItem {

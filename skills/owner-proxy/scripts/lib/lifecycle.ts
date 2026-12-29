@@ -31,9 +31,7 @@ function stopLedger(ledger: Ledger) {
   };
 }
 
-async function projectRepositories(config: ProxyConfig): Promise<Record<string, string>> {
-  if (!config.credentials.github || !Object.values(config.projects).some(({ kinds }) =>
-    kinds?.code_owner_reviews !== undefined || kinds?.deployments !== undefined)) return {};
+export async function readProjectRepositories(): Promise<Record<string, string>> {
   const result = await captureCommand(["dispatch", "api", "--path", "/api/v1/projects"], { timeoutMs: TIMEOUT_MS });
   if (result.code !== 0) throw new Error(`Could not read project repositories: ${result.stderr.trim()}`);
   const rows: unknown = JSON.parse(result.stdout);
@@ -41,7 +39,7 @@ async function projectRepositories(config: ProxyConfig): Promise<Record<string, 
   return Object.fromEntries(rows.flatMap((row: unknown) => {
     const key = field(row, "key");
     const repo = field(row, "default_repo");
-    return typeof key === "string" && typeof repo === "string" && Object.hasOwn(config.projects, key) ? [[key, repo]] : [];
+    return typeof key === "string" && typeof repo === "string" ? [[key, repo]] : [];
   }));
 }
 
@@ -58,7 +56,9 @@ export async function runStart(args: string[], configPath?: string) {
     await runStartHooks(config);
     return { started: current.start.id, role, grants: current.start.grants };
   }
-  const repos = await projectRepositories(config);
+  const needsProjectRepositories = config.credentials.github && Object.values(config.projects).some(({ kinds }) =>
+    kinds?.code_owner_reviews !== undefined || kinds?.deployments !== undefined);
+  const repos = needsProjectRepositories ? await readProjectRepositories() : {};
   const grants = await requestGrants(config, (kind, project) => effectiveMode(config, records, kind, project),
     (command) => captureCommand(command, { timeoutMs: TIMEOUT_MS }), repos);
   const { owner, report_to, report_project } = config;

@@ -5,6 +5,7 @@ import {
   readDispatchEventIndex,
 } from "../../../skills/owner-proxy/scripts/kinds/dispatch/source.ts";
 import type { SourceScope } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
+import { readWork } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
 
 const createdAt = "2026-12-29T09:58:00Z";
 const askId = "843b4aec-2804-42a5-9459-c60603000001";
@@ -80,8 +81,15 @@ test("the waiting and full approval reads scope the Inbox and agree on a sorted 
         project: "LIVE",
         arrived: createdAt,
         keys: expect.arrayContaining(["LIVE", "LIVE-3", ...documentKeys]),
-        revision: [{ artifact_id: plan, version: 2 }, { artifact_id: spec, version: 4 }],
+        revision: { documents: [{ artifact_id: plan, version: 2 }, { artifact_id: spec, version: 4 }] },
       }],
+    });
+    if (!result.ok) throw new Error(result.error);
+    const work = readWork({
+      ...result.items[0], kind: "approvals", entry_id: "found-entry", free_at: null, mode: "shadow",
+    });
+    expect(work.revision).toEqual({
+      documents: [{ artifact_id: plan, version: 2 }, { artifact_id: spec, version: 4 }],
     });
   }
   expect(requests).toEqual([keyedApproval, fullApproval]);
