@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Receipt, Selection } from "../../../../shared/contract";
 import type { SessionSkills, SkillRead } from "../../../../shared/skills";
@@ -89,7 +89,9 @@ function renderInspector(
   pages: Transcript[] = [{ receipt, entries: { rows: [], next: null } }],
   markerPages?: Markers[]
 ) {
-  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+  });
   if (target.kind === "session")
     client.setQueryData(transcriptPages(target, selection, receipt).queryKey, {
       pages,
@@ -102,7 +104,11 @@ function renderInspector(
     });
   if (markerPages)
     client.setQueryData(
-      ["/api/timeline/markers", selection, { issue: issue.key, generation: receipt.generation }],
+      [
+        "/api/timeline/markers",
+        selection,
+        { issue: issue.key, generation: receipt.generation, visibilityRevision: "1" },
+      ],
       { pages: markerPages, pageParams: [null, { cursor: "next", generation: receipt.generation }] }
     );
   render(
@@ -123,51 +129,181 @@ function renderInspector(
   return within(document.body);
 }
 
-test("the Events tab withholds earlier cached markers when a later page reports lost visibility", () => {
+test("the Events tab withholds earlier cached markers when a later page reports lost visibility", async () => {
   const held = "Activity cannot prove visibility for the saved marks.";
-  const page = renderInspector(
-    { kind: "group", group: { kind: "issue", key: issue.key, row: issue } },
-    () => undefined,
-    undefined,
-    [
-      {
+  const checkedAgain = "The reread still cannot prove visibility for the saved marks.";
+  const heldPage = (detail: string): Markers => ({
+    receipt: {
+      ...receipt,
+      coverage: [
+        {
+          source: "issue timeline visibility",
+          host: null,
+          through: null,
+          state: "unknown",
+          code: "visibility_proof_lost",
+          detail,
+        },
+      ],
+    },
+    markers: { rows: [], next: null },
+  });
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(String(input), "http://activity.test/");
+    expect(url.pathname).toBe("/api/timeline/markers");
+    expect(url.searchParams.get("generation")).toBe(receipt.generation);
+    expect(url.searchParams.has("cursor")).toBe(false);
+    return Response.json(heldPage(checkedAgain));
+  });
+  try {
+    const page = renderInspector(
+      { kind: "group", group: { kind: "issue", key: issue.key, row: issue } },
+      () => undefined,
+      undefined,
+      [
+        {
+          receipt,
+          markers: {
+            rows: [
+              {
+                id: "stage-native",
+                at: "2025-01-01T02:00:00.000Z",
+                kind: "stage.review",
+                label: "Saved review",
+                href: null,
+              },
+            ],
+            next: "next",
+          },
+        },
+        heldPage(held),
+      ]
+    );
+    fireEvent.click(page.getByRole("tab", { name: "Events" }));
+    const events = within(page.getByRole("tabpanel", { name: "Events" }));
+    expect(events.queryByText("Saved review") !== null).toBe(false);
+    expect(events.queryByText("No events were recorded in this window.") !== null).toBe(false);
+    expect(events.getByText(held)).toBeDefined();
+    await events.findByText(checkedAgain);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
+
+const drawerMark = {
+  id: "stage-demo",
+  at: "2025-01-01T02:00:00.000Z",
+  kind: "stage.review",
+  label: "Current project stage",
+  href: null,
+};
+const formerMark = {
+  id: "pull-example/former-7-opened",
+  at: "2025-01-01T03:00:00.000Z",
+  kind: "pull.opened",
+  label: "Former project pull",
+  href: "https://github.com/example/former/pull/7",
+};
+const drawerTarget = {
+  kind: "group",
+  group: { kind: "issue", key: issue.key, row: issue },
+} as const satisfies Target;
+
+test.each(["stale_generation", "invalid_cursor"] as const)(
+  "the Events tab responds to a refused marker page with %s",
+  async (code) => {
+    const cursors: (string | null)[] = [];
+    const next = "fixture-page-two";
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(String(input), "http://activity.test/");
+      expect(url.pathname).toBe("/api/timeline/markers");
+      const cursor = url.searchParams.get("cursor");
+      cursors.push(cursor);
+      if (cursors.length === 2) {
+        return Response.json(
+          { error: { code, message: "The requested page could not be served." } },
+          { status: code === "stale_generation" ? 409 : 400 }
+        );
+      }
+      return Response.json({
         receipt,
-        markers: {
-          rows: [
-            {
-              id: "stage-native",
-              at: "2025-01-01T02:00:00.000Z",
-              kind: "stage.review",
-              label: "Saved review",
-              href: null,
-            },
-          ],
-          next: "next",
-        },
-      },
+        markers: cursor ? { rows: [formerMark], next: null } : { rows: [drawerMark], next },
+      });
+    });
+    try {
+      const page = renderInspector(drawerTarget, () => undefined);
+      fireEvent.click(page.getByRole("tab", { name: "Events" }));
+      const events = within(page.getByRole("tabpanel", { name: "Events" }));
+      await events.findByText(drawerMark.label);
+      fireEvent.click(events.getByRole("button", { name: "Load more events" }));
+
+      if (code === "stale_generation") {
+        await events.findByRole("button", { name: "Reload timeline" });
+        expect(events.queryByText(drawerMark.label) === null).toBe(true);
+        expect(cursors).toEqual([null, next]);
+      } else {
+        const retry = await events.findByRole("button", { name: "Retry" });
+        expect(events.getByText(drawerMark.label)).toBeDefined();
+        fireEvent.click(retry);
+        await events.findByText(formerMark.label);
+        expect(events.getAllByText(drawerMark.label)).toHaveLength(1);
+        expect(events.getAllByText(formerMark.label)).toHaveLength(1);
+        expect(cursors).toEqual([null, next, next]);
+      }
+    } finally {
+      fetchMock.mockRestore();
+    }
+  }
+);
+
+test("the Events tab rereads a surviving marker after a same-generation visibility loss", async () => {
+  const cursors: (string | null)[] = [];
+  const next = "fixture-page-two";
+  const withdrawn = "Visibility for one source was withdrawn.";
+  const heldReceipt: Receipt = {
+    ...receipt,
+    coverage: [
+      ...receipt.coverage,
       {
-        receipt: {
-          ...receipt,
-          coverage: [
-            {
-              source: "issue timeline visibility",
-              host: null,
-              through: null,
-              state: "unknown",
-              code: "visibility_proof_lost",
-              detail: held,
-            },
-          ],
-        },
-        markers: { rows: [], next: null },
+        source: "issue timeline visibility",
+        host: null,
+        through: null,
+        state: "unknown",
+        code: "visibility_proof_lost",
+        detail: withdrawn,
       },
-    ]
-  );
-  fireEvent.click(page.getByRole("tab", { name: "Events" }));
-  const events = within(page.getByRole("tabpanel", { name: "Events" }));
-  expect(events.queryByText("Saved review") !== null).toBe(false);
-  expect(events.queryByText("No events were recorded in this window.") !== null).toBe(false);
-  expect(events.getByText(held)).toBeDefined();
+    ],
+  };
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(String(input), "http://activity.test/");
+    expect(url.searchParams.get("generation")).toBe(receipt.generation);
+    const cursor = url.searchParams.get("cursor");
+    cursors.push(cursor);
+    if (cursors.length === 1) {
+      return Response.json({
+        receipt,
+        markers: { rows: [drawerMark, formerMark], next },
+      });
+    }
+    return Response.json({
+      receipt: heldReceipt,
+      markers: { rows: cursor ? [] : [drawerMark], next: null },
+    });
+  });
+  try {
+    const page = renderInspector(drawerTarget, () => undefined);
+    fireEvent.click(page.getByRole("tab", { name: "Events" }));
+    const events = within(page.getByRole("tabpanel", { name: "Events" }));
+    await events.findByRole("link", { name: formerMark.label });
+    fireEvent.click(events.getByRole("button", { name: "Load more events" }));
+    await events.findByText(withdrawn);
+    expect(events.queryByRole("link", { name: formerMark.label }) === null).toBe(true);
+    await events.findByText(drawerMark.label);
+    expect(cursors).toEqual([null, next, null]);
+  } finally {
+    fetchMock.mockRestore();
+  }
 });
 
 // Fails if the inspector asks with the generation-cut receipt window, or sends the question itself.

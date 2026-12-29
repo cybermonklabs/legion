@@ -57,6 +57,7 @@ import {
   admit,
   admitSessions,
   type ExploreTable,
+  type IssueEventsProof,
   ReaderError,
   type ReadRequest,
   type ReadResult,
@@ -155,7 +156,7 @@ export type QueryRun = {
   signal: AbortSignal;
   onReading: () => void;
   onPlanRefusal?: (reason: string) => void;
-  onIssueEventsRead?: (lastHold: string | null) => void;
+  onIssueEventsRead?: (proof: IssueEventsProof) => void;
 };
 
 type Reader = (model: ReadModel, request: ReadRequest) => ReadResult;
@@ -786,8 +787,7 @@ export function createQuery({
           },
         }).explore;
         if (!explored) throw new Error("The exploratory read returned no result.");
-        if (explored.issueEventsHold !== undefined)
-          run.onIssueEventsRead?.(explored.issueEventsHold);
+        if (explored.issueEventsProof) run.onIssueEventsRead?.(explored.issueEventsProof);
       } catch (cause) {
         // A publish during the model call or the pull request read replaces the snapshot that
         // the copy must come from; read the new one once instead of failing the question.

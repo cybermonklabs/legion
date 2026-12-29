@@ -57,7 +57,13 @@ const issueParameters = [
   },
   generationParameter,
 ];
-const markerParameters = [...issueParameters, hostParameter, sessionParameter, cursorParameter];
+const markerParameters = [
+  ...issueParameters,
+  hostParameter,
+  sessionParameter,
+  cursorParameter,
+  { name: "visibilityRevision", description: "Use 1 to include the marker visibility revision." },
+];
 const sessionParameters: Parameter[] = [
   ...issueParameters,
   { ...hostParameter, required: true },
@@ -524,6 +530,7 @@ export function routes({
         const issue = param(context.url, "issue", issueKeySchema, true);
         const host = param(context.url, "host", identifier);
         const session = param(context.url, "session", identifier);
+        const includeVisibility = param(context.url, "visibilityRevision", z.literal("1")) === "1";
         if ((host === undefined) !== (session === undefined))
           throw new HttpError(400, "invalid_session", "Supply host and session together.");
         return withPage(
@@ -532,11 +539,12 @@ export function routes({
           timePosition,
           host === undefined || session === undefined ? [issue] : [issue, host, session],
           (page) => {
-            const read = new TimelineRead(model, page.read);
+            const read = new TimelineRead(model, page.read, issue);
             read.checkIssue(issue);
             if (host !== undefined && session !== undefined)
               read.checkSession(issue, host, session);
             return {
+              ...(includeVisibility && { visibilityRevision: read.visibilityRevision }),
               receipt: read.coverage(
                 host === undefined || session === undefined
                   ? { issue }

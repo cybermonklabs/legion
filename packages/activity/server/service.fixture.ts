@@ -118,8 +118,24 @@ const probe: SurfaceModule = {
       }),
       defineRoute({
         path: "/api/probe/main",
-        schema: z.strictObject({ pid: z.int(), dependencies: z.array(z.string()) }),
-        handle: () => ({ pid: process.pid, dependencies: Object.keys(deps).sort() }),
+        parameters: [{ name: "project", required: true, description: "Project to check." }],
+        schema: z.strictObject({
+          pid: z.int(),
+          originConfigured: z.boolean(),
+          canLaunchChild: z.boolean(),
+          extraDependencies: z.array(z.string()),
+          held: z.boolean(),
+        }),
+        handle({ url }) {
+          const { dispatchOrigin, spawnSurface, issueTimelineVisibility, ...extra } = deps;
+          return {
+            pid: process.pid,
+            originConfigured: Object.hasOwn(deps, "dispatchOrigin") && dispatchOrigin === undefined,
+            canLaunchChild: typeof spawnSurface === "function",
+            extraDependencies: Object.keys(extra),
+            held: issueTimelineVisibility([url.searchParams.get("project") ?? ""]).held,
+          };
+        },
       }),
     ];
   },

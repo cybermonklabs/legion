@@ -4,6 +4,7 @@ import type { AskResult } from "../../../shared/ask";
 import { issueKeySchema, type Receipt, selectionParams } from "../../../shared/contract";
 import { type TimeParts, type WorkStateDuration, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
+import { issueTimelineMarkerTable } from "../../model/issue-timeline";
 import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "../../model/session-spans";
 import { readWork, type Work, workHourRows } from "../../model/work-sums";
 import { experimentScopeSql, iso, readHostCoverage, type SelectionRead } from "../../selection";
@@ -769,8 +770,12 @@ WHERE a.at >= $from AND a.at < $to AND a.at >= p.from_at AND a.at < p.to_at`
     {
       name: "issue_events",
       sql: `${cte}\nSELECT k.issue_key, k.id, ${isoTime("k.at")} AS at, k.kind, k.label, k.href, k.host, k.session_id
-FROM visible_markers k JOIN selected USING (issue_key) WHERE k.at >= $from AND k.at < $to`,
+FROM ${issueTimelineMarkerTable(db)} k JOIN selected USING (issue_key) WHERE k.at >= $from AND k.at < $to`,
       params,
+      issueScope: {
+        cte,
+        ...(scope.kind === "project" && { project: scope.project }),
+      },
     },
   ];
   return { tables, unavailable };

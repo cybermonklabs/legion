@@ -306,6 +306,7 @@ export const sessionsSchema = z.strictObject({
 });
 export const markersSchema = z.strictObject({
   receipt: receiptSchema,
+  visibilityRevision: z.string().optional(),
   markers: pageSchema(markerSchema),
 });
 export const transcriptSchema = z.strictObject({

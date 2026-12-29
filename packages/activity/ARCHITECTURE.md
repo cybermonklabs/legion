@@ -41,7 +41,7 @@ A worker handler keeps no in-memory state that another request needs, because ea
 It may write to a database that its surface owns, not to the read model, with a busy timeout, because other workers can hold the write lock.
 A deadline kill rolls back the worker's open write transaction.
 A surface's `mainRoutes` handlers run in the main process and may keep state between requests, such as a job.
-They get no read model, sources or store. The service gives them one read-only lookup of the latest issue visibility withdrawal.
+Their data access is a read-only lookup of issue visibility withdrawal metadata by project.
 A main route starts its surface's child process with `spawnSurface` to read or to work longer than a request, and the service kills its children when it stops.
 One writer publishes the core generation and the surface writes it keeps in one transaction.
 The writer runs in a child process because a synchronous SQLite publish can block the HTTP event loop.
@@ -55,7 +55,13 @@ Read workers, surface children and the writer wait up to 5 s for a SQLite lock. 
 When the last connection closes, SQLite removes the WAL index, and the next connection to open the file rebuilds it; read workers that start together wait for that one instead of failing with `SQLITE_BUSY_RECOVERY`.
 A failed refresh leaves the last complete generation available and records the refresh error separately.
 That rule holds for the core's own reads.
-If the writer observes that the source withdrew project or repository visibility, Timeline withholds saved stage visits and pull openings and reports unknown coverage. The last certified checkpoint stays available for recovery.
+When a source withdraws visibility proof, the writer records a withdrawal for each affected project separately from the publication.
+Timeline withholds saved stage visits and pull openings from those projects and reports unknown coverage for the affected issue or scope.
+For an issue that moved projects, the reader checks both its saved project and the project that supplied each certified mark.
+The last certified checkpoint stays available for recovery.
+The writer clears a project's hold when a successful refresh rebuilds or certifies its event history.
+Before replacing a generation with an active legacy hold, the writer records a hold for each project in that generation.
+A certified publication that excludes a held project lets readers use the remaining evidence while retaining the withdrawal identifier for saved answers.
 A missing or stale receipt leaves the saved generation readable when the source has given no evidence of a visibility withdrawal.
 The observation cut includes loads committed before it.
 Each refresh samples the readable backing tables' replication status before reading source rows, and accepts answers only from the backend that answered the checks.
@@ -331,7 +337,7 @@ A session's inspector starts reading the first transcript page when it opens, an
 
 5. Export `mainRoutes(deps)` from the server surface entry for routes that keep state between requests, such as a job.
    The service builds them once, in its main process, and calls `routes(deps)` only in read workers.
-   `deps` holds `dispatchOrigin` and `spawnSurface`, and no read model, sources or store.
+   `deps` holds `dispatchOrigin`, `spawnSurface` and the project visibility metadata lookup.
 
 6. Export `surfaceProcess` (`{ name, run(deps, channel) }`) from the server surface entry for a main route's reads and for work that outlives a request.
    A main route starts it with `deps.spawnSurface(name, receive)`, which returns a `SurfaceChild`.
@@ -371,7 +377,9 @@ Ask runs each question as a job.
 `POST /api/ask` refuses a period or an all-projects request with 409, starts one Ask `surfaceProcess` per question, and answers at once.
 The child checks project, issue and session names against the snapshot before any model call, then plans, reads and answers.
 Each of its read model reads uses one generation in one transaction, and a newer generation restarts that read once.
-When a question copies issue events, the child reads the last visibility withdrawal in the same transaction. The main process checks that value before it returns or reuses the saved answer. If the value changed, the job reports `source_unavailable` even after a new generation is published.
+When a question copies issue events, the child records the projects and their withdrawal identifiers in the same transaction.
+The main process checks that metadata before returning or reusing the saved answer.
+If a project is held or its withdrawal identifier changed, the request reports 503 `source_unavailable` and the saved job stays complete.
 The name checks and the answer's reads are separate reads, so a publish between them can change the generation the answer reports.
 Model-written SQL runs in the child on an in-memory copy of the tables that SQLite's plan for it opens.
 `admit` in `server/surfaces/ask/read.ts` accepts it only when it compiles as a subquery and its plan uses only read opcodes; `readModel` admits it again before it runs.

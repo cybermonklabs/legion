@@ -3,7 +3,7 @@ import type { Coverage } from "../../../shared/contract";
 import type { TimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
-import { latestIssueTimelineHold } from "../../model/issue-timeline";
+import { issueTimelineProjects, issueTimelineVisibility } from "../../model/issue-timeline";
 
 export type Value = string | number | null;
 export type ReadStatement = {
@@ -12,7 +12,13 @@ export type ReadStatement = {
   params: Record<string, Value>;
   limit: number;
 };
-export type ExploreTable = { name: string; sql: string; params: Record<string, Value> };
+export type ExploreTable = {
+  name: string;
+  sql: string;
+  params: Record<string, Value>;
+  issueScope?: { cte: string; project?: string };
+};
+export type IssueEventsProof = { projects: string[]; revision: string };
 export type ExploreRows = {
   name: string;
   columns: readonly string[];
@@ -63,8 +69,8 @@ export type ReadResult = {
     columns: string[];
     counts: Record<string, number>;
     sessionCoverage?: SessionCoverage;
-    /** The last visibility withdrawal at the read of issue_events. */
-    issueEventsHold?: string | null;
+    /** The projects and visibility revision read with the copied issue events. */
+    issueEventsProof?: IssueEventsProof;
   };
 };
 
@@ -361,11 +367,20 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
       .get();
     if (current?.id !== request.generation)
       throw new ReaderError("stale_generation", "A newer snapshot replaced the one being read.");
-    const issueEventsHold = explore?.tables.some(({ name }) => name === "issue_events")
-      ? latestIssueTimelineHold(model.db)
-      : undefined;
-    if (issueEventsHold === current.id)
-      throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
+    let issueEventsProof: IssueEventsProof | undefined;
+    const issueEvents = explore?.tables.find(({ name }) => name === "issue_events");
+    if (issueEvents) {
+      const scope = issueEvents.issueScope;
+      const projects = issueTimelineProjects(
+        model.db,
+        scope?.cte ?? "WITH selected AS (SELECT issue_key FROM issues)",
+        scope ? issueEvents.params : {},
+        scope?.project
+      );
+      const { held, revision } = issueTimelineVisibility(model.db, projects);
+      if (held) throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
+      issueEventsProof = { projects, revision };
+    }
     // A rolled-back writer leaves session spans from an older generation; a session read over
     // them would silently miss or add sessions.
     const sql = [...request.statements, ...(request.explore?.tables ?? [])].map(
@@ -422,7 +437,7 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
       explore: {
         ...answer,
         counts,
-        ...(issueEventsHold !== undefined && { issueEventsHold }),
+        ...(issueEventsProof && { issueEventsProof }),
         ...(sessionCoverage && { sessionCoverage }),
       },
     };

@@ -1,5 +1,6 @@
 import type { Route } from "./http";
 import type { Migration, ReadModel, RefreshStep } from "./model";
+import type { IssueTimelineVisibility } from "./model/issue-timeline";
 import type { StoreReader } from "./sources/store";
 import type { Sources } from "./sources/types";
 import { surfaceDirectory, surfacePaths } from "./surface-paths";
@@ -28,8 +29,8 @@ export type SurfaceDependencies = {
  * request. It reads in a surface child process instead. */
 export type MainRouteDependencies = {
   dispatchOrigin?: string;
-  /** One metadata row used to decide whether a completed Ask result can be replayed. */
-  latestIssueTimelineHold(): string | null;
+  /** Reads withdrawal metadata for the projects used by a completed Ask result. */
+  issueTimelineVisibility(projects: readonly string[]): IssueTimelineVisibility;
   /** Starts the named surface process from the service's entry file. The service kills the child
    * when it stops. */
   spawnSurface(name: string, receive: (message: unknown) => void): SurfaceChild;

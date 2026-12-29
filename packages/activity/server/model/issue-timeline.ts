@@ -16,17 +16,16 @@ export class IssueTimelineReadError extends Error {
   }
 }
 
-export function issueTimelineState(db: Database): {
-  checkpoint: IssueTimelineCheckpoint | null;
-  visibilityHeld: boolean;
-} {
-  const tables = db
-    .query<{ name: string }, []>(
-      `SELECT name FROM sqlite_schema
-       WHERE name IN ('issue_timeline_checkpoint', 'issue_timeline_visibility_hold')`
-    )
-    .all();
-  const checkpoint = tables.some(({ name }) => name === "issue_timeline_checkpoint")
+function hasModelObject(db: Database, name: string): boolean {
+  return db.query("SELECT 1 FROM sqlite_schema WHERE name = ?").get(name) !== null;
+}
+
+export function issueTimelineMarkerTable(db: Database) {
+  return hasModelObject(db, "visible_markers") ? "visible_markers" : "markers";
+}
+
+export function issueTimelineCheckpoint(db: Database): IssueTimelineCheckpoint | null {
+  return hasModelObject(db, "issue_timeline_checkpoint")
     ? db
         .query<IssueTimelineCheckpoint, []>(
           `SELECT t.visibility_generation AS visibilityGeneration, t.cursor, t.observed_at AS observedAt
@@ -34,33 +33,110 @@ export function issueTimelineState(db: Database): {
         )
         .get()
     : null;
-  const visibilityHeld =
-    tables.some(({ name }) => name === "issue_timeline_visibility_hold") &&
-    db
-      .query<{ singleton: number }, []>(
-        "SELECT h.singleton FROM issue_timeline_visibility_hold h JOIN generation g ON g.id = h.generation_id"
-      )
-      .get() !== null;
-  return { checkpoint, visibilityHeld };
 }
 
-/** The last withdrawal stays recorded after a new generation replaces the held one. */
-export function latestIssueTimelineHold(db: Database): string | null {
-  return (
-    db
-      .query<{ generation_id: string }, []>(
-        "SELECT generation_id FROM issue_timeline_visibility_hold WHERE singleton = 1"
-      )
-      .get()?.generation_id ?? null
+export type IssueTimelineVisibility = { held: boolean; revision: string };
+
+/** Reads withdrawal metadata without reading any saved marker content. */
+export function issueTimelineVisibility(
+  db: Database,
+  projects?: readonly string[]
+): IssueTimelineVisibility {
+  const legacy = hasModelObject(db, "issue_timeline_visibility_hold")
+    ? db
+        .query<{ revision: string; active: number }, []>(
+          `SELECT h.generation_id AS revision, g.id IS NOT NULL AS active
+           FROM issue_timeline_visibility_hold h LEFT JOIN generation g ON g.id = h.generation_id`
+        )
+        .get()
+    : null;
+  const holds =
+    (projects === undefined || projects.length > 0) &&
+    hasModelObject(db, "issue_timeline_project_holds")
+      ? db
+          .query<{ revision: string; active: number }, [string | null]>(
+            `SELECT withdrawal AS revision, active FROM issue_timeline_project_holds
+             WHERE CASE WHEN ?1 IS NULL THEN active = 1
+               ELSE project IN (SELECT value FROM json_each(?1)) END ORDER BY project`
+          )
+          .all(projects === undefined ? null : JSON.stringify(projects))
+      : [];
+  return {
+    held: legacy?.active === 1 || holds.some(({ active }) => active === 1),
+    revision: JSON.stringify([legacy?.revision ?? null, holds.map(({ revision }) => revision)]),
+  };
+}
+
+/** `selected` names the issues whose saved evidence the caller reads. */
+export function issueTimelineProjects(
+  db: Database,
+  cte: string,
+  bindings: Record<string, string | number | null>,
+  project?: string
+): string[] {
+  const markerProjects = hasModelObject(db, "issue_timeline_marker_projects")
+    ? `UNION SELECT p.project FROM issue_timeline_marker_projects p JOIN selected USING (issue_key)
+       ${bindings.from !== undefined && bindings.to !== undefined ? "WHERE p.at >= $from AND p.at < $to" : ""}`
+    : "";
+  const projects = db
+    .query<{ project: string }, [typeof bindings]>(
+      `${cte}
+       SELECT DISTINCT i.project FROM issues i JOIN selected USING (issue_key)
+       ${markerProjects}`
+    )
+    .all(bindings)
+    .map(({ project }) => project);
+  return project ? [...projects, project] : projects;
+}
+
+export function issueTimelineHistoryProjects(db: Database): string[] {
+  return db
+    .query<{ project: string }, []>("SELECT DISTINCT project FROM issue_timeline_versions")
+    .all()
+    .map(({ project }) => project);
+}
+
+/** Records the withdrawal separately from publication so a failed refresh keeps it in force. */
+export function holdIssueTimelineVisibility(
+  db: Database,
+  generation: string,
+  projects: readonly string[]
+) {
+  if (projects.length === 0) return;
+  db.run(
+    `INSERT INTO issue_timeline_project_holds (project, withdrawal, active)
+     SELECT p.value, ?1, 1 FROM json_each(?2) p WHERE EXISTS (SELECT 1 FROM generation WHERE id = ?3)
+     ON CONFLICT (project) DO UPDATE SET withdrawal = excluded.withdrawal, active = 1
+     WHERE issue_timeline_project_holds.active = 0`,
+    [crypto.randomUUID(), JSON.stringify(projects), generation]
   );
 }
 
-/** Holds saved marks while keeping the generation and any certified checkpoint. */
-export function holdIssueTimelineVisibility(db: Database, generation: string) {
+/** Carries a legacy hold into the next publication while each saved project is rebuilt. */
+export function retainLegacyIssueTimelineVisibility(db: Database, generation: string) {
+  if (
+    !db
+      .query("SELECT 1 FROM issue_timeline_visibility_hold WHERE generation_id = ?")
+      .get(generation)
+  )
+    return;
+  const projects = db
+    .query<{ project: string }, []>(
+      `SELECT project FROM issues
+       UNION SELECT project FROM visible_projects
+       UNION SELECT project FROM issue_timeline_versions`
+    )
+    .all()
+    .map(({ project }) => project);
+  holdIssueTimelineVisibility(db, generation, projects);
+}
+
+export function restoreIssueTimelineVisibility(db: Database, projects: readonly string[]) {
+  if (projects.length === 0) return;
   db.run(
-    `INSERT OR REPLACE INTO issue_timeline_visibility_hold
-     SELECT 1, id FROM generation WHERE id = ?`,
-    [generation]
+    `UPDATE issue_timeline_project_holds SET active = 0
+     WHERE active = 1 AND project IN (SELECT value FROM json_each(?))`,
+    [JSON.stringify(projects)]
   );
 }
 
@@ -71,6 +147,12 @@ export function requireIssueTimelineReceipt(
   if (!answer?.checkpoint?.visibilityGeneration || !answer.checkpoint.cursor)
     throw new IssueTimelineReadError("missing");
   if (answer.checkpoint.observedAt !== observedAt) throw new IssueTimelineReadError("stale");
+  if (
+    answer.withdrawnProjects !== undefined &&
+    (!Array.isArray(answer.withdrawnProjects) ||
+      answer.withdrawnProjects.some((project) => typeof project !== "string" || project === ""))
+  )
+    throw new IssueTimelineReadError("invalid");
   return answer;
 }
 

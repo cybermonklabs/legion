@@ -52,9 +52,13 @@ import { recordExperimentRefusal } from "./experiment-refusals";
 import {
   holdIssueTimelineVisibility,
   IssueTimelineReadError,
+  issueTimelineCheckpoint,
+  issueTimelineHistoryProjects,
   issueTimelineRefusal,
-  issueTimelineState,
+  issueTimelineVisibility,
   requireIssueTimelineReceipt,
+  restoreIssueTimelineVisibility,
+  retainLegacyIssueTimelineVisibility,
   stageIssueTimeline,
 } from "./issue-timeline";
 import { type Migration, migrate, rawWorkTables, tableColumns, tables } from "./schema";
@@ -1637,6 +1641,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             ? { ...cut, previousTo: previous.to }
             : null;
         let sameProjectsVisible = true;
+        let provedProjects: string[] | undefined;
         if (sources.visibleProjects) {
           operation = stage("reading project visibility");
           const kept = keptVisibleProjects.all();
@@ -1644,8 +1649,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           signal.throwIfAborted();
           stageEach(visible, ({ project, issueKey }) => visibleProject.run(project, issueKey));
           const witnesses = new Map(visible.map(({ project, issueKey }) => [project, issueKey]));
-          if (previous && kept.some(({ project }) => !witnesses.has(project)))
-            holdIssueTimelineVisibility(db, previous.id);
+          provedProjects = [...witnesses.keys()];
+          if (previous)
+            holdIssueTimelineVisibility(
+              db,
+              previous.id,
+              kept.filter(({ project }) => !witnesses.has(project)).map(({ project }) => project)
+            );
           sameProjectsVisible =
             kept.every(({ project, issueKey }) => witnesses.get(project) === issueKey) &&
             keepsVisibleRows(
@@ -1654,7 +1664,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               keptIssueProjects.all().map(({ project }) => project)
             );
         }
-        const dispatchDelta = sameProjectsVisible ? delta : null;
+        if (previous) retainLegacyIssueTimelineVisibility(db, previous.id);
+        const recoveringLegacy =
+          !sources.issueTimeline &&
+          provedProjects !== undefined &&
+          issueTimelineVisibility(db, provedProjects).held;
+        const dispatchDelta = sameProjectsVisible && !recoveringLegacy ? delta : null;
         operation = stage("reading issues");
         const issueDelta = dispatchDelta !== null && issueEventsReady.get()?.ready === 1;
         let unknownSnapshots = 0;
@@ -2262,20 +2277,32 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           });
         }
         let writeIssueTimeline: WriteGeneration | undefined;
-        const { checkpoint: lastTimeline, visibilityHeld } = issueTimelineState(db);
+        let restoredProjects: string[] = [];
+        const lastTimeline = issueTimelineCheckpoint(db);
         if (sources.issueTimeline) {
           operation = stage("reading certified issue timeline marks");
+          const visibilityHeld = issueTimelineVisibility(
+            db,
+            provedProjects ?? issueTimelineHistoryProjects(db)
+          ).held;
           const base = sameProjectsVisible && !visibilityHeld ? lastTimeline : null;
           const received = await sources.issueTimeline(cut, base, signal);
           signal.throwIfAborted();
           const answer = requireIssueTimelineReceipt(received, observedAt);
-          if (
-            previous &&
-            lastTimeline &&
+          const withdrawn =
+            answer.withdrawnProjects ??
+            (lastTimeline &&
             answer.checkpoint.visibilityGeneration !== lastTimeline.visibilityGeneration
-          )
-            holdIssueTimelineVisibility(db, previous.id);
-          writeIssueTimeline = stageIssueTimeline(db, cut, base, answer);
+              ? issueTimelineHistoryProjects(db)
+              : []);
+          if (previous) holdIssueTimelineVisibility(db, previous.id, withdrawn);
+          writeIssueTimeline = stageIssueTimeline(db, cut, withdrawn.length ? null : base, answer);
+          restoredProjects =
+            answer.base === null
+              ? (provedProjects ?? answer.replacements.map(({ project }) => project)).filter(
+                  (project) => !answer.withdrawnProjects?.includes(project)
+                )
+              : [];
         } else if (lastTimeline) {
           throw new IssueTimelineReadError("missing");
         }
@@ -2323,6 +2350,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           { since: number; cause: string; unread?: { issues: number; of: number } }
         >();
         const publishedWithout: string[] = [];
+        const completedStageProjects = new Set<string>();
         if (sources.stageMarkers && !writeIssueTimeline) {
           operation = stage("reading stage marks");
           const projects = new Set(knownProjects.all().map(({ project }) => project));
@@ -2430,8 +2458,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               stored.add(key);
               marker.run(row.issueKey, row.id, row.at, row.kind, row.label, row.href, null, null);
             });
+            if (recoveringLegacy && !stageGaps.has(project)) completedStageProjects.add(project);
           }
         }
+        if (recoveringLegacy)
+          restoredProjects = (provedProjects ?? []).filter(
+            (project) => !sources.stageMarkers || completedStageProjects.has(project)
+          );
         for (const [project, { since, cause, unread }] of stageGaps)
           coverage.run(
             "stage marks",
@@ -2846,6 +2879,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           }
         }
         const apply: WriteGeneration[] = [];
+        if (restoredProjects.length > 0)
+          apply.push((written) => {
+            restoreIssueTimelineVisibility(written, restoredProjects);
+          });
         // The gaps take effect with the generation: a project that reads again loses its row.
         if (writeIssueTimeline) apply.push(writeIssueTimeline);
         else if (sources.stageMarkers)

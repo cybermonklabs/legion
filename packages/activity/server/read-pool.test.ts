@@ -7,6 +7,7 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { createHandler, routeRunner } from "./http";
 import { runService, start } from "./index";
 import { openModel } from "./model";
+import { holdIssueTimelineVisibility } from "./model/issue-timeline";
 import { processRow } from "./process-row";
 import { restartDelayMs, startReadPool } from "./read-pool";
 import {
@@ -142,7 +143,7 @@ processRow(
 
 test("main routes take no read model, sources or store in their dependency type", () => {
   const deps: MainRouteDependencies = {
-    latestIssueTimelineHold: () => null,
+    issueTimelineVisibility: () => ({ held: false, revision: "unused" }),
     spawnSurface() {
       throw new Error("Not used");
     },
@@ -158,13 +159,33 @@ test("main routes take no read model, sources or store in their dependency type"
 processRow(
   "the service gives main routes only their configured origin, visibility lookup and child launcher",
   async () => {
-    const service = await startService(temp());
+    const directory = temp();
+    mkdirSync(join(directory, "data"), { recursive: true });
+    const writer = openModel(join(directory, "data", "model.sqlite"));
     try {
-      const main = await service.get("/api/probe/main");
-      expect(await main.json()).toEqual({
+      const to = Date.now();
+      const saved = await writer.refresh(
+        empty,
+        { from: to - 3_600_000, to, observedAt: to },
+        new AbortController().signal
+      );
+      holdIssueTimelineVisibility(writer.db, saved.id, ["DEMO"]);
+    } finally {
+      writer.close();
+    }
+    const service = await startService(directory);
+    try {
+      const expected = {
         pid: process.pid,
-        dependencies: ["dispatchOrigin", "latestIssueTimelineHold", "spawnSurface"],
-      });
+        originConfigured: true,
+        canLaunchChild: true,
+        extraDependencies: [],
+      };
+      for (const project of ["DEMO", "OPEN"]) {
+        const main = await service.get(`/api/probe/main?project=${project}`);
+        expect(main.status).toBe(200);
+        expect(await main.json()).toEqual({ ...expected, held: project === "DEMO" });
+      }
     } finally {
       await service.stop();
     }

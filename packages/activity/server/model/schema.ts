@@ -436,6 +436,37 @@ const issueTimelineVisibility: Migration = {
     );`,
 };
 
+const issueTimelineProjectHolds: Migration = {
+  id: "issue-timeline-project-holds.001",
+  sql: `CREATE TABLE issue_timeline_project_holds (
+    project TEXT PRIMARY KEY, withdrawal TEXT NOT NULL, active INTEGER NOT NULL CHECK (active IN (0, 1))
+  ) WITHOUT ROWID, STRICT;
+  CREATE INDEX IF NOT EXISTS issue_timeline_versions_by_issue ON issue_timeline_versions (issue_key);
+  CREATE VIEW issue_timeline_marker_projects AS
+    SELECT m.issue_key, m.id, m.at, v.project
+    FROM markers m JOIN issue_timeline_versions v USING (issue_key), json_each(v.marks) mark
+    WHERE m.id = mark.value ->> '$.id' AND m.at = mark.value ->> '$.at'
+      AND m.kind = mark.value ->> '$.kind' AND m.label = mark.value ->> '$.label'
+      AND m.href IS mark.value ->> '$.href';
+  DROP VIEW visible_markers;
+  CREATE VIEW visible_markers AS SELECT m.* FROM markers m
+  WHERE (m.id NOT GLOB 'stage-*' AND m.id NOT GLOB 'pull-*')
+    OR (
+      NOT EXISTS (
+        SELECT 1 FROM issue_timeline_visibility_hold h JOIN generation g ON g.id = h.generation_id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM issue_timeline_project_holds h WHERE h.active = 1 AND (
+          h.project IN (SELECT i.project FROM issues i WHERE i.issue_key = m.issue_key)
+          OR h.project IN (
+            SELECT p.project FROM issue_timeline_marker_projects p
+            WHERE p.issue_key = m.issue_key AND p.id = m.id
+          )
+        )
+      )
+    );`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -474,6 +505,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     experimentReadRefusals,
     issueTimeline,
     issueTimelineVisibility,
+    issueTimelineProjectHolds,
     ...migrations,
   ];
   const ids = new Set<string>();

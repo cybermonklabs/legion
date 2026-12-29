@@ -5,7 +5,7 @@ import {
   type UseInfiniteQueryResult,
   useInfiniteQuery,
 } from "@tanstack/react-query";
-import { type Ref, useState } from "react";
+import { type Ref, useEffect, useState } from "react";
 import {
   issueTimelineVisibilitySource,
   type Receipt,
@@ -16,6 +16,7 @@ import {
 import {
   type ExperimentRow,
   type IssueRow,
+  type Markers,
   markersSchema,
   type RoleRow,
   type SessionRow,
@@ -116,6 +117,16 @@ function TimeSplit({
   );
 }
 
+function markerVisibilityNotice(page: Markers) {
+  return page.receipt.coverage.find(
+    ({ source, state }) => source === issueTimelineVisibilitySource && state === "unknown"
+  );
+}
+
+function markerVisibilityRevision(page: Markers) {
+  return page.visibilityRevision ?? markerVisibilityNotice(page)?.code === "visibility_proof_lost";
+}
+
 function Events({
   issue,
   branch,
@@ -134,6 +145,7 @@ function Events({
   const params = {
     issue: issue.key,
     generation: receipt.generation,
+    visibilityRevision: "1",
     ...(branch.kind === "session" && {
       host: branch.session.host,
       session: branch.session.sessionId,
@@ -150,14 +162,18 @@ function Events({
   );
   const stale = isStaleGeneration(query.error);
   const pages = query.data?.pages ?? [];
-  const visibility = pages
-    .flatMap(({ receipt }) => receipt.coverage)
-    .filter(({ source, state }) => source === issueTimelineVisibilitySource && state === "unknown");
-  const lostProof = visibility.find(({ code }) => code === "visibility_proof_lost");
-  const visibilityNotice = lostProof ?? visibility[0];
-  const rows = pages
-    .flatMap((page) => page.markers.rows)
-    .filter(({ id }) => !lostProof || (!id.startsWith("pull-") && !id.startsWith("stage-")));
+  const latest = pages.at(-1);
+  const visibilityNotice = latest && markerVisibilityNotice(latest);
+  const currentPages =
+    latest === undefined
+      ? pages
+      : pages.filter((page) => markerVisibilityRevision(page) === markerVisibilityRevision(latest));
+  const needsRefresh = currentPages.length !== pages.length;
+  const { error, isFetching, refetch } = query;
+  useEffect(() => {
+    if (needsRefresh && !isFetching && !error) void refetch();
+  }, [needsRefresh, isFetching, error, refetch]);
+  const rows = stale ? [] : currentPages.flatMap((page) => page.markers.rows);
   return (
     <>
       {window && (
@@ -234,7 +250,7 @@ function Events({
           );
         })}
       </ol>
-      {query.hasNextPage && !query.isFetchNextPageError && (
+      {query.hasNextPage && !needsRefresh && !query.isFetchNextPageError && (
         <Button pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
           Load more events
         </Button>

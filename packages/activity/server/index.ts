@@ -14,7 +14,7 @@ import {
 import { refreshSecondsSetting } from "./freshness";
 import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
-import { latestIssueTimelineHold } from "./model/issue-timeline";
+import { issueTimelineVisibility } from "./model/issue-timeline";
 import { surfaceHistoryReserveMs } from "./model/surface-history";
 import { serveReads, startReadPool } from "./read-pool";
 import { selfCommand } from "./self-command";
@@ -72,10 +72,10 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   const main = routeRunner(
     registry.mainRoutes({
       dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
-      latestIssueTimelineHold() {
+      issueTimelineVisibility(projects) {
         using metadata = new Database(dbPath, { readonly: true });
         metadata.run("PRAGMA busy_timeout = 0");
-        return latestIssueTimelineHold(metadata);
+        return metadata.transaction(() => issueTimelineVisibility(metadata, projects))();
       },
       spawnSurface(name, receive) {
         registry.surfaceProcess(name);

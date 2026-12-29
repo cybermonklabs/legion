@@ -35,7 +35,10 @@ For one issue's detail, call these with the issue key, the first response's `gen
 2. `GET /api/timeline/sessions` with a `role` from step 1: that role's sessions.
 3. `GET /api/timeline/transcript` with a session's `host` and `session`: its entries, page by page with `cursor`.
 
-`GET /api/timeline/markers` needs only the issue key (host and session are optional), so call it at any time.
+Send the same issue key, generation and window to `GET /api/timeline/markers`.
+Supply both `host` and `session` to read one session's events.
+Send `visibilityRevision=1` to receive the issue's opaque marker visibility revision.
+If a later page has a different revision, discard the earlier pages and start over at the same generation.
 
 A row's `status` is the status in the issue's latest snapshot before the generation's data cut. It is not the status at the end of the selected window.
 

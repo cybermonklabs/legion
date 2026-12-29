@@ -204,6 +204,8 @@ export interface IssueTimelineRead {
   /** A full answer has no base. A delta replaces the complete history of each named key. */
   base: string | null;
   checkpoint: IssueTimelineCheckpoint;
+  /** Projects whose evidence this receipt withdraws. Omission leaves a changed revision unscoped. */
+  withdrawnProjects?: readonly string[];
   replacements: readonly {
     project: string;
     issueKey: string;

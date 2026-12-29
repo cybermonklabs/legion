@@ -13,7 +13,12 @@ import {
 import { HttpError } from "../../http";
 import { type ReadModel, surfacePreparation } from "../../model";
 import { type ActivityPointCache, readIndexedActivity } from "../../model/activity-index";
-import { issueTimelineState } from "../../model/issue-timeline";
+import {
+  issueTimelineCheckpoint,
+  issueTimelineMarkerTable,
+  issueTimelineProjects,
+  issueTimelineVisibility,
+} from "../../model/issue-timeline";
 import { belongingPeriods, sessionSpans } from "../../model/session-spans";
 import {
   currentWorkHistory,
@@ -147,6 +152,7 @@ const sessionKeys = "SELECT value ->> '$[0]', value ->> '$[1]' FROM json_each($k
 export class TimelineRead {
   readonly receipt: Receipt;
   readonly bucketMs: number;
+  readonly visibilityRevision: string;
   private readonly bucketCount: number;
   private readonly scoped: string;
   private readonly bindings: Bindings;
@@ -159,8 +165,14 @@ export class TimelineRead {
   private readonly memberTable: "memberships" | "experiment_memberships";
   private readonly memberKey: "issue_key" | "experiment_id";
   private readonly selection: SelectionRead;
+  private readonly markerTable: string;
+  private readonly issueVisibilityCertified: boolean;
 
-  constructor(model: ReadModel, selection: SelectionRead) {
+  constructor(
+    model: ReadModel,
+    selection: SelectionRead,
+    private readonly visibilityIssue?: string
+  ) {
     const { from, to } = selection;
     this.selection = selection;
     this.receipt = {
@@ -175,24 +187,14 @@ export class TimelineRead {
     // fill in parts does not reach the start of the window yet.
     markSurfaceAge(this.receipt, surfacePreparation(model.db, timelineSurface), from);
     this.db = model.db;
-    const { checkpoint, visibilityHeld } =
-      this.receipt.scope.kind === "experiments"
-        ? { checkpoint: null, visibilityHeld: false }
-        : issueTimelineState(this.db);
-    if (
-      this.receipt.scope.kind !== "experiments" &&
-      (visibilityHeld || checkpoint?.observedAt !== selection.observedAt)
-    )
-      this.receipt.coverage.push({
-        source: issueTimelineVisibilitySource,
-        host: null,
-        through: null,
-        state: "unknown",
-        code: visibilityHeld ? "visibility_proof_lost" : "no_coverage_record",
-        detail: visibilityHeld
-          ? "Activity cannot prove visibility for the saved stage visits and pull openings. The marks are withheld."
-          : "Visibility of stage visits and historical pull openings is unknown at this observation. This snapshot has no certified visibility checkpoint.",
-      });
+    this.markerTable = issueTimelineMarkerTable(this.db);
+    const issueScope = this.receipt.scope.kind !== "experiments";
+    this.issueVisibilityCertified =
+      issueScope && issueTimelineCheckpoint(this.db)?.observedAt === selection.observedAt;
+    const visibility = issueScope ? this.readIssueVisibility(visibilityIssue) : null;
+    this.visibilityRevision = visibility?.held ? visibility.revision : "";
+    const issueCoverage = visibility && this.issueVisibilityCoverage(visibility.held);
+    if (issueCoverage) this.receipt.coverage.push(issueCoverage);
     const observedAt = iso(selection.observedAt);
     const utcProof = selection.receipt.coverage.find(
       ({ source, host, through, state }) =>
@@ -336,6 +338,35 @@ export class TimelineRead {
     };
   }
 
+  private readIssueVisibility(issue?: string) {
+    const { scope } = this.receipt;
+    const active = issueTimelineVisibility(this.db);
+    if (!active.held) return active;
+    const projects = issueTimelineProjects(
+      this.db,
+      `WITH ${this.selection.scoped}, selected AS (
+        SELECT issue_key FROM scoped ${issue === undefined ? "" : "WHERE issue_key = $visibilityIssue"}
+      )`,
+      { ...this.selection.bindings, ...(issue !== undefined && { visibilityIssue: issue }) },
+      issue === undefined && scope.kind === "project" ? scope.project : undefined
+    );
+    return issueTimelineVisibility(this.db, projects);
+  }
+
+  private issueVisibilityCoverage(held: boolean): Receipt["coverage"][number] | null {
+    if (!held && this.issueVisibilityCertified) return null;
+    return {
+      source: issueTimelineVisibilitySource,
+      host: null,
+      through: null,
+      state: "unknown",
+      code: held ? "visibility_proof_lost" : "no_coverage_record",
+      detail: held
+        ? "Activity cannot prove visibility for some saved stage visits or pull openings. The marks are withheld."
+        : "Visibility of stage visits and historical pull openings is unknown at this observation. This snapshot has no certified visibility checkpoint.",
+    };
+  }
+
   coverage(target?: CoverageTarget): Receipt {
     let population = this.scopePopulation();
     let filter = "";
@@ -357,10 +388,23 @@ export class TimelineRead {
       periods,
       bindings: { ...this.bindings, ...population.values },
     });
+    const targetCoverage =
+      this.receipt.scope.kind !== "experiments" &&
+      target !== undefined &&
+      target.issue !== this.visibilityIssue
+        ? this.issueVisibilityCoverage(this.readIssueVisibility(target.issue).held)
+        : undefined;
     return {
       ...this.receipt,
       coverage: [
-        ...this.receipt.coverage,
+        ...(targetCoverage === undefined
+          ? this.receipt.coverage
+          : [
+              ...this.receipt.coverage.filter(
+                ({ source }) => source !== issueTimelineVisibilitySource
+              ),
+              ...(targetCoverage ? [targetCoverage] : []),
+            ]),
         ...coverage,
         ...(target === undefined ? readProjectWorkFall(this.db, this.selection) : []),
       ],
@@ -576,7 +620,7 @@ export class TimelineRead {
   issueMarks(keys: string[]): { key: string; bucket: number; kind: string }[] {
     return this.all(
       `SELECT DISTINCT issue_key AS key, (at - $from) / $bucket AS bucket, kind
-      FROM visible_markers JOIN json_each($keys) k ON k.value = issue_key
+      FROM ${this.markerTable} JOIN json_each($keys) k ON k.value = issue_key
       WHERE at >= $from AND at < $to ORDER BY key, bucket, kind`,
       { keys: JSON.stringify(keys) }
     );
@@ -831,7 +875,7 @@ export class TimelineRead {
   ): Mark[] {
     const [at, id] = after ?? [Number.MIN_SAFE_INTEGER, ""];
     return this.all<Mark>(
-      `SELECT id, at, kind, label, href FROM visible_markers WHERE issue_key = $issue
+      `SELECT id, at, kind, label, href FROM ${this.markerTable} WHERE issue_key = $issue
       AND at >= $from AND at < $to AND (at, id) > ($at, $id)
       ${host === null ? "" : "AND host = $host AND session_id = $sessionId"} ORDER BY at, id LIMIT $limit`,
       { issue, host, sessionId, at, id, limit }

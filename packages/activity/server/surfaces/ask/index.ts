@@ -28,7 +28,7 @@ import {
 } from "./evidence";
 import { type JobUpdate, type RunMessage, runJob, updateSchema } from "./job";
 import { checkQuestion, parseQuestion } from "./question";
-import { issueEventsUnavailable } from "./read";
+import { type IssueEventsProof, issueEventsUnavailable } from "./read";
 
 const deadlineMs = 90_000;
 /** Bun's SQLite ignores PRAGMA hard_heap_limit, so the question's process is the memory bound. The
@@ -66,7 +66,7 @@ type Job = {
   sessionHost: string | null;
   /** Whether "Show the evidence." or "Show the transcript." may follow this job's answer. */
   followable: boolean;
-  issueEventsHold?: string | null;
+  issueEventsProof?: IssueEventsProof;
   child?: SurfaceChild;
   timer?: Timer;
   watchdog?: Timer;
@@ -173,20 +173,16 @@ export function mainRoutes(deps: MainRouteDependencies) {
     ) {
       throw new HttpError(404, "ask_not_found", "This question is no longer available.");
     }
-    if (job.issueEventsHold !== undefined) {
-      let latest: string | null;
+    if (job.issueEventsProof) {
+      const { projects, revision } = job.issueEventsProof;
+      let visibility: ReturnType<MainRouteDependencies["issueTimelineVisibility"]>;
       try {
-        latest = deps.latestIssueTimelineHold();
+        visibility = deps.issueTimelineVisibility(projects);
       } catch {
         throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
       }
-      if (job.issueEventsHold !== latest) {
-        job.state = {
-          status: "failed",
-          error: { code: "source_unavailable", message: issueEventsUnavailable },
-        };
-        job.issueEventsHold = undefined;
-      }
+      if (visibility.held || visibility.revision !== revision)
+        throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
     }
     return job;
   }
@@ -269,7 +265,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
         job.sessions = update.sessions;
         job.sessionHost = update.sessionHost;
         job.followable = update.followable;
-        job.issueEventsHold = update.issueEventsHold;
+        job.issueEventsProof = update.issueEventsProof;
         finish(job, { status: "complete", answer: update.answer });
         return;
       case "failed":

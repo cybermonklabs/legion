@@ -1,13 +1,17 @@
 import { expect, spyOn, test } from "bun:test";
+import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { markersSchema, timelineSchema } from "../../shared/timeline";
 import { createHandler } from "../http";
 import { withSelection } from "../selection";
 import type { MarkerRecord, ReadCut, Sources } from "../sources/types";
+import { exploreTables } from "../surfaces/ask/evidence";
 import { readModel as readAskModel } from "../surfaces/ask/read";
 import { routes } from "../surfaces/timeline";
 import { TimelineRead } from "../surfaces/timeline/read";
 import { migrations } from "../surfaces/timeline/storage";
-import { type Model, openModel } from "./index";
+import { type Model, openModel, openReadModel } from "./index";
 import { IssueTimelineReadError } from "./issue-timeline";
 
 test.each(["project", "repository", "repository with rejected update", "legacy project"] as const)(
@@ -207,6 +211,13 @@ const marks = (model: Model) =>
   model.db.query("SELECT id FROM markers ORDER BY id").values().flat();
 const checkpoint = (model: Model) =>
   model.db.query("SELECT cursor, observed_at FROM issue_timeline_checkpoint").get();
+const timelineStorage = (model: Model) => ({
+  checkpoint: model.db.query("SELECT * FROM issue_timeline_checkpoint").get(),
+  histories: model.db
+    .query("SELECT * FROM issue_timeline_versions ORDER BY project, issue_key")
+    .all(),
+  marks: model.db.query("SELECT * FROM markers ORDER BY issue_key, id").all(),
+});
 
 test("the writer replaces both mark sets and the checkpoint only after a certified read", async () => {
   const model = openModel(":memory:", migrations);
@@ -397,3 +408,431 @@ test("public history after an issue moves projects keeps one rendered mark per I
     model.close();
   }
 });
+
+test.each([
+  "scoped withdrawal",
+  "scoped repository withdrawal",
+  "moved issue",
+  "opt-in visibility revision",
+] as const)("the marker route handles %s while keeping the saved generation", async (scenario) => {
+  const model = openModel(":memory:", migrations);
+  const paused = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const opens = { ...pull, id: "pull-open-opened", label: "Open project pull" };
+  const moved = scenario === "moved issue";
+  const repositoryWithdrawal = scenario === "scoped repository withdrawal";
+  const failureStage = repositoryWithdrawal ? "reading markers" : "reading issues";
+  const withdrawn = moved ? "FORMER" : "DEMO";
+  let withdrawing = false;
+  const visible = [
+    { project: "DEMO", issueKey: "DEMO-1" },
+    { project: "OPEN", issueKey: "OPEN-1" },
+    ...(moved ? [{ project: "FORMER", issueKey: "FORMER-1" }] : []),
+  ];
+  const refuseReplacement = async () => {
+    paused.resolve();
+    await resume.promise;
+    throw new Error("Fixture refuses the replacement read");
+  };
+  const data: Sources = {
+    async *issues() {
+      if (withdrawing && !repositoryWithdrawal) await refuseReplacement();
+      for (const { project, issueKey: key } of visible)
+        yield { key, project, title: key, status: null, ancestors: [] };
+    },
+    async visibleProjects() {
+      return visible.filter(
+        ({ project }) => !withdrawing || repositoryWithdrawal || project !== withdrawn
+      );
+    },
+    async *memberships() {},
+    async *activity() {},
+    async *intervals() {},
+    async *markers() {
+      if (withdrawing && repositoryWithdrawal) await refuseReplacement();
+      yield* [];
+    },
+    async coverage() {
+      return [];
+    },
+    async transcript() {
+      return [];
+    },
+    async issueTimeline(cut) {
+      return {
+        base: null,
+        checkpoint: {
+          cursor: "fixture-saved",
+          visibilityGeneration: withdrawing ? "fixture-withdrawn" : "fixture-visible",
+          observedAt: cut.observedAt ?? 0,
+        },
+        ...(withdrawing && repositoryWithdrawal && { withdrawnProjects: [withdrawn] }),
+        replacements: [
+          old,
+          { project: "OPEN", issueKey: "OPEN-1", version: "open", marks: [opens] },
+          ...(moved
+            ? [
+                {
+                  project: "FORMER",
+                  issueKey: "DEMO-1",
+                  version: "former",
+                  marks: [{ ...pull, at: 35, label: "Former project pull" }],
+                },
+              ]
+            : []),
+        ],
+      };
+    },
+  };
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: createHandler(routes({ model, sources: data })),
+  });
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const get = async (issue: string, generation: string, visibility = false) => {
+    const url = new URL("/api/timeline/markers", server.url);
+    url.search = new URLSearchParams({
+      root: "DEMO-1",
+      related: "OPEN-1",
+      hours: "24",
+      issue,
+      generation,
+      ...(visibility ? { visibilityRevision: "1" } : {}),
+    }).toString();
+    const response = await fetch(url, {
+      headers: { "Tailscale-User-Login": "reader@example.com" },
+    });
+    expect(response.status).toBe(200);
+    return (await response.json()) as Record<string, unknown>;
+  };
+  const coverage = (raw: unknown) =>
+    markersSchema
+      .parse(raw)
+      .receipt.coverage.find(({ source }) => source === "issue timeline visibility");
+  const savedStorage = () => timelineStorage(model);
+  let attempted: Promise<unknown> | undefined;
+  try {
+    const generation = await model.refresh(data, first, signal());
+    const demo = await get("DEMO-1", generation.id);
+    const open = await get("OPEN-1", generation.id);
+    expect(markersSchema.parse(demo).markers.rows.map(({ id }) => id)).toEqual([stage.id, pull.id]);
+    if (moved)
+      expect(markersSchema.parse(demo).markers.rows[1]?.label).toEqual("Former project pull");
+    expect(markersSchema.parse(open).markers.rows.map(({ id }) => id)).toEqual([opens.id]);
+    const raw = savedStorage();
+    const beforeRevision =
+      scenario === "opt-in visibility revision" ? await get("DEMO-1", generation.id, true) : null;
+
+    withdrawing = true;
+    attempted = model.refresh(data, second, signal()).catch((error: unknown) => error);
+    await Promise.race([
+      paused.promise,
+      attempted.then((result) => {
+        throw new Error(`The writer did not reach ${failureStage}`, { cause: result });
+      }),
+    ]);
+    try {
+      const held = await get("DEMO-1", generation.id);
+      const stillOpen = await get("OPEN-1", generation.id);
+      if (beforeRevision) {
+        for (const legacy of [demo, held])
+          expect(Object.keys(legacy).sort()).toEqual(["markers", "receipt"]);
+        const afterRevision = await get("DEMO-1", generation.id, true);
+        const { visibilityRevision: beforeToken, ...beforeOldShape } = beforeRevision;
+        const { visibilityRevision: afterToken, ...afterOldShape } = afterRevision;
+        expect(typeof beforeToken).toBe("string");
+        expect(typeof afterToken).toBe("string");
+        expect(afterToken).not.toBe(beforeToken);
+        expect(beforeOldShape).toEqual(demo);
+        expect(afterOldShape).toEqual(held);
+      }
+      expect(markersSchema.parse(stillOpen).markers).toEqual(markersSchema.parse(open).markers);
+      expect(coverage(stillOpen)).toBeUndefined();
+      expect(coverage(held)).toMatchObject({
+        code: "visibility_proof_lost",
+        state: "unknown",
+        through: null,
+      });
+      const rows = markersSchema.parse(held).markers.rows;
+      expect(rows.map(({ id }) => id)).toEqual(moved ? [stage.id] : []);
+      expect(savedStorage()).toEqual(raw);
+    } finally {
+      resume.resolve();
+    }
+    expect(await attempted).toMatchObject({ message: expect.stringContaining(failureStage) });
+    const afterFailure = await get("OPEN-1", generation.id);
+    expect(markersSchema.parse(afterFailure).markers).toEqual(markersSchema.parse(open).markers);
+    expect(model.current()?.id).toBe(generation.id);
+    expect(savedStorage()).toEqual(raw);
+  } finally {
+    resume.resolve();
+    await attempted;
+    errors.mockRestore();
+    await server.stop(true);
+    model.close();
+  }
+});
+
+test.each(["Timeline", "Ask"] as const)(
+  "a held project outside the certified population does not force a full history read for %s",
+  async (reader) => {
+    const model = openModel(":memory:");
+    let projects = ["DEMO", "OPEN"];
+    const bases: (string | null)[] = [];
+    const visible = () => projects.map((project) => ({ project, issueKey: `${project}-1` }));
+    const data: Sources = {
+      async *issues() {
+        for (const { project, issueKey: key } of visible())
+          yield { key, project, title: key, status: null, ancestors: [] };
+      },
+      async visibleProjects() {
+        return visible();
+      },
+      async *memberships() {},
+      async *activity() {},
+      async *intervals() {},
+      async *markers() {},
+      async coverage() {
+        return [];
+      },
+      async transcript() {
+        return [];
+      },
+      async issueTimeline(cut, previous) {
+        const base = previous?.cursor ?? null;
+        bases.push(base);
+        return {
+          base,
+          checkpoint: {
+            cursor: base ?? `cut-${cut.observedAt}`,
+            visibilityGeneration: "fixture-proof",
+            observedAt: cut.observedAt ?? 0,
+          },
+          replacements:
+            base === null
+              ? [
+                  {
+                    project: "OPEN",
+                    issueKey: "OPEN-1",
+                    version: "only",
+                    marks: [{ ...stage, id: "stage-open" }],
+                  },
+                  ...(projects.includes("DEMO") ? [old] : []),
+                ]
+              : [],
+        };
+      },
+    };
+    const visibleMarks = () =>
+      model.db.query("SELECT id FROM visible_markers ORDER BY id").values().flat();
+    try {
+      await model.refresh(data, first, signal());
+      expect(visibleMarks()).toEqual([pull.id, stage.id, "stage-open"]);
+      projects = ["OPEN"];
+      await model.refresh(data, second, signal());
+      expect(visibleMarks()).toEqual(["stage-open"]);
+      const third = { ...second, observedAt: 400 };
+      await model.refresh(data, third, signal());
+      expect(bases).toEqual([null, null, "cut-300"]);
+      expect(checkpoint(model)).toEqual({ cursor: "cut-300", observed_at: third.observedAt });
+      expect(visibleMarks()).toEqual(["stage-open"]);
+      withSelection(model, { scope: { kind: "all" }, window: { hours: 24 } }, (read) => {
+        if (reader === "Timeline") {
+          expect(new TimelineRead(model, read).receipt.coverage).not.toContainEqual(
+            expect.objectContaining({ code: "visibility_proof_lost" })
+          );
+        } else {
+          expect(
+            readAskModel(model, {
+              generation: read.receipt.generation,
+              statements: [],
+              explore: {
+                tables: exploreTables(model.db, read, []).tables,
+                rows: [],
+                sql: "SELECT id FROM issue_events ORDER BY id",
+                limit: 2,
+              },
+            }).explore?.rows
+          ).toEqual([{ id: "stage-open" }]);
+        }
+      });
+      projects = ["DEMO", "OPEN"];
+      await model.refresh(data, { ...third, observedAt: 500 }, signal());
+      expect(bases).toEqual([null, null, "cut-300", null]);
+      expect(visibleMarks()).toEqual([future.id, pull.id, stage.id, "stage-open"]);
+    } finally {
+      model.close();
+    }
+  }
+);
+
+test.each(["project hold", "legacy singleton hold"] as const)(
+  "a %s survives publication with an incomplete stage read",
+  async (hold) => {
+    const model = openModel(":memory:");
+    let publicWitness = true;
+    let failIssues = false;
+    let failStages = false;
+    const data: Sources = {
+      async visibleProjects() {
+        return publicWitness ? [{ project: "DEMO", issueKey: "DEMO-1" }] : [];
+      },
+      async *issues() {
+        if (failIssues) throw new Error("Issue source refused");
+        yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
+      },
+      async *memberships() {},
+      async *activity() {},
+      async *intervals() {},
+      async *markers() {
+        yield { ...pull, issueKey: "DEMO-1" };
+      },
+      async *stageMarkers() {
+        if (failStages) throw new Error("Stage source refused");
+        yield { ...stage, issueKey: "DEMO-1" };
+      },
+      async coverage() {
+        return [];
+      },
+      async transcript() {
+        return [];
+      },
+    };
+    const visible = () =>
+      model.db.query("SELECT id FROM visible_markers ORDER BY id").values().flat();
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const saved = await model.refresh(data, first, signal());
+      expect(visible()).toEqual([pull.id, stage.id]);
+      if (hold === "project hold") {
+        publicWitness = false;
+        failIssues = true;
+        await expect(model.refresh(data, second, signal())).rejects.toThrow("reading issues");
+        expect(model.current()?.id).toBe(saved.id);
+      } else {
+        model.db.run("INSERT INTO issue_timeline_visibility_hold VALUES (1, ?)", [saved.id]);
+      }
+      expect(visible()).toEqual([]);
+      publicWitness = true;
+      failIssues = false;
+      failStages = true;
+      const incomplete = await model.refresh(data, second, signal());
+      expect(incomplete.id).not.toBe(saved.id);
+      expect(marks(model)).toEqual([pull.id]);
+      expect(visible()).toEqual([]);
+      failStages = false;
+      await model.refresh(data, { ...second, observedAt: second.observedAt + 1 }, signal());
+      expect(visible()).toEqual([pull.id, stage.id]);
+    } finally {
+      errors.mockRestore();
+      model.close();
+    }
+  }
+);
+
+const visibilityFiles = temporaryDirectories("activity-visibility", {
+  root: memoryRoot({ need: 1024 * 1024 }),
+});
+
+test.each(["core.034", "core.035"] as const)(
+  "marker reads preserve the saved visibility of a database at %s through an upgrade",
+  async (schema) => {
+    const path = join(await visibilityFiles(), "visibility.sqlite");
+    const held = schema === "core.035";
+    const data: Sources = {
+      async *issues() {
+        yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
+      },
+      async *memberships() {},
+      async *activity() {},
+      async *intervals() {},
+      async *markers() {
+        if (!held) yield { ...pull, issueKey: "DEMO-1" };
+      },
+      async coverage() {
+        return [];
+      },
+      async transcript() {
+        return [];
+      },
+      ...(held && {
+        async issueTimeline({ observedAt }: ReadCut) {
+          return {
+            base: null,
+            checkpoint: {
+              cursor: "legacy-cursor",
+              visibilityGeneration: "legacy-public",
+              observedAt: observedAt ?? first.observedAt,
+            },
+            replacements: [old],
+          };
+        },
+      }),
+    };
+    const writer = openModel(path, migrations);
+    const read = async () => {
+      const reader = openReadModel(path, { preload: false });
+      try {
+        const url = new URL(
+          "http://localhost/api/timeline/markers?issue=DEMO-1&root=DEMO-1&hours=24"
+        );
+        url.searchParams.set("generation", reader.current()?.id ?? "");
+        const response = await createHandler(routes({ model: reader, sources: data }))(
+          new Request(url, { headers: { "Tailscale-User-Login": "reader@example.com" } })
+        );
+        const payload: unknown = await response.json();
+        if (response.status !== 200) throw new Error(JSON.stringify(payload));
+        return markersSchema.parse(payload);
+      } finally {
+        reader.close();
+      }
+    };
+    const before = await writer.refresh(data, first, signal());
+    const storageBefore = timelineStorage(writer);
+    expect(storageBefore.marks).toHaveLength(held ? 2 : 1);
+    expect(storageBefore.checkpoint === null).toBe(!held);
+    try {
+      writer.db.exec(`DROP VIEW IF EXISTS visible_markers;
+        DROP VIEW IF EXISTS issue_timeline_marker_projects;
+        DROP TABLE IF EXISTS issue_timeline_project_holds;
+        DELETE FROM schema_migrations WHERE id = 'issue-timeline-project-holds.001';`);
+      if (held) {
+        writer.db.exec(`CREATE VIEW visible_markers AS SELECT m.* FROM markers m
+          WHERE (m.id NOT GLOB 'stage-*' AND m.id NOT GLOB 'pull-*')
+          OR NOT EXISTS (
+            SELECT 1 FROM issue_timeline_visibility_hold h JOIN generation g ON g.id = h.generation_id
+          );
+          INSERT INTO issue_timeline_visibility_hold SELECT 1, id FROM generation;`);
+      } else {
+        writer.db.exec(`DROP TABLE issue_timeline_visibility_hold;
+          DELETE FROM schema_migrations WHERE id = 'core.035';`);
+      }
+    } finally {
+      writer.close();
+    }
+    const legacy = await read();
+    expect(legacy.receipt.generation).toBe(before.id);
+    expect(legacy.markers.rows.map(({ id }) => id)).toEqual(held ? [] : [pull.id]);
+    expect(legacy.receipt.coverage).toContainEqual(
+      expect.objectContaining({
+        source: "issue timeline visibility",
+        state: "unknown",
+        code: held ? "visibility_proof_lost" : "no_coverage_record",
+      })
+    );
+    const upgraded = openModel(path, migrations);
+    try {
+      expect(await read()).toEqual(legacy);
+      expect(timelineStorage(upgraded)).toEqual(storageBefore);
+      const updated = await upgraded.refresh(data, second, signal());
+      const current = await read();
+      expect(current.receipt.generation).toBe(updated.id);
+      expect(current.markers.rows.map(({ id }) => id)).toEqual(
+        held ? [stage.id, pull.id, future.id] : [pull.id]
+      );
+    } finally {
+      upgraded.close();
+    }
+  }
+);
