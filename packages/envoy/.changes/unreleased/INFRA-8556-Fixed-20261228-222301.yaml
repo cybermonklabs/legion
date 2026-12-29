@@ -1,13 +1,17 @@
 kind: Fixed
 body: |-
-  Dispatch search finds a title word written between slashes: `write the spec for legion` finds
-  `Write "The Spec" for Dispatch/Legion/Envoy`. A name in the search table, and a query read
-  against the names, are now split at `/` as well as at `-`, `_`, `.` and white space, since
-  PostgreSQL's parser reads `Dispatch/Legion/Envoy` as one token. Once every live server
-  process serves this release, the startup announcer queues once the issues and documents stored
-  with a `/` in their names, and the search items worker writes them again in its usual batches,
-  with no long lock. Until the worker writes such an item, a word between slashes in its name is
-  not found alone, as before.
+  Dispatch search finds a title word written between slashes: `legion` alone, and `write the spec
+  for legion`, find `Write "The Spec" for Dispatch/Legion/Envoy`. PostgreSQL's parser reads
+  `Dispatch/Legion/Envoy` as one token, so a name in the search table, and a query read against the
+  names, are now split at `/` as well as at `-`, `_`, `.` and white space, and a title match no
+  longer needs a query word in the item's text as that parser reads it, in the BM25 ranker and in
+  the built-in one. A query is split at `/` too, so `and/or`, two common words, no longer matches a
+  title. Once every live server process serves this release, the startup announcer queues, once,
+  every issue and document whose title, name or slug holds a `/`, and the search items worker writes
+  them again in its usual batches, with no long lock. A write committed after that waits behind
+  those rows once, about three minutes for 7,000 rows. Until the worker writes such an item, its
+  name is as before: a word between slashes in it is not found alone, and a query that holds a `/`,
+  such as `owner/repo`, does not match its title, though its text matches as before.
 time: 2026-12-28T22:23:01Z
 custom:
   Issue: INFRA-8556

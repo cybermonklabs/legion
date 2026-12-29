@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -82,9 +83,9 @@ func requeueSlashNamesIn(t *testing.T, ctx context.Context, database *Store, bui
 }
 
 // A build before this one named its search items with a '/' kept in a word. The requeue queues each
-// issue and document so named, and nothing else, and the drain then writes every item as this build
-// names it. The requeue records its receipt, so a second one queues nothing, even where a name holds a
-// '/' again.
+// issue and document whose title, name or slug holds a '/', and nothing else, and the drain then
+// writes every item as this build names it. The requeue records its receipt, so a second one queues
+// nothing, even where a name holds a '/' again.
 func TestTheSlashRequeueQueuesTheOldNamesOnceForTheDrainToWriteThem(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -127,38 +128,52 @@ func TestTheSlashRequeueQueuesTheOldNamesOnceForTheDrainToWriteThem(t *testing.T
 	}
 }
 
-// A requeue that its statement bound ends rolls back alone: the transaction goes on and commits with
-// no queue row and no receipt, and the next requeue queues the items.
+// A requeue that its statement bound ends rolls back alone, whether it waits to read its receipt or
+// to queue the items: it answers within the bound, far inside the transaction's own 7 s, the
+// transaction goes on and commits with no queue row and no receipt, and the next requeue queues the
+// items.
 func TestASlashRequeueThatTheBoundEndsLeavesTheTransactionToGoOn(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	database := openTestStore(t)
-	slashed := seedSlashNamedSearchItems(t, ctx, database)
+	for _, held := range []string{
+		`lock table release_pass_receipts in access exclusive mode`,
+		`lock table search_items_queue in share mode`,
+	} {
+		t.Run(held, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := openTestStore(t)
+			slashed := seedSlashNamedSearchItems(t, ctx, database)
 
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Rollback(ctx)
-	if _, err := holder.Exec(ctx, `lock table search_items_queue in share mode`); err != nil {
-		t.Fatalf("hold the queue against inserts: %v", err)
-	}
-	queued, err := requeueSlashNamesIn(t, ctx, database, "build-a")
-	if err == nil || queued != 0 {
-		t.Fatalf("a requeue while the queue is held queued %d rows (%v), want none and an error", queued, err)
-	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var receipts int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from release_pass_receipts where pass = $1`, SlashNamesRequeuePass).Scan(&receipts); err != nil || receipts != 0 {
-		t.Errorf("the ended requeue left %d receipts (%v), want none", receipts, err)
-	}
-	if inQueue := queuedSearchItemKeys(t, ctx, database); len(inQueue) != 0 {
-		t.Errorf("the ended requeue left %v in the queue, want nothing", inQueue)
-	}
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(ctx)
+			if _, err := holder.Exec(ctx, held); err != nil {
+				t.Fatalf("%s: %v", held, err)
+			}
+			started := time.Now()
+			queued, err := requeueSlashNamesIn(t, ctx, database, "build-a")
+			if took := time.Since(started); took >= 3*time.Second {
+				t.Errorf("the requeue behind the lock took %v, want its own bound and not the transaction's 7 s", took)
+			}
+			if err == nil || queued != 0 {
+				t.Fatalf("a requeue behind the lock queued %d rows (%v), want none and an error", queued, err)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var receipts int
+			if err := database.Pool.QueryRow(ctx, `select count(*) from release_pass_receipts where pass = $1`, SlashNamesRequeuePass).Scan(&receipts); err != nil || receipts != 0 {
+				t.Errorf("the ended requeue left %d receipts (%v), want none", receipts, err)
+			}
+			if inQueue := queuedSearchItemKeys(t, ctx, database); len(inQueue) != 0 {
+				t.Errorf("the ended requeue left %v in the queue, want nothing", inQueue)
+			}
 
-	if queued, err := requeueSlashNamesIn(t, ctx, database, "build-a"); err != nil || queued != int64(len(slashed)) {
-		t.Errorf("the requeue after the queue was let go queued %d rows (%v), want %d", queued, err, len(slashed))
+			if queued, err := requeueSlashNamesIn(t, ctx, database, "build-a"); err != nil || queued != int64(len(slashed)) {
+				t.Errorf("the requeue after the lock went queued %d rows (%v), want %d", queued, err, len(slashed))
+			}
+		})
 	}
 }

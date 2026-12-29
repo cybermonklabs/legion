@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The owner's example (INFRA-8556): `write the spec for legion` finds the issue titled
@@ -62,6 +63,86 @@ func TestASearchFindsATitleWordWrittenBetweenSlashes(t *testing.T) {
 		}
 		if len(found) == 0 || found[0] != spec.Key {
 			t.Errorf("keywords_only=%s: q=%q answers %v; want %s first, the one issue whose title holds every word", mode, q, found, spec.Key)
+		}
+	}
+}
+
+// slashTitleLists runs the keyword read of q, the BM25 read or the built-in one, and answers the
+// title list and the keyword list it reads, each as kind/id.
+func slashTitleLists(t *testing.T, database *store.Store, q string, builtin bool) (titled, keyword []string) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	read, err := readBM25ForTest(ctx, tx, searchParameters{text: q, limit: searchDefaultLimit, builtin: builtin,
+		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, time.Minute)
+	if err != nil {
+		t.Fatalf("read %q (built-in %v): %v", q, builtin, err)
+	}
+	for i := range read.ids {
+		switch read.lists[i] {
+		case searchListTitle:
+			titled = append(titled, read.kinds[i]+"/"+read.ids[i])
+		case searchListKeyword:
+			keyword = append(keyword, read.kinds[i]+"/"+read.ids[i])
+		}
+	}
+	return titled, keyword
+}
+
+// A word of a title written between slashes is a word of the title by itself: legion alone finds
+// `Write "The Spec" for Dispatch/Legion/Envoy`, and repo finds `Fix owner/repo links`, though no
+// text of either holds the word but in that one token, which is all the search vector holds. A
+// query whose words no one title holds still finds nothing. The built-in read runs on every server;
+// the BM25 read and a search through it run where the server ranks with BM25, and a search runs
+// through the built-in read where it does not.
+func TestAWordBetweenSlashesFindsItsTitleAlone(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	spec := createInteractionIssue(t, handler, "RSOLO", `Write "The Spec" for Dispatch/Legion/Envoy`,
+		"One document that says what the three programs promise.").Key
+	repo := createSearchIssue(t, handler, "RSOLO", "Fix owner/repo links", "The links break when the name changes.")
+	createSearchIssue(t, handler, "RSOLO", "Weekly crew log", "Nothing of note.")
+	drainSearchItems(t, t.Context(), database)
+	how, err := database.SearchRead(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatalf("read how the database ranks: %v", err)
+	}
+	reads := []bool{true}
+	if !how.Builtin {
+		reads = append(reads, false)
+	}
+	for _, c := range []struct{ q, want string }{
+		{"legion", spec},
+		{"envoy", spec},
+		{"legion envoy", spec},
+		{"dispatch/legion", spec},
+		{"repo", repo},
+		{"legion repo", ""},
+	} {
+		var want []string
+		if c.want != "" {
+			want = []string{"issue/" + c.want}
+		}
+		for _, builtin := range reads {
+			titled, keyword := slashTitleLists(t, database, c.q, builtin)
+			if !slices.Equal(titled, want) {
+				t.Errorf("q=%q, built-in %v: the title list holds %v; want %v", c.q, builtin, titled, want)
+			}
+			if c.want == "" && len(keyword) > 0 {
+				t.Errorf("q=%q, built-in %v: the keyword list holds %v; want nothing, since no text holds a word of it", c.q, builtin, keyword)
+			}
+		}
+		body := searchResponse(t, handler, url.Values{"q": {c.q}, "kind": {"issue"}, "project": {"RSOLO"}, "keywords_only": {"true"}}.Encode())
+		var found []string
+		for _, result := range body.Results {
+			found = append(found, "issue/"+result.ID)
+		}
+		if !slices.Equal(found, want) {
+			t.Errorf("q=%q: a search answers %v; want %v", c.q, found, want)
 		}
 	}
 }

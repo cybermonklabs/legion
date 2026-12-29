@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -123,18 +124,29 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 // agreedOnBuild is what the startup announcer runs in its transaction once every live server process
 // serves commit (startup.Deps.Agreed): the one requeue of the search items a build before this one
 // named with a '/' in a word (store.RequeueSlashNamedSearchItems), then cutover, the delivery-rank
-// cutover. A requeue that fails is logged and leaves the transaction to cutover; the next pass that
-// finds the fleet agreeing tries it again.
+// cutover. A requeue that fails took its own writes back, so the transaction goes on to cutover and
+// commits; the error then wraps startup.ErrAgreedUndone, so the announcer passes again after its
+// retry and the requeue tries again. An error of cutover fails the whole transaction, as it did
+// before.
 func agreedOnBuild(commit string, cutover func(context.Context, pgx.Tx) (func(), error)) func(context.Context, pgx.Tx) (func(), error) {
 	return func(ctx context.Context, tx pgx.Tx) (func(), error) {
-		queued, err := store.RequeueSlashNamedSearchItems(ctx, tx, commit)
-		switch {
-		case err != nil:
-			slog.Warn("dispatch: queue the search items named with a '/' again", "error", err)
-		case queued > 0:
-			slog.Info("dispatch: queued the search items named with a '/' again, for the worker to write as this build names them", "rows", queued)
+		queued, requeue := store.RequeueSlashNamedSearchItems(ctx, tx, commit)
+		handed, err := cutover(ctx, tx)
+		if err != nil {
+			return nil, err
 		}
-		return cutover(ctx, tx)
+		committed := func() {
+			if queued > 0 {
+				slog.Info("dispatch: queued the search items named with a '/' again, for the worker to write as this build names them", "rows", queued)
+			}
+			if handed != nil {
+				handed()
+			}
+		}
+		if requeue != nil {
+			return committed, fmt.Errorf("%w: %w", startup.ErrAgreedUndone, requeue)
+		}
+		return committed, nil
 	}
 }
 
