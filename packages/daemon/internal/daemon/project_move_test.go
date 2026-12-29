@@ -543,19 +543,19 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			rd := m.release(t, "first", []idleRigIssue{m.silent, m.turn}, func(rd *moveRelease) {
 				m.deliverNotice(t)
 				m.deliverRoleMessage(t)
-				rd.entryTask = m.raiseEntry(t, m.silent)
+				m.raiseEntry(t, m.silent)
 			})
 			m.checkMove(t, rd, true)
 			m.checkCutShort(t, rd, m.unstarted, false)
 			m.checkCutShort(t, rd, m.restarting, true)
-			m.awaitHeldStart(t, rd)
+			m.awaitNoEntryStart(t, rd)
 			m.awaitHeldMessage(t)
 			r.stopDaemon()
 			if due := r.dueNow(m.clean.key, record.OutboxKindRoleMessage); due != 1 {
 				t.Fatalf("the outbox holds %d role-message rows for %s as the daemon stopped, want the one the release held", due, m.clean.key)
 			}
-			if due := r.dueNow(m.silent.key, record.OutboxKindSupervise); due != 1 {
-				t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want the one held by the release", due, m.silent.key)
+			if due := r.dueNow(m.silent.key, record.OutboxKindSupervise); due != 0 {
+				t.Fatalf("the outbox holds %d start rows for %s as the daemon stopped, want none: the task path, not a start row, gives a task worker its work", due, m.silent.key)
 			}
 			for _, cut := range []idleRigIssue{m.unstarted, m.restarting} {
 				token := r.token(cut)

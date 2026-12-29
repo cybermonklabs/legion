@@ -19,15 +19,21 @@ const moveDeliveryText = "the move test's delivery, which arrived during the rel
 
 const moveRoleMessageBody = "CI settled at head while the move test's release held this message for its role."
 
-func (m *projectMove) awaitHeldStart(t *testing.T, rd *moveRelease) {
+func (m *projectMove) awaitNoEntryStart(t *testing.T, rd *moveRelease) {
 	t.Helper()
 	key := idleRigKey(m.silent.key, string(m.silent.role))
-	moveEventually(t, "the outbox holding the start the claim behind its entry is owed", func() bool {
-		starts, _ := rd.starts.seen()
-		rows := m.rig.outboxRowsOf(m.silent.key, record.OutboxKindSupervise)
-		return len(starts[key]) > 0 && len(rows) == 1 && rows[0].attempts == 0 &&
-			strings.Contains(rows[0].lastError, api.ProjectReleaseHeldSentence)
+	token := m.rig.token(m.silent)
+	moveEventually(t, "the task worker behind its raised entry answered no task under the release", func() bool {
+		return m.rig.logged("api: answered a claim's ask for its task", map[string]string{"claim": string(token), "rule": "D6"}) > 0
 	})
+	starts, err := rd.starts.seen()
+	if err != nil {
+		t.Fatalf("read the outbox's start rows: %v", err)
+	}
+	if rows := m.rig.superviseRows(m.silent.key); len(starts[key]) != 0 || len(rows) != 0 {
+		t.Fatalf("the release wrote the starts %+v and holds the rows %+v for %s, a task worker behind its raised entry, want none: the task path, not a start row, gives it its work",
+			starts[key], rows, key)
+	}
 }
 
 func (m *projectMove) awaitHeldMessage(t *testing.T) {
