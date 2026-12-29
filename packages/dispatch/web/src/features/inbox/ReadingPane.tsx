@@ -5,10 +5,11 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
-import { isText } from "../../api/artifact-version";
+import { type ComparedRead, comparedTexts, isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, AskApproval, InboxRow } from "../../api/types";
@@ -17,7 +18,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
+import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
@@ -25,6 +26,7 @@ import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
 import { useAgentText } from "../refs/AgentName";
+import { useLoadedEngine } from "../refs/parsed-references";
 import { ApprovalDocumentFloor } from "./ApprovalDocumentFloor";
 import {
   ApprovalRequestReview,
@@ -150,6 +152,31 @@ function CardBody(flow: PaneFlowProps): ReactNode {
   );
 }
 
+const MARKED_CHANGES = `.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`;
+
+type ChangeReading = number | "failed" | "reading";
+
+function useChangeReading(baseline: ComparedRead, version: ComparedRead): ChangeReading {
+  const { engine, failed } = useLoadedEngine();
+  const before = isText(baseline.data) ? baseline.data : undefined;
+  const after = isText(version.data) ? version.data : undefined;
+  const counted = useMemo(
+    () =>
+      engine === undefined || before === undefined || after === undefined
+        ? undefined
+        : changeCount(
+            engine,
+            { markdown: before.markdown, tree: before.markdown_tree },
+            { markdown: after.markdown, tree: after.markdown_tree }
+          ),
+    [after, before, engine]
+  );
+  const compared = comparedTexts(baseline, version);
+  if (failed || compared === "failed") return "failed";
+  if (compared === "loading" || engine === undefined) return "reading";
+  return counted ?? "failed";
+}
+
 function useMarkedBlocks(content: RefObject<HTMLDivElement | null>, of: string): number {
   const [marked, setMarked] = useState({ count: 0, of });
   useEffect(() => {
@@ -158,7 +185,7 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>, of: string):
       return;
     }
     const read = () => {
-      const count = drawn.querySelectorAll(`.${CHANGED_BLOCK_CLASS}`).length;
+      const count = drawn.querySelectorAll(MARKED_CHANGES).length;
       setMarked((was) => (was.count === count && was.of === of ? was : { count, of }));
     };
     read();
@@ -176,19 +203,25 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>, of: string):
 
 function MarkingLine({
   approved,
-  marked,
+  changes,
   name,
   onNextChange,
   version,
 }: {
   approved: AskApproval["approved"];
-  marked: number;
+  changes: ChangeReading;
   name: string;
   onNextChange: (() => void) | undefined;
   version: number;
 }): ReactNode {
   const agentText = useAgentText(approved?.by);
-  const changes = `${marked} ${marked === 1 ? "change" : "changes"} since v${approved?.version}`;
+  const since = `since v${approved?.version}`;
+  const counted =
+    changes === "reading"
+      ? `reading the changes ${since}`
+      : changes === "failed"
+        ? `could not read the changes ${since}`
+        : `${changes} ${changes === 1 ? "change" : "changes"} ${since}`;
   return (
     <p
       className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface}`}
@@ -198,8 +231,8 @@ function MarkingLine({
         ? `No change is marked: no earlier version of ${name} was approved`
         : `${name} v${version}: ${
             approved.by === undefined || approved.by === null
-              ? changes
-              : `${changes}, which ${agentText.label(approved.by)} approved`
+              ? counted
+              : `${counted}, which ${agentText.label(approved.by)} approved`
           }`}
       {onNextChange === undefined ? null : (
         <button className={dsGhostControl} onClick={onNextChange} type="button">
@@ -295,6 +328,7 @@ function ApprovalBody({
 
   const askId = ask.id;
   const marked = useMarkedBlocks(content, askId);
+  const changes = useChangeReading(baselineQuery, versionQuery);
 
   const nextChange = useCallback(() => {
     const column = scroller.current;
@@ -305,7 +339,7 @@ function ApprovalBody({
     if (nextChangeAt.current.askId !== askId) {
       nextChangeAt.current = { askId, at: 0 };
     }
-    const found = drawn.querySelectorAll(`.${CHANGED_BLOCK_CLASS}`);
+    const found = drawn.querySelectorAll(MARKED_CHANGES);
     const block = found[nextChangeAt.current.at % found.length];
     if (block === undefined) {
       return;
@@ -314,6 +348,7 @@ function ApprovalBody({
     scrollElementToTop(block, column);
   }, [askId]);
 
+  const offersNextChange = typeof changes === "number" && changes > 0 && marked > 0;
   const gate = rowApprovalGate({ ask, kind: "ask" });
   const opening =
     !settled ||
@@ -355,9 +390,9 @@ function ApprovalBody({
                   <>
                     <MarkingLine
                       approved={approval.approved}
-                      marked={marked}
+                      changes={changes}
                       name={approval.name}
-                      onNextChange={marked > 0 ? nextChange : undefined}
+                      onNextChange={offersNextChange ? nextChange : undefined}
                       version={latestVersion}
                     />
                     <VersionView
@@ -389,7 +424,7 @@ function ApprovalBody({
         }
         head={{
           ...head,
-          actions: { ...head.actions, onNextChange: marked > 0 ? nextChange : undefined },
+          actions: { ...head.actions, onNextChange: offersNextChange ? nextChange : undefined },
         }}
         initialThread={{ ask, ...ask.thread }}
         key={ask.id}

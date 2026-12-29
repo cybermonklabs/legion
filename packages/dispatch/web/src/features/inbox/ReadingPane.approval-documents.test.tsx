@@ -323,3 +323,108 @@ test("stepping from an approval with no change to one with changes counts them a
     view.unmount();
   }
 });
+
+function seededText(id: string, number: number): ArtifactVersionText {
+  const text = texts[`${id}:${number}`];
+  if (text === undefined) throw new Error(`no version seeded for ${id} v${number}`);
+  return text;
+}
+
+test("a version that only adds a block counts it as a change and offers Next change", async () => {
+  texts["artifact-1:3"] = versionText(3, "# Spec\n\nThe first rule ships.\n");
+  texts["artifact-1:4"] = versionText(
+    4,
+    "# Spec\n\nThe first rule ships.\n\nA new rule ships with it.\n"
+  );
+  const { view } = renderApproval(specApproval());
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("spec.md v4: 1 change since v3")
+    );
+    expect(nextChangeOnLine()).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a version that only removes a block counts it as a change and offers Next change", async () => {
+  texts["artifact-1:3"] = versionText(3, "# Spec\n\nThe first rule ships.\n\nAn old rule.\n");
+  texts["artifact-1:4"] = versionText(4, "# Spec\n\nThe first rule ships.\n");
+  const { view } = renderApproval(specApproval());
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("spec.md v4: 1 change since v3")
+    );
+    expect(nextChangeOnLine()).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("while the version is still being read, the line says it reads the changes and counts none", async () => {
+  const latest = Promise.withResolvers<ArtifactVersionText>();
+  getArtifactVersion.mockImplementation(async (id: string, number: number) =>
+    id === "artifact-1" && number === 4 ? latest.promise : seededText(id, number)
+  );
+  const { view } = renderApproval(specApproval());
+
+  try {
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("spec.md v4: reading the changes since v3")
+    );
+    expect(markingLine().textContent).not.toMatch(/\d+ changes? since/);
+    expect(nextChangeOnLine()).toBeNull();
+
+    latest.resolve(seededText("artifact-1", 4));
+
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
+    );
+    expect(nextChangeOnLine()).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a read of the approved version that failed says the changes could not be read, with no count", async () => {
+  getArtifactVersion.mockImplementation(async (id: string, number: number) => {
+    if (id === "artifact-1" && number === 3) throw new Error("the approved version is unread");
+    return seededText(id, number);
+  });
+  const { view } = renderApproval(specApproval());
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("spec.md v4: could not read the changes since v3")
+    );
+    expect(markingLine().textContent).not.toMatch(/\d+ changes? since/);
+    expect(nextChangeOnLine()).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a read of the version that failed says the changes could not be read, with no count", async () => {
+  getArtifactVersion.mockImplementation(async (id: string, number: number) => {
+    if (id === "artifact-1" && number === 4) throw new Error("the version is unread");
+    return seededText(id, number);
+  });
+  const { view } = renderApproval(specApproval());
+
+  try {
+    expect(await screen.findByText("Could not load this document version.")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(markingLine().textContent).toContain("spec.md v4: could not read the changes since v3")
+    );
+    expect(markingLine().textContent).not.toMatch(/\d+ changes? since/);
+    expect(nextChangeOnLine()).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
