@@ -253,7 +253,6 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 		ciCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
 	holdRole(t, handler, issue.Key, "tester", "ses-tester")
 	posts := 0
-	// Each result goes under a key of its own, as `dispatch result` sends it.
 	post := func() *httptest.ResponseRecorder {
 		t.Helper()
 		posts++

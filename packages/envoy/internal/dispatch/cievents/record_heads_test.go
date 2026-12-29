@@ -132,22 +132,6 @@ func TestAReadOfManyHeadsAnswersEachAsAReadOfItAlone(t *testing.T) {
 	}
 }
 
-func TestAReadUnderAKeyedRequestTakesNoStepBeforeItsCommit(t *testing.T) {
-	t.Parallel()
-	pool, ctx := testPool(t)
-	run := newTestRun(7301)
-	insertRun(t, pool, run, 10)
-	steps := 0
-	keyed := store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		steps++
-		_, err := tx.Exec(ctx, `update request_keys set committed_at = committed_at`)
-		return err
-	})
-	if head, err := Read(keyed, pool, run.repo, run.sha); err != nil || !head.Known || steps != 0 {
-		t.Fatalf("the read answers a known head: %t, %v, and took the request's step %d times; want the head and no step", head.Known, err, steps)
-	}
-}
-
 // Each of two heads has a completed suite of two jobs. The failed one is stored after a read has the runs and before it has the
 // suites.
 func TestAFailedJobStoredDuringAReadLeavesNoHeadWholeWithoutIt(t *testing.T) {

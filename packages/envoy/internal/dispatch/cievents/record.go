@@ -311,7 +311,6 @@ type headRecord struct {
 	anyBefore     bool
 }
 
-// beginner is a pool or a connection. A caller's own transaction is none: its statements read as it was opened.
 type beginner interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
@@ -319,8 +318,12 @@ type beginner interface {
 // ReadHeads is what Read answers for each of refs, in their order. The number of its statements does not grow with refs, so a
 // statement that fails leaves every head unread.
 //
-// Its statements share one snapshot. A job that the intake stored between the read of the runs and the read of their suites
-// would complete the suite and be missing from the runs, so a head with a failed job would read as passed.
+// Where q is a pool or a connection, its statements share one snapshot; in a caller's transaction they read as that was opened.
+// A job that the intake stored between the read of the runs and the read of their suites would complete the suite and be missing
+// from the runs, so a head with a failed job would read as passed.
+//
+// The snapshot is read-only and leaves out the steps that a request takes before a commit (store.WithoutBeforeCommit). The one
+// that marks a request's key is an UPDATE, which PostgreSQL refuses in a read-only transaction even where it matches no row.
 func ReadHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
 	if len(refs) == 0 {
 		return nil, nil
@@ -330,8 +333,6 @@ func ReadHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 		return readHeads(ctx, q, refs)
 	}
 	var heads []Head
-	// A keyed request marks its key at the commit of each transaction. That is a write, which this one refuses, and the key is
-	// for the request's own write to mark.
 	err := pgx.BeginTxFunc(store.WithoutBeforeCommit(ctx), db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (err error) {
 		heads, err = readHeads(ctx, tx, refs)
 		return err
