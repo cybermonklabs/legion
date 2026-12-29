@@ -228,6 +228,10 @@ func (s *server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	if err != nil {
 		return nil, nil, err
 	}
+	answer, err = s.cutTaskWriteAnswer(ctx, tx, writer, target.issue, target.run, answer)
+	if err != nil {
+		return nil, nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -1385,7 +1389,12 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point run
 		}
 		receipt = *point.Answer
 	}
-	WriteJSON(w, http.StatusOK, receipt)
+	answer, err := s.cutTaskWriteAnswer(ctx, pool, writer, target.issue, target.run, receipt)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 func checkReportReplayBinding(ctx context.Context, pool *store.Pool, input report.Submission, receipt report.Receipt) error {

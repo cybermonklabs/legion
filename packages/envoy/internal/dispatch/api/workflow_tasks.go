@@ -32,6 +32,8 @@ type issueWorkflowSnapshot struct {
 	Approval           workflowApprovalBasis            `json:"approval" required:"true"`
 	OpeningPullRequest *report.ResultPullRequest        `json:"opening_pull_request" nullable:"true"`
 	LegacyMergedPulls  []workflowstore.LegacyMergedPull `json:"legacy_merged_pulls,omitempty"`
+	pullCut            workflowstore.PullCut
+	pullDaemon         func(*report.TaskAttempt) bool
 }
 
 type issueWorkflowRead struct {
@@ -80,6 +82,7 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.provesProjectDaemon)
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
+	answer.cutHiddenPulls(answer.pullCut, answer.pullDaemon)
 	if wantsDisplayTrees(r) {
 		trees := builtDisplayTrees(true)
 		read := issueWorkflowRead{
@@ -96,7 +99,6 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		trees.resolve()
-		// workflowIssueAsks keeps the same ask rows in the same order and adds their waits.
 		for index := range read.Asks {
 			read.Asks[index].workflowAskRead = read.People.Asks[index]
 		}
@@ -165,6 +167,28 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 					Current: wait.Current, TaskWait: &wait,
 				})
 			}
+			reader, _ := viewerFrom(ctx)
+			extra := make([]workflowstore.PullCutObservation, 0, len(answer.LegacyMergedPulls))
+			for _, pull := range answer.LegacyMergedPulls {
+				extra = append(extra, workflowstore.PullCutObservation{
+					PullReference: workflowstore.PullReference{Repository: pull.Repository, Number: pull.Number},
+					Commits:       []string{pull.Head}, Branch: pull.Branch,
+				})
+			}
+			answer.pullCut, err = s.workflowPullCut(ctx, tx, reader, workflow, extra...)
+			if err != nil {
+				return err
+			}
+			var project string
+			if caller.Project != nil {
+				project = *caller.Project
+			}
+			if !answer.pullCut.Empty() {
+				answer.pullDaemon, err = workflowDaemonReader(ctx, tx, issueWriter{actor: *caller, credential: caller.Credential, callerProject: project}, workflow)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})
@@ -186,7 +210,6 @@ func taskWriteError(err error) error {
 	}
 }
 
-// A take may acquire the executing issue's native plan in the same transaction.
 type taskGrantWithNativePlan struct{ workflowstore.TaskGrant }
 
 func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, teamIssue string, personAllowed bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
@@ -235,7 +258,11 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	workflow, err := workflowstore.ReadTaskWorkflow(taskDependencyContext(ctx, writer.callerProject), tx, key)
+	readContext := taskDependencyContext(ctx, writer.callerProject)
+	if _, installed := ctx.Value(workflowPullVisibilityKey{}).(workflowPullVisibility); installed || viewerHidesRows(ctx) {
+		readContext = workflowstore.WithDependencyVisibility(ctx, func(string, bool) bool { return true })
+	}
+	workflow, err := workflowstore.ReadTaskWorkflow(readContext, tx, key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -315,6 +342,10 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 		} else {
 			authority, err = authorizeTaskTake(ctx, tx, writer, workflow, *definition, input, &tookNativePlan, requireArchitectSession)
 		}
+		if err != nil {
+			return nil, false, err
+		}
+		ctx, err = s.taskDependencyMatcher(ctx, tx, workflow)
 		if err != nil {
 			return nil, false, err
 		}

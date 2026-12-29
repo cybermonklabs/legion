@@ -245,7 +245,12 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		if taskForm && !unchanged(held) || !taskForm && !input.matchesLegacyPlan(held) {
 			return false
 		}
-		WriteJSON(w, http.StatusOK, planRecord(held))
+		answer, err := s.planAnswer(ctx, q, r, planRecord(held))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return true
+		}
+		WriteJSON(w, http.StatusOK, answer)
 		return true
 	}
 	graphWrite := false
@@ -425,7 +430,12 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			WriteJSON(w, http.StatusOK, planRecord(*previous))
+			answer, err := s.planAnswer(ctx, tx, r, planRecord(*previous))
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			WriteJSON(w, http.StatusOK, answer)
 			return
 		}
 		previous.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
@@ -512,10 +522,14 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, waiting, eligibility)
 		return
 	}
-	// A plan's plan.recorded is a record about its issue that no issue owns, so it moves no issue's sequence.
+	answer, err := s.planAnswer(ctx, tx, r, record)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	s.commitRecordWrite(w, r, tx, nil, actor, set, model.PlanRecordedEventType, func(changed []string) any {
 		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed}
-	}, record, eligibility...)
+	}, answer, eligibility...)
 }
 
 type planDispositionWrite struct {
@@ -538,6 +552,10 @@ func (s *server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}
+	var answer model.PlanRecord
+	if err == nil && same {
+		answer, err = s.planAnswer(r.Context(), q, r, record)
+	}
 	if release != nil {
 		release()
 	}
@@ -550,7 +568,7 @@ func (s *server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 		for _, eventID := range eventIDs {
 			events.ObserveCommittedID(r.Context(), eventID)
 		}
-		WriteJSON(w, http.StatusOK, record)
+		WriteJSON(w, http.StatusOK, answer)
 	}
 	return true
 }
@@ -582,6 +600,11 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	answer, err := s.planAnswer(ctx, tx, r, record)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var committed []model.Event
 	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		committed = append([]model.Event{event}, workerEvents...)
@@ -601,7 +624,7 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	s.publish(ctx, committed...)
-	WriteJSON(w, http.StatusOK, record)
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 func (input planRecordInput) matchesLegacyPlan(held workflowstore.Plan) bool {
@@ -731,12 +754,17 @@ func (s *server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	answer, err := s.planAnswer(ctx, tx, r, record)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := ledger.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(ctx, append(appendedEvents(append([]*model.Event{planEvent}, notices...)...), eligibility...)...)
-	WriteJSON(w, http.StatusOK, record)
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []workflowstore.PlanTask) bool {
@@ -907,6 +935,11 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		reply, err = s.planAnswer(ctx, tx, r, reply)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		if err := tx.Commit(ctx); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -927,7 +960,6 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 	if held.ProductionCheckRole != "" {
 		productionRole = &held.ProductionCheckRole
 	}
-	// A queued launch still needs to confirm against the original slot revision.
 	written, set, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
 		ID: held.ID, Issue: issue, Project: &project, Source: &held.Source, Generation: &held.Generation,
 		Document: document, Tasks: tasks, Group: held.Group,
@@ -944,6 +976,11 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 	}
 	record := planRecord(written)
 	reply, err := importedPlanTextReply(ctx, tx, written)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reply, err = s.planAnswer(ctx, tx, r, reply)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

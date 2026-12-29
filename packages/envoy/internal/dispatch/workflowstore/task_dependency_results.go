@@ -105,6 +105,17 @@ func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store
 	for i := range w.Attempts {
 		tasks = append(tasks, (*PlanTask)(&w.Attempts[i].Definition))
 	}
+	slots := make([]PlanTask, 0, len(w.Tasks)+1)
+	for _, slot := range w.Tasks {
+		task := PlanTask{DependencyInputs: slices.Clone(slot.DependencyInputs)}
+		if slot.DelegatedResult != nil {
+			task.DependencyInputs = append(task.DependencyInputs, *slot.DelegatedResult)
+		}
+		slots = append(slots, task)
+	}
+	for i := range slots {
+		tasks = append(tasks, &slots[i])
+	}
 	var issues []string
 	for _, task := range tasks {
 		issues = task.AppendReferenceIssues(issues)
@@ -134,6 +145,18 @@ func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store
 			owner := owners[input.Evidence]
 			return owner != "" && !seen[owner]
 		})
+	}
+	for i := range w.Tasks {
+		slot := &w.Tasks[i]
+		visible := func(input TaskDependencyResult) bool {
+			return seen[input.Issue] && (owners[input.Evidence] == "" || seen[owners[input.Evidence]])
+		}
+		slot.DependencyInputs = slices.DeleteFunc(slices.Clone(slot.DependencyInputs), func(input TaskDependencyResult) bool {
+			return !visible(input)
+		})
+		if slot.DelegatedResult != nil && !visible(*slot.DelegatedResult) {
+			slot.DelegatedResult = nil
+		}
 	}
 	return nil
 }

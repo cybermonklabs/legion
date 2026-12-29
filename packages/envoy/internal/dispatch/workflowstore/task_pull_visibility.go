@@ -1,0 +1,360 @@
+package workflowstore
+
+import (
+	"context"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+)
+
+// PullReference identifies a pull across the wire shapes that name it.
+type PullReference struct {
+	Repository string
+	Number     int
+}
+
+func (p PullReference) normalized() PullReference {
+	p.Repository = strings.ToLower(p.Repository)
+	return p
+}
+
+// PullCutObservation connects a pull to evidence that does not carry its number.
+type PullCutObservation struct {
+	PullReference
+	RepositoryID, PullID int64
+	Commits              []string
+	Branch               string
+	TaskBound            bool
+}
+
+// PullCut cuts copies of answers after their state has been derived.
+type PullCut struct {
+	hidden        map[PullReference]bool
+	bound         map[PullReference]bool
+	commits       map[string][]PullReference
+	branchVisible func(string) bool
+	retained      map[PullReference]bool
+}
+
+// NewPullCut keeps a shared commit whenever a visible pull also names it.
+func NewPullCut(hidden []PullReference, observations []PullCutObservation, branchVisible func(string) bool) PullCut {
+	if len(hidden) == 0 {
+		return PullCut{}
+	}
+	cut := PullCut{hidden: make(map[PullReference]bool), bound: make(map[PullReference]bool), commits: make(map[string][]PullReference), branchVisible: branchVisible}
+	for _, p := range hidden {
+		cut.hidden[p.normalized()] = true
+	}
+	type identity struct{ repository, pull int64 }
+	hiddenIDs := make(map[identity]bool)
+	for _, p := range observations {
+		if cut.hidden[p.PullReference.normalized()] && p.RepositoryID > 0 && p.PullID > 0 {
+			hiddenIDs[identity{p.RepositoryID, p.PullID}] = true
+		}
+	}
+	for _, p := range observations {
+		ref := p.PullReference.normalized()
+		if p.RepositoryID > 0 && p.PullID > 0 && hiddenIDs[identity{p.RepositoryID, p.PullID}] {
+			cut.hidden[ref] = true
+		}
+		cut.bound[ref] = cut.bound[ref] || p.TaskBound
+		for _, commit := range p.Commits {
+			if commit != "" && !slices.Contains(cut.commits[commit], ref) {
+				cut.commits[commit] = append(cut.commits[commit], ref)
+			}
+		}
+	}
+	return cut
+}
+
+func (c PullCut) Empty() bool {
+	return len(c.hidden) == 0
+}
+
+func (c PullCut) Hidden(repository string, number int) bool {
+	return c.hidden[PullReference{repository, number}.normalized()]
+}
+
+func (c PullCut) keeps(repository string, number int, daemon bool) bool {
+	ref := PullReference{repository, number}.normalized()
+	return !c.hidden[ref] || daemon && c.bound[ref]
+}
+
+func (c PullCut) hiddenCommit(commit string, daemon bool) bool {
+	pulls := c.commits[commit]
+	if len(pulls) == 0 {
+		return false
+	}
+	for _, pull := range pulls {
+		if !c.hidden[pull] || daemon && c.bound[pull] {
+			return false
+		}
+	}
+	return true
+}
+
+// Dependencies removes each hidden revision as one evidence entry.
+func (c PullCut) Dependencies(inputs []report.TaskDependencyResult) []report.TaskDependencyResult {
+	if len(c.hidden) == 0 {
+		return inputs
+	}
+	return slices.DeleteFunc(slices.Clone(inputs), func(input report.TaskDependencyResult) bool { return c.hiddenCommit(input.Revision, false) })
+}
+
+// Receipt leaves the report author's words intact.
+func (c PullCut) Receipt(input report.Receipt, daemon bool) report.Receipt {
+	if len(c.hidden) == 0 {
+		return input
+	}
+	if daemon && input.PullRequest != nil && c.keeps(input.PullRequest.Repository, input.PullRequest.Number, true) {
+		return input
+	}
+	if p := input.PullRequest; p != nil && !c.keeps(p.Repository, p.Number, daemon) {
+		input.PullRequest = nil
+	}
+	if c.hiddenCommit(input.Commit, daemon) {
+		input.Commit = ""
+	}
+	if input.PullRequest != nil && c.hiddenCommit(input.PullRequest.MergeCommit, daemon) {
+		input.PullRequest = nil
+	}
+	return input
+}
+
+// Placement removes a checkout as one record, including imported branch place keys.
+func (c PullCut) Placement(input *report.Placement, daemon bool) *report.Placement {
+	if input == nil || len(c.hidden) == 0 {
+		return input
+	}
+	if !c.keeps(input.Repository, input.PullRequest, daemon) || !daemon && c.hiddenCommit(input.Revision, false) {
+		return nil
+	}
+	return input
+}
+
+// PlanTask cuts structured pull addresses while leaving authored task text intact.
+func (c PullCut) PlanTask(input report.PlanTask, daemon bool) report.PlanTask {
+	if !c.keeps(input.Repository, input.PullRequest, daemon) {
+		input.Repository, input.PullRequest = "", 0
+	}
+	input.DependencyInputs = c.Dependencies(input.DependencyInputs)
+	return input
+}
+
+// ResultPull removes a complete address when its pull is hidden.
+func (c PullCut) ResultPull(input *report.ResultPullRequest, daemon bool) *report.ResultPullRequest {
+	if input != nil && (!c.keeps(input.Repository, input.Number, daemon) || c.hiddenCommit(input.MergeCommit, daemon)) {
+		return nil
+	}
+	return input
+}
+
+// Confirmation cuts comparison evidence with the checkout that gives it meaning.
+func (c PullCut) Confirmation(input report.Confirmation, daemon bool) report.Confirmation {
+	if len(c.hidden) == 0 {
+		return input
+	}
+	input.Placement = c.Placement(input.Placement, daemon)
+	if input.Placement == nil || !daemon && c.hiddenCommit(input.ReviewBase, false) {
+		input.ReviewBase, input.ReviewComparison = "", nil
+	}
+	if comparison := input.ReviewComparison; comparison != nil && (!c.keeps(comparison.Repository, comparison.PullRequest, daemon) ||
+		!daemon && (c.hiddenCommit(comparison.Head, false) || c.hiddenCommit(comparison.Previous, false) || c.hiddenCommit(comparison.MergeBase, false))) {
+		input.ReviewComparison = nil
+	}
+	if input.PrecedingReview != nil {
+		receipt := c.Receipt(*input.PrecedingReview, daemon)
+		input.PrecedingReview = &receipt
+	}
+	return input
+}
+
+// Workflow preserves custody and standings and removes only the answer's evidence.
+// holds(nil) identifies the issue's own daemon; other daemon grants are attempt-local.
+func (c PullCut) Workflow(input report.TaskWorkflow, holds func(*report.TaskAttempt) bool) report.TaskWorkflow {
+	if len(c.hidden) == 0 {
+		return input
+	}
+	own := holds != nil && holds(nil)
+	c.retained = make(map[PullReference]bool)
+	inputReports := make(map[string]bool)
+	retain := func(repository string, number int) {
+		ref := PullReference{repository, number}.normalized()
+		if c.bound[ref] {
+			c.retained[ref] = true
+		}
+	}
+	if own {
+		for ref, bound := range c.bound {
+			if bound {
+				c.retained[ref] = true
+			}
+		}
+	}
+	for i := range input.Attempts {
+		a := &input.Attempts[i]
+		if holds == nil || !holds(a) {
+			continue
+		}
+		retain(a.Definition.Repository, a.Definition.PullRequest)
+		if p := a.PreparedPlacement; p != nil {
+			retain(p.Repository, p.PullRequest)
+		}
+		for _, launch := range a.Launches {
+			if p := launch.Placement; p != nil {
+				retain(p.Repository, p.PullRequest)
+			}
+		}
+		if a.Report != nil && a.Report.PullRequest != nil {
+			retain(a.Report.PullRequest.Repository, a.Report.PullRequest.Number)
+		}
+		for _, edge := range a.Inputs {
+			inputReports[edge.Attempt] = true
+			for _, source := range input.Attempts {
+				if source.ID == edge.Attempt && source.Report != nil && source.Report.PullRequest != nil {
+					retain(source.Report.PullRequest.Repository, source.Report.PullRequest.Number)
+				}
+			}
+		}
+	}
+	input.Tasks = slices.Clone(input.Tasks)
+	for i := range input.Tasks {
+		input.Tasks[i] = c.slot(input.Tasks[i])
+	}
+	if input.PlanCustody != nil {
+		slot := c.slot(*input.PlanCustody)
+		input.PlanCustody = &slot
+	}
+	input.Attempts = slices.Clone(input.Attempts)
+	for i := range input.Attempts {
+		a := &input.Attempts[i]
+		daemon := holds != nil && holds(a)
+		if !c.keeps(a.Definition.Repository, a.Definition.PullRequest, daemon) {
+			a.Definition.Repository, a.Definition.PullRequest, a.LegacyReviewID = "", 0, 0
+		}
+		a.Definition.DependencyInputs = c.Dependencies(a.Definition.DependencyInputs)
+		a.Launches = slices.Clone(a.Launches)
+		for j := range a.Launches {
+			if a.Launches[j].Placement != nil && c.Hidden(a.Launches[j].Placement.Repository, a.Launches[j].Placement.PullRequest) && !daemon {
+				a.LegacyReviewID = 0
+			}
+			a.Launches[j].Placement = c.Placement(a.Launches[j].Placement, daemon)
+		}
+		a.PreparedPlacement = c.Placement(a.PreparedPlacement, daemon)
+		if a.Report != nil {
+			receipt := c.Receipt(*a.Report, daemon || own || inputReports[a.ID])
+			a.Report = &receipt
+		}
+		a.ReviewChecks = slices.DeleteFunc(slices.Clone(a.ReviewChecks), func(check report.ReviewCheckReadiness) bool {
+			return c.Hidden(check.Repository, check.Number) || c.hiddenCommit(check.Head, false)
+		})
+		if a.Step != nil {
+			step := *a.Step
+			if step.Repo != nil && step.PullRequest != nil && c.Hidden(*step.Repo, *step.PullRequest) {
+				step.Repo, step.PullRequest, step.StartCommit, step.EndCommit = nil, nil, nil, nil
+			} else {
+				if step.StartCommit != nil && c.hiddenCommit(*step.StartCommit, false) {
+					step.StartCommit = nil
+				}
+				if step.EndCommit != nil && c.hiddenCommit(*step.EndCommit, false) {
+					step.EndCommit = nil
+				}
+			}
+			a.Step = &step
+		}
+	}
+	input.PullRequests = slices.Clone(input.PullRequests)
+	input.PullRequests = slices.DeleteFunc(input.PullRequests, func(p report.TaskPull) bool {
+		return c.Hidden(p.Repository, p.Number) && !c.retained[PullReference{p.Repository, p.Number}.normalized()]
+	})
+	for i := range input.PullRequests {
+		p := &input.PullRequests[i]
+		if !c.Hidden(p.Repository, p.Number) {
+			continue
+		}
+		p.HiddenFromProject = true
+		p.HeadRepository, p.OriginalAuthor, p.GitHubReadiness = "", "", nil
+		if c.branchVisible != nil && !c.branchVisible(p.OriginalBranch) {
+			p.OriginalBranch = ""
+		}
+		if c.branchVisible != nil && !c.branchVisible(p.Base) {
+			p.Base = ""
+		}
+	}
+	input.Checks = slices.DeleteFunc(slices.Clone(input.Checks), func(set report.TaskCheckSet) bool {
+		if !c.hiddenCommit(set.Head, false) {
+			return false
+		}
+		if own {
+			for _, pull := range c.commits[set.Head] {
+				if c.retained[pull] {
+					return false
+				}
+			}
+		}
+		return true
+	})
+	input.CIFailures = slices.Clone(input.CIFailures)
+	input.CIFailures = slices.DeleteFunc(input.CIFailures, func(failure report.TaskCIFailure) bool {
+		return c.hiddenCommit(failure.Head, false) && (!own || c.hiddenCommit(failure.Head, true))
+	})
+	for i := range input.CIFailures {
+		if c.hiddenCommit(input.CIFailures[i].Head, false) {
+			input.CIFailures[i].JobName, input.CIFailures[i].LogURL = nil, nil
+		}
+	}
+	if p := input.OpeningGitHubReference; p != nil && p.Kind != "issue" && c.Hidden(p.Repository, p.Number) && (!own || !c.bound[PullReference{p.Repository, p.Number}.normalized()]) {
+		input.OpeningGitHubReference = nil
+	}
+	return input
+}
+
+func (c PullCut) slot(input report.TaskSlot) report.TaskSlot {
+	input.DependencyInputs = c.Dependencies(input.DependencyInputs)
+	if input.DelegatedResult != nil && c.hiddenCommit(input.DelegatedResult.Revision, false) {
+		input.DelegatedResult = nil
+	}
+	if input.Archive != nil && c.hiddenCommit(input.Archive.Commit, false) {
+		input.Archive = nil
+	}
+	return input
+}
+
+func dependencyInputsMatch(full, sent []report.TaskDependencyResult, replay, restricted bool, visible func(report.TaskDependencyResult) bool) bool {
+	if !restricted {
+		return slices.Equal(full, sent)
+	}
+	at := 0
+	for _, input := range full {
+		if at < len(sent) && input == sent[at] {
+			at++
+			continue
+		}
+		if !replay && visible(input) {
+			return false
+		}
+	}
+	return at == len(sent)
+}
+
+// WithDependencyInputMatcher keeps a take's stored evidence whole when its answer was cut.
+func WithDependencyInputMatcher(ctx context.Context, match func([]report.TaskDependencyResult, []report.TaskDependencyResult, bool) bool) context.Context {
+	return context.WithValue(ctx, dependencyInputMatcherKey{}, match)
+}
+
+type dependencyInputMatcherKey struct{}
+
+func matchingDependencyInputs(ctx context.Context, full, sent []report.TaskDependencyResult, replay bool) bool {
+	if match, ok := ctx.Value(dependencyInputMatcherKey{}).(func([]report.TaskDependencyResult, []report.TaskDependencyResult, bool) bool); ok {
+		return match(full, sent, replay)
+	}
+	return slices.Equal(full, sent)
+}
+
+// MatchesDependencyEcho allows only hidden omissions, except that a replay may retain an old cut.
+func (c PullCut) MatchesDependencyEcho(full, sent []report.TaskDependencyResult, replay, restricted bool, issueVisible func(string) bool) bool {
+	return dependencyInputsMatch(full, sent, replay, restricted, func(input report.TaskDependencyResult) bool {
+		return (issueVisible == nil || issueVisible(input.Issue)) && !c.hiddenCommit(input.Revision, false)
+	})
+}
