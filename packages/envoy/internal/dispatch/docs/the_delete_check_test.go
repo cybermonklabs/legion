@@ -32,6 +32,11 @@ const (
 	refusedEdit = "TYPED INTO THE ROOM THAT OUTLIVED THE DELETE"
 )
 
+func deleteCheckSchemaPair(query url.Values) string {
+	return fmt.Sprintf("page schema %s/%s, server schema %d/%d",
+		query.Get("schema_version"), query.Get("schema_creatable"), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable())
+}
+
 func TestTheDeleteCheck(t *testing.T) {
 	f0, f0NoCount, v44 := deleteCheckPage(18, 16, "0"), deleteCheckPage(18, 16, ""), deleteCheckPage(22, 18, "0")
 
@@ -248,7 +253,7 @@ func TestTheDeleteCheck(t *testing.T) {
 			sendToken(t, capable, rig.artifactID, current.Get("schema_version"))
 			requireDeleteCheckScope(t, readTokenAnswer(t, capable), currentScope, "before the stale writer joins")
 			if currentScope != "read-write" {
-				t.Fatal("the fixture's current page must be able to store the edit")
+				t.Fatalf("the fixture's current page must be able to store the edit: predicted %s for %s", currentScope, deleteCheckSchemaPair(current))
 			}
 			sockets := map[string]*heldFrames{capableReader: rig.watch(capableReader, capable, rules...)}
 			earlierReaders := []struct {
@@ -290,7 +295,7 @@ func TestTheDeleteCheck(t *testing.T) {
 			if pausedScope == "readonly" {
 				flag, err := readUntil(t, paused, hocuspocusSyncStatus).ReadVarUint()
 				if err != nil || flag != 0 {
-					t.Fatalf("the read-only socket's stale edit got SyncStatus %d (%v), want 0", flag, err)
+					t.Fatalf("the read-only socket's stale edit got SyncStatus %d (%v), want 0 for %s", flag, err, deleteCheckSchemaPair(row.query))
 				}
 			}
 			sockets["the paused socket"] = rig.watch("the paused socket", paused, anEdit(refusedEdit))
@@ -431,7 +436,8 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 			sendToken(t, writer, rig.artifactID, query.Get("schema_version"))
 			requireDeleteCheckScope(t, readTokenAnswerBefore(t, writer, time.Now().Add(closeWait)), scope, writing)
 			if scope != "read-write" {
-				t.Fatal("the fixture's writing socket must be able to send the append the delete will refuse")
+				t.Fatalf("the fixture's writing socket must be able to send the append the delete will refuse: predicted %s for %s",
+					scope, deleteCheckSchemaPair(query))
 			}
 			sockets[writing] = rig.watch(writing, writer, anEdit(refusedEdit))
 			markDocumentDeleted(t, rig.database, "DOC-1", rig.artifactID)
