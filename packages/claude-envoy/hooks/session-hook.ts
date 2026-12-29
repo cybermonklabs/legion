@@ -50,7 +50,12 @@ import { version as packageVersion } from "../package.json" with { type: "json" 
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
 import { claudeSources } from "../src/claude-transcript-sources"
 import { commandLine } from "../src/codex/codex-session-record"
-import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import {
+  procStarted,
+  servedBefore,
+  sessionHandoffFile,
+  writeSessionHandoff,
+} from "../src/session-identity"
 import { recordChosenTitle } from "../src/session-state"
 import { shorterInterval } from "../src/shorter-interval"
 import { readTakenMessages } from "../src/taken-messages"
@@ -184,10 +189,18 @@ async function keepSources(input: z.infer<typeof OpenAsksInput>): Promise<void> 
   const { source, transcript_path: transcript } = input
   if (transcript === undefined) return
   try {
+    const pluginData = configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
     await keepTranscriptSources({
-      from: () => claudeSources({ launch: () => commandLine(process.ppid), source, transcript }),
       session: configuredValue(process.env["ENVOY_SESSION_ID"]) ?? input.session_id,
-      source,
+      sources: () =>
+        claudeSources({
+          configDir: dirname(dirname(dirname(transcript))),
+          launch: () => commandLine(process.ppid),
+          previous: async () =>
+            pluginData === undefined ? undefined : servedBefore(pluginData, process.ppid),
+          source,
+          transcript,
+        }),
       transcript,
     })
     await pruneKeptSources(dirname(transcript))

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { AGENT_STREAM_HISTORY_PROBE, type TranscriptSources } from "@legion/contracts";
 import {
@@ -154,7 +154,38 @@ async function startHost() {
       end: () => rpc.end(),
     };
   };
-  return { open };
+  const save = async (header: { id: string; parentSession?: string }, ...entries: object[]) => {
+    const file = path.join(sessions, `2026-12-28T00-00-00-000Z_${header.id}.jsonl`);
+    const rows = [
+      { type: "session", version: 3, timestamp: AT, cwd: workspace, ...header },
+      ...entries,
+    ];
+    await mkdir(sessions, { recursive: true });
+    await writeFile(file, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    return file;
+  };
+  return { open, save };
+}
+
+const AT = "2026-12-28T00:00:00.000Z";
+
+function message(role: "assistant" | "user", id: string, parentId: string | null, text: string) {
+  const content = [{ type: "text", text }];
+  const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+  const spoken =
+    role === "user"
+      ? { role, content, timestamp: 1 }
+      : {
+          role,
+          content,
+          api: "anthropic-messages",
+          model: "",
+          provider: "anthropic",
+          stopReason: "stop",
+          timestamp: 2,
+          usage: { ...zero, totalTokens: 0, cost: zero },
+        };
+  return { type: "message", id, parentId, timestamp: AT, message: spoken };
 }
 
 test.skipIf(skip)(
@@ -170,22 +201,74 @@ test.skipIf(skip)(
     const fork = await host.session();
     expect(fork.id).not.toBe(first.id);
     await host.says({ kind: "sessions", sessions: [first.id] });
-    await host.prompt("What is the second case?");
 
     await host.command({ type: "fork" });
     const second = await host.session();
-    const chain: TranscriptSources = { kind: "sessions", sessions: [fork.id, first.id] };
-    await host.says(chain);
+    await host.says({ kind: "sessions", sessions: [fork.id, first.id] });
+
+    await host.command({ type: "new_session" });
+    expect((await host.session()).id).not.toBe(second.id);
+    await host.says({ kind: "none" });
     await host.end();
+  }
+);
 
-    const restarted = open("--resume", second.id);
-    expect((await restarted.session()).id).toBe(second.id);
-    await restarted.says(chain);
+test.skipIf(skip)(
+  "a session that Oh My Pi resumes names the whole chain from its files, and cannot tell once a file is gone",
+  async () => {
+    const { open, save } = await startHost();
+    const [root, fork, second] = ["01", "02", "03"].map(
+      (n) => `01a2beba-0000-7000-8000-0000000000${n}`
+    );
+    if (!root || !fork || !second) throw new Error("the chain has three sessions");
+    const said = [message("user", "aaaa0001", null, "The first case?")];
+    const first = await save({ id: root }, ...said);
+    const middle = await save({ id: fork, parentSession: root }, ...said);
+    await save({ id: second, parentSession: middle }, ...said);
 
-    await rm(first.file);
-    await restarted.command({ type: "switch_session", sessionPath: fork.file });
-    expect((await restarted.session()).id).toBe(fork.id);
-    await restarted.says({ kind: "incomplete", sessions: [first.id] });
-    await restarted.end();
+    const host = open("--resume", second);
+    await host.says({ kind: "sessions", sessions: [fork, root] });
+
+    await rm(first);
+    await host.command({ type: "switch_session", sessionPath: middle });
+    expect((await host.session()).id).toBe(fork);
+    await host.says({ kind: "incomplete", sessions: [root] });
+    await host.end();
+  }
+);
+
+test.skipIf(skip)(
+  "a session that Oh My Pi imported from another agent cannot tell what it came from, and nor can its branch",
+  async () => {
+    const { open, save } = await startHost();
+    const id = "01a2beba-0000-7000-8000-00000000abcd";
+    await save(
+      { id },
+      message("user", "aaaa0001", null, "A question that a Claude Code session was asked"),
+      message("assistant", "aaaa0002", "aaaa0001", "Its answer"),
+      message("user", "aaaa0003", "aaaa0002", "A second question"),
+      message("assistant", "aaaa0004", "aaaa0003", "A second answer"),
+      {
+        type: "custom",
+        id: "aaaa0005",
+        parentId: "aaaa0004",
+        timestamp: AT,
+        customType: "foreign_session_import",
+        data: {
+          source: "claude",
+          sourceId: "claude-session",
+          sourcePath: "/x/claude-session.jsonl",
+        },
+      }
+    );
+    const host = open("--resume", id, "--model", "anthropic/claude-sonnet-4-5");
+    await host.says({ kind: "incomplete", sessions: ["claude-session"] });
+
+    await host.command({ type: "branch", entryId: "aaaa0003" });
+    const branch = await host.session();
+    expect(branch.id).not.toBe(id);
+    expect(await Bun.file(branch.file).text()).not.toContain("foreign_session_import");
+    await host.says({ kind: "incomplete", sessions: [id, "claude-session"] });
+    await host.end();
   }
 );

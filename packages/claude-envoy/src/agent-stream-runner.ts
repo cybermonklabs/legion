@@ -10,7 +10,6 @@ import {
   agentStreamFramesSubject,
   parseAgentStreamInterruptAnswer,
   type TranscriptSources,
-  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
@@ -80,7 +79,7 @@ export interface AgentStreamOptions {
   readonly runsCommandRow?: (row: string) => boolean
   readonly runsUnreadPrompt?: (row: string) => boolean
   readonly appendedRow?: (row: string) => boolean
-  readonly transcriptSources?: (session: string) => TranscriptSources
+  readonly transcriptSources: (session: string) => TranscriptSources
 }
 
 export interface AgentStreamRunner {
@@ -145,15 +144,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     interrupt: answerInterrupt,
   })
   let statedSources: TranscriptSources | undefined
-  const currentSources = (): TranscriptSources =>
-    options.transcriptSources?.(session) ?? UNKNOWN_TRANSCRIPT_SOURCES
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
-    transcriptSources: () => {
-      statedSources = currentSources()
-      return statedSources
-    },
+    transcriptSources: () => options.transcriptSources(session),
   })
   const placement = new ClaudePlacement({
     framesSubject,
@@ -528,7 +522,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     viewerAttached = true
     const reader = nativeTranscript
     const attempt = restoreTranscript()
-    if (arming || reannounce || !isDeepStrictEqual(statedSources, currentSources())) {
+    const sources = options.transcriptSources(session)
+    if (arming || reannounce || !isDeepStrictEqual(statedSources, sources)) {
+      statedSources = sources
       publisher.publishState(agentStreamFramesSubject(forSession))
     }
     if (reannounce) {

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs"
-import { readFile } from "node:fs/promises"
+import { readFile, stat } from "node:fs/promises"
+import { uptime } from "node:os"
 import { basename, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
@@ -88,6 +89,26 @@ export async function readSessionHandoff(file: string): Promise<string | undefin
     if (hasErrnoCode(error, "ENOENT")) return undefined
     throw error
   }
+}
+
+const TICKS_PER_SECOND = 100
+/** `uptime()` can count in whole seconds, which puts a start after what the process did right then. */
+const CLOCK_SLACK_MS = 2_000
+
+/** The session that the running process `claudePid` served last. A file of an earlier process with that pid names another one. */
+export async function servedBefore(
+  stateDirectory: string,
+  claudePid: number,
+): Promise<string | undefined> {
+  const ticks = procStarted(claudePid)
+  if (ticks === undefined) return undefined
+  const started = Date.now() - uptime() * 1_000 + (Number(ticks) / TICKS_PER_SECOND) * 1_000
+  const file = sessionHandoffFile(stateDirectory, claudePid)
+  const written = await stat(file).then(
+    ({ mtimeMs }) => mtimeMs,
+    () => 0,
+  )
+  return written + CLOCK_SLACK_MS < started ? undefined : readSessionHandoff(file)
 }
 
 export function processExists(pid: number): boolean {

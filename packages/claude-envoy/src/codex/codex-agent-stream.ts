@@ -2,7 +2,6 @@ import {
   type AgentStreamControlMessage,
   agentStreamFramesSubject,
   type TranscriptSources,
-  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
@@ -30,7 +29,7 @@ export interface CodexAgentStreamOptions {
   readonly warn?: (text: string) => void
   readonly admitted?: (session: string) => Promise<void>
   readonly liveView?: boolean
-  readonly transcriptSources?: (session: string) => TranscriptSources
+  readonly transcriptSources: (session: string) => TranscriptSources
 }
 
 const CODEX_PROVIDER = "openai"
@@ -190,7 +189,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
-    transcriptSources: () => options.transcriptSources?.(session) ?? UNKNOWN_TRANSCRIPT_SOURCES,
+    transcriptSources: () => options.transcriptSources(session),
   })
   let rollout: CodexRollout | undefined
   let allocated = 0

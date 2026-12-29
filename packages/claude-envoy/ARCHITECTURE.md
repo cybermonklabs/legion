@@ -114,27 +114,43 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - The SessionStart hook of each host keeps, in `<transcript>.envoy-sources.json` beside the transcript, which Envoy sessions wrote it and which ones it comes from (`src/transcript-sources.ts`), and the server reads that file for every registration and agent stream answer.
   It lies beside the transcript and not in the plugin's data directory, since a session can be resumed or forked under another install of the plugin, such as a Legion role's.
   It names Envoy sessions, so a transcript that is served under another id later, as `ENVOY_SESSION_ID` and a Codex pod allow, still names the session that wrote it first.
+  The hook adds a line and never writes the file again: two hooks can run on one transcript at one moment, and each would drop the other's session.
   Claude Code can start the server before its hook has run, so the first statements of a session can be `incomplete`; the hook's handoff makes the server register again, and the next watch has the state sent again.
-  A list is complete only if the plugin saw every transcript in it begin.
+
+- What a transcript comes from is `incomplete` until a proof makes it `none` or `sessions`, and one function for each host knows the proofs: `claudeSources` in `src/claude-transcript-sources.ts` and `codexSources` in `src/codex/codex-transcript-sources.ts`.
+  A wrong `none` shows somebody a conversation that is hidden from them, and nobody can take it back; an `incomplete` too many costs a reader one session.
+  So a sign that is missing proves nothing, and neither does a release or an option that nobody has looked at.
+  A parent's own list counts only as far as that parent proved it, and a start that proves less than the whole keeps the list from being whole for good.
   So a session from before the plugin kept the file, and every fork of one, stays `incomplete`, and a reader must not take that for `none`.
 
-- The hook takes a fork's parent only from what the host shows at SessionStart, as Claude Code 2.1.311 and 2.1.358 and Codex 0.171.0 and 0.180.0 do it.
-  Codex writes `forked_from_id` into the rollout's first line.
-  Claude Code's `/branch` stamps `forkedFrom.sessionId` on each row that it copied.
+- A Codex thread began in its own session where the hook's source is `startup` and the rollout proves the rest: its first line can be read, comes from a release from 0.155.0 on and has no `forked_from_id`, and nothing but settings stands before the first turn.
+  Before 0.155.0 a fork, and a thread that a client resumes with a history of its own, start as `startup` too.
+  In every release a client can put items into a new thread before its first turn (`thread/inject_items`).
+  A thread that Codex imported from another agent has the header of a new one, and only its source, `resume`, tells them apart.
+  A fork names its parent in `forked_from_id`, and that parent's list has to be whole.
+
+- A Claude Code session began in itself where the hook's source is `startup`, the transcript has no row yet, and each option of its command line is one that is known to open no conversation (`src/claude-launch.ts`, from the `--help` of 2.1.311 and 2.1.358).
+  An option of a later release makes the session `incomplete` until somebody adds it there.
+  A machine without `/proc` shows the command line only through `ps`, without its quotes: such a line can prove that nothing in it opens a conversation, but never which session a fork copies.
+
+- The parent of a Claude Code session is what 2.1.311 and 2.1.358 show of it at SessionStart, and its list has to be whole.
+  `/branch` stamps `forkedFrom.sessionId` on each row that it copied.
   A fork by `--resume <id> --fork-session` shows its parent only in the process's arguments, since Claude Code writes the copy after the hook.
   That copy keeps the `forkedFrom` of an older `/branch`, which then names a grandparent, so the mark counts only while the hook sees the copy already written.
+  After `/clear` it is the session that the process served before, which the hook's handoff names: a plan that a person accepts with a cleared context starts a session with the source `clear` as well, and that begins with what the session before it wrote.
 
-- These forks do not say which session they copied, so they stay `incomplete`:
+- These sessions stay `incomplete`, and so does every fork of one:
 
-  - `claude --continue --fork-session`.
-
-  - `--fork-session` with the session picker or with a session's title.
+  - A Claude Code fork by `--continue --fork-session`, with the session picker or with a session's title.
 
   - The background copy that `/fork` makes in Claude Code 2.1.358, whose process shows no session.
 
-  - A Codex thread that a client resumes with a history of its own.
+  - A Claude Code session with `--input-format stream-json`, which a program drives, as the Agent SDK and a Legion pane do: that input also takes answers of an assistant.
 
-  - A Claude Code session that the daemon restored in a new pod, and every fork of it: the launcher's session store keeps the transcript and not the file beside it (`packages/daemon/internal/launcher/claude.go`).
+  - A Claude Code session that the daemon restored in a new pod: the launcher's session store keeps the transcript and not the file beside it (`packages/daemon/internal/launcher/claude.go`).
+
+  - A Codex thread of a release before 0.155.0 or of a pre-release, one that a client resumes with a history of its own, and one that starts with the source `clear`.
+    One Codex process serves several threads, so nothing shows which of them a cleared one follows.
 
   Once such a session is resumed, the list also has the ids that its rows name (`requestSessionId`, which Claude Code 2.1.311 does not write).
 

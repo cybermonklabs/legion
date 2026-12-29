@@ -1,13 +1,16 @@
 kind: Changed
 body: |-
-  Claude Code and Codex sessions now name the sessions that their transcript comes from, where they
-  could not tell before. A fork and a fork of a fork name every session in the chain, nearest first,
-  and a first session says `none`. The SessionStart hook keeps the list in
-  `<session-id>.envoy-sources.json` beside the transcript, where a resume finds it. Still
-  `incomplete`, which means that the list may lack some: a session that began before this release and
-  every fork of one, and a fork that does not say which session it copied
-  (`claude --continue --fork-session`, the session picker, and `/fork` in Claude Code 2.1.358).
-  Nothing uses the statement yet, and nothing changes on a page.
+  Claude Code and Codex sessions now state, in their registration (`transcript_sources`) and in each
+  state frame, replay and history answer of their live view (`transcriptSources`), from which other
+  sessions the transcript comes. A first session says `none`. A fork, a fork of a fork and a Claude
+  Code session after `/clear` name every session in the chain, nearest first. The SessionStart hook
+  keeps the list in `<session-id>.envoy-sources.json` beside the transcript, where a resume finds
+  it. The statement is `incomplete`, which means that the list may lack some, wherever the plugin
+  cannot prove it. That is so for a session that began before this release, a fork that does not
+  say which session it copied (`claude --continue --fork-session`, the session picker, and `/fork`
+  in Claude Code 2.1.358), a Claude Code session with an option that the plugin does not know or
+  with `--input-format stream-json`, a Codex session of a release before 0.155.0 or after `/clear`,
+  and every fork of one of these. Nothing uses the statement yet, and nothing changes on a page.
 time: 2026-12-28T23:30:00Z
 custom:
   Issue: INFRA-10021

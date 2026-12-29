@@ -255,8 +255,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   route's three conditional deletes fails rather than reporting one it did not make.
 - The SessionStart hook writes `<session-id>.envoy-sources.json` beside the session's transcript in
   `~/.claude/projects/<project>/`, and the Codex hook writes the same file beside a rollout. It holds
-  session ids alone: which Envoy sessions wrote the transcript and which ones it was forked from
-  (`ARCHITECTURE.md` says what each host shows of a fork). The hook removes one that is 30 days old
+  session ids alone, one line for each session that the transcript was served as: which Envoy
+  sessions wrote it, which ones it was forked from, and whether these are proven to be all
+  (`ARCHITECTURE.md` has the proofs of each host). The hook removes one that is 30 days old
   and whose transcript Claude Code has deleted.
 - `/clear` mints a new Claude session id, but a stdio MCP server keeps the `CLAUDE_CODE_SESSION_ID`
   it was spawned with. The SessionStart hook writes the current id to

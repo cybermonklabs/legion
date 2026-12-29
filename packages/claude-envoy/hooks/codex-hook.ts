@@ -111,9 +111,8 @@ async function keepSources(
 ): Promise<void> {
   try {
     await keepTranscriptSources({
-      from: () => codexSources(home, transcript, source),
       session: registeredCodexSession(process.env) ?? session_id,
-      source,
+      sources: () => codexSources({ home, rollout: transcript, source }),
       transcript,
     })
   } catch (error) {

@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import {
+  AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TRUNCATION_SUFFIX,
@@ -2338,6 +2339,48 @@ test("a watch sends the state again only once the sources of the transcript chan
   await live.control(SESSION, watchRequest)
   expect(stated()).toHaveLength(2 * armed)
   live.runner.stop()
+})
+
+test("an answer to one viewer tells the others nothing, so the sources that it states are sent to all as well", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(
+    path,
+    journalLine(SESSION, "row-1", 1_000, {
+      attachment: { text: "one row", type: "model" },
+      parentUuid: null,
+      type: "attachment",
+    }),
+  )
+  let sources: TranscriptSources = UNKNOWN_TRANSCRIPT_SOURCES
+  const live = running(undefined, SESSION, {
+    transcript: { configDir, sessionId: SESSION },
+    transcriptSources: () => sources,
+  })
+  const stated = () =>
+    live
+      .frames(SESSION)
+      .flatMap((frame) => ("transcriptSources" in frame ? [frame.transcriptSources] : []))
+  const answer = async (reply: string) => {
+    await waitFor(async () => {
+      await live.control(SESSION, historyRequest(AGENT_STREAM_HISTORY_PROBE), reply)
+      return live.answered(reply) !== undefined
+    }, `the history on ${reply}`)
+    return live.answered(reply)?.transcriptSources
+  }
+  try {
+    await live.control(SESSION, watchRequest)
+    expect(await answer("_INBOX.first")).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
+
+    sources = { kind: "none" }
+    expect(await answer("_INBOX.second")).toEqual({ kind: "none" })
+    expect(stated()).not.toContainEqual({ kind: "none" })
+    await live.control(SESSION, watchRequest)
+    expect(stated()).toContainEqual({ kind: "none" })
+  } finally {
+    live.runner.stop()
+  }
 })
 
 test("a watch arms the session, and the replay after it holds the conversation", async () => {

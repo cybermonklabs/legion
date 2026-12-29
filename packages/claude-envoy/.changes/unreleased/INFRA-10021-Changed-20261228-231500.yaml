@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Claude Code and Codex sessions now state, in their registration (`transcript_sources`) and in each
-  state frame, replay and history answer of their live view (`transcriptSources`), that the plugin
-  cannot tell from which other sessions the transcript comes. Nothing uses the statement yet, and
-  nothing changes on a page.
-time: 2026-12-28T23:15:00Z
-custom:
-  Issue: INFRA-10021

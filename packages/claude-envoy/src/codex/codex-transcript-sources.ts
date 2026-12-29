@@ -4,47 +4,86 @@ import { z } from "zod"
 import { type KeptSources, readKeptSources } from "../transcript-sources"
 import { findTranscript } from "./codex-transcript"
 
-const HeadSchema = z.object({
+const HeaderSchema = z.object({
   type: z.literal("session_meta"),
-  payload: z.object({ forked_from_id: z.string().optional() }),
+  payload: z.object({
+    cli_version: z.string().optional().catch(undefined),
+    forked_from_id: z.string().optional(),
+  }),
 })
 
-async function forkedFrom(rollout: string): Promise<string | undefined> {
+const RowSchema = z.object({
+  type: z.string(),
+  payload: z.object({ type: z.string().optional() }),
+})
+
+/** Before 0.155.0 a fork, and a thread resumed with a history of its client's own, start as `startup` too. */
+const STARTUP_IS_A_NEW_THREAD = ">=0.155.0"
+
+interface RolloutStart {
+  readonly release: string | undefined
+  readonly parent: string | undefined
+  /** Whether nothing but settings stands before the first turn: a client can put items there. */
+  readonly turnIsFirst: boolean
+}
+
+async function readStart(rollout: string): Promise<RolloutStart | undefined> {
   const file = await open(rollout).catch(() => undefined)
   if (file === undefined) return undefined
+  let start: RolloutStart | undefined
   try {
     for await (const line of file.readLines()) {
-      return HeadSchema.parse(JSON.parse(line)).payload.forked_from_id
+      if (start === undefined) {
+        const { payload } = HeaderSchema.parse(JSON.parse(line))
+        start = { parent: payload.forked_from_id, release: payload.cli_version, turnIsFirst: false }
+        continue
+      }
+      const { payload, type } = RowSchema.parse(JSON.parse(line))
+      if (type === "event_msg" && payload.type === "thread_settings_applied") continue
+      return { ...start, turnIsFirst: type === "event_msg" && payload.type === "task_started" }
     }
   } catch {
   } finally {
     await file.close()
   }
-  return undefined
+  return start
+}
+
+export interface CodexTranscriptStart {
+  readonly home: string
+  readonly rollout: string
+  readonly source: string | null | undefined
 }
 
 /**
- * A rollout's first line names the thread it was forked from. A header without that name proves
- * nothing for a thread whose start this plugin did not see: Codex can resume one with a history
- * that its client supplied.
+ * What Codex shows of a rollout's sources as its SessionStart hook runs. The source of the start
+ * proves nothing alone: `clear` also starts the thread that implements a plan, and that begins with
+ * the plan that another thread wrote.
  */
-export async function codexSources(
-  home: string,
-  rollout: string,
-  source: string | null | undefined,
-): Promise<KeptSources> {
+export async function codexSources(start: CodexTranscriptStart): Promise<KeptSources> {
+  const { home, rollout, source } = start
+  const own = await readStart(rollout)
+  if (own === undefined) return { complete: false, sessions: [] }
+  if (own.parent === undefined) {
+    const release =
+      own.release !== undefined && Bun.semver.satisfies(own.release, STARTUP_IS_A_NEW_THREAD)
+    return { complete: source === "startup" && release && own.turnIsFirst, sessions: [] }
+  }
   const sessions: string[] = []
-  let at: string | null = rollout
-  while (at !== null && sessions.length <= TRANSCRIPT_SOURCES_LIMITS.sessions) {
-    const parent = await forkedFrom(at)
-    if (parent === undefined || sessions.includes(parent)) break
-    at = await findTranscript(home, parent)
+  let parent: string | undefined = own.parent
+  while (
+    parent !== undefined &&
+    !sessions.includes(parent) &&
+    sessions.length <= TRANSCRIPT_SOURCES_LIMITS.sessions
+  ) {
+    const at = await findTranscript(home, parent)
     const kept = at === null ? undefined : await readKeptSources(at)
     if (kept !== undefined) {
-      const complete = source === "fork" && sessions.length === 0 && kept.complete
-      return { complete, sessions: [...sessions, ...kept.sessions] }
+      const seen = source === "fork" && own.turnIsFirst && sessions.length === 0
+      return { complete: seen && kept.complete, sessions: [...sessions, ...kept.sessions] }
     }
     sessions.push(parent)
+    parent = at === null ? undefined : (await readStart(at))?.parent
   }
   return { complete: false, sessions }
 }

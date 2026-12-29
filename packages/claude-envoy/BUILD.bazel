@@ -155,7 +155,10 @@ _CODEX_SHARED_TESTS = [
 
 _CODEX_NO_PROC_TEST = "tests/codex-no-proc.test.ts"
 
-_TRANSCRIPT_SOURCES_TEST = "tests/transcript-sources.test.ts"
+_TRANSCRIPT_SOURCES_TESTS = [
+    "tests/transcript-sources.test.ts",
+    "tests/transcript-sources-codex.test.ts",
+]
 
 _CODEX_WORKING_COPY_TEST = "tests/codex-working-copy-git-boundary.test.ts"
 
@@ -187,7 +190,7 @@ _CODEX_ROLE_TESTS = {
     ],
 }
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _CODEX_PARTITIONS.values() + [
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values()
     for test_file in test_files
@@ -195,7 +198,6 @@ _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TE
     _CODEX_NO_PROC_TEST,
     _CODEX_WORKING_COPY_TEST,
     _CODEX_HANDOFF_BOUNDARY_TEST,
-    _TRANSCRIPT_SOURCES_TEST,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
 ]
@@ -276,7 +278,7 @@ bun_test(
 bun_test(
     name = "bun_test_transcript_sources",
     size = "small",
-    srcs = [_TRANSCRIPT_SOURCES_TEST],
+    srcs = _TRANSCRIPT_SOURCES_TESTS,
     data = _TEST_DATA,
     script = "test:main",
     tags = ["cpu:4"],

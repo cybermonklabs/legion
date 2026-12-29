@@ -13,7 +13,6 @@ import {
   normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
   type TranscriptSources,
-  UNKNOWN_TRANSCRIPT_SOURCES,
   zodSchemaApi,
 } from "@legion/contracts"
 import { forgetBrokerSession } from "@legion/envoy-client/broker-credential"
@@ -945,7 +944,7 @@ interface ChannelSessionOptionsOf<Notification, Router, Title> {
   readonly stampTitle?: (sessionId: string, title: string) => void
   readonly pluginVersion: string
   readonly pluginName: string
-  readonly transcriptSources?: (session: string) => TranscriptSources
+  readonly transcriptSources: (session: string) => TranscriptSources
 }
 
 type DispatchSessionOptions = ChannelSessionOptionsOf<
@@ -2869,7 +2868,7 @@ function installRelay(
           selfSubscribed: true,
           clientInstanceID: options.clientInstanceID,
           plugin: { name: options.pluginName, version: options.pluginVersion },
-          transcriptSources: options.transcriptSources?.(sessionID) ?? UNKNOWN_TRANSCRIPT_SOURCES,
+          transcriptSources: options.transcriptSources(sessionID),
           delivery: deliveryRequest,
           fenced: sent.fenced,
         }),
@@ -4036,9 +4035,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
     sessionId: () => identity.id,
     signal: booting.signal,
   })
+  const servedSources = claudeTranscriptSources(receiptConfigDir)
   const transcriptSources = (session: string): TranscriptSources =>
-    claudeTranscriptSources(
-      receiptConfigDir,
+    servedSources(
       configuredValue(overrideSessionId) === undefined
         ? session
         : (modLink?.sessionId() ?? claudeRuntimeId),

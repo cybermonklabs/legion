@@ -1548,6 +1548,7 @@ function startCodexThreadRuntime(
     const runningSession = (): string => record.session_id
     const takes = codexTakes(stateDirectory, warn)
     let following: string | undefined
+    let followedRollout = bound.transcript_path
     const managedSession =
       marker === undefined ? undefined : (await readCodexThreadMarker(marker)).threadId
     const phaseRole =
@@ -1825,17 +1826,21 @@ function startCodexThreadRuntime(
     const deliver = codexDelivery.deliver
     if (recordEnded) codexDelivery.sessionEnded()
 
+    // A pod serves every thread as one Envoy session, so a list of the thread that the live view
+    // does not follow yet would speak for the other one's words.
     const transcriptSources = (session: string): TranscriptSources => {
-      const { session_id: thread, transcript_path: rollout } = record
-      return rollout !== null && (podSession !== undefined || thread === session)
-        ? statedSources(readKeptSourcesSync(rollout), session)
-        : UNKNOWN_TRANSCRIPT_SOURCES
+      const ofThread = record.session_id === session ? record.transcript_path : null
+      const rollout = podSession === undefined ? ofThread : followedRollout
+      return rollout === null
+        ? UNKNOWN_TRANSCRIPT_SOURCES
+        : statedSources(readKeptSourcesSync(rollout), session)
     }
 
     const follow = (sessionId: string, path: string | null): void => {
       follower?.stop()
       follower = undefined
       following = sessionId
+      followedRollout = path
       if (path === null) return
       follower = followRollout({
         inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),

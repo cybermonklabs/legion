@@ -89,6 +89,10 @@ _OMP_PARTS = {
     "extensions/stale-asks-lifecycle-omp.test.ts": {
         "resume": "[(]a[)] ",
     },
+    "extensions/transcript-sources-omp.test.ts": {
+        "imported": "a session that Oh My Pi imported",
+        "resumed": "a session that Oh My Pi resumes",
+    },
 }
 
 _LONG_SESSION_TEST = "extensions/live-stop-long-session-omp.test.ts"

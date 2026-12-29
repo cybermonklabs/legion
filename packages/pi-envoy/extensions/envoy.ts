@@ -8500,6 +8500,7 @@ function installSessionLifecycle(
     });
     bindDispatchSession(context.sessionManager.getSessionId());
     restoreLocalSessionState(context, true);
+    transcriptSources.began(context.sessionManager);
     vars.lastHeard = context.sessionManager.getSessionId();
     if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
     notifyAskNudgeProblems({ notify, askNudge, askNudgeState, askNudgeEnvironmentError, context });
@@ -8612,12 +8613,12 @@ function installSessionLifecycle(
     await rebind(reason, context, subagent);
   };
   pi.on("session_switch", (event, context) => {
-    transcriptSources.moved(false);
+    if (event.reason === "new") transcriptSources.began(context.sessionManager);
     cardWake.noteIfIdle(context);
     return rebindDispatch(event.reason, context);
   });
   pi.on("session_branch", (_event, context) => {
-    transcriptSources.moved(true);
+    transcriptSources.branched(context.sessionManager);
     return rebindDispatch(undefined, context);
   });
   pi.on("session_tree", (_event, context) => {

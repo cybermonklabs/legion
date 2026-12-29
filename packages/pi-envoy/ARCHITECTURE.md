@@ -57,16 +57,28 @@ claude-envoy is the same design for Claude Code.
 - The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.
   The first watch's projection of the branch is made as the stream's walk of the whole transcript reads it, so the walk's slices of the event loop hold its work too.
 
-- The sessions that a transcript comes from are read from Oh My Pi's session headers (`src/transcript-sources.ts`): `parentSession` holds the parent's id or its path, and each parent's own header names the next.
-  The headers are read through the host's own readers (`pi.pi`), since the host can keep sessions in a database; a host that lacks them leaves the list at the parent, as `incomplete`.
-  Two cases are not in the header.
-  A branch of a session that the host keeps in memory has no `parentSession`, so the plugin takes the session that it left at `session_branch`.
-  A session imported from another agent names that agent's session in an entry, and what that one came from is unknown, so its list is always `incomplete`.
+- What a transcript comes from is `incomplete` until a proof makes it `none` or `sessions` (`src/transcript-sources.ts`).
+  A wrong `none` shows somebody a conversation that is hidden from them, and nobody can take it back; an `incomplete` too many costs a reader one session.
+  The proof is the whole chain: in each session of it the header has the id that the child names, no entry says that the session was imported from another agent, and the last header names no `parentSession`.
+  What an extension writes into a new session without naming a parent counts as that session's own words, as text does that a person pastes.
 
-- The first registration of a session with a parent waits for that chain, at most `TRANSCRIPT_SOURCES_WAIT_MS` and once for each session.
+- The session's own part of that chain comes from the host's manager (`getHeader`, `getEntries`), since a host that keeps its sessions in a database, as in a Legion pod, has no file of them.
+  The host's list proves nothing where the host left out a record that it could not parse, has not yet read the entries before the newest compaction, or has closed the session and emptied the list.
+  A host that does not count the records it left out has its session's file read instead.
+
+- The parents' part comes from their session files, which the plugin reads itself.
+  The host's own reader of a header stops after 4 KB, where a long list of directories can still hide the parent, and a branch of an imported session holds the other agent's words without the entry that says so, which stands behind the message where it left: only its parent's file, read whole, shows it.
+  The host finds a parent that is named by its id alone or that moved (`pi.pi`), and an id that two files have proves nothing.
+  A parent that is in a database alone cannot be read, so a fork of it is whole only in the process that made the fork, and `incomplete` with the parent's id once it is resumed.
+
+- A session without an entry, or that the host keeps in memory alone (`--no-session`), proves something only where the plugin saw it begin.
+  It began in itself where the host says that a session starts, its header names no parent, and each of its entries is of a kind that is known to hold no words.
+  A branch of a session that the host keeps in memory has no `parentSession`, so the plugin takes the session that it left at `session_branch`, as far as that one was proven.
+
+- The first registration of a session waits for the files that its chain still needs, at most `TRANSCRIPT_SOURCES_WAIT_MS` and once for each session.
   A parent that cannot be read must not keep a session from being reached: the registration then says `incomplete`, and the next two try the chain again without waiting.
   They try no further, since a parent that is gone would be searched for in the whole session store at every heartbeat.
-  Whenever a longer list comes after a shorter one was stated, the session sends its state again and registers again.
+  Whenever a longer list or a proof comes after a shorter list was stated, the session sends its state again and registers again.
 
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.

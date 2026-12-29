@@ -46,6 +46,26 @@
         }
       },
       {
+        "timestamp": "2026-12-28T22:16:51.643Z",
+        "ordinal": 1,
+        "type": "event_msg",
+        "payload": {
+          "type": "task_started",
+          "turn_attribution": {
+            "turn_id": "01a2beba-5297-7d03-bcc4-e8c4b5c387c0",
+            "turn_trigger": null,
+            "parent_turn_id": null,
+            "initiating_agent_path": null,
+            "root_turn_id": "01a2beba-5297-7d03-bcc4-e8c4b5c387c0"
+          },
+          "turn_id": "01a2beba-5297-7d03-bcc4-e8c4b5c387c0",
+          "root_turn_id": "01a2beba-5297-7d03-bcc4-e8c4b5c387c0",
+          "started_at": 1798496211,
+          "model_context_window": 258400,
+          "collaboration_mode_kind": "default"
+        }
+      },
+      {
         "timestamp": "2026-12-28T22:16:51.964Z",
         "ordinal": 10,
         "type": "response_item",
@@ -109,6 +129,34 @@
         }
       },
       {
+        "timestamp": "2026-12-28T22:16:52.150Z",
+        "ordinal": 15,
+        "type": "event_msg",
+        "payload": {
+          "type": "thread_settings_applied"
+        }
+      },
+      {
+        "timestamp": "2026-12-28T22:16:52.262Z",
+        "ordinal": 16,
+        "type": "event_msg",
+        "payload": {
+          "type": "task_started",
+          "turn_attribution": {
+            "turn_id": "01a2beba-5516-77d0-ae34-3d106bc33f22",
+            "turn_trigger": null,
+            "parent_turn_id": null,
+            "initiating_agent_path": null,
+            "root_turn_id": "01a2beba-5516-77d0-ae34-3d106bc33f22"
+          },
+          "turn_id": "01a2beba-5516-77d0-ae34-3d106bc33f22",
+          "root_turn_id": "01a2beba-5516-77d0-ae34-3d106bc33f22",
+          "started_at": 1798496212,
+          "model_context_window": 258400,
+          "collaboration_mode_kind": "default"
+        }
+      },
+      {
         "timestamp": "2026-12-28T22:16:52.701Z",
         "ordinal": 21,
         "type": "response_item",
@@ -169,6 +217,34 @@
             "end_byte_offset": 28158
           },
           "cwd": "/work"
+        }
+      },
+      {
+        "timestamp": "2026-12-28T22:16:52.956Z",
+        "ordinal": 26,
+        "type": "event_msg",
+        "payload": {
+          "type": "thread_settings_applied"
+        }
+      },
+      {
+        "timestamp": "2026-12-28T22:16:53.040Z",
+        "ordinal": 27,
+        "type": "event_msg",
+        "payload": {
+          "type": "task_started",
+          "turn_attribution": {
+            "turn_id": "01a2beba-580f-7cc3-bf36-13d022aac711",
+            "turn_trigger": null,
+            "parent_turn_id": null,
+            "initiating_agent_path": null,
+            "root_turn_id": "01a2beba-580f-7cc3-bf36-13d022aac711"
+          },
+          "turn_id": "01a2beba-580f-7cc3-bf36-13d022aac711",
+          "root_turn_id": "01a2beba-580f-7cc3-bf36-13d022aac711",
+          "started_at": 1798496213,
+          "model_context_window": 258400,
+          "collaboration_mode_kind": "default"
         }
       },
       {
