@@ -176,7 +176,13 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await highlight(page, summary);
         await linger(page, 1.5);
         await summary.click();
-        const approve = view.getByRole("button", { exact: true, name: "Approve" });
+        const readingRow = page.locator(`[data-inbox-reading-row="${approval}"]`);
+        const more = readingRow.getByRole("button", { exact: true, name: "More" });
+        await pointTo(page, more);
+        await more.click();
+        const approve = readingRow
+          .locator("[data-inbox-more-menu]")
+          .getByRole("button", { exact: true, name: "Approve" });
         await highlight(page, approve);
         cue("approve");
         await approve.click();
