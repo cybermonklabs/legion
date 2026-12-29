@@ -222,10 +222,19 @@ func readFirstPageItems(ctx context.Context, tx pgx.Tx, read v2IssueListRead, pa
 	if len(pageKeys) == 0 {
 		return nil, nil
 	}
-	summaries, err := readPageSummaries(ctx, tx, read.viewer, read.moved, pageKeys, v2OrderStatus)
+	wider := slices.Clone(pageKeys)
+	for _, key := range pageKeys[:min(10, len(pageKeys))] {
+		project, number, _ := strings.Cut(key, "-")
+		n, _ := strconv.Atoi(number)
+		if next := fmt.Sprintf("%s-%d", project, n+1); !slices.Contains(wider, next) {
+			wider = append(wider, next)
+		}
+	}
+	summaries, err := readPageSummaries(ctx, tx, read.viewer, read.moved, wider, v2OrderStatus)
 	if err != nil {
 		return nil, err
 	}
+	summaries = slices.DeleteFunc(summaries, func(item issueListItemV2) bool { return !slices.Contains(pageKeys, item.Key) })
 	items, ok := inKeptOrder(summaries, pageKeys)
 	if !ok {
 		return nil, errFirstPageKeysUnread
