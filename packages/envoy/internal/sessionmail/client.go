@@ -254,7 +254,7 @@ func validReport(report Report) bool {
 		}
 	}
 	for _, gap := range report.Gaps {
-		if gap.Kind == "" || gap.Session == "" || gap.MailboxID == "" || gap.Since == nil || gap.Noted == nil {
+		if gap.Kind == "" || gap.Session == "" || gap.MailboxID == "" || gap.Noted == nil {
 			return false
 		}
 	}

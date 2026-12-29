@@ -40,6 +40,7 @@ The command prints no message text, topic or sender, including from unexpected a
 `fanout` lists each involved slice with its sessions, since a replaced session's copies are made in that session's slice.
 `late` counts unconfirmed late copies.
 Each gap can have fan-out's `reason`; an unknown word is printed unchanged.
+A gap's `since` is the time from which mail can be missing; `or earlier` after it means that the service does not know that time, and that older mail can be missing too.
 An empty list of reasons means nothing holds mail back only while `unread` is empty too.
 `not_known_here` means no store on the new path knows this name; it may still be a living session on the old path.
 Reasons for a replaced mailbox keep its `session`.
@@ -142,6 +143,7 @@ For a fleet alarm, use an affected session from the service's logs.
 | `newest_not_there` | The row's newest copy is above the store's last number for a minute, or the leader twice shows another session's copy there. | Stop fan-out and follow the store's loss-recovery procedure. |
 | `list_foreign` | A newer unknown list entry stands in the log. | Check the list writer and store identities; follow recovery if writes were lost. |
 | `list_passed_over` | Fan-out passed a list that remains in the log. | Check the slice and the service's repeated list write. Do not replace a list by hand. |
+| `list_number_too_high` | A program named a list number more than 1,000,000 above every number that Envoy knows. The service counts it as no number. | The service's log names the session. Check the list number that its program has saved, and its sign-in. Neither give-again nor `set_place` repairs that number. |
 | `copy_too_young` | A copy below the retained first number is younger than 71 hours. | Stop fan-out and follow the store's loss-recovery procedure. |
 | `copy_damaged`, `copy_beside_chain` | No server has a copy, or a copy is outside its chain. | Follow the store's damage procedure. An interior mailbox hole affects that copy; a hole in the log stops fan-out. |
 | `server_not_asked` | For 2 minutes a server needed for a copy could not be asked. | Restore access to that server and repeat the report. Do not declare the copy absent. |
@@ -160,6 +162,7 @@ For a fleet alarm, use an affected session from the service's logs.
 Use the deployment's store-recovery procedure and its writer hold; these two commands perform no restore.
 Every recovery that may lose confirmed writes gives the restored stores new identities before readers resume.
 Keep the hold until the required store checks and identity changes finish.
+Fan-out that stopped at a loss starts again only through that procedure; clear its stop sign by hand only where nothing was lost.
 Never let two empty-disk servers outvote the server that still has the writes.
 An empty-disk server joins automatically only while both others are up and current; admitting it by hand otherwise can lose confirmed messages.
 

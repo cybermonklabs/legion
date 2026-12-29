@@ -103,7 +103,11 @@ func ReportText(report Report) string {
 	fmt.Fprintln(&out, "Older refusals are omitted: the place has passed them; their dead-letter records remain for 72 hours.")
 	fmt.Fprintf(&out, "gaps: %s\n", listSize(report.Gaps))
 	for _, gap := range report.Gaps {
-		fmt.Fprintf(&out, "  kind: %s session: %s mailbox_id: %s last_lost: %s since: %s noted: %s", gap.Kind, gap.Session, gap.MailboxID, num(gap.LastLost), date(gap.Since), boolean(gap.Noted))
+		since := date(gap.Since)
+		if gap.Since != nil && gap.OpenStart {
+			since += " or earlier"
+		}
+		fmt.Fprintf(&out, "  kind: %s session: %s mailbox_id: %s last_lost: %s since: %s noted: %s", gap.Kind, gap.Session, gap.MailboxID, num(gap.LastLost), since, boolean(gap.Noted))
 		if gap.To != "" {
 			fmt.Fprintf(&out, " to: %s", gap.To)
 		}

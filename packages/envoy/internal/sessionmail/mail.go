@@ -189,6 +189,7 @@ type Gap struct {
 	MailboxID StoreID   `json:"mailbox_id"`
 	LastLost  *Number   `json:"last_lost"`
 	Since     *Number   `json:"since"`
+	OpenStart bool      `json:"open_start"`
 	Noted     *bool     `json:"noted"`
 	To        SessionID `json:"to"`
 }
