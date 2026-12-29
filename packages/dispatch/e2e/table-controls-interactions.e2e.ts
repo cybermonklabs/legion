@@ -1671,7 +1671,7 @@ const TEXT_BOXES = [
 ].join(", ");
 
 const PICK_LIST_GROUPS = [
-  ["Search", 2, false],
+  ["Search", 3, false],
   ["Issues and Inbox", 8, false],
   ["Agents", 2, false],
   ["Documents", 4, false],
@@ -1816,6 +1816,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       .join("; ");
   const project = listTrigger(filters, "Project");
   const status = listTrigger(filters, "Status");
+  const author = listTrigger(filters, "Author");
   const moveTo = listTrigger(page, "Move to epic");
   const mergeInto = listTrigger(page, "Merge into another epic");
   const agent = agentRow(page, plannerSession.session_id);
@@ -1903,9 +1904,19 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       word: "prog",
       left: ["In progress"],
       picked: /^Remove Status In progress filter$/,
+      focusAfterPick: author,
+    },
+    {
+      group: "Search",
+      name: "the search bar's Author",
+      trigger: author,
+      value: chip("Author"),
+      word: personWord,
+      left: [person],
+      picked: new RegExp(`^Remove Author ${person} filter$`),
       focusAfterPick: filters.getByRole("button", {
         exact: true,
-        name: "Remove Status In progress filter",
+        name: `Remove Author ${person} filter`,
       }),
     },
     {

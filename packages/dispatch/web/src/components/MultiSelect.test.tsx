@@ -1173,7 +1173,7 @@ test("a single pick's onCreate row offers a text no option holds, and a taken on
     await user.clear(search);
     await user.click(search);
     await user.paste(" urgent ");
-    expect(screen.getByText("Nothing here.")).toBeTruthy();
+    expect(screen.queryByText("Nothing here.")).toBeNull();
     expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
       '+Use "urgent"',
     ]);

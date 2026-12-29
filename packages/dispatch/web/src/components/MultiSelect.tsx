@@ -78,6 +78,7 @@ interface SharedProps {
   readonly emptyMessage: string;
   readonly focusOnOpen?: boolean;
   readonly label: string;
+  readonly loadingMessage?: string;
   readonly marks?: ListMarks;
   readonly onOpenChange: (open: boolean, closedBy?: ListClosing) => void;
   readonly onQueryChange?: (query: string) => void;
@@ -133,6 +134,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     error = null,
     focusOnOpen = true,
     label,
+    loadingMessage,
     marks,
     onOpenChange,
     onQueryChange,
@@ -210,10 +212,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       : activeValue !== undefined && rows.includes(activeValue)
         ? activeValue
         : rows[0];
-  const showsEmpty =
-    visibleOptions.length === 0 &&
-    visibleDisabledOption === undefined &&
-    (single || createValue === undefined);
+  const note =
+    loadingMessage ??
+    (rows.length === 0 && visibleDisabledOption === undefined ? emptyMessage : undefined);
 
   const giveBack = () => {
     const opener = anchorRef === undefined ? triggerRef.current : openerRef.current;
@@ -440,71 +441,70 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       ? nameId
       : `${nameId} ${shownId}`;
 
-  return (
+  const ownTrigger = (
     <>
-      {anchorRef !== undefined ? null : (
-        <>
-          {single ? (
-            <span hidden id={nameId}>
-              {triggerName}
-            </span>
-          ) : null}
-          <button
-            aria-controls={open ? panelId : undefined}
-            aria-describedby={triggerDescribedBy}
-            aria-disabled={ariaDisabled || undefined}
-            aria-expanded={open}
-            aria-haspopup="listbox"
-            aria-label={single ? undefined : triggerAriaLabel}
-            aria-labelledby={namedBy}
-            className={trigger}
-            data-control={control}
-            {...(single ? { [CONTROL_NAME_ATTRIBUTE]: triggerName } : {})}
-            {...marks?.trigger}
-            disabled={disabled}
-            onClick={() => {
-              if (open) onOpenChange(false, "trigger");
-              else onOpenChange(true);
-            }}
-            onFocus={(event) => {
-              if (!wasOpen.current) onTriggerFocus?.(event.relatedTarget);
-            }}
-            onKeyDown={handleTriggerKeyDown}
-            ref={triggerRef}
-            type="button"
-          >
-            {chevron ? (
-              <span
-                className="flex min-w-0 grow items-center gap-1"
-                id={single ? shownId : undefined}
-              >
-                {tooltips ? (
-                  <TruncatedText
-                    className={`min-w-0 grow ${triggerTextClassName}`}
-                    title={triggerTitle ?? pickedLabel}
-                  >
-                    {triggerText}
-                  </TruncatedText>
-                ) : (
-                  <span className={`min-w-0 grow [overflow-wrap:anywhere] ${triggerTextClassName}`}>
-                    {triggerText}
-                  </span>
-                )}
-                <ChevronIcon expanded={open} />
-              </span>
-            ) : single ? (
-              <span
-                className={triggerTextClassName === "" ? undefined : triggerTextClassName}
-                id={shownId}
+      {single ? (
+        <span hidden id={nameId}>
+          {triggerName}
+        </span>
+      ) : null}
+      <button
+        aria-controls={open ? panelId : undefined}
+        aria-describedby={triggerDescribedBy}
+        aria-disabled={ariaDisabled || undefined}
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        aria-label={single ? undefined : triggerAriaLabel}
+        aria-labelledby={namedBy}
+        className={trigger}
+        data-control={control}
+        {...(single ? { [CONTROL_NAME_ATTRIBUTE]: triggerName } : {})}
+        {...marks?.trigger}
+        disabled={disabled}
+        onClick={() => {
+          if (open) onOpenChange(false, "trigger");
+          else onOpenChange(true);
+        }}
+        onFocus={(event) => {
+          if (!wasOpen.current) onTriggerFocus?.(event.relatedTarget);
+        }}
+        onKeyDown={handleTriggerKeyDown}
+        ref={triggerRef}
+        type="button"
+      >
+        {chevron ? (
+          <span className="flex min-w-0 grow items-center gap-1" id={single ? shownId : undefined}>
+            {tooltips ? (
+              <TruncatedText
+                className={`min-w-0 grow ${triggerTextClassName}`}
+                title={triggerTitle ?? pickedLabel}
               >
                 {triggerText}
-              </span>
+              </TruncatedText>
             ) : (
-              triggerText
+              <span className={`min-w-0 grow [overflow-wrap:anywhere] ${triggerTextClassName}`}>
+                {triggerText}
+              </span>
             )}
-          </button>
-        </>
-      )}
+            <ChevronIcon expanded={open} />
+          </span>
+        ) : single ? (
+          <span
+            className={triggerTextClassName === "" ? undefined : triggerTextClassName}
+            id={shownId}
+          >
+            {triggerText}
+          </span>
+        ) : (
+          triggerText
+        )}
+      </button>
+    </>
+  );
+
+  return (
+    <>
+      {anchorRef === undefined ? ownTrigger : null}
       {open ? (
         <AnchoredPanel
           anchorRef={anchorRef ?? triggerRef}
@@ -578,7 +578,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                 />
               );
             })}
-            {showsEmpty ? <FieldEmpty>{emptyMessage}</FieldEmpty> : null}
+            {note === undefined ? null : <FieldEmpty>{note}</FieldEmpty>}
             {createValue === undefined ? null : (
               <FieldChoice
                 active={activeRow === createValue}
