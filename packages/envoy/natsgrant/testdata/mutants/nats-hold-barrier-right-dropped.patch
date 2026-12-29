@@ -1,0 +1,15 @@
+# nats-hold-barrier-right-dropped: the held operator's rows leave out the barrier of the presence bucket, which HoldBarrier names.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEachHoldBarrierIsOneOperatorUsersAlone
+# must fail: TestTheHeldOperatorPutsAndRemovesTheBarrierOfItsOwnStoresAlone/hub-in-use
+--- a/packages/envoy/natsgrant/held_rows.go
++++ b/packages/envoy/natsgrant/held_rows.go
+@@ -77,7 +77,7 @@
+ func operatorHeldRows() []string {
+ 	var rows []string
+ 	for _, store := range barrierStores() {
+-		if store.barrier != "" {
++		if store.barrier != "" && store.name != kvStream+native.PresenceBucket {
+ 			rows = append(append(rows, store.barrier), store.removal...)
+ 		}
+ 	}
