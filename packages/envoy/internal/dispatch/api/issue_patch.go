@@ -594,8 +594,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 				return issueWriteResult{}, err
 			}
 		}
-		if input.CheckAdmission {
-			if err := store.LockDeliveryEvidenceForAdmission(ctx, tx); err != nil {
+		if input.CheckAdmission || closes && fold == nil {
+			if err := store.LockDeliveryEvidenceForCheckedCommit(ctx, tx); err != nil {
 				return issueWriteResult{}, err
 			}
 		}

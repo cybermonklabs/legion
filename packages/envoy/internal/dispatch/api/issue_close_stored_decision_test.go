@@ -3,13 +3,17 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func countVerifiedCloseConfirmations(rig verifiedCloseRig, before func()) *atomic.Int64 {
@@ -175,4 +179,132 @@ func TestTheVerifiedCloseStateReadsAgainABranchRowThatChangesDuringTheRead(t *te
 			}
 		})
 	}
+}
+
+func newParentedDocumentCloseRig(t *testing.T, project string) (verifiedCloseRig, string) {
+	t.Helper()
+	rig := newDocumentCloseRig(t, project)
+	rig.record(t, "d1", "pass", mergeCommit)
+	parent := issueInRepository(t, rig.handler, rig.project, closeRepo, "The parent of a verified close")
+	wantStatus(t, "put the issue under its parent", dispatchRequest(t, rig.handler, http.MethodPatch,
+		"/api/v1/issues/"+rig.issue, map[string]any{"parent": parent.Key}, "alice"), http.StatusOK)
+	return rig, parent.Key
+}
+
+func waitsOnACloseLock(t testing.TB, rig verifiedCloseRig) bool {
+	var waiting bool
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select exists (select from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock'
+			  and (query like '%dispatch-delivery-evidence-deployment%' or query like '%dispatch-issue-dependencies%'
+			       or query like '%owner_lock(%'))
+	`).Scan(&waiting); err != nil {
+		t.Errorf("read the lock waits of the close's database: %v", err)
+	}
+	return waiting
+}
+
+// writeDuringTheConfirmation closes rig's issue and starts write as the close confirms its read
+// inside its transaction. It answers the close's response and whether write then waited on a lock
+// of the close's transaction rather than landing between the close's reads.
+func writeDuringTheConfirmation(t *testing.T, rig verifiedCloseRig, write func(context.Context) error) (*httptest.ResponseRecorder, bool) {
+	t.Helper()
+	written := make(chan error, 1)
+	var started, waited atomic.Bool
+	rig.served.closeConfirming = func(context.Context, string) func() {
+		if started.Swap(true) {
+			return nil
+		}
+		go func() { written <- write(context.WithoutCancel(t.Context())) }()
+		waited.Store(testwait.Until(t, "the write to land or to wait on a lock of the close", func() (bool, bool) {
+			select {
+			case err := <-written:
+				written <- err
+				return false, true
+			default:
+			}
+			return true, waitsOnACloseLock(t, rig)
+		}))
+		return nil
+	}
+	response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
+	if err := testwait.Receive(t, "the write started during the close", written); err != nil {
+		t.Fatalf("the write started during the close: %v", err)
+	}
+	if !started.Load() {
+		t.Fatalf("the close answered %d %s without confirming its read", response.Code, response.Body.String())
+	}
+	return response, waited.Load()
+}
+
+// A committing close takes the delivery evidence lock exclusive before its owner locks, and holds
+// its own and its parent's owner locks and the dependency locks, so a write of what its confirmation
+// reads that starts while it confirms waits until it commits: a pull request that merged through
+// the parent's merge, a finalization of the parent's pull request, and a cancellation of the closing
+// issue's task.
+func TestTheWritersOfWhatACloseConfirmsWaitUntilItCommits(t *testing.T) {
+	t.Parallel()
+	const (
+		parentHead  = "7171717171717171717171717171717171717171"
+		parentMerge = "7272727272727272727272727272727272727272"
+		joinerMerge = "7373737373737373737373737373737373737373"
+		finalMerge  = "7474747474747474747474747474747474747474"
+	)
+	headWrite := func(rig verifiedCloseRig, head delivery.PullRequestHead) func(context.Context) error {
+		head.PullRepositoryID, head.PullRequestID = testPullIDs(head.Repo, head.Number)
+		head.URL = "https://github.com/" + head.Repo + "/pull/" + strconv.Itoa(head.Number)
+		return func(ctx context.Context) error {
+			return delivery.UpsertPullRequestHead(ctx, rig.database.Pool, rig.served.deps.Events, head)
+		}
+	}
+	t.Run("joiner", func(t *testing.T) {
+		t.Parallel()
+		rig, parent := newParentedDocumentCloseRig(t, "VCWA")
+		writeKnownMergeOnBase(t, rig.database, closeRepo, 71, parentHead, parent, "main", parentMerge)
+		response, waited := writeDuringTheConfirmation(t, rig, headWrite(rig, delivery.PullRequestHead{
+			Repo: closeRepo, Number: 72, HeadSHA: parentMerge, HeadRef: "release", BaseRef: "main",
+			State: "merged", MergeCommitSHA: joinerMerge, AttributionSource: "none",
+		}))
+		wantClosed(t, response, closeOutcomeClosed)
+		if !waited {
+			t.Error("the head write of a pull request that merged through the parent's merge landed between the close's reads")
+		}
+	})
+	t.Run("finalization", func(t *testing.T) {
+		t.Parallel()
+		rig, parent := newParentedDocumentCloseRig(t, "VCWB")
+		response, waited := writeDuringTheConfirmation(t, rig, headWrite(rig, delivery.PullRequestHead{
+			Repo: closeRepo, Number: 74, HeadSHA: parentHead, HeadRef: "legion/" + parent, BaseRef: "main",
+			State: "merged", MergeCommitSHA: finalMerge, IssueKey: &parent, AttributionComplete: true, AttributionSource: "title",
+		}))
+		wantClosed(t, response, closeOutcomeClosed)
+		if !waited {
+			t.Error("the finalization of the parent's pull request landed between the close's reads")
+		}
+		if got := rig.eventCount(t, parent, delivery.FinalizedEventType); got != 1 {
+			t.Errorf("the parent holds %d finalizations after the close, want the write's one", got)
+		}
+	})
+	t.Run("cancellation", func(t *testing.T) {
+		t.Parallel()
+		rig, _ := newParentedDocumentCloseRig(t, "VCWC")
+		wantStatus(t, "select two tasks", rig.putPlan(t, uuid.NewString(), map[string]any{
+			"tasks": []any{closeTask("keep", nil), closeTask("drop", nil)},
+		}), http.StatusOK)
+		plan := uuid.NewString()
+		var cancelled atomic.Int64
+		response, waited := writeDuringTheConfirmation(t, rig, func(context.Context) error {
+			cancelled.Store(int64(rig.putPlan(t, plan, map[string]any{
+				"tasks":         []any{closeTask("keep", nil)},
+				"cancellations": []planTaskCancellation{{Task: "drop", Reason: "The close delivers the change without it."}},
+			}).Code))
+			return nil
+		})
+		if response.Code >= http.StatusInternalServerError {
+			t.Fatalf("the close answered %d %s", response.Code, response.Body.String())
+		}
+		if !waited {
+			t.Errorf("the cancellation of the closing issue's task (answered %d) landed between the close's reads", cancelled.Load())
+		}
+	})
 }
