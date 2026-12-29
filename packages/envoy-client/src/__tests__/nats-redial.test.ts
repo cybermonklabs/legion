@@ -344,7 +344,7 @@ interface OutageClock {
   dropping(): void;
   following(
     connection: NatsConnection
-  ): Pick<NatsConnection, "reconnect" | "status" | "closed" | "flush" | "stats">;
+  ): Pick<NatsConnection, "reconnect" | "isClosed" | "closed" | "status" | "flush" | "stats">;
   trading(credential: BrokerNatsCredential): BrokerNatsCredential;
   stop(): void;
 }
@@ -429,6 +429,7 @@ function outageClock(): OutageClock {
           return connection.reconnect();
         },
         status: () => connection.status(),
+        isClosed: () => connection.isClosed(),
         closed: () => connection.closed(),
         flush: () => connection.flush(),
         stats: () => connection.stats(),
