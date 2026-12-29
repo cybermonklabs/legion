@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -507,9 +508,16 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous 
 		waiting[issue.pod] = issue
 	}
 	var bound time.Time
+	var why string
+	defer func() {
+		if t.Failed() && why != "" {
+			t.Logf("the %s release's last reading: %s", name, why)
+		}
+	}()
 	moveEventually(t, "the "+name+" release waiting only for its bound", func() bool {
 		running, ok := m.rig.releaseNow()
 		if !ok || running.ID == previous {
+			why = fmt.Sprintf("no release after %d: read %t", previous, ok)
 			return false
 		}
 		if got := running.BoundAt.Sub(running.StartedAt); got != moveBound {
@@ -520,24 +528,31 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous 
 		}
 		round := projectReleaseRound(running.ID)
 		seen := 0
+		read := []string{}
 		for _, line := range running.Result.Sandboxes {
 			if line.Kind != runtime.ProjectSandboxIssue {
 				continue
 			}
-			if issue, held := waiting[line.Name]; held {
-				received := slices.ContainsFunc(m.rig.agents.messages(issue.key, string(issue.role)), func(message idleRigMessage) bool {
-					match := idleRigReleaseAsk.FindStringSubmatch(message.Text)
-					return len(match) > 1 && match[1] == round
-				})
-				if !received || line.Outcome != api.ReleaseWaiting || m.rig.logged(askPublishedLine, map[string]string{
-					"round": round, "claim": string(m.rig.token(issue)),
-				}) != 1 {
+			issue, held := waiting[line.Name]
+			if !held {
+				read = append(read, fmt.Sprintf("%s=%s", line.Name, line.Outcome))
+				if line.Outcome == api.ReleaseWaiting {
+					why = fmt.Sprintf("release %d: %s waits and was not asked to", running.ID, line.Name)
 					return false
 				}
-				seen++
-			} else if line.Outcome == api.ReleaseWaiting {
+				continue
+			}
+			received := slices.ContainsFunc(m.rig.agents.messages(issue.key, string(issue.role)), func(message idleRigMessage) bool {
+				match := idleRigReleaseAsk.FindStringSubmatch(message.Text)
+				return len(match) > 1 && match[1] == round
+			})
+			published := m.rig.logged(askPublishedLine, map[string]string{"round": round, "claim": string(m.rig.token(issue))})
+			read = append(read, fmt.Sprintf("%s=%s ask=%t published=%d", line.Name, line.Outcome, received, published))
+			if !received || line.Outcome != api.ReleaseWaiting || published != 1 {
+				why = fmt.Sprintf("release %d round %s: %s", running.ID, round, strings.Join(read, ", "))
 				return false
 			}
+			seen++
 		}
 		armed := 0
 		for _, when := range m.boundClock.Armed() {
@@ -546,6 +561,8 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous 
 			}
 		}
 		bound = running.BoundAt
+		why = fmt.Sprintf("release %d round %s: seen %d of %d, armed %d of %d at %s, lines %s", running.ID, round, seen, len(waiting),
+			armed, len(waiting), running.BoundAt.Format(time.RFC3339Nano), strings.Join(read, ", "))
 		return seen == len(waiting) && armed == len(waiting)
 	})
 	m.boundClock.Set(bound)

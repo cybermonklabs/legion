@@ -884,15 +884,24 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	rig.stopDaemon()
 	rig.aimAt(rig.kube)
 	rig.restart()
+	var missing string
+	defer func() {
+		if t.Failed() && missing != "" {
+			t.Logf("the claims that did not run again in the first cluster: %s", missing)
+		}
+	}()
 	moveEventually(t, "each claim the release printed running again in the first cluster", func() bool {
 		now := m.claimsNow()
+		behind := []string{}
 		for _, line := range printed {
 			c := now[line.Token]
 			if !idleRigRunningWord(c.state) || !strings.HasPrefix(c.pod, rig.kube.prefix) || c.registered <= before[line.Token].registered {
-				return false
+				behind = append(behind, fmt.Sprintf("%s state=%s pod=%s registered=%d (was %d)",
+					line.Token, c.state, c.pod, c.registered, before[line.Token].registered))
 			}
 		}
-		return true
+		missing = strings.Join(behind, "; ")
+		return len(behind) == 0
 	})
 	now := m.claimsNow()
 	for _, line := range printed {
