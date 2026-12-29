@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -430,13 +429,15 @@ func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, 
 // readExpiredReceipt reads d's object once under a claim of its key (claimExpiredReceipt) and
 // publishes the answer with the claim's generation, unless the copy stream still holds d's copy.
 // The request's deadline is the claim's end, so a read paused past it sends nothing. What the answer
-// shows decides the claim: a read that sent no request, or that the pass's request budget refused,
-// releases it; a covering 200 extends it to CIRepairStoredAnswerLease, and the CI intake ends it
-// when it applies the answer; a 200 that does not show d's version, or d's object, counts toward
-// CIRepairUnprovedReads (recordUnproved) before it is published; a 404, 410, 422 or a body past
-// the hub's payload (the reader's or the hub's) ends reads of d's version (endReceipt) and then
-// releases it; any other answer, and a lost publish, keep it until its lease ends, after which a
-// pass reads again (counted in Rereads once that read is sent).
+// shows decides the claim: a read that sent no request releases it, its first request refused by
+// the pass's request budget among them; once any request went out the claim stays until its lease
+// ends, also where the budget refused a later request of the read (the GraphQL read a status list
+// without the context leads to); a covering 200 extends it to CIRepairStoredAnswerLease, and the CI
+// intake ends it when it applies the answer; a 200 that does not show d's version, or d's object,
+// counts toward CIRepairUnprovedReads (recordUnproved) before it is published; a 404, 410, 422 or a
+// body past the hub's payload (the reader's or the hub's) ends reads of d's version (endReceipt) and
+// then releases it; any other answer, and a lost publish, keep it until its lease ends, after which
+// a pass reads again (counted in Rereads once that read is sent).
 func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) error {
 	o := d.object
 	var claim receiptClaim
@@ -463,9 +464,9 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		}
 		return taken.until, true, nil
 	}, reader)
-	// A read the pass's request budget refused before it was sent counts as no read: the first
-	// request, or the GraphQL read a status list without the context leads to.
-	if claim.gen != 0 && (!sent || errors.Is(err, githubreads.ErrBudgetSpent)) {
+	// A read whose first request the pass's budget refused counts as no read. Once a request went
+	// out, GitHub may have counted it, so only the claim's lease ends the claim.
+	if claim.gen != 0 && !sent {
 		err = errors.Join(err, s.releaseClaim(ctx, d, claim.gen))
 	} else if sent && claim.takenOver {
 		reason := "lease"

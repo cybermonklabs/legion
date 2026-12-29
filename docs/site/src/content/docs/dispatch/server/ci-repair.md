@@ -54,12 +54,13 @@ A read whose answer is lost is read again once the lease ends.
 Once the broker has stored a covering answer, the claim lasts a day, so an answer the intake has not applied yet costs at most one more read of its key a day for each stored answer, counted by `envoy_dispatch_ci_repair_rereads_total{reason="stored_answer"}`.
 A process that stops between the broker's acknowledgement and the claim's extension leaves the 30-minute lease, so its key is read once more after that lease (`reason="lease"`).
 A claim hides no receipt: while it lives, the key's receipts stay owed and in the loss scan, and only a second read of the key waits.
-A read the pass's request budget refuses before it is sent releases its claim and counts as no read.
+A read whose first request the pass's request budget refuses sends nothing, releases its claim and counts as no read.
+Once any request of a read went out, its claim stays until the lease ends, also where the budget refuses a later request of the read.
 A denied, rate-limited or server-error answer tells nothing of the object, so the receipt is read again once the claim's lease ends.
 A 404, 410 or 422 answer, or a body too large for the GitHub client or for the hub (which then stores the answer with no body), ends reads of the receipt's status version through the answer's boundary (`ci_receipt_ends`): the receipt is no longer owed, and it stays uncovered evidence, its context reading `ci_copy_not_applied`.
 An answer that shows neither the receipt's object nor its status version counts one read of that version, and after 3 such reads reads of the version end the same way.
 A proof added later starts the count again for the versions it proves.
-A GraphQL read after the status list that the pass's request budget refuses is never sent and counts as none of the three.
+A GraphQL read after the status list that the pass's request budget refuses is never sent and counts as none of the three; the status list request went out, so the claim stays until its lease ends.
 A receipt of an earlier release names no creation time and settles as before.
 A delivery receipted by a listener of this release and one of the release before takes the version from whichever receipt names it.
 Learning or changing a row's status version drops the mark the loss scan wrote on it (`covered_seq`), in the database, so a write by the release before drops it too, and the row is owed and in the loss scan again; the coverage an applied copy gives is not a debt and stays.

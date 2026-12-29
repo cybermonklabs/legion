@@ -8,7 +8,9 @@ body: |-
   prove what the other does not both stay. A read runs under a claim of its key
   (`ci_receipt_repairs`) with a generation and a 30-minute lease that is also the request's
   deadline; the CI intake ends the claim of the answer's own generation, and a read whose answer is
-  lost, denied, rate-limited or a server error is read again once the lease ends. A stored covering
+  lost, denied, rate-limited or a server error is read again once the lease ends. Once any request
+  of a read went out, its claim stays until the lease ends, also where the pass's request budget
+  refuses a later request of the read. A stored covering
   answer extends the claim to a day, so an answer no intake applies costs at most one reread of its
   key a day for each stored answer (`envoy_dispatch_ci_repair_rereads_total{reason}`). A 404, 410,
   422 or too-large answer, an answer the hub stores without its body included,
