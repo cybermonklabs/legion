@@ -99,6 +99,7 @@ go_library(
         "panic.go",
         "parse.go",
         "parts_headline.go",
+        "path_copy.go",
         "pointers.go",
         "position.go",
         "prepare_list.go",

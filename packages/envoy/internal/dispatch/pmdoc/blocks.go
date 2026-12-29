@@ -143,7 +143,7 @@ func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struc
 	if !ok {
 		return nil, fmt.Errorf("%w: block %q", ErrTargetNotFound, blockID)
 	}
-	out := cloneNode(d.doc)
+	out, _ := pathCopy(d.doc, path[:len(path)-1])
 	kept, standsInside := keptBlocks(nodeAtPath(out, path), held)
 	if len(kept) == 0 {
 		removeAtPath(out, path)
@@ -158,7 +158,7 @@ func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struc
 	if len(out.Children) == 0 {
 		out.Children = []*Node{{Type: "paragraph"}}
 	}
-	if err := out.Validate(); err != nil {
+	if err := validateChanged(d.doc, out); err != nil {
 		if len(kept) > 0 {
 			return nil, &KeptBlocksDoNotFitError{StandsInside: standsInside, err: err}
 		}
@@ -474,23 +474,23 @@ func (d ValidDocument) DeleteTableRow(blockID string, index int) (*Node, error) 
 		return nil, tableIndexError(table, "row", strconv.Itoa(index), fmt.Sprintf("row index %d would remove the last remaining body row", index))
 	}
 
-	out := cloneNode(d.doc)
-	outTable := nodeAtPath(out, path)
-	children := make([]*Node, 0, len(outTable.Children)-1)
+	children := make([]*Node, 0, len(table.Children)-1)
 	if index == 0 {
-		header := outTable.Children[1]
+		header := shallowCopy(table.Children[1])
 		header.Type = "table_header_row"
-		for _, cell := range header.Children {
-			cell.Type = "table_header"
+		for at, cell := range header.Children {
+			head := shallowCopy(cell)
+			head.Type = "table_header"
+			header.Children[at] = head
 		}
 		children = append(children, header)
-		children = append(children, outTable.Children[2:]...)
+		children = append(children, table.Children[2:]...)
 	} else {
-		children = append(children, outTable.Children[:index]...)
-		children = append(children, outTable.Children[index+1:]...)
+		children = append(children, table.Children[:index]...)
+		children = append(children, table.Children[index+1:]...)
 	}
-	outTable.Children = children
-	if err := out.Validate(); err != nil {
+	out, _ := pathCopyHolding(d.doc, path, children)
+	if err := validateChanged(d.doc, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -524,12 +524,15 @@ func (d ValidDocument) DeleteTableColumn(blockID string, index int) (*Node, erro
 		}
 	}
 
-	out := cloneNode(d.doc)
-	outTable := nodeAtPath(out, path)
-	for _, row := range outTable.Children {
-		row.Children = append(row.Children[:index:index], row.Children[index+1:]...)
+	rows := make([]*Node, len(table.Children))
+	for at, row := range table.Children {
+		children := make([]*Node, 0, len(row.Children)-1)
+		children = append(children, row.Children[:index]...)
+		children = append(children, row.Children[index+1:]...)
+		rows[at] = copyHolding(row, children)
 	}
-	if err := out.Validate(); err != nil {
+	out, _ := pathCopyHolding(d.doc, path, rows)
+	if err := validateChanged(d.doc, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -578,7 +581,7 @@ func (d ValidDocument) DeleteTextblock(r Range) (*Node, bool, error) {
 	if err != nil || !found {
 		return nil, false, err
 	}
-	out := cloneNode(doc)
+	out, _ := pathCopy(doc, removePath[:len(removePath)-1])
 	if hoistNested {
 		list := nodeAtPath(out, removePath[:len(removePath)-1])
 		index := removePath[len(removePath)-1]
@@ -594,7 +597,7 @@ func (d ValidDocument) DeleteTextblock(r Range) (*Node, bool, error) {
 	if len(out.Children) == 0 {
 		out.Children = []*Node{{Type: "paragraph"}}
 	}
-	if err := out.Validate(); err != nil {
+	if err := validateChanged(doc, out); err != nil {
 		return nil, false, err
 	}
 	return out, true, nil
@@ -675,17 +678,18 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	if err != nil {
 		return nil, err
 	}
-	out := cloneNode(doc)
-	holder := nodeAtPath(out, boundary.path)
 	anchorIndex := boundary.Index
 	if after {
 		anchorIndex--
 	}
+	if nodeAtPath(doc, boundary.path).Children[anchorIndex] == nodeAtPath(doc, path) {
+		return shallowCopy(doc), nil
+	}
+	out := shallowCopy(doc)
+	copiedPath(doc, out, path[:len(path)-1])
+	holder := copiedPath(doc, out, boundary.path)
 	anchor := holder.Children[anchorIndex]
 	block := nodeAtPath(out, path)
-	if anchor == block {
-		return out, nil
-	}
 	var top *Node
 	if len(boundary.path) > 0 {
 		top = out.Children[boundary.path[0]]
@@ -714,7 +718,7 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 		}
 	}
 	holder.Children = children
-	if err := out.Validate(); err != nil {
+	if err := validateChanged(doc, out); err != nil {
 		return nil, err
 	}
 	var landed *Node
@@ -784,8 +788,7 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	if err := refuseUncreatableFragment(fragment.Children, func() *Node { return d.doc }); err != nil {
 		return nil, nil, err
 	}
-	out = cloneNode(d.doc)
-	block := nodeAtPath(out, path)
+	out, block := pathCopy(d.doc, path)
 	for _, child := range fragment.Children {
 		block.Children = append(block.Children, cloneNode(child))
 	}
@@ -814,7 +817,13 @@ func moveListItem(doc *Node, path []int, blockID string, target Range, after boo
 	if !ok {
 		return nil, false, nil
 	}
-	out := cloneNode(doc)
+	out := shallowCopy(doc)
+	copiedPath(doc, out, path[:len(path)-1])
+	listPath := found.path
+	if nodeAtPath(doc, found.path).Type == "list_item" {
+		listPath = found.path[:len(found.path)-1]
+	}
+	copiedPath(doc, out, listPath)
 	item := nodeAtPath(out, path)
 	anchor := nodeAtPath(out, found.path)
 	list := anchor
@@ -841,7 +850,7 @@ func moveListItem(doc *Node, path []int, blockID string, target Range, after boo
 	children = append(children, item)
 	children = append(children, list.Children[index:]...)
 	list.Children = children
-	if err := out.Validate(); err != nil {
+	if err := validateChanged(doc, out); err != nil {
 		return nil, true, err
 	}
 	return agreeAtTops(doc, out, landed, left), true, nil
