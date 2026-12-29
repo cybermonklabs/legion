@@ -26,6 +26,7 @@ export const LEASE_EVENTS = [
   "time",
   "connection",
   "page",
+  "answer for a lost epoch",
   "heartbeat",
 ] as const;
 
@@ -554,6 +555,16 @@ function leaseEvent(
       });
     case "page":
       return run(library, paged(library, before));
+    case "answer for a lost epoch": {
+      if (lease.epoch === undefined || Number(lease.epoch) !== before.lostEpoch) return undefined;
+      const change =
+        ours(hold) === undefined && before.areLeasesGone
+          ? library.claimAgain(lease, now, least)
+          : library.superseded(lease, now);
+      const isAstray = lease.leaving !== undefined && change.mail === "lose" && open !== undefined;
+      const world = isAstray ? failed(before, "the receipts before a release go astray") : before;
+      return run(library, changed(world, change));
+    }
     case "heartbeat":
       return run(library, { ...before, lease: library.heartbeat(lease, now) });
   }

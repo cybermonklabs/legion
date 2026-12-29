@@ -753,6 +753,18 @@ describe("a role that the host lets go", () => {
     expect(rig.answer("receipt", DONE).since()).toEqual(["release 8"]);
   });
 
+  test("E3: once a lease is lost, another answer that says so takes no receipt from the release", () => {
+    for (const result of ["claim_again", "superseded"] as const) {
+      const rig = new Rig().holds(1, 2).word("m1", "handled").word("m2", "handled");
+      rig.answer("receipt", { result: "claim_again" }, 1);
+      letGo(rig).answer("receipt", { result }).since();
+      rig.answer("claim", { ...HELD, holder_epoch: 8n });
+      expect(rig.since()).toEqual(["receipt 8 m1", "receipt 8 m2"]);
+      rig.answer("receipt", DONE, 1).answer("receipt", DONE);
+      expect(rig.since()).toEqual(["release 8"]);
+    }
+  });
+
   test("an answer for the epoch before does not end the one that a read has named", () => {
     const rig = new Rig().holds(1).word("m1", "handled").on({ kind: "who", ask: 1 });
     rig.on({ kind: "who", ask: 2 }).answer("read", { result: "no_lease" });
