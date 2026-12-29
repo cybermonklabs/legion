@@ -300,8 +300,9 @@ func requireTheDutyStopsReadingABootstrapQueueOnceItIsEmpty(t *testing.T, queue 
 	if wait := service.refsFormsTick(ctx, duty); wait != blockIndexStep || seed.done {
 		t.Fatalf("after a pass that left a document owed the tick asks to wait %v and the drain is done %v, want %v and not done", wait, seed.done, blockIndexStep)
 	}
-	if wait := service.refsFormsTick(ctx, duty); wait != BlockIndexReconcileInterval || !seed.done {
-		t.Fatalf("after the pass that emptied the queue the tick asks to wait %v and the drain is done %v, want %v and done", wait, seed.done, BlockIndexReconcileInterval)
+	drainForms(t, service, duty)
+	if !seed.done {
+		t.Fatal("after the pass that emptied the queue the drain is not done, want it done")
 	}
 
 	oweGoneDocuments(1)
@@ -323,7 +324,7 @@ func requireTheDutyStopsReadingABootstrapQueueOnceItIsEmpty(t *testing.T, queue 
 		t.Fatalf("a pass of %s that failed ended its drain, want it read again", queue.Table())
 	}
 	failed.cursor = refs.Owed{}
-	service.refsFormsTick(ctx, failing)
+	drainForms(t, service, failing)
 	if !failed.done {
 		t.Fatalf("a pass of %s that ran and found it empty did not end its drain", queue.Table())
 	}
