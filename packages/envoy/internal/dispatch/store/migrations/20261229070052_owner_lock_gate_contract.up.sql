@@ -42,7 +42,11 @@ begin
 end
 $owner_lock_gate_guard$;
 
+-- Called only by the owner_lock body that 20261221082654 replaced. No such call is left here: the store's drain waited for it, or the guard above found no other open transaction.
+-- squawk-ignore ban-drop-function
 drop function public.owner_lock_fleet(double precision, double precision);
+-- Called only by owner_lock_fleet, dropped above.
+-- squawk-ignore ban-drop-function
 drop function public.owner_lock_fleet_read(double precision, double precision);
 -- legion-envoy-v40.49.0 stopped using owner_lock_legacy_mark.
 -- squawk-ignore ban-drop-table
