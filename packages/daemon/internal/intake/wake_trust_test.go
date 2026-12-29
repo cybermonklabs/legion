@@ -1375,6 +1375,19 @@ func TestFreshProjectWakeDurablesKeepTheirLiteralNamesAndResumeAfterTheirSavedFl
 			t.Fatalf("project wake durable %s starts at %d, want the first sequence after boundary %d", reader.name, configs[i].OptStartSeq, boundary.Sequence)
 		}
 	}
+	for _, reader := range readers {
+		// A reader whose consume ends after a pinned delivery looks its durable up again (consumeOwn).
+		if _, err := first.names.again(ctx, reader.name); err == nil {
+			t.Fatalf("control: the fresh naming found %s under its literal name, so this check cannot tell the lookups apart", reader.name)
+		}
+		again, err := lookUpAgain(ctx, first.lookup(reader.name), reader.name, spec.Logger)
+		if err != nil {
+			t.Fatalf("the lookup of project wake durable %s after its consume ended: %v", reader.name, err)
+		}
+		if got := again.CachedInfo().Name; got != reader.name {
+			t.Fatalf("the lookup of project wake durable %s after its consume ended found %s", reader.name, got)
+		}
+	}
 	applied := make(chan string, 4)
 	stop := runConsumers(t, first, wakeTestHandler(applied))
 	requireBoth := func(prefix string) {

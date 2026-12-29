@@ -1234,7 +1234,7 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 		}
 	}
 	delivered := consumer.CachedInfo().Delivered.Stream
-	reading, err := consumeOwn(consumer, c.names, c.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
+	reading, err := consumeOwn(consumer, c.lookup(progress.name), c.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
 		lag.observe(message, metadata)
 		progress.hold(metadata)
 		subject := message.Subject()

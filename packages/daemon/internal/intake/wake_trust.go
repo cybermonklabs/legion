@@ -211,6 +211,28 @@ func (c *Consumers) openWakeReader(ctx context.Context, trust WakeTrustRecord, p
 	return &projectWake{trust: trust, subject: subject, consumer: consumer, progress: progress}, nil
 }
 
+// wakeReaderLookup finds a project wake reader again under its literal name, on the daemon's own
+// connection, in either naming mode. The pair never takes a generation's name, so the lookup of
+// consumer_names: fresh, which refuses a literal name, cannot find it.
+type wakeReaderLookup struct {
+	consumerNaming
+	stream jetstream.Stream
+}
+
+func (w wakeReaderLookup) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	consumer, err := w.stream.Consumer(ctx, physical)
+	eventline.APIError("wakeReaderLookup.again", "CONSUMER.INFO", err)
+	return consumer, err
+}
+
+// lookup is the naming that finds the durable called name again when its reading ends.
+func (c *Consumers) lookup(name string) consumerNaming {
+	if isProjectWakeName(c.spec.Project, name) {
+		return wakeReaderLookup{consumerNaming: c.names, stream: c.stream}
+	}
+	return c.names
+}
+
 func (c *Consumers) wakeReaderInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
 	consumer, err := c.stream.Consumer(ctx, name)
 	eventline.APIError("Consumers.wakeReaderInfo", "CONSUMER.INFO", err)
