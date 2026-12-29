@@ -8,6 +8,7 @@ import runpy
 import subprocess
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -133,13 +134,18 @@ class CachedReportsTest(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.records = root / "bazel-bep"
         self.records.mkdir()
+        job = JOBS["main-cache"]
+        part = job.get("env", {}).get("CACHE_REPORT_PART", "")
         self.enterContext(patch.dict(os.environ, BEP_DIR=str(self.records),
-                                     TESTLOGS=str(root / "bazel-out/k8-fastbuild/testlogs")))
+                                     TESTLOGS=str(root / "bazel-out/k8-fastbuild/testlogs"),
+                                     GITHUB_RUN_ID="4001", GITHUB_RUN_ATTEMPT="2", GITHUB_JOB="main-cache",
+                                     CACHE_REPORT_PART="dispatch" if part == "${{ matrix.part }}" else part))
         step, = (step for step in JOBS["main-cache"]["steps"] if step.get("name") == "Collect test reports")
         script = step["run"].split("python3 -I - <<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
         self.collector = compile(script, str(WORKFLOW), "exec")
         self.report = self.records / "test-reports/example/target/test.xml"
         self.index = self.records / "test-xml-index.json"
+        self.receipts = self.records / "cache-read-receipts.jsonl"
         self.output = io.StringIO()
         self.enterContext(contextlib.redirect_stdout(self.output))
 
@@ -163,10 +169,23 @@ class CachedReportsTest(unittest.TestCase):
         return uri
 
     def test_a_cached_report_is_recovered_after_a_response_timeout(self):
+        before = datetime.now(timezone.utc)
         uri = self.collect([TimeoutError("response stalled"), (200, self.report_bytes)])
         self.assertEqual(self.report.read_bytes(), self.report_bytes)
         self.assertEqual(json.loads(self.index.read_text()), {uri: "test-reports/example/target/test.xml"})
         self.assertFalse(self.report.with_suffix(".part").exists())
+        receipt = json.loads(self.receipts.read_text())
+        completed_at = datetime.fromisoformat(receipt.pop("completed_at"))
+        self.assertLessEqual(before, completed_at)
+        self.assertLessEqual(completed_at, datetime.now(timezone.utc))
+        self.assertEqual(receipt, {"run": "github:4001", "attempt": "2", "job": "main-cache:dispatch",
+                                   "sha256": hashlib.sha256(self.report_bytes).hexdigest(), "size": 23})
+
+    def test_a_cached_report_without_a_matrix_identity_has_no_receipt(self):
+        with patch.dict(os.environ, CACHE_REPORT_PART=""):
+            self.collect([(200, self.report_bytes)])
+        self.assertEqual(self.report.read_bytes(), self.report_bytes)
+        self.assertFalse(self.receipts.exists())
 
     def test_an_absent_cached_report_warns_and_is_excluded_from_the_index(self):
         self.collect([(404, b"not found")])
@@ -174,6 +193,7 @@ class CachedReportsTest(unittest.TestCase):
         self.assertIn("No test.xml available for //example:target", self.output.getvalue())
         self.assertFalse(self.report.exists())
         self.assertEqual(json.loads(self.index.read_text()), {})
+        self.assertFalse(self.receipts.exists())
 
     def test_a_cached_report_with_wrong_bytes_is_refused(self):
         for size, body in ((23, b'<testsuite name="two"/>'), (24, self.report_bytes)):
@@ -182,12 +202,14 @@ class CachedReportsTest(unittest.TestCase):
             self.assertFalse(self.report.exists())
             self.assertFalse(self.report.with_suffix(".part").exists())
             self.assertFalse(self.index.exists())
+            self.assertFalse(self.receipts.exists())
 
     def test_a_cached_report_still_timing_out_fails_collection(self):
         with self.assertRaisesRegex(TimeoutError, "second response stalled"):
             self.collect([TimeoutError("first response stalled"), TimeoutError("second response stalled")])
         self.assertFalse(self.report.exists())
         self.assertFalse(self.index.exists())
+        self.assertFalse(self.receipts.exists())
 
     def test_a_local_report_publish_timeout_keeps_collection_failed(self):
         with patch.object(Path, "replace", side_effect=TimeoutError("could not publish the local report")):
@@ -196,6 +218,7 @@ class CachedReportsTest(unittest.TestCase):
         self.assertFalse(self.report.exists())
         self.assertFalse(self.report.with_suffix(".part").exists())
         self.assertFalse(self.index.exists())
+        self.assertFalse(self.receipts.exists())
 
 
 class MainCacheWorkflowTest(unittest.TestCase):

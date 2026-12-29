@@ -592,12 +592,22 @@ jobs:
           import shutil
           from pathlib import Path
           from concurrent.futures import ThreadPoolExecutor
+          from datetime import datetime, timezone
+          from threading import Lock
           from urllib.parse import unquote, urlsplit
 
           dest = Path(os.environ['BEP_DIR'])
           outputs = Path(os.environ['TESTLOGS']).resolve().parents[1]
           reports = {'test.log', 'test.xml'}
           cache_uri = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')
+          run_id = os.environ.get('GITHUB_RUN_ID')
+          run_attempt = os.environ.get('GITHUB_RUN_ATTEMPT')
+          job = os.environ.get('GITHUB_JOB')
+          part = os.environ.get('CACHE_REPORT_PART')
+          receipt_identity = None
+          if run_id and run_attempt and job and (job != 'main-cache' or part):
+              receipt_identity = dict(run=f'github:{run_id}', attempt=run_attempt, job=f'{job}:{part}' if part else job)
+          receipt_lock = Lock()
 
           def copy_cached_report(uri, report):
               match = cache_uri.fullmatch(uri)
@@ -625,9 +635,18 @@ jobs:
                               shutil.copyfileobj(response, output)
                       with partial.open('rb') as output:
                           actual = hashlib.file_digest(output, 'sha256').hexdigest()
-                      if partial.stat().st_size != int(size) or actual != digest:
+                      size_bytes = partial.stat().st_size
+                      if size_bytes != int(size) or actual != digest:
                           raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')
                       partial.replace(report)
+                      if receipt_identity:
+                          receipt = dict(receipt_identity, sha256=digest, size=size_bytes,
+                                         completed_at=datetime.now(timezone.utc).isoformat())
+                          try:
+                              with receipt_lock, (dest / 'cache-read-receipts.jsonl').open('a') as receipts:
+                                  receipts.write(json.dumps(receipt) + '\n')
+                          except OSError:
+                              print('::warning::Could not record the verified Bazel cache report read.')
                       return True
                   finally:
                       cache.close()
