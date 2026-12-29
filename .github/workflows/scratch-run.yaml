@@ -1,0 +1,76 @@
+name: Scratch run
+run-name: 'INFRA-8612 #14750 part E · gh-loss-old · e228a3fef2e1'
+
+on:
+  push:
+    branches:
+      - 'scratch/INFRA-8612-gh-gh-loss-old'
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 70
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'e228a3fef2e175a189d38367ffeca1c9504b2c0e'
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Start the repository's own PostgreSQL
+        run: |
+          docker run -d --name pg --shm-size 1g -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=throwaway ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 postgres -c max_connections=400 >/dev/null
+          for _ in $(seq 180); do docker exec pg pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 0.5; done
+          docker exec pg pg_isready -h 127.0.0.1 -U postgres
+          port=$(docker port pg 5432/tcp)
+          for v in LEGION_TEST_PG_DSN DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL; do
+            echo "$v=postgres://postgres:throwaway@127.0.0.1:${port##*:}/postgres?sslmode=disable" >> "$GITHUB_ENV"
+          done
+      - name: Run the commands
+        run: |
+          set +eo pipefail
+          sudo mkdir -p /work && sudo chown "$(id -u):$(id -g)" /work && mkdir -p /work/bundle
+          base64 -d <<'BUNDLE' | tar -xJ -C /work/bundle
+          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
+          BUNDLE
+          bash /work/bundle/run.sh
