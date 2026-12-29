@@ -61,6 +61,11 @@ func TestEveryIssueReadAnswersTheUnmetBlockersItsReaderSees(t *testing.T) {
 		move(openBlocker, "done")
 		move(openBlocker, "todo")
 	})
+	for _, method := range []string{http.MethodPost, http.MethodDelete} {
+		target := "/api/v1/issues/" + openBlocker + "/claim"
+		response := wantStatus(t, method+" "+target, f.rig.asPerson(t, method, target, map[string]any{}), http.StatusOK)
+		requireNoIssueEligibility(t, method+" "+target, decodeBody[map[string]json.RawMessage](t, response))
+	}
 	keys := []string{waiting, f.seenWaiting}
 	every := map[string][]string{}
 	for _, key := range keys {
@@ -222,7 +227,7 @@ func TestAV1ReplayLeavesOutTheEligibilityAnEarlierBuildKept(t *testing.T) {
 		if kept == first.Body.String() {
 			t.Fatalf("%s answers no issue to keep eligibility on: %s", what, kept)
 		}
-		seedExec(t, database, "the answer an earlier build kept", `update request_keys set response = $2 where idempotency_key = $1`, key, []byte(kept))
+		seedExec(t, database, "the answer an earlier build kept", `update request_keys set response = $2, recovery = null where idempotency_key = $1`, key, []byte(kept))
 		replayed := keyedRequest(t, handler, write.method, write.path, write.body, "alice", key)
 		if got := answer(replayed); replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s replays (%q)\n%v\nwant the first answer\n%v", what, replayed.Header().Get(contracts.IdempotencyReplayedHeader), got, want)

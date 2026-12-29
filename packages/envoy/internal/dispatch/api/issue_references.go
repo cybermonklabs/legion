@@ -66,9 +66,8 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 }
 
 // issueReferenceMembers reads the issue's status alone to answer a key no issue has, as
-// pgx.ErrNoRows, before it reads the closure. The whole issue row names events (the close
-// evidence of its blockers, store.IssueUnmetBlockersOf), and this route reads events only under
-// the closure's budget (issueClosure), so a lock on events answers the bounded refusal.
+// pgx.ErrNoRows, before it reads the closure. The whole issue row names events, and this route
+// reads events only under the closure's budget (issueClosure), so a lock on events answers the bounded refusal.
 func (s *server) issueReferenceMembers(
 	ctx context.Context, who model.Actor, key string, latestOnly bool,
 ) ([]model.ReferenceMember, refs.References, error) {
