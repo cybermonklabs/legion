@@ -445,7 +445,6 @@ func (c sharedHeadCase) build(apart bool) (mergewindow.Snapshot, mergewindow.Ans
 	return s, a, realized
 }
 
-// sharedHeadCases is every combination of ties under queueCap.
 func sharedHeadCases(queueCap sharedCap, ties []bool) []sharedHeadCase {
 	var members []sharedMember
 	for landing := landClean; landing <= landLower; landing++ {
@@ -593,8 +592,6 @@ func sharedHeadFailures(c sharedHeadCase) []sharedHeadFailure {
 // combination.
 type sharedHeadFailure struct{ class, detail string }
 
-// requireSharedHeadRule checks every combination of ties under queueCap (sharedHeadFailures), and names
-// each class of failure with its count and its first combination.
 func requireSharedHeadRule(t *testing.T, queueCap sharedCap, ties ...bool) {
 	t.Helper()
 	cases := sharedHeadCases(queueCap, ties)
