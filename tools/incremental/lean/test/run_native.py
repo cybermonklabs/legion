@@ -190,13 +190,15 @@ class Builds:
 
     def cache(self, who):
         """The cache of the tree of `who`: Lake keeps outputs there by what made them (its usage store), so no build may
-        take another's."""
+        take another's. `LAKE_CACHE_DIR` says the same, because a value of it in the session would win over
+        `XDG_CACHE_HOME` and let every tree share one cache."""
         return self.work / f"cache-{who}"
 
     def run(self, command, log, tree, who, check=True):
         """The output and how long it took. A command that fails ends the test where `check` says so."""
         began = time.monotonic()
-        env = self.env | self.extra | {"XDG_CACHE_HOME": str(self.cache(who))}
+        cache = self.cache(who)
+        env = self.env | self.extra | {"XDG_CACHE_HOME": str(cache), "LAKE_CACHE_DIR": str(cache / "lake")}
         with log.open("w") as out:
             done = subprocess.run(command, cwd=tree, env=env, stdout=out, stderr=subprocess.STDOUT, check=False)
         took = time.monotonic() - began
