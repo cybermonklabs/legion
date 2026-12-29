@@ -52,6 +52,8 @@ claude-envoy is the same design for Claude Code.
 
 - Startup imports completed legacy entries, follows, command receipts and Stop withdrawals on upgrade and after rollbacks, and keeps all handled identities for the conversation's lifetime without count eviction.
   The plugin marks its own command receipts with `host_records`, since takeover would otherwise take them for an older plugin's.
+  An older plugin notes an attempt before Dispatch gives it, and its line names the message alone, so a line, a card or a take counts for the oldest attempt that has no end yet, and a Stop for each of them, with all words written before it (`legacyAttempts`).
+  A Retry that was only noted then shows, or its sender is told why it does not.
   Takeover confirms only the newest row it imports, since an entry's confirmation covers each entry before it.
   An imported row keeps the time it was written, since a Retry counts its 72 hours from when the message was shown.
   An older entry names a person's words by id alone, so takeover imports the id as a message and as a comment, which never share one.

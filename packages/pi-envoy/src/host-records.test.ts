@@ -946,6 +946,49 @@ describe("a handled message stays handled while its conversation lasts", () => {
       })
     );
 
+    test.each(
+      [WORDS, "!echo run >> runs"].flatMap((body) =>
+        [undefined, { status: 403, code: "FORBIDDEN" } as const].map(
+          (refusal) => [body, refusal] as const
+        )
+      )
+    )(
+      "neither shows nor runs where a Stop of that build ended it: %j, with Dispatch refusing its read as %j",
+      async (body, refusal) =>
+        await inRow(async () => {
+          const cwd = workDirectory();
+          const at = Date.now() - HOUR;
+          const custom = (customType: string, data: object) =>
+            earlierRow("custom", { customType, data }, at);
+          const noted = (attempt: number) =>
+            custom("envoy-dispatch-handled-attempt", { attempt, message_id: RECORDED_MESSAGE });
+          const stop = { turnId: "an-earlier-turn", messageIds: [RECORDED_MESSAGE], at };
+          const journal = new ConfirmedJournal([
+            noted(1),
+            noted(2),
+            custom("envoy-stop-withdrawn", stop),
+            earlierRow("message", { message: { role: "user", content: "Other words." } }),
+          ]);
+          const editedAt = new Date(at - MINUTE).toISOString();
+          const mails = [personMail(), personMail({ attempt: 2, body, editedAt })];
+          const dispatch = new RecordedDispatch();
+          for (const raw of mails) dispatch.stores(raw);
+          dispatch.takesStop([RECORDED_MESSAGE]);
+          dispatch.refusesReads = refusal;
+          const label = `stopped-before-${body.length}-${refusal?.status}`;
+          const host = await bootRecordedHost(label, journal, { cwd, dispatch });
+          for (const [index, raw] of mails.entries()) {
+            const inbox = host.relay(index + 1, raw);
+            await settlement(host, inbox);
+            expect(host.settled(inbox)).toEqual(["done"]);
+          }
+          expectHidden(host);
+          expect(host.shown("echo run")).toEqual([]);
+          expect(existsSync(join(cwd, "runs"))).toBe(false);
+          expect(dispatch.replies).toEqual([]);
+        })()
+    );
+
     test(
       "is told once more after a kill between the word and its record",
       inRow(async () => {

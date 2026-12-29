@@ -198,12 +198,30 @@ function isForeign(binding: Binding, record: unknown): boolean {
   );
 }
 
+function reboundCheckpoint({ sessionId, journalId }: Binding, checkpoint: object): object {
+  const sources = field(checkpoint, "sources");
+  if (!Array.isArray(sources)) return checkpoint;
+  return {
+    ...checkpoint,
+    sources: sources.map((source: unknown) =>
+      stringField(source, "incarnation") === sessionId
+        ? { ...(source as object), incarnation: journalId }
+        : source
+    ),
+  };
+}
+
 function rebound(binding: Binding, record: unknown): unknown {
   const { sessionId, journalId } = binding;
   if (typeof record !== "object" || record === null) return record;
   if (stringField(record, "sessionId") !== sessionId) return record;
   if (stringField(record, "journalId") !== sessionId) return record;
   const payload = field(record, "payload");
+  const checkpoint = field(payload, "checkpoint");
+  if (typeof checkpoint === "object" && checkpoint !== null) {
+    const moved = reboundCheckpoint(binding, checkpoint);
+    return { ...record, journalId, payload: { ...(payload as object), checkpoint: moved } };
+  }
   const outcome = field(payload, "outcome");
   const row = field(outcome, "row");
   if (row === undefined) return { ...record, journalId };
