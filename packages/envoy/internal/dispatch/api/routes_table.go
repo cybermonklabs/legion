@@ -117,6 +117,7 @@ type routeDecl struct {
 	Pattern     string
 	Sight       sightClass
 	Description string
+	Describe    func(*server) string
 	Handler     func(*server, http.ResponseWriter, *http.Request)
 
 	VariesOnAsks bool

@@ -219,8 +219,8 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 	go func() { answered <- serveSearch(handler, searchAs(target, "alice", "")) }()
 	testwait.Receive(t, "the search's embedding to start", entered)
 	slots := served.meaningSearchSlots()
-	if slots.shared.TryAcquire(meaningSearchLimit) {
-		slots.shared.Release(meaningSearchLimit)
+	if slots.shared.TryAcquire(DefaultMeaningSlots) {
+		slots.shared.Release(DefaultMeaningSlots)
 		t.Errorf("%s holds no meaning slot while it waits on the embedder: its embedding calls are bounded by nothing", target)
 	}
 	answer := unindexedKindsAnswerOf(t, target, testwait.Receive(t, "the search's answer", answered))
