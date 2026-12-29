@@ -2166,7 +2166,7 @@ func durableHeldElsewhere(t *testing.T, uri, consumer string) (*bus.Client, *nat
 	}); err != nil {
 		t.Fatalf("create the durable as the old build: %v", err)
 	}
-	holder, err := old.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: consumer}, func(msg *natsgo.Msg) { _ = msg.Ack() })
+	holder, err := old.JS().Subscribe("", func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the durable as the old build: %v", err)
 	}

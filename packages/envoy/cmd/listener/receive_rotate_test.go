@@ -107,7 +107,7 @@ func (b *releasedBuild) writePolicy(read natsgo.ConsumerConfig) error {
 }
 
 func (b *releasedBuild) bind() error {
-	binding, err := b.client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: b.consumer}, b.handle)
+	binding, err := b.client.JS().Subscribe("", b.handle, natsgo.Bind(bus.Stream, b.consumer), natsgo.ManualAck())
 	if err != nil {
 		return err
 	}
