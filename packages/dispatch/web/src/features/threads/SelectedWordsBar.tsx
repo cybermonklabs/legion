@@ -109,11 +109,7 @@ function BarButton({
 }
 
 export function SelectedWordsBar(): ReactNode {
-  const [shown, setShown] = useState<{
-    layer: string;
-    selection: QuotableSelection;
-    touch: boolean;
-  } | null>(null);
+  const [shown, setShown] = useState<{ selection: QuotableSelection; touch: boolean } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -126,12 +122,7 @@ export function SelectedWordsBar(): ReactNode {
     const read = () => {
       timer = undefined;
       const selection = pointerDown || steppedAside() ? null : quotableSelection();
-      const words = window.getSelection()?.anchorNode ?? null;
-      setShown(
-        selection === null
-          ? null
-          : { layer: floatLayer("selection", words), selection, touch: touch() }
-      );
+      setShown(selection === null ? null : { selection, touch: touch() });
     };
     const schedule = () => {
       window.clearTimeout(timer);
@@ -175,13 +166,13 @@ export function SelectedWordsBar(): ReactNode {
   }, [shown]);
 
   if (shown === null) return null;
-  const { layer, selection, touch } = shown;
+  const { selection, touch } = shown;
   const define = selection.define;
   return createPortal(
     <div
       aria-label="Selected words"
       // biome-ignore lint/plugin: the bar keeps its 6 px padding and gap; the scale has no such step
-      className={`fixed ${layer} flex items-center gap-1.5 rounded-full border px-2 py-1.5 text-xs ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${
+      className={`fixed ${floatLayer("selection", selection.words)} flex items-center gap-1.5 rounded-full border px-2 py-1.5 text-xs ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${
         touch
           ? "bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 max-w-[calc(100vw-24px)] -translate-x-1/2"
           : ""
