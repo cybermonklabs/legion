@@ -33,6 +33,14 @@ const (
 	agentSecretsRefusedExit    = 76
 )
 
+type loginState int
+
+const (
+	loginNew loginState = iota
+	loginOpen
+	loginClosed
+)
+
 // AgentLogin is the Dispatch login and the model provider's keys of one run of an agent whose
 // program the launcher speaks to itself; a shim gives its worker both today. One value serves one
 // run and knows that run's generation. A run of today's way has none, and every method of a login
@@ -53,14 +61,6 @@ const (
 // again. It returns when every command the login started has ended. Open is called once, before
 // the program starts; the caller hands the login out only after Open answers, and Enroll, Token,
 // Identity and Close may run at the same time from then on.
-type loginState int
-
-const (
-	loginNew loginState = iota
-	loginOpen
-	loginClosed
-)
-
 type AgentLogin struct {
 	generation uint64
 	binary     string
@@ -149,7 +149,6 @@ func (l *AgentLogin) Open(ctx context.Context, env []string) ([]string, error) {
 	return program, nil
 }
 
-// opening takes the login into its open state, under the lock that holds its life.
 func (l *AgentLogin) opening(ctx context.Context, env []string) (context.Context, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -236,8 +235,6 @@ func (l *AgentLogin) Enroll(request shimwire.AgentSecretsEnrollment) shimwire.Ag
 	return shimwire.AgentSecretsEnrollmentResult{ID: request.ID, OK: true}
 }
 
-// enrol writes the enrolment file and gives the enrolment a renewer of its own, under the lock
-// that holds the login's life, so that a login whose run ended writes nothing any more.
 func (l *AgentLogin) enrol(enrollmentID string, generation uint64) error {
 	if l == nil {
 		return errNoAgentLogin
@@ -324,7 +321,6 @@ func (l *AgentLogin) refusal(generation uint64) error {
 	return l.held(generation)
 }
 
-// held says whether this login serves a request of that generation. It runs under l.mu.
 func (l *AgentLogin) held(generation uint64) error {
 	switch {
 	case generation != l.generation:
