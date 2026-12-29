@@ -92,8 +92,38 @@ func TestUpdateWritesEachRunWithItsMarks(t *testing.T) {
 // rewrite can leave marks there that cover nothing. The next one must go past all of them before it
 // writes its first run: the runs otherwise stand on both sides of such a mark, and so does a word
 // that a page typed there meanwhile.
+// An explicitly marked page insertion can pass the first marker and anchor before the next one,
+// even when a page insertion that inherits its marks would stop before both.
 func TestAWordTypedAtAnEdgeStandsOutsideTheNewText(t *testing.T) {
 	t.Parallel()
+	t.Run("typing with one of two marks", func(t *testing.T) {
+		t.Parallel()
+		const server = crdt.ClientID(1_000_000)
+		was := parseTrialText(t, "aa **_old_** zz")
+		want := parseTrialText(t, "aa xx**yy** zz")
+		emphasis := parseTrialText(t, "_W_").Children[0].Children[0].Marks
+		stored := writeTrialTree(t, nil, 7, was)
+		state := crdt.EncodeStateAsUpdateV1(stored, nil)
+		write := crdt.EncodeStateAsUpdateV1(writeTrialTree(t, state, server, want), stored.StateVector())
+		for _, client := range []crdt.ClientID{5, 4_000_000_000} {
+			page := trialDocument(t, state, client)
+			text := trialText(page)
+			page.Transact(func(txn *crdt.Transaction) {
+				text.Insert(txn, 3, "W", marksToAttributes(emphasis))
+			})
+			if err := crdt.ApplyUpdateV1(page, write, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got := TextInTransaction(text); got != "aa Wxxyy zz" {
+				t.Errorf("client %d reads %q, want %q", client, got, "aa Wxxyy zz")
+				continue
+			}
+			letters := lettersOf(readTrialTree(t, page).Children[0])
+			if !marksEqual(letters[3].marks, emphasis) {
+				t.Errorf("client %d reads the typed word with marks %v, want %v", client, letters[3].marks, emphasis)
+			}
+		}
+	})
 	fixed := []struct{ old, next string }{
 		{"aa **old** zz", "aa xx**yy** zz"},
 		{"aa **old** zz", "aa **yy**xx zz"},
