@@ -15,13 +15,19 @@ type agentStreamHistoryQuery struct {
 	Before string `query:"before" required:"true"`
 }
 
+type agentStreamHistoryImage struct {
+	Data string `json:"data" description:"One piece of the picture's bytes, base64, at most one page's size."`
+	Next string `json:"next,omitempty" description:"The cursor of the picture's next piece, absent on its last piece."`
+}
+
 type agentStreamHistoryResponse struct {
-	Version   int    `json:"v"`
-	Kind      string `json:"kind" enum:"history"`
-	SessionID string `json:"session_id"`
-	Frames    []any  `json:"frames" nullable:"false"`
-	Earlier   string `json:"earlier,omitempty"`
-	Supported *bool  `json:"supported,omitempty"`
+	Version   int                      `json:"v"`
+	Kind      string                   `json:"kind" enum:"history"`
+	SessionID string                   `json:"session_id"`
+	Frames    []any                    `json:"frames" nullable:"false"`
+	Earlier   string                   `json:"earlier,omitempty"`
+	Supported *bool                    `json:"supported,omitempty"`
+	Image     *agentStreamHistoryImage `json:"image,omitempty" description:"A piece of a picture, on the answer to a picture's cursor; its frames array is then empty."`
 }
 
 func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
