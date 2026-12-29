@@ -12,9 +12,9 @@ forbidden_with_remaining_0	403	0	-	Forbidden	gh: Forbidden (HTTP 403)	unclassifi
 remaining_0_outranks_retry_after	403	0	60	Forbidden	gh: Forbidden (HTTP 403)	unclassified	primary
 permission_sentence	403	-	-	Resource not accessible by integration	gh: Resource not accessible by integration (HTTP 403)	none	none
 permission_sentence_whatever_the_headers	403	0	60	Resource not accessible by integration	gh: Resource not accessible by integration (HTTP 403)	none	none
-permission_sentence_quoting_rate_words	403	-	-	Resource not accessible by integration	##[error]Resource not accessible by integration (the step's retry reads API rate limit exceeded as a limit)	none	none
-permission_message_with_a_limit_in_its_errors	403	-	-	Resource not accessible by integration	HTTP/2 403\n{"message":"Resource not accessible by integration","errors":[{"message":"API rate limit exceeded for installation ID 4242."}]}	none	skip
-permission_message_with_a_limit_in_its_errors_pretty	403	-	-	Resource not accessible by integration	HTTP/2 403\n{\n  "message": "Resource not accessible by integration",\n  "errors": [\n    {\n      "message": "API rate limit exceeded for installation ID 4242."\n    }\n  ]\n}	none	skip
+permission_sentence_quoting_rate_words	403	-	-	Resource not accessible by integration	##[error]Resource not accessible by integration (the step's retry reads API rate limit exceeded as a limit)	primary	none
+permission_message_with_a_limit_in_its_errors	403	-	-	Resource not accessible by integration	HTTP/2 403\n{"message":"Resource not accessible by integration","errors":[{"message":"API rate limit exceeded for installation ID 4242."}]}	primary	skip
+permission_message_with_a_limit_in_its_errors_pretty	403	-	-	Resource not accessible by integration	HTTP/2 403\n{\n  "message": "Resource not accessible by integration",\n  "errors": [\n    {\n      "message": "API rate limit exceeded for installation ID 4242."\n    }\n  ]\n}	primary	skip
 permission_message_after_errors_quoting_graphql	403	0	-	Resource not accessible by integration	HTTP/2 403\nx-ratelimit-remaining: 0\n{"errors":[{"message":"GraphQL: upstream denied"}],"message":"Resource not accessible by integration"}	none	skip
 admin_rights	403	-	-	Must have admin rights to Repository.	gh: Must have admin rights to Repository. (HTTP 403)	none	none
 saml_enforcement	403	-	-	Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization.	gh: Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization. (HTTP 403)	none	none
@@ -51,3 +51,19 @@ git_transport_429	429	-	-	-	error: RPC failed; HTTP 429 curl 22 The requested UR
 curl_429_no_url	429	-	-	-	curl: (22) The requested URL returned error: 429	unclassified	skip
 curl_429_other_host	429	-	-	-	curl: (22) The requested URL returned error: 429 (https://registry.example.com/v2/)	none	skip
 rate_limit_words_alone	-	-	-	-	Checked the API rate limit: 4,000 left.	none	skip
+status_422_remaining_0	422	0	-	Validation Failed	HTTP/2 422\nx-ratelimit-remaining: 0\n{"message":"Validation Failed"}	primary	skip
+status_422_retry_after	422	-	60	Validation Failed	HTTP/2 422\nretry-after: 60\n{"message":"Validation Failed"}	secondary	skip
+status_422_secondary_words	422	-	-	You have exceeded a secondary rate limit. Please wait a few minutes before you try again.	gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 422)	secondary	skip
+status_422_primary_words	422	-	-	API rate limit exceeded for installation ID 4242.	gh: API rate limit exceeded for installation ID 4242. (HTTP 422)	primary	skip
+status_422_no_rate_evidence	422	-	-	Validation Failed	gh: Validation Failed (HTTP 422)	none	skip
+status_422_permission_message_with_retry_after	422	-	60	Resource not accessible by integration	HTTP/2 422\nretry-after: 60\n{"message":"Resource not accessible by integration"}	secondary	skip
+status_422_permission_message_alone	422	-	-	Resource not accessible by integration	gh: Resource not accessible by integration (HTTP 422)	none	skip
+status_422_rate_limited_type_alone	422	-	-	Something went wrong.	HTTP/2 422\n{"errors":[{"type":"RATE_LIMITED","message":"Something went wrong."}]}	none	skip
+permission_message_with_retry_after_in_the_log	403	-	60	Resource not accessible by integration	HTTP/2 403\nretry-after: 60\n{"message":"Resource not accessible by integration"}	none	skip
+permission_message_with_a_limit_and_retry_after	403	-	60	Resource not accessible by integration	HTTP/2 403\nretry-after: 60\n{"message":"Resource not accessible by integration","errors":[{"message":"API rate limit exceeded for installation ID 4242."}]}	secondary	skip
+query_200_limit_words_in_errors	200	-	-	API rate limit already exceeded for user ID 12345.	graphql: HTTP 200: {"data":null,"errors":[{"message":"API rate limit already exceeded for user ID 12345."}]}	primary	skip
+query_200_secondary_words_in_errors	200	-	-	You have exceeded a secondary rate limit. Please wait a few minutes before you try again.	graphql: HTTP 200: {"errors":[{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}]}	secondary	skip
+query_200_block_limit_words_in_errors	200	-	-	API rate limit already exceeded for user ID 12345.	HTTP/2 200\n{"data":null,"errors":[{"message":"API rate limit already exceeded for user ID 12345."}]}	primary	skip
+query_200_remaining_0_names_no_limit	200	0	-	-	HTTP/2 200\nx-ratelimit-remaining: 0\n{"data":{"viewer":{"login":"acme-bot"}}}	none	skip
+query_200_remaining_0_outranks_the_words	200	0	-	You have exceeded a secondary rate limit. Please wait a few minutes before you try again.	HTTP/2 200\nx-ratelimit-remaining: 0\n{"errors":[{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}]}	primary	skip
+status_502_rate_limited_type	502	-	-	Something went wrong.	HTTP/2 502\n{"errors":[{"type":"RATE_LIMITED","message":"Something went wrong."}]}	none	skip
