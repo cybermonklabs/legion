@@ -127,7 +127,7 @@ func TestDispatchChildCloseReplacesSuspensionOnlyWhenVerified(t *testing.T) {
 			seedRunClaim(t, rig.pool, waitChild, claim.RoleImplementer, waitGeneration, "working", "lingering-implementer")
 			revision := rig.issue(waitChild).LastDispatchSeq + 1
 			if tc.stale {
-				rig.observe(intake.DispatchIssue{Key: waitChild, Seq: revision + 1, Type: "issue.updated", Status: "testing",
+				rig.observe(intake.DispatchIssue{Key: waitChild, Seq: revision + 1, Type: "issue.updated", Status: "in_progress",
 					Title: waitChild, Parent: waitRoot, Rank: "V", ResolvedRepo: waitRepo})
 				if got := rig.issue(waitChild).LastDispatchSeq; got != revision+1 {
 					t.Fatalf("the newer Dispatch revision = %d, want %d", got, revision+1)
@@ -152,6 +152,10 @@ func TestDispatchChildCloseReplacesSuspensionOnlyWhenVerified(t *testing.T) {
 			}
 			if tc.stale {
 				rig.stands(waitChild, phase.Verifying, "in_progress") // R47: only the architect uses testing/needs_review
+				if issue.LastDispatchSeq != revision+1 || issue.DispatchStatus != "in_progress" {
+					t.Fatalf("the stale close left Dispatch status %q at revision %d, want in_progress at %d",
+						issue.DispatchStatus, issue.LastDispatchSeq, revision+1)
+				}
 				if got := supervisesSince(t, rig.pool, waitChild, mark); len(got) != 0 {
 					t.Fatalf("the stale close queued supervision requests %+v, want none", got)
 				}
