@@ -4,7 +4,6 @@ import {
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts/envoy-native";
-import { envelopeText } from "../../test/native/envelope-text";
 import {
   A,
   at,
