@@ -510,7 +510,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		}},
 		{name: "deployed cutover before the issue-list tables", open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, issueListVersions[0]))
-			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
+			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
 				return version < readerIssueListGrantVersion && !slices.Contains(issueListVersions, version)
 			}); err != nil {
 				t.Fatal(err)
