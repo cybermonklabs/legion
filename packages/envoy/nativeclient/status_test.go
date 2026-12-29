@@ -815,3 +815,20 @@ func TestAWaitThatIsOverDoesNotCountForALaterHold(t *testing.T) {
 		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordMoves)
 	})
 }
+
+func TestStatusOfARoleThatTheHostGivesUpBesideALook(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.start(t)
+		after(10 * time.Second)
+		r.svc.with(func() { delete(r.svc.leases, reviewer) })
+		tenureClaim(t, r, reviewer, true)
+		after(lag)
+		r.Release(reviewer)
+		after(time.Second)
+		if s := statusOf(t, r, reviewer); s.Held || s.Reason != nativeclient.ReasonNotHeld {
+			t.Errorf("a second after the host gave the role up its status is %+v, want one that is not held", s)
+		}
+	})
+}

@@ -1103,50 +1103,56 @@ func TestCase_K15_TheReadAfterABlindClaimIsOpen(t *testing.T) {
 
 func TestCase_K15_AReceiptIsSupersededBesideTheClaimByForce(t *testing.T) {
 	t.Parallel()
-	for _, lost := range []bool{false, true} {
-		t.Run(fmt.Sprintf("the answer to the claim is lost %t", lost), func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				r := newRig(t, reviewer)
-				r.host.answers = func(*given) *nativeclient.Answer { return nil }
-				r.svc.store(reviewer, "one")
-				r.start(t)
-				after(15 * time.Second)
-				old := r.svc.leaseOf(reviewer).epoch
-				claims, reads := len(r.svc.sent(native.RoleCallVerbClaim, reviewer)), len(r.svc.sent(native.RoleCallVerbRead, reviewer))
-				const answered = 3 * time.Second
-				silent := true
-				r.svc.with(func() {
-					r.svc.treat = func(q request, n int) *treatment {
-						switch {
-						case q.Verb == native.RoleCallVerbReceipt && n == 1:
-							return &treatment{delay: answered, answer: endAnswer(native.RoleEndResultSuperseded)}
-						case q.Verb == native.RoleCallVerbClaim && silent:
-							return &treatment{delay: 8 * time.Second, loseAnswer: lost}
-						case q.Verb == native.RoleCallVerbRead && n > reads+1 && silent:
-							return &treatment{loseRequest: true}
+	for _, named := range []bool{false, true} {
+		for _, lost := range []bool{false, true} {
+			t.Run(fmt.Sprintf("the claim names an epoch %t, its answer is lost %t", named, lost), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					r.host.answers = func(*given) *nativeclient.Answer { return nil }
+					r.svc.store(reviewer, "one")
+					r.start(t)
+					after(15 * time.Second)
+					old := r.svc.leaseOf(reviewer).epoch
+					claims, reads := len(r.svc.sent(native.RoleCallVerbClaim, reviewer)), len(r.svc.sent(native.RoleCallVerbRead, reviewer))
+					const answered = 3 * time.Second
+					silent := true
+					r.svc.with(func() {
+						r.svc.treat = func(q request, n int) *treatment {
+							switch {
+							case q.Verb == native.RoleCallVerbReceipt && n == 1:
+								return &treatment{delay: answered, answer: endAnswer(native.RoleEndResultSuperseded)}
+							case q.Verb == native.RoleCallVerbClaim && silent:
+								return &treatment{delay: 8 * time.Second, loseAnswer: lost}
+							case q.Verb == native.RoleCallVerbRead && n > reads+1 && silent:
+								return &treatment{loseRequest: true}
+							}
+							return nil
 						}
-						return nil
+					})
+					if named {
+						r.svc.take(reviewer)
+					} else {
+						r.svc.with(func() { delete(r.svc.leases, reviewer) })
 					}
+					r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+					begun := time.Now()
+					tenureClaim(t, r, reviewer, true)
+					after(15 * time.Second)
+					sent := r.svc.sent(native.RoleCallVerbClaim, reviewer)[claims:]
+					if len(sent) == 0 || sent[0].claim.Mode != native.RoleClaimModeHard || (sent[0].claim.IfEpoch != nil) != named || sent[0].At.Sub(begun) >= answered {
+						t.Fatalf("the claims are %+v, want one by force before the receipt is answered", sent)
+					}
+					r.svc.with(func() { silent = false })
+					after(2 * time.Minute)
+					if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.epoch <= old {
+						t.Errorf("the lease is %+v, want a new one of this session", l)
+					}
+					tenureReleased(t, r, reviewer)
+					wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordHeld)
 				})
-				r.svc.with(func() { delete(r.svc.leases, reviewer) })
-				r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
-				begun := time.Now()
-				tenureClaim(t, r, reviewer, true)
-				after(15 * time.Second)
-				sent := r.svc.sent(native.RoleCallVerbClaim, reviewer)[claims:]
-				if len(sent) == 0 || sent[0].claim.Mode != native.RoleClaimModeHard || sent[0].claim.IfEpoch != nil || sent[0].At.Sub(begun) >= answered {
-					t.Fatalf("the claims are %+v, want one by force before the receipt is answered", sent)
-				}
-				r.svc.with(func() { silent = false })
-				after(2 * time.Minute)
-				if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.epoch <= old {
-					t.Errorf("the lease is %+v, want a new one of this session", l)
-				}
-				tenureReleased(t, r, reviewer)
-				wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordHeld)
 			})
-		})
+		}
 	}
 }
 

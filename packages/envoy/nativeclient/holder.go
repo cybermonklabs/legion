@@ -495,6 +495,9 @@ const (
 )
 
 func (h *holder) endEpoch(epoch uint64, how epochEnd) {
+	if how == claimedAgain && (!h.wanted || h.ending) {
+		how = givenUp
+	}
 	h.dead = max(h.dead, epoch)
 	if h.releasing <= h.dead {
 		h.releaseEnds()
@@ -604,12 +607,8 @@ func (h *holder) claimAgain(now time.Time) {
 	if !h.held {
 		return
 	}
-	if !h.wanted || h.ending {
-		h.endEpoch(h.epoch, givenUp)
-		return
-	}
 	h.endEpoch(h.epoch, claimedAgain)
-	if h.claimDue || h.claims() {
+	if !h.wanted || h.ending || h.claimDue || h.claims() {
 		return
 	}
 	h.claimInTurn(now)
