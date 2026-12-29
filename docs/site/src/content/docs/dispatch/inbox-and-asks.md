@@ -55,8 +55,9 @@ it back where it started. Dispatch keeps the width you leave it at, in this brow
 
 What the right column shows follows the row:
 
-- A question an agent wrote as an ask block opens as its own document, at the section the block
-  sits in. **Skip to the answer**, in the card head's **More** (⋯), brings the block itself into view.
+- A question an agent wrote as an ask block opens as a card: the question, its options and the box
+  to answer in, then the document the block sits in. The column opens at the card's head.
+  **Skip to the answer**, in the card head's **More** (⋯), brings the block itself into view.
 - A request to approve a document opens as a card: the request, its conversation, then that
   document's latest version, with **Approve** and **Request changes** in the card's foot, which
   stays at the bottom of the column.
