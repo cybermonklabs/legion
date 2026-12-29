@@ -4,8 +4,6 @@ import { sha256Hex } from "./sha256";
 
 export const PUBLICATION_DIGEST_TAG = "envoy-publication-digest-v1";
 export const COPY_ID_TAG = "envoy-copy-id-v1";
-export const GAP_DIGEST_TAG = "envoy-gap-digest-v1";
-export const GAP_RANGE_DIGEST_TAG = "envoy-gap-range-digest-v1";
 export const FANOUT_MARKER_ID_TAG = "envoy-fanout-marker-id-v1";
 export const GAP_LOSS_RECORD_KEY_TAG = "envoy-gap-loss-record-key-v1";
 export const GAP_CHALLENGE_RECORD_KEY_TAG = "envoy-gap-challenge-record-key-v1";
@@ -14,9 +12,6 @@ export const REGISTRATION_MARKER_ID_TAG = "envoy-registration-marker-id-v1";
 export const PUBLICATION_DIGEST_HEADER = "Envoy-Publication-Digest";
 
 export const SEQUENCE_MAX = 2n ** 64n - 1n;
-
-export const COVERED_COPY_STATES = ["present", "deleted", "lost"] as const;
-export type CoveredCopyState = (typeof COVERED_COPY_STATES)[number];
 
 export const PUBLICATION_ID_KINDS = { msg_id: 0x01, position: 0x02 } as const;
 export type PublicationIdKind = keyof typeof PUBLICATION_ID_KINDS;
@@ -200,77 +195,4 @@ export function gapLossRecordKey(loss: string): string {
     throw new TypeError("a loss identity is not 64 lowercase hex characters");
   }
   return domainDigest(GAP_LOSS_RECORD_KEY_TAG, [{ raw: digestBytes(loss) }]);
-}
-
-export function gapDigest(
-  roleMailboxSubject: string,
-  mailboxStreamId: string,
-  coveredSeq: bigint
-): string {
-  return domainDigest(GAP_DIGEST_TAG, [
-    { text: roleMailboxSubject },
-    { text: mailboxStreamId },
-    { seq: coveredSeq },
-  ]);
-}
-
-export function gapRangeDigest(
-  roleMailboxSubject: string,
-  mailboxStreamId: string,
-  from: bigint,
-  through: bigint
-): string {
-  checkSeq(from, "from");
-  checkSeq(through, "through");
-  if (from >= through) {
-    throw new RangeError(`the interval (${from}, ${through}] is empty: from must be below through`);
-  }
-  return domainDigest(GAP_RANGE_DIGEST_TAG, [
-    { text: roleMailboxSubject },
-    { text: mailboxStreamId },
-    { seq: from },
-    { seq: through },
-  ]);
-}
-
-export interface CoveredMessage {
-  readonly seq: bigint;
-  readonly copy: CoveredCopyState;
-  readonly recoveredThrough?: bigint;
-  readonly lostMarkerSeq?: bigint;
-}
-
-export function currentHistorySeq(message: CoveredMessage): bigint {
-  const { seq, copy, recoveredThrough, lostMarkerSeq } = message;
-  checkSeq(seq, "seq");
-  if (seq === 0n) throw new RangeError("a covered message is stored at a sequence above 0");
-  if (!COVERED_COPY_STATES.includes(copy)) throw new TypeError(`unknown copy state ${copy}`);
-  if (recoveredThrough !== undefined) checkSeq(recoveredThrough, "recovered_through");
-  const pastTail = recoveredThrough !== undefined && seq > recoveredThrough;
-  if (copy !== "lost") {
-    if (lostMarkerSeq !== undefined) {
-      throw new RangeError("a lost marker stands only for a message outside the current history");
-    }
-    if (pastTail) {
-      throw new RangeError(
-        `sequence ${seq} is past the recovered stream's tail ${recoveredThrough}`
-      );
-    }
-    return seq;
-  }
-  if (!pastTail) {
-    throw new RangeError("a lost message lies above the tail of the recovery that lost it");
-  }
-  if (lostMarkerSeq === undefined) {
-    throw new RangeError(
-      `sequence ${seq} is past the recovered tail and no lost marker stands for it`
-    );
-  }
-  checkSeq(lostMarkerSeq, "lost_marker_seq");
-  if (lostMarkerSeq <= (recoveredThrough as bigint)) {
-    throw new RangeError(
-      "a lost marker is stored in the current history, above the recovered tail"
-    );
-  }
-  return lostMarkerSeq;
 }

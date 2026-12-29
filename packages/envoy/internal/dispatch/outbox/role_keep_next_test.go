@@ -12,32 +12,30 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/roles"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type keptLanes struct {
-	client *bus.Client
-	reads  *bustest.UnreadableReads
+	client *envoybustest.Client
+	reads  *envoybustest.UnreadableReads
 }
 
 func startKeptLanes(t *testing.T) keptLanes {
 	t.Helper()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	reads := bustest.StartUnreadableReads(t, url)
-	client, err := bus.Connect([]string{reads.URL()})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	reads := envoybustest.StartUnreadableReads(t, url)
+	client, err := envoybustest.Connect([]string{reads.URL()})
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	return keptLanes{client: client, reads: reads}
 }
 
@@ -51,7 +49,7 @@ func (l keptLanes) keep(t *testing.T, role, event string) uint64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ack, err := l.client.JS().Publish(bus.KeptRoleSubject(role), data, natsgo.Context(testwait.Context(t)))
+	ack, err := l.client.JS().Publish(envoybustest.KeptRoleSubject(role), data, natsgo.Context(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("keep a copy for role %s: %v", role, err)
 	}
@@ -60,11 +58,11 @@ func (l keptLanes) keep(t *testing.T, role, event string) uint64 {
 
 func (l keptLanes) end(t *testing.T, role string, kept, expected uint64) uint64 {
 	t.Helper()
-	body, err := json.Marshal(bus.KeptRoleCursor{Kept: kept})
+	body, err := json.Marshal(envoybustest.KeptRoleCursor{Kept: kept})
 	if err != nil {
 		t.Fatal(err)
 	}
-	seq, err := l.client.PublishCursorAt(testwait.Context(t), bus.KeptRoleCursorSubject(role), body, expected)
+	seq, err := l.client.PublishCursorAt(testwait.Context(t), envoybustest.KeptRoleCursorSubject(role), body, expected)
 	if err != nil {
 		t.Fatalf("write role %s's cursor at %d: %v", role, kept, err)
 	}
@@ -84,34 +82,34 @@ type movingHolder struct {
 	session string
 }
 
-func (h *movingHolder) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: h.session}, nil
+func (h *movingHolder) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: h.session}, nil
 }
 
 type sentForwards struct {
-	bus.Sender
+	envoybustest.Sender
 	sent []string
 }
 
-func (s *sentForwards) Request(subject string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (s *sentForwards) Request(subject string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	s.sent = append(s.sent, subject+" "+item.EventID)
 	return failedAnswer(nil)
 }
 
 type slicedWalk struct {
 	KeptLaneReader
-	reads   *bustest.UnreadableReads
+	reads   *envoybustest.UnreadableReads
 	crosses int
 	after   func(slice int)
 	slices  int
 }
 
-func (w *slicedWalk) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
+func (w *slicedWalk) NextKeptMessage(ctx context.Context, subject string, after uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
 	ctx, cut := context.WithCancel(ctx)
 	defer cut()
 	steps := 0
-	w.reads.Before(func(read bustest.StoredRead) {
-		if read.Kind == bustest.NextRead && read.Subject == bus.KeptTopicPrefix+">" {
+	w.reads.Before(func(read envoybustest.StoredRead) {
+		if read.Kind == envoybustest.NextRead && read.Subject == envoybustest.KeptTopicPrefix+">" {
 			if steps++; steps > w.crosses {
 				cut()
 			}
@@ -167,7 +165,7 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			lanes := startKeptLanes(t)
-			s := laneState{keptLanes: lanes, holder: &movingHolder{heldRoles: heldRoles{Windows: roles.Windows{Now: roleRigNow}}, session: first}}
+			s := laneState{keptLanes: lanes, holder: &movingHolder{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: roleRigNow}}, session: first}}
 			lanes.end(t, "first", lanes.keep(t, "first", "1"), 0)
 			s.cursor = lanes.end(t, role, lanes.keep(t, role, "2"), 0)
 			lanes.endedOnOtherRoles(t, "other", between)
@@ -188,7 +186,7 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 				t.Errorf("the walk took %d slices, want %d: each goes on from the one before, and the one that finds the copy is the last", walk.slices, found)
 			}
 			for _, read := range lanes.reads.Reads()[before:] {
-				if read.Kind == bustest.NextRead && read.Subject == bus.KeptRoleSubject(role) {
+				if read.Kind == envoybustest.NextRead && read.Subject == envoybustest.KeptRoleSubject(role) {
 					t.Errorf("a search of role %s's lane started at %d, want none: the server holds every publish while a search crosses blocks", role, read.Seq)
 				}
 			}
@@ -198,16 +196,16 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 
 type endlessWalk struct{ KeptLaneReader }
 
-func (endlessWalk) ReadKeptRoleCursor(context.Context, string) (bus.StoredKeptRoleCursor, error) {
-	return bus.StoredKeptRoleCursor{}, nil
+func (endlessWalk) ReadKeptRoleCursor(context.Context, string) (envoybustest.StoredKeptRoleCursor, error) {
+	return envoybustest.StoredKeptRoleCursor{}, nil
 }
 
-func (endlessWalk) NextKeptMessage(ctx context.Context, _ string, _ uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
+func (endlessWalk) NextKeptMessage(ctx context.Context, _ string, _ uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	<-ctx.Done()
 	searched.Through++
-	return bus.StoredMessage{}, searched, ctx.Err()
+	return envoybustest.StoredMessage{}, searched, ctx.Err()
 }
 
 func TestAHandoverStillWalkingAtItsBoundIsLeftToTheSweep(t *testing.T) {
@@ -216,7 +214,7 @@ func TestAHandoverStillWalkingAtItsBoundIsLeftToTheSweep(t *testing.T) {
 		const role = "kept-endless"
 		ctx, cancel := context.WithTimeout(t.Context(), 2*keptHandoverBound)
 		defer cancel()
-		holder := &movingHolder{heldRoles: heldRoles{Windows: roles.Windows{Now: time.Now}}, session: "ses_kept_endless"}
+		holder := &movingHolder{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: time.Now}}, session: "ses_kept_endless"}
 		sender := &sentForwards{}
 		began := time.Now()
 
@@ -237,7 +235,7 @@ type stuckWalk struct {
 	from  []uint64
 }
 
-func (w *stuckWalk) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
+func (w *stuckWalk) NextKeptMessage(ctx context.Context, subject string, after uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
 	w.from = append(w.from, searched.Through)
 	stored, crossed, err := w.endlessWalk.NextKeptMessage(ctx, subject, after, searched)
 	if len(w.from) == w.stuck {
@@ -252,7 +250,7 @@ func TestTheKeepsOfARoleInOneBatchShareOneWalkAndItsBound(t *testing.T) {
 		const role = "kept-shared-bound"
 		ctx, cancel := context.WithTimeout(t.Context(), 5*keptHandoverBound)
 		defer cancel()
-		holder := &movingHolder{heldRoles: heldRoles{Windows: roles.Windows{Now: time.Now}}, session: "ses_kept_shared_bound"}
+		holder := &movingHolder{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: time.Now}}, session: "ses_kept_shared_bound"}
 		sender := &sentForwards{}
 		walk := &stuckWalk{stuck: 2}
 		deps := Deps{KeptLanes: walk, RoleClaims: holder, Sessions: holder}
@@ -291,18 +289,18 @@ func TestTheReadOfANamedCopyThatLeftSearchesForNoRole(t *testing.T) {
 	named := lanes.keep(t, role, "1")
 	lanes.keep(t, "another", "2")
 	lanes.keep(t, role, "3")
-	if err := lanes.client.JS().DeleteMsg(bus.Stream, named); err != nil {
+	if err := lanes.client.JS().DeleteMsg(testnatsstream.NotificationsStream, named); err != nil {
 		t.Fatalf("delete the named copy at %d: %v", named, err)
 	}
 	before := len(lanes.reads.Reads())
 
-	held, err := laneCopyAt(testwait.Context(t), lanes.client, role, named, bus.KeptCopyOutbox, "", "dispatch-1")
+	held, err := laneCopyAt(testwait.Context(t), lanes.client, role, named, envoybustest.KeptCopyOutbox, "", "dispatch-1")
 
 	if err != nil || held.state != laneCopyNone {
 		t.Errorf("the read of the copy that left answered state %d (%v), want none", held.state, err)
 	}
 	for _, read := range lanes.reads.Reads()[before:] {
-		if read.Kind == bustest.NextRead && read.Subject != bus.KeptTopicPrefix+">" {
+		if read.Kind == envoybustest.NextRead && read.Subject != envoybustest.KeptTopicPrefix+">" {
 			t.Errorf("the read searched %s from %d, want no search by a role's name", read.Subject, read.Seq)
 		}
 	}
@@ -327,7 +325,7 @@ func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
 	}
 	lanes.endedOnOtherRoles(t, "other", others)
 	expire(t, lanes.client, role, copies[0])
-	notice, err := lanes.client.LastStoredMessage(ctx, bus.KeptExpiredSubject(role))
+	notice, err := lanes.client.LastStoredMessage(ctx, envoybustest.KeptExpiredSubject(role))
 	if err != nil {
 		t.Fatalf("read back role %s's expiry notice: %v", role, err)
 	}
@@ -345,7 +343,7 @@ func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
 	}
 	named := []uint64{copies[0].Sequence, laterCopies[0].Sequence}
 	for _, read := range lanes.reads.Reads()[before:] {
-		if read.Kind == bustest.NextRead && read.Subject == bus.KeptTopicPrefix+">" && read.Seq < notice.Sequence && !slices.Contains(named, read.Seq) {
+		if read.Kind == envoybustest.NextRead && read.Subject == envoybustest.KeptTopicPrefix+">" && read.Seq < notice.Sequence && !slices.Contains(named, read.Seq) {
 			t.Errorf("the next read asked for a kept message from %d, want nothing before the notice at %d, where the first one stopped", read.Seq, notice.Sequence)
 		}
 	}
@@ -357,12 +355,12 @@ func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
 func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 	ctx := context.Background()
 	server, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	rig := newRoleRigOn(t, url, client, testnats.Connect(t, url))
 	const role, unread = "expiry-older", "expiry-unread"
 	outbox := holding(t, rig.deps())
@@ -375,12 +373,24 @@ func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 	}
 	expire(t, client, role, copies[0])
 	expire(t, client, unread, unreadCopies[0])
-	notice, err := client.LastStoredMessage(ctx, bus.KeptExpiredSubject(unread))
+	notice, err := client.LastStoredMessage(ctx, envoybustest.KeptExpiredSubject(unread))
 	if err != nil {
 		t.Fatalf("read back role %s's expiry notice: %v", unread, err)
 	}
 	keptLanes{client: client}.keep(t, "expiry-after", "1")
-	server.FlipStored(t, bus.Stream, notice.Data)
+	flipAndReconnect := func() {
+		t.Helper()
+		previous := client.Connection()
+		before := previous.Stats().Reconnects
+		server.FlipStored(t, testnatsstream.NotificationsStream, notice.Data)
+		testwait.Until(t, "the outbox client to reconnect after the broker restart", func() (uint64, bool) {
+			connected := client.ConnectedConn()
+			reconnects := previous.Stats().Reconnects
+			return reconnects, connected != nil && connected.IsConnected() &&
+				(connected != previous || reconnects > before)
+		})
+	}
+	flipAndReconnect()
 
 	if _, failed := outbox.readKeptExpiries(ctx, unfenced{}); !failed {
 		t.Error("the read that could not read the newest notice did not fail, so nothing says that a notice is unread")
@@ -388,7 +398,7 @@ func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 	if rows := expiryRows(t, rig.database, older.ID, role); len(rows) != 1 {
 		t.Fatalf("with the newest notice unreadable role %s's older one left %+v, want its one record", role, rows)
 	}
-	server.FlipStored(t, bus.Stream, notice.Data)
+	flipAndReconnect()
 	if full, failed := outbox.readKeptExpiries(ctx, unfenced{}); full || failed {
 		t.Fatalf("the read of the notice that is whole again answered full %t, failed %t; want it to reach the notices' end", full, failed)
 	}

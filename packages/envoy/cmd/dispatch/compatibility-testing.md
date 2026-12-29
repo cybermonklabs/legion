@@ -6,8 +6,11 @@ From the repository root, run the comparison against the pinned previous release
 bazel test //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
 ```
 
-To compare against a different release, pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` to Bazel; the commit must be on `main` and no older than the rollback floor, `legion-envoy-v51.5.9`.
+To compare against a different release, pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` to Bazel; the commit must be on `main` and no older than the rollback floor, `legion-envoy-v56.2.3`.
 Without that override, and with `TWO_BUILDS_PREVIOUS` unset in the shell, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt`.
+Bazel does not check the rollback floor: it refuses a commit as too old only below `FLOOR_COMMIT` in that file.
+This test covers no guide that sends an operator to a release below the floor, as for a late upgrade or an old backup.
+For such a guide, compare what the two releases do at their start, such as raising event ids after a restore, and then follow the guide with the real old build.
 
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.
 Except for the next-release and planted-migration builds, this tree's servers in both targets build under the tag set of their inner test, so that each package they share compiles once.
@@ -46,7 +49,7 @@ Then, from `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` set to a test Pos
 DISPATCH_SERVED_BUILD="$TMPDIR/dispatch-served" DISPATCH_FAILED_BUILD="$TMPDIR/dispatch-failed" \
 DISPATCH_REPAIR_BUILD="$TMPDIR/dispatch-repair" DISPATCH_BROKER_BUILD="$TMPDIR/dispatch-broker" \
 DISPATCH_FORWARD_REPAIR_EVIDENCE="$TMPDIR/forward-repair.json" \
-  go test -tags twobuild -count=1 -timeout 30m -run '^TestForwardRepair' ./cmd/dispatch
+  go test -tags twobuild,testhooks -count=1 -timeout 30m -run '^TestForwardRepair' ./cmd/dispatch
 ```
 
 ### Restoring legacy approvals
@@ -82,7 +85,7 @@ Use Bash from `packages/envoy`, with `TMPDIR` outside the checkout:
   name=TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments
   mkdir -p "$EVIDENCE_DIR"
   log="$EVIDENCE_DIR/native.log"
-  go test -tags basebuild -timeout 30m ./cmd/dispatch -run "^${name}$" -count=1 -v 2>&1 | tee "$log" &&
+  go test -tags basebuild,testhooks -timeout 30m ./cmd/dispatch -run "^${name}$" -count=1 -v 2>&1 | tee "$log" &&
     grep -q "^--- PASS: ${name} " "$log" &&
     ! grep -q -- '--- SKIP' "$log"
 )
@@ -107,5 +110,5 @@ Set `DISPATCH_TEST_DATABASE_URL`, or `LEGION_TEST_PG_DSN` as its fallback, to a 
 
 ```sh
 cd packages/envoy
-go test -tags basebuild -timeout 45m ./cmd/dispatch -run '^TestStandaloneVersionReadersRefuseStoredFiles$' -count=1 -v
+go test -tags basebuild,testhooks -timeout 45m ./cmd/dispatch -run '^TestStandaloneVersionReadersRefuseStoredFiles$' -count=1 -v
 ```
