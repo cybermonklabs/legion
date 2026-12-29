@@ -113,7 +113,7 @@ func (r *lateCompletionLive) seedTheReleaseBeforeLeft() {
 		serving_generation, served_entry, tree_epoch, plugin_contract, failure)
 		values ($1, $2, $3, $3, 'implementer', 1, $4, $5, $6, $7::jsonb, 0, 0, 0, 0, $8, 1, 1, 1, $9, '')`,
 		string(implementer), r.project, key, session, file, string(supervise.StateWorking), string(held),
-		supervise.HashBootToken(boot), contract)
+		supervise.HashBootToken(boot), api.DaemonAPIVersion())
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
 		writePrompt(t, r.cfg, r.token(role))
 	}
@@ -173,6 +173,9 @@ func (r *lateCompletionLive) paneTheReleaseBeforeLeft(token claim.Token, session
 	backend := runtime.BackendOmp
 	if pane := r.panes[token]; pane != nil {
 		backend = pane.harness
+	}
+	if r.rt.stream == "" {
+		r.rt.stream = "unix://" + filepath.Join(r.cfg.StateDir, streamSocket)
 	}
 	locator, err := r.rt.Resume(context.Background(), nil, runtime.SpawnSpec{
 		Claim: token, Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleImplementer,
