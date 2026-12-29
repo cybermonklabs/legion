@@ -21,6 +21,7 @@ const (
 	ReadPath        Read = "path"
 	ReadProjectList Read = "project_list"
 	ReadLabelKey    Read = "label_key"
+	ReadEnd         Read = "end"
 )
 
 // ReadResult is how a read ended.
@@ -45,6 +46,7 @@ var readResults = []struct {
 	{ReadPath, []ReadResult{ReadOK, NoAnswer, BadRow}},
 	{ReadProjectList, []ReadResult{ReadOK, NoAnswer}},
 	{ReadLabelKey, []ReadResult{ReadOK, NoAnswer, NoRow, BadRow}},
+	{ReadEnd, []ReadResult{ReadOK, NoAnswer}},
 }
 
 type Metrics struct {
@@ -73,7 +75,7 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 				"a gen below the one already read, a phase outside the three, or a failed read), when every client but the operator "+
 				"and the connection-cut login is refused hold_unknown; 0 otherwise, and 0 on a broker that does not read the hold (BROKER_NATS_HOLD_READ false)."),
 		reads: registry.NewCounter("broker_nats_callout_reads_total",
-			"Database reads of a sign-in at the hub or of a token's mail path, by read (token, stop_record, path, project_list, label_key) and "+
+			"Database reads of a sign-in at the hub or of a token's mail path, by read (token, stop_record, path, project_list, label_key, end) and "+
 				"result: ok (the database answered, whatever follows for the sign-in), no_answer (it could not be reached, was not in "+
 				"time or answered with an error), no_row (the row that has to be there is missing) and bad_row (the row came, and it "+
 				"does not read or does not pass its check). token stands in the broker's own database, the others in the login's."),
