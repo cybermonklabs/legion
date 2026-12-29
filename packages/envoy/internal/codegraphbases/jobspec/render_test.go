@@ -14,6 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
 )
 
+const (
+	fixtureRepositoryID = 9007199254740993
+	fixtureEngineHash   = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
+
+func renderRequest(fields string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf("{\n  %s,\n  \"repo\": \"github.com/example/fixture\", \"repositoryId\": %d, \"engine\": {\"hash\": %q}\n}", fields, fixtureRepositoryID, fixtureEngineHash))
+}
+
 func renderOptions(kind jobspec.Kind) jobspec.Options {
 	opts := jobspec.Options{
 		Kind:           kind,
@@ -26,9 +35,23 @@ func renderOptions(kind jobspec.Kind) jobspec.Options {
 		OnDemandClass:  "example-native-ondemand",
 		Chain:          "repo-fixture.engine-2",
 		Attempt:        17,
-		Request:        json.RawMessage("{\n  \"attempt\": 17, \"fixture\": \"consumer input\", \"values\": [3, 4]\n}"),
+		Request:        renderRequest(`"attempt":17,"fixture":"consumer input","values":[3,4]`),
 		SessionID:      "dd2b0000-1111-1222-8333-ddddddddeeee",
 		SessionTitle:   "Render the fixture",
+	}
+	opts.DiskProfile = jobspec.DiskProfile{
+		Version:        1,
+		RepositoryID:   fixtureRepositoryID,
+		EngineHash:     fixtureEngineHash,
+		Mode:           kind,
+		ComputeClass:   opts.SpotClass,
+		RequestBytes:   60_000_000_071,
+		LimitBytes:     63_000_000_041,
+		RequiredBytes:  59_000_000_061,
+		AvailableBytes: 65_000_000_091,
+	}
+	if kind == jobspec.Full {
+		opts.DiskProfile.ComputeClass = opts.OnDemandClass
 	}
 	if kind == jobspec.FetchProbe {
 		opts.WorkerCluster = "example-worker"
@@ -76,7 +99,7 @@ func TestRenderInvokesBuilderForEveryKind(t *testing.T) {
 			if main.Image != opts.Image || len(main.Command) != 0 {
 				t.Errorf("want the entrypoint of %q, got image %q and command %q", opts.Image, main.Image, main.Command)
 			}
-			if want := []string{"build", tc.verb, "--request", string(opts.Request)}; !slices.Equal(main.Args, want) {
+			if want := []string{"build", tc.verb, "--request", string(opts.Request), "--required-disk-bytes=59000000061"}; !slices.Equal(main.Args, want) {
 				t.Errorf("builder args = %q, want %q", main.Args, want)
 			}
 			if job.Name != opts.Name || job.GenerateName != "" || job.Namespace != opts.Namespace || pod.ServiceAccountName != opts.ServiceAccount {
@@ -99,6 +122,88 @@ func TestRenderInvokesBuilderForEveryKind(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRenderRequiresADiskProfileForEveryKind(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []jobspec.Kind{
+		jobspec.Update, jobspec.Full, jobspec.List, jobspec.Withdraw,
+		jobspec.BucketGC, jobspec.Retire, jobspec.FetchProbe,
+	} {
+		t.Run(string(kind), func(t *testing.T) {
+			opts := renderOptions(kind)
+			opts.DiskProfile = jobspec.DiskProfile{}
+			requireDiskProfileError(t, opts)
+		})
+	}
+}
+
+func TestRenderDoesNotReadTheDiskProfileFromTheRequest(t *testing.T) {
+	t.Parallel()
+	opts := renderOptions(jobspec.Update)
+	profile, err := json.Marshal(opts.DiskProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Request = renderRequest(fmt.Sprintf(`"attempt":17,"diskProfile":%s`, profile))
+	opts.DiskProfile = jobspec.DiskProfile{}
+	requireDiskProfileError(t, opts)
+}
+
+func TestRenderRejectsAnInvalidDiskProfile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(*jobspec.Options)
+	}{
+		{"unsupported version", func(opts *jobspec.Options) { opts.DiskProfile.Version = 2 }},
+		{"same repository name and different ID", func(opts *jobspec.Options) { opts.DiskProfile.RepositoryID-- }},
+		{"different engine", func(opts *jobspec.Options) { opts.DiskProfile.EngineHash = strings.Repeat("f", 64) }},
+		{"different compute class", func(opts *jobspec.Options) { opts.DiskProfile.ComputeClass = opts.OnDemandClass }},
+		{"different mode on the same class", func(opts *jobspec.Options) { opts.DiskProfile.Mode = jobspec.List }},
+		{"missing repository ID on both inputs", func(opts *jobspec.Options) {
+			opts.Request = json.RawMessage(fmt.Sprintf(`{"attempt":17,"repo":"github.com/example/fixture","engine":{"hash":%q}}`, fixtureEngineHash))
+			opts.DiskProfile.RepositoryID = 0
+		}},
+		{"missing engine hash on both inputs", func(opts *jobspec.Options) {
+			opts.Request = json.RawMessage(fmt.Sprintf(`{"attempt":17,"repo":"github.com/example/fixture","repositoryId":%d}`, fixtureRepositoryID))
+			opts.DiskProfile.EngineHash = ""
+		}},
+		{"zero working set", func(opts *jobspec.Options) { opts.DiskProfile.RequiredBytes = 0 }},
+		{"negative working set", func(opts *jobspec.Options) { opts.DiskProfile.RequiredBytes = -1 }},
+		{"request below working set", func(opts *jobspec.Options) {
+			opts.DiskProfile.RequestBytes = opts.DiskProfile.RequiredBytes - 1
+		}},
+		{"limit below request", func(opts *jobspec.Options) {
+			opts.DiskProfile.LimitBytes = opts.DiskProfile.RequestBytes - 1
+		}},
+		{"limit above available disk", func(opts *jobspec.Options) {
+			opts.DiskProfile.LimitBytes = opts.DiskProfile.AvailableBytes + 1
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := renderOptions(jobspec.Update)
+			tc.change(&opts)
+			requireDiskProfileError(t, opts)
+		})
+	}
+}
+
+func TestRenderAllowsAProfileThatExactlyFits(t *testing.T) {
+	t.Parallel()
+	opts := renderOptions(jobspec.Update)
+	opts.DiskProfile.RequiredBytes = opts.DiskProfile.RequestBytes
+	opts.DiskProfile.LimitBytes = opts.DiskProfile.RequestBytes
+	opts.DiskProfile.AvailableBytes = opts.DiskProfile.RequestBytes
+	renderedJob(t, opts)
+}
+
+func requireDiskProfileError(t *testing.T, opts jobspec.Options) {
+	t.Helper()
+	job, err := jobspec.Render(opts)
+	if job != nil || err == nil || !strings.Contains(err.Error(), "disk profile") {
+		t.Fatalf("Render gave job %v and error %v, want a disk profile error and no job", job, err)
 	}
 }
 
@@ -130,6 +235,7 @@ func TestGeneratedJobReadsActualJobName(t *testing.T) {
 	for name, want := range map[string]string{
 		"POD_NAMESPACE":       "metadata.namespace",
 		"POD_SERVICE_ACCOUNT": "spec.serviceAccountName",
+		"POD_UID":             "metadata.uid",
 	} {
 		if got := podField(job, name); got != want {
 			t.Errorf("%s field = %q, want %q", name, got, want)
@@ -140,11 +246,11 @@ func TestGeneratedJobReadsActualJobName(t *testing.T) {
 func TestRenderProtectsRequestFromPodVariableExpansion(t *testing.T) {
 	t.Parallel()
 	opts := renderOptions(jobspec.Update)
-	opts.Request = json.RawMessage(`{"attempt":17,"value":"$(POD_NAMESPACE) $$ $5"}`)
+	opts.Request = renderRequest(`"attempt":17,"value":"$(POD_NAMESPACE) $$ $5"`)
 	job := renderedJob(t, opts)
 	args := job.Spec.Template.Spec.Containers[0].Args
-	want := `{"attempt":17,"value":"$$(POD_NAMESPACE) $$$$ $$5"}`
-	if len(args) != 4 || args[3] != want {
+	want := string(renderRequest(`"attempt":17,"value":"$$(POD_NAMESPACE) $$$$ $$5"`))
+	if len(args) != 5 || args[3] != want {
 		t.Fatalf("args = %q, want the request escaped for kubelet as %q", args, want)
 	}
 }
@@ -187,15 +293,22 @@ func TestRenderAllocatesTheBuilderPod(t *testing.T) {
 		t.Error("pod must preserve its four-core request through build admission's CPU burst mutation")
 	}
 	resources := pod.Containers[0].Resources
-	for _, requests := range []corev1.ResourceList{resources.Requests, resources.Limits} {
-		if got := requests.Cpu(); got.MilliValue() != 4000 {
-			t.Errorf("CPU = %s, want four cores", got)
+	for _, tc := range []struct {
+		name      string
+		resources corev1.ResourceList
+		storage   string
+	}{
+		{"request", resources.Requests, "60000000071"},
+		{"limit", resources.Limits, "63000000041"},
+	} {
+		if got := tc.resources.Cpu(); got.MilliValue() != 4000 {
+			t.Errorf("CPU %s = %s, want four cores", tc.name, got)
 		}
-		if got := requests.Memory(); got.Cmp(resource.MustParse("16Gi")) != 0 {
-			t.Errorf("memory = %s, want 16Gi", got)
+		if got := tc.resources.Memory(); got.Cmp(resource.MustParse("16Gi")) != 0 {
+			t.Errorf("memory %s = %s, want 16Gi", tc.name, got)
 		}
-		if got := requests.StorageEphemeral(); got.Cmp(resource.MustParse("40Gi")) != 0 {
-			t.Errorf("ephemeral storage = %s, want 40Gi", got)
+		if got := tc.resources.StorageEphemeral(); got.String() != tc.storage {
+			t.Errorf("ephemeral storage %s = %s, want %s bytes", tc.name, got, tc.storage)
 		}
 	}
 }
@@ -210,13 +323,10 @@ func TestRenderSelectsPlacementAndDeadline(t *testing.T) {
 		{jobspec.Update, "example-native-spot", 2700},
 		{jobspec.Full, "example-native-ondemand", 14400},
 		{jobspec.Withdraw, "example-native-spot", 2700},
-		{jobspec.FetchProbe, "example-native-ondemand", 2700},
+		{jobspec.FetchProbe, "example-native-spot", 2700},
 	} {
 		t.Run(string(tc.kind), func(t *testing.T) {
 			opts := renderOptions(tc.kind)
-			if tc.kind == jobspec.FetchProbe {
-				opts.ComputeClass = opts.OnDemandClass
-			}
 			job := renderedJob(t, opts)
 			pod := job.Spec.Template.Spec
 			if got := pod.NodeSelector["cloud.google.com/compute-class"]; got != tc.class {
@@ -284,26 +394,37 @@ func TestRenderRejectsInvalidInput(t *testing.T) {
 		name   string
 		change func(*jobspec.Options)
 	}{
-		{"unknown kind", func(opts *jobspec.Options) { opts.Kind = "unknown" }},
+		{"unknown kind", func(opts *jobspec.Options) { opts.Kind, opts.DiskProfile.Mode = "unknown", "unknown" }},
 		{"no name", func(opts *jobspec.Options) { opts.Name = "" }},
 		{"two names", func(opts *jobspec.Options) { opts.GenerateName = "base-acceptance-" }},
 		{"class override on update", func(opts *jobspec.Options) { opts.ComputeClass = "fixture-worker-class" }},
 		{"worker cluster pin on update", func(opts *jobspec.Options) { opts.WorkerCluster = "example-worker" }},
-		{"unpinned fetch probe", func(opts *jobspec.Options) { opts.Kind = jobspec.FetchProbe }},
+		{"unpinned fetch probe", func(opts *jobspec.Options) {
+			opts.Kind, opts.DiskProfile.Mode = jobspec.FetchProbe, jobspec.FetchProbe
+		}},
 		{"unconfigured probe class", func(opts *jobspec.Options) {
 			opts.Kind, opts.WorkerCluster, opts.ComputeClass = jobspec.FetchProbe, "example-worker", "fixture-worker-class"
+			opts.DiskProfile.Mode = opts.Kind
 		}},
-		{"missing on-demand class", func(opts *jobspec.Options) { opts.Kind, opts.OnDemandClass = jobspec.Full, "" }},
+		{"on-demand probe class", func(opts *jobspec.Options) {
+			*opts = renderOptions(jobspec.FetchProbe)
+			opts.ComputeClass = opts.OnDemandClass
+			opts.DiskProfile.ComputeClass = opts.OnDemandClass
+		}},
+		{"missing on-demand class", func(opts *jobspec.Options) {
+			*opts = renderOptions(jobspec.Full)
+			opts.OnDemandClass, opts.DiskProfile.ComputeClass = "", ""
+		}},
 		{"request is a list", func(opts *jobspec.Options) { opts.Request = json.RawMessage(`[1]`) }},
 		{"request is malformed", func(opts *jobspec.Options) { opts.Request = json.RawMessage(`{"missing":}`) }},
 		{"invalid chain selector", func(opts *jobspec.Options) { opts.Chain = "example/fixture" }},
 		{"negative attempt", func(opts *jobspec.Options) { opts.Attempt = -1 }},
 		{"zero attempt in both inputs", func(opts *jobspec.Options) {
-			opts.Attempt, opts.Request = 0, json.RawMessage(`{"attempt":0}`)
+			opts.Attempt, opts.Request = 0, renderRequest(`"attempt":0`)
 		}},
-		{"missing request attempt", func(opts *jobspec.Options) { opts.Request = json.RawMessage(`{}`) }},
+		{"missing request attempt", func(opts *jobspec.Options) { opts.Request = renderRequest(`"fixture":"consumer input"`) }},
 		{"request attempt disagrees with adoption label", func(opts *jobspec.Options) {
-			opts.Request = json.RawMessage(`{"attempt":18}`)
+			opts.Request = renderRequest(`"attempt":18`)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

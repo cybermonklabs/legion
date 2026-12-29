@@ -49,7 +49,7 @@ func TestPublishFixturePreservesEngineRowAndManifest(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fake, store := newObjectTestStore(t)
-			indexName := "v1/" + objectTestRepo + "/engines/" + wantEngine.Hash + "/index.json"
+			indexName := "v1/" + objectTestRepo + "/repositories/123456789/engines/" + wantEngine.Hash + "/index.json"
 			fake.putJSON(indexName, Index{Engine: wantEngine})
 			consumer := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
 			engineStore := t.TempDir()
@@ -66,18 +66,18 @@ func TestPublishFixturePreservesEngineRowAndManifest(t *testing.T) {
 				t.Fatalf("PublishFixture = %+v", result)
 			}
 
-			index, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, wantEngine.Hash)
+			index, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, wantEngine.Hash)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if index.Engine.Release != wantEngine.Release || !maps.Equal(index.Engine.Settings, wantEngine.Settings) {
 				t.Errorf("published index engine = %+v, want %+v", index.Engine, wantEngine)
 			}
-			if len(index.Entries) != 1 || index.Entries[0].Generation != objectTestGeneration {
+			if len(index.Entries) != 1 || index.Entries[0].Generation != objectTestGeneration || index.Entries[0].RepositoryID != objectTestRepositoryID {
 				t.Fatalf("published index entries = %+v, want one entry for %s", index.Entries, objectTestGeneration)
 			}
 			staging := t.TempDir()
-			if _, err := store.Download(t.Context(), objectTestBucket, objectTestRepo, wantEngine.Hash, index.Entries[0], staging); err != nil {
+			if _, err := store.Download(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, wantEngine.Hash, index.Entries[0], staging); err != nil {
 				t.Fatalf("download published generation: %v", err)
 			}
 			got, err := os.ReadFile(filepath.Join(staging, "manifest.json"))
@@ -94,12 +94,16 @@ func TestPublishFixturePreservesEngineRowAndManifest(t *testing.T) {
 func TestWithdrawFixtureMarksRequestedGeneration(t *testing.T) {
 	for _, test := range []struct{ name, repo, engine string }{
 		{name: "explicit chain", repo: objectTestRepo, engine: objectTestEngineHash},
+		{name: "explicit repo discovers engine", repo: objectTestRepo},
 		{name: "bucket discovery"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fake, store := newObjectTestStore(t)
-			if test.repo == "" {
-				serveFixtureObjectList(fake)
+			serveFixtureObjectList(fake)
+			if test.repo != "" {
+				fake.putJSON(SourcesObjectName, Sources{Revision: 1, Sources: []Source{
+					{Repo: objectTestRepo, RepositoryID: objectTestRepositoryID, DefaultBranch: "main"},
+				}})
 			}
 			fake.put(objectTestIndexName(), readObjectGolden(t, "index"))
 			consumer := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
@@ -107,7 +111,7 @@ func TestWithdrawFixtureMarksRequestedGeneration(t *testing.T) {
 			if err := consumer.WithdrawFixture(t.Context(), test.repo, test.engine, objectTestOtherGeneration); err != nil {
 				t.Fatalf("WithdrawFixture: %v", err)
 			}
-			index, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestEngineHash)
+			index, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -123,18 +127,97 @@ func TestWithdrawFixtureMarksRequestedGeneration(t *testing.T) {
 }
 
 func TestFindFixtureRejectsAmbiguousGeneration(t *testing.T) {
+	const otherRepositoryID = 987654321
+	for _, otherRepo := range []string{"github.com/example/other", objectTestRepo} {
+		t.Run(otherRepo, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			serveFixtureObjectList(fake)
+			golden := readObjectGolden(t, "index")
+			fake.put(objectTestIndexName(), golden)
+			otherName := "v1/" + otherRepo + "/repositories/987654321/engines/" + objectTestEngineHash + "/index.json"
+			other := bytes.ReplaceAll(golden, []byte(objectTestRepo), []byte(otherRepo))
+			other = bytes.ReplaceAll(other, []byte(strconv.Itoa(objectTestRepositoryID)), []byte(strconv.Itoa(otherRepositoryID)))
+			fake.put(otherName, other)
+			consumer := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
+
+			err := consumer.WithdrawFixture(t.Context(), "", "", objectTestOtherGeneration)
+			if err == nil || !strings.Contains(err.Error(), "more than one repository and engine") {
+				t.Fatalf("WithdrawFixture: %v, want an ambiguous generation error", err)
+			}
+			for _, request := range fake.history() {
+				if request.kind == "upload" {
+					t.Errorf("ambiguous withdrawal attempted a write to %s", request.name)
+				}
+			}
+		})
+	}
+}
+
+func TestWithdrawFixtureUsesListedRepositoryID(t *testing.T) {
 	fake, store := newObjectTestStore(t)
 	serveFixtureObjectList(fake)
-	const otherRepo = "github.com/example/other"
 	golden := readObjectGolden(t, "index")
 	fake.put(objectTestIndexName(), golden)
-	otherName := "v1/" + otherRepo + "/engines/" + objectTestEngineHash + "/index.json"
-	fake.put(otherName, bytes.ReplaceAll(golden, []byte(objectTestRepo), []byte(otherRepo)))
+	const otherID = 987654321
+	otherIndex := "v1/" + objectTestRepo + "/repositories/987654321/engines/" + objectTestEngineHash + "/index.json"
+	other := bytes.ReplaceAll(golden, []byte(strconv.Itoa(objectTestRepositoryID)), []byte(strconv.Itoa(otherID)))
+	fake.put(otherIndex, other)
+	fake.putJSON(SourcesObjectName, Sources{Revision: 1, Sources: []Source{
+		{Repo: objectTestRepo, RepositoryID: objectTestRepositoryID, DefaultBranch: "main"},
+	}})
 	consumer := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
 
-	repo, engine, err := consumer.findFixture(t.Context(), "", "", objectTestOtherGeneration)
-	if err == nil || !strings.Contains(err.Error(), "more than one repository and engine") || repo != "" || engine.Hash != "" {
-		t.Fatalf("findFixture = %q, %+v, %v, want an ambiguous generation error", repo, engine, err)
+	if err := consumer.WithdrawFixture(t.Context(), objectTestRepo, "", objectTestOtherGeneration); err != nil {
+		t.Fatalf("WithdrawFixture: %v", err)
+	}
+	uploads := 0
+	for _, request := range fake.history() {
+		if request.name == otherIndex {
+			t.Errorf("withdrawal accessed the unlisted repository ID: %+v", request)
+		}
+		if request.kind == "upload" && request.name == objectTestIndexName() {
+			uploads++
+		}
+	}
+	if uploads != 1 {
+		t.Fatalf("withdrawal attempted %d writes to the listed repository ID, want 1", uploads)
+	}
+}
+
+func TestWithdrawFixtureIgnoresNoncanonicalIndexKeys(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	serveFixtureObjectList(fake)
+	golden := readObjectGolden(t, "index")
+	for _, prefix := range []string{
+		"v1/" + objectTestRepo + "/engines/",
+		"v1/" + objectTestRepo + "/repositories/+123456789/engines/",
+	} {
+		fake.put(prefix+objectTestEngineHash+"/index.json", golden)
+	}
+	consumer := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
+
+	err := consumer.WithdrawFixture(t.Context(), "", "", objectTestOtherGeneration)
+	if err == nil || !strings.Contains(err.Error(), "no index found for generation") {
+		t.Fatalf("WithdrawFixture: %v, want no matching index", err)
+	}
+	if history := fake.history(); len(history) != 0 {
+		t.Fatalf("withdrawal read or wrote objects from noncanonical index keys: %v", history)
+	}
+}
+
+func TestWithdrawFixtureRejectsUnlistedExplicitRepository(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	fake.put(objectTestIndexName(), readObjectGolden(t, "index"))
+	fake.putJSON(SourcesObjectName, Sources{Revision: 1, Sources: []Source{}})
+	consumer := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
+
+	err := consumer.WithdrawFixture(t.Context(), objectTestRepo, objectTestEngineHash, objectTestOtherGeneration)
+	if err == nil || !strings.Contains(err.Error(), "not in the test source list") {
+		t.Fatalf("WithdrawFixture: %v, want a source-list error", err)
+	}
+	history := fake.history()
+	if len(history) != 1 || history[0].kind != "media" || history[0].name != SourcesObjectName {
+		t.Fatalf("withdrawal requests = %v, want a source-list read only", history)
 	}
 }
 

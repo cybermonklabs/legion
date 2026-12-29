@@ -2,6 +2,7 @@ package codegraphbases
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,7 +24,8 @@ var (
 	// ErrDiskLow means the store cannot download a base and holds none usable.
 	ErrDiskLow = errors.New("disk-low")
 	// ErrUnlisted means the checkout has no entry in the current source list.
-	ErrUnlisted = errors.New("unlisted")
+	ErrUnlisted                = errors.New("unlisted")
+	errWithdrawnDuringDownload = errors.New("generation withdrawn during download")
 )
 
 const (
@@ -46,7 +48,7 @@ type candidate struct {
 	entry      Entry
 	local      bool
 	ancestor   bool
-	rank       int64
+	bucketRank int
 	difference int
 }
 
@@ -57,13 +59,11 @@ func compareCandidate(left, right candidate) int {
 		}
 		return 1
 	}
-	if left.ancestor && left.rank != right.rank {
-		if left.rank > right.rank {
-			return -1
-		}
-		return 1
+	freshness := right.entry.PublishedAt.Compare(left.entry.PublishedAt)
+	if left.ancestor && freshness != 0 {
+		return freshness
 	}
-	if left.difference != right.difference {
+	if !left.ancestor && left.difference != right.difference {
 		return left.difference - right.difference
 	}
 	if left.local != right.local {
@@ -71,6 +71,12 @@ func compareCandidate(left, right candidate) int {
 			return -1
 		}
 		return 1
+	}
+	if freshness != 0 {
+		return freshness
+	}
+	if region := cmp.Compare(left.bucketRank, right.bucketRank); region != 0 {
+		return region
 	}
 	return strings.Compare(left.id, right.id)
 }
@@ -93,10 +99,15 @@ func chooseBase(candidates []candidate) candidate {
 		return best
 	}
 	if best.ancestor && local.ancestor {
+		reusable := candidate{}
 		for _, item := range candidates {
-			if item.local && item.ancestor && item.difference <= best.difference+reusePaths {
-				return item
+			if item.local && item.ancestor && item.difference <= best.difference+reusePaths &&
+				(reusable.id == "" || compareCandidate(item, reusable) < 0) {
+				reusable = item
 			}
+		}
+		if reusable.id != "" {
+			return reusable
 		}
 	}
 	if local.difference-best.difference < movePaths {
@@ -195,11 +206,22 @@ func validCommit(commit string) bool {
 	}) < 0
 }
 
-func localManifest(dir, repo, engine, generation string) (Manifest, error) {
+func localManifest(dir, repo string, repositoryID int64, engine, generation string) (Manifest, error) {
 	if baseIsWithdrawn(filepath.Dir(filepath.Dir(dir)), generation) {
 		return Manifest{}, fmt.Errorf("base %s is withdrawn or its mark is unreadable", generation)
 	}
-	for _, filename := range []string{"codegraph.db", "lease"} {
+	manifest, err := installedManifest(dir, repo, engine, generation)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if manifest.RepositoryID != repositoryID {
+		return Manifest{}, fmt.Errorf("base %s has repository ID %d, expected %d", generation, manifest.RepositoryID, repositoryID)
+	}
+	return manifest, nil
+}
+
+func installedManifest(dir, repo, engine, generation string) (Manifest, error) {
+	for _, filename := range []string{"codegraph.db", "lease", "manifest.json"} {
 		info, err := os.Lstat(filepath.Join(dir, filename))
 		if err != nil {
 			return Manifest{}, err
@@ -213,8 +235,9 @@ func localManifest(dir, repo, engine, generation string) (Manifest, error) {
 		return Manifest{}, err
 	}
 	hash, err := ManifestEngineHash(manifest.Engine)
-	if err != nil || manifest.Repo != repo || manifest.Generation != generation || hash != engine {
-		return Manifest{}, fmt.Errorf("base %s does not belong to %s with engine %s", generation, repo, engine)
+	if err != nil || manifest.Repo != repo || manifest.RepositoryID <= 0 || manifest.Generation != generation || hash != engine ||
+		!validCommit(manifest.Commit) || !validCommit(manifest.Tree) {
+		return Manifest{}, fmt.Errorf("base %s has an invalid identity for %s with engine %s", generation, repo, engine)
 	}
 	return manifest, nil
 }
@@ -236,7 +259,7 @@ func listDirs(dir string) ([]string, error) {
 	return names, nil
 }
 
-func (c Consumer) localCandidates(ctx context.Context, repo, engine string, guess *estimates) ([]candidate, error) {
+func (c Consumer) localCandidates(ctx context.Context, repo string, repositoryID int64, engine, regionalBucket string, guess *estimates) ([]candidate, error) {
 	dir := filepath.Join(c.Root, engine, repo, "bases")
 	generations, err := listDirs(dir)
 	if err != nil {
@@ -248,40 +271,55 @@ func (c Consumer) localCandidates(ctx context.Context, repo, engine string, gues
 			continue
 		}
 		base := filepath.Join(dir, generation)
-		manifest, err := localManifest(base, repo, engine, generation)
+		manifest, err := localManifest(base, repo, repositoryID, engine, generation)
 		if err != nil {
 			continue
 		}
-		entry, _ := readJSONFile[Entry](filepath.Join(base, "selection.json"))
-		entry.Commit = manifest.Commit
+		entry := installedSelection(base, engine, manifest)
 		measured, err := guess.measure(ctx, entry, func() (Manifest, error) { return manifest, nil })
 		if err != nil {
 			return nil, err
 		}
-		measured.id, measured.rank, measured.local = generation, entry.RunSequence, true
+		bucket, _ := readSourceBucket(filepath.Join(base, "source-bucket"))
+		measured.id, measured.bucketRank, measured.entry, measured.local = generation, bucketPriority(bucket, regionalBucket), entry, true
 		result = append(result, measured)
 	}
 	return result, nil
 }
 
-func (c Consumer) remoteCandidates(ctx context.Context, bucket, repo, engine string, index Index, guess *estimates, local []candidate) []candidate {
+func installedSelection(base, engine string, manifest Manifest) Entry {
+	entry, err := readJSONFile[Entry](filepath.Join(base, "selection.json"))
+	if err == nil && matchManifest(manifest, manifest.Repo, engine, entry) == nil {
+		return entry
+	}
+	return Entry{RepositoryID: manifest.RepositoryID, Generation: manifest.Generation, Commit: manifest.Commit}
+}
+
+func bucketPriority(bucket, regionalBucket string) int {
+	if bucket == regionalBucket {
+		return 0
+	}
+	return 1
+}
+
+func (c Consumer) remoteCandidates(ctx context.Context, bucket, repo string, repositoryID int64, engine string, bucketRank int, index Index, withdrawn map[string]bool, guess *estimates) []candidate {
 	var result []candidate
 	for i := len(index.Entries) - 1; i >= 0; i-- {
 		entry := index.Entries[i]
-		if EntryWithdrawn(index, entry) || slices.ContainsFunc(local, func(item candidate) bool { return item.id == entry.Generation }) {
+		if withdrawn[entry.Generation] {
 			continue
 		}
 		if baseIsWithdrawn(filepath.Join(c.Root, engine, repo), entry.Generation) {
 			continue
 		}
 		measured, err := guess.measure(ctx, entry, func() (Manifest, error) {
-			return c.Objects.ReadManifest(ctx, bucket, repo, engine, entry)
+			return c.Objects.ReadManifest(ctx, bucket, repo, repositoryID, engine, entry)
 		})
 		if err != nil {
 			c.log("estimate base %s from %s: %v", entry.Generation, bucket, err)
 			continue
 		}
-		measured.id, measured.bucket, measured.entry, measured.rank = entry.Generation, bucket, entry, entry.RunSequence
+		measured.id, measured.bucket, measured.entry, measured.bucketRank = entry.Generation, bucket, entry, bucketRank
 		result = append(result, measured)
 	}
 	return result
@@ -309,8 +347,7 @@ func (c Consumer) Prepare(ctx context.Context, checkout string) (result Prepared
 	sources, err := c.refreshSources(ctx, identity.Hash, order)
 	if err != nil {
 		c.log("refresh sources: %v", err)
-		sources, err = c.heldSources()
-		if err != nil {
+		if sources.Sources == nil {
 			return Prepared{}, fmt.Errorf("no readable source list: %w", err)
 		}
 	}
@@ -325,10 +362,11 @@ func (c Consumer) Prepare(ctx context.Context, checkout string) (result Prepared
 	if err != nil {
 		return Prepared{}, err
 	}
-	if !slices.ContainsFunc(sources.Sources, func(source Source) bool { return source.Repo == repo }) {
+	source, listed := sourceByRepo(sources, repo)
+	if !listed {
 		return Prepared{}, fmt.Errorf("%w: %s", ErrUnlisted, repo)
 	}
-	result, err = c.prepareRepo(ctx, checkout, repo, identity.Hash, order)
+	result, err = c.prepareRepo(ctx, checkout, repo, source.RepositoryID, identity.Hash, order)
 	marker := filepath.Join(c.Root, identity.Hash, repo, "disk-low", checkoutHash(checkout))
 	switch {
 	case errors.Is(err, ErrDiskLow):
@@ -343,75 +381,79 @@ func (c Consumer) Prepare(ctx context.Context, checkout string) (result Prepared
 	return result, err
 }
 
-func (c Consumer) prepareRepo(ctx context.Context, checkout, repo, engine string, order []string) (Prepared, error) {
+func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, repositoryID int64, engine string, order []string) (Prepared, error) {
 	guess := estimates{checkout: checkout, byCommit: make(map[string]candidate)}
 	lock, err := lockRepo(ctx, c.Root, repo)
 	if err != nil {
 		return Prepared{}, err
 	}
 	defer func() { _ = lock.Close() }()
-	if err := c.applyMarks(ctx, engine, repo); err != nil {
+	if err := c.applyMarks(ctx, engine, repo, repositoryID); err != nil {
 		return Prepared{}, err
 	}
 
 	indices := make(map[string]Index, len(order))
+	withdrawn := make(map[string]bool)
 	for _, bucket := range order {
-		index, _, err := c.Objects.ReadIndex(ctx, bucket, repo, engine)
+		index, _, err := c.Objects.ReadIndex(ctx, bucket, repo, repositoryID, engine)
 		if err != nil {
 			if !errors.Is(err, storage.ErrObjectNotExist) {
 				c.log("read index for %s from %s: %v", repo, bucket, err)
 			}
 			continue
 		}
-		if index.Engine.Hash != engine {
-			c.log("index for %s from %s names engine %s, expected %s", repo, bucket, index.Engine.Hash, engine)
-			continue
-		}
-		if err := c.markFromIndex(repo, engine, allWithdrawalSuppliers, index); err != nil {
+		if err := c.markFromIndex(repo, repositoryID, engine, allWithdrawalSuppliers, index); err != nil {
 			return Prepared{}, err
 		}
 		indices[bucket] = index
+		addIndexWithdrawals(withdrawn, index)
 	}
-	locals, err := c.localCandidates(ctx, repo, engine, &guess)
-	if err != nil {
-		return Prepared{}, err
+	regionalBucket := ""
+	if len(order) > 0 {
+		regionalBucket = order[0]
 	}
+	var remote []candidate
 	for _, bucket := range order {
-		index, ok := indices[bucket]
-		if !ok {
-			continue
-		}
-		available := append(slices.Clone(locals), c.remoteCandidates(ctx, bucket, repo, engine, index, &guess, locals)...)
-		for len(available) > 0 {
-			best := chooseBase(available)
-			if best.local {
-				return c.finishSelection(ctx, checkout, repo, engine, best)
-			}
-			if err := c.gcRepoLocked(ctx, engine, repo); err != nil {
-				return Prepared{}, fmt.Errorf("gc before download: %w", err)
-			}
-			local, err := c.localCandidates(ctx, repo, engine, &guess)
-			if err != nil {
-				return Prepared{}, err
-			}
-			result, resume, err := c.tryRemote(ctx, checkout, repo, engine, best, chooseBase(local), lock)
-			if !resume {
-				return result, err
-			}
-			c.log("download base %s from %s: %v", best.id, bucket, err)
-			lock, err = lockRepo(ctx, c.Root, repo)
-			if err != nil {
-				return Prepared{}, err
-			}
-			locals, err = c.localCandidates(ctx, repo, engine, &guess)
-			if err != nil {
-				return Prepared{}, err
-			}
-			available = append(slices.Clone(locals), slices.DeleteFunc(available, func(item candidate) bool { return item.local || item.id == best.id })...)
-		}
+		remote = append(remote, c.remoteCandidates(ctx, bucket, repo, repositoryID, engine, bucketPriority(bucket, regionalBucket), indices[bucket], withdrawn, &guess)...)
 	}
-	if best := chooseBase(locals); best.id != "" {
-		return c.finishSelection(ctx, checkout, repo, engine, best)
+	for {
+		locals, err := c.localCandidates(ctx, repo, repositoryID, engine, regionalBucket, &guess)
+		if err != nil {
+			return Prepared{}, err
+		}
+		available := slices.Clone(locals)
+		for _, item := range remote {
+			if !baseIsWithdrawn(filepath.Join(c.Root, engine, repo), item.id) &&
+				!slices.ContainsFunc(locals, func(local candidate) bool { return local.id == item.id }) {
+				available = append(available, item)
+			}
+		}
+		best := chooseBase(available)
+		if best.id == "" {
+			break
+		}
+		if best.local {
+			return c.finishSelection(ctx, checkout, repo, repositoryID, engine, best)
+		}
+		if err := c.gcRepoLocked(ctx, engine, repo, lock); err != nil {
+			return Prepared{}, fmt.Errorf("gc before download: %w", err)
+		}
+		locals, err = c.localCandidates(ctx, repo, repositoryID, engine, regionalBucket, &guess)
+		if err != nil {
+			return Prepared{}, err
+		}
+		result, resume, err := c.tryRemote(ctx, checkout, repo, repositoryID, engine, best, chooseBase(locals), lock)
+		if !resume {
+			return result, err
+		}
+		c.log("download base %s from %s: %v", best.id, best.bucket, err)
+		remote = slices.DeleteFunc(remote, func(item candidate) bool {
+			return item.id == best.id && (item.bucket == best.bucket || errors.Is(err, errWithdrawnDuringDownload))
+		})
+		lock, err = lockRepo(ctx, c.Root, repo)
+		if err != nil {
+			return Prepared{}, err
+		}
 	}
 	return Prepared{}, fmt.Errorf("%w: %s engine %s", ErrBaseMissing, repo, engine)
 }
@@ -419,9 +461,7 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo, engine string
 // Selection must honor a withdrawal it has read from either index.
 const allWithdrawalSuppliers = ""
 
-func (c Consumer) markFromIndex(repo, engine, onlyFromBucket string, index Index) error {
-	repoDir := filepath.Join(c.Root, engine, repo)
-	withdrawn := make(map[string]bool)
+func addIndexWithdrawals(withdrawn map[string]bool, index Index) {
 	for _, id := range index.Withdrawn {
 		withdrawn[id] = true
 	}
@@ -430,22 +470,39 @@ func (c Consumer) markFromIndex(repo, engine, onlyFromBucket string, index Index
 			withdrawn[entry.Generation] = true
 		}
 	}
+}
+
+func (c Consumer) markFromIndex(repo string, repositoryID int64, engine, onlyFromBucket string, index Index) error {
+	repoDir := filepath.Join(c.Root, engine, repo)
+	withdrawn := make(map[string]bool)
+	addIndexWithdrawals(withdrawn, index)
 	for id := range withdrawn {
 		if !ValidGeneration(id) {
 			continue
 		}
 		base := filepath.Join(repoDir, "bases", id)
-		source, err := os.ReadFile(filepath.Join(base, "source-bucket"))
-		switch {
-		case err == nil && onlyFromBucket != allWithdrawalSuppliers && strings.TrimSpace(string(source)) != onlyFromBucket:
-			continue
-		case err != nil && !errors.Is(err, fs.ErrNotExist):
-			return err
+		info, statErr := os.Lstat(base)
+		if statErr == nil {
+			if !info.IsDir() {
+				continue
+			}
+			manifest, err := installedManifest(base, repo, engine, id)
+			if err != nil || manifest.RepositoryID != repositoryID {
+				continue
+			}
+			if onlyFromBucket != allWithdrawalSuppliers {
+				source, err := readSourceBucket(filepath.Join(base, "source-bucket"))
+				if err != nil || source != onlyFromBucket {
+					continue
+				}
+			}
+		} else if !errors.Is(statErr, fs.ErrNotExist) {
+			return statErr
 		}
 		if writeErr := writeWithdrawal(filepath.Join(repoDir, "withdrawn", id)); writeErr != nil {
 			return writeErr
 		}
-		if err == nil {
+		if statErr == nil {
 			if writeErr := writeWithdrawal(filepath.Join(base, "withdrawn")); writeErr != nil {
 				return writeErr
 			}
@@ -473,26 +530,26 @@ func baseIsWithdrawn(repoDir, generation string) bool {
 	return false
 }
 
-func (c Consumer) finishSelection(ctx context.Context, checkout, repo, engine string, selected candidate) (Prepared, error) {
+func (c Consumer) finishSelection(ctx context.Context, checkout, repo string, repositoryID int64, engine string, selected candidate) (Prepared, error) {
 	base := filepath.Join(c.Root, engine, repo, "bases", selected.id)
 	lease, err := baseReadLease(ctx, base)
 	if err != nil {
 		return Prepared{}, err
 	}
 	defer lease.Close()
-	if _, err := localManifest(base, repo, engine, selected.id); err != nil {
+	if _, err := localManifest(base, repo, repositoryID, engine, selected.id); err != nil {
 		return Prepared{}, fmt.Errorf("%w: base %s: %v", ErrBaseMissing, selected.id, err)
 	}
 	if err := c.register(checkout, repo, engine, selected.id); err != nil {
 		return Prepared{}, err
 	}
-	if err := c.advanceNewest(repo, engine, selected); err != nil {
+	if err := c.advanceNewest(repo, repositoryID, engine, selected); err != nil {
 		return Prepared{}, err
 	}
 	return Prepared{Generation: selected.id, Store: filepath.Join(c.Root, engine)}, nil
 }
 
-func (c Consumer) advanceNewest(repo, engine string, selected candidate) error {
+func (c Consumer) advanceNewest(repo string, repositoryID int64, engine string, selected candidate) error {
 	dir := filepath.Join(c.Root, engine, repo)
 	newest, err := os.ReadFile(filepath.Join(dir, "newest"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -504,9 +561,9 @@ func (c Consumer) advanceNewest(repo, engine string, selected candidate) error {
 	}
 	if ValidGeneration(prior) {
 		base := filepath.Join(dir, "bases", prior)
-		if _, err := localManifest(base, repo, engine, prior); err == nil {
-			entry, _ := readJSONFile[Entry](filepath.Join(base, "selection.json"))
-			if entry.RunSequence >= selected.rank {
+		if manifest, err := localManifest(base, repo, repositoryID, engine, prior); err == nil {
+			entry := installedSelection(base, engine, manifest)
+			if !selected.entry.PublishedAt.After(entry.PublishedAt) {
 				return nil
 			}
 		}
@@ -529,7 +586,7 @@ func fixtureEntry(dir, job string, sequence int64) (Manifest, Entry, error) {
 	if manifest.Parent != nil {
 		kind = "update"
 	}
-	return manifest, Entry{Generation: manifest.Generation, Parent: manifest.Parent, Commit: manifest.Commit, Tree: manifest.Tree, Created: time.Now().UTC(), Run: job, RunSequence: sequence, Kind: kind}, nil
+	return manifest, Entry{RepositoryID: manifest.RepositoryID, Generation: manifest.Generation, Parent: manifest.Parent, Commit: manifest.Commit, Tree: manifest.Tree, Created: time.Now().UTC(), Run: job, RunSequence: sequence, Kind: kind}, nil
 }
 
 func writeSelection(dir string, entry Entry) error {

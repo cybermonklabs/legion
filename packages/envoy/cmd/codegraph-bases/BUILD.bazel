@@ -31,11 +31,15 @@ go_test(
     srcs = [
         "build_test.go",
         "fixture_test.go",
+        "guard_contract_test.go",
         "main_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":codegraph-bases_lib"],
-    deps = ["//packages/envoy/internal/codegraphbases"],
+    deps = [
+        "//packages/envoy/internal/codegraphbases",
+        "//packages/envoy/internal/codegraphbases/testguard",
+    ],
 )
 
 # keep

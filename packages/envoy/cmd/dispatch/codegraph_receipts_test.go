@@ -145,6 +145,29 @@ func TestCodegraphTerminalReceiptRejectsLegacyNameOnly(t *testing.T) {
 	}
 }
 
+func TestCodegraphTerminalReceiptRequiresAnUnreservedRepositoryHost(t *testing.T) {
+	f := newReceiptStorage(t)
+	request := receiptRequest()
+	result, err := f.backend.RunResult(t.Context(), request)
+	if err != nil || result == nil || len(result.Receipts) != 2 {
+		t.Fatalf("github.com receipt observation = %+v, %v; want both receipts", result, err)
+	}
+
+	for _, host := range []string{"list", "grant-probe"} {
+		t.Run(host, func(t *testing.T) {
+			request.Source.Repo = host + "/example/private-repo"
+			prefix, _, err := codegraphReceiptLocation(request)
+			if err == nil || prefix != "" {
+				t.Fatalf("reserved host %q produced receipt prefix %q with error %v", host, prefix, err)
+			}
+			result, err := f.backend.RunResult(t.Context(), request)
+			if err == nil || result != nil || !strings.Contains(err.Error(), "reserved") {
+				t.Fatalf("receipt from reserved host %q = %+v, %v; want reserved host refusal", host, result, err)
+			}
+		})
+	}
+}
+
 func TestCodegraphListReceiptChecksRegionalSourceLists(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -168,6 +191,22 @@ func TestCodegraphListReceiptChecksRegionalSourceLists(t *testing.T) {
 				t.Fatalf("source list receipt = %+v, %v, want west %s and central ok", result, err, row.wantWest)
 			}
 		})
+	}
+}
+
+func TestCodegraphListReceiptIgnoresPhaseSiblings(t *testing.T) {
+	f := newReceiptStorage(t)
+	request := f.listRequest()
+	f.westList, f.centralList = `{"revision":12,"sources":[]}`, `{"revision":12,"sources":[]}`
+
+	result, err := f.backend.RunResult(t.Context(), request)
+	if err != nil || result == nil {
+		t.Fatalf("list observation = %+v, %v; want the terminal receipt from page two", result, err)
+	}
+	want := map[string]int64{"gs://" + receiptWest + "/" + f.prefix + receiptPodWest + ".json": 17}
+	if !reflect.DeepEqual(result.Receipts, want) ||
+		result.Buckets["us-west1"].Result != "ok" || result.Buckets["us-central1"].Result != "ok" {
+		t.Fatalf("list observation = %+v; want both publications proved by %v", result, want)
 	}
 }
 

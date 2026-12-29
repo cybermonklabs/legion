@@ -1,16 +1,17 @@
 package builder
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/codegraphbases"
 )
 
 const sourceBrokerProfile = "GITHUB_CODEGRAPH_BASES_READ"
@@ -24,6 +25,7 @@ func validateBrokerProfile(profile string) error {
 
 type SourceInputs struct {
 	Repo          string
+	RepositoryID  int64
 	Commit        string
 	Dir           string
 	BundlePath    string
@@ -40,10 +42,21 @@ func sourceRepository(repo string) (string, error) {
 	return entry, nil
 }
 
+func sourceRepositoryIdentity(repo string, id int64) (string, error) {
+	entry, err := sourceRepository(repo)
+	if err != nil {
+		return "", err
+	}
+	if _, err := codegraphbases.RepositoryObjectPrefix("", repo, id); err != nil {
+		return "", fmt.Errorf("source repository identity: %w", err)
+	}
+	return entry, nil
+}
+
 // CheckoutSource creates a depth-one checkout. For a bundle, Git needs the
 // shallow boundary that the original checkout kept outside the bundle.
 func CheckoutSource(ctx context.Context, in SourceInputs) error {
-	repo, err := sourceRepository(in.Repo)
+	repo, err := sourceRepositoryIdentity(in.Repo, in.RepositoryID)
 	if err != nil {
 		return err
 	}
@@ -127,7 +140,7 @@ func CheckoutSource(ctx context.Context, in SourceInputs) error {
 			if _, err := git(fetch...); err != nil {
 				return err
 			}
-		} else if err := fetchWithBroker(ctx, in.BrokerURL, in.BrokerProfile, repo, private, in.Dir, env, fetch); err != nil {
+		} else if err := fetchWithBroker(ctx, in.BrokerURL, repo, private, in.Dir, env, fetch); err != nil {
 			return err
 		}
 	}
@@ -145,24 +158,29 @@ func CheckoutSource(ctx context.Context, in SourceInputs) error {
 	return nil
 }
 
-func fetchWithBroker(ctx context.Context, brokerURL, profile, repo, private, checkout string, env, fetch []string) error {
+func sourceBrokerCommand(ctx context.Context, brokerURL, repo, private, reason string, env []string, command ...string) (*exec.Cmd, error) {
 	broker, err := url.Parse(brokerURL)
 	if err != nil || broker.Scheme != "https" || broker.Host == "" || broker.User != nil || broker.Fragment != "" || broker.RawQuery != "" || broker.ForceQuery {
-		return errors.New("source broker must be an HTTPS URL without credentials, a query or a fragment")
+		return nil, errors.New("source broker must be an HTTPS URL without credentials, a query or a fragment")
 	}
-	profile = cmp.Or(profile, sourceBrokerProfile)
-	args := []string{
-		profile, "--target", repo, "--reason", "Fetch the requested source revision for a CodeGraph base Job",
-		"--wait", "0s", "--", "git", "-C", checkout,
-	}
-	cmd := builderCommand(ctx, "agent-secrets", append(args, fetch...)...)
+	args := []string{sourceBrokerProfile, "--target", repo, "--reason", reason, "--wait", "0s", "--"}
+	cmd := builderCommand(ctx, "agent-secrets", append(args, command...)...)
 	cmd.Dir = private
 	cmd.Env = append(env, "AGENT_SECRETS_URL="+broker.String())
+	return cmd, nil
+}
+
+func fetchWithBroker(ctx context.Context, brokerURL, repo, private, checkout string, env, fetch []string) error {
+	git := append([]string{"git", "-C", checkout}, fetch...)
+	cmd, err := sourceBrokerCommand(ctx, brokerURL, repo, private, "Fetch the requested source revision for a CodeGraph base Job", env, git...)
+	if err != nil {
+		return err
+	}
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("fetch source with scoped broker profile %s: %w", profile, err)
+		return fmt.Errorf("fetch source with scoped broker profile %s: %w", sourceBrokerProfile, err)
 	}
 	return nil
 }

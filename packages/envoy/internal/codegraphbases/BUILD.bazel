@@ -4,6 +4,14 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # keep
 filegroup(
+    name = "list_run_result_schema",
+    testonly = True,
+    srcs = ["testdata/list-run-result.schema.json"],
+    visibility = ["//packages/envoy/internal/codegraphbases/builder:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "run_result_schema",
     testonly = True,
     srcs = ["testdata/run-result.schema.json"],
@@ -26,6 +34,7 @@ go_library(
         "objects.go",
         "prepare.go",
         "publish.go",
+        "registration.go",
         "reservation.go",
         "retire.go",
     ],
@@ -49,6 +58,7 @@ go_test(
     name = "codegraphbases_test",
     size = "small",
     srcs = [
+        "capacity_contract_test.go",
         "download_test.go",
         "fixture_test.go",
         "gate_test.go",
@@ -61,7 +71,10 @@ go_test(
         "prepare_rename_test.go",
         "prepare_test.go",
         "publish_test.go",
+        "receipt_contract_test.go",
+        "registration_contract_test.go",
         "retire_test.go",
+        "timestamp_contract_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":codegraphbases"],

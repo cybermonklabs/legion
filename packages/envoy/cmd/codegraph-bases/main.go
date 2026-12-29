@@ -215,7 +215,10 @@ func (o commandOptions) execute(ctx context.Context, command string, consumer co
 	case "sources":
 		sources, err := consumer.Sources(ctx, o.print)
 		if err == nil && o.print {
-			err = jsonOut.Encode(sources)
+			err = jsonOut.Encode(struct {
+				codegraphbases.Sources
+				Buckets codegraphbases.BucketPair `json:"buckets"`
+			}{Sources: sources, Buckets: consumer.Buckets})
 		}
 		return err
 	case "prepare":

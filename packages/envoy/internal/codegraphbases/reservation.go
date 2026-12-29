@@ -19,8 +19,11 @@ type reservation struct {
 	file *os.File
 }
 
-func reserve(repoDir, generation string, size int64, recovery bool) (reservation, error) {
-	dir := filepath.Join(repoDir, "staging", generation)
+func reserve(repoDir string, entry Entry, recovery bool) (reservation, error) {
+	if entry.RepositoryID <= 0 || !ValidGeneration(entry.Generation) {
+		return reservation{}, errors.New("reservation requires a repository ID and generation UUID")
+	}
+	dir := filepath.Join(repoDir, "staging", entry.Generation)
 	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
 		return reservation{}, err
 	}
@@ -42,7 +45,10 @@ func reserve(repoDir, generation string, size int64, recovery bool) (reservation
 	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		return reservation{}, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "raw-size"), []byte(strconv.FormatInt(size, 10)+"\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "raw-size"), []byte(strconv.FormatInt(entry.Raw.Size, 10)+"\n"), 0600); err != nil {
+		return reservation{}, err
+	}
+	if err := writeSelection(dir, entry); err != nil {
 		return reservation{}, err
 	}
 	if recovery {
@@ -196,7 +202,7 @@ func fitsFreeSpace(free uint64, rawSize int64) bool {
 	return rawSize > 0 && free >= freeReserve && free-freeReserve >= uint64(rawSize)
 }
 
-func (c Consumer) tryRemote(ctx context.Context, checkout, repo, engine string, best, local candidate, lock *os.File) (Prepared, bool, error) {
+func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, repositoryID int64, engine string, best, local candidate, lock *os.File) (Prepared, bool, error) {
 	repoDir := filepath.Join(c.Root, engine, repo)
 	usage, err := inspectUsage(c.Root, repo)
 	if err != nil {
@@ -204,7 +210,7 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo, engine string, 
 	}
 	stageName := filepath.Join(repoDir, "staging", best.id)
 	if _, err := os.Stat(stageName); err == nil {
-		result, err := c.waitForStage(ctx, checkout, repo, engine, stageName, lock)
+		result, err := c.waitForStage(ctx, checkout, repo, repositoryID, engine, stageName, lock)
 		recovery := usage.recovery != nil && usage.recovery.dir == stageName
 		return result, !recovery && errors.Is(err, ErrBaseMissing), err
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -212,15 +218,15 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo, engine string, 
 	}
 	if usage.recovery != nil {
 		if local.id != "" {
-			result, err := c.finishSelection(ctx, checkout, repo, engine, local)
+			result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, local)
 			return result, false, err
 		}
-		result, err := c.waitForStage(ctx, checkout, repo, engine, usage.recovery.dir, lock)
+		result, err := c.waitForStage(ctx, checkout, repo, repositoryID, engine, usage.recovery.dir, lock)
 		return result, false, err
 	}
 	recovery := !usage.fits(best.entry.Raw.Size)
 	if recovery && local.id != "" {
-		result, err := c.finishSelection(ctx, checkout, repo, engine, local)
+		result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, local)
 		return result, false, err
 	}
 	room, err := hasFreeSpace(c.Root, best.entry.Raw.Size)
@@ -231,22 +237,22 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo, engine string, 
 		if local.id == "" {
 			return Prepared{}, false, fmt.Errorf("%w: need %d raw bytes plus 4 GiB", ErrDiskLow, best.entry.Raw.Size)
 		}
-		result, err := c.finishSelection(ctx, checkout, repo, engine, local)
+		result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, local)
 		return result, false, err
 	}
-	stage, err := reserve(repoDir, best.id, best.entry.Raw.Size, recovery)
+	stage, err := reserve(repoDir, best.entry, recovery)
 	if err != nil {
 		if errors.Is(err, unix.ENOSPC) {
 			if local.id == "" {
 				return Prepared{}, false, fmt.Errorf("%w: %v", ErrDiskLow, err)
 			}
-			result, err := c.finishSelection(ctx, checkout, repo, engine, local)
+			result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, local)
 			return result, false, err
 		}
 		return Prepared{}, false, err
 	}
 	_ = lock.Close()
-	count, err := c.Objects.Download(ctx, best.bucket, repo, engine, best.entry, stage.dir)
+	count, err := c.Objects.Download(ctx, best.bucket, repo, repositoryID, engine, best.entry, stage.dir)
 	lock, lockErr := lockRepo(ctx, c.Root, repo)
 	if lockErr != nil {
 		// Leave the reservation for the collector if this process cannot take fetch.lock.
@@ -257,8 +263,8 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo, engine string, 
 	defer stage.close()
 	if errors.Is(err, unix.ENOSPC) {
 		if local.id != "" {
-			if _, err := localManifest(filepath.Join(repoDir, "bases", local.id), repo, engine, local.id); err == nil {
-				result, err := c.finishSelection(ctx, checkout, repo, engine, local)
+			if _, err := localManifest(filepath.Join(repoDir, "bases", local.id), repo, repositoryID, engine, local.id); err == nil {
+				result, err := c.finishSelection(ctx, checkout, repo, repositoryID, engine, local)
 				return result, false, err
 			}
 		}
@@ -267,15 +273,15 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo, engine string, 
 	if err != nil {
 		return Prepared{}, !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded), err
 	}
-	index, _, err := c.Objects.ReadIndex(ctx, best.bucket, repo, engine)
+	index, _, err := c.Objects.ReadIndex(ctx, best.bucket, repo, repositoryID, engine)
 	if err != nil {
 		return Prepared{}, true, fmt.Errorf("recheck withdrawal for %s from %s: %w", best.id, best.bucket, err)
 	}
-	if err := c.markFromIndex(repo, engine, allWithdrawalSuppliers, index); err != nil {
+	if err := c.markFromIndex(repo, repositoryID, engine, allWithdrawalSuppliers, index); err != nil {
 		return Prepared{}, false, err
 	}
-	if baseIsWithdrawn(repoDir, best.id) {
-		return Prepared{}, true, fmt.Errorf("generation %s was withdrawn during download", best.id)
+	if indexWithdraws(index, best.id) || baseIsWithdrawn(repoDir, best.id) {
+		return Prepared{}, true, fmt.Errorf("%s: %w", best.id, errWithdrawnDuringDownload)
 	}
 	if err := c.register(checkout, repo, engine, best.id); err != nil {
 		return Prepared{}, false, err
@@ -283,13 +289,13 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo, engine string, 
 	if err := install(repoDir, best.entry, stage.dir); err != nil {
 		return Prepared{}, false, err
 	}
-	if err := c.advanceNewest(repo, engine, best); err != nil {
+	if err := c.advanceNewest(repo, repositoryID, engine, best); err != nil {
 		return Prepared{}, false, err
 	}
 	return Prepared{Generation: best.id, Store: filepath.Join(c.Root, engine), DownloadedBytes: count}, false, nil
 }
 
-func (c Consumer) waitForStage(ctx context.Context, checkout, repo, engine, staging string, lock *os.File) (Prepared, error) {
+func (c Consumer) waitForStage(ctx context.Context, checkout, repo string, repositoryID int64, engine, staging string, lock *os.File) (Prepared, error) {
 	file, err := os.OpenFile(filepath.Join(staging, "staging.lock"), os.O_RDWR, 0)
 	if err != nil {
 		return Prepared{}, err
@@ -307,14 +313,18 @@ func (c Consumer) waitForStage(ctx context.Context, checkout, repo, engine, stag
 	defer fetchLock.Close()
 	id := filepath.Base(staging)
 	base := filepath.Join(c.Root, engine, repo, "bases", id)
-	if _, err := localManifest(base, repo, engine, id); err != nil {
+	manifest, err := localManifest(base, repo, repositoryID, engine, id)
+	if err != nil {
 		return Prepared{}, fmt.Errorf("%w: reservation %s did not install a usable base", ErrBaseMissing, id)
 	}
 	entry, err := readJSONFile[Entry](filepath.Join(base, "selection.json"))
 	if err != nil {
 		return Prepared{}, err
 	}
-	return c.finishSelection(ctx, checkout, repo, engine, candidate{id: id, rank: entry.RunSequence, local: true})
+	if err := matchManifest(manifest, repo, engine, entry); err != nil {
+		return Prepared{}, fmt.Errorf("%w: reservation %s installed a mismatched selection receipt: %v", ErrBaseMissing, id, err)
+	}
+	return c.finishSelection(ctx, checkout, repo, repositoryID, engine, candidate{id: id, entry: entry, local: true})
 }
 
 func baseReadLease(ctx context.Context, base string) (*os.File, error) {
@@ -341,9 +351,6 @@ func baseReadLease(ctx context.Context, base string) (*os.File, error) {
 }
 
 func install(repoDir string, entry Entry, staging string) error {
-	if err := writeSelection(staging, entry); err != nil {
-		return err
-	}
 	bases := filepath.Join(repoDir, "bases")
 	if err := os.MkdirAll(bases, 0700); err != nil {
 		return err
@@ -363,27 +370,36 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 	if !ValidRepo(repo) || !ValidEngineHash(engine) || !ValidGeneration(generation) {
 		return Prepared{}, errors.New("fetch requires a normalized repo, 64-hex engine and UUID generation")
 	}
+	order := c.bucketOrder(ctx)
+	sources, err := c.readSources(ctx, order)
+	if err != nil {
+		return Prepared{}, err
+	}
+	source, listed := sourceByRepo(sources, repo)
+	if !listed {
+		return Prepared{}, fmt.Errorf("%w: %s", ErrUnlisted, repo)
+	}
 	lock, err := c.engineReadLock(ctx, engine)
 	if err != nil {
 		return Prepared{}, err
 	}
 	defer lock.Close()
 	var failures []error
-	for _, bucket := range c.bucketOrder(ctx) {
-		index, _, err := c.Objects.ReadIndex(ctx, bucket, repo, engine)
+	for _, bucket := range order {
+		index, _, err := c.Objects.ReadIndex(ctx, bucket, repo, source.RepositoryID, engine)
 		if err != nil {
 			failures = append(failures, err)
 			continue
 		}
-		if index.Engine.Hash != engine || indexWithdraws(index, generation) {
-			failures = append(failures, fmt.Errorf("generation %s is withdrawn or has the wrong engine in %s", generation, bucket))
+		if indexWithdraws(index, generation) {
+			failures = append(failures, fmt.Errorf("generation %s is withdrawn in %s", generation, bucket))
 			continue
 		}
 		for _, entry := range index.Entries {
 			if entry.Generation != generation {
 				continue
 			}
-			result, err := c.fetchEntry(ctx, bucket, repo, engine, entry)
+			result, err := c.fetchEntry(ctx, bucket, repo, source.RepositoryID, engine, entry)
 			if err == nil {
 				return result, nil
 			}
@@ -394,7 +410,7 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 	return Prepared{}, fmt.Errorf("fetch generation %s: %w", generation, errors.Join(append([]error{ErrBaseMissing}, failures...)...))
 }
 
-func (c Consumer) fetchEntry(ctx context.Context, bucket, repo, engine string, entry Entry) (Prepared, error) {
+func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositoryID int64, engine string, entry Entry) (Prepared, error) {
 	store := filepath.Join(c.Root, engine)
 	repoDir := filepath.Join(store, repo)
 	lock, err := lockRepo(ctx, c.Root, repo)
@@ -405,15 +421,15 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo, engine string, e
 	if baseIsWithdrawn(repoDir, entry.Generation) {
 		return Prepared{}, fmt.Errorf("%w: generation %s is withdrawn", ErrBaseMissing, entry.Generation)
 	}
-	if _, err := localManifest(filepath.Join(repoDir, "bases", entry.Generation), repo, engine, entry.Generation); err == nil {
+	if _, err := localManifest(filepath.Join(repoDir, "bases", entry.Generation), repo, repositoryID, engine, entry.Generation); err == nil {
 		return Prepared{Generation: entry.Generation, Store: store}, nil
 	}
-	stage, err := reserve(repoDir, entry.Generation, entry.Raw.Size, false)
+	stage, err := reserve(repoDir, entry, false)
 	if err != nil {
 		return Prepared{}, err
 	}
 	defer stage.close()
-	count, err := c.Objects.Download(ctx, bucket, repo, engine, entry, stage.dir)
+	count, err := c.Objects.Download(ctx, bucket, repo, repositoryID, engine, entry, stage.dir)
 	if err != nil {
 		return Prepared{}, err
 	}

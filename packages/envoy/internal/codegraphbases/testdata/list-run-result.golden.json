@@ -1,0 +1,17 @@
+{
+  "run": "2bd1f467-0f52-4bfb-8368-443829cd10d5",
+  "listRevision": 8,
+  "job": "cgb-list-7f3a9c",
+  "attempt": 2,
+  "cluster": "worker",
+  "kubernetesServiceAccount": "builds/acceptance",
+  "googleAccount": "builder@example.invalid",
+  "podUID": "660f80d4-3795-42da-8831-93813afc462f",
+  "buckets": {
+    "us-central1": {"result": "skipped"},
+    "us-west1": {"result": "ok"}
+  },
+  "phases": [],
+  "bytes": 0,
+  "reason": ""
+}

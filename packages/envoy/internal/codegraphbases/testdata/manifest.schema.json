@@ -2,9 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "CodeGraph base manifest v1",
   "type": "object",
-  "required": ["repo", "generation", "parent", "commit", "tree", "engine", "extractionInputs", "resolutionInputs", "files"],
+  "required": ["repo", "repositoryId", "generation", "parent", "commit", "tree", "engine", "extractionInputs", "resolutionInputs", "files"],
   "properties": {
     "repo": {"type": "string"},
+    "repositoryId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
     "generation": {"$ref": "#/$defs/generation"},
     "parent": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/generation"}]},
     "commit": {"type": "string"},

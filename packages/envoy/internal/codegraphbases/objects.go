@@ -15,6 +15,7 @@ import (
 // Store accesses CodeGraph bases in regional Cloud Storage buckets.
 type Store struct {
 	Client *storage.Client
+	Now    func() time.Time
 }
 
 const maxObjectJSON = 32 << 20
@@ -31,10 +32,10 @@ func (s Store) bucketObject(bucket, name string) (*storage.ObjectHandle, error) 
 }
 
 // ReadIndex returns the chain index and the Cloud Storage generation of the payload it read.
-func (s Store) ReadIndex(ctx context.Context, bucket, repo, engineHash string) (Index, int64, error) {
+func (s Store) ReadIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (Index, int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, indexReadTimeout)
 	defer cancel()
-	name, err := IndexObjectName(repo, engineHash)
+	name, err := IndexObjectName(repo, repositoryID, engineHash)
 	if err != nil {
 		return Index{}, 0, err
 	}
@@ -45,6 +46,9 @@ func (s Store) ReadIndex(ctx context.Context, bucket, repo, engineHash string) (
 	if index.Engine.Hash != engineHash {
 		return Index{}, 0, fmt.Errorf("read gs://%s/%s: index engine hash is %q, expected %q", bucket, name, index.Engine.Hash, engineHash)
 	}
+	if err := validateIndexEntries(index, repositoryID); err != nil {
+		return Index{}, 0, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+	}
 	return index, generation, nil
 }
 
@@ -52,34 +56,136 @@ func (s Store) ReadIndex(ctx context.Context, bucket, repo, engineHash string) (
 func (s Store) ReadSources(ctx context.Context, bucket string) (Sources, int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, indexReadTimeout)
 	defer cancel()
-	return readStoreJSON[Sources](ctx, s, bucket, SourcesObjectName)
+	list, generation, err := readStoreJSON[Sources](ctx, s, bucket, SourcesObjectName)
+	if err == nil {
+		err = validateSources(list)
+	}
+	return list, generation, err
 }
 
-// ReadRunResult reads a builder result. A missing result remains a Cloud Storage not-found error.
-func (s Store) ReadRunResult(ctx context.Context, bucket, repo, engineHash, job string) (RunResult, error) {
-	name, err := RunResultObjectName(repo, engineHash, job)
+// ReadRunResult reads the terminal receipt of the exact pod named by Kubernetes.
+func (s Store) ReadRunResult(ctx context.Context, bucket, repo string, repositoryID int64, engineHash, job, podUID string) (RunResult, error) {
+	return s.readRunResult(ctx, bucket, repo, repositoryID, engineHash, job, podUID, 0)
+}
+
+// ReadRunResultVersion reads a terminal receipt at the Cloud Storage version the caller listed.
+func (s Store) ReadRunResultVersion(ctx context.Context, bucket, repo string, repositoryID int64, engineHash, job, podUID string, objectGeneration int64) (RunResult, error) {
+	if objectGeneration <= 0 {
+		return RunResult{}, errors.New("pod receipt read requires a positive object generation")
+	}
+	return s.readRunResult(ctx, bucket, repo, repositoryID, engineHash, job, podUID, objectGeneration)
+}
+
+func (s Store) readRunResult(ctx context.Context, bucket, repo string, repositoryID int64, engineHash, job, podUID string, objectGeneration int64) (RunResult, error) {
+	name, err := RunResultObjectName(repo, repositoryID, engineHash, job, podUID)
 	if err != nil {
 		return RunResult{}, err
 	}
-	result, _, err := s.readRunResultObject(ctx, bucket, name, job)
-	return result, err
+	ctx, cancel := context.WithTimeout(ctx, indexReadTimeout)
+	defer cancel()
+	result, _, err := readStoreJSONVersion[RunResult](ctx, s, bucket, name, objectGeneration)
+	if err != nil {
+		return RunResult{}, err
+	}
+	if result.Job != job || result.PodUID != podUID || result.RepositoryID != repositoryID {
+		return RunResult{}, fmt.Errorf("read gs://%s/%s: result identity does not match repository, Job and pod in its key", bucket, name)
+	}
+	if err := validateRunResult(result); err != nil {
+		return RunResult{}, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+	}
+	return result, nil
 }
 
-func (s Store) readRunResultObject(ctx context.Context, bucket, name, job string) (RunResult, int64, error) {
-	result, generation, err := readStoreJSON[RunResult](ctx, s, bucket, name)
+func validateRunResult(result RunResult) error {
+	if !ValidGeneration(result.Generation) || result.Attempt <= 0 {
+		return errors.New("pod receipt requires a generation UUID and positive attempt")
+	}
+	return nil
+}
+
+// ReadListRunResult reads a tenant-wide terminal list receipt at the version the caller listed.
+func (s Store) ReadListRunResult(ctx context.Context, bucket, run, job, podUID string, objectGeneration int64) (ListRunResult, error) {
+	if objectGeneration <= 0 {
+		return ListRunResult{}, errors.New("list pod receipt read requires a positive object generation")
+	}
+	name, err := ListRunResultObjectName(run, job, podUID)
 	if err != nil {
-		return RunResult{}, 0, err
+		return ListRunResult{}, err
 	}
-	if result.Job != job {
-		return RunResult{}, 0, fmt.Errorf("read gs://%s/%s: result Job is %q, expected %q", bucket, name, result.Job, job)
+	ctx, cancel := context.WithTimeout(ctx, indexReadTimeout)
+	defer cancel()
+	result, _, err := readStoreJSONVersion[ListRunResult](ctx, s, bucket, name, objectGeneration)
+	if err != nil {
+		return ListRunResult{}, err
 	}
-	return result, generation, nil
+	if result.Run != run || result.Job != job || result.PodUID != podUID {
+		return ListRunResult{}, fmt.Errorf("read gs://%s/%s: result identity does not match run, Job and pod in its key", bucket, name)
+	}
+	if err := validateListRunResult(result); err != nil {
+		return ListRunResult{}, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+	}
+	return result, nil
+}
+
+func validateListRunResult(result ListRunResult) error {
+	if result.ListRevision < 0 || result.Attempt <= 0 || result.Bytes < 0 {
+		return errors.New("list pod receipt requires a nonnegative revision and byte count and a positive attempt")
+	}
+	for region, outcome := range result.Buckets {
+		if outcome.Entry != "" {
+			return fmt.Errorf("list pod receipt for region %q cannot name a base entry", region)
+		}
+		switch outcome.Result {
+		case "ok", "skipped", "superseded", "upload", "held":
+		default:
+			return fmt.Errorf("invalid list pod receipt result %q for region %q", outcome.Result, region)
+		}
+	}
+	return nil
+}
+
+func validateSources(list Sources) error {
+	if list.Revision < 0 || list.Sources == nil {
+		return errors.New("invalid source list revision or missing sources")
+	}
+	seen := make(map[string]bool, len(list.Sources))
+	ids := make(map[int64]bool, len(list.Sources))
+	for _, source := range list.Sources {
+		if _, err := RepositoryObjectPrefix("", source.Repo, source.RepositoryID); err != nil {
+			return err
+		}
+		if source.DefaultBranch == "" || seen[source.Repo] || ids[source.RepositoryID] {
+			return fmt.Errorf("invalid or duplicate source %s/%d", source.Repo, source.RepositoryID)
+		}
+		seen[source.Repo] = true
+		ids[source.RepositoryID] = true
+	}
+	return nil
+}
+
+func validateIndexEntries(index Index, repositoryID int64) error {
+	for _, entry := range index.Entries {
+		if entry.RepositoryID <= 0 || entry.RepositoryID != repositoryID {
+			return fmt.Errorf("%w: generation %s has repository ID %d, expected %d", ErrObjectIntegrity, entry.Generation, entry.RepositoryID, repositoryID)
+		}
+		if entry.PublishedAt.IsZero() || entry.PublishedAt.Location() != time.UTC {
+			return fmt.Errorf("%w: generation %s requires publishedAt in UTC", ErrObjectIntegrity, entry.Generation)
+		}
+	}
+	return nil
 }
 
 func readStoreJSON[T any](ctx context.Context, s Store, bucket, name string) (result T, generation int64, err error) {
+	return readStoreJSONVersion[T](ctx, s, bucket, name, 0)
+}
+
+func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name string, objectGeneration int64) (result T, generation int64, err error) {
 	o, err := s.bucketObject(bucket, name)
 	if err != nil {
 		return result, 0, err
+	}
+	if objectGeneration > 0 {
+		o = o.Generation(objectGeneration)
 	}
 	r, err := o.NewReader(ctx)
 	if err != nil {
@@ -88,6 +194,9 @@ func readStoreJSON[T any](ctx context.Context, s Store, bucket, name string) (re
 	defer func() { err = errors.Join(err, r.Close()) }()
 	if r.Attrs.Generation <= 0 {
 		return result, 0, fmt.Errorf("read gs://%s/%s: response omitted the object generation", bucket, name)
+	}
+	if objectGeneration > 0 && r.Attrs.Generation != objectGeneration {
+		return result, 0, fmt.Errorf("%w: gs://%s/%s returned generation %d, expected %d", ErrObjectIntegrity, bucket, name, r.Attrs.Generation, objectGeneration)
 	}
 	body, err := io.ReadAll(io.LimitReader(r, maxObjectJSON+1))
 	if err != nil {
@@ -103,8 +212,11 @@ func readStoreJSON[T any](ctx context.Context, s Store, bucket, name string) (re
 }
 
 // CheckEntry checks both immutable objects' metadata at their exact named versions.
-func (s Store) CheckEntry(ctx context.Context, bucket, repo, engineHash string, entry Entry) error {
-	prefix, err := GenerationPrefix(repo, engineHash, entry.Generation)
+func (s Store) CheckEntry(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string, entry Entry) error {
+	if entry.RepositoryID != repositoryID {
+		return fmt.Errorf("%w: base belongs to repository ID %d, expected %d", ErrObjectIntegrity, entry.RepositoryID, repositoryID)
+	}
+	prefix, err := GenerationPrefix(repo, repositoryID, engineHash, entry.Generation)
 	if err != nil {
 		return fmt.Errorf("check base: %w", err)
 	}

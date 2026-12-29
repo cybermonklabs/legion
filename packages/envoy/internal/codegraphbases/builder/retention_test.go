@@ -27,13 +27,14 @@ func TestPruneKeepsRecentAndNewestOfUTCDays(t *testing.T) {
 		now.Add(-47 * time.Hour),
 		now.Add(-time.Hour),
 	} {
+		fake.advance(created.UTC())
 		entry := publishFixture(t, store, publicationWest, publicationEntry(i+1, i+1, created), "fixture database")
 		entries = append(entries, entry)
 	}
 	index := codegraphbases.Index{Engine: oldEngine, Entries: entries, Withdrawn: []string{entries[0].Generation}}
 	fake.putJSON(publicationWest, publicationIndex(engine), index, now)
 
-	if err := Prune(t.Context(), store, publicationWest, publicationRepo, engine, now); err != nil {
+	if err := Prune(t.Context(), store, publicationWest, publicationRepo, publicationRepositoryID, engine, now); err != nil {
 		t.Fatal(err)
 	}
 	got := readPublicationIndex(t, store, publicationWest, engine)
@@ -42,8 +43,8 @@ func TestPruneKeepsRecentAndNewestOfUTCDays(t *testing.T) {
 		t.Fatalf("listed generations = %v, want %v", ids, wantKept)
 	}
 	wantRetired := []codegraphbases.RetiredEntry{
-		{Generation: entries[0].Generation, LeftAt: now},
-		{Generation: entries[2].Generation, LeftAt: now},
+		{Generation: entries[0].Generation, RunSequence: entries[0].RunSequence, LeftAt: now},
+		{Generation: entries[2].Generation, RunSequence: entries[2].RunSequence, LeftAt: now},
 	}
 	if !reflect.DeepEqual(got.Retired, wantRetired) || !reflect.DeepEqual(got.Withdrawn, index.Withdrawn) || !reflect.DeepEqual(got.Engine, engine) {
 		t.Fatalf("pruned index = %+v", got)
@@ -56,22 +57,22 @@ func TestRetireRereadsAfterConcurrentWithdrawal(t *testing.T) {
 	engine := publicationEngine()
 	entry := publishFixture(t, store, publicationWest, publicationEntry(1, 1, now), "old database")
 	fake.beforeWrite(publicationWest, publicationIndex(engine), func() {
-		if err := store.Withdraw(t.Context(), publicationWest, publicationRepo, engine, entry.Generation); err != nil {
+		if err := store.Withdraw(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine, entry.Generation); err != nil {
 			t.Errorf("concurrent withdrawal: %v", err)
 		}
 	})
-	if err := Retire(t.Context(), store, publicationWest, publicationRepo, engine, now); err != nil {
+	if err := Retire(t.Context(), store, publicationWest, publicationRepo, publicationRepositoryID, engine, now); err != nil {
 		t.Fatal(err)
 	}
 	index := readPublicationIndex(t, store, publicationWest, engine)
-	wantRetired := []codegraphbases.RetiredEntry{{Generation: entry.Generation, LeftAt: now}}
+	wantRetired := []codegraphbases.RetiredEntry{{Generation: entry.Generation, RunSequence: entry.RunSequence, LeftAt: now}}
 	if len(index.Entries) != 0 || !reflect.DeepEqual(index.Retired, wantRetired) || !reflect.DeepEqual(index.Withdrawn, []string{entry.Generation}) {
 		t.Fatalf("retired index = %+v", index)
 	}
 	if got := fake.preconditions(publicationWest, publicationIndex(engine)); got != 1 {
 		t.Fatalf("retirement write conflicts = %d, want 1", got)
 	}
-	if err := Retire(t.Context(), store, publicationWest, publicationRepo, engine, now.Add(time.Hour)); err != nil {
+	if err := Retire(t.Context(), store, publicationWest, publicationRepo, publicationRepositoryID, engine, now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if got := readPublicationIndex(t, store, publicationWest, engine).Retired; !reflect.DeepEqual(got, wantRetired) {
@@ -81,7 +82,7 @@ func TestRetireRereadsAfterConcurrentWithdrawal(t *testing.T) {
 
 func TestBucketGCKeepsQuietNewestAndHonorsBothGraces(t *testing.T) {
 	active := publicationEngine()
-	generationPrefix := strings.TrimSuffix(publicationIndex(active), "index.json") + "generations/"
+	generationPrefix := publicationEnginePrefix + active.Hash + "/generations/"
 	for _, lifecyclePrefix := range []string{"runs/", generationPrefix} {
 		t.Run(lifecyclePrefix, func(t *testing.T) {
 			fake, store := newPublicationStore(t)
@@ -93,12 +94,12 @@ func TestBucketGCKeepsQuietNewestAndHonorsBothGraces(t *testing.T) {
 			fake.seedEntry(t, publicationWest, retired, publicationEntry(2, 1, fake.now()))
 			retiredObject := publicationObject(retired, publicationGeneration(2), "manifest.json")
 			fake.advance(now)
-			if err := Retire(t.Context(), store, publicationWest, publicationRepo, retired, now); err != nil {
+			if err := Retire(t.Context(), store, publicationWest, publicationRepo, publicationRepositoryID, retired, now); err != nil {
 				t.Fatal(err)
 			}
 			orphan := publicationObject(active, publicationGeneration(3), "manifest.json")
 			preparingOrphan := publicationObject(preparing, publicationGeneration(4), "codegraph.db.zst")
-			run := "runs/v1/one-job.json"
+			run := publicationRunPrefix + active.Hash + "/one-job/" + fixturePodUID + ".json"
 			for _, name := range []string{orphan, preparingOrphan, run} {
 				fake.put(publicationWest, name, []byte("fixture"), now)
 			}
@@ -108,7 +109,7 @@ func TestBucketGCKeepsQuietNewestAndHonorsBothGraces(t *testing.T) {
 				passAt := now.AddDate(0, 0, day)
 				fake.advance(passAt)
 				for _, engine := range []codegraphbases.Engine{active, retired, preparing} {
-					if _, err := BucketGC(t.Context(), store, publicationWest, publicationRepo, engine, passAt); err != nil {
+					if _, err := BucketGC(t.Context(), store, publicationWest, publicationRepo, publicationRepositoryID, engine, passAt); err != nil {
 						t.Fatalf("day %d, engine %s: %v", day, engine.Hash, err)
 					}
 				}
@@ -134,7 +135,7 @@ func TestBucketGCKeepsQuietNewestAndHonorsBothGraces(t *testing.T) {
 			if quietLost != (lifecyclePrefix == generationPrefix) {
 				t.Fatalf("lifecycle prefix %q: quiet base lost = %v", lifecyclePrefix, quietLost)
 			}
-			_, _, err := store.ReadIndex(t.Context(), publicationWest, publicationRepo, preparing.Hash)
+			_, _, err := store.ReadIndex(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, preparing.Hash)
 			if !errors.Is(err, storage.ErrObjectNotExist) {
 				t.Fatalf("garbage collection of an unlisted engine created an index: %v", err)
 			}
@@ -155,7 +156,8 @@ func TestBucketGCScopesConditionalDeleteToListedObjectVersion(t *testing.T) {
 		publicationObject(engine, publicationGeneration(1), "unrecognized.json"),
 		publicationObject(engine, publicationGeneration(1), "nested/manifest.json"),
 		publicationObject(other, publicationGeneration(1), "manifest.json"),
-		"runs/v1/other-object.json",
+		"v1/github.com/example/widget/repositories/987654321/engines/" + engine.Hash + "/generations/" + publicationGeneration(1) + "/manifest.json",
+		publicationRunPrefix + engine.Hash + "/other-job/" + fixturePodUID + ".json",
 	}
 	fake.putJSON(publicationWest, publicationIndex(engine), codegraphbases.Index{Engine: engine}, old)
 	for _, object := range unrelated[1:] {
@@ -165,7 +167,7 @@ func TestBucketGCScopesConditionalDeleteToListedObjectVersion(t *testing.T) {
 	fake.beforeDelete(publicationWest, name, func() {
 		fake.put(publicationWest, name, []byte("new version"), now)
 	})
-	remaining, err := BucketGC(t.Context(), store, publicationWest, publicationRepo, engine, now)
+	remaining, err := BucketGC(t.Context(), store, publicationWest, publicationRepo, publicationRepositoryID, engine, now)
 	if err != nil || remaining != 1 {
 		t.Fatalf("BucketGC = (%d, %v), want one live generation object", remaining, err)
 	}
@@ -188,7 +190,7 @@ func TestBucketGCRejectsInvalidChain(t *testing.T) {
 	engine := publicationEngine()
 	name := publicationObject(engine, publicationGeneration(1), "manifest.json")
 	fake.put(publicationWest, name, []byte("old orphan"), now.Add(-48*time.Hour))
-	if _, err := BucketGC(t.Context(), store, publicationWest, "github.com/../widget", engine, now); err == nil {
+	if _, err := BucketGC(t.Context(), store, publicationWest, "github.com/../widget", publicationRepositoryID, engine, now); err == nil {
 		t.Fatal("garbage collection accepted an invalid repository")
 	}
 	if _, exists := fake.object(publicationWest, name); !exists {

@@ -1,5 +1,6 @@
 {
   "repo": "github.com/example/widget",
+  "repositoryId": 123456789,
   "generation": "00000000-0000-4000-8000-000000000001",
   "parent": null,
   "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

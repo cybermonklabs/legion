@@ -1,15 +1,17 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "CodeGraph builder run result v1",
+  "title": "CodeGraph builder pod receipt v1",
   "type": "object",
-  "required": ["job", "attempt", "cluster", "kubernetesServiceAccount", "googleAccount", "pods", "parent", "buckets", "phases", "bytes", "reason"],
+  "required": ["repositoryId", "job", "attempt", "cluster", "kubernetesServiceAccount", "googleAccount", "podUID", "generation", "parent", "buckets", "phases", "bytes", "reason"],
   "properties": {
+    "repositoryId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
     "job": {"type": "string"},
-    "attempt": {"type": "integer"},
+    "attempt": {"type": "integer", "minimum": 1},
     "cluster": {"type": "string"},
     "kubernetesServiceAccount": {"type": "string"},
     "googleAccount": {"type": "string"},
-    "pods": {"type": "array", "items": {"$ref": "#/$defs/generation"}},
+    "podUID": {"$ref": "#/$defs/generation"},
+    "generation": {"$ref": "#/$defs/generation"},
     "parent": {
       "anyOf": [
         {"type": "null"},

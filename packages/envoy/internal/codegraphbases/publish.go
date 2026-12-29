@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"time"
 
 	"cloud.google.com/go/storage"
 	"github.com/klauspost/compress/zstd"
@@ -26,16 +28,11 @@ var publicationCRC = crc32.MakeTable(crc32.Castagnoli)
 
 // PublishSources writes the source list only if it is newer than the current revision.
 func (s Store) PublishSources(ctx context.Context, bucket string, sources Sources) (bool, error) {
-	if sources.Revision < 0 {
-		return false, fmt.Errorf("invalid source revision %d", sources.Revision)
-	}
-	for _, source := range sources.Sources {
-		if !ValidRepo(source.Repo) || source.DefaultBranch == "" {
-			return false, fmt.Errorf("invalid source repository or branch: %+v", source)
-		}
-	}
 	if sources.Sources == nil {
 		sources.Sources = []Source{}
+	}
+	if err := validateSources(sources); err != nil {
+		return false, err
 	}
 	changed := false
 	err := retryStoreCAS(func() error {
@@ -56,13 +53,16 @@ func (s Store) PublishSources(ctx context.Context, bucket string, sources Source
 }
 
 // WriteIndex compares against the version read by the caller. A match of zero creates a new index.
-func (s Store) WriteIndex(ctx context.Context, bucket, repo string, index Index, matchGeneration int64) error {
-	name, err := IndexObjectName(repo, index.Engine.Hash)
+func (s Store) WriteIndex(ctx context.Context, bucket, repo string, repositoryID int64, index Index, matchGeneration int64) error {
+	name, err := IndexObjectName(repo, repositoryID, index.Engine.Hash)
 	if err != nil {
 		return err
 	}
 	if matchGeneration < 0 {
 		return fmt.Errorf("invalid index object generation %d", matchGeneration)
+	}
+	if err := validateIndexEntries(index, repositoryID); err != nil {
+		return err
 	}
 	if index.Engine.Settings == nil {
 		index.Engine.Settings = map[string]string{}
@@ -81,9 +81,9 @@ func (s Store) WriteIndex(ctx context.Context, bucket, repo string, index Index,
 
 // UpdateIndex reapplies edit to a fresh index whenever a conditional write loses a race.
 // The edit receives a new index for an absent object and can return false to skip the write.
-func (s Store) UpdateIndex(ctx context.Context, bucket, repo string, engine Engine, edit func(*Index) (bool, error)) error {
+func (s Store) UpdateIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, edit func(*Index) (bool, error)) error {
 	for attempt := 0; ; attempt++ {
-		index, generation, err := s.ReadIndex(ctx, bucket, repo, engine.Hash)
+		index, generation, err := s.ReadIndex(ctx, bucket, repo, repositoryID, engine.Hash)
 		if errors.Is(err, storage.ErrObjectNotExist) {
 			index, generation, err = Index{Engine: engine}, 0, nil
 		}
@@ -95,7 +95,7 @@ func (s Store) UpdateIndex(ctx context.Context, bucket, repo string, engine Engi
 			return err
 		}
 		index.Engine = engine
-		err = s.WriteIndex(ctx, bucket, repo, index, generation)
+		err = s.WriteIndex(ctx, bucket, repo, repositoryID, index, generation)
 		if !storePreconditionFailed(err) || attempt == storeCASRetries {
 			return err
 		}
@@ -103,11 +103,11 @@ func (s Store) UpdateIndex(ctx context.Context, bucket, repo string, engine Engi
 }
 
 // Withdraw records a generation ID even in buckets that never listed it.
-func (s Store) Withdraw(ctx context.Context, bucket, repo string, engine Engine, generation string) error {
+func (s Store) Withdraw(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, generation string) error {
 	if !ValidGeneration(generation) {
 		return fmt.Errorf("invalid withdrawn generation %q", generation)
 	}
-	return s.UpdateIndex(ctx, bucket, repo, engine, func(index *Index) (bool, error) {
+	return s.UpdateIndex(ctx, bucket, repo, repositoryID, engine, func(index *Index) (bool, error) {
 		changed := false
 		if !slices.Contains(index.Withdrawn, generation) {
 			index.Withdrawn = append(index.Withdrawn, generation)
@@ -123,40 +123,57 @@ func (s Store) Withdraw(ctx context.Context, bucket, repo string, engine Engine,
 	})
 }
 
-// WriteRunResult retains the generation of every reporting pod at the Job's result key.
-// A late preemption report leaves a previously recorded terminal result in place.
+// WriteRunResult creates the terminal receipt of one pod.
 func (s Store) WriteRunResult(ctx context.Context, bucket, repo, engineHash string, result RunResult) error {
-	name, err := RunResultObjectName(repo, engineHash, result.Job)
+	name, err := RunResultObjectName(repo, result.RepositoryID, engineHash, result.Job, result.PodUID)
 	if err != nil {
 		return err
 	}
-	return retryStoreCAS(func() error {
-		current, generation, err := s.readRunResultObject(ctx, bucket, name, result.Job)
-		if err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
-			return err
-		}
-		merged := result
-		if generation != 0 && result.Outcome == "preempted" && current.Outcome != "preempted" {
-			merged = current
-		}
-		merged.Pods = make([]string, 0, len(current.Pods)+len(result.Pods))
-		seen := make(map[string]struct{}, cap(merged.Pods))
-		for _, pods := range [][]string{current.Pods, result.Pods} {
-			for _, pod := range pods {
-				if _, exists := seen[pod]; !exists {
-					seen[pod] = struct{}{}
-					merged.Pods = append(merged.Pods, pod)
-				}
-			}
-		}
-		if merged.Buckets == nil {
-			merged.Buckets = map[string]BucketResult{}
-		}
-		if merged.Phases == nil {
-			merged.Phases = []RunPhase{}
-		}
-		return s.writeStoreJSON(ctx, bucket, name, generationCondition(generation), merged)
-	})
+	if err := validateRunResult(result); err != nil {
+		return err
+	}
+	if result.Buckets == nil {
+		result.Buckets = map[string]BucketResult{}
+	}
+	if result.Phases == nil {
+		result.Phases = []RunPhase{}
+	}
+	return s.WriteReceipt(ctx, bucket, name, result)
+}
+
+// WriteListRunResult creates the terminal receipt for one pod of a tenant-wide list Job.
+func (s Store) WriteListRunResult(ctx context.Context, bucket, run string, listRevision int64, result RunResult) error {
+	name, err := ListRunResultObjectName(run, result.Job, result.PodUID)
+	if err != nil {
+		return err
+	}
+	if result.RepositoryID != 0 || result.Generation != "" || result.Parent != nil {
+		return errors.New("list pod receipt cannot carry a repository identity or base generation")
+	}
+	receipt := ListRunResult{
+		Run: run, ListRevision: listRevision, Job: result.Job, Attempt: result.Attempt,
+		Cluster: result.Cluster, KubernetesServiceAccount: result.KubernetesServiceAccount,
+		GoogleAccount: result.GoogleAccount, PodUID: result.PodUID, Buckets: result.Buckets,
+		Outcome: result.Outcome, Phases: result.Phases, Bytes: result.Bytes, Reason: result.Reason,
+	}
+	if err := validateListRunResult(receipt); err != nil {
+		return err
+	}
+	if receipt.Buckets == nil {
+		receipt.Buckets = map[string]BucketResult{}
+	}
+	if receipt.Phases == nil {
+		receipt.Phases = []RunPhase{}
+	}
+	return s.WriteReceipt(ctx, bucket, name, receipt)
+}
+
+// WriteReceipt creates a JSON object at a run receipt key and returns any duplicate error.
+func (s Store) WriteReceipt(ctx context.Context, bucket, name string, receipt any) error {
+	if !strings.HasPrefix(name, "runs/v1/") || !strings.HasSuffix(name, ".json") {
+		return fmt.Errorf("invalid JSON receipt key %q", name)
+	}
+	return s.writeStoreJSON(ctx, bucket, name, generationCondition(0), receipt)
 }
 
 func retryStoreCAS(apply func() error) error {
@@ -242,7 +259,7 @@ func (s Store) PublishPreparedGeneration(ctx context.Context, bucket, repo strin
 }
 
 func (s Store) publishGeneration(ctx context.Context, bucket, repo string, engine Engine, entry Entry, beforeAppend func(context.Context) error, upload func() (Entry, error)) (string, Entry, error) {
-	if _, err := GenerationPrefix(repo, engine.Hash, entry.Generation); err != nil {
+	if _, err := GenerationPrefix(repo, entry.RepositoryID, engine.Hash, entry.Generation); err != nil {
 		return "upload", Entry{}, err
 	}
 	if !jobPattern.MatchString(entry.Run) || entry.RunSequence <= 0 || entry.Created.IsZero() ||
@@ -254,7 +271,7 @@ func (s Store) publishGeneration(ctx context.Context, bucket, repo string, engin
 	}
 	var result string
 	var published Entry
-	err := s.UpdateIndex(ctx, bucket, repo, engine, func(index *Index) (bool, error) {
+	err := s.UpdateIndex(ctx, bucket, repo, entry.RepositoryID, engine, func(index *Index) (bool, error) {
 		var err error
 		result, err = s.publicationDecision(ctx, bucket, repo, *index, entry)
 		if err != nil || result != "ok" {
@@ -272,6 +289,11 @@ func (s Store) publishGeneration(ctx context.Context, bucket, repo string, engin
 			}
 		}
 		published.Withdrawn = EntryWithdrawn(*index, entry)
+		now := s.Now
+		if now == nil {
+			now = time.Now
+		}
+		published.PublishedAt = now().UTC()
 		index.Entries = append(index.Entries, published)
 		return true, nil
 	})
@@ -286,31 +308,31 @@ func (s Store) publishGeneration(ctx context.Context, bucket, repo string, engin
 
 func (s Store) publicationDecision(ctx context.Context, bucket, repo string, index Index, entry Entry) (string, error) {
 	last := len(index.Entries) - 1
-	if last >= 0 && entry.RunSequence < index.Entries[last].RunSequence {
-		return "superseded", nil
-	}
 	for i := last; i >= 0; i-- {
 		prior := index.Entries[i]
 		if EntryWithdrawn(index, prior) {
 			continue
 		}
-		err := s.CheckEntry(ctx, bucket, repo, index.Engine.Hash, prior)
+		err := s.CheckEntry(ctx, bucket, repo, entry.RepositoryID, index.Engine.Hash, prior)
 		if errors.Is(err, storage.ErrObjectNotExist) || errors.Is(err, ErrObjectIntegrity) {
 			continue
 		}
 		if err != nil {
 			return "", err
 		}
+		if prior.RunSequence > entry.RunSequence {
+			return "superseded", nil
+		}
 		if prior.Commit == entry.Commit {
 			return "skipped", nil
 		}
 		break
 	}
-	if last >= 0 && entry.RunSequence == index.Entries[last].RunSequence {
-		return "superseded", nil
+	if last >= 0 && entry.RunSequence <= index.Entries[last].RunSequence {
+		return "", fmt.Errorf("run sequence %d cannot append after listed sequence %d without a usable newer base", entry.RunSequence, index.Entries[last].RunSequence)
 	}
 	if slices.ContainsFunc(index.Entries, func(prior Entry) bool { return prior.Generation == entry.Generation }) {
-		return "superseded", nil
+		return "", fmt.Errorf("generation %s is already listed", entry.Generation)
 	}
 	return "ok", nil
 }
@@ -319,7 +341,7 @@ func (s Store) uploadPrepared(ctx context.Context, bucket, repo string, engine E
 	if err := matchManifest(prepared.manifest, repo, engine.Hash, entry); err != nil {
 		return Entry{}, err
 	}
-	prefix, err := GenerationPrefix(repo, engine.Hash, entry.Generation)
+	prefix, err := GenerationPrefix(repo, entry.RepositoryID, engine.Hash, entry.Generation)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -462,7 +484,8 @@ func readSealedObjectManifest(r io.Reader) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, fmt.Errorf("read sealed manifest: %w", err)
 	}
-	if !ValidRepo(manifest.Repo) || !ValidGeneration(manifest.Generation) || manifest.Commit == "" || manifest.Tree == "" || (manifest.Parent != nil && !ValidGeneration(*manifest.Parent)) {
+	if !ValidRepo(manifest.Repo) || !validRepositoryID(manifest.RepositoryID) || !ValidGeneration(manifest.Generation) ||
+		manifest.Commit == "" || manifest.Tree == "" || (manifest.Parent != nil && !ValidGeneration(*manifest.Parent)) {
 		return Manifest{}, fmt.Errorf("invalid sealed base manifest identity")
 	}
 	if _, err := ManifestEngineHash(manifest.Engine); err != nil {

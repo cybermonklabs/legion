@@ -1,0 +1,10 @@
+{
+  "revision": 4,
+  "sources": [
+    {
+      "repo": "github.com/example/test-fixture",
+      "repositoryId": 987654321,
+      "defaultBranch": "fixture"
+    }
+  ]
+}

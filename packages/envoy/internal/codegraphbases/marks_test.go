@@ -36,28 +36,213 @@ func writeMarksIndex(w http.ResponseWriter, engine, withdrawn string) {
 	fmt.Fprintf(w, `{"engine":{"hash":%q,"release":"v1.2.3","settings":{}},"entries":[],"withdrawn":[%q],"retired":[]}`, engine, withdrawn)
 }
 
-func marksClock(t *testing.T, root, engine string) map[string]int64 {
+func marksClock(t *testing.T, root, engine string) map[string]map[string]int64 {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(root, engine, "marks-read"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var result map[string]int64
+	var result map[string]map[string]int64
 	if err := json.Unmarshal(data, &result); err != nil {
 		t.Fatal(err)
 	}
 	return result
 }
 
+func TestMarksTracksRepositoryFreshnessIndependentlyInOneBucket(t *testing.T) {
+	root := t.TempDir()
+	identity := prepareContractIdentity(1000)
+	engine := identity.index.Hash
+	const bucket = "fixture-west"
+	const failedKey = "v1/forge.example/team/project/repositories/123456789"
+	const successfulKey = "v1/forge.example/team/other/repositories/123456790"
+	marksInstalledBase(t, root, identity, lifecycleRepo, lifecycleGeneration, bucket, objectTestRepositoryID)
+	marksInstalledBase(t, root, identity, "forge.example/team/other", lifecycleGeneration, bucket, objectTestRepositoryID+1)
+	failedMark := filepath.Join(root, engine, lifecycleRepo, "bases", lifecycleGeneration, "withdrawn")
+	lifecycleWrite(t, failedMark, "")
+	clockPath := filepath.Join(root, engine, "marks-read")
+	lifecycleWrite(t, clockPath, `{"v1/forge.example/team/project/repositories/123456789":{"fixture-west":1234},"v1/forge.example/team/other/repositories/123456790":{"fixture-west":5678}}`)
+	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/storage/v1/b/fixture-west/o/" + failedKey + "/engines/" + engine + "/index.json":
+			storageTestHTTPError(w, http.StatusForbidden, "one repository is unavailable")
+		case "/storage/v1/b/fixture-west/o/" + successfulKey + "/engines/" + engine + "/index.json":
+			writeMarksIndex(w, engine, lifecycleGeneration)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	c := Consumer{Root: root, Objects: Store{Client: client}}
+	before := time.Now().UnixMilli()
+	runErr := c.Marks(t.Context())
+	clock, err := readJSONFile[map[string]map[string]int64](clockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := clock[failedKey][bucket]; got != 1234 {
+		t.Errorf("failed repository clock = %d, want unchanged 1234", got)
+	}
+	if got := clock[successfulKey][bucket]; got <= 5678 || got < before || got > time.Now().UnixMilli() {
+		t.Errorf("successful repository clock = %d, want a new Unix millisecond timestamp", got)
+	}
+	if runErr != nil {
+		t.Errorf("marks returned %v", runErr)
+	}
+	lifecycleExists(t, failedMark, true)
+	lifecycleExists(t, filepath.Join(root, engine, "forge.example/team/other", "bases", lifecycleGeneration, "withdrawn"), true)
+}
+
+func TestMarksIgnoresLegacyBucketClock(t *testing.T) {
+	root := t.TempDir()
+	identity := prepareContractIdentity(1000)
+	engine := identity.index.Hash
+	const bucket = "fixture-west"
+	const repoKey = "v1/forge.example/team/project/repositories/123456789"
+	marksInstalledBase(t, root, identity, lifecycleRepo, lifecycleGeneration, bucket, objectTestRepositoryID)
+	clockPath := filepath.Join(root, engine, "marks-read")
+	lifecycleWrite(t, clockPath, `{"fixture-west":9223372036854775807}`)
+	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/storage/v1/b/fixture-west/o/"+repoKey+"/engines/"+engine+"/index.json" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		writeMarksIndex(w, engine, lifecycleOtherGeneration)
+	})
+	c := Consumer{Root: root, Objects: Store{Client: client}}
+	before := time.Now().UnixMilli()
+	if err := c.Marks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clock, err := readJSONFile[map[string]map[string]int64](clockPath)
+	if err != nil {
+		t.Fatalf("cannot read repository clocks after an index read: %v", err)
+	}
+	if got := clock[repoKey][bucket]; got < before || got > time.Now().UnixMilli() {
+		t.Fatalf("repository clock = %d, want a recent observation", got)
+	}
+}
+
+func TestMarksMaterializesWithdrawalForListedRepositoryWithoutBases(t *testing.T) {
+	root := t.TempDir()
+	engine := prepareContractIdentity(1000).index.Hash
+	engineDir := filepath.Join(root, engine)
+	if err := os.Mkdir(engineDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
+	repoDir := filepath.Join(engineDir, lifecycleRepo)
+	lifecycleExists(t, repoDir, false)
+	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/storage/v1/b/fixture-west/o/v1/sources.json":
+			w.Header().Set("X-Goog-Generation", "42")
+			_, _ = w.Write([]byte(`{"revision":1,"sources":[{"repo":"forge.example/team/project","repositoryId":123456789,"defaultBranch":"main"}]}`))
+		case "/storage/v1/b/fixture-west/o/v1/forge.example/team/project/repositories/123456789/engines/" + engine + "/index.json":
+			writeMarksIndex(w, engine, lifecycleGeneration)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	c := Consumer{Root: root, Objects: Store{Client: client}, Buckets: BucketPair{"west": "fixture-west"}}
+	if err := c.Marks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, filepath.Join(repoDir, "withdrawn", lifecycleGeneration), true)
+	lifecycleExists(t, filepath.Join(repoDir, "bases"), false)
+}
+
+func TestMarksUsesVerifiedInstalledIdentityDuringSourceListOutage(t *testing.T) {
+	root := t.TempDir()
+	engine := prepareContractIdentity(1000)
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
+	const bucket = "fixture-west"
+	base := filepath.Join(root, engine.index.Hash, lifecycleRepo, "bases", lifecycleGeneration)
+	marksInstalledBase(t, root, engine, lifecycleRepo, lifecycleGeneration, bucket, objectTestRepositoryID)
+	legacy := filepath.Join(root, engine.index.Hash, lifecycleRepo, "bases", lifecycleOtherGeneration)
+	marksInstalledBase(t, root, engine, lifecycleRepo, lifecycleOtherGeneration, bucket, 0)
+	lifecycleWrite(t, filepath.Join(base, "selection.json"), `{"repositoryId":123456790}`)
+	var verifiedReads atomic.Int32
+	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/storage/v1/b/fixture-west/o/v1/sources.json":
+			storageTestHTTPError(w, http.StatusForbidden, "source list unavailable")
+		case "/storage/v1/b/fixture-west/o/v1/forge.example/team/project/repositories/123456789/engines/" + engine.index.Hash + "/index.json":
+			verifiedReads.Add(1)
+			writeMarksIndex(w, engine.index.Hash, lifecycleGeneration)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	c := Consumer{Root: root, Objects: Store{Client: client}, Buckets: BucketPair{"west": bucket}}
+	if err := c.Marks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if verifiedReads.Load() == 0 {
+		t.Fatal("marks never read the index for the repository ID in the installed manifest")
+	}
+	lifecycleExists(t, filepath.Join(base, "withdrawn"), true)
+	lifecycleExists(t, filepath.Join(legacy, "withdrawn"), false)
+}
+
+func TestMarksDoesNotRelabelOldInstalledBaseFromCurrentList(t *testing.T) {
+	root := t.TempDir()
+	engine := prepareContractIdentity(1000)
+	t.Setenv("CODEGRAPH_BASES_IMAGE_LIST", filepath.Join(t.TempDir(), "absent.json"))
+	const bucket = "fixture-west"
+	base := filepath.Join(root, engine.index.Hash, lifecycleRepo, "bases", lifecycleGeneration)
+	marksInstalledBase(t, root, engine, lifecycleRepo, lifecycleGeneration, bucket, objectTestRepositoryID)
+	var currentReads atomic.Int32
+	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/storage/v1/b/fixture-west/o/v1/sources.json":
+			w.Header().Set("X-Goog-Generation", "42")
+			_, _ = w.Write([]byte(`{"revision":8,"sources":[{"repo":"forge.example/team/project","repositoryId":123456790,"defaultBranch":"main"}]}`))
+		case "/storage/v1/b/fixture-west/o/v1/forge.example/team/project/repositories/123456790/engines/" + engine.index.Hash + "/index.json":
+			currentReads.Add(1)
+			writeMarksIndex(w, engine.index.Hash, lifecycleGeneration)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	c := Consumer{Root: root, Objects: Store{Client: client}, Buckets: BucketPair{"west": bucket}}
+	if err := c.Marks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if currentReads.Load() == 0 {
+		t.Fatal("marks never read the current repository ID from the verified source list")
+	}
+	lifecycleExists(t, filepath.Join(base, "withdrawn"), false)
+	lifecycleExists(t, filepath.Join(root, engine.index.Hash, lifecycleRepo, "withdrawn", lifecycleGeneration), false)
+}
+
+func marksInstalledBase(t *testing.T, root string, engine prepareContractEngine, repo, generation, bucket string, id int64) {
+	t.Helper()
+	dir := filepath.Join(root, engine.index.Hash, repo, "bases", generation)
+	lifecycleWrite(t, filepath.Join(dir, "source-bucket"), bucket+"\n")
+	lifecycleWrite(t, filepath.Join(dir, "lease"), "")
+	lifecycleWrite(t, filepath.Join(dir, "manifest.json"), fmt.Sprintf(
+		`{"repo":%q,"repositoryId":%d,"generation":%q,"commit":%q,"tree":%q,"engine":%s}`,
+		repo, id, generation, objectTestCommit, objectTestTree, engine.manifest))
+	if err := os.WriteFile(filepath.Join(dir, "codegraph.db"), []byte("sealed graph fixture"), 0400); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMarksUsesEachGenerationsSupplyingBucket(t *testing.T) {
 	root := t.TempDir()
-	engine := strings.Repeat("a", 64)
+	identity := prepareContractIdentity(1000)
+	engine := identity.index.Hash
 	primary := filepath.Join(root, engine, lifecycleRepo, "bases", lifecycleGeneration)
 	fallback := filepath.Join(root, engine, lifecycleRepo, "bases", lifecycleOtherGeneration)
-	lifecycleWrite(t, filepath.Join(primary, "source-bucket"), "fixture-west\n")
-	lifecycleWrite(t, filepath.Join(fallback, "source-bucket"), "fixture-central")
+	marksInstalledBase(t, root, identity, lifecycleRepo, lifecycleGeneration, "fixture-west", objectTestRepositoryID)
+	marksInstalledBase(t, root, identity, lifecycleRepo, lifecycleOtherGeneration, "fixture-central", objectTestRepositoryID)
 	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/o/v1/forge.example/team/project/engines/"+engine+"/index.json") || r.Method != http.MethodGet {
+		if !strings.HasSuffix(r.URL.Path, "/o/v1/forge.example/team/project/repositories/123456789/engines/"+engine+"/index.json") || r.Method != http.MethodGet {
 			t.Errorf("unexpected index request %s %s", r.Method, r.URL.Path)
 			http.Error(w, "unexpected index", http.StatusBadRequest)
 			return
@@ -79,7 +264,7 @@ func TestMarksUsesEachGenerationsSupplyingBucket(t *testing.T) {
 	}
 	lifecycleExists(t, filepath.Join(primary, "withdrawn"), false)
 	lifecycleExists(t, filepath.Join(fallback, "withdrawn"), false)
-	clock := marksClock(t, root, engine)
+	clock := marksClock(t, root, engine)["v1/forge.example/team/project/repositories/123456789"]
 	for _, bucket := range []string{"fixture-west", "fixture-central"} {
 		if clock[bucket] < before || clock[bucket] > time.Now().UnixMilli() {
 			t.Errorf("%s clock = %d, want a recent Unix millisecond timestamp", bucket, clock[bucket])
@@ -99,27 +284,28 @@ func TestMarksUsesEachGenerationsSupplyingBucket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lease.Close()
-	if err := c.applyMarks(context.Background(), engine, lifecycleRepo); err != nil {
+	if err := c.applyMarks(context.Background(), engine, lifecycleRepo, objectTestRepositoryID); err != nil {
 		t.Fatal(err)
 	}
 	lifecycleExists(t, filepath.Join(primary, "withdrawn"), false)
 	lifecycleExists(t, filepath.Join(fallback, "withdrawn"), true)
-	if after := marksClock(t, root, engine); after["fixture-west"] != clock["fixture-west"] || after["fixture-central"] != clock["fixture-central"] {
-		t.Fatalf("single-repo read advanced the engine clock from %v to %v", clock, after)
+	if after := marksClock(t, root, engine)["v1/forge.example/team/project/repositories/123456789"]; after["fixture-west"] != clock["fixture-west"] || after["fixture-central"] != clock["fixture-central"] {
+		t.Fatalf("selection read advanced the repository clock from %v to %v", clock, after)
 	}
 }
 
 func TestMarksAdvancesClockDespiteMissingNonsupplyingIndexes(t *testing.T) {
 	root := t.TempDir()
-	engine := strings.Repeat("a", 64)
+	identity := prepareContractIdentity(1000)
+	engine := identity.index.Hash
 	const otherRepo = "forge.example/team/other"
-	lifecycleWrite(t, filepath.Join(root, engine, lifecycleRepo, "bases", lifecycleGeneration, "source-bucket"), "fixture-west\n")
-	lifecycleWrite(t, filepath.Join(root, engine, otherRepo, "bases", lifecycleGeneration, "source-bucket"), "fixture-central\n")
-	lifecycleWrite(t, filepath.Join(root, engine, "marks-read"), `{"fixture-west":1234,"fixture-central":5678}`)
+	marksInstalledBase(t, root, identity, lifecycleRepo, lifecycleGeneration, "fixture-west", objectTestRepositoryID)
+	marksInstalledBase(t, root, identity, otherRepo, lifecycleGeneration, "fixture-central", objectTestRepositoryID+1)
+	lifecycleWrite(t, filepath.Join(root, engine, "marks-read"), `{"v1/forge.example/team/project/repositories/123456789":{"fixture-west":1234},"v1/forge.example/team/other/repositories/123456790":{"fixture-central":5678}}`)
 
 	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/b/fixture-west/o/v1/"+lifecycleRepo+"/") ||
-			strings.Contains(r.URL.Path, "/b/fixture-central/o/v1/"+otherRepo+"/") {
+		if strings.HasSuffix(r.URL.Path, "/b/fixture-west/o/v1/forge.example/team/project/repositories/123456789/engines/"+engine+"/index.json") ||
+			strings.HasSuffix(r.URL.Path, "/b/fixture-central/o/v1/forge.example/team/other/repositories/123456790/engines/"+engine+"/index.json") {
 			writeMarksIndex(w, engine, lifecycleOtherGeneration)
 			return
 		}
@@ -132,29 +318,35 @@ func TestMarksAdvancesClockDespiteMissingNonsupplyingIndexes(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock := marksClock(t, root, engine)
-	for _, bucket := range buckets {
-		if clock[bucket] < before || clock[bucket] > time.Now().UnixMilli() {
-			t.Errorf("%s clock = %d, want a recent Unix millisecond timestamp", bucket, clock[bucket])
+	for key, bucket := range map[string]string{
+		"v1/forge.example/team/project/repositories/123456789": "fixture-west",
+		"v1/forge.example/team/other/repositories/123456790":   "fixture-central",
+	} {
+		if got := clock[key][bucket]; got < before || got > time.Now().UnixMilli() {
+			t.Errorf("%s %s clock = %d, want a recent Unix millisecond timestamp", key, bucket, got)
+		}
+		if len(clock[key]) != 1 {
+			t.Errorf("%s recorded a clock for a nonsupplying index: %v", key, clock[key])
 		}
 	}
 }
 
 func TestMarksReadsLaterSupplierBeforeOptionalIndexTimeout(t *testing.T) {
 	root := t.TempDir()
-	engine := strings.Repeat("a", 64)
+	identity := prepareContractIdentity(1000)
+	engine := identity.index.Hash
 	const laterRepo = "forge.example/team/zz-later"
-	for _, repo := range []string{lifecycleRepo, laterRepo} {
-		lifecycleWrite(t, filepath.Join(root, engine, repo, "bases", lifecycleGeneration, "source-bucket"), "fixture-west")
-	}
+	marksInstalledBase(t, root, identity, lifecycleRepo, lifecycleGeneration, "fixture-west", objectTestRepositoryID)
+	marksInstalledBase(t, root, identity, laterRepo, lifecycleGeneration, "fixture-west", objectTestRepositoryID+1)
 	var optionalStarted atomic.Bool
 	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.Contains(r.URL.Path, "/b/fixture-east/o/v1/"+lifecycleRepo+"/"):
+		case strings.HasSuffix(r.URL.Path, "/b/fixture-east/o/v1/forge.example/team/project/repositories/123456789/engines/"+engine+"/index.json"):
 			optionalStarted.Store(true)
 			<-r.Context().Done()
-		case strings.Contains(r.URL.Path, "/b/fixture-west/o/v1/"+laterRepo+"/"):
+		case strings.HasSuffix(r.URL.Path, "/b/fixture-west/o/v1/forge.example/team/zz-later/repositories/123456790/engines/"+engine+"/index.json"):
 			writeMarksIndex(w, engine, lifecycleGeneration)
-		case strings.Contains(r.URL.Path, "/b/fixture-west/o/v1/"+lifecycleRepo+"/"):
+		case strings.HasSuffix(r.URL.Path, "/b/fixture-west/o/v1/forge.example/team/project/repositories/123456789/engines/"+engine+"/index.json"):
 			writeMarksIndex(w, engine, lifecycleOtherGeneration)
 		default:
 			http.NotFound(w, r)
@@ -175,15 +367,16 @@ func TestMarksReadsLaterSupplierBeforeOptionalIndexTimeout(t *testing.T) {
 
 func TestMarksAppliesReachableWithdrawalWhileOtherSuppliersTimeOut(t *testing.T) {
 	root := t.TempDir()
-	engine := strings.Repeat("a", 64)
+	identity := prepareContractIdentity(1000)
+	engine := identity.index.Hash
 	const reachable = "forge.example/team/zz-reachable"
-	for _, repo := range []string{"forge.example/team/a", "forge.example/team/b", "forge.example/team/c", reachable} {
-		lifecycleWrite(t, filepath.Join(root, engine, repo, "bases", lifecycleGeneration, "source-bucket"), "fixture-west")
+	for i, repo := range []string{"forge.example/team/a", "forge.example/team/b", "forge.example/team/c", reachable} {
+		marksInstalledBase(t, root, identity, repo, lifecycleGeneration, "fixture-west", objectTestRepositoryID+int64(i))
 	}
-	lifecycleWrite(t, filepath.Join(root, engine, "marks-read"), `{"fixture-west":1234}`)
+	lifecycleWrite(t, filepath.Join(root, engine, "marks-read"), `{"v1/forge.example/team/a/repositories/123456789":{"fixture-west":1234},"v1/forge.example/team/zz-reachable/repositories/123456792":{"fixture-west":5678}}`)
 	var unreachableAttempts atomic.Int32
 	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/o/v1/"+reachable+"/") {
+		if strings.HasSuffix(r.URL.Path, "/o/v1/forge.example/team/zz-reachable/repositories/123456792/engines/"+engine+"/index.json") {
 			writeMarksIndex(w, engine, lifecycleGeneration)
 			return
 		}
@@ -191,6 +384,7 @@ func TestMarksAppliesReachableWithdrawalWhileOtherSuppliersTimeOut(t *testing.T)
 		<-r.Context().Done()
 	})
 	c := Consumer{Root: root, Objects: Store{Client: client}}
+	before := time.Now().UnixMilli()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	if err := c.Marks(ctx); err != nil {
@@ -200,26 +394,32 @@ func TestMarksAppliesReachableWithdrawalWhileOtherSuppliersTimeOut(t *testing.T)
 	if got := unreachableAttempts.Load(); got != 3 {
 		t.Errorf("attempted %d unreachable supplying reads, want three", got)
 	}
-	if clock := marksClock(t, root, engine); clock["fixture-west"] != 1234 {
-		t.Errorf("failed supplying reads changed the shared bucket clock to %v", clock)
+	clock := marksClock(t, root, engine)
+	if got := clock["v1/forge.example/team/a/repositories/123456789"]["fixture-west"]; got != 1234 {
+		t.Errorf("timed-out repository clock = %d, want unchanged 1234", got)
+	}
+	if got := clock["v1/forge.example/team/zz-reachable/repositories/123456792"]["fixture-west"]; got < before || got > time.Now().UnixMilli() {
+		t.Errorf("reachable repository clock = %d, want a recent observation", got)
 	}
 }
 
 func TestMarksLogsEachFailedReadAndPreservesMarksAndClock(t *testing.T) {
 	root := t.TempDir()
-	engine := strings.Repeat("a", 64)
+	identity := prepareContractIdentity(1000)
+	engine := identity.index.Hash
 	otherRepo := "forge.example/team/other"
 	thirdRepo := "forge.example/team/third"
 	base := filepath.Join(root, engine, lifecycleRepo, "bases", lifecycleGeneration)
 	other := filepath.Join(root, engine, otherRepo, "bases", lifecycleGeneration)
 	third := filepath.Join(root, engine, thirdRepo, "bases", lifecycleGeneration)
-	for _, dir := range []string{base, other, third} {
-		lifecycleWrite(t, filepath.Join(dir, "source-bucket"), "fixture-west\n")
+	for i, repo := range []string{lifecycleRepo, otherRepo, thirdRepo} {
+		marksInstalledBase(t, root, identity, repo, lifecycleGeneration, "fixture-west", objectTestRepositoryID+int64(i))
 	}
+	marksInstalledBase(t, root, identity, "forge.example/team/malformed", lifecycleGeneration, "fixture-west", 0)
 	lifecycleWrite(t, filepath.Join(other, "withdrawn"), "")
-	lifecycleWrite(t, filepath.Join(root, engine, "marks-read"), `{"fixture-west":1234,"fixture-central":5678}`)
+	lifecycleWrite(t, filepath.Join(root, engine, "marks-read"), `{"v1/forge.example/team/other/repositories/123456790":{"fixture-west":1234},"v1/forge.example/team/third/repositories/123456791":{"fixture-west":5678}}`)
 	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/team/project/") {
+		if strings.HasSuffix(r.URL.Path, "/o/v1/forge.example/team/project/repositories/123456789/engines/"+engine+"/index.json") {
 			writeMarksIndex(w, engine, lifecycleGeneration)
 			return
 		}
@@ -227,14 +427,23 @@ func TestMarksLogsEachFailedReadAndPreservesMarksAndClock(t *testing.T) {
 	})
 	var log bytes.Buffer
 	c := Consumer{Root: root, Objects: Store{Client: client}, Log: &log}
+	before := time.Now().UnixMilli()
 	if err := c.Marks(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	lifecycleExists(t, filepath.Join(base, "withdrawn"), true)
 	lifecycleExists(t, filepath.Join(other, "withdrawn"), true)
 	lifecycleExists(t, filepath.Join(third, "withdrawn"), false)
-	if clock := marksClock(t, root, engine); clock["fixture-west"] != 1234 || clock["fixture-central"] != 5678 {
-		t.Fatalf("failed index reads changed the stored clock to %v", clock)
+	clock := marksClock(t, root, engine)
+	if clock["v1/forge.example/team/other/repositories/123456790"]["fixture-west"] != 1234 ||
+		clock["v1/forge.example/team/third/repositories/123456791"]["fixture-west"] != 5678 {
+		t.Errorf("failed index reads changed their repository clocks: %v", clock)
+	}
+	if got := clock["v1/forge.example/team/project/repositories/123456789"]["fixture-west"]; got < before || got > time.Now().UnixMilli() {
+		t.Errorf("successful repository clock = %d, want a recent observation despite unreadable metadata and indexes", got)
+	}
+	if len(clock) != 3 {
+		t.Errorf("expected observations for just the three verified repositories, got %v", clock)
 	}
 	for _, repo := range []string{otherRepo, thirdRepo} {
 		if !strings.Contains(log.String(), repo) || !strings.Contains(log.String(), "fixture-west") || !strings.Contains(log.String(), "index outage") {
@@ -253,18 +462,23 @@ func TestMarksLogsEachFailedReadAndPreservesMarksAndClock(t *testing.T) {
 
 func TestMarksPersistsWithdrawalAfterTheBaseIsGone(t *testing.T) {
 	root := t.TempDir()
-	engine := strings.Repeat("a", 64)
+	identity := prepareContractIdentity(1000)
+	engine := identity.index.Hash
 	repoDir := filepath.Join(root, engine, lifecycleRepo)
 	base := filepath.Join(repoDir, "bases", lifecycleGeneration)
-	lifecycleWrite(t, filepath.Join(base, "source-bucket"), "example-west\n")
+	marksInstalledBase(t, root, identity, lifecycleRepo, lifecycleGeneration, "example-west", objectTestRepositoryID)
 	var next atomic.Value
 	next.Store(lifecycleGeneration)
 	client := marksFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.URL.Path, "/b/example-west/") {
+		switch r.URL.Path {
+		case "/storage/v1/b/example-west/o/v1/sources.json":
+			w.Header().Set("X-Goog-Generation", "42")
+			_, _ = w.Write([]byte(`{"revision":1,"sources":[{"repo":"forge.example/team/project","repositoryId":123456789,"defaultBranch":"main"}]}`))
+		case "/storage/v1/b/example-west/o/v1/forge.example/team/project/repositories/123456789/engines/" + engine + "/index.json":
+			writeMarksIndex(w, engine, next.Load().(string))
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		writeMarksIndex(w, engine, next.Load().(string))
 	})
 	c := Consumer{Root: root, Objects: Store{Client: client}, Buckets: BucketPair{"west": "example-west", "east": "example-east"}}
 	if err := c.Marks(t.Context()); err != nil {

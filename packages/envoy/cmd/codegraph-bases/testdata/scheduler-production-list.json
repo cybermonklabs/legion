@@ -1,0 +1,12 @@
+{
+  "revision": 3,
+  "sources": [
+    {
+      "repo": "github.com/example/widget",
+      "repositoryId": 123456789,
+      "defaultBranch": "main",
+      "test": false,
+      "enabled": true
+    }
+  ]
+}

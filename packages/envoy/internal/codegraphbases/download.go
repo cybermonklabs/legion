@@ -16,12 +16,15 @@ import (
 )
 
 // ReadManifest checks the manifest's bytes and identity against the named index entry.
-func (s Store) ReadManifest(ctx context.Context, bucket, repo, engineHash string, entry Entry) (Manifest, error) {
-	return s.readObjectManifest(ctx, bucket, repo, engineHash, entry, io.Discard)
+func (s Store) ReadManifest(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string, entry Entry) (Manifest, error) {
+	return s.readObjectManifest(ctx, bucket, repo, repositoryID, engineHash, entry, io.Discard)
 }
 
-func (s Store) readObjectManifest(ctx context.Context, bucket, repo, engineHash string, entry Entry, dst io.Writer) (_ Manifest, err error) {
-	prefix, err := GenerationPrefix(repo, engineHash, entry.Generation)
+func (s Store) readObjectManifest(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string, entry Entry, dst io.Writer) (_ Manifest, err error) {
+	if entry.RepositoryID != repositoryID {
+		return Manifest{}, fmt.Errorf("%w: manifest belongs to repository ID %d, expected %d", ErrObjectIntegrity, entry.RepositoryID, repositoryID)
+	}
+	prefix, err := GenerationPrefix(repo, repositoryID, engineHash, entry.Generation)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -71,8 +74,8 @@ func decodeObjectManifest(r io.Reader) (Manifest, error) {
 
 // Download verifies a generation into an existing reserved directory. The caller owns the
 // directory, including cleanup on failure and renaming it into the base store on success.
-func (s Store) Download(ctx context.Context, bucket, repo, engineHash string, entry Entry, stagingDir string) (int64, error) {
-	prefix, err := GenerationPrefix(repo, engineHash, entry.Generation)
+func (s Store) Download(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string, entry Entry, stagingDir string) (int64, error) {
+	prefix, err := GenerationPrefix(repo, repositoryID, engineHash, entry.Generation)
 	if err != nil {
 		return 0, err
 	}
@@ -83,7 +86,7 @@ func (s Store) Download(ctx context.Context, bucket, repo, engineHash string, en
 		return 0, err
 	}
 	if err := createSyncedBaseFile(stagingDir, "manifest.json", 0600, func(dst io.Writer) error {
-		_, err := s.readObjectManifest(ctx, bucket, repo, engineHash, entry, dst)
+		_, err := s.readObjectManifest(ctx, bucket, repo, repositoryID, engineHash, entry, dst)
 		return err
 	}); err != nil {
 		return 0, err

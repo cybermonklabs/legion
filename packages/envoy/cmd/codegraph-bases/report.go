@@ -136,20 +136,20 @@ func lagInBucket(ctx context.Context, store codegraphbases.Store, client *lag.Cl
 	if err != nil {
 		return codegraphbases.Entry{}, 0, err
 	}
-	var branch string
+	var selected codegraphbases.Source
 	for _, source := range list.Sources {
 		if source.Repo == repo {
-			branch = source.DefaultBranch
+			selected = source
 			break
 		}
 	}
-	if branch == "" {
+	if selected.Repo == "" {
 		return codegraphbases.Entry{}, 0, fmt.Errorf("%s has no default branch in the source list", repo)
 	}
-	entry, err := store.NewestUsable(ctx, bucket, repo, engine)
+	entry, err := store.NewestUsable(ctx, bucket, repo, selected.RepositoryID, engine)
 	if err != nil {
 		return codegraphbases.Entry{}, 0, err
 	}
-	behind, err := client.Behind(ctx, repo, branch, entry.Commit, now)
+	behind, err := client.Behind(ctx, repo, selected.DefaultBranch, entry.Commit, now)
 	return entry, behind, err
 }

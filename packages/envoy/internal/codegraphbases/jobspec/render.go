@@ -45,9 +45,9 @@ const (
 	containerName   = "builder"
 )
 
-// Options selects the Job's identity, placement, and builder input. Set Name for
-// scheduler adoption or GenerateName for a session submission. The request
-// supplies the builder's input, while Kubernetes supplies the actual Job name.
+// Options selects the Job's identity, placement, disk profile, and builder input.
+// Set Name for scheduler adoption or GenerateName for a session submission.
+// The request supplies the builder's input, while Kubernetes supplies the actual Job name.
 type Options struct {
 	Kind              Kind
 	Name              string
@@ -63,6 +63,7 @@ type Options struct {
 	Chain             string
 	Attempt           int
 	Request           json.RawMessage
+	DiskProfile       DiskProfile
 	Fault             string
 	Measurements      bool
 	BrokerEgressLabel string
@@ -78,6 +79,25 @@ func Render(opts Options) (*batchv1.Job, error) {
 	}
 	deadline, class, err := placement(opts)
 	if err != nil {
+		return nil, err
+	}
+
+	var request struct {
+		Attempt      int   `json:"attempt"`
+		RepositoryID int64 `json:"repositoryId"`
+		Engine       struct {
+			Hash string `json:"hash"`
+		} `json:"engine"`
+		Test       map[string]string `json:"testBuckets"`
+		Production map[string]string `json:"productionBuckets"`
+	}
+	if err := json.Unmarshal(opts.Request, &request); err != nil {
+		return nil, fmt.Errorf("read builder request: %w", err)
+	}
+	if request.Attempt != opts.Attempt {
+		return nil, fmt.Errorf("builder request attempt %d does not match Job attempt %d", request.Attempt, opts.Attempt)
+	}
+	if err := opts.DiskProfile.validate(opts.Kind, class, request.RepositoryID, request.Engine.Hash); err != nil {
 		return nil, err
 	}
 
@@ -111,31 +131,24 @@ func Render(opts Options) (*batchv1.Job, error) {
 		labels[opts.BrokerEgressLabel] = "true"
 	}
 
-	resources := corev1.ResourceList{
+	requests := corev1.ResourceList{
 		corev1.ResourceCPU:              resource.MustParse("4"),
 		corev1.ResourceMemory:           resource.MustParse("16Gi"),
-		corev1.ResourceEphemeralStorage: resource.MustParse("40Gi"),
+		corev1.ResourceEphemeralStorage: *resource.NewQuantity(opts.DiskProfile.RequestBytes, resource.DecimalSI),
 	}
+	limits := requests.DeepCopy()
+	limits[corev1.ResourceEphemeralStorage] = *resource.NewQuantity(opts.DiskProfile.LimitBytes, resource.DecimalSI)
 	args := []string{"build", string(opts.Kind), "--request", strings.ReplaceAll(string(opts.Request), "$", "$$")}
-	var request struct {
-		Attempt    int               `json:"attempt"`
-		Test       map[string]string `json:"testBuckets"`
-		Production map[string]string `json:"productionBuckets"`
-	}
-	if err := json.Unmarshal(opts.Request, &request); err != nil {
-		return nil, fmt.Errorf("read builder request: %w", err)
-	}
-	if request.Attempt != opts.Attempt {
-		return nil, fmt.Errorf("builder request attempt %d does not match Job attempt %d", request.Attempt, opts.Attempt)
-	}
 	args = appendBucketArgs(args, "--test-buckets", request.Test)
 	args = appendBucketArgs(args, "--production-buckets", request.Production)
+	args = append(args, "--required-disk-bytes="+strconv.FormatInt(opts.DiskProfile.RequiredBytes, 10))
 	if opts.Measurements {
 		args = append(args, "--measurements")
 	}
 	env := []corev1.EnvVar{
 		podFieldEnv("POD_NAMESPACE", "metadata.namespace"),
 		podFieldEnv("POD_SERVICE_ACCOUNT", "spec.serviceAccountName"),
+		podFieldEnv("POD_UID", "metadata.uid"),
 		podFieldEnv("POD_JOB_NAME", "metadata.labels['batch.kubernetes.io/job-name']"),
 	}
 	if opts.Fault != "" {
@@ -191,8 +204,8 @@ func Render(opts Options) (*batchv1.Job, error) {
 						Args:  args,
 						Env:   env,
 						Resources: corev1.ResourceRequirements{
-							Requests: resources,
-							Limits:   resources.DeepCopy(),
+							Requests: requests,
+							Limits:   limits,
 						},
 					}},
 				},
@@ -248,11 +261,8 @@ func placement(opts Options) (int64, string, error) {
 		deadline = 14400
 		class = opts.OnDemandClass
 	case FetchProbe:
-		if opts.ComputeClass != "" {
-			if opts.ComputeClass != opts.SpotClass && opts.ComputeClass != opts.OnDemandClass {
-				return 0, "", fmt.Errorf("fetch-probe compute class must match a configured builder class")
-			}
-			class = opts.ComputeClass
+		if opts.ComputeClass != "" && opts.ComputeClass != opts.SpotClass {
+			return 0, "", fmt.Errorf("fetch-probe compute class must match the configured spot class %q", opts.SpotClass)
 		}
 	default:
 		return 0, "", fmt.Errorf("unknown builder kind %q", opts.Kind)

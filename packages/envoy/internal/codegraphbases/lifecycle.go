@@ -84,7 +84,7 @@ func (c Consumer) gcStore(ctx context.Context, engineHash string) error {
 			failures = append(failures, err)
 			break
 		}
-		err = c.gcRepoLocked(ctx, engineHash, repo)
+		err = c.gcRepoLocked(ctx, engineHash, repo, lock)
 		lock.Close()
 		if err != nil {
 			failures = append(failures, fmt.Errorf("gc %s: %w", repo, err))
@@ -181,7 +181,7 @@ func storeDirectory(dir string) (bool, error) {
 	return err == nil && info.IsDir(), err
 }
 
-func (c Consumer) gcRepoLocked(ctx context.Context, engineHash, repo string) error {
+func (c Consumer) gcRepoLocked(ctx context.Context, engineHash, repo string, lock *os.File) error {
 	engines, err := c.storeEngines()
 	if err != nil {
 		return err
@@ -198,7 +198,11 @@ func (c Consumer) gcRepoLocked(ctx context.Context, engineHash, repo string) err
 			if engine == engineHash {
 				err = errors.Join(err, collectGenerations(bases, detachedGenerations))
 				cmd := c.command(ctx, "base", "gc", "--repo", repo)
-				cmd.Env = append(cmd.Environ(), "CODEGRAPH_SHARED_DIR="+filepath.Join(c.Root, engine), "CODEGRAPH_SHARED_CONFIG="+filepath.Join(c.Root, "shared.json"))
+				cmd.ExtraFiles = []*os.File{lock}
+				cmd.Env = append(cmd.Environ(),
+					"CODEGRAPH_SHARED_DIR="+filepath.Join(c.Root, engine),
+					"CODEGRAPH_SHARED_CONFIG="+filepath.Join(c.Root, "shared.json"),
+					"CODEGRAPH_FETCH_LOCK_FD=3")
 				if output, cmdErr := cmd.CombinedOutput(); cmdErr != nil {
 					err = errors.Join(err, fmt.Errorf("codegraph base gc: %w: %s", cmdErr, output))
 				}
