@@ -540,3 +540,96 @@ func TestTheBackstopTakesAnAccountItDidNotReachFirstAtTheNextTurn(t *testing.T) 
 		})
 	}
 }
+
+// The backstop keeps when it last took an answer of each account where a pull request headed at
+// the answer's commit ends the answer. A turn takes zeta's one answer. An hour later thirty other
+// accounts' answers sort before it, and each of their reads finds a pull request headed at the
+// commit and stores it, which ends the answer the turn took and stores a short hold in its place;
+// the turn ends at its thirtieth stored read, before zeta's. Those accounts were taken since zeta
+// was, so zeta comes first at the next turn. With 29 such accounts, the first of those turns
+// reaches zeta (INFRA-3663).
+func TestTheBackstopKeepsWhenItTookAnAccountWhoseAnswerAHeadEnded(t *testing.T) {
+	t.Parallel()
+	const turnBound = 30
+	const turns = 3
+	const gadget = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d"
+	for _, row := range []struct {
+		headed, reachedBy int
+	}{{30, 2}, {29, 1}} {
+		t.Run(fmt.Sprintf("%d accounts with a pull request at the commit", row.headed), func(t *testing.T) {
+			t.Parallel()
+			var headed []string
+			for index := range row.headed {
+				headed = append(headed, fmt.Sprintf("h%02d/widgets", index))
+			}
+			rig := newHeldRigInstalling(t, "BKHD", true, append(headed, "zeta/gadgets")...)
+			pool, ctx := rig.database.Pool, t.Context()
+			hold := func(repo, sha string) {
+				t.Helper()
+				if err := delivery.RecordCommitPullAnswered(ctx, pool, repo, sha, delivery.CommitPullHeldForGood, rig.stamps.Now(), false); err != nil {
+					t.Fatal(err)
+				}
+				execHeld(t, rig.database, "record a result at the answer's commit", `
+					insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor, created_at)
+					select issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, $2, verdict, actor, now() - interval '29 hours'
+					from check_results where commit_sha = $1 limit 1
+				`, headCommit, sha)
+			}
+			nextHour := func() {
+				t.Helper()
+				execHeld(t, rig.database, "date zeta's answer two days ago", `update commit_pull_reads set answered_at = now() - interval '47 hours' where repo = 'zeta/gadgets'`)
+				execHeld(t, rig.database, "end the backstop's hour", `update commit_pull_answer_rereads set released_at = released_at - interval '1 hour'`)
+				rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
+			}
+			hold("zeta/gadgets", gadget)
+			nextHour()
+			rig.served.rereadStoredAnswers(ctx, delivery.CommitPullRereadsPerHour)
+			if asked := rig.standIn.fake.asks("zeta/gadgets"); asked != 1 {
+				t.Fatalf("the turn before the other accounts' answers asked GitHub about zeta's answer %d times, want 1", asked)
+			}
+			nextHour()
+			for index, repo := range headed {
+				for answer := range turns {
+					hold(repo, fmt.Sprintf("%040x", 0xd00000+index*turns+answer))
+				}
+			}
+			execHeld(t, rig.database, "date the other accounts' answers two days ago", `update commit_pull_reads set answered_at = now() - interval '48 hours' where repo <> 'zeta/gadgets'`)
+			var mu sync.Mutex
+			pulls := 0
+			rig.standIn.fake.answers(func(repo, sha string) string {
+				if repo == "zeta/gadgets" {
+					return `[]`
+				}
+				mu.Lock()
+				pulls++
+				number := 100 + pulls
+				mu.Unlock()
+				return openPullAt(number, rig.issue.Key)(repo, sha)
+			})
+			var stored int
+			var end context.CancelFunc
+			rig.served.resultsStored = func(context.Context, string, string) {
+				if stored++; stored == turnBound {
+					end()
+				}
+			}
+			reached := 0
+			for turn := 1; turn <= turns && reached == 0; turn++ {
+				turnCtx, cancel := context.WithCancel(ctx)
+				stored, end = 0, cancel
+				before := rig.standIn.fake.asks("zeta/gadgets")
+				rig.served.rereadStoredAnswers(turnCtx, delivery.CommitPullRereadsPerHour)
+				cancel()
+				if rig.standIn.fake.asks("zeta/gadgets") > before {
+					reached = turn
+				} else if stored != turnBound {
+					t.Fatalf("turn %d stored %d reads and did not reach zeta's answer, want it to end at its stored read %d", turn, stored, turnBound)
+				}
+				nextHour()
+			}
+			if reached != row.reachedBy {
+				t.Fatalf("with %d accounts whose reads store a pull request at the commit, the backstop first asked GitHub about zeta's answer at turn %d (0: none of %d), want at turn %d: an account taken since zeta was does not come before it", row.headed, reached, turns, row.reachedBy)
+			}
+		})
+	}
+}
