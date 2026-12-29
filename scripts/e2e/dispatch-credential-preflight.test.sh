@@ -38,6 +38,7 @@ sources = (
     "scripts/e2e/lib/docker-path/docker",
     "scripts/e2e/lib/docker-path/docker-compose",
     "scripts/e2e/lib/codex-host.sh",
+    "scripts/e2e/lib/process-tree.sh",
     "scripts/e2e/lib/host-tools.sh",
     "scripts/e2e/lib/loopback-dsn.py",
     "scripts/e2e/lib/loopback-dsn.sh",
