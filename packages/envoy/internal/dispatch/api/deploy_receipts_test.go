@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -50,8 +51,6 @@ type receiptRig struct {
 	t      *testing.T
 }
 
-// newReceiptRig serves the recorder of example-org/deployment's two programs, with receipts
-// admitted: the switch an operator throws once the pointer agrees with every pair.
 func newReceiptRig(t *testing.T, switched bool) *receiptRig {
 	t.Helper()
 	policy := receiptService + "=" + receiptSession + "=" + receiptRepo + "=" + receiptProgram + " " +
@@ -67,12 +66,50 @@ func newReceiptRig(t *testing.T, switched bool) *receiptRig {
 	stranger := deploysOnlyToken(caller.jkt)
 	stranger.Service, stranger.Session = receiptService, "another-session"
 	rig.broker.Says("another-session", stranger)
+	if _, err := rig.database.Pool.Exec(t.Context(),
+		`insert into projects (key, name, default_assignee, default_repo) values ('DPLY', 'Deployment', 'alice', $1)
+		on conflict (key) do update set default_repo = excluded.default_repo`, receiptRepo); err != nil {
+		t.Fatalf("link a project to %s, so a deploy write has a known recipient: %v", receiptRepo, err)
+	}
 	if switched {
 		if _, err := delivery.SwitchDeployPointer(t.Context(), rig.database.Pool, true, true); err != nil {
 			t.Fatalf("admit Apply receipts: %v", err)
 		}
 	}
 	return &receiptRig{brokerTokenRig: rig, caller: caller, t: t}
+}
+
+func holdDeployProgram(t *testing.T, pool *store.Pool, repo, program string) func() {
+	t.Helper()
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(),
+		`select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`, repo, program); err != nil {
+		t.Fatal(err)
+	}
+	return func() { _ = tx.Rollback(t.Context()) }
+}
+
+func awaitWaitingWriters(t *testing.T, pool *store.Pool, want int) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		var waiting int
+		if err := pool.QueryRow(t.Context(), `select count(*) from pg_locks
+			where locktype = 'advisory' and not granted
+			and database = (select oid from pg_database where datname = current_database())`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting >= want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d writers wait for the pair's lock, want %d: the two posts never overlapped", waiting, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func receiptBody(program, commit, key string, at time.Time) map[string]any {
@@ -197,6 +234,7 @@ func TestOneApplyKeepsOneDeployRowThroughEveryRetry(t *testing.T) {
 			race := receiptBody(receiptProgram, afterMergeC1, "apply-at-once", applied.Add(30*time.Minute))
 			codes := make([]int, 2)
 			var wait sync.WaitGroup
+			release := holdDeployProgram(t, rig.database.Pool, receiptRepo, receiptProgram)
 			for i := range codes {
 				wait.Add(1)
 				go func() {
@@ -204,15 +242,33 @@ func TestOneApplyKeepsOneDeployRowThroughEveryRetry(t *testing.T) {
 					codes[i] = rig.serve(rig.caller.presenting(t, http.MethodPost, "/api/"+version+"/deploys", receiptSession, race)).Code
 				}()
 			}
+			awaitWaitingWriters(t, rig.database.Pool, 2)
+			release()
 			wait.Wait()
-			if codes[0]+codes[1] != http.StatusCreated+http.StatusOK {
-				t.Fatalf("two servers posting one key answered %v; want one 201 and one 200", codes)
+			created, stored := 0, 0
+			for _, code := range codes {
+				switch code {
+				case http.StatusCreated:
+					created++
+				case http.StatusOK:
+					stored++
+				}
+			}
+			if created != 1 || stored != 1 {
+				t.Fatalf("two servers posting one key answered %v; want exactly one 201 and one 200", codes)
 			}
 			if rows := rig.rows(receiptProgram); rows != 4 {
 				t.Fatalf("two servers posting one key left %d rows, want 4", rows)
 			}
-			if selections := rig.written(receiptProgram); len(selections) != 0 {
-				t.Fatalf("deploy.written selections are %v; want none, since this repository has no linked project", selections)
+			selections := rig.written(receiptProgram)
+			want := []bool{true, true, false, false}
+			if len(selections) != len(want) {
+				t.Fatalf("deploy.written selections are %v; want one for each of the four stored rows", selections)
+			}
+			for i, current := range want {
+				if selections[i] != current {
+					t.Fatalf("deploy.written selections are %v; want %v, the outcomes current, current, superseded, superseded", selections, want)
+				}
 			}
 		})
 	}
@@ -367,8 +423,6 @@ func TestTheKeyedReadFindsTheRowOfEachApplyKey(t *testing.T) {
 	}
 }
 
-// appliedHoursAgo keeps every Apply completion in the past: a deployed_at more than five minutes
-// ahead of the server's clock is refused.
 func appliedHoursAgo(hours int) time.Time {
 	return time.Now().UTC().Add(-time.Duration(hours) * time.Hour).Truncate(time.Second)
 }

@@ -212,7 +212,6 @@ func receiptDisagreement(row displaymodel.Deploy, digest string, deploy displaym
 	return ""
 }
 
-// receiptIncumbent reads the pair's current row and whether a receipt proves its Apply completion.
 func sameInstant(stored, posted time.Time) bool {
 	return stored.Equal(posted.Truncate(time.Microsecond))
 }
@@ -233,8 +232,6 @@ func receiptIncumbent(ctx context.Context, tx pgx.Tx, repo, program string) (dis
 	return row, backed, nil
 }
 
-// receiptOutcome compares Apply completions at stored precision. An incumbent with no receipt has
-// no proved completion, so an earlier or equal completion cannot be compared with it.
 func receiptOutcome(incumbent displaymodel.Deploy, backed bool, completed time.Time) OrderOutcome {
 	switch {
 	case incumbent.ID == 0:
@@ -249,9 +246,6 @@ func receiptOutcome(incumbent displaymodel.Deploy, backed bool, completed time.T
 	return OrderSuperseded
 }
 
-// adoptionOutcome is what an adoption observed. An adoption never moves the pointer, so a row later
-// than a receipt-backed incumbent is unresolved rather than current: its evidence names the Apply
-// of a row another writer stamped, which no proved completion of this pair orders.
 func adoptionOutcome(incumbent displaymodel.Deploy, backed bool, adopted displaymodel.Deploy) OrderOutcome {
 	switch {
 	case incumbent.ID == adopted.ID:
@@ -266,8 +260,6 @@ func adoptionOutcome(incumbent displaymodel.Deploy, backed bool, adopted display
 	return OrderUnresolved
 }
 
-// insertReceiptDeploy writes the deploy row of an Apply. A row that does not become current owes no
-// fan-out, so it is stored as fanned out; the promoting row owes it, as every deploy write does.
 func insertReceiptDeploy(ctx context.Context, tx pgx.Tx, deploy displaymodel.Deploy, owesFanOut bool) (displaymodel.Deploy, error) {
 	actor, err := json.Marshal(deploy.RecordedBy)
 	if err != nil {
@@ -280,11 +272,6 @@ func insertReceiptDeploy(ctx context.Context, tx pgx.Tx, deploy displaymodel.Dep
 		deploy.ImageDigest, deploy.ConfigFingerprint, owesFanOut))
 }
 
-// adoptLegacyDeploy claims one existing row for this Apply instead of inserting a second. Every
-// condition the server can check must hold: the row is of this pair, holds no receipt, has this
-// Apply's commit, completion and url, was recorded by the configured recorder of this post, and
-// carries no generation, image digest or configuration fingerprint, as the legacy five-field
-// publisher left it.
 func adoptLegacyDeploy(ctx context.Context, tx pgx.Tx, deploy displaymodel.Deploy, id int64) (displaymodel.Deploy, error) {
 	row, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+` from deploys where id = $1 for update`, id))
 	if errors.Is(err, pgx.ErrNoRows) {

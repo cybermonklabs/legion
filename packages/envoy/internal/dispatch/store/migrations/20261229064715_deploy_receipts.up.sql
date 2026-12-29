@@ -34,12 +34,12 @@
 create table deploy_current (
     repo text not null,
     program text not null,
-    deploy_id bigint not null references deploys (id),
+    deploy_id bigint not null references deploys (id) on delete cascade,
     primary key (repo, program)
 );
 
 create table deploy_receipts (
-    deploy_id bigint primary key references deploys (id),
+    deploy_id bigint primary key references deploys (id) on delete cascade,
     repo text not null,
     program text not null,
     origin_repository_id bigint not null check (origin_repository_id >= 1),

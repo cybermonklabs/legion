@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -50,6 +51,9 @@ func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.Deliv
 		on conflict (source, run_id) where run_id is not null do nothing`,
 		repo, runs, commits, at, actor); err != nil {
 		return Shipping{}, fmt.Errorf("record the deploys of %s: %w", repo, err)
+	}
+	if err := delivery.KeepDeployPointer(ctx, pool, strings.ToLower(repo), "delivery"); err != nil {
+		return Shipping{}, fmt.Errorf("keep the current deploy of %s: %w", repo, err)
 	}
 	prs, err := pool.Query(ctx, `
 		select number, merged_at, coalesce(merge_commit_sha, '') from delivery_pull_requests

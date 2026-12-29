@@ -59,9 +59,6 @@ func pointDeploy(ctx context.Context, tx pgx.Tx, repo, program string, id int64)
 	return err
 }
 
-// keepDeployPointer recomputes the pointer of a pair that holds no receipt to its greatest
-// (deployed_at, id), and leaves the pointer of a pair that holds one, which only a receipt's
-// promotion moves (§ Ordering). It answers the row the pointer names after the write.
 func keepDeployPointer(ctx context.Context, tx pgx.Tx, repo, program string) (int64, error) {
 	holds, err := pairHoldsReceipt(ctx, tx, repo, program)
 	if err != nil || holds {
@@ -77,15 +74,30 @@ func keepDeployPointer(ctx context.Context, tx pgx.Tx, repo, program string) (in
 	return latest, pointDeploy(ctx, tx, repo, program, latest)
 }
 
-// keepRouteDeployPointer keeps the pointer of the pair a write just inserted a row at, and answers
-// whether that row is the pair's current build after the write. A pair that holds a receipt keeps
-// its pointer, so a row with no proved Apply completion is stored as history alone.
 func keepRouteDeployPointer(ctx context.Context, tx pgx.Tx, deploy displaymodel.Deploy) (bool, error) {
 	pointer, err := keepDeployPointer(ctx, tx, deploy.Repo, deploy.Program)
 	if err != nil {
 		return false, err
 	}
 	return pointer == deploy.ID, nil
+}
+
+// KeepDeployPointer recomputes one pair's pointer under that pair's writer lock. A writer that
+// inserts deploys outside RecordDeploy and RecordProductionDeploys calls it, so its rows can be
+// current once the pointer serves.
+func KeepDeployPointer(ctx context.Context, pool *store.Pool, repo, program string) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockDeployProgram(ctx, tx, repo, program); err != nil {
+		return err
+	}
+	if _, err := keepDeployPointer(ctx, tx, repo, program); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // DeployPointerDisagreement is a pair whose stored pointer names another row than the greatest
@@ -150,6 +162,15 @@ func SwitchDeployPointer(ctx context.Context, pool *store.Pool, reconcile, switc
 	disagree, pairs, err := deployPointerDisagreements(ctx, tx)
 	if err != nil {
 		return done, err
+	}
+	var held int
+	if err := tx.QueryRow(ctx, `select count(distinct repo) from deploys`).Scan(&held); err != nil {
+		return done, err
+	}
+	if held != len(repos) {
+		return DeployPointerSwitch{Pairs: pairs}, fmt.Errorf(
+			"%d repositories hold a deploy and this run locked %d: a write of another build gave a repository its first deploy while this ran; run it again",
+			held, len(repos))
 	}
 	done.Pairs = pairs
 	if reconcile {

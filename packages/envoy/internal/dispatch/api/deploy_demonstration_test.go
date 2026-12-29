@@ -181,6 +181,7 @@ func TestTheIsolatedDemonstrationOfTheCandidate(t *testing.T) {
 			answers := make([]receiptDeploy, 2)
 			codes := make([]int, 2)
 			var wait sync.WaitGroup
+			release := holdDeployProgram(t, rig.database.Pool, receiptRepo, receiptProgram)
 			for i := range codes {
 				wait.Add(1)
 				go func() {
@@ -199,7 +200,21 @@ func TestTheIsolatedDemonstrationOfTheCandidate(t *testing.T) {
 					answers[i] = decodeBody[receiptDeploy](t, response)
 				}()
 			}
+			awaitWaitingWriters(t, rig.database.Pool, 2)
+			release()
 			wait.Wait()
+			created, already := 0, 0
+			for _, code := range codes {
+				switch code {
+				case http.StatusCreated:
+					created++
+				case http.StatusOK:
+					already++
+				}
+			}
+			if created != 1 || already != 1 {
+				t.Fatalf("the two servers answered codes %v; want exactly one 201 and one 200", codes)
+			}
 			if answers[0].ID == 0 || answers[0].ID != answers[1].ID {
 				t.Fatalf("the two servers answered rows %d and %d, codes %v; want one row named twice", answers[0].ID, answers[1].ID, codes)
 			}

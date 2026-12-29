@@ -3863,6 +3863,12 @@ Migration `20261222073103_project_deploys` makes the views below: every deploy D
 
 A deploy recorded before the Dispatch release that appends `deploy.written` has no event, so no row, until its program deploys again.
 
+One write appends one more `deploy.written` than it stores rows when the pass leaves the pair's current build on a row it did not write.
+The reconciler's rerun can move a row to an earlier completion and so behind a runner-up (`delivery/deploys.go`, `RecordProductionDeploys`).
+The pass then appends an event for the row that is now current, which it did not write, with `current` true.
+Without it the runner-up's newest event would still say `current` false, the selection this view reads, and the project would show no current deploy.
+The extra event names a deploy id the view already holds, so it adds no row; it only moves the selection.
+
 **Since migration `20261229070239_project_deploys_selection_fact`, `current` reads each deploy's selection fact.** A `deploy.written` payload carries a boolean `current`: true when, after that write, the current pointer of the deploy's `(repo, program)` names this row, and false when it does not. A payload written before the member existed carries none, and counts as a row the pointer may name. So the view marks current the greatest `(deployed_at, deploy_id)` of the rows whose newest payload does not say `current` false, and a stored row can hold the newest `deployed_at` or the greatest `deploy_id` and be history all the same. The member says what was true after that write; the view reads the newest payload of each deploy, so a row whose first write did not make it current and whose newest write did is current.
 
 ### events.project_deploys

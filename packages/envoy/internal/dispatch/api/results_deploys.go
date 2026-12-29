@@ -255,8 +255,6 @@ func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, pageOf(deploys, query.pageQuery))
 }
 
-// deploysIn answers the repository's current deploys, or, where the request names a durable Apply
-// key, the one row that key names.
 func (s *server) deploysIn(ctx context.Context, value string, key deployKeyQuery) (string, []displaymodel.Deploy, error) {
 	repo, err := deployRepository(value)
 	if err != nil {

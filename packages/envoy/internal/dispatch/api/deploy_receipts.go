@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// deployIdentifier is a GitHub identifier as a canonical decimal string: no sign, no leading zero
-// and no more than nineteen digits, so every value fits a 64 bit integer and no JSON reader rounds
-// it.
 var deployIdentifier = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 
 type applyReceiptInput struct {
@@ -52,8 +49,6 @@ func parseDeployIdentifier(value string) (int64, bool) {
 	return number, err == nil
 }
 
-// receiptKeyOf reads the durable key of an Apply and destination, which both the post and the
-// keyed read carry.
 func receiptKeyOf(code apicode.Code, origin, run, attempt, recordKey string) (delivery.ApplyReceipt, error) {
 	var key delivery.ApplyReceipt
 	for _, field := range []struct {
@@ -96,11 +91,6 @@ func receiptOf(input applyReceiptInput) (delivery.ApplyReceipt, error) {
 	return receipt, nil
 }
 
-// recordReceiptDeploy records the deploy of one proved Apply at one destination. It runs the rules
-// of the contract's order: the caller must be the configured recorder of the row, the receipt must
-// come from the configured origin repository, a receipt carries no generation and a completion
-// time, receipts must be admitted, and the durable key answers its own stored row before any
-// GitHub read.
 func (s *server) recordReceiptDeploy(ctx context.Context, actor model.Actor, input deployInput,
 	record displaymodel.Deploy,
 ) (displaymodel.Deploy, bool, error) {
@@ -179,9 +169,6 @@ func applyReceiptError(err error) error {
 	return err
 }
 
-// keyedDeploy reads the one deploy row a durable receipt key names, with the key as the server
-// stored it. It is the readback that proves which row an Apply holds; a key that names no row
-// answers an empty list.
 func (s *server) keyedDeploy(ctx context.Context, repo string, key deployKeyQuery) ([]displaymodel.Deploy, error) {
 	if !key.whole() {
 		return nil, errorf(apicode.DeployInput,
