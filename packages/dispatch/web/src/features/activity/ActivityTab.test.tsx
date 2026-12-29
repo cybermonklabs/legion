@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { disarm } from "../../__tests__/armed-press";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
@@ -110,6 +111,97 @@ test("ActivityTab's Load older fetches the page before the oldest event it holds
         within(screen.getByRole("list", { name: "Issue activity" })).getAllByText("sent a message")
       ).toHaveLength(201)
     );
+  } finally {
+    view.unmount();
+    getIssueEvents.mockRestore();
+  }
+});
+
+test("a failed older read keeps the rows and puts Retry in the place of Load older", async () => {
+  const user = userEvent.setup();
+  const reads: {
+    readonly promise: Promise<DispatchEvent[]>;
+    readonly reject: (error: Error) => void;
+    readonly resolve: (rows: DispatchEvent[]) => void;
+  }[] = [];
+  const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
+    if (options?.before === undefined) return firstPage;
+    const read = Promise.withResolvers<DispatchEvent[]>();
+    reads.push(read);
+    return read.promise;
+  });
+  const view = render(
+    <main>
+      <MemoryRouter>
+        <QueryClientProvider client={newQueryClient()}>
+          <ActivityTab issueKey="CORE-1" state={{}} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    </main>
+  );
+  const rows = () => document.querySelectorAll("[data-event-seq]");
+
+  try {
+    const loadOlder = await screen.findByRole("button", { name: "Load older" });
+    act(() => loadOlder.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(reads).toHaveLength(1));
+    await act(async () => reads[0]?.reject(new Error("offline")));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load older activity.");
+    expect(rows()).toHaveLength(200);
+    expect(screen.queryByRole("button", { name: "Load older" })).toBeNull();
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(retry).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(reads).toHaveLength(2));
+    expect(getIssueEvents).toHaveBeenLastCalledWith("CORE-1", { before: 1, limit: 200 });
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expect(retry).toHaveFocus();
+    await act(async () => reads[1]?.resolve([message(0)]));
+    await waitFor(() => expect(rows()).toHaveLength(201));
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    for (const read of reads) read.resolve([]);
+    disarm();
+    view.unmount();
+    getIssueEvents.mockRestore();
+  }
+});
+
+test("a refresh of the activity that fails keeps the rows, and Retry reads them again", async () => {
+  const user = userEvent.setup();
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([message(1)]);
+  const queryClient = newQueryClient();
+  const view = renderTab({}, queryClient);
+
+  try {
+    await screen.findByRole("list", { name: "Issue activity" });
+    getIssueEvents.mockRejectedValueOnce(new Error("offline"));
+    await act(() => queryClient.refetchQueries({ queryKey: ["events", "CORE-1"] }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the activity.");
+    expect(screen.getByText("sent a message")).toBeInTheDocument();
+
+    getIssueEvents.mockResolvedValue([message(2), message(1)]);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getAllByText("sent a message")).toHaveLength(2));
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    disarm();
+    view.unmount();
+    getIssueEvents.mockRestore();
+  }
+});
+
+test("a first read of the activity that fails says so and draws no rows", async () => {
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockRejectedValue(new Error("offline"));
+  const view = renderTab({});
+
+  try {
+    expect(await screen.findByText("Could not load the activity.")).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Issue activity" })).toBeNull();
   } finally {
     view.unmount();
     getIssueEvents.mockRestore();

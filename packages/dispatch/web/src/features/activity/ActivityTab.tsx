@@ -7,6 +7,7 @@ import type { UserState } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
+import { QueryError } from "../../components/QueryError";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -68,7 +69,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   if (log.isPending) {
     return <p className={textMutedOnCanvas}>Loading activity…</p>;
   }
-  if (log.isError) {
+  if (log.data === undefined) {
     return <p className={dangerText}>Could not load the activity.</p>;
   }
 
@@ -144,15 +145,28 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
           No activity yet.
         </p>
       ) : null}
-      {log.hasNextPage ? (
-        <div className="flex items-center justify-center">
-          <button
-            className={`min-h-11 rounded-lg px-3 text-sm font-medium refused:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-            {...heldPress(log.isFetchingNextPage, () => void log.fetchNextPage())}
-            type="button"
-          >
-            {log.isFetchingNextPage ? "Loading…" : "Load older"}
-          </button>
+      {log.isError || log.hasNextPage ? (
+        <div className="flex min-h-11 items-center justify-center">
+          {log.isError ? (
+            <QueryError
+              error={log.error}
+              message={
+                log.isFetchNextPageError
+                  ? "Could not load older activity."
+                  : "Could not load the activity."
+              }
+              onRetry={() => void (log.isFetchNextPageError ? log.fetchNextPage() : log.refetch())}
+              retrying={log.isFetching}
+            />
+          ) : (
+            <button
+              className={`min-h-11 rounded-lg px-3 text-sm font-medium refused:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
+              {...heldPress(log.isFetchingNextPage, () => void log.fetchNextPage())}
+              type="button"
+            >
+              {log.isFetchingNextPage ? "Loading…" : "Load older"}
+            </button>
+          )}
         </div>
       ) : null}
     </ViewportAnchor>
