@@ -67,6 +67,7 @@ func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.
 	if err != nil {
 		return errBatchResults{err: err}
 	}
+	defer opened.state.sent()
 	if err := opened.inner.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
 		return errBatchResults{err: err}
 	}

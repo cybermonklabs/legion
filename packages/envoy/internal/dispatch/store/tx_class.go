@@ -11,6 +11,7 @@ type statementClass struct {
 	class     Class
 	control   string
 	setsModes bool
+	forPgx    bool
 }
 
 const (
@@ -34,7 +35,7 @@ func (c *classCache) of(sql string) statementClass {
 		return class
 	}
 	read := sqlclass.Inspect(sql, MigrationFunctionClass)
-	class = statementClass{class: read.SentClass(), control: sql[read.ControlStart:read.ControlEnd], setsModes: read.SetsModes}
+	class = statementClass{class: read.SentClass(), control: sql[read.ControlStart:read.ControlEnd], setsModes: read.SetsModes, forPgx: read.PreparesForPgx}
 	size := len(sql) + classedTextEntry
 	c.mu.Lock()
 	defer c.mu.Unlock()

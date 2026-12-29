@@ -110,26 +110,25 @@ func requireConditionsReadBounded(tb testing.TB, name string, plan json.RawMessa
 	}
 }
 
-func numberedNewestRead(parameters searchParameters, engine searchEngine) (string, []any) {
+func numberedNewestRead(tb testing.TB, parameters searchParameters, engine searchEngine) string {
+	tb.Helper()
 	window := searchSince
 	if parameters.until != nil {
 		window = searchUntil
 	}
 	params := searchBM25ReadParams(window)
 	filters := searchBM25Filters(parameters.projectScope(), parameters.kinds.candidateKinds(), params)
-	arguments := searchBM25ReadArguments(parameters, engine, false)
-	return fmt.Sprintf(`select list, kind, id, written_at
+	return bm25ReadText(tb, fmt.Sprintf(`select list, kind, id, written_at
   from (select %[1]s as list, s.kind, s.id, s.written_at,
                row_number() over (partition by s.kind order by s.written_at desc, s.id) as at
           from search_items s
          where numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[2]s) newest
  where at <= %[3]d
- order by list, written_at desc, kind, id`, store.QuoteLiteral(searchListKeyword), filters, contracts.SearchKindDepth),
-		arguments
+ order by list, written_at desc, kind, id`, store.QuoteLiteral(searchListKeyword), filters, contracts.SearchKindDepth), parameters, engine, false)
 }
 
 func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters,
-	settings []string, use func(tx pgx.Tx, read string, arguments []any)) {
+	settings []string, use func(tx pgx.Tx, read string)) {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
@@ -146,16 +145,15 @@ func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.S
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	read, arguments := numberedNewestRead(parameters, engine)
-	use(tx, read, arguments)
+	use(tx, numberedNewestRead(t, parameters, engine))
 }
 
 func numberedNewestPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, settings ...string) json.RawMessage {
 	t.Helper()
 	var plan json.RawMessage
-	withNumberedNewestRead(t, ctx, database, parameters, settings, func(tx pgx.Tx, read string, arguments []any) {
+	withNumberedNewestRead(t, ctx, database, parameters, settings, func(tx pgx.Tx, read string) {
 		var raw []byte
-		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+read, arguments...).Scan(&raw); err != nil {
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+read).Scan(&raw); err != nil {
 			t.Fatalf("explain the control for %q: %v", parameters.text, err)
 		}
 		plan = explaintest.OnePlan(t, raw)
