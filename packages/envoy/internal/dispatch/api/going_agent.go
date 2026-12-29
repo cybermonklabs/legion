@@ -474,7 +474,8 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 		return agentwire.EndAnswer{}, refusal
 	}
 	if req.State == agentwire.StateWaiting {
-		err := goingrun.ParkPlan(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken)
+		// A run that stops to wait for its person has worked: its period is saved as an end's is.
+		err := goingrun.ParkPlanUsed(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingUsed(req.Used))
 		return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
 	}
 	if !goingrun.Ended(req.State) {
@@ -486,11 +487,15 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 		}
 	}
 	err := goingrun.Finish(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
-		State: req.State, Reason: req.Reason, Offers: req.Offers,
-		Used: goingrun.Used{Calls: req.Used.Calls, WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens,
-			ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS},
+		State: req.State, Reason: req.Reason, Offers: req.Offers, Used: goingUsed(req.Used),
 	})
 	return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
+}
+
+// goingUsed is what a worker reports one period spent, as the run store records it.
+func goingUsed(used agentwire.Budget) goingrun.Used {
+	return goingrun.Used{Calls: used.Calls, WorkingMS: used.WorkingMS, Tokens: used.Tokens,
+		ModelMS: used.ModelMS, PaceMS: used.PaceMS, ToolMS: used.ToolMS}
 }
 
 func goingWorkerError(call, run string, err error) *agentwire.Error {

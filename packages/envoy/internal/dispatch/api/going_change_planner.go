@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,10 +35,10 @@ const (
 	changeRefusedReply = "I could not turn that into a change. Say it in other words, with the issue's key."
 )
 
-// ChangeWriter writes the words of a plan that the person did not give, and says how many tokens
-// that took.
+// ChangeWriter writes the words of a plan that the person did not give, and says what the call
+// spent: its tokens and the time it waited for the model pacer.
 type ChangeWriter interface {
-	Write(ctx context.Context, system, input string) (string, int, error)
+	Write(ctx context.Context, system, input string) (changeplan.Written, error)
 }
 
 func (s *server) plansChanges() bool {
@@ -107,11 +108,34 @@ var (
 	errRowsUnwritten = errors.New("the approved changes are not all written")
 )
 
+// changeWork is one period of work on one run. Its counters are what the period spends, and
+// the planner's reads run in parallel, so each is atomic.
 type changeWork struct {
 	a      *AgentListener
 	run    agentwire.ClaimedRun
 	step   int
-	tokens int
+	tokens atomic.Int64
+	model  atomic.Int64
+	pace   atomic.Int64
+	tool   atomic.Int64
+}
+
+// took adds the time since started to one of the period's counters.
+func took(counter *atomic.Int64, started time.Time) {
+	counter.Add(int64(time.Since(started)))
+}
+
+// used is what the period has spent, with working the time since it claimed the run. The
+// counters hold nanoseconds, which only becomes milliseconds here, so a period of many short
+// calls reports the time they add up to rather than a count of zeroes.
+func (w *changeWork) used(started time.Time) agentwire.Budget {
+	return agentwire.Budget{
+		WorkingMS: time.Since(started).Milliseconds(),
+		Tokens:    int(w.tokens.Load()),
+		ModelMS:   time.Duration(w.model.Load()).Milliseconds(),
+		PaceMS:    time.Duration(w.pace.Load()).Milliseconds(),
+		ToolMS:    time.Duration(w.tool.Load()).Milliseconds(),
+	}
 }
 
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {
@@ -126,8 +150,13 @@ func (a *AgentListener) workChange(process context.Context, instance string, run
 		w.step = max(w.step, saved.Step)
 	}
 	state, err := w.do(ctx)
-	if process.Err() != nil || errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, errChangeWaits) {
+	if process.Err() != nil || errors.Is(ctx.Err(), context.Canceled) {
 		return
+	}
+	if errors.Is(err, errChangeWaits) {
+		// The route parked the run itself when a row's target changed. The period still worked,
+		// so it reports what it spent as any other period does.
+		state, err = agentwire.StateWaiting, nil
 	}
 	if errors.Is(err, errRowsUnwritten) {
 		a.s.log().Warn("dispatch: approved command-bar changes wait to be written", "run", run.ID, "error", err)
@@ -138,8 +167,7 @@ func (a *AgentListener) workChange(process context.Context, instance string, run
 		}
 		return
 	}
-	end := agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: state,
-		Used: agentwire.Budget{WorkingMS: time.Since(started).Milliseconds(), Tokens: w.tokens}}
+	end := agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: state, Used: w.used(started)}
 	if err != nil {
 		cause := err
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -246,6 +274,8 @@ func (w *changeWork) carryOut(ctx context.Context) (string, error) {
 }
 
 func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest) *agentwire.Error {
+	// A write of Dispatch's routes is the period's tool time, its pauses between tries included.
+	defer took(&w.tool, time.Now())
 	started, final := time.Now(), false
 	for pause := changeRetryPause; ; pause = min(2*pause, changeLongestPause) {
 		_, refusal := w.a.callWith(ctx, request, final)
@@ -324,7 +354,7 @@ func changeEnding(err error) (state, reason string) {
 		return agentwire.StateFailed, agentwire.CodeCallFailed
 	case refusal.Code == agentwire.CodeGrantEnded && refusal.Reason != "":
 		return agentwire.StateStopped, refusal.Reason
-	case refusal.Code == agentwire.CodeCallBudget, refusal.Code == agentwire.CodeTimeBudget:
+	case refusal.Code == agentwire.CodeCallBudget:
 		return agentwire.StateStopped, refusal.Code
 	case refusal.Code == agentwire.CodeCallPanicked:
 		return agentwire.StateFailed, "AGENT_KILLED: planning the change panicked"

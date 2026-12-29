@@ -35,6 +35,8 @@ const (
 var _ changeplan.Source = (*changeWork)(nil)
 
 func (w *changeWork) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
+	// A read of Dispatch's routes is the period's tool time, the sign-in check included.
+	defer took(&w.tool, time.Now())
 	caller, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute))
 	if refusal != nil {
 		return false, refusal
@@ -256,10 +258,14 @@ func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, question
 	request.Decision = &agentwire.DecisionRequest{State: state, Questions: questions}
 	var fault agentloop.Fault
 	for range changeTries {
+		started := time.Now()
 		answer, refusal := w.retried(ctx, request)
+		took(&w.model, started)
 		if refusal != nil {
 			return nil, refusal
 		}
+		// A typed decision spends the run's tokens as prose does, whether or not it answers.
+		w.tokens.Add(int64(answer.Decision.Tokens))
 		if fault = answer.Decision.Fault; fault == "" {
 			return answer.Decision.Answers, nil
 		}
@@ -274,9 +280,13 @@ func (w *changeWork) Write(ctx context.Context, system, input string) (string, e
 	if _, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute)); refusal != nil {
 		return "", refusal
 	}
-	written, tokens, err := w.a.s.deps.ChangeWriter.Write(ctx, system, input)
-	w.tokens += tokens
-	return written, err
+	started := time.Now()
+	written, err := w.a.s.deps.ChangeWriter.Write(ctx, system, input)
+	// The wait for the model pacer is not time inside the call, so each is counted apart.
+	w.pace.Add(int64(written.Paced))
+	w.model.Add(max(int64(time.Since(started))-int64(written.Paced), 0))
+	w.tokens.Add(int64(written.Tokens))
+	return written.Words, err
 }
 
 func (w *changeWork) Note(ctx context.Context, label string) error {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,12 +35,17 @@ type scriptedDecisions struct {
 	held  chan struct{}
 	left  chan struct{}
 	seen  func(body []byte)
+	// in and out are the tokens the stand-in reports for each call, one each where they are zero.
+	in, out int
 }
 
 type scriptedTitles string
 
-func (s scriptedTitles) Write(context.Context, string, string) (string, int, error) {
-	return string(s), 7, nil
+// proseTokens is what every prose stand-in in this package reports one call spent.
+const proseTokens = 7
+
+func (s scriptedTitles) Write(context.Context, string, string) (changeplan.Written, error) {
+	return changeplan.Written{Words: string(s), Tokens: proseTokens}, nil
 }
 
 func startChangePlanner(t *testing.T, served *server, first *scriptedDecisions, titles string, limit ...func(*AgentListener)) *atomic.Pointer[scriptedDecisions] {
@@ -108,7 +114,7 @@ func scriptDecisions(t *testing.T, served *server, first *scriptedDecisions) *at
 			answers[id] = answer
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"model": "jev-test", "answers": answers,
-			"usage": map[string]int{"input_tokens": 1, "output_tokens": 1}})
+			"usage": map[string]int{"input_tokens": cmp.Or(script.in, 1), "output_tokens": cmp.Or(script.out, 1)}})
 	}))
 	testcleanup.Add(t, provider.Close)
 	served.deps.Decider = &Decider{timeout: time.Second, model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -128,16 +129,15 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	if a.s.deps.Decider == nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "no measured decision model is configured")
 	}
-	spent, remaining, err := goingrun.ReserveDecision(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken)
+	spent, err := goingrun.ReserveDecision(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken)
 	switch {
 	case errors.Is(err, goingrun.ErrDecisionCallBudget):
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallBudget, "%v", err)
-	case errors.Is(err, goingrun.ErrDecisionTimeBudget):
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeTimeBudget, "%v", err)
 	case err != nil:
 		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	running, cancel := context.WithTimeout(ctx, remaining)
+	// The period the worker works in bounds the call: a run has no time budget of its own.
+	running, cancel := context.WithCancel(ctx)
 	defer cancel()
 	watchDone := make(chan struct{})
 	go func() {
@@ -180,7 +180,10 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		}
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallFailed, "the decision request could not be completed")
 	}
-	return agentwire.CallAnswer{Status: http.StatusOK, Decision: &agentwire.DecisionAnswer{Answers: result.Answers, Fault: result.Fault, CallsUsed: spent}}, nil
+	// The provider's usage goes back with the answer: a typed decision spends the run's tokens
+	// as prose does, and only the worker knows what else the period spent.
+	return agentwire.CallAnswer{Status: http.StatusOK, Decision: &agentwire.DecisionAnswer{Answers: result.Answers,
+		Fault: result.Fault, CallsUsed: spent, Tokens: going.SpentTokens(result.Usage)}}, nil
 }
 
 func goingAgentReadRoute(pattern string) bool {

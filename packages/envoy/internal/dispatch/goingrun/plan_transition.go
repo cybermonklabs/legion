@@ -3,6 +3,7 @@ package goingrun
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -11,12 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// LockOwned obtains the same retained run lock used by Stop.
+// LockOwned obtains the same retained run lock used by Stop. The time it answers is the latest
+// a period that starts now can still write, which is what the run's authority is weighed against
+// now that a run has no total time budget.
 func LockOwned(ctx context.Context, tx pgx.Tx, id, login string) (string, time.Time, error) {
 	var state string
 	var until time.Time
-	err := tx.QueryRow(ctx, `select r.state, statement_timestamp() + make_interval(secs =>
-		greatest(`+workingBudgetMS+` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)
+	err := tx.QueryRow(ctx, `select r.state, `+periodEnds+`
 		from going_runs r where `+visibleRun+` for no key update`, id, login, kept.Seconds()).Scan(&state, &until)
 	return state, until, err
 }
@@ -56,12 +58,35 @@ func ResumePlan(ctx context.Context, tx pgx.Tx, id, state string) error {
 
 // ParkPlan accepts a worker's waiting result only when there is a waiting plan.
 func ParkPlan(ctx context.Context, pool *store.Pool, id, token string) error {
+	return parkPlan(ctx, pool, id, token, nil)
+}
+
+// ParkPlanUsed is ParkPlan that also saves what the period spent, the way an end does: a run
+// that stops to wait for its person has still worked, and budget_used is what the run has spent
+// in all its periods.
+//
+// A route that parks the run itself, when a row's target changed after approval, has already
+// taken the lease away before its worker reports. So the use is saved against a run that is
+// parked and waiting with no lease as well as under a live lease. A run another worker now
+// holds is not one of those, and its stale worker's figures are refused.
+func ParkPlanUsed(ctx context.Context, pool *store.Pool, id, token string, used Used) error {
+	return parkPlan(ctx, pool, id, token, &used)
+}
+
+func parkPlan(ctx context.Context, pool *store.Pool, id, token string, used *Used) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockLease(ctx, tx, id, token); err != nil {
+	parked := false
+	switch err := lockLease(ctx, tx, id, token); {
+	case errors.Is(err, pgx.ErrNoRows) && used != nil:
+		if err := lockParked(ctx, tx, id); err != nil {
+			return err
+		}
+		parked = true
+	case err != nil:
 		return err
 	}
 	var waiting bool
@@ -72,10 +97,26 @@ func ParkPlan(ctx context.Context, pool *store.Pool, id, token string) error {
 	if !waiting {
 		return fmt.Errorf("the run has no waiting plan")
 	}
-	if err := ResumePlan(ctx, tx, id, "waiting"); err != nil {
-		return err
+	if !parked {
+		if err := ResumePlan(ctx, tx, id, "waiting"); err != nil {
+			return err
+		}
+	}
+	if used != nil {
+		if err := addUsed(ctx, tx, id, *used); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
+}
+
+// lockParked takes the row of a run a route has already parked for its person. A run in any
+// other state, or one a worker holds, answers pgx.ErrNoRows as a lost lease does.
+func lockParked(ctx context.Context, tx pgx.Tx, id string) error {
+	var found bool
+	err := tx.QueryRow(ctx, `select true from going_runs
+		where id = $1::uuid and state = 'waiting' and lease_token is null for no key update`, id).Scan(&found)
+	return err
 }
 
 // FinishPlanReview finishes a rejected or empty approved plan under the run lock.
