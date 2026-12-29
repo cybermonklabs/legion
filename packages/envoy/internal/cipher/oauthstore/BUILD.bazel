@@ -55,6 +55,7 @@ go_test(
         "session_pane_test.go",
         "session_signin_take_test.go",
         "store_test.go",
+        "token_claims_test.go",
     ],
     data = [
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
