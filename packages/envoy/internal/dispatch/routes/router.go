@@ -389,7 +389,7 @@ func (r *router) now() time.Time {
 
 // APIMount mounts the API's routes on a mux and answers the API server's background work: the
 // composition of the modules (app.MountAPI) in a process, which package routes cannot import,
-// since no package below app imports app, or api.Register in a test of routes' own.
+// since no package below app imports app, or api.Register in a test that composes no modules.
 type APIMount func(api.RouteMux, context.Context, api.Deps) api.Background
 
 // New returns an http.Handler for the process's roles, and the API server's background

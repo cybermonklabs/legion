@@ -244,6 +244,7 @@ type routeRow struct {
 	Judge               *JudgeAdmission
 	PublisherReads      bool
 	DeploysScope        bool
+	TargetsPathIssue    bool
 
 	CLI        []cliBinding
 	NoCommand  string
@@ -341,6 +342,7 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
 		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
+		TargetsPathIssue: declaration.TargetsPathIssue, ProjectOf: projectPathOf(declaration.ProjectOf, declaration.Pattern),
 	}
 	switch {
 	case declaration.HandlerKey != "":
@@ -348,7 +350,6 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 	case declaration.Handler != nil:
 		row.Handler = s.bound(declaration.Handler)
 	}
-	row.ProjectOf = projectPathOf(row.Pattern)
 	if strings.Contains(row.Pattern, "{session_id}") {
 		row.SessionPath = "session_id"
 	}
@@ -384,9 +385,7 @@ func documentOwnerOf(pattern string) documentOwnerKind {
 }
 
 func mountRow(row routeRow) []apiRoute {
-	if row.ProjectOf == projectPathNone {
-		row.ProjectOf = projectPathOf(row.Pattern)
-	}
+	row.ProjectOf = projectPathOf(row.ProjectOf, row.Pattern)
 	versions := []apiVersion{apiV1, apiV2}
 	if row.Versions == OnlyV2 {
 		versions = []apiVersion{apiV2}
