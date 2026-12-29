@@ -98,7 +98,8 @@ do_eval() { :; }
 do_five() { decide5 $CAND $CPORT $T-$CAND; }
 decide5() { twice $1 $2 || return 1; lane 5 $3-at5 3 $1=$(ports $2); judge $1 $3-at5 5:$O/$3-at5.jsonl; q z_kept_$N -c "copy (select id, coalesce(shape, ''), coalesce(total_us, 0), coalesce(embed_us, 0), steps from public.search_records) to stdout" > $O/$T-five-records.tsv; down; true; }
 do_hand() { plans
-  tr '\\n' ' ' < $O/cpu-stat.txt | cut -c1-300 | sed 's/^/NAMED CPU COUNTER: /'; echo
+  python3 $L/aggregates.py $RP $MIX $L/ages.txt $L/aggregates.sql > $O/aggregates.sql && psql "$(dsn)" -XAtq -F ' ' -v ON_ERROR_STOP=1 -f $O/aggregates.sql 2>&1 | sed "s/^/NAMED OF $N /"
+  tr '\n' ' ' < $O/cpu-stat.txt | cut -c1-300 | sed 's/^/NAMED CPU COUNTER: /'; echo
   q z_kept_$N -F ' ' -c "select 'NAMED COMPARED $N', kind, model, count(*), count(distinct project_key), min(embedded_at), max(embedded_at) from public.embeddings where kind in ('ask_part', 'issue', 'message_block') and embedding is not null and embedded_at <= clock_timestamp() group by 2, 3 order by 2" -c "select 'NAMED KEYWORD TEXTS $N', kind, count(*) from public.search_text_versions group by 2 order by 2"
   echo "NAMED HANDED $T: $(cd $O && ls plans-*.tar *-records.tsv *-steps.jsonl 2>/dev/null | xargs sha256sum | awk '{print $2"="$1}' | paste -sd' ')"; }  # prints what a round left on the disk and changes nothing
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $(mark $s); done; exit 0; }
