@@ -602,7 +602,8 @@ func closeUnknownDefaultBranches(ctx context.Context, q queryer, repositories []
 
 func retainedCheckDefectIDs(ctx context.Context, q queryer, issue string, named []string, includeRetracted bool) ([]string, error) {
 	rows, err := q.Query(ctx, `
-		select result.id::text
+		select first_result.id::text from (
+		select distinct on (result.check_artifact_id, result.check_block_id) result.id, result.event_seq
 		from check_results result
 		join events recorded on recorded.issue_key = result.check_issue_key and recorded.seq = result.event_seq
 			and recorded.type = 'result.recorded' and recorded.payload->>'result_id' = result.id::text
@@ -620,7 +621,8 @@ func retainedCheckDefectIDs(ctx context.Context, q queryer, issue string, named 
 		where result.check_issue_key = $1 and result.verdict = 'fail'
 			and ($2::uuid[] is null or result.id = any($2::uuid[]))
 			and ($5 or not exists (select 1 from check_result_retractions where result_id = result.id))
-		order by result.event_seq, result.id`, issue, named, model.IssueCloseVerified, closeOutcomeClosed, includeRetracted)
+		order by result.check_artifact_id, result.check_block_id, result.event_seq, result.id
+		) first_result order by first_result.event_seq, first_result.id`, issue, named, model.IssueCloseVerified, closeOutcomeClosed, includeRetracted)
 	if err != nil {
 		return nil, fmt.Errorf("read the retained verified-close check failures of %s: %w", issue, err)
 	}
