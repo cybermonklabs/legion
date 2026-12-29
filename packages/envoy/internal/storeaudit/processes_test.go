@@ -56,7 +56,7 @@ func (d durable) String() string { return d.stream + "/" + d.name }
 
 var startStores = []string{
 	"ENVOY_CI_EVENTS", "ENVOY_NOTIFICATIONS", "KV_envoy_ci_state", "KV_envoy_dpop_proofs",
-	"KV_envoy_interests", "KV_envoy_roles", "KV_envoy_sessions",
+	"KV_envoy_interests", "KV_envoy_listener", "KV_envoy_roles", "KV_envoy_sessions",
 }
 
 var loweredAges = map[string]time.Duration{
