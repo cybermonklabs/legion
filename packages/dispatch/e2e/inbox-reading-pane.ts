@@ -466,7 +466,18 @@ export function paneOffsets(page: Page, blockId: string) {
       node = node.parentElement;
     }
     const columnBox = column.getBoundingClientRect();
-    const headBox = head.getBoundingClientRect();
+    const drawnParts = (node: Element): Element[] =>
+      window.getComputedStyle(node).display === "contents"
+        ? [...node.children].flatMap(drawnParts)
+        : [node];
+    const headParts = drawnParts(head).map((part) => part.getBoundingClientRect());
+    if (headParts.length === 0) {
+      throw new Error("the card's head stands around no drawn part");
+    }
+    const headBox = {
+      bottom: Math.max(...headParts.map((part) => part.bottom)),
+      top: Math.min(...headParts.map((part) => part.top)),
+    };
     return {
       block: block.getBoundingClientRect().top,
       columnBottom: columnBox.bottom,
