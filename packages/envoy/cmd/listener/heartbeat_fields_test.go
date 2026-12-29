@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -41,7 +43,7 @@ func admissionToken(t *testing.T, entries sessionStore, sessionID string) string
 func requireNewAdmissionToken(t *testing.T, sessionID, before, after, what string) {
 	t.Helper()
 	if len(after) != 32 || strings.Trim(after, "0123456789abcdef") != "" || after == before {
-		t.Errorf("after %s the entry of %s holds admission token %q, and before it %q: want a new 128-bit lower-hex token, since the absence census reads a session whose token stops changing as absent", what, sessionID, after, before)
+		t.Errorf("after %s the entry of %s holds admission token %q, and before it %q: want a new 128-bit lower-hex token", what, sessionID, after, before)
 	}
 }
 
@@ -198,9 +200,10 @@ func fieldsRowNoConsumer(t *testing.T) {
 
 func readPresenceOnce(t *testing.T, rig *causeRig) heldStreamFront {
 	t.Helper()
+	reads := streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client}
 	observer := &presenceObserver{
 		relays:  rig.relays,
-		reads:   streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client},
+		reads:   reads,
 		logger:  logging.NewWithWriter("test", io.Discard),
 		present: map[uint64]struct{}{},
 	}
@@ -286,9 +289,10 @@ func TestAnUnchangedHeartbeatTellsAResumePointGapFromTheHeldFirstSequence(t *tes
 	}
 	awaitPulled(t, c.a.consumers, []string{second.id})
 	c.register(t, second, "the heartbeat that finds the second session kept", wantUnchangedPath)
+	remadeReads := &fakePresence{state: bus.StreamPresence{StreamID: "a-stream-made-again", FirstSeq: kept + 100}}
 	remade := &presenceObserver{
 		relays:  c.a.relays,
-		reads:   &fakePresence{state: bus.StreamPresence{StreamID: "a-stream-made-again", FirstSeq: kept + 100}, missing: map[uint64]bool{}, fail: map[uint64]error{}},
+		reads:   remadeReads,
 		logger:  logging.NewWithWriter("test", io.Discard),
 		present: map[uint64]struct{}{},
 	}

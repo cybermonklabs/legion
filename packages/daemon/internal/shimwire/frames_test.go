@@ -22,6 +22,7 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 	}{
 		{"hello", `{"type":"hello","bootToken":"boot-1"}`, Hello{BootToken: "boot-1"}},
 		{"hello_ack", `{"type":"hello_ack"}`, HelloAck{}},
+		{"hello_ack of a daemon that acknowledges turn ends", `{"type":"hello_ack","turnEndAcks":true}`, HelloAck{TurnEndAcks: true}},
 		{
 			"negotiate_protocol",
 			`{"type":"negotiate_protocol","id":"r1","protocolVersion":2}`,
@@ -86,6 +87,8 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 		{"agent_start", `{"type":"agent_start"}`, AgentStart{}},
 		{"replayed agent_start", `{"type":"agent_start","deliveryId":"d1"}`, AgentStart{DeliveryID: "d1"}},
 		{"agent_end", `{"type":"agent_end"}`, AgentEnd{}},
+		{"numbered agent_end", `{"type":"agent_end","turnEnd":3}`, AgentEnd{TurnEnd: 3}},
+		{"turn_end_ack", `{"type":"turn_end_ack","turnEnd":3}`, TurnEndAck{TurnEnd: 3}},
 		{
 			"prompt_result",
 			`{"type":"prompt_result","id":"d1.XYZ","agentInvoked":true}`,

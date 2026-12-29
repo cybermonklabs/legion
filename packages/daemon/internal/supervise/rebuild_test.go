@@ -360,9 +360,9 @@ var rebuildFields = map[string]string{
 	"storeFaultTold":        "kept: the hour bound of a session store's notice",
 	"sentThrough":           "kept: the stream's registration sequence goes on rising in this daemon's run",
 	"answer":                "kept: what this daemon observed of the agent",
+	"turnEndTaken":          "kept: the turn end this machine took in this daemon's run, which no row holds, so an end the shim sends again ends no later turn",
 	"markedThrough":         built,
 	"prompts":               built,
-	"steppedAt":             "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
 	"openCalls":             "kept: what this daemon observed of the agent",
 	"podPark":               "kept: settled by unlock against the rebuilt claim",
 	"refreshCredit":         "kept: settled by unlock against the rebuilt claim",
@@ -395,11 +395,9 @@ var rebuildFields = map[string]string{
 	"rowState":              built,
 	"awaitingRecord":        built + ": the acts a refused decision would have made once its record was written are dropped (D6)",
 	"sessionFrom":           built,
+	"leaving":               built,
 	"lostCause":             built,
 	"launchProfiles":        "kept: a launch this machine started may still send its final totals, whose row names the profile it ran",
-	"reviewRaising":         built,
-	"reviewRaisedFor":       built,
-	"reviewRefused":         built,
 	"committing":            "kept: the answer of the launch of the generation it names and of the phase entry it was read for, which the row records the process of where it names that generation; at another generation or entry it is read again (roleCommits)",
 	"refusedEarlierRelease": built,
 	"outstanding":           built,
@@ -415,7 +413,9 @@ var rebuildFields = map[string]string{
 	"restoredDoubt":         built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
 	"carryPending":          built,
 	"askFirst":              built,
-	"unansweredAsks":        built,
+	"restoredTurn":          built + ": read off the row, a working claim whose turn the machine did not see end",
+	"unnumberedShim":        "kept: where the row records its process; what that process's hello said, whether its shim numbers its turn ends; letting the process go forgets it",
+	"unansweredTurnAsks":    built,
 	"asked":                 built,
 	"askConfirmed":          built,
 	"askRetired":            built,
@@ -439,6 +439,7 @@ var rebuildFields = map[string]string{
 	"credentialWaits":       built,
 	"credentialSince":       built,
 	"wake":                  built,
+	"taskStartLet":          built + ": the let-out of a held task process start goes with its wake, so the next start asks the pacing again",
 	"pluginRelaunch":        built,
 	"heldNames":             built,
 	"unheldDelivery":        built,
@@ -448,6 +449,9 @@ var rebuildFields = map[string]string{
 	"admitted":              built,
 	"stale":                 built,
 	"endRetires":            built,
+	"pauseOwed":             built + ": the pause's end that armed it asks again, and arms it again, until the end is written",
+	"cutShortEnd":           built + ": a daemon start holds no failed end of a start it cut short; the rebuilt machine reads the claim as the store holds it",
+	"stopRow":               "kept: the outbox row a stop's own decision read (Deps.StopRow), which ended() of that decision writes into the claim's stop mark and clears",
 }
 
 func fieldValue(v reflect.Value, i int) any {
@@ -919,7 +923,7 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 	t.Parallel()
 	type heard struct {
-		reports, confirmed, backstopped, lost, providerErrors int
+		reports, confirmed, lost, providerErrors int
 	}
 	for _, tc := range []struct {
 		name   string
@@ -943,17 +947,6 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 				h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 				refuse(refuseMethod("PutClaimAndDelivery"))
 				return h.handle(StreamTurnStart{Claim: h.token})
-			},
-		},
-		{
-			name: "a refused stall-backstop relaunch", claim: queuedClaim(),
-			decide: func(_ *testing.T, h *harness, refuse func(func(string, Claim) bool)) error {
-				h.workingOnATask("implement the plan")
-				started := h.clock.Now()
-				h.advance(backstopBound + time.Minute)
-				h.reportActivity()
-				refuse(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
-				return h.handle(h.backstop(started))
 			},
 		},
 		{
@@ -1007,7 +1000,6 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 			}
 			h, s := refusingHarness(t, tc.claim, func(h *harness) {
 				h.deps.TaskConfirmed = func(Claim) { count(func(c *heard) { c.confirmed++ }) }
-				h.deps.StallBackstopped = func(Claim, StallBackstopStop) { count(func(c *heard) { c.backstopped++ }) }
 				h.deps.SessionLost = func(Claim, SessionLoss, string) { count(func(c *heard) { c.lost++ }) }
 				h.deps.ProviderErrorRunReached = func(Claim, string) { count(func(c *heard) { c.providerErrors++ }) }
 				if tc.specs != nil {
@@ -1471,5 +1463,30 @@ func TestAReadAfterARefusedWriteThatFailedSaysWhy(t *testing.T) {
 			}
 			wantStoreFailureLine(t, h, rereadFailed, slog.LevelWarn, tc.stopped)
 		})
+	}
+}
+
+func TestATurnEndWhileTheReadOfTheClaimIsOwedIsNotDropped(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	conn := h.connectOrdered()
+	h.reach(StateReady)
+	conn.take()
+	h.store.fail("ReadClaim", brokenConnection())
+	s.refuseCalls("PutClaim")
+	if err := h.handle(StreamTurnStart{Claim: h.token}); !errors.Is(err, s.err) {
+		t.Fatalf("the turn start returned %v, want the store's refusal", err)
+	}
+	if h.m.rereadOwed == "" {
+		t.Fatal("the refused write left no read owed, so no event of this test is held by one")
+	}
+
+	err := h.handle(StreamTurnEnd{Claim: h.token, Number: 1, Generation: h.generation()})
+
+	if err == nil {
+		t.Fatalf("the turn end was answered with no error while the read was owed, so the shim reads it as recorded and holds it no more: dropped %+v", h.m.rereadDropped)
+	}
+	if n := h.m.rereadDropped[kindOf(StreamTurnEnd{})]; n != 0 {
+		t.Fatalf("the read owed dropped %d turn ends; a numbered end is held for the read, not dropped", n)
 	}
 }

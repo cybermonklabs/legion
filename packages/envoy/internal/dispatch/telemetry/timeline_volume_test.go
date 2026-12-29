@@ -454,7 +454,7 @@ FROM (SELECT p, k, number, issue_no * 60 + number AS n FROM ` + volumeLoadKeys +
 	`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
 SELECT 8700000 + issue_no, 'issue.pull_request_attribution_changed', p, k, '', 'session', 'legion-daemon',
     toDateTime64('2026-10-25 00:00:00', 3, 'UTC'),
-    concat('{"repo":"theorem-labs/machcsl-riscv-proofs-', toString(issue_no % 50), '","number":',
+    concat('{"repo":"example/proofs-', toString(issue_no % 50), '","number":',
         toString(1 + intDiv(issue_no, 50)), ',"to":"', k, '"}'), '', p, '', [], now64(3)
 FROM ` + volumeChangedKeys + ` WHERE k != 'TL-9000'`,
 	`INSERT INTO events.legion_state_events (deployment, project, state_id, run, seq, first_seq, last_seq, at, more, kind, issue_key, event, project_key, written_at)
@@ -469,6 +469,26 @@ SELECT 'volume-load', p, 'volume-run', toString(issue_no * 10 + number), 0,
     toDateTime64('2026-10-25 00:00:00', 3, 'UTC') + toIntervalSecond(number * 4),
     '{"delivery":"d","send":"s","outcome":"sent","model":"m","start":"fresh"}', p, now64(3)
 FROM ` + volumeChangedKeys + ` AS issues CROSS JOIN numbers(10) AS offsets`,
+	`INSERT INTO events.legion_state_events (deployment, project, state_id, run, seq, first_seq, last_seq, at, more, kind, issue_key, event, project_key, written_at)
+WITH ['architect', 'planner', 'implementer', 'tester'] AS roles,
+    ['admitted', 'planning', 'implementing', 'testing', 'reviewing', 'implementing', 'testing', 'reviewing', 'merging', 'retro'] AS phases,
+    ['idle', 'working'] AS states
+SELECT 'volume-claims', p, 'volume-claims', 'volume-claims-run', n, n, n,
+    toDateTime64('2026-12-01 00:00:00', 3, 'UTC') + toIntervalSecond(i * 20), 0, 'change', k,
+    concat('{"seq":', toString(n), ',"kind":"change","changes":[', multiIf(i = 0, '{"field":"slot","old":null,"new":0}',
+        i % 1001 = 1 AND i < 10011, concat('{"field":"phase","old":', if(i = 1, 'null', concat('"', phases[intDiv(i, 1001)], '"')),
+            ',"new":"', phases[intDiv(i, 1001) + 1], '"}'),
+        concat('{"field":"claim","role":"', roles[c % 4 + 1], '","old":',
+            multiIf(c < 4, if(c = 2, '"working"', 'null'), (c - 3) % 97 = 0, 'null',
+                concat('"', states[intDiv(c - 4, 4) % 2 + 1], '"')),
+            ',"new":', if((c + 1) % 97 = 0, 'null', concat('"', states[intDiv(c, 4) % 2 + 1], '"')), '}')), ']}'),
+    p, now64(3)
+FROM (
+    SELECT p, k, i * 20 + issue_no AS n, i,
+        greatest(toInt64(i) - 2 - intDiv(greatest(toInt64(i) - 2, 0), 1001), 0) AS c
+    FROM (SELECT * FROM ` + volumeLoadKeys + ` WHERE issue_no < 20) AS issues
+    CROSS JOIN (SELECT number AS i FROM numbers(10012)) AS offsets
+)`,
 }
 
 var timelineVolume = []string{
@@ -497,7 +517,7 @@ SELECT 6000000 + number,
         number % 10 < 6, 'comment.created', number % 10 = 6, 'issue.updated', number % 10 = 7, 'handoff.recorded', number % 10 = 8, 'ask.opened', 'result.recorded'),
     'TL', 'TL-9000', '', 'session', concat('ses_9000_', toString(number % 40)),
     toDateTime64('2026-11-20 00:00:00', 3, 'UTC') + toIntervalSecond(number * 600),
-    multiIf(number = 1, '{"repo":"theorem-labs/machcsl-riscv-proofs-0","number":400,"to":"TL-9000"}',
+    multiIf(number = 1, '{"repo":"example/proofs-0","number":400,"to":"TL-9000"}',
         number % 10 = 6, '{"status":"in_progress","labels":["type:proof"],"blocked_by":[],"assignee":"ann@example.com","title":"t","created_at":"2026-11-20T00:00:00Z"}',
         number % 10 = 7, concat('{"handoff_id":"h', toString(number), '","phase":"implement","version":1}'),
         number % 10 = 8, concat('{"id":"a', toString(number % 50), '","kind":"question","state":"', if(number % 20 = 8, 'open', 'answered'), '","asked_of":""}'),
@@ -519,7 +539,7 @@ SELECT 'ZZ', concat('ZZ-', toString(number + 1)), now64(3, 'UTC') FROM numbers(8
 }
 
 const timelineRawDeliveryNoise = `INSERT INTO events.github_deliveries (fact_key, delivery_id, event_id, repository, kind, action, number, received_at, payload, subject, project_key, written_at)
-SELECT concat('github.', toString(number)), toString(number), '', concat('theorem-labs/machcsl-riscv-proofs-', toString(number %% 50)),
+SELECT concat('github.', toString(number)), toString(number), '', concat('example/proofs-', toString(number %% 50)),
     if(number %% 3 = 0, 'review', 'pr'), if(number %% 3 = 0, 'submitted', ['opened', 'synchronize', 'labeled', 'enqueued', 'dequeued', 'closed'][number %% 6 + 1]),
     1 + intDiv(number, 50) %% 400, toDateTime64('2026-11-01 00:00:00', 3, 'UTC') + toIntervalSecond(number),
     concat('{"state":"commented","updated_at":"2026-11-02T00:00:00Z","submitted_at":"2026-11-02T00:00:00Z","merged":"false","body":"', repeat('review text ', 50), '"}'),

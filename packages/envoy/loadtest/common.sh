@@ -663,6 +663,26 @@ lock_root() {
   die "$held. One run at a time per root ($file): wait for that run to end, or use another LOADTEST_ROOT"
 }
 
+in_tree_go_module() {
+  local root=$1 commit=$2 mod=$1/go.mod sum resolved_root resolved_mod resolved_sum
+  if [ -e "$root/packages/envoy/go.mod" ] || [ -L "$root/packages/envoy/go.mod" ]; then
+    mod=$root/packages/envoy/go.mod
+  fi
+  if ! resolved_root=$(readlink -f -- "$root") || ! resolved_mod=$(readlink -f -- "$mod") ||
+    [ ! -f "$resolved_mod" ] || [[ $resolved_mod != "$resolved_root/"* ]]; then
+    printf 'selected commit %s has no in-tree Go module for packages/envoy\n' "$commit" >&2
+    return 1
+  fi
+  sum=${mod%.mod}.sum
+  if [ -e "$sum" ] || [ -L "$sum" ]; then
+    if ! resolved_sum=$(readlink -f -- "$sum") || [ ! -f "$resolved_sum" ] || [[ $resolved_sum != "$resolved_root/"* ]]; then
+      printf 'selected commit %s has no in-tree Go module for packages/envoy: its %s is no regular file inside the export\n' \
+        "$commit" "${sum#"$root"/}" >&2
+      return 1
+    fi
+  fi
+}
+
 build_migration_versions() {
   local file
   for file in "$1"/[0-9]*.up.sql; do
@@ -683,9 +703,13 @@ commit_migration_versions() {
   done <<<"$files"
 }
 
+migration_set() {
+  jq -rs 'if length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; type == "number" and . > 0 and . == floor)) then .[0][] else error("not one array of migration versions") end'
+}
+
 check_build_record() {
   local record=$1 binary=${1%.json} digest
-  jq -e 'type == "object"' "$record" >/dev/null ||
+  jq -es 'length == 1 and (.[0] | type == "object")' "$record" >/dev/null ||
     die "cannot read the Dispatch build record $record; run stack.sh setup again"
   jq -e 'has("dispatch_binary_sha256")' "$record" >/dev/null || return 0
   digest=$(jq -r .dispatch_binary_sha256 "$record")
@@ -701,7 +725,8 @@ stack_build_migration_versions() {
   fi
   check_build_record "$record"
   if jq -e 'has("migrations")' "$record" >/dev/null; then
-    jq -r '.migrations[]' "$record" || die "cannot read the migrations in $record; run stack.sh setup again"
+    jq .migrations "$record" | migration_set ||
+      die "cannot read the migrations in $record; run stack.sh setup again"
   else
     local commit
     commit=$(jq -er .dispatch_commit "$record") || die "cannot read Dispatch's commit from $record; run stack.sh setup again"
@@ -736,7 +761,7 @@ seed_template_check() {
   local query=$1 db=$2 build=$3 ledger seed
   ledger=$("$query" "$db" "select coalesce(json_agg(version order by version), '[]'::json) from public.schema_migrations") ||
     die "cannot read database $db's schema_migrations; refusing seed reuse"
-  seed=$(jq -rs 'if length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; type == "number" and . > 0 and . == floor)) then .[0][] else error("invalid migration ledger") end' <<<"$ledger") ||
+  seed=$(migration_set <<<"$ledger") ||
     die "database $db returned an invalid schema_migrations ledger; refusing seed reuse"
   seed_reuse_check "$build" "$seed" "database $db"
 }
@@ -773,7 +798,7 @@ prepare_stack() {
   stack=$(dirname -- "${BASH_SOURCE[0]}")/stack.sh
   "$stack" setup
   "$stack" start
-  "$stack" seed
+  "$stack" seed "$@"
   local build_json=$ROOT/bin/envoy-dispatch.json build_versions build_what only_highest=""
   if [ -f "$build_json" ]; then
     build_what="Dispatch $(jq -r .dispatch_commit "$build_json")"
@@ -937,12 +962,12 @@ run_dispatch_seed() {
 }
 
 seed_writes() {
-  local corpus=$1 polls=$2 tree
+  local corpus=$1 polls=$2 asks_census=$3 tree
   seed_step start-dispatch
   if [ "$corpus" = dispatch-seed ]; then
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
     seed_step stop-dispatch
-    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, cmd/dispatch/README.md); log $ROOT/logs/dispatch-seed-corpus.log"
+    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, docs/site/src/content/docs/dispatch/server/large-test-database.md); log $ROOT/logs/dispatch-seed-corpus.log"
     run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
     seed_step start-dispatch
@@ -951,6 +976,7 @@ seed_writes() {
   seed_step seed
   seed_step seed-refs
   [ "$polls" != true ] || seed_step seed-polls
+  [ -z "$asks_census" ] || seed_step seed-asks "$asks_census"
   [ "$corpus" != dispatch-seed ] || seed_step seed-lists
   [ "$corpus" != issue-lists ] || seed_step seed-tokens
   seed_step seed-finish

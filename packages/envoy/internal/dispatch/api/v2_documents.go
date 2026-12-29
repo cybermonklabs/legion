@@ -187,7 +187,8 @@ func artifactIncludeOf(include []string) artifactV2Include {
 	return artifactV2Include{text: slices.Contains(include, "text"), blocks: slices.Contains(include, "blocks")}
 }
 
-func newArtifactV2(artifact model.Artifact, head artifactHead) artifactV2 {
+func newArtifactV2(ctx context.Context, artifact model.Artifact, head artifactHead) artifactV2 {
+	artifact = visibleArtifactAttribution(ctx, artifact)
 	row := artifactV2{
 		ID: artifact.ID, IssueKey: artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
 		RefKey: artifact.RefKey, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind,
@@ -209,7 +210,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 	}
 	for index := range artifacts {
 		row := &rows[index]
-		*row = newArtifactV2(artifacts[index], heads[artifacts[index].ID])
+		*row = newArtifactV2(ctx, artifacts[index], heads[artifacts[index].ID])
 		if row.Kind != "doc" || row.DeletedAt != nil {
 			continue
 		}
@@ -264,7 +265,7 @@ type artifactListV2Query struct {
 
 type projectArtifactsV2Query struct {
 	pageQuery
-	Issue          queryFilter[string] `query:"issue"`
+	Issue          QueryFilter[string] `query:"issue"`
 	Slug           string              `query:"slug"`
 	Reference      *string             `query:"reference"`
 	IncludeDeleted bool                `query:"include_deleted"`
@@ -527,32 +528,44 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
+	ctx := r.Context()
+	var b pgx.Batch
+	id, err := queueDocumentAskOwner(&b, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	query := v2Query[artifactAsksV2Query](r)
+	if slices.Contains(query.Include, "mark") {
+		if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		b = pgx.Batch{}
+	}
 	include, ok := s.askIncludeOf(w, r, query.Include)
 	if !ok {
 		return
 	}
 	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf, scopeFor: &who}
-	read.where("a.artifact_id = " + read.argument(artifact.ID))
+	read.where("a.artifact_id = " + read.argument(id))
 	if condition := askStateCondition(query.State, false); condition != "" {
 		read.where(condition)
 	}
 	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select count(*) from asks a where `+read.clause(), read.arguments...).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("count the document's asks: %w", err))
-		return
-	}
-	rows, err := s.askV2Rows(r.Context(), s.deps.Store.Pool, read, &query.pageQuery)
-	if err != nil {
+	b.Queue(read.ownerCountQuery(), read.arguments...).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&total); err != nil {
+			return fmt.Errorf("count the document's asks: %w", err)
+		}
+		return nil
+	})
+	var rows []askV2
+	queueAskV2Rows(&b, read, &query.pageQuery, &rows)
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(ctx, r, who, rows, include.thread); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -660,7 +673,7 @@ func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	s.writeComment(w, r, owner, v2Body[commentInput](r))
+	s.validateAndWriteComment(w, r, owner, v2Body[commentInput](r))
 }
 
 func (s *server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
@@ -726,7 +739,7 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 		for index, edge := range outgoing {
 			items[index] = artifactReferenceV2{Kind: edge.Kind, ToID: edge.ToID}
 			if edge.Artifact != nil {
-				row := newArtifactV2(*edge.Artifact, heads[edge.Artifact.ID])
+				row := newArtifactV2(r.Context(), *edge.Artifact, heads[edge.Artifact.ID])
 				items[index].Artifact = &row
 			}
 		}
@@ -813,7 +826,7 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	subscribers, ok := s.subscribersOf(w, r, documentSubscriberBase(artifact.Project, artifact.Slug))
+	subscribers, ok := s.ownerSubscribers(w, r, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
 	if !ok {
 		return
 	}
@@ -834,7 +847,7 @@ func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 
 type artifactVersionsV2Query struct {
 	pageQuery
-	Sort querySort `query:"sort" enum:"number" default:"number"`
+	Sort QuerySort `query:"sort" enum:"number" default:"number"`
 }
 
 func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
@@ -869,6 +882,9 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 	if err := rows.Err(); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the artifact's versions: %w", err))
 		return
+	}
+	for i := range versions {
+		versions[i].Authors = visibleVersionAuthors(ctx, artifact.Project, versions[i].Authors)
 	}
 	model.StateFileTokens(artifact.Kind, versions)
 	WriteJSON(w, http.StatusOK, newPage(versions, total, query.pageQuery))

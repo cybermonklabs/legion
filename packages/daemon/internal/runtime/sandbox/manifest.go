@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -103,7 +102,12 @@ var runtimeOwned = func() map[string]bool {
 	}
 	owned[workspace.ReviewHeadEnv] = true
 	owned[workspace.ReviewBaseEnv] = true
+	owned[workspace.ReviewBaseRefEnv] = true
+	owned[workspace.ReviewComparisonEnv] = true
+	owned[workspace.ReviewCheckoutOnlyEnv] = true
 	owned[workspace.ReviewGitExecEnv] = true
+	owned[workspace.TaskRepositoryVariable] = true
+	owned[workspace.TaskDefaultBranchVariable] = true
 	return owned
 }()
 
@@ -254,10 +258,6 @@ type gatewayMark struct {
 	seq  int64
 }
 
-func (l launch) reviewRole() bool {
-	return l.spec.PhaseCommits.Known && plan.ReviewWorker(l.spec.Role, l.spec.PhaseCommits.Commits)
-}
-
 func (l launch) workingDir() string {
 	if l.virtual != nil {
 		return TreeRoot
@@ -266,7 +266,7 @@ func (l launch) workingDir() string {
 }
 
 func (l *launch) keepWorkspace(repo ghrepo.Repository) error {
-	if _, issue := l.kind.(issuePod); !issue {
+	if _, issue := l.kind.(issuePod); !issue || l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil {
 		return nil
 	}
 	if l.kept.virtual == (l.virtual != nil) && repo == l.spec.Repository {
@@ -1314,7 +1314,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		}
 		add(runtime.CodexWorkDirectoryVariable, l.codex.work)
 	}
-	if l.resumesOMP() {
+	if l.resumesOMP() || (l.runsOMP() && l.omp.session != "") {
 		add(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)
 	}
 	return env

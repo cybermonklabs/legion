@@ -158,14 +158,21 @@ function ownSessionRead(
     const maxChars = query.getAll("max_chars");
     const rawLimit = maxChars[0] ?? "1";
     const limit = /^[+-]?\d+$/.test(rawLimit) ? Number(rawLimit) : Number.NaN;
-    const commandOutcomes = query.getAll("command_outcomes");
+    const flags = ["command_outcomes", "targeted_comments"].map((flag) => query.getAll(flag));
     if (
-      keys.some((key) => key !== "since" && key !== "max_chars" && key !== "command_outcomes") ||
+      keys.some(
+        (key) =>
+          key !== "since" &&
+          key !== "max_chars" &&
+          key !== "command_outcomes" &&
+          key !== "targeted_comments"
+      ) ||
       maxChars.length > 1 ||
-      commandOutcomes.length > 1 ||
-      (commandOutcomes.length === 1 &&
-        commandOutcomes[0] !== "true" &&
-        commandOutcomes[0] !== "false") ||
+      flags.some(
+        (values) =>
+          values.length > 1 ||
+          (values.length === 1 && values[0] !== "true" && values[0] !== "false")
+      ) ||
       !(limit >= 1 && limit <= SESSION_ANSWERS_MAX_CHARS)
     )
       return undefined;
