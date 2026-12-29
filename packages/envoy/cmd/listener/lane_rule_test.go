@@ -749,8 +749,8 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 				header := bus.RelayFrameHeader(agent, answer.stored.Sequence, streamID, 1, answer.stored.Time, gap, bus.RelayGapRetention)
 				bus.MarkRelayScope(header, answer.lane)
 				headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
-				notice, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: answer.stored.Sequence, Subject: agent, Data: answer.stored.Data}, streamID,
-					int64(len(answer.stored.Data))+headerBytes, laneEdgeLimit, laneEdgeLimit-headerBytes, relayNoticeTestIssuedAt)
+				notice, _, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: answer.stored.Sequence, Subject: agent, Data: answer.stored.Data}, streamID,
+					int64(len(answer.stored.Data))+headerBytes, laneEdgeLimit, relayNoticeTestIssuedAt).fitting(laneEdgeLimit - headerBytes)
 				if err != nil {
 					t.Fatalf("build the notice of %s: %v", answer.what, err)
 				}

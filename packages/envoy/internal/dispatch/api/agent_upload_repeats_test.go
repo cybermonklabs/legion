@@ -553,7 +553,7 @@ func TestAgentUploadRejectsInvalidKeyWithoutReadingBody(t *testing.T) {
 		testcleanup.Add(t, server.Close)
 		header := request(t, invalidKey, http.NoBody).Header
 		header.Set("Expect", "100-continue")
-		pending := sendPartOfBody(t, server.Listener.Addr().String(), target, header, body.Len(), nil)
+		pending := sendPartOfBody(t, server.Listener.Addr().String(), http.MethodPost, target, header, body.Len(), nil)
 		response, received := pending.answer()
 		if response.StatusCode == http.StatusContinue {
 			t.Fatal("the invalid-key upload requested its body with a provisional 100 Continue")
@@ -918,7 +918,8 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 							if err != nil || !found {
 								t.Fatalf("read the stored success without recovery: found=%v err=%v", found, err)
 							}
-							if got := held.state(heldDigest, rig.served.keyedReplays()[http.MethodPost+" "+pattern]); got != keyAnswered {
+							declaration, _ := declaredRoute(http.MethodPost + " " + pattern)
+							if got := held.state(heldDigest, v1Route(rig.served, declaration).keyed()); got != keyAnswered {
 								t.Fatalf("stored success without recovery selects %v, want keyAnswered", got)
 							}
 						}

@@ -107,7 +107,7 @@
 #                 the side, the commits, the PostgreSQL version, the
 #                 container's CPUs and kernel (gVisor's or the node's), the snapshots' times and
 #                 span, the write requests (POST, PUT, PATCH and DELETE) and the read requests of
-#                 the access log's msg="dispatch: request" lines between them, the WAL bytes (the
+#                 the access log's request lines between them, the WAL bytes (the
 #                 LSN difference) and records, each per write request too, its full-page images
 #                 and all its records by record type (null without pg_walinspect), for each table
 #                 its updates, its heap-only (HOT) updates and their share, its measured
@@ -982,7 +982,7 @@ EOF
 build_api_test() { build_test_binary "$1" "$api_rel" "$2" "$3"; }
 
 build_test_binary() {
-  (cd -- "$1/packages/envoy" && GOWORK=off go test -c -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
+  (cd -- "$1/packages/envoy" && GOWORK=off go test -tags testhooks -c -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
 }
 
 
@@ -1076,6 +1076,13 @@ doc_base_verdict() {
 }
 
 
+request_lines() {
+  jq -R -r 'if startswith("{") then
+      fromjson? | objects | select(.message == "dispatch: request") | to_entries
+      | map(({message: "msg", severity: "level"}[.key] // .key) + "=" + (.value | tostring | if test("^[^ =\"]+$") then . else tojson end)) | join(" ")
+    else select(contains("msg=\"dispatch: request\"")) end' "$1"
+}
+
 field() { awk -v k="$2" '{ for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) { print substr($i, length(k) + 2); found = 1; exit } } END { if (!found) print "-" }' <<<"$1"; }
 
 
@@ -1103,7 +1110,7 @@ measure_block() {
     fi
 
 
-    lines=$(awk 'index($0, "msg=\"dispatch: request\"") && index($0, " method=GET ") && index($0, " route=/api/v1/issues ") { print; if (++n == 2) exit }' "$heap_log")
+    lines=$(request_lines "$heap_log" | awk 'index($0, " method=GET ") && index($0, " route=/api/v1/issues ") && ++n <= 2')
     [ "$(grep -c . <<<"$lines")" = 2 ] || fail "the heap run at B=$b logged no two GET /api/v1/issues request lines ($(basename -- "$heap_log"))"
     line=$(sed -n 1p <<<"$lines")
     small=$(field "$line" bytes) large=$(field "$(sed -n 2p <<<"$lines")" bytes)
@@ -1267,16 +1274,16 @@ run_v1_same() {
   cp -- "$src/$compare" "$evidence/issue_list_v1_compare_test.go"
   {
     printf 'cd %q\n' "$src/packages/envoy"
-    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_LATER_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q GOWORK=off go test -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
+    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_LATER_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q GOWORK=off go test -tags testhooks -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
       "$h/envoy-dispatch" "$b/envoy-dispatch" "$h/envoy-dispatch-plus-1ns" "$test_db" "$test_timeout" "^${v1_small_test}\$"
-    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go test -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
+    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go test -tags testhooks -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
       "$h/envoy-dispatch" "$b/envoy-dispatch" "$test_db" "$test_timeout" '^(TestEveryChangedV1IssueListFormAnswersTheBaseBytes|TestTheV1CompareMatrixCoversEveryIssueListQueryKey)$'
   } >"$evidence/test-commands.sh"
   tar -C "$out" -czf "$out/v1-evidence.tgz" v1-evidence || fail "could not archive the complete evidence overlay"
   upload "$out/v1-same.txt" "$out/v1-evidence.tgz" "$out/v1-base-build.log" "$out/v1-head-build.log"
   (cd -- "$src/packages/envoy" && DISPATCH_HEAD_SERVER=$h/envoy-dispatch DISPATCH_BASE_SERVER=$b/envoy-dispatch \
     DISPATCH_LATER_SERVER=$h/envoy-dispatch-plus-1ns DISPATCH_TEST_DATABASE_URL=$test_db \
-    GOWORK=off go test -count=1 -v -timeout "$test_timeout" -run "^${v1_small_test}\$" ./cmd/dispatch/) \
+    GOWORK=off go test -tags testhooks -count=1 -v -timeout "$test_timeout" -run "^${v1_small_test}\$" ./cmd/dispatch/) \
     >"$out/v1-small.test.log" 2>&1 || rc=$?
   upload "$out/v1-small.test.log"
   v=$(test_verdict "$out/v1-small.test.log" "$v1_small_test")
@@ -1290,7 +1297,7 @@ run_v1_same() {
   rc=0
   (cd -- "$src/packages/envoy" && DISPATCH_HEAD_SERVER=$h/envoy-dispatch DISPATCH_BASE_SERVER=$b/envoy-dispatch \
     DISPATCH_TEST_DATABASE_URL=$test_db ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 \
-    GOWORK=off go test -count=1 -v -timeout "$test_timeout" -run "^($(
+    GOWORK=off go test -tags testhooks -count=1 -v -timeout "$test_timeout" -run "^($(
       IFS='|'
       echo "${v1_tests[*]}"
     ))\$" ./cmd/dispatch/) >"$out/v1-same.test.log" 2>&1 || rc=$?
@@ -1853,17 +1860,17 @@ capture_fixture() {
     file=$out/issue-list-base-advances.txt
     pages=$(jq -r 'select(.priority_page) | .form' "$forms" | paste -sd '|' -)
     [ -n "$pages" ] || fail "loadgen issue-list-forms names no form of the priority page ($forms)"
-    grep -m 20 -E "msg=\"dispatch: request\".* user_agent=loadgen-issue-list/($pages)( |$)" "$step/dispatch.log" >"$file.raw" || true
+    request_lines "$step/dispatch.log" | awk -v pages="^($pages)\$" 'match($0, / user_agent="?(loadgen\/1 [^ ]+ [0-9]+ )?loadgen-issue-list\/[^ "]+/) { form = substr($0, RSTART, RLENGTH); sub(/^.*loadgen-issue-list\//, "", form); if (form ~ pages && ++n <= 20) print }' >"$file.raw"
   else
     file=$out/issue-list-stack.txt
-    awk 'index($0, "msg=\"dispatch: request\"") && index($0, " user_agent=loadgen-issue-list/") {
+    request_lines "$step/dispatch.log" | awk '/ user_agent="?(loadgen\/1 [^ ]+ [0-9]+ )?loadgen-issue-list\// {
         keep = 0
         if (index($0, " first_byte_ms=") && first++ < 5) keep = 1
         if (index($0, " stream_end=") && ended++ < 5) keep = 1
         if (index($0, " status=499 ") && left++ < 5) keep = 1
         if (index($0, " query_keys=") && keys++ < 5) keep = 1
         if (keep) print
-      }' "$step/dispatch.log" >"$file.raw"
+      }' >"$file.raw"
   fi
   sed -E 's/ host=[^ ]+/ host=<name>.<tailnet>.ts.net/; s/ address=[^ ]+/ address=192.0.2.1/; s/ peer=[^ ]+/ peer=192.0.2.1/' "$file.raw" >"$file"
   rm -f -- "$file.raw"
@@ -2177,7 +2184,7 @@ v2_gate_reads() {
 
 
 v2_server_lines() {
-  awk 'index($0, "msg=\"dispatch: request\"") && index($0, " user_agent=loadgen-issue-list/") {
+  request_lines "$1" | awk 'index($0, " user_agent=loadgen-issue-list/") {
       form = elapsed = db = calls = status = ""
       for (i = 1; i <= NF; i++) {
         if (index($i, "user_agent=loadgen-issue-list/") == 1) form = substr($i, 31)
@@ -2187,7 +2194,7 @@ v2_server_lines() {
         else if (index($i, "status=") == 1) status = substr($i, 8)
       }
       print form "\t" elapsed "\t" db "\t" calls "\t" status
-    }' "$1" |
+    }' |
     jq -R -c 'split("\t") | {form: .[0], elapsed_ms: (.[1] | tonumber? // null), db_ms: (.[2] | tonumber? // null), db_calls: (.[3] | tonumber? // null),
       status: (.[4] | tonumber? // null)}' \
       >"$2" || fail "could not read the forms' request lines from Dispatch's log ($(basename -- "$1"))"
@@ -3238,7 +3245,7 @@ heap_only_claims() {
 
 claims_report() {
   local dir=$out/claims
-  grep -o 'user_agent=issue-list-run/claims-[a-z]* status=[0-9]* elapsed_ms=[0-9]*' "$out/kinds-dispatch.log" |
+  request_lines "$out/kinds-dispatch.log" | grep -o 'user_agent=issue-list-run/claims-[a-z]* status=[0-9]* elapsed_ms=[0-9]*' |
     awk '{ split($1, u, "claims-"); split($3, e, "="); print u[2] "\t" e[2] }' >"$dir/server.tsv" ||
     fail "the kinds phase's dispatch.log holds no request line of the claims phase (kinds-dispatch.log)"
   jq -n --slurpfile readings "$dir/readings.jsonl" --rawfile writes "$dir/writes.tsv" --rawfile server "$dir/server.tsv" \
@@ -3397,7 +3404,7 @@ heap_only_summary() {
       method = substr($0, i + length(key)); sub(/ .*/, "", method)
       if (method == "POST" || method == "PUT" || method == "PATCH" || method == "DELETE") writes++; else reads++
     }
-    END { if (!failed) printf "{\"span_s\": %.3f, \"write_requests\": %d, \"read_requests\": %d}\n", t1 - t0, writes, reads }' "$3") || return 1
+    END { if (!failed) printf "{\"span_s\": %.3f, \"write_requests\": %d, \"read_requests\": %d}\n", t1 - t0, writes, reads }' < <(request_lines "$3")) || return 1
   jq -n --slurpfile before "$1" --slurpfile after "$2" --slurpfile kinds "$4" --slurpfile walstats "$5" --argjson requests "$requests" \
     --arg run "$run" --arg side "$side" --arg head "$head_commit" --arg base "$base_commit" --arg dispatch "$dispatch_commit" --arg postgres "$pg" \
     --arg cpu_requested "${ISSUE_LIST_CPU_REQUESTED:-}" --arg cpu_limit "$cpus" --arg runtime "$(uname -sr)" "$heap_only_lsn"'

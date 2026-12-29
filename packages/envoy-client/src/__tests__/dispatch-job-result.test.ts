@@ -385,17 +385,19 @@ describe("dispatch result --project, as a CI job writes it", () => {
   test("with no DISPATCH_RESULTS_TOKEN it refuses before any request, naming agent-secrets result-grant", async () => {
     const { DISPATCH_RESULTS_TOKEN: _placeholder, ...none } = jobEnvironment();
     for (const env of [none, { ...none, DISPATCH_RESULTS_TOKEN: "" }]) {
-      const { code, stdout } = await runJob(record, env);
-      expect({ code, stdout }).toEqual({
+      const { code, stdout, stderr } = await runJob(record, env);
+      expect({ code, stdout, stderr }).toEqual({
         code: 2,
-        stdout:
+        stdout: "",
+        stderr:
           "dispatch: dispatch result --project runs under `agent-secrets result-grant -- …`, which gives it DISPATCH_RESULTS_TOKEN; this environment holds none, so nothing was sent\n",
       });
     }
     const spaced = await runJob(record, { ...none, DISPATCH_RESULTS_TOKEN: `${PLACEHOLDER} x` });
-    expect({ code: spaced.code, stdout: spaced.stdout }).toEqual({
+    expect(spaced).toEqual({
       code: 2,
-      stdout:
+      stdout: "",
+      stderr:
         "dispatch: DISPATCH_RESULTS_TOKEN holds white space or a control character, so it is no placeholder `agent-secrets result-grant` gives, and nothing was sent\n",
     });
     sentNothing();
@@ -1202,6 +1204,29 @@ describe("dispatch result --project, as a CI job writes it", () => {
       askedAgain: true,
       askedInReserve: [],
       endedBeforeReserve: true,
+    });
+  });
+
+  test("a 429 EDIT_QUEUE_FULL for the whole bound asks past the fifth time, nothing in the reserve, and ends as the refusal", async () => {
+    const { ran, askedAt, lastAsk } = await askedOnFakeClock(shortBound(60_000, 14_000), () =>
+      Response.json(
+        { code: "EDIT_QUEUE_FULL", error: "another write holds this issue; nothing was stored" },
+        { status: 429, headers: { "Retry-After": "1" } }
+      )
+    );
+
+    expect({
+      code: ran.code,
+      stdout: ran.stdout,
+      stderr: ran.stderr,
+      askedAt,
+      askedInReserve: askedAt.filter((at) => at > lastAsk),
+    }).toEqual({
+      code: 1,
+      stdout: "EDIT_QUEUE_FULL: another write holds this issue; nothing was stored\n",
+      stderr: "",
+      askedAt: [0, 1_000, 3_000, 7_000, 15_000, 23_000, 31_000, 39_000],
+      askedInReserve: [],
     });
   });
 

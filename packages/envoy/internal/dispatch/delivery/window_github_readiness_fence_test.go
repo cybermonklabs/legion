@@ -20,10 +20,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/webhooktest"
 )
 
 func readinessDismissal(t *testing.T) *contracts.Envelope {
@@ -227,7 +226,7 @@ func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
 			ctx := t.Context()
 			r, fake := newReadinessTestReconcile(t)
 			p := readinessTestPull("MERGEABLE", "base")
-			p["readinessHead"] = readinessCheckRollup("head-7", "ci-new", "COMPLETED", "SUCCESS", 100)
+			p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-new", "COMPLETED", "SUCCESS", 100)
 			fake.pulls = []map[string]any{p}
 			oldRule := readinessBranchRule(tc.oldContext)
 			oldCheck := oldRule["parameters"].(map[string]any)["required_status_checks"].([]any)[0].(map[string]any)
@@ -248,7 +247,7 @@ func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
 				t.Fatalf("the verified policy accepted the old success instead of the queued run: rules=%v checks=%v err=%v",
 					got["rules"], got["head_checks"], err)
 			}
-			p["readinessHead"] = readinessCheckRollup("head-7", "ci-new", "QUEUED", "", 123)
+			p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-new", "QUEUED", "", 123)
 			if _, err := r.refreshGitHubReadiness(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -369,7 +368,7 @@ func TestReadinessFenceUsesChecksOfAnUnobservedTestMerge(t *testing.T) {
 				merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base-2"}, map[string]any{"oid": "head-7"}}}
 			}
 			merge["oid"] = sha
-			merge["readinessMerge"] = readinessCheckRollup(sha, "ci-ok", "COMPLETED", "SUCCESS", 10)
+			merge["statusCheckRollup"] = readinessCheckRollup(sha, "ci-ok", "COMPLETED", "SUCCESS", 10)
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 			e := readinessDelivery(t, "check_run", map[string]any{"action": "created", "repository": map[string]any{"full_name": "acme/widgets"},
 				"check_run": map[string]any{"id": 20, "head_sha": sha, "name": "ci-ok", "status": "queued", "app": map[string]any{"id": 15368}}})
@@ -381,7 +380,7 @@ func TestReadinessFenceUsesChecksOfAnUnobservedTestMerge(t *testing.T) {
 			if got["merge_checks"] != nil || !errors.Is(err, errReadinessIncomplete) {
 				t.Errorf("unobserved test merge exposed run 10 after queued run 20: %v (sweep %v)", got["merge_checks"], err)
 			}
-			merge["readinessMerge"] = readinessCheckRollup(sha, "ci-ok", "COMPLETED", "SUCCESS", 20)
+			merge["statusCheckRollup"] = readinessCheckRollup(sha, "ci-ok", "COMPLETED", "SUCCESS", 20)
 			if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["merge_checks"] == nil {
 				t.Fatalf("a completed read of the witnessed run did not restore test merge checks: %v", err)
 			}
@@ -395,7 +394,7 @@ func TestReadinessFenceKeepsNewestDirectlyReadRun(t *testing.T) {
 	t.Parallel()
 	r, fake := newReadinessTestReconcile(t)
 	p := readinessTestPull("MERGEABLE", "base")
-	p["readinessHead"] = readinessCheckRollup("head-7", "ci-ok", "QUEUED", "", 20)
+	p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "QUEUED", "", 20)
 	fake.pulls = []map[string]any{p}
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
 	primeReadiness(t, r)
@@ -403,14 +402,14 @@ func TestReadinessFenceKeepsNewestDirectlyReadRun(t *testing.T) {
 	if runs := got["contexts"].([]any); len(runs) != 1 || runs[0].(map[string]any)["run"] != float64(20) {
 		t.Fatalf("the first read did not save queued run 20: %v", got)
 	}
-	p["readinessHead"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
+	p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
 	for range 2 {
 		err := r.sweepGitHubReadiness(t.Context())
 		if got := readGitHubReadinessTest(t, r)["head_checks"]; got != nil || !errors.Is(err, errReadinessIncomplete) {
 			t.Errorf("a later read exposed superseded successful run 10: %v (sweep %v)", got, err)
 		}
 	}
-	p["readinessHead"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 21)
+	p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 21)
 	if err := r.sweepGitHubReadiness(t.Context()); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
 		t.Fatalf("a newer run did not restore head checks: %v", err)
 	}
@@ -631,13 +630,13 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			p["headRefOid"] = headSHA
 			reviews := p["latestOpinionatedReviews"].(map[string]any)["nodes"].([]any)
 			reviews[0].(map[string]any)["commit"] = map[string]any{"oid": headSHA}
-			p["readinessHead"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
+			p["statusCheckRollup"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
 			merge := p["potentialMergeCommit"].(map[string]any)
 			merge["oid"] = mergeSHA
 			merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": headSHA}}}
-			merge["readinessMerge"] = readinessCheckRollup(mergeSHA, "pr-title", "COMPLETED", "SUCCESS", 101)
+			merge["statusCheckRollup"] = readinessCheckRollup(mergeSHA, "pr-title", "COMPLETED", "SUCCESS", 101)
 			if tc.alreadyObserved {
-				p["readinessHead"] = readinessCheckRollup(headSHA, "pr-title", "QUEUED", "", 123)
+				p["statusCheckRollup"] = readinessCheckRollup(headSHA, "pr-title", "QUEUED", "", 123)
 			}
 			fake.pulls = []map[string]any{p}
 			fake.readinessBranchRules = []any{readinessBranchRule("pr-title")}
@@ -645,10 +644,13 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 			entered, release := make(chan struct{}), make(chan struct{})
 			done := make(chan struct{})
-			join := sync.OnceFunc(func() {
-				close(release)
-				testwait.Receive(t, "the census to finish", done)
-			})
+			var joinOnce sync.Once
+			join := func() {
+				joinOnce.Do(func() {
+					close(release)
+					testwait.Receive(t, "the census to finish", done)
+				})
+			}
 			defer join()
 			var held atomic.Bool
 			fake.beforeList = func() {
@@ -676,7 +678,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "99")
 			sink := &readinessWebhookSink{in: in}
 			response := httptest.NewRecorder()
-			webhook.GitHubHandler(secret, "", "", sink, sink, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithCICopies(true, func() int64 { return 1 }, nil), webhook.WithStatusApp("99"))(response, req)
+			webhooktest.GitHubHandler(secret, "", "", sink, sink, webhooktest.WithCICopies(true, func() int64 { return 1 }, nil), webhooktest.WithStatusApp("99"))(response, req)
 			if response.Code != http.StatusOK {
 				t.Fatalf("signed check-run delivery failed: %d %s", response.Code, response.Body.String())
 			}
@@ -693,7 +695,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			}
 			if tc.alreadyObserved {
 				join()
-				p["readinessHead"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
+				p["statusCheckRollup"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
 				if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)[tc.field] != nil {
 					t.Fatalf("a late delivery of the observed run did not prevent a stale read from restoring success: %v", err)
 				}
@@ -708,9 +710,9 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			join()
 			newRun := readinessCheckRollup(tc.sha, "pr-title", "QUEUED", "", 123)
 			if tc.field == "head_checks" {
-				p["readinessHead"] = newRun
+				p["statusCheckRollup"] = newRun
 			} else {
-				merge["readinessMerge"] = newRun
+				merge["statusCheckRollup"] = newRun
 			}
 			if err := r.sweepGitHubReadiness(ctx); err != nil {
 				t.Fatalf("GitHub answered the pending new run but the sweep did not cover it: %v", err)
