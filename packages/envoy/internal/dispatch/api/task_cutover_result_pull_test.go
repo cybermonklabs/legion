@@ -410,6 +410,7 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 			{name: "after_attribution/reversed_order", attributedFirst: true, reversed: true},
 		} {
 			t.Run(tc.name+"/"+input.name, func(t *testing.T) {
+				t.Parallel()
 				wantDelivered := tc.delivered || (input.attributedFirst && tc.checkedDelivers)
 				rig := newTaskWorkflowRig(t)
 				f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}

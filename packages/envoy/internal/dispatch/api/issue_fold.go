@@ -25,6 +25,7 @@ type issueFold struct {
 	target      string
 	reason      string
 	expectedSeq int64
+	absent      bool
 }
 
 func parseIssueFold(input updateIssueInput, issue, status string) (*issueFold, error) {
@@ -57,7 +58,7 @@ func (fold issueFold) verifyTarget(ctx context.Context, q queryer, writer issueW
 		return err
 	}
 	target := found[0]
-	if target.project == "" || !referenceSeen(ctx)(target.project) ||
+	if fold.absent || target.project == "" || !referenceSeen(ctx)(target.project) ||
 		(writer.callerProject != "" && !access.CredentialCovers(listedCredential(ctx, writer.callerProject), target.project, target.private)) {
 		return errorf(apicode.InvalidIssue, "fold target %s not found", fold.target)
 	}

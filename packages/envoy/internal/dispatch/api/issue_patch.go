@@ -643,7 +643,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 
 	named := make([]string, 0, 3+len(inheriting))
 	if fold != nil {
-		named = append(named, fold.target)
+		found, err := readDependencyKeys(ctx, tx, []string{fold.target})
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		// verifyTarget refuses an absent target, so this write does not wait for the transaction
+		// that may be creating its key.
+		if fold.absent = found[0].project == ""; !fold.absent {
+			named = append(named, fold.target)
+		}
 	}
 	if parent != nil && !parentAbsent {
 		named = append(named, *parent)

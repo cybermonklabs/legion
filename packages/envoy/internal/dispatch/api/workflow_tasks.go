@@ -214,9 +214,20 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		return
 	}
 	defer tx.Rollback(ctx)
-	if teamIssue != "" && teamIssue != key && legionProjectOf(teamIssue) != writer.callerProject {
-		s.writeHandlerError(w, r, errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue"))
-		return
+	if teamIssue != "" && teamIssue != key {
+		// An absent issue is refused before its lock, so this write does not wait for the transaction
+		// that may be creating its key.
+		project := ""
+		if legionProjectOf(teamIssue) == writer.callerProject {
+			if project, _, err = issueProject(ctx, tx, teamIssue); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+		if project == "" {
+			s.writeHandlerError(w, r, errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue"))
+			return
+		}
 	}
 	lock := store.LockDeliveryEvidence
 	if graphWrite {
@@ -556,16 +567,18 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget
 	})
 }
 
+// requireUnstoppedTaskLaunch counts a cancelled close against the launches bound before it alone. An
+// open issue was reopened since, so the close is not the latest stop of its next launch.
 func requireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target runReportTarget, number int64, teamIssue string) error {
 	var eligible bool
 	err := tx.QueryRow(ctx, `
 		with lifecycle as (
-			select id, seq, stops_work from workflow_task_issue_lifecycle where issue_key = $4
+			select id, seq, stops_work, false as closes from workflow_task_issue_lifecycle where issue_key = $4
 			union all
-			select id, seq, true from events where issue_key = $4 and
+			select id, seq, true, type = 'issue.closed' from events where issue_key = $4 and
 				(type = 'issue.stopped' or type = 'issue.closed' and payload #>> '{close,disposition}' = 'cancelled')
 		)
-		select (team.closed_at is not null or coalesce((select not stops_work from lifecycle order by seq desc limit 1), true))
+		select (team.closed_at is not null or coalesce((select not stops_work from lifecycle where not closes order by seq desc limit 1), true))
 			and (l.launch is null or (l.team_lifecycle_event_id is not null
 				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id)))
 		from issues team left join workflow_run_launches l on l.issue_key = $1 and l.run_id = $2 and l.launch = $3
