@@ -81,12 +81,12 @@ func TestARoleDispatchIsBoundToItsMachineID(t *testing.T) {
 	}
 }
 
-func TestOnlyARoleSessionsGrantPublishesAHoldersCall(t *testing.T) {
+func TestOnlyASessionUnderItsContextPublishesAHoldersCall(t *testing.T) {
 	calls := []string{"envoy.roles.v1.claim.>", "envoy.roles.v1.read.>", "envoy.roles.v1.catchup.>", "envoy.roles.v1.receipt.>", "envoy.roles.v1.refuse.>", "envoy.roles.v1.release.>"}
 	for name, grant := range grantTable(t) {
 		published := collisions(grant, calls)
 		switch {
-		case strings.HasPrefix(name, "RoleSession("):
+		case strings.HasPrefix(name, "RoleSession("), strings.HasPrefix(name, "NativeSession("):
 			require.Len(t, published, len(calls), "the holder's calls that %s publishes", name)
 		case strings.HasPrefix(name, "WithinProjects(Daemon(), PRIV,"):
 			require.Equal(t, []string{"envoy.roles.v1.read.daemon.priv collides with envoy.roles.v1.read.>"}, published, "%s asks who holds a role, and no more", name)
@@ -97,7 +97,7 @@ func TestOnlyARoleSessionsGrantPublishesAHoldersCall(t *testing.T) {
 }
 
 func TestOnlyACallersOwnGrantPublishesItsSend(t *testing.T) {
-	kinds := map[string]string{"RoleSession": "session", "RoleDispatch": "dispatch", "WithinProjects": "daemon"}
+	kinds := map[string]string{"RoleSession": "session", "NativeSession": "session", "RoleDispatch": "dispatch", "WithinProjects": "daemon"}
 	var daemons []string
 	for _, project := range tableProjects {
 		daemons = append(daemons, strings.ToLower(project))

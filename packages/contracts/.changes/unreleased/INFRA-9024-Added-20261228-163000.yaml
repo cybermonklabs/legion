@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `fixtures/native-session-grant.json` holds the NATS rights of a session on the new path, as
+  `natsgrant.NativeSession` builds them, so that a client's tests can sign in with them.
+time: 2026-12-28T16:30:00Z
+custom:
+  Issue: INFRA-9024

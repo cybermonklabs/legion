@@ -80,6 +80,7 @@
       "!packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json",
       "!packages/contracts/schemas/dispatch-openapi/**",
       "!packages/contracts/schemas/dispatch-openapi-v2/**",
+      "!packages/contracts/fixtures/native-session-grant.json",
       "!packages/contracts/fixtures/session-grant.json",
       "!packages/contracts/fixtures/github-envelopes/**",
       "!packages/daemon/internal/githubtest/testdata/captured/**",

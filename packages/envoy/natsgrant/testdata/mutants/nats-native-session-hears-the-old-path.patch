@@ -1,0 +1,13 @@
+# nats-native-session-hears-the-old-path: a native session hears the deliver subject of the old path.
+# package: ./natsgrant/
+# must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
+--- a/packages/envoy/natsgrant/native_session.go
++++ b/packages/envoy/natsgrant/native_session.go
+@@ -24,6 +24,6 @@
+ 	}
+ 	live := liveView(sessionID, bus.SessionReplies(sessionID))
+ 	grant.Publish = append(append(grant.Publish, heartbeat), live.Publish...)
+-	grant.Subscribe = append(append(grant.Subscribe, answers+".>"), live.Subscribe...)
++	grant.Subscribe = append(append(grant.Subscribe, answers+".>", bus.DeliverSubject(sessionID)), live.Subscribe...)
+ 	return built(grant), nil
+ }
