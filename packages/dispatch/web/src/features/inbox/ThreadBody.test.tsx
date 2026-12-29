@@ -682,8 +682,6 @@ test("a near Inbox reply reads its snippet without replacing a focused link", as
     snippet: {
       commit: "0123456789abcdef0123456789abcdef01234567",
       lines: ["const afterFocus = true;"],
-      // The answer's path picks the colouring: a file the highlighter draws plain, so no
-      // worker's colours replace the code the row reads.
       path: "guide.txt",
     },
   });
