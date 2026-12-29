@@ -40,7 +40,6 @@ import {
 import type { JournalBinding, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
 import { COMMAND_RECEIPT_ENTRY } from "./dispatch-command-receipts";
-import { hostRecordsProof, type ProofUnavailable } from "./host-records-proof";
 import {
   CONSUMER_STATE_ENTRY,
   ENVOY_MESSAGE,
@@ -228,11 +227,6 @@ function rebound(binding: Binding, record: unknown): unknown {
   };
 }
 
-function identityIn(records: readonly HostRecord[]): HandledIdentity | undefined {
-  for (const { payload } of records) if ("identity" in payload) return payload.identity;
-  return undefined;
-}
-
 interface AcceptedPost {
   readonly identity: HandledIdentity;
   readonly ordinal: number;
@@ -298,7 +292,6 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
   };
   const saving = new Set<string>();
   const saved: HostRecord[] = [];
-  const foundFor = new WeakMap<RowReference, HandledIdentity>();
   let entries: readonly unknown[] = [];
   let fold: Fold | undefined;
 
@@ -461,8 +454,6 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     identity: HandledIdentity,
     now: number
   ): Promise<FoundRow> => {
-    const refused = await hostRecordsProof("findRow", { binding, identity });
-    if (refused !== undefined) return refused;
     const walked = await walk(address);
     if (walked.kind !== "found") return walked;
     const found = findRepeat(
@@ -473,14 +464,11 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     );
     if (found === undefined) return { kind: "absent" };
     const { entry, row } = found.stored;
-    foundFor.set(row, identity);
     return { kind: "found", value: row, seenAt: entryTime(entry) };
   };
 
   const reader = {
     async read(address: Binding): Promise<HostRead<RecordView>> {
-      const refused = await hostRecordsProof("read", { binding });
-      if (refused !== undefined) return refused;
       const walked = await walk(address);
       return walked.kind === "found" ? walked.value.projection.read() : walked;
     },
@@ -514,23 +502,8 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
   };
 
   let appending: Promise<unknown> = Promise.resolve();
-  const inTurn = <Answer extends { readonly kind: string }>(
-    records: readonly HostRecord[],
-    append: () => Promise<Answer>
-  ): Promise<Answer | ProofUnavailable> => {
-    const run = appending.then(async () => {
-      const identity = identityIn(records);
-      const point = {
-        binding,
-        recordIds: records.map(({ id }) => id),
-        ...(identity === undefined ? {} : { identity }),
-      };
-      const refused = await hostRecordsProof("append", point);
-      if (refused !== undefined) return refused;
-      const written = await append();
-      if (written.kind === "unavailable") return written;
-      return (await hostRecordsProof("after-append", point)) ?? written;
-    });
+  const inTurn = <Answer>(append: () => Promise<Answer>): Promise<Answer> => {
+    const run = appending.then(append);
     appending = run.catch(() => undefined);
     return run;
   };
@@ -539,7 +512,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     ...reader,
     capability: "unconfirmed-host",
     append: (address, records) =>
-      inTurn(records, async () => {
+      inTurn(async () => {
         const prepared = await prepare(address, records);
         if (prepared.kind !== "found") return prepared;
         try {
@@ -627,17 +600,10 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       capability: "confirmed",
       confirm,
       async confirmRow(address, row) {
-        const identity = foundFor.get(row);
-        const point = { binding, row, ...(identity === undefined ? {} : { identity }) };
-        const refused = await hostRecordsProof("confirmRow", point);
-        if (refused !== undefined) return refused;
         const walked = await walk(address);
-        if (walked.kind !== "found") return walked;
-        const confirmed = await confirm(row);
-        if (confirmed.kind !== "found") return confirmed;
-        return (await hostRecordsProof("after-confirmRow", point)) ?? confirmed;
+        return walked.kind === "found" ? confirm(row) : walked;
       },
-      append: (address, records) => inTurn(records, () => append(address, records)),
+      append: (address, records) => inTurn(() => append(address, records)),
     };
   };
 

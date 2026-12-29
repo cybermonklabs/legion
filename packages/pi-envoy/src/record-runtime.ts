@@ -36,7 +36,6 @@ import {
   hostRecord,
   type RecordHost,
 } from "./host-records";
-import { hostRecordsProof } from "./host-records-proof";
 import { ENVOY_MESSAGE, hasLastingId } from "./missed-messages";
 import { takeOverRecords } from "./record-takeover";
 
@@ -93,7 +92,6 @@ export interface RecordRuntime {
   saveEntry(customType: string, data: object): Promise<void>;
   complete(identity: HandledIdentity, outcome: HandledOutcome): Promise<void>;
   deliver(request: RuntimeDelivery): DeliveryWork<HandledOutcome | ImportedOutcome>;
-  reach(step: "before-hand" | "before-spawn", identity: HandledIdentity): Promise<void>;
   showCard(
     identity: HandledIdentity,
     message: CardMessage,
@@ -192,12 +190,6 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       const row = await settled(() => store.findRow(binding, identity), closed);
       if (row.kind !== "found") return undefined;
       if (store.capability !== "confirmed") {
-        await settled(
-          async () =>
-            (await hostRecordsProof("after-confirmRow", { binding, identity, row: row.value })) ??
-            row,
-          closed
-        );
         return { kind: "conversation", shown: true, row: row.value, writtenAt: Date.now() };
       }
       const confirmed = await settled(() => store.confirmRow(binding, row.value), closed);
@@ -217,13 +209,6 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       if (row !== undefined) return row;
       await pause(wait, closed);
     }
-  };
-
-  const reach: RecordRuntime["reach"] = async (step, identity) => {
-    await settled(
-      async () =>
-        (await hostRecordsProof(step, { binding, identity })) ?? { kind: "found" as const }
-    );
   };
 
   const cardOutcome = async (
@@ -247,11 +232,6 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     }
     const row = stored === undefined ? undefined : await records.rowOf(stored.entryId);
     if (row?.kind !== "found") return awaitRow(identity, closed);
-    await settled(
-      async () =>
-        (await hostRecordsProof("after-confirmRow", { binding, identity, row: row.value })) ?? row,
-      closed
-    );
     return {
       kind: "conversation",
       shown: true,
@@ -282,7 +262,6 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       throw new Error("this host confirms no message");
     }
     await begin();
-    await reach("before-hand", identity);
     cardsOut.add(identity);
     try {
       return await cardOutcome(identity, send(message, { ...sendOptions, binding: journal }));
@@ -337,7 +316,6 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       void work.effect.then(settle, settle);
       return work;
     },
-    reach,
     showCard,
     shown,
     async saveEntry(customType, data) {
