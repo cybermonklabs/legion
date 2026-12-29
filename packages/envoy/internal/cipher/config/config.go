@@ -1137,6 +1137,13 @@ type Config struct {
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
+	// role-service, the role service, which takes each role send and hands it to a listener or
+	// webhook-listener entry of scope * (natsgrant.RoleService, natsgrant.RolePassListener): it
+	// takes no machine id, requires * and uses the CONNECT user role-service
+	// (natscred.RoleServiceUser). A release from before this kind refuses to start on it, so take
+	// the entry out before the auth service goes back to one. A dispatch entry sends to a role
+	// under its machine id (natsgrant.RoleDispatch), which two accounts of one Dispatch may both
+	// name;
 	// audit-read, the reader of the hub's JetStream audit events, whose grant subscribes to those
 	// alone (natsgrant.AuditRead), and audit-drill and audit-drill-control, whose grants delete one
 	// stream that cannot exist (natsgrant.AuditDrill, natsgrant.AuditDrillControl): each takes no

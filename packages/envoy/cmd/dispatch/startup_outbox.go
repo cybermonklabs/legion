@@ -1,4 +1,4 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7486
 package main
 
 import (
@@ -62,7 +62,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.UnsentReads = database.Pool
 		deps.Publisher = natsClient
 		deps.KeptLanes = natsClient
-		deps.QueueSystemComment = startup.background.QueueSystemComment
+		deps.QueueUndelivered = startup.background.QueueUndelivered
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld

@@ -100,7 +100,6 @@ func stores() []store {
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
 	bucket(native.MarksBucket, StoreAccount, noCalls)
-	bucket(native.EndsBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)
 	bucket(native.PositionsBucket, StoreAccount, flowReplies)
@@ -577,6 +576,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
 	}
 	return append(p, place(natsgrant.KindCaptureRead, natscred.CaptureReadUser, ClientsAccount),
+		place(natsgrant.KindRoleService, natscred.RoleServiceUser, ClientsAccount),
 		place(KindSession, "", ClientsAccount), place(KindStatic, "", ClientsAccount))
 }
 
