@@ -33,7 +33,7 @@ _address: Callable[[object], int] = object.__hash__
 _module_of: Callable[[type], object] = type.__dict__["__module__"].__get__
 _names_of: Callable[[type], Mapping[str, Any]] = type.__dict__["__dict__"].__get__
 _CACHED = type(functools.lru_cache(lambda: None))
-_KEEP_NOTHING = (linecache.__file__, IMPORTS)
+_KEEP_NOTHING = (linecache.__file__, IMPORTS, os.path.join(os.path.dirname(__file__), ""))
 _LEAVES = {
     *(str, bytes, int, float, bool, type(None), re.Pattern, types.CodeType),
     *(types.BuiltinFunctionType, types.GetSetDescriptorType, types.MemberDescriptorType),

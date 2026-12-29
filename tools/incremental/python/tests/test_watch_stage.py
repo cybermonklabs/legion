@@ -467,6 +467,22 @@ def test_the_modules_that_the_host_asks_for_do_not_count(root: pathlib.Path) -> 
     assert not [one for one in modules_of(root, imports) if "plugin" in one]
 
 
+def test_the_script_of_a_program_counts_for_its_own_stage_alone(root: pathlib.Path) -> None:
+    """The hook that reads it is on the way to that look too, and it keeps nothing of the stage."""
+    (root / "tool.sh").write_text("true")
+    program = """
+        import json, os, subprocess
+        import incremental_watch as watch
+        watch.install(own=[])
+        for work in (lambda: subprocess.run(["sh", "tool.sh"], check=True), lambda: None):
+            watch.begin(os.getcwd(), "/tmp")
+            work()
+            record = watch.finish_stage()
+            print(json.dumps([record["files"], record["earlier"]]))
+    """
+    assert in_a_new_process(program, root).splitlines() == ['[["tool.sh"], []]', "[[], []]"]
+
+
 def test_a_module_kept_as_missing_counts_for_a_later_stage(root: pathlib.Path) -> None:
     (root / "helpers.py").write_text(TRIES)
     program = """
