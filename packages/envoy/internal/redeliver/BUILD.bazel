@@ -18,6 +18,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/eventline",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -60,6 +61,7 @@ go_test(
         "sweep_wait_test.go",
         "sweeps_metric_test.go",
         "webhook_redelivery_sweep_test.go",
+        "wrong_last_sequence_zero_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":redeliver"],
