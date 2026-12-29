@@ -9,11 +9,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *testing.T) {
@@ -29,15 +31,48 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 		{name: "c's own pull request merged, a not passed again: c keeps waiting", passedAgain: false, merged: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer)
+			var completeReport ReportCompleter
+			h, facts, reviewer, req := attestationHandoffFixtureAdjusted(t, claim.RoleReviewer, false, func(o *Options) {
+				engine := handoffEngineWithStepAgent(func(ctx context.Context, tx pgx.Tx, token claim.Token) workflow.StepAgent {
+					held, err := store.ClaimTx(ctx, tx, token)
+					if err != nil {
+						return workflow.StepAgent{}
+					}
+					return workflow.StepAgent{Session: held.Session}
+				})
+				o.Completions = coreRunner(o.Pool, o.Record, engine)
+				completeReport = NewReportCompleter(*o)
+			})
+			run := entryRunOf(t, h, key, claim.RoleReviewer)
+			launch := giveLegacyHandoffLaunch(t, h, reviewer, run)
 			lateReviewOfReturnedInput(t, h, key, tc.passedAgain)
 			if tc.merged {
 				mergeAttesterPullRequest(t, h, key)
 			}
-			req.FailedTasks, req.GrantID = []string{"a"}, reviewer.grant(t)
-			completion(t, h.complete(req))
-			if keys := completionKeys(t, h, key); len(keys) != 1 {
-				t.Fatalf("the reviewer's completion keys = %v, want the one completion", keys)
+			req.FailedTasks = []string{"a"}
+			receipt := report.Receipt{
+				ID: "d94dd707-6f3f-4bdd-98cc-91ea894d789f", Issue: key, Run: launch.Run, Launch: launch.Launch,
+				Session: reviewer.session, Status: report.Accepted, Facts: req.reportFacts(),
+				HandoffID: "9da93a13-d094-4fa5-a264-522d310bc445", HandoffVersion: 1,
+			}
+			apply := func() {
+				t.Helper()
+				if status, reason, err := completeReport(t.Context(), launch, receipt); status != report.Applied || reason != "" || err != nil {
+					t.Fatalf("apply the accepted review: %q, %q, %v; want applied", status, reason, err)
+				}
+				var count int
+				var first string
+				err := h.store.Pool().QueryRow(t.Context(), `select count(*), coalesce(min(event_id), '')
+					from processed_events where source = 'api' and (event_id like 'run-report:%' or starts_with(event_id, $1))`,
+					"handoff:"+key+":").Scan(&count, &first)
+				if want := "run-report:" + receipt.ID; err != nil || count != 1 || first != want {
+					t.Fatalf("processed report keys: %d, first %q, error %v; want %q alone", count, first, err, want)
+				}
+			}
+			apply()
+			if fact := lastCompletion(t, facts); fact.HandoffRecord != receipt.HandoffID || fact.Session != reviewer.session ||
+				fact.Task != "c" || fact.Entry != run.Entry.Entry {
+				t.Fatalf("the applied review lost its original handoff or run: %+v", fact)
 			}
 
 			told := capPrompts(t, h, key)
@@ -75,13 +110,13 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 				if err != nil || !found || served.ServingRun() != start.Generation || served.ServingEntry(claim.RoleReviewer) != 1 {
 					t.Fatalf("the reviewer after the rejoin serves %+v (found %t, error %v), want run 1 entry 1 until it takes the new start", served, found, err)
 				}
-			case !tc.passedAgain && (c.StepWait != record.StepWaitAttestation || c.JoinAttempt != 1 || row.HandoffRecord != "handoff-LEGION-211-review-v1" ||
+			case !tc.passedAgain && (c.StepWait != record.StepWaitAttestation || c.JoinAttempt != 1 || row.HandoffRecord != receipt.HandoffID ||
 				row.HandoffCommit != attesterJoinedHead || row.Decision == nil || row.Decision.State != "changes_requested"):
 				t.Fatalf("c = %+v with its reviewer's row %+v, want c waiting for attestation at attempt 1 and the row holding the report", c, row)
 			}
 
-			req.GrantID = reviewer.grant(t)
-			refused(t, h.complete(req), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+			factsBeforeReplay := len(facts.recorded())
+			apply()
 			if tc.passedAgain {
 				after, reported := lateReviewedTask(t, h, key)
 				if !reported.CompletedAt.Equal(row.CompletedAt) || reported.HandoffRecord != "" ||
@@ -90,8 +125,8 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 					t.Fatalf("the retry left c = %+v and its reviewer's row %+v, want the original completion and queued rejoin unchanged", after, reported)
 				}
 			}
-			if keys := completionKeys(t, h, key); len(keys) != 1 {
-				t.Fatalf("the completion keys after the retry = %v, want the first alone", keys)
+			if got := facts.recorded(); len(got) != factsBeforeReplay {
+				t.Fatalf("replaying the review left %d facts, want %d", len(got), factsBeforeReplay)
 			}
 			if again := capPrompts(t, h, key); len(again) != 1 {
 				t.Fatalf("the prompts after the retry = %+v, want the first alone", again)
@@ -121,9 +156,9 @@ func TestAnImportedLateReviewKeepsItsOriginalHeadAndAttempt(t *testing.T) {
 	lateReviewOfReturnedInput(t, h, issue, false)
 	launch := seedImportedHandoffClaim(t, h, reviewer, claim.RoleReviewer, attempt)
 	tag, err := h.store.Pool().Exec(t.Context(), `update task_workflow_imports
-		set legacy = jsonb_set(legacy, '{runs,0,task}', '"c"'),
+		set legacy = jsonb_set(jsonb_set(legacy, '{runs,0,task}', '"c"'), '{runs,0,start_commit}', to_jsonb($2::text)),
 			tasks = '[{"id":"c","legacy_task":"c","legacy_place":1,"generation":1,"role":"reviewer"}]'
-		where issue = $1`, issue)
+		where issue = $1`, issue, attesterJoinedHead)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("bind the imported reviewer to task c: %s, %v", tag, err)
 	}
@@ -131,7 +166,7 @@ func TestAnImportedLateReviewKeepsItsOriginalHeadAndAttempt(t *testing.T) {
 	req.FailedTasks = []string{"a"}
 	changed := req
 	changed.GrantID, changed.Commit = reviewer.grant(t), strings.Repeat("e", 40)
-	refused(t, h.complete(changed), http.StatusConflict, "ATTESTATION_WAITING")
+	refused(t, h.complete(changed), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
 	if staged := stagedHandoffs(t, h, issue); len(staged) != 0 {
 		t.Fatalf("the changed head staged %+v, want no report", staged)
 	}

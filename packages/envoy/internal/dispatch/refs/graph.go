@@ -535,6 +535,8 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 // node's own text, and nil for a node that has no text.
 func excerptOf(node resolvedNode, origins text.Origins) *model.GraphExcerpt {
 	switch {
+	case node.uncutBlock && node.text == "":
+		return nil
 	case node.BlockID != "":
 		// A block's stored excerpt is already cut by BlockExcerpt, the excerpt a document's
 		// mention shows.
@@ -550,7 +552,7 @@ func excerptOf(node resolvedNode, origins text.Origins) *model.GraphExcerpt {
 // excerpt the sum of the text its document's index cut it from, which only a document's block
 // carries (resolvedNode.textSum).
 func excerptSourceOf(node resolvedNode) ExcerptSource {
-	if node.Kind == graphstore.KindLensBlock || node.BlockID == "" {
+	if node.Kind == graphstore.KindLensBlock || node.BlockID == "" || node.uncutBlock {
 		return ExcerptSource{Head: node.text}
 	}
 	return ExcerptSource{BlockSum: node.textSum}
@@ -1148,7 +1150,9 @@ func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.A
 // (AskParts), on that part's node alone, and documentName the name of the project document an ask
 // or a comment is written on (projectDocumentName), on that item's node and on the node of a block
 // of it; each is "" on every other node. An issue's carries its status too, as its issues.status
-// column stores it. Only loadIssueNodes reads a status, so every other node's is "". A document's
+// column stores it. Only loadIssueNodes reads a status, so every other node's is "". uncutBlock says
+// that a block's text is the whole of what the reader may read of it, not its stored excerpt
+// (visibleBlockTextSQL). A document's
 // block carries textSum, the text_sha256 its row holds beside its stored excerpt (loadBlockNodes),
 // and every other node's is "".
 type resolvedNode struct {
@@ -1160,6 +1164,7 @@ type resolvedNode struct {
 	askPart      string
 	documentName string
 	status       string
+	uncutBlock   bool
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes
@@ -1172,6 +1177,8 @@ func (n resolvedNode) name(origins text.Origins) string {
 	switch {
 	case n.Kind == graphstore.KindLensBlock:
 		return findingExcerpt(n.text, origins)
+	case n.uncutBlock:
+		return BlockExcerpt(n.text, origins)
 	case n.BlockID != "":
 		return n.text
 	}
@@ -1821,8 +1828,12 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		return err
 	}
 	readable := itemAccess(ItemComment, "c", viewer)
+	body := "c.body"
+	if viewer != nil {
+		body = StatusCommentBodySQL("c.body", "c.author", viewer())
+	}
 	rows, err := q.Query(ctx, withQueries(storedWith, scopesWith)+`
-		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
+		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+body+`,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
 		       `+nodeScope+`, `+parentScope+`,

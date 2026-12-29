@@ -290,16 +290,20 @@ promoted replica of the component's own instance holds the database and the logi
 generated password. A second Dispatch on an instance that another program owns gets a database
 and a login of its own from that program, and names them with the three inputs.
 
+A Dispatch release that holds the migration `20261225163000_request_roles` needs the roles `dispatch_app` and `dispatch_row_limited`.
 When `databaseUser` on an `existingDatabaseInstance` lacks `CREATEROLE`, a database administrator must provision `dispatch_app`, `dispatch_row_limited` and the read role `dispatch_reader`, and grant `SET` membership in `dispatch_app`, before the migration Job or first server startup (connected to `databaseName` with psql variable `dispatch_service` set to `databaseUser`):
 
 ```sql
 BEGIN;
+SET LOCAL search_path = pg_catalog, pg_temp;
 SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS %s', role_name, inheritance)
 FROM (VALUES ('dispatch_app', 'NOINHERIT'), ('dispatch_row_limited', 'INHERIT'), ('dispatch_reader', 'INHERIT')) AS roles (role_name, inheritance)
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) \gexec
 SELECT format('GRANT dispatch_app TO %I WITH SET TRUE, INHERIT FALSE', :'dispatch_service') \gexec
 COMMIT;
 ```
+
+Keep the `SET LOCAL` line: without it, a function `format` that another login made in the schema `public` would choose the statements that the administrator runs.
 
 Before running that SQL on a server that already has `dispatch_app` or `dispatch_row_limited`, inspect its attributes, memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: `OpenRequestPool` refuses any of those on `dispatch_app` at startup, and does not check `dispatch_row_limited`.
 
@@ -316,8 +320,8 @@ GRANT CONNECT ON DATABASE <database> TO <service login>, <read login>, <export l
 `REVOKE` stops new connections only.
 So end the ones that any other login already holds to each of these databases (`pg_stat_activity` lists them, `pg_terminate_backend` ends one) before a second database holds these roles.
 
-**A dump by a login that does not own the tables.** The table `issues` has row security, whose policies admit every row to such a login.
-`pg_dump` switches row security off by default and then fails with `query would be affected by row-level security policy for table "issues"`.
+**A dump by a login that does not own the tables.** From the release that holds the migration `20261225194950_issue_row_security` on, the table `issues` has row security, whose policies admit every row to such a login.
+`pg_dump` switches row security off by default and then fails on that table with `query would be affected by row-level security policy for table "issues"`.
 Pass `--enable-row-security`, and the dump holds every row.
 A dump by the tables' owner needs no option.
 

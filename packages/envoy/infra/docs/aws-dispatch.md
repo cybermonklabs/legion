@@ -135,6 +135,9 @@ service's and the backup's log groups with their logs, as the preview shows. To 
 Dispatch, scale its service to zero; the next apply that changes its task definition, as a new
 `image` does, starts it again.
 
+The container's own health check, on which ECS also replaces a task, reads `/livez`, which answers
+while the process listens, so the database and NATS never fail it.
+
 ### The event store
 
 With `eventStore`, Dispatch's container gets `DISPATCH_CLICKHOUSE_URL` (`url`) and
@@ -190,7 +193,8 @@ hyphens starting with a letter or digit, or that is repeated, `database` or `htt
 HTTPS egress is `<N>-task-egress-https`), or a peer with no group or port; a database name,
 user or master user that is not a PostgreSQL identifier; a `databaseUser` that is the server's
 master login (`masterUsername`, or `dispatch_admin` on the database the component makes), whose
-password the bootstrap would replace; `secretAdministrators` without `secretDeployers`; an
+password the bootstrap would replace, or a role that Dispatch's migrations use (`dispatch_app`,
+`dispatch_row_limited` or `dispatch_reader`); `secretAdministrators` without `secretDeployers`; an
 `alarmTopicEncryption` other than `key` or `none`, or one beside `alarmTopicArn`; a capacity range
 Aurora does not take; a name too long for a target group or a role, or, with no `namePrefix`, a
 bucket name too long for 63 characters once its `-<account id>-<region>` suffix is added; and every
@@ -208,7 +212,9 @@ role. A new password, which comes with a new version of
 deployment of the service, whose tasks read the secret as they start. That Command does nothing when
 it is first made, so a new or adopted deployment starts no extra rollout.
 
-The administrator bootstrap also creates the `NOLOGIN`, `NOBYPASSRLS` roles `dispatch_app` (`NOINHERIT`) and `dispatch_row_limited` and grants `dispatch_app` to `databaseUser` with `SET TRUE, INHERIT FALSE`, so the service login stays `NOCREATEROLE`.
+The administrator bootstrap also creates the `NOLOGIN`, `NOBYPASSRLS` roles `dispatch_app` (`NOINHERIT`) and `dispatch_row_limited` where they are missing, so the service login stays `NOCREATEROLE`.
+It grants `dispatch_app` to `databaseUser` with `SET TRUE, INHERIT FALSE` where that login cannot switch into the role yet.
+A membership that already allows the switch stays as it is.
 It refuses to continue if a pre-existing `dispatch_app` holds or can switch into `SUPERUSER`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`, rather than altering that role.
 Existing AWS deployments must run this bootstrap update before rolling a server image whose migrations and startup require `dispatch_app`.
 
