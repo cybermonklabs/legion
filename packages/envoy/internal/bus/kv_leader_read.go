@@ -28,8 +28,6 @@ func kvOperation(header nats.Header) nats.KeyValueOp {
 	return nats.KeyValuePut
 }
 
-// newestOf reads key's newest message in bucket. A server can, very rarely, give one request the
-// answer of another, so an answer on another subject is a failed read and never key's message.
 func newestOf(js nats.JetStreamContext, bucket, key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 	subject := "$KV." + bucket + "." + key
 	message, err := js.GetLastMsg("KV_"+bucket, subject, opts...)
@@ -201,8 +199,9 @@ type LeaderReads interface {
 	NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error)
 }
 
-// NewestFromLeader reads key's newest message from the leader of the bucket's stream. An answer on
-// another subject is a failed read.
+// NewestFromLeader reads key's newest message from the leader of the bucket's stream. A server can,
+// very rarely, give one request the answer of another, so an answer on another subject is a failed
+// read and never a value.
 func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	if err := kv.RefusesRead(key); err != nil {
 		return nil, err
