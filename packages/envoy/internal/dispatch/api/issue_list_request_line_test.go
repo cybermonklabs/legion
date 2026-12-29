@@ -112,7 +112,7 @@ func TestAnIssueListsRequestLineNamesEachParameterItsRouteDeclares(t *testing.T)
 			if len(lines) != 1 {
 				t.Fatalf("GET %s?%s wrote %d request lines, want one:\n%s", path, key, len(lines), strings.Join(lines, "\n"))
 			}
-			if named, _ := horizontest.Field(lines[0], "query_keys"); named != key {
+			if named := accesslogtest.Field(lines[0], "query_keys"); named != key {
 				t.Errorf("%s declares the parameter %s, and its line names query_keys %q: add the name to accesslog's issueListQueryKeys", route.Pattern, key, named)
 			}
 		}
