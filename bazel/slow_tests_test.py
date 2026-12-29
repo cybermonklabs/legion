@@ -108,6 +108,42 @@ class CaseTimes(unittest.TestCase):
         status, _ = self.judge({"logs/pkg/go_test/test.xml": report, "logs/pkg/go_test/test.log": log})
         self.assertEqual(status, 0)
 
+    def test_only_a_framed_pause_line_counts_in_a_framed_log(self):
+        # rules_go runs a test with -test.v=test2json, so Go frames its own lines with ^V. A test that prints
+        # `=== PAUSE TestSlow` itself did not pause: test2json reads that line as the test's output. A log
+        # with no framed line (go test -v) is read by its plain lines, as test2json reads it.
+        report = go_report(70, ("TestSlow", 1), ("TestSlow/a", 40))
+        for name, log, expected in (
+                ("an unframed line in a framed log", "\x16=== RUN   TestSlow\n=== PAUSE TestSlow\n\x16--- PASS: TestSlow (70.00s)\n", 1),
+                ("a framed line", "\x16=== RUN   TestSlow\n\x16=== PAUSE TestSlow\n\x16=== CONT  TestSlow\n", 0),
+                ("a plain log", "=== RUN   TestSlow\n=== PAUSE TestSlow\n=== CONT  TestSlow\n", 0)):
+            with self.subTest(name):
+                status, output = self.judge({"logs/pkg/go_test/test.xml": report, "logs/pkg/go_test/test.log": log})
+                self.assertEqual(status, expected, output)
+                if expected:
+                    self.assertIn("TestSlow took 70.0 s, over 60 s", output)
+
+    def test_a_suite_of_several_tests_is_read_case_by_case(self):
+        # pytest writes a bare <testsuites> root as rules_go does, with one suite of all its tests. Read as
+        # rules_go's, the suite's time went to its first case: an unlisted 61 s case passed under the row of
+        # the first case (named as that reading named it), and two 31 s cases were refused as one 62 s test.
+        def pytest(first, second):
+            return ('<testsuites><testsuite name="pytest" tests="2" time="62.000">'
+                    f'<testcase classname="t" name="test_first" time="{first}"/>'
+                    f'<testcase classname="t" name="test_second" time="{second}"/></testsuite></testsuites>')
+        listed = LISTED + "//pkg:py_test\ttest_first\t75\tslow\n"
+        for name, report, rows, expected, line in (
+                ("an unlisted slow case beside a listed one", pytest(1, 61), listed, 1,
+                 "//pkg:py_test pytest > test_second took 61.0 s"),
+                ("two cases under 60 s", pytest(31, 31), LISTED, 0, None),
+                ("one test and its subtests stay rules_go's", go_report(62, ("TestX", 0.01), ("TestX/a", 31), ("TestX/b", 31)),
+                 LISTED, 1, "TestX took 62.0 s")):
+            with self.subTest(name):
+                status, output = self.judge({"logs/pkg/py_test/test.xml": report}, rows)
+                self.assertEqual(status, expected, output)
+                if line:
+                    self.assertIn(line, output)
+
     def test_without_a_log_a_test_keeps_its_suite_time(self):
         # ci keeps no test.log of a passing attempt, so no `=== PAUSE` line says a test paused. Go's own
         # case times leave out a pause, but also time a serial test did not spend in its timer: a test whose
@@ -365,10 +401,10 @@ class CaseTimes(unittest.TestCase):
         self.assertIn("//pkg:go_test (TIMEOUT)", output)
 
     def test_a_passing_shard_of_a_failed_target_is_judged_and_the_failure_stays_named(self):
-        broken = ('<testsuites><testsuite tests="2" time="4.3" name="example.com/pkg">'
+        broken = ('<testsuites><testsuite tests="1" time="4.2" name="example.com/pkg">'  # a suite for each top-level test
                   '<testcase classname="pkg" name="TestBroken" time="4.2"><failure message="Failed">the fixture is broken'
-                  '</failure></testcase><testcase classname="pkg" name="TestFine" time="0.1"></testcase>'
-                  '</testsuite></testsuites>')
+                  '</failure></testcase></testsuite><testsuite tests="1" time="0.1" name="example.com/pkg">'
+                  '<testcase classname="pkg" name="TestFine" time="0.1"></testcase></testsuite></testsuites>')
         failed_shard = result("//pkg:go_test", 1, status="FAILED", testAttemptDurationMillis="5000")
         passed_shard = result("//pkg:go_test", 2, status="PASSED", testAttemptDurationMillis="61000")
         bep = [failed_shard, passed_shard, summary("//pkg:go_test", "FAILED")]
@@ -1465,6 +1501,28 @@ class Limits(unittest.TestCase):
             with self.subTest(name):
                 self.assert_problem(self.check(head_rules, base_rules, {ROWS_FILE: head_rows}, {ROWS_FILE: base_rows}),
                                     expected)
+
+    def test_one_tests_limit_goes_to_one_test_after_a_package_move(self):
+        # //pkg:sub/source moves to //pkg/sub:source at the same report path and keeps the change base's `-`
+        # row there, so it keeps its limit. A row that also moves that limit to //pkg:extra_test would give
+        # one test's limit to two.
+        keep = rule("//control:existing_test", "small", "short")
+        old, moved = rule("//pkg:sub/source", "small", "eternal"), rule("//pkg/sub:source", "small", "eternal")
+        extra = rule("//pkg:extra_test", "small", "eternal")
+        base_rows = LISTED + "//pkg:sub/source\t-\t-\tmoved from //pkg:previous_test\n"
+        to_extra = "//pkg:extra_test\t-\t-\tmoved from //pkg:sub/source\n"
+        for name, head_rules, head_rows, expected in (
+                ("moved, and its limit moved too", [keep, moved, extra], base_rows + to_extra,
+                 "//pkg:extra_test moves from //pkg:sub/source, whose limit //pkg/sub:source keeps"),
+                ("moved alone", [keep, moved], base_rows, None),
+                ("removed, and its limit moved", [keep, extra], LISTED + to_extra, None),
+                ("moved and cut, and its limit moved", [keep, rule("//pkg/sub:source", "small", "short"), extra],
+                 base_rows + to_extra, None),
+                ("moved without its row, and its limit moved", [keep, moved, extra], LISTED + to_extra,
+                 "//pkg/sub:source: a new test above 60 s")):
+            with self.subTest(name):
+                self.assert_problem(self.check(head_rules, [keep, old], {**SHORT_60, ROWS_FILE: head_rows},
+                                               {**SHORT_60, ROWS_FILE: base_rows}), expected)
 
     def test_a_kept_case_row_gives_no_limit_to_a_test_it_did_not_cover(self):
         # cases finds a case's row by its test's label: a row spelled //pkg:sub/second covers no test

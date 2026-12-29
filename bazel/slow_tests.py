@@ -16,9 +16,13 @@ failed, an attempt that failed itself is named, not judged. Exit status:
      no test.xml; a target that timed out with Bazel's own report alone; a build event file without
      Bazel's last event; or no test.xml at all.
 
-A Go top-level test's time is its <testsuite time> (RUN to PASS, its parallel subtests included)
-when it never paused; when test.log shows `=== PAUSE <test>`, the suite time also counts the wait,
-so its time is the longest <testcase time> in its suite. A top-level test that calls t.Parallel()
+A test.xml is rules_go's where its root is a bare <testsuites> and each <testsuite> holds one
+top-level test and its subtests; another such report (pytest's, say) is read case by case. A Go
+top-level test's time is its <testsuite time> (RUN to PASS, its parallel subtests included) when it
+never paused; when test.log shows `=== PAUSE <test>`, the suite time also counts the wait, so its
+time is the longest <testcase time> in its suite. Where Go frames its own lines in test.log (the
+-test.v=test2json that rules_go passes), only a framed line counts, as test2json reads it: a test's
+own output can print the same text. A top-level test that calls t.Parallel()
 is so timed by its longest subtest, not by the wall time its parallel subtests take together. ci
 keeps no test.log of a passing attempt, and a log can be lost. Without it, no pause can be read, so
 the test keeps its suite time: no reading of the report alone tells a pause from time a serial test
@@ -28,7 +32,8 @@ check(), which bazel/test-inventory.sh runs, compares the tree with the change b
 raise of a test target's size, timeout or shard_count (a deadline: tag counts for nothing); a raise
 of a --test_timeout value as written in .bazelrc or a workflow; a new or changed rc import or
 --bazelrc; a new test target above 60 s, or one that ci's test step starts to run (its manual tag
-gone, or its size now small); a row added to the exceptions file; a row that names a _shard_<n>
+gone, or its size now small); a move from a test whose limit a test moved to another package at the
+same report path keeps; a row added to the exceptions file; a row that names a _shard_<n>
 part; a raise of a row's seconds; and a kept row of a case that now covers a test it did not cover,
 since `cases` finds a case's row by its test's label, or without --bep by the label it rebuilds
 from the report path. The one row a change may add is a move: it names, in its note, the row or
@@ -170,15 +175,20 @@ def go_times(root, log, threshold=LIMIT):
 
 
 def read_paused(log):
+    """The top-level tests that test.log shows paused, or None without the log. Where any line is framed
+    (starts with ^V, as Go writes its own lines under -test.v=test2json), only a framed `=== PAUSE` line
+    counts, as test2json reads the log: the same text in the test's own output is no pause."""
     if not log.is_file():
         return None
-    names = set()
+    names, framed = {True: set(), False: set()}, False
     with log.open(errors="replace") as lines:
         for line in lines:
+            mark = line.startswith("\x16")
+            framed |= mark
             line = line.lstrip("\x16").rstrip()
             if line.startswith("=== PAUSE "):
-                names.add(line.removeprefix("=== PAUSE ").strip())
-    return names
+                names[mark].add(line.removeprefix("=== PAUSE ").strip())
+    return names[framed]
 
 
 def suite_cases(start):
@@ -204,6 +214,14 @@ def bun_times(start):
             yield name, None, str(error)  # the other cases are still timed
 
 
+def one_test_per_suite(root):
+    """Whether each testsuite holds the cases of one top-level test, as rules_go writes a suite for each
+    top-level test: go_times charges a suite's time to its first case's test, so a suite of several
+    tests (pytest's) is read case by case."""
+    return all(len({case.get("name", "").split("/")[0] for case in suite.findall("testcase")}) <= 1
+               for suite in root.iter("testsuite"))
+
+
 def case_times(xml, threshold=LIMIT):
     """('go' | 'bun' | 'bazel' | 'other', [(case, seconds, how)]) of one test.xml; ValueError where
     unreadable. Bazel's own report holds no case of the runner, so it is not timed. Another runner's
@@ -218,8 +236,8 @@ def case_times(xml, threshold=LIMIT):
     if (len(cases) == len(suites) == 1 and cases[0].get("duration") is not None
             and cases[0].get("name") == suites[0].get("name")):
         return "bazel", []  # Bazel's own report for a runner that writes none: one case named as its suite.
-    if root.tag != "testsuites" or root.attrib:
-        return "other", list(bun_times([root] if root.tag == "testsuite" else root))  # Playwright's, say
+    if root.tag != "testsuites" or root.attrib or not one_test_per_suite(root):
+        return "other", list(bun_times([root] if root.tag == "testsuite" else root))  # Playwright's or pytest's, say
     log = xml.with_suffix(".log") if xml.name != "test.xml" else xml.with_name("test.log")
     return "go", list(go_times(root, log, threshold))
 
@@ -936,9 +954,15 @@ def check(graph, base_graph, head=None, base=None):
             source_test, dest = test_before.get(origin[0]), test_now.get(path_of(label))
             source_tests[path_of(label)] = source_test
             old = before.get(source_test)
+            heir = test_now.get(origin[0])  # a test in another package at the source's report path
             if old is None or not above(old) or (source_test in now and above(now[source_test])):
                 problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, which is no test above {LIMIT} s "
                                 "at the change base that this change removes or cuts")
+            elif (heir not in (None, dest) and heir not in before and above(now[heir])
+                  and (origin[0], TARGET) in rows_by_path):
+                problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, whose limit {heir} keeps: it is that "
+                                "test, moved to another package at the same report path, and it keeps the row there; "
+                                "one test's limit moves to one test")
             elif dest is not None and (SIZES.index(now[dest][0]) > SIZES.index(old[0]) or now[dest][2] > old[2]):
                 problems.append(f"{EXCEPTIONS}: {label} ({now[dest][0]}, {now[dest][2]} s) is above "
                                 f"{source[0]} ({old[0]}, {old[2]} s), the target it moves from")
