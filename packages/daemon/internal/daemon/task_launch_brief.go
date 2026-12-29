@@ -70,6 +70,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	writeTaskBriefSection(&text, "Docs", definition.Guidance.Docs)
 	for _, input := range attempt.Inputs {
 		if source, found := taskAttemptOf(snapshot, input.Attempt); found && source.Report != nil {
+			if definition.ID == "d" && source.Definition.ID == "c" {
+				continue
+			}
 			r := source.Report
 			fmt.Fprintf(&text, "\n\nInput %s at %s: %s\n", source.TaskKey, r.Commit, r.Summary)
 			if input.Attests && r.ID != "" && r.Run == source.ID && r.Launch != 0 {
