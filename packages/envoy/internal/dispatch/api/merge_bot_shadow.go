@@ -142,7 +142,7 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, githubapp.ErrNoAppKey):
 		writeError(w, r, apicode.GitHubAppUnconfigured, err.Error())
 	case errors.As(err, &unread):
-		writeError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("read %s: %s", unread.what, gitHubReason(unread.err)))
+		writeError(w, r, apicode.GitHubUnreadable, fmt.Sprintf("read %s: %s", unread.what, githubapp.Reason(unread.err)))
 	case err != nil:
 		s.writeHandlerError(w, r, err)
 	default:

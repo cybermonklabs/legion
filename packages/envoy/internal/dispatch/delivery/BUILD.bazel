@@ -98,6 +98,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/githubbody",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
@@ -390,6 +391,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",  # keep
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/envoybus/envoybustest",  # keep
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bodybudget",  # keep
