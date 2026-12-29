@@ -320,15 +320,18 @@
 // counted.
 //
 // dispatch_delivery_start_past_end_total{name, moved_to} counts each creation of a delivery
-// durable that a take-over moved to the first message the stream holds, by durable; moved_to is
-// always first. The take-over reads the stream's ends once, and moves the start when it lay past
-// that read's end (a durable that is gone and whose recorded start lay there, or a durable whose
-// floor did), or when that read shows that the stream was created after the durable (the only
-// sign for a durable that delivered nothing). It counts after the creation succeeds. Each such
-// creation logs "dispatch delivery: a NATS consumer's start lay past the stream's end, or the
-// stream was created after it; it was created at created_at instead" at ERROR with start_seq, the
-// start it moved from. A take-over that keeps the durable it found creates nothing and counts
-// nothing.
+// durable whose start lay past one read of the stream's end, or whose stream began again, by
+// durable and by where it started. start where no read showed that the stream began again and a
+// later read within a second reached the start. first, the first message the stream holds, in
+// every other case: where the durable was gone and its recorded start lay past the stream's end,
+// where one read of the stream showed that the stream began again since the durable last
+// delivered (the stream was created after the durable, the only sign for a durable that delivered
+// nothing, or the start lay past that read's end and the stream held sequence 1), and where the
+// start still lay past the end of the last read that answered within the second. Once one read
+// shows that the stream began again, a later read that reaches the start does not change it. Each
+// creation at first logs "dispatch delivery: a NATS consumer's start lay past the stream's end, or
+// the stream began again; it was created at created_at instead" at ERROR with moved_to and
+// began_again. A take-over that keeps the durable it found creates nothing and counts nothing.
 //
 // dispatch_delivery_ack_floor_age_seconds{name} is, for each delivery durable this process holds,
 // the seconds its ack floor has stood while messages waited for their acknowledgement, counted from

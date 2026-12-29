@@ -149,8 +149,8 @@ type connectionsWrittenByKey struct{}
 // (delivery_owed_envelopes.owed_since): in the reconcile's replay, and in a delivery of the
 // envelope after the park (Intake.applyGitHubAuthority). A parked revocation then ends only the
 // connections written by that time (store.GitHubAuthorityChange.ConnectionsWrittenBy). A delivery
-// of an envelope no row owes carries none, nor does one whose read of the row failed or did not
-// answer within owedReadWithin, so a revocation it delivers ends every connection of its user.
+// of an envelope no row owes carries none, nor does one whose read of the row failed, so a
+// revocation it delivers ends every connection of its user.
 func withConnectionsWrittenBy(ctx context.Context, parked time.Time) context.Context {
 	return context.WithValue(ctx, connectionsWrittenByKey{}, parked)
 }

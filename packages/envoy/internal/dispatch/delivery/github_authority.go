@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -20,20 +19,6 @@ var errGitHubAuthorityNotApplied = errors.New("the authority a GitHub event ends
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
 
 const owedReadFailed = "dispatch delivery: could not read whether a GitHub authority delivery was parked; applying it with no time of a park"
-
-// owedReadMost is the most the read of a delivery's owed row may take (owedReadWithin).
-const owedReadMost = 3 * time.Second
-
-// owedReadWithin is how long the read of a delivery's owed row may take within a delivery's budget
-// of messageTimeout: a tenth of it, and no more than owedReadMost. The read is one lookup by
-// primary key that takes milliseconds, the wait for a pooled connection included, so the bound
-// only cuts off a read that waits on a lock of the table or on a pool that has no connection to
-// give. At the default budget of a minute it is 3 s, which leaves at least 27 s of the 30 s a
-// delivery at the cap gives the authority transaction. A tenth keeps that split when a test
-// shortens the budget.
-func owedReadWithin(messageTimeout time.Duration) time.Duration {
-	return min(messageTimeout/10, owedReadMost)
-}
 
 // applyGitHubAuthority runs the authority transaction within the delivery's budget
 // (messageTimeout). On a delivery that parks the envelope when the transaction fails (one numbered
@@ -48,18 +33,14 @@ func owedReadWithin(messageTimeout time.Duration) time.Duration {
 // (withConnectionsWrittenBy), so a revocation leaves a connection written after the park. The row
 // stays; the reconcile's replay then finds the delivery applied before and deletes it.
 //
-// The read gets owedReadWithin of the budget. A read that fails, or does not answer within that
-// bound, is logged at WARN, and the envelope is applied with no time of a park, with what is left
-// of the budget, as one no row owes is: a revocation then ends every connection of its user, so
-// access fails closed. The bound of its own keeps a read that waits on the owed table (a lock held
-// on it, say) from spending the budget of the authority transaction, which does not use that
-// table. So the time of a park spares a link the user completed after the park only when the read
-// of the committed row succeeds: after a failed read, a delivery again of a parked revocation ends
-// that link too, and to end it costs the user one more link. To hand the envelope back instead
-// would keep a revoked user connected for as long as the owed table cannot be read, with their
-// token and their reader proofs (each good for up to githubauthority.ProofLifetime), and at the
-// cap the park fails on the same table. It would also hold back the repository and installation
-// events, which carry no time of a park.
+// A read of the row that fails is logged at WARN, and the envelope is applied with no time of a
+// park, as one no row owes is: a revocation then ends every connection of its user, so access
+// fails closed. The time of a park only spares a link the user completed after the park, and to
+// end that link costs the user one more link. To hand the envelope back instead would keep a
+// revoked user connected for as long as the owed table cannot be read, with their token and their
+// reader proofs (each good for up to githubauthority.ProofLifetime), and at the cap the park
+// fails on the same table. It would also hold back the repository and installation events, which
+// carry no time of a park.
 //
 // What it misses: the read of the row and the authority transaction are not one transaction. When
 // two deliveries of one message run at the same time, one of them (B) can read no row just before
@@ -71,9 +52,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 		defer cancel()
 		ctx = parkable
 	}
-	read, cancel := context.WithTimeout(ctx, owedReadWithin(in.tuning.messageTimeout))
-	parked, owed, err := owedSince(read, in.pool, deliveryIDOf(ctx))
-	cancel()
+	parked, owed, err := owedSince(ctx, in.pool, deliveryIDOf(ctx))
 	if err != nil {
 		in.tuning.log.Warn(owedReadFailed, "delivery_guid", deliveryIDOf(ctx), "error", err)
 	}

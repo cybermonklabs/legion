@@ -583,17 +583,14 @@ func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack 
 //
 // ctx is the delivery's own budget (messageTimeout), and the park is written within it. On the
 // delivery that parks (the one numbered headWriteMaxDeliveries or later), the authority
-// transaction spends at most half of that budget (Intake.applyGitHubAuthority), so the park keeps
-// the other half as far as ctx still has it; every delivery before it gives the transaction the
-// whole budget. The count of the delivery that can first park is per consumer: the envelope
-// becomes parkable on its consumer's delivery headWriteMaxDeliveries. At the defaults, with each
-// delivery handled within its budget and handed back headWriteRedeliverAfter apart, that is
-// 30 × (60 s + 10 s) = 35 min, an arithmetic bound under that timing, not a measured ceiling. A
-// park write that fails, a consumer created again (a take-over that deletes it first counts its
-// deliveries from 1 again), an acknowledgement that does not reach the server (the consumer's
-// AckWait before the next delivery acknowledges the envelope) and the broker's scheduling of
-// redeliveries each make it longer. The parked counter counts new rows in delivery_owed_envelopes,
-// not acknowledgements.
+// transaction spends at most half of that budget (Intake.applyGitHubAuthority), so the park always
+// has the other half; every delivery before it gives the transaction the whole budget. What this
+// bounds is the deliveries of the envelope to one consumer while Postgres accepts the park write:
+// headWriteMaxDeliveries of them, each handled within the delivery's budget and handed back
+// headWriteRedeliverAfter apart, so 30 × (60 s + 10 s) = 35 min at the defaults. A consumer created
+// again (a take-over that deletes it first) counts its deliveries from 1 again, and an
+// acknowledgement that does not reach the server adds the consumer's AckWait before the next
+// delivery acknowledges the envelope.
 func (in *Intake) githubAuthorityHandBack(ctx context.Context, msg *natsgo.Msg, envelope *contracts.Envelope, cause error) bool {
 	delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	if !spent {

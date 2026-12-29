@@ -32,6 +32,12 @@ func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Cont
 }
 
 func (d *heldDurable) takeOver(ctx context.Context) {
+	d.takeOverReading(ctx, d.readStreamEnds)
+}
+
+// takeOverReading is takeOver with readEnds as each read of the stream's ends that chooses the start.
+// Once ctx ends (the hold is lost or the intake stops) it creates and deletes nothing.
+func (d *heldDurable) takeOverReading(ctx context.Context, readEnds func(context.Context) (streamEnds, bool)) {
 	wanted := d.config(d.tuning)
 	if d.refusalFresh() {
 		wanted = d.fallback(wanted)
@@ -43,11 +49,15 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 	info, err := d.readDurable(ctx)
 	switch {
 	case errors.Is(err, natsgo.ErrConsumerNotFound):
-		ends, read := d.readStreamEnds(ctx)
+		ends, read := readEnds(ctx)
 		if !read {
 			return
 		}
-		plan = createStart(d.recorded.start, ends)
+		recorded := d.recorded.start
+		plan, err = d.rereadPastEnd(ctx, ends, func(ends streamEnds) startPlan { return createStart(recorded, ends) }, readEnds)
+		if err != nil {
+			return
+		}
 		if d.recorded.start == 0 && d.createdAtTip != nil {
 			if err := d.createdAtTip(ctx); err != nil {
 				d.tuning.log.Error("dispatch delivery: record that the durable is created at the stream's next message", "name", name, "error", err)
@@ -61,11 +71,14 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 	case d.boundElsewhere(info):
 		return
 	default:
-		ends, read := d.readStreamEnds(ctx)
+		ends, read := readEnds(ctx)
 		if !read {
 			return
 		}
-		plan = takeOverStart(info, ends)
+		plan, err = d.rereadPastEnd(ctx, ends, func(ends streamEnds) startPlan { return takeOverStart(info, ends) }, readEnds)
+		if err != nil {
+			return
+		}
 		if plan.keep && !info.PushBound {
 			if kept, ok := keptConfig(info, wanted); ok {
 				d.keepDurable(kept, info, plan.start)
@@ -84,7 +97,10 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		d.recorded = pending
 		deleteFirst = true
 	}
-	d.finishTakeOver(create, deleteFirst, plan.pastEnd)
+	if ctx.Err() != nil {
+		return
+	}
+	d.finishTakeOver(create, deleteFirst, plan)
 }
 
 const (
@@ -94,7 +110,7 @@ const (
 	takeOverLastRetry    = 2 * time.Second
 )
 
-func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool, pastEnd uint64) {
+func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool, plan startPlan) {
 	deleteDurable := func(call context.Context) error {
 		_, err := onConnection(call, d.nats, func(request context.Context) (struct{}, error) {
 			return struct{}{}, d.nats.JS().DeleteConsumer(bus.Stream, d.name, natsgo.Context(request))
@@ -134,10 +150,12 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 		d.stopDeliveringWithin(intakeHoldRenew)
 		return
 	}
-	if pastEnd != 0 {
-		d.tuning.metrics.startedPastEnd(d.name)
-		d.tuning.log.Error("dispatch delivery: a NATS consumer's start lay past the stream's end, or the stream was created after it; it was created at created_at instead",
-			"name", d.name, "start_seq", pastEnd, "created_at", create.OptStartSeq)
+	if plan.movedTo != "" {
+		d.tuning.metrics.startedPastEnd(d.name, plan.movedTo)
+	}
+	if plan.pastEnd != 0 {
+		d.tuning.log.Error("dispatch delivery: a NATS consumer's start lay past the stream's end, or the stream began again; it was created at created_at instead",
+			"name", d.name, "start_seq", plan.pastEnd, "created_at", create.OptStartSeq, "moved_to", plan.movedTo, "began_again", plan.beganAgain)
 	}
 	d.recordBound(finish, create, create.OptStartSeq, "start_seq", create.OptStartSeq)
 }

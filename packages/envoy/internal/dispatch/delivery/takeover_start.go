@@ -32,13 +32,22 @@ func (d *heldDurable) readStreamEnds(ctx context.Context) (streamEnds, bool) {
 }
 
 // startPlan is where a take-over starts its durable. pastEnd is the start the durable would have
-// had, set when the plan moved it to the first message the stream holds: that start lay past the
-// stream's end, or the stream was created after the durable (streamCreatedAfter). keep says the
-// take-over keeps the durable it found instead of creating it again.
+// had, set when the plan moved it: that start lay past the stream's end, or the stream began again.
+// movedTo says where the take-over starts in its place: movedToFirst, or movedToStart when a later
+// read of the stream reached the start after all (pastEnd is then 0). keep says the
+// take-over keeps the durable it found instead of creating it again. beganAgain says a read showed
+// that the stream began again since the durable last delivered (streamBeganAgain).
 type startPlan struct {
 	start, pastEnd uint64
+	movedTo        string
 	keep           bool
+	beganAgain     bool
 }
+
+const (
+	movedToFirst = "first"
+	movedToStart = "start"
+)
 
 func takeOverConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig, start uint64) natsgo.ConsumerConfig {
 	config := wanted
@@ -72,40 +81,25 @@ func filterOf(config natsgo.ConsumerConfig) string {
 
 // takeOverStart is where a take-over starts a durable that exists on the stream, from one read of
 // the stream's ends: after its ack floor, or after the stream's last message for one that has
-// delivered nothing. A floor past the read's end moves to the first message the stream holds
-// (withinStream), as a start recorded for a durable that is gone does (createStart). When the read
-// shows that the stream was created after the durable (streamCreatedAfter), the take-over starts
-// at the first message the stream holds whatever the floor, and keeps nothing.
-//
-// The rule: for the same read, the start is never later than the floor rule alone gives it
-// (withinStream after the floor, or the stream's next sequence for a durable that delivered
-// nothing), except where a stream created after the durable moves a start within the read up to
-// the first message the stream holds, above it. The stream holds no message between those two
-// sequences, so the take-over skips no message the stream holds.
-//
-// The take-over decides from that one read and reads the stream's ends no more. A later read can
-// describe a stream other than the one the durable's floor counts: one created again, or one whose
-// sequences began again (a storage cut keeps the stream's creation time), which a later read then
-// shows past the floor. A floor of 20 past a stream that holds 2 to 4 is reached once that stream
-// stores 30, and a start at 21 then skips 2 to 20, which the stream holds and no durable delivered.
-// So a start past the read's end moves to the first message that read names, also when the read
-// trails what the stream holds.
-//
-// A start at the first message hands again messages that were applied before. A push whose
-// hand-off an earlier delivery claimed (handlePushEnvelope, effectPushHandOff) is not handed over
-// again, so its replay makes no GitHub call; a push handed over by a build that wrote no claim, or
-// whose claim was not written, is handed over again.
+// delivered nothing. When the read shows that the stream began again since the durable last
+// delivered (streamBeganAgain), it starts at the first message the stream holds and keeps nothing.
+// For a durable that has delivered nothing, only a stream created after it shows that: its start,
+// the stream's next sequence, never lies past the read's end. Otherwise a floor past the stream's
+// end moves to the first message the stream holds (withinStream, movedToFirst), as a start recorded
+// for a durable that is gone does (createStart). The take-over then reads the stream's ends again
+// (rereadPastEnd), and keeps the start only when a later read reaches it and no read showed that
+// the stream began again.
 func takeOverStart(deployed *natsgo.ConsumerInfo, ends streamEnds) startPlan {
 	if startsAtTheTip(deployed) {
 		next := ends.last + 1
-		if streamCreatedAfter(deployed, ends) {
-			return startPlan{start: firstMessage(ends), pastEnd: next}
+		if streamBeganAgain(deployed, ends, next) {
+			return fromTheFirstMessage(next, ends)
 		}
 		return startPlan{start: next}
 	}
 	floor := bus.AckFloor(consumerPosition(deployed))
-	if streamCreatedAfter(deployed, ends) {
-		return startPlan{start: firstMessage(ends), pastEnd: floor + 1}
+	if streamBeganAgain(deployed, ends, floor+1) {
+		return fromTheFirstMessage(floor+1, ends)
 	}
 	plan := withinStream(floor+1, ends)
 	delivered := deployed.Delivered.Stream
@@ -113,23 +107,52 @@ func takeOverStart(deployed *natsgo.ConsumerInfo, ends streamEnds) startPlan {
 	return plan
 }
 
-// streamCreatedAfter says whether a read of the stream shows that the stream was created after
-// the durable (StreamInfo.Created after ConsumerInfo.Created). A stream's consumers are deleted
-// with it, so the durable was read before the stream was created again, and it delivered none of
-// the messages the new stream holds: also when the new stream already holds the sequence after
-// its floor, and also when it delivered nothing. The server that creates a stream or a consumer
-// sets its time (nats-server v2.15.4 server/stream.go:1058, consumer.go:1264; in a cluster the
-// JetStream meta leader, server/jetstream_cluster.go:11646, :13241).
+// streamBeganAgain says whether one read of the stream's ends shows that the stream began again
+// since the durable last delivered: its sequences began again from 1, or it was deleted and created
+// again. start is where the durable would start: after its ack floor, or the stream's next sequence
+// for a durable that has delivered nothing. A read shows it when one of these holds, and only then:
+//
+//   - The stream was created after the durable (StreamInfo.Created after ConsumerInfo.Created),
+//     whatever the start, on each read and also for a durable that delivered nothing. A stream's
+//     consumers are deleted with it, so this durable was read before the stream was created again
+//     and delivered none of the messages the new stream holds, also when the new stream already
+//     holds the sequence after its floor. The server that creates a stream or a consumer sets its
+//     time (nats-server v2.15.4 server/stream.go:1058, consumer.go:1264; in a cluster the
+//     JetStream meta leader, server/jetstream_cluster.go:11646, :13241).
+//   - The start lies past the read's end and the stream holds sequence 1 (ends.first <= 1): its
+//     sequences began again, and the durable delivered none of the messages it holds.
+//
+// A start past the end of a stream that no longer holds sequence 1 shows neither: the stream may
+// have lost its tail, or begun again and lost its first new messages. The take-over then starts at
+// the first message the stream holds (takeOverStart), not after the stream's last message (the
+// tip): a start at the tip takes each message the stream holds as handled, and no read can show
+// that. A tip move that trusted the durable's time of its last delivery
+// (ConsumerInfo.Delivered.Last) was dropped for that reason: nats-server also sets that time on a
+// progress acknowledgement and on a NAK with a delay (server/consumer.go:2942-2949 progressUpdate,
+// :3372-3427 processNak; both call updateDelivered, which sets it at :3199, reported at
+// :3779-3781), so an acknowledgement of a message delivered before a reset can move it past
+// messages stored after the reset that the durable never delivered. A start at the first message
+// hands again messages that were applied before: a push whose delivery was handed to the importer
+// before is not handed over again (handlePushEnvelope, effectPushHandOff), so its replay makes no
+// GitHub call.
 //
 // What it misses: Created is the wall clock of the server that created the stream or the consumer,
 // in a cluster the meta leader of that time. When the replacement stream's leader's clock runs
 // behind the clock that set the durable's Created, the replacement can report an earlier Created,
-// and a floor within the new stream is kept, which skips the new stream's messages at or below the
-// floor. A stream whose sequences began again and that kept its Created (a storage cut) shows
-// nothing here either: a floor within it is kept, and a floor past its end moves to its first
-// message (withinStream).
-func streamCreatedAfter(deployed *natsgo.ConsumerInfo, ends streamEnds) bool {
-	return ends.created.After(deployed.Created)
+// no read shows that the stream began again, and a floor within the new stream is kept, which
+// skips the new stream's messages at or below the floor.
+func streamBeganAgain(deployed *natsgo.ConsumerInfo, ends streamEnds, start uint64) bool {
+	if ends.created.After(deployed.Created) {
+		return true
+	}
+	return start > ends.last+1 && ends.first <= 1
+}
+
+// fromTheFirstMessage is the plan of a take-over whose read of the stream showed that the stream
+// began again (streamBeganAgain): it starts at the first message the stream holds in place of
+// start, and keeps no durable.
+func fromTheFirstMessage(start uint64, ends streamEnds) startPlan {
+	return startPlan{start: firstMessage(ends), pastEnd: start, movedTo: movedToFirst, beganAgain: true}
 }
 
 // firstMessage is the first message the stream holds, or its next sequence when it holds none.
@@ -152,12 +175,91 @@ func createStart(recorded uint64, ends streamEnds) startPlan {
 
 // withinStream keeps a start at or below the stream's next sequence (ends.last+1), also one below
 // the stream's first message: what the stream no longer holds there is the caller's gap to record.
-// A start past the end moves to the first message the stream holds.
+// A start past the end moves to the first message the stream holds (movedToFirst).
 func withinStream(start uint64, ends streamEnds) startPlan {
 	if start <= ends.last+1 {
 		return startPlan{start: start}
 	}
-	return startPlan{start: firstMessage(ends), pastEnd: start}
+	return startPlan{start: firstMessage(ends), pastEnd: start, movedTo: movedToFirst}
+}
+
+// The bound and the waits of the reads that follow a start past the stream's end are those of the
+// session consumers (bus.SessionConsumers.pastStreamEnd).
+const (
+	pastEndRereadWithin = time.Second
+	pastEndRereadFirst  = 50 * time.Millisecond
+	pastEndRereadMost   = 200 * time.Millisecond
+)
+
+const startReachedByALaterRead = "dispatch delivery: a later read of the stream reached the NATS consumer's start"
+
+// rereadPastEnd is the plan choose makes from the read ends, and when that plan's start lay past
+// the end of the read, from the reads of the stream's ends that follow it. One read can trail what
+// the stream holds (a slow or new stream leader), and a durable's floor then lies past the last
+// sequence that read reports. So it reads again for up to pastEndRereadWithin on the hold's clock,
+// waiting pastEndRereadFirst before the first read and doubling the wait to pastEndRereadMost. The
+// bound covers the reads too: no read starts once it is spent, each read gets what is left of it,
+// and an answer that comes after it is not taken, also one whose context has not yet shown its
+// deadline. A read that fails does not end the reads.
+//
+// Once one read that answered shows that the stream began again (startPlan.beganAgain), the
+// answer stays for the reads that follow: the plan starts at the first message of the last read
+// that answered (fromTheFirstMessage), also when a later read reaches the start, since the stream
+// that later read names is not the one the durable's floor counts. Otherwise a read that reaches
+// the start gives the plan choose makes from that read, labeled movedToStart, so a take-over can
+// still keep the durable it found; and once the bound is spent with the start still past the end,
+// the plan is the one choose made from the last read that answered, which starts at the first
+// message that read names (movedToFirst). When ctx ends, it returns ctx's error and no plan, so the
+// caller starts nothing.
+func (d *heldDurable) rereadPastEnd(ctx context.Context, ends streamEnds, choose func(streamEnds) startPlan, readEnds func(context.Context) (streamEnds, bool)) (startPlan, error) {
+	plan := choose(ends)
+	start := plan.pastEnd
+	if start <= ends.last+1 {
+		return plan, nil
+	}
+	beganAgain, latest := plan.beganAgain, ends
+	decided := func(chosen startPlan) startPlan {
+		if beganAgain {
+			return fromTheFirstMessage(start, latest)
+		}
+		return chosen
+	}
+	end := d.holdClock.Now().Add(pastEndRereadWithin)
+	pause := pastEndRereadFirst
+	for {
+		left := end.Sub(d.holdClock.Now())
+		if left <= 0 {
+			return decided(plan), nil
+		}
+		if err := d.holdClock.Sleep(ctx, min(pause, left)); err != nil {
+			return startPlan{}, err
+		}
+		if !d.holdClock.Now().Before(end) {
+			return decided(plan), nil
+		}
+		pause = min(2*pause, pastEndRereadMost)
+		read, cancel := d.holdClock.WithDeadline(ctx, end)
+		later, answered := readEnds(read)
+		late := read.Err() != nil || d.holdClock.Now().After(end)
+		cancel()
+		if err := ctx.Err(); err != nil {
+			return startPlan{}, err
+		}
+		if !answered || late {
+			continue
+		}
+		next := choose(later)
+		beganAgain, latest = beganAgain || next.beganAgain, later
+		if start <= later.last+1 {
+			if beganAgain {
+				return decided(next), nil
+			}
+			d.tuning.log.Info(startReachedByALaterRead, "name", d.name, "start_seq", start, "stream_last_seq", later.last)
+			next.movedTo = movedToStart
+			return next, nil
+		}
+		plan = next
+	}
 }
 
 func startsAtTheTip(deployed *natsgo.ConsumerInfo) bool {

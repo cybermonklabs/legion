@@ -151,7 +151,7 @@ func newIntakeMetrics(registry *metrics.Registry) *intakeMetrics {
 			parked: registry.NewCounter("dispatch_delivery_envelopes_parked_total",
 				"Rows the GitHub intake wrote in delivery_owed_envelopes for the reconcile, one per envelope not applied in the deliveries allowed, by kind; it counts the row written, not the acknowledgement that follows it"),
 			startPastEnd: registry.NewCounter("dispatch_delivery_start_past_end_total",
-				"Creations of a durable a take-over moved to the stream's first message, by durable; moved_to is always first: the start lay past one read of the stream's end (a recorded start of a durable that was gone, or a durable's floor), or that read showed the stream was created after the durable; counted after the creation succeeds"),
+				"Creations of a durable whose start lay past one read of the stream's end, or whose stream began again, by durable and where it started: first (the stream's first message: the durable was gone, a read showed the stream began again, or the start stayed past the end of each read within a second) or start (no read showed the stream began again and a later read reached the start)"),
 			floorAges: map[string]int64{},
 		}
 		registry.NewGaugeSetFunc("dispatch_delivery_ack_floor_age_seconds",
@@ -168,9 +168,9 @@ func (m *intakeMetrics) parkedEnvelope(kind string) {
 	}
 }
 
-func (m *intakeMetrics) startedPastEnd(name string) {
+func (m *intakeMetrics) startedPastEnd(name, movedTo string) {
 	if m != nil {
-		m.startPastEnd.Inc([2]string{"name", name}, [2]string{"moved_to", "first"})
+		m.startPastEnd.Inc([2]string{"name", name}, [2]string{"moved_to", movedTo})
 	}
 }
 
