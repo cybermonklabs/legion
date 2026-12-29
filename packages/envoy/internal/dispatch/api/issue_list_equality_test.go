@@ -288,6 +288,57 @@ func TestAPriorityPageKeepsNativeEligibilityAndCancelledCloseSequence(t *testing
 	}
 }
 
+func TestTheListAnswersACloseSequenceOnlyWhereTheLastCloseCancelled(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	const project = "CANCELS"
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}, "alice")
+	const cancelled, ordinary, reopened = "cancelled", "ordinary", "reopened"
+	want := map[string]int64{}
+	for _, history := range [][]string{
+		{cancelled},
+		{ordinary},
+		{cancelled, reopened},
+		{cancelled, reopened, ordinary},
+		{ordinary, reopened, cancelled},
+		{cancelled, reopened, cancelled},
+	} {
+		key := asOfIssue(t, handler, map[string]any{"project": project, "title": strings.Join(history, ", then ")}).Key
+		for _, step := range history {
+			if step == reopened {
+				moveTestIssue(t, handler, key, "todo", "alice")
+				continue
+			}
+			closeTestIssue(t, handler, key)
+			if step == cancelled {
+				recordCloseDisposition(t, database, key, model.IssueCloseCancelled)
+			}
+		}
+		want[key] = 0
+		if history[len(history)-1] == cancelled {
+			var last int64
+			if err := database.Pool.QueryRow(t.Context(), `select max(seq) from events where issue_key = $1 and type = 'issue.closed'`, key).Scan(&last); err != nil || last <= 0 {
+				t.Fatalf("read the last close of %s: sequence %d, error %v", key, last, err)
+			}
+			want[key] = last
+		}
+	}
+	check := func(form string, issues []displaymodel.IssueSummary) {
+		t.Helper()
+		if len(issues) != len(want) {
+			t.Fatalf("%s answers %d issues, want %d", form, len(issues), len(want))
+		}
+		for _, issue := range issues {
+			if issue.CancelledCloseSeq != want[issue.Key] {
+				t.Errorf("%s: %s (%s) has cancelled_close_seq=%d, want %d", form, issue.Key, issue.Title, issue.CancelledCloseSeq, want[issue.Key])
+			}
+		}
+	}
+	path := "/api/v1/issues?project=" + project
+	check("the whole list", decodeBody[[]displaymodel.IssueSummary](t, wantStatus(t, path, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK)))
+	check("a page", readPriorityPageAnswer(t, handler, path+"&limit=10").Issues)
+}
+
 //go:embed testdata/listing-main-8d354c25-unpaged.sql
 var main8d354c25Listing string
 
