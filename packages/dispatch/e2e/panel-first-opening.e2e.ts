@@ -69,6 +69,8 @@ for (const { by, hasTouch, press } of presses) {
       await page.goto("/projects/CORE/issues");
       const trigger = control(controlRow(page), CONTROL.panelTrigger);
       await expect(trigger).toBeVisible();
+      await expect(page.getByText("in Legion's queue")).toBeVisible();
+      await expect(page.getByText("First opening row")).toBeVisible();
       await panels.asked;
       const before = await place(trigger);
 
@@ -156,25 +158,30 @@ test("the panels' script comes before the reader acts, so a panel opens in the f
   }
 });
 
-// SLOW(>=2s): the page is loaded, refused its script at two presses, and loaded again.
-test("a panels' script that never comes leaves words and a way to reload at the button @webkit @firefox", async ({
+async function refusePanels(page: Page): Promise<{ loads: () => number; trigger: Locator }> {
+  let loads = 0;
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loads += 1;
+  });
+  await page.route(PANELS, (route) => route.fulfill({ status: 404 }));
+  await page.goto("/projects/CORE/issues");
+  return { loads: () => loads, trigger: control(controlRow(page), CONTROL.panelTrigger) };
+}
+
+const refusal = (page: Page) => page.getByRole("alert").filter({ hasText: "the Filter panel" });
+
+// SLOW(>=2s): the page is refused the script at its start and at two presses, then given it.
+test("a refused panels' script leaves words at the button, and the next press asks for it again @webkit @firefox", async ({
   browser,
 }) => {
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.addInitScript(() => {
-      const spent = Array.from({ length: 3 }, () => Date.now());
-      window.sessionStorage.setItem("dispatch.chunk-reloads", JSON.stringify(spent));
-    });
-    await page.route(PANELS, (route) => route.fulfill({ status: 404 }));
-    await page.goto("/projects/CORE/issues");
-    const trigger = control(controlRow(page), CONTROL.panelTrigger);
+    const { loads, trigger } = await refusePanels(page);
     await trigger.click();
-    const words = page.getByRole("alert").filter({ hasText: "the Filter panel" });
-    await expect(words).toBeVisible();
+    await expect(refusal(page)).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(words).toHaveCount(0);
+    await expect(refusal(page)).toHaveCount(0);
     await expect(trigger).toBeFocused();
 
     await page.evaluate(() => {
@@ -190,18 +197,36 @@ test("a panels' script that never comes leaves words and a way to reload at the 
     });
     await trigger.click();
     await expect(trigger).toHaveAttribute("aria-expanded", "false");
-    await expect(words).toHaveCount(0);
+    await expect(refusal(page)).toHaveCount(0);
     await expect(trigger, "Escape as the words came lost the focus").toBeFocused();
 
-    await trigger.click();
-    await expect(words).toBeVisible();
     await page.unroute(PANELS);
-    await Promise.all([
-      page.waitForEvent("load"),
-      words.getByRole("button", { name: "Reload Dispatch" }).click(),
-    ]);
+    await trigger.click();
+    const panel = page.getByRole("dialog", { exact: true, name: "Filter" });
+    await expect(panel).toBeVisible();
+    expect(await focusWithin(panel), "the panel came without the focus").toBe(true);
+    expect(loads(), "the page loaded itself again").toBe(1);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the page is loaded, refused its script, and loaded again.
+test("Reload Dispatch at a refused panel brings the panels' script @webkit @firefox", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const { loads, trigger } = await refusePanels(page);
+    await trigger.click();
+    const reload = refusal(page).getByRole("button", { name: "Reload Dispatch" });
+    await expect(reload).toBeVisible();
+    await page.unroute(PANELS);
+    await Promise.all([page.waitForEvent("load"), reload.click()]);
     await trigger.click();
     await expect(page.getByRole("dialog", { exact: true, name: "Filter" })).toBeVisible();
+    expect(loads()).toBe(2);
   } finally {
     await context.close();
   }
