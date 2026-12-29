@@ -6,7 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
+WORKFLOWS = SCRIPT.parents[1] / 'workflows'
 
 
 class RequiredTest(unittest.TestCase):
@@ -163,3 +166,53 @@ sh_test rule //pkg:similar
         (self.root / 'pkg/BUILD.bazel').symlink_to('../BUILD.bazel')
         self.select(self.commit(), fails=True)
         self.assertFalse((self.root / 'query').exists())
+
+    def test_full_pr_runs_separately_and_staging_has_only_ci(self):
+        required = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
+        full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
+        self.assertEqual(['ci'], list(required['jobs']))
+        self.assertEqual({'pull_request': required[True]['pull_request']}, full[True])
+        for job_id, mode in [('full', 'affected'), ('larger', 'larger')]:
+            self.assertEqual('./.github/workflows/ci.yaml', full['jobs'][job_id]['uses'])
+            self.assertEqual({'selection': mode}, full['jobs'][job_id]['with'])
+        self.assertIn("format('{0}-', inputs.selection)", required['concurrency']['group'])
+        job = required['jobs']['ci']
+        self.assertEqual("${{ inputs.selection == 'larger' && '-larger' || '' }}", job['env']['LEGION_REPORT_SUFFIX'])
+        self.assertEqual('bazel-bep${{ env.LEGION_REPORT_SUFFIX }}', job['steps'][-1]['with']['name'])
+        for name in ('Build and test', 'Record failed targets and how Bazel ended'):
+            step, = [step for step in job['steps'] if step.get('name') == name]
+            self.assertIn('$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}', step['run'])
+        self.assertIn("github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required')",
+                      job['env']['LEGION_PACKAGE_TESTS'])
+        inventory, = [step for step in job['steps'] if step.get('name', '').startswith('Check test inventory')]
+        self.assertNotIn('if', inventory)
+        for mode in ('required', 'larger'):
+            result = subprocess.run(['bash', '-c', inventory['run']], cwd=self.root, text=True, capture_output=True,
+                                    env=dict(self.env, LEGION_PACKAGE_TESTS=mode))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn('Full selection checks the test inventory.', result.stdout)
+
+    def test_workflow_uses_only_the_base_selector_and_marks_only_success(self):
+        steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
+        select, = [step for step in steps if step.get('name') == 'Select affected targets with bazel-diff']
+        self.write('.github/scripts/ci-required.py', 'print("//:candidate")')
+        head = self.commit()
+        self.results('source file //:BUILD.bazel\nsh_test rule //:trusted\n')
+        runner = self.root / 'runner'
+        runner.mkdir()
+        for status, mode in [('7', 'required'), ('0', 'required'), ('0', 'larger')]:
+            environment = runner / 'env'
+            environment.write_text('')
+            result = subprocess.run(['bash', '-c', select['run']], cwd=self.root, text=True, capture_output=True,
+                                    env=dict(self.env, LEGION_PACKAGE_TESTS=mode, GITHUB_WORKSPACE=str(SCRIPT.parents[2]),
+                                             RUNNER_TEMP=str(runner), GITHUB_ENV=str(environment),
+                                             STATUS=status, LEGION_BASE_SHA=self.base, TESTED_SHA=head))
+            if status == '7':
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual('', environment.read_text())
+            else:
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(f'LEGION_SELECTION_COMPLETE={head}\n', environment.read_text())
+                self.assertEqual('//:trusted\n', (runner / 'affected-targets.txt').read_text())
+                self.assertIn('^small$' if mode == 'required' else '^(medium|large|enormous)$',
+                              (self.root / 'query').read_text())
