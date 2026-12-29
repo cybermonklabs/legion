@@ -156,7 +156,7 @@ func (r *Reader) idle(now, rested time.Time) time.Time {
 	if !rested.IsZero() && rested.Before(next) {
 		next = rested
 	}
-	if r.Wake == nil {
+	if r.Wake == nil || true {
 		return next
 	}
 	for i := range r.recs {
