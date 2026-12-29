@@ -73,6 +73,7 @@ func (o *turnObserver) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _
 	if call := turnCallOf(ctx); call != nil {
 		o.mu.Lock()
 		call.acquiring++
+		call.gaveBack = false
 		o.mu.Unlock()
 	}
 	return ctx
@@ -294,7 +295,7 @@ func (p *turnProcess) count(t *testing.T, calls []*turnCall) turnCount {
 	t.Helper()
 	rows, err := p.seen.Pool.Query(testwait.ReadingContext(t), `
 		select pid::bigint from pg_stat_activity
-		where datname = current_database() and wait_event_type = 'Lock'`)
+		where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`)
 	if err != nil {
 		t.Fatalf("read who waits at a lock: %v", err)
 	}
