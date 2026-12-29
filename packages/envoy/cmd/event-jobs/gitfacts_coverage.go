@@ -260,9 +260,15 @@ func (j *gitFactsJob) coverStream(ctx context.Context, stream coverageStream, re
 	}
 	if len(listed) > 0 {
 		r.start = listed[0].Start
-		if base == nil {
-			if r.base, err = r.renamedBase(ctx); err != nil {
+		if base == nil || base.RegistrationVersion < r.active {
+			former, err := r.renamedBase(ctx)
+			if err != nil {
 				return fmt.Errorf("read the newest publication of a former name: %w", err)
+			}
+			if base == nil {
+				r.base = former
+			} else if former != nil && former.RunAt > base.RunAt {
+				base.fault, base.facts = "name_used_again", nil
 			}
 		}
 	}

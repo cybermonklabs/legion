@@ -312,6 +312,27 @@ func TestCoverageDropsNoFactOfACompleteInterval(t *testing.T) {
 		w.mustRun(180)
 		w.want("0..45 complete | 45..165 ref_log_gap", one+" | #3 unproven incomplete?")
 	})
+	t.Run("AnUnsettledUpdateTheLogStartsWith", func(t *testing.T) {
+		t.Parallel()
+		w := newCoverageWorld(t)
+		before := w.tip
+		direct := w.commit("direct", 50, map[string]string{leanFile: leanText})
+		w.enter(refPush, before, direct, 50)
+		w.write(w.source(direct, before, provenFile(leanFile, 0, 1), 51))
+		w.github.activity = w.github.activity[1:]
+		w.mustRun(60)
+		w.want("0..45 ref_log_gap", "")
+		w.land(3, 70)
+		w.github.activity = w.github.activity[1:]
+		w.mustRun(120)
+		w.want("0..70+1ms ref_log_gap | 70+1ms..105 complete", "#3 unproven incomplete?")
+		w.mustRun(180)
+		for _, s := range w.newest().Segments {
+			if s.State == complete && s.holds(stampOf(minute(50))) {
+				t.Fatalf("intervals = %s; want the time of the push that the log lost never complete", w.intervals())
+			}
+		}
+	})
 	t.Run("ACloseAtAnotherTimeThanItsCommit", func(t *testing.T) {
 		t.Parallel()
 		w := newCoverageWorld(t)
@@ -703,6 +724,45 @@ func TestCoverageFollowsTheRegistry(t *testing.T) {
 		}
 		w.mustRun(180)
 		w.want("0..165 complete", one+" | "+three)
+	})
+	t.Run("RenamedBack", func(t *testing.T) {
+		t.Parallel()
+		w := begin(t)
+		rename(t, w)
+		w.store.registry = append(w.store.registry, row(2, renamed, 0, coverageRepo))
+		first, before := w.names[w.tip], w.tip
+		w.mustRun(120)
+		w.want("0..45 complete | 45..105 complete", one+" | "+three)
+		again := w.store.sources[0][slices.IndexFunc(w.store.sources[0], func(s proofSource) bool { return s.SHA == before })]
+		again.RunAt = stampOf(minute(130))
+		w.write(again)
+		w.mustRun(180)
+		w.github.asked, w.github.name = coverageRepo, coverageRepo
+		w.store.registry = append(w.store.registry, row(3, coverageRepo, 0, renamed))
+		w.mustRun(240)
+		w.want("0..225 publication_unusable", one+" | "+three)
+		newest := w.newest()
+		if newest.Seq != 2 || newest.BaseVersion != "" {
+			t.Fatalf("publication %d follows %q; want number 2 of the old name as a new start", newest.Seq, newest.BaseVersion)
+		}
+		for _, f := range newest.Facts {
+			if n := slices.IndexFunc(w.store.stored, func(s storedFact) bool { return s.FactID == f.FactID }); w.store.stored[n].Version != newest.Version {
+				t.Fatalf("the new start carries a fact of %s", w.store.stored[n].Version)
+			}
+		}
+		w.forget(before)
+		again.RunAt, again.proofResult = stampOf(minute(125)), provenFile(leanFile, 1, 1)
+		w.write(again)
+		wantRefusal(t, w.run(300), "proofs_conflict")
+		if got := w.intervals(); !strings.Contains(got, "proofs_conflict") {
+			t.Fatalf("intervals = %s; want a conflict for %s, whose result of minute 130 was published under the other name", got, first)
+		}
+		w.forget(before)
+		again.RunAt = stampOf(minute(310))
+		w.write(again)
+		w.mustRun(360)
+		w.mustRun(420)
+		w.want("0..405 complete", one+" | #3 ref_update complete")
 	})
 	t.Run("AnotherRepositoryUnderTheFormerName", func(t *testing.T) {
 		t.Parallel()

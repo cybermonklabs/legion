@@ -778,7 +778,11 @@ func (r *coverageRun) walk(s span, old []heldInterval, walked map[string]change)
 	}
 	var out []coverageInterval
 	if begin > s.from && s.from < until {
-		out = append(out, r.interval(refLogGap, "", start, s.from, min(begin, until)))
+		tip := start
+		if begin > until {
+			tip = ""
+		}
+		out = append(out, r.interval(refLogGap, "", tip, s.from, min(begin, until)))
 	}
 	if begin >= until {
 		return out
