@@ -135,7 +135,8 @@ an example, and the `using-dispatch` skill teaches when to use each. The command
 `@sjawhar/pi-dispatch` beside it, with the same arguments, streams and exit status, and does nothing
 else. It first resolves symlinks to its own file and to the plugin directory, then looks for
 `../pi-dispatch` (an npm install, `omp plugin install <dir>`, the worker image's `/opt/legion`), then
-`../../plugins/pi-dispatch` (a repository checkout, or `omp plugin link` of one). With neither, it
+`../../plugins/pi-dispatch` only when the physical plugin root ends with `packages/pi-envoy` (a
+repository checkout). With neither, it
 exits 127 with one line that names `@sjawhar/pi-dispatch` and how to install it. A pi-envoy linked
 from one directory with its pi-dispatch in an unrelated one is not found. A later release removes
 the forwarder. The manifest's `omp.bin` names that `bin/`, so an Oh My Pi that

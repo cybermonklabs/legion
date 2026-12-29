@@ -136,6 +136,7 @@ func (r *Runtime) ProbeImage(ctx context.Context, p ImageProbe) (bootprobe.Image
 		}
 		if probe.image == r.image {
 			report = got
+			r.imageDispatchPlugin.Store(got.DispatchPlugin)
 		}
 		waits += got.CapacityWaits
 		reason = cmp.Or(got.CapacityReason, reason)
@@ -975,7 +976,6 @@ func (r *Runtime) judge(name, digest, image string, pod *corev1.Pod, logTail str
 		return imageRefusal(digest, "%s — log tail: %s", resumeInCWDRefusal(name, version, resumeInCWD), logTail)
 	}
 	report := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallback(logTail), DispatchPlugin: bootprobe.DispatchPlugin(logTail) == dispatchPlugin}
-	r.imageDispatchPlugin.Store(report.DispatchPlugin)
 	r.log.Info("sandbox runtime: the worker image passed its probe", "image", image, "sandbox", name, "model-fallback", report.ModelFallback,
 		"omp-version", version, "omp-session-id", sessionID, "omp-resume-in-cwd", resumeInCWD, "log", logTail, "pi-dispatch", report.DispatchPlugin)
 	return bootprobe.Outcome{Passed: true, Report: report}

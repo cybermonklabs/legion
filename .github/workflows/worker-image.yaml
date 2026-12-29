@@ -311,7 +311,8 @@ jobs:
         if: >-
           !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' &&
           steps.source.outputs.current == 'true' && steps.source.outputs.pi_envoy == 'true' &&
-          steps.source.outputs.pi_legion == 'true' && steps.source.outputs.claude == 'true' &&
+          steps.source.outputs.pi_legion == 'true' && steps.source.outputs.pi_dispatch == 'true' &&
+          steps.source.outputs.claude == 'true' &&
           fromJSON(inputs.builds).worker_image.result == 'success' &&
           fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion_embed_ready &&
           (env.LEGION_STATE == 'reserved' || env.LEGION_STATE == 'skipped') &&

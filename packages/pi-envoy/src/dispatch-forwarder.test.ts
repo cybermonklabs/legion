@@ -122,6 +122,16 @@ test("through a relative symlink to the script, the plugin's sibling runs", () =
   expect(run(path.join(root, "shims/dispatch")).stdout).toBe("ran sibling\n");
 });
 
+test("an unpacked pi-envoy outside packages/ does not try the checkout candidate", () => {
+  const root = tree({
+    "unpacked/pi-envoy/bin/dispatch": forwarder,
+    "plugins/pi-dispatch/bin/dispatch": fake("checkout candidate"),
+  });
+  const result = run(path.join(root, "unpacked/pi-envoy/bin/dispatch"));
+  expect(result.exit).toBe(127);
+  expect(result.stderr).toContain("@sjawhar/pi-dispatch");
+});
+
 test.each([
   ["no pi-dispatch", {}],
   ["a pi-dispatch whose bin/dispatch is not executable", { "x/pi-dispatch/bin/dispatch": "" }],

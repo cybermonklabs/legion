@@ -2144,12 +2144,12 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
             run.assert_published()
             self.assertEqual(run.job_results["publish/publish"]["result"], "failure")
 
-    def test_a_failed_pi_dispatch_build_blocks_the_worker_image(self):
-        world = self.world("dispatch-build-failed")
-        run = WorkflowRun("dispatch-build-failed", world, failures=["pi_dispatch_build"])
+    def test_a_failed_pi_dispatch_publication_blocks_the_worker_image(self):
+        world = self.world("dispatch-publish-failed")
+        run = WorkflowRun("dispatch-publish-failed", world, failures=["publish/publish:pi_dispatch"])
         run.assert_published(*[g for g in PLUGIN_GROUPS if g != "pi_dispatch"],
                              *ENVOY_GROUPS, "infra", "nats", "postgres")
-        self.assertEqual(run.results["pi_dispatch_build"]["result"], "failure")
+        self.assertEqual(run.results["pi_dispatch_build"]["result"], "success")
         self.assertEqual(run.job_results["publish/publish_worker"]["result"], "skipped")
 
     def test_pi_dispatch_first_version_publishes_nothing_until_npm_has_the_package(self):
