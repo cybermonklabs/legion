@@ -345,25 +345,6 @@ func (h *edgeTopicHold) roleRule() store.RoleRule {
 	return requestRoleRule(h.projects, h.private == nil, h.private)
 }
 
-// renewalRule is h's rule as a registration's renewal of role claims asks it (RenewRoleClaims). A
-// role the rule cannot judge, for a private hold one of a project the token does not name while the
-// listener holds no list of private projects, is not renewed, so no claim of such a project is kept
-// live without a list; it is not freed either (releaseRefusedRoles). A role stated names an epoch
-// for keeps the rule's error, which the renewal answers as unjudged.
-func (h *edgeTopicHold) renewalRule(stated store.HolderStatement) store.RoleRule {
-	rule := h.roleRule()
-	if rule == nil {
-		return nil
-	}
-	return func(role string) (bool, error) {
-		holds, err := rule(role)
-		if err != nil && stated.Epoch(role) == 0 {
-			return false, nil
-		}
-		return holds, err
-	}
-}
-
 func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store.Registry) ([]string, error) {
 	if h == nil {
 		return nil, nil

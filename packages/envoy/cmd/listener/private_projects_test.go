@@ -57,6 +57,7 @@ type privateRigOptions struct {
 	nakDelay     time.Duration
 	url          string
 	sessions     []session.SessionRegistryOption
+	known        []session.KnownSessionsOption
 	operatorMade bool
 }
 
@@ -107,7 +108,7 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	}
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
-	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now, options.known...)
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
 	p := &privateRig{edgeRig: rig, private: private, met: met, issuer: newClusterIssuer(t),
 		brokers: listenerBrokerTokens(t, rig.broker), wakes: subscribeWakes(t, rig.harness.client.Conn)}
@@ -530,22 +531,19 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 	}
 }
 
-func TestARegistrationRenewsNoClaimOfAnUnnamedProjectWhileItCannotReadThePrivateProjects(t *testing.T) {
+// TestARegistrationRenewsItsOwnProjectsClaimsWhileItCannotReadThePrivateProjects: a heartbeat past
+// the stale bound renews a claim of the token's own project and of no project, and a list the
+// listener cannot read frees no claim.
+func TestARegistrationRenewsItsOwnProjectsClaimsWhileItCannotReadThePrivateProjects(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		role    string
-		private bool
-		blind   bool
-		renews  bool
-		states  bool
+		name  string
+		role  string
+		blind bool
 	}{
-		{"PRIV's role while the list reads PRIV public (control)", privRole, false, false, true, false},
-		{"PRIV's role made private, past the stale bound", privRole, true, true, false, false},
-		{"PUB's role past the stale bound", "legion-pub-pub-4-architect", false, true, false, false},
-		{"PUB's role past the stale bound, the heartbeat stating its holder epoch", "legion-pub-pub-4-architect", false, true, false, true},
-		{"INFRA's own role past the stale bound", "legion-infra-infra-3-architect", false, true, true, false},
-		{"a role of no project past the stale bound", "lead-reviewer", false, true, true, false},
+		{"PRIV's role while the list reads PRIV public (control)", privRole, false},
+		{"INFRA's own role past the stale bound", "legion-infra-infra-3-architect", true},
+		{"a role of no project past the stale bound", "lead-reviewer", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -572,9 +570,6 @@ func TestARegistrationRenewsNoClaimOfAnUnnamedProjectWhileItCannotReadThePrivate
 			if holder := rig.holder(t, row.role); holder != privIntruder {
 				t.Fatalf("control: the deregistration left the claim of %s naming %q, want %s still holding it", row.role, holder, privIntruder)
 			}
-			if row.private {
-				rig.makePrivate(t, "PRIV")
-			}
 			if row.blind {
 				offset.Store(int64(documentedStaleBound + time.Minute))
 				if projects, ok := rig.private.current(); ok {
@@ -585,20 +580,7 @@ func TestARegistrationRenewsNoClaimOfAnUnnamedProjectWhileItCannotReadThePrivate
 			if err != nil {
 				t.Fatalf("read the claim of %s: %v", row.role, err)
 			}
-			if row.states {
-				var body map[string]any
-				if err := json.Unmarshal([]byte(consumerRegistration(privIntruder, "epoch-1")), &body); err != nil {
-					t.Fatal(err)
-				}
-				body["holder_epochs"] = map[string]uint64{row.role: max(before.HolderEpoch(), 1)}
-				encoded, err := json.Marshal(body)
-				if err != nil {
-					t.Fatal(err)
-				}
-				requirePrivateProjectsUnknown(t, rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", string(encoded)), "the INFRA session's heartbeat stating the holder epoch of "+row.role)
-			} else {
-				requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the INFRA session's heartbeat")
-			}
+			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the INFRA session's heartbeat")
 			after, err := rig.deps.registry.RoleClaim(t.Context(), row.role)
 			if err != nil {
 				t.Fatalf("read the claim of %s after the heartbeat: %v", row.role, err)
@@ -606,8 +588,109 @@ func TestARegistrationRenewsNoClaimOfAnUnnamedProjectWhileItCannotReadThePrivate
 			if after.HolderSessionID != privIntruder {
 				t.Errorf("the heartbeat left the claim of %s naming %q, want %s: a list the listener cannot read frees no claim", row.role, after.HolderSessionID, privIntruder)
 			}
-			if renewed := after.Revision != before.Revision; renewed != row.renews {
-				t.Errorf("the heartbeat renewed the claim of %s: %t (revision %d to %d), want %t", row.role, renewed, before.Revision, after.Revision, row.renews)
+			if after.Revision == before.Revision {
+				t.Errorf("the heartbeat left the claim of %s at revision %d, want it renewed", row.role, before.Revision)
+			}
+		})
+	}
+}
+
+// TestASecondProcessOfASessionCannotTakeARoleItsFirstProcessHoldsThroughAPrivateListOutage: an
+// INFRA token's session holds a role of PUB, a project the token does not name, in its first
+// process, which keeps sending heartbeats through an outage of the private-project list that
+// outlasts the live window. Once the list reads again, the session's second process cannot take the
+// role, whether the heartbeats state the role's holder epoch or not, and whether the session's
+// interest row still holds the role's lane topic or not. The row judges who holds the role and
+// nothing of how the listener keeps it. Its control sends no heartbeat in the outage, and there the
+// second process takes the role, so the refusals come from the heartbeats.
+func TestASecondProcessOfASessionCannotTakeARoleItsFirstProcessHoldsThroughAPrivateListOutage(t *testing.T) {
+	t.Parallel()
+	const role = "legion-pub-pub-4-architect"
+	for _, row := range []struct {
+		name      string
+		heartbeat bool
+		states    bool
+		// laneLeft is whether the session's interest row still holds the role's lane topic in the
+		// outage, as the claim left it; without it the session deregistered its topics first.
+		laneLeft bool
+	}{
+		{"its heartbeats state no holder epoch, its row holding no lane of the role", true, false, false},
+		{"its heartbeats state no holder epoch, its row holding the role's lane", true, false, true},
+		{"its heartbeats state the role's holder epoch, its row holding the role's lane", true, true, true},
+		{"it sends no heartbeat in the outage (control)", false, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var offset atomic.Int64
+			rig := newPrivateRigWith(t, privateRigOptions{now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }})
+			token := rig.namedToken(privIntruder, "INFRA")
+			register := func(epochs map[string]uint64) *httptest.ResponseRecorder {
+				t.Helper()
+				var body map[string]any
+				if err := json.Unmarshal([]byte(consumerRegistration(privIntruder, "epoch-1")), &body); err != nil {
+					t.Fatal(err)
+				}
+				body["client_instance_id"] = holdingProcess
+				if epochs != nil {
+					body["holder_epochs"] = epochs
+				}
+				encoded, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", string(encoded))
+			}
+			claim := func(process string) *httptest.ResponseRecorder {
+				t.Helper()
+				return rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"client_instance_id":%q}`, privIntruder, role, process))
+			}
+			requireStatus(t, register(nil), http.StatusOK, "the first process's registration")
+			requireStatus(t, claim(holdingProcess), http.StatusOK, "the first process's claim while PUB reads public")
+			held, err := rig.deps.registry.RoleClaim(t.Context(), role)
+			if err != nil || held.HolderSessionID != privIntruder || held.ClientInstanceID != holdingProcess {
+				t.Fatalf("UNKNOWN: the claim of %s is %+v (%v), not the first process's, so the row tests nothing", role, held, err)
+			}
+			if !row.laneLeft {
+				requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/interests/unsubscribe",
+					fmt.Sprintf(`{"session_id":%q,"topics":[]}`, privIntruder)), http.StatusOK, "the session's deregistration")
+			}
+			stored, _, err := rig.deps.registry.FromLeader(t.Context(), privIntruder)
+			if err != nil {
+				t.Fatalf("UNKNOWN: read the session's stored topics: %v", err)
+			}
+			if lane := slices.ContainsFunc(stored.Topics, func(topic string) bool {
+				return strings.HasPrefix(topic, contracts.RoleTopicPrefix) && strings.HasSuffix(topic, role)
+			}); lane != row.laneLeft {
+				t.Fatalf("UNKNOWN: the session's stored topics %v hold a lane of %s: %t, want %t", stored.Topics, role, lane, row.laneLeft)
+			}
+			offset.Store(int64(documentedStaleBound + time.Minute))
+			if projects, ok := rig.private.current(); ok {
+				t.Fatalf("UNKNOWN: past the stale bound the copy still holds a list it may act on, %v, so there is no outage", projects)
+			}
+			// The outage outlasts the live window: the claim's last renewal is older than it, as it
+			// is when nothing renews the claim for that long.
+			ageRoleClaim(t, rig.deps, role, 2*roleClaimLiveWindow(rig.deps))
+			if row.heartbeat {
+				var epochs map[string]uint64
+				if row.states {
+					epochs = map[string]uint64{role: max(held.HolderEpoch(), 1)}
+				}
+				answer := register(epochs)
+				t.Logf("the first process's heartbeat in the outage answered %d %s", answer.Code, strings.TrimSpace(answer.Body.String()))
+			}
+			offset.Store(0)
+			rig.read(t)
+
+			answer := claim(secondProcess)
+
+			after, err := rig.deps.registry.RoleClaim(t.Context(), role)
+			if err != nil {
+				t.Fatalf("read the claim of %s: %v", role, err)
+			}
+			taken := answer.Code == http.StatusOK && after.HolderSessionID == privIntruder && after.ClientInstanceID == secondProcess
+			if taken != !row.heartbeat {
+				t.Errorf("once the list read again, the second process's claim answered %d %s and the claim names %q's process %q; want the role taken: %t",
+					answer.Code, strings.TrimSpace(answer.Body.String()), after.HolderSessionID, after.ClientInstanceID, !row.heartbeat)
 			}
 		})
 	}
@@ -1131,7 +1214,7 @@ func TestAPrivateHoldRechecksTheListBeforeEachDecision(t *testing.T) {
 	}
 }
 
-func TestAPrivateHoldRenewsOnlyWhatTheListShowsAndFreesOnlyWhatItRefuses(t *testing.T) {
+func TestAPrivateHoldsRoleRuleJudgesOnlyWhatTheListShows(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	private := newPrivateProjects(nil, logging.New("test"))
@@ -1139,54 +1222,42 @@ func TestAPrivateHoldRenewsOnlyWhatTheListShowsAndFreesOnlyWhatItRefuses(t *test
 	private.recordRead([]string{"PRIV"}, "")
 	hold := &edgeTopicHold{private: &privateHold{named: []string{"INFRA"}, source: private}}
 	const pubRole, infraRole, noProjectRole = "legion-pub-pub-4-architect", "legion-infra-infra-3-architect", "lead-reviewer"
-	statesPub := store.NewHolderStatement(store.HolderEpochs{store.RoleClaimKeyOf(pubRole): 3}, nil)
-	// answer is what a rule says of a role: held, or an error that it cannot judge the role.
+	// answer is what the rule says of a role: held, or an error that it cannot judge the role.
 	type answer struct {
 		held    bool
 		unknown bool
 	}
-	ask := func(rule store.RoleRule, role string) answer {
-		held, err := rule(store.RoleClaimKeyOf(role))
-		if err != nil && !errors.Is(err, errPrivateProjectsUnknown) {
-			t.Fatalf("the rule answered %v for %s, want nil or an unknown list", err, role)
-		}
-		if err != nil {
-			return answer{unknown: true}
-		}
-		return answer{held: held}
-	}
-	check := func(when string, want map[string][3]answer) {
+	check := func(when string, want map[string]answer) {
 		t.Helper()
 		for role, want := range want {
-			got := [3]answer{ask(hold.roleRule(), role), ask(hold.renewalRule(store.HolderStatement{}), role), ask(hold.renewalRule(statesPub), role)}
-			for i, rule := range []string{"the release's rule", "the renewal's rule stating no epoch", "the renewal's rule stating " + pubRole + "'s epoch"} {
-				if got[i] != want[i] {
-					t.Errorf("%s, %s answers %s %+v, want %+v", when, rule, role, got[i], want[i])
-				}
+			held, err := hold.roleRule()(store.RoleClaimKeyOf(role))
+			if err != nil && !errors.Is(err, errPrivateProjectsUnknown) {
+				t.Fatalf("the rule answered %v for %s, want nil or an unknown list", err, role)
+			}
+			got := answer{held: held && err == nil, unknown: err != nil}
+			if got != want {
+				t.Errorf("%s, the rule answers %s %+v, want %+v", when, role, got, want)
 			}
 		}
 	}
 	held, refused, unknown := answer{held: true}, answer{}, answer{unknown: true}
-	read := map[string][3]answer{
-		privRole:      {refused, refused, refused},
-		pubRole:       {held, held, held},
-		infraRole:     {held, held, held},
-		noProjectRole: {held, held, held},
+	read := map[string]answer{
+		privRole:      refused,
+		pubRole:       held,
+		infraRole:     held,
+		noProjectRole: held,
 	}
 	check("with the list read", read)
 	now = now.Add(documentedStaleBound)
 	check("at the stale bound", read)
 	now = now.Add(time.Nanosecond)
-	// Past the bound the release's rule cannot judge an unnamed project's role, so the release
-	// frees nothing (store.ReleaseRefusedRoleClaims). The renewal's rule answers such a role not
-	// held where the heartbeat states no epoch for it, so no claim of a project the token does
-	// not name is renewed without a list, and keeps the error where it states one, which the
-	// renewal answers as unjudged (store.RenewRoleClaims) and the heartbeat as 503.
-	check("past the stale bound", map[string][3]answer{
-		privRole:      {unknown, refused, refused},
-		pubRole:       {unknown, refused, unknown},
-		infraRole:     {held, held, held},
-		noProjectRole: {held, held, held},
+	// Past the bound the rule cannot judge an unnamed project's role, so the release frees
+	// nothing (store.ReleaseRefusedRoleClaims).
+	check("past the stale bound", map[string]answer{
+		privRole:      unknown,
+		pubRole:       unknown,
+		infraRole:     held,
+		noProjectRole: held,
 	})
 }
 

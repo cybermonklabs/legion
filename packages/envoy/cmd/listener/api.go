@@ -920,6 +920,32 @@ func sameStopScope(a, b session.SessionEntry) bool {
 	return a.BrokerToken == b.BrokerToken && a.CredentialRecorded() == b.CredentialRecorded() && slices.Equal(a.Projects, b.Projects)
 }
 
+// writeDaemonStopError answers a Legion daemon's clean stop that ended on err
+// (session.StopWithinAdmitted), each answer naming what the stop's last observation leaves true: a
+// revision it may not remove is the 403 a token gets for acting as another session; a write that
+// changed the registration after the stop read it, before a deadline, is 409; a deadline that ended
+// before the stop could delete, and a delete sent with no answer, are 503s that say whether the
+// delete may have landed; and any other failure is a 503 carrying the bus's error.
+func writeDaemonStopError(w http.ResponseWriter, r *http.Request, logger *logging.Logger, sessionID string, err error) {
+	switch {
+	case errors.Is(err, session.ErrStopNotAdmitted):
+		writeJSONError(w, http.StatusForbidden, sessionNotBound(r, logger, sessionID), "session_id")
+		return
+	case errors.Is(err, session.ErrStopContended):
+		writeJSONError(w, http.StatusConflict, "a write changed the registration after the stop read it, and the stop's deadline ended before it could read the registration again; nothing was deleted", "session_id")
+		return
+	}
+	w.Header().Set("Retry-After", "1")
+	switch {
+	case errors.Is(err, session.ErrStopDeadline):
+		writeJSONError(w, http.StatusServiceUnavailable, "the stop's deadline ended before it could delete the registration; nothing was deleted")
+	case errors.Is(err, session.ErrStopDeleteUnanswered):
+		writeJSONError(w, http.StatusServiceUnavailable, "the stop sent its delete and got no answer; the delete may have landed")
+	default:
+		writeJSONError(w, http.StatusServiceUnavailable, "the stop failed and deleted nothing: "+err.Error())
+	}
+}
+
 func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete {
@@ -955,7 +981,12 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		if daemonStop {
 			stored, found, err := d.sessions.StoredByWriter(ctx, sessionID)
 			if err != nil {
-				writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+				// No read of the stop has answered yet, so the end of its deadline is the stop's
+				// deadline answer; any other failure is the bus's own.
+				if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+					err = session.ErrStopDeadline
+				}
+				writeDaemonStopError(w, r, logger, sessionID, err)
 				return
 			}
 			if !found || !daemonStopsWithin(r, stored) {
@@ -992,19 +1023,16 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 				return daemonStopsWithin(r, entry) && sameStopScope(first, entry)
 			}
 			outcome, err = d.sessions.StopWithinAdmitted(ctx, sessionID, conditions, admits, copyScope)
+			if err != nil {
+				writeDaemonStopError(w, r, logger, sessionID, err)
+				return
+			}
 		} else {
 			outcome, err = d.sessions.StopWithin(ctx, sessionID, conditions, copyScope)
-		}
-		switch {
-		case errors.Is(err, session.ErrStopNotAdmitted):
-			writeJSONError(w, http.StatusForbidden, sessionNotBound(r, logger, sessionID), "session_id")
-			return
-		case errors.Is(err, session.ErrStopContended):
-			writeJSONError(w, http.StatusConflict, "the registration changed under each try of the stop until its deadline; nothing was deleted", "session_id")
-			return
-		case err != nil:
-			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
-			return
+			if err != nil {
+				writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+				return
+			}
 		}
 		deleting := context.WithoutCancel(r.Context())
 		if conditions == (session.DeleteConditions{}) {
@@ -3113,7 +3141,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if delivery.relayed() && !delivery.creating {
 			d.consumers.relay.registered(body.SessionID, registered.epochChanged, delivery.heard, delivery.floor)
 		}
-		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, registered.registeredAt, hold.renewalRule(stated), stated)
+		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, registered.registeredAt, hold.roleRule(), stated)
 		level := registrationLogLevel(registered.unchanged)
 		for _, dropped := range renewal.Dropped {
 			logger.LogEvent(level, "registry dropped a role claim renewal a claim landed under",

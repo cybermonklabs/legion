@@ -51,6 +51,24 @@ _DISPATCH_ROLE_ROUTE = [
     "TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers",
 ]
 
+# The daemon clean stop's interleaving walks: each part of a walk runs in a Bazel test of its own,
+# as the property walks of test_groups.bzl do, so that no walk shares its time with another test
+# and each stays far inside the 60 s case cap (stopWalks in daemon_stop_interleavings_test.go
+# splits each walk's schedule into these parts).
+# keep
+_DAEMON_STOP_WALKS = [
+    "TestADaemonsCleanStopFrom%sWalk%d" % (walk, part + 1)
+    for walk, parts in [
+        ("ARecordedINFRARegistration", 12),
+        ("ARecordedINFRARegistrationOfASessionWithNoKnownRecord", 5),
+        ("AnUnrecordedINFRARegistration", 3),
+        ("ARecordedSharedBearerRegistration", 3),
+        ("AnINFRARegistrationWithoutTheBrokerTokenMark", 3),
+        ("ARegistrationOfAnotherInstanceOrOneTheDaemonMayNotStop", 2),
+    ]
+    for part in range(parts)
+]
+
 go_library(
     name = "listener_lib",
     srcs = [
@@ -1133,7 +1151,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _DAEMON_STOP_WALKS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1312,6 +1330,14 @@ listener_test_parts(
     name = "listener_group2_test",
     cases = GROUPS[1],
     parts = len(GROUPS[1]),
+    services = [],
+)
+
+# keep
+listener_test_parts(
+    name = "listener_daemon_stop_test",
+    cases = _DAEMON_STOP_WALKS,
+    parts = len(_DAEMON_STOP_WALKS),
     services = [],
 )
 

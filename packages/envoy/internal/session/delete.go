@@ -188,25 +188,70 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 	}
 }
 
-// ErrStopNotAdmitted is StopWithinAdmitted's answer when a revision it read is one its stopper may
-// not remove.
+// ErrStopNotAdmitted is StopWithinAdmitted's answer when a read of the stop found a revision its
+// stopper may not remove: the stop deleted nothing.
 var ErrStopNotAdmitted = errors.New("session: the stopper may not remove the registration the stop read")
 
-// ErrStopContended is StopWithinAdmitted's answer when its context ends while writes of revisions
-// its stopper may remove keep winning against the stop: it deleted nothing.
-var ErrStopContended = errors.New("session: the registration changed under each try of the stop until its deadline, and the stop deleted nothing")
+// ErrStopContended is StopWithinAdmitted's answer when a write changed the registration after the
+// stop read it, a delete that lost on its revision or a read just before the delete that found
+// another revision, and the stop's deadline ended before its next read answered: it deleted nothing.
+var ErrStopContended = errors.New("session: a write changed the registration after the stop read it, and the stop's deadline ended before it could read the registration again; the stop deleted nothing")
+
+// ErrStopDeadline is StopWithinAdmitted's answer when its deadline ended before it could delete: no
+// read had answered yet, or its last read found a revision it may delete and no later call found
+// that revision changed. The stop deleted nothing.
+var ErrStopDeadline = errors.New("session: the stop's deadline ended before it could delete the registration; the stop deleted nothing")
+
+// ErrStopDeleteUnanswered is StopWithinAdmitted's answer when the stop sent its delete and got no
+// answer: the delete may have landed.
+var ErrStopDeleteUnanswered = errors.New("session: the stop sent its delete and got no answer; the delete may have landed")
+
+// stopObservation is what the last read or delete of a stop answered (StopWithinAdmitted). A record
+// write is not one, and neither is a call that failed.
+type stopObservation uint8
+
+const (
+	// stopObservedNothing: no read of the stop has answered yet.
+	stopObservedNothing stopObservation = iota
+	// stopFoundAdmitted: a read found a revision the stop may delete, and no later call found it
+	// changed.
+	stopFoundAdmitted
+	// stopFoundChanged: a write changed the registration after the stop read it: a delete lost on
+	// its revision, or the read just before the delete found another revision admits admits.
+	stopFoundChanged
+	// stopFoundAbsent: a read found no registration.
+	stopFoundAbsent
+	// stopFoundRefused: a read found a revision admits refuses.
+	stopFoundRefused
+	// stopFoundKept: a try's first read found a revision the conditions keep.
+	stopFoundKept
+	// stopDeleted: the stop's delete was answered as done.
+	stopDeleted
+)
+
+// ends answers whether a stop whose last observation is o has its answer.
+func (o stopObservation) ends() bool {
+	return o >= stopFoundAbsent
+}
 
 // StopWithinAdmitted is StopWithin for a stopper that may remove only some registrations: it
-// deletes only a revision it read and admits judged. Each try reads the registration's newest
-// revision at the leader and answers by what it finds: no registration is EntryDeleted; a revision
-// admits refuses ends the stop with ErrStopNotAdmitted, deleting nothing, whatever the conditions
-// would answer; a revision admits admits goes to the conditions and beforeDelete, and the delete
-// takes it as its precondition. Stopping.Stands reads the registration again: a revision admits
-// refuses ends the stop the same way, and no registration or another revision starts the next try,
-// as a delete that loses to a write does. No count bounds the tries, only ctx: each try that loses
-// follows a write that won, so the stop's calls grow only with the writes it meets. A try that
-// fails once ctx has ended after a lost try ends the stop with ErrStopContended, deleting nothing;
-// a delete that did not answer is EntryUnanswered, since it may have landed.
+// deletes only a revision it read and admits judged, and its answer is chosen by its last
+// observation, what its last read or delete of the registration answered. Each try reads the
+// registration's newest revision at the leader: no registration is EntryDeleted; a revision admits
+// refuses is ErrStopNotAdmitted, whatever the conditions would answer, and a malformed value is
+// judged as an empty entry; a revision the conditions keep is their answer; any other goes to
+// beforeDelete, and the delete takes it as its precondition. Stopping.Stands reads the registration
+// again and answers no registration and a revision admits refuses as the try's first read does;
+// another revision starts the next try, as a delete that loses to a write does. A delete answered
+// as done is EntryDeleted. No count bounds the tries, only ctx: each try that loses follows a write
+// that won, so the stop's calls grow only with the writes it meets.
+//
+// A call that fails ends the stop. A delete that was sent and got no answer is
+// ErrStopDeleteUnanswered, since it may have landed. Any other error the bus answered, or a read it
+// did not answer while ctx stands, is that error, whatever came before. The end of ctx answers by
+// the last observation: ErrStopContended where a write changed the registration after the stop read
+// it, and ErrStopDeadline where the last read found a revision the stop may delete or no read had
+// answered. A failed write of beforeDelete is no observation and ends the stop the same way.
 func (r *SessionRegistry) StopWithinAdmitted(ctx context.Context, sessionID string, conditions DeleteConditions, admits func(SessionEntry) bool, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
 	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
@@ -214,14 +259,26 @@ func (r *SessionRegistry) StopWithinAdmitted(ctx context.Context, sessionID stri
 	r.beginOwnDeleteLocked(sessionID)
 	r.mu.Unlock()
 	defer r.endOwnDelete(sessionID)
-	read := func(ctx context.Context) (nats.KeyValueEntry, error) {
+	var (
+		last stopObservation
+		kept DeleteOutcome
+		// failure is the error of the call that failed, which ends the stop, and sent marks it as
+		// a delete's that was sent.
+		failure error
+		sent    bool
+	)
+	// read reads the registration's newest revision at the leader and sets last, or failure, by
+	// its answer. It answers the revision and its entry where admits admits that revision.
+	read := func(ctx context.Context) (uint64, SessionEntry, bool, bool) {
 		entry, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, sessionID) })
-		if !answered {
-			return nil, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+		switch {
+		case answered && errors.Is(err, nats.ErrKeyNotFound):
+			last = stopFoundAbsent
+			return 0, SessionEntry{}, false, false
+		case !answered || err != nil:
+			failure = fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+			return 0, SessionEntry{}, false, false
 		}
-		return entry, err
-	}
-	judge := func(entry nats.KeyValueEntry) (SessionEntry, bool, error) {
 		stored, err := DecodeEntry(sessionID, entry.Value())
 		if err != nil {
 			stored = SessionEntry{}
@@ -232,72 +289,79 @@ func (r *SessionRegistry) StopWithinAdmitted(ctx context.Context, sessionID stri
 			)
 		}
 		if !admits(stored) {
-			return SessionEntry{}, false, ErrStopNotAdmitted
+			last = stopFoundRefused
+			return 0, SessionEntry{}, false, false
 		}
-		return stored, err == nil, nil
+		return entry.Revision(), stored, err == nil, true
 	}
-	lost := false
-	// failed answers a try that could not finish: once a try has lost and ctx has ended, the deadline
-	// ended the stop while writes kept winning.
-	failed := func(err error) (DeleteOutcome, error) {
-		if lost && ctx.Err() != nil {
-			return EntryUnanswered, ErrStopContended
+	for !last.ends() && failure == nil {
+		revision, stored, record, admitted := read(ctx)
+		if !admitted {
+			continue
 		}
-		return EntryUnanswered, err
-	}
-	for ; ; lost = true {
-		entry, err := read(ctx)
-		switch {
-		case errors.Is(err, nats.ErrKeyNotFound):
-			return EntryDeleted, nil
-		case err != nil:
-			return failed(err)
+		if kept = conditions.keeps(stored); kept != EntryDeleted {
+			last = stopFoundKept
+			continue
 		}
-		revision := entry.Revision()
-		stored, record, err := judge(entry)
-		if err != nil {
-			return EntryUnanswered, err
-		}
-		if kept := conditions.keeps(stored); kept != EntryDeleted {
-			return kept, nil
-		}
+		last = stopFoundAdmitted
 		if beforeDelete != nil {
 			stands := func(ctx context.Context) (bool, error) {
-				held, err := read(ctx)
+				held, _, _, admitted := read(ctx)
 				switch {
-				case errors.Is(err, nats.ErrKeyNotFound):
+				case failure != nil:
+					return false, failure
+				case last == stopFoundRefused:
+					return false, ErrStopNotAdmitted
+				case !admitted:
 					return false, nil
-				case err != nil:
-					return false, err
-				case held.Revision() == revision:
-					return true, nil
+				case held != revision:
+					last = stopFoundChanged
+					return false, nil
 				}
-				_, _, err = judge(held)
-				return false, err
+				return true, nil
 			}
 			err := beforeDelete(ctx, Stopping{Entry: stored, Record: record, stands: stands})
-			switch {
-			case errors.Is(err, ErrStopRevisionMoved):
-				continue
-			case errors.Is(err, ErrStopNotAdmitted):
-				return EntryUnanswered, err
-			case err != nil:
-				return failed(err)
+			if failure == nil && last == stopFoundAdmitted && err != nil {
+				failure = err
 			}
+			if failure != nil || last != stopFoundAdmitted {
+				continue
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			failure = err
+			continue
 		}
 		_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
 			return struct{}{}, kv.DeleteWithin(ctx, sessionID, jetstream.LastRevision(revision))
 		})
 		switch {
-		case !answered:
-			return EntryUnanswered, fmt.Errorf("delete session %s from the bucket at revision %d: %w", sessionID, revision, err)
+		case !answered || (ctx.Err() != nil && errors.Is(err, ctx.Err())):
+			failure, sent = fmt.Errorf("delete session %s from the bucket at revision %d: %w", sessionID, revision, err), true
 		case err == nil:
 			r.reconcileDeleted(ctx, kv, epoch, sessionID, max(fence, revision))
-			return EntryDeleted, nil
-		case !bus.IsCASConflict(err):
-			return EntryUnanswered, err
+			last = stopDeleted
+		case bus.IsCASConflict(err):
+			last = stopFoundChanged
+		default:
+			failure = err
 		}
 	}
+	switch {
+	case failure == nil && last == stopFoundRefused:
+		return EntryUnanswered, ErrStopNotAdmitted
+	case failure == nil && last == stopFoundKept:
+		return kept, nil
+	case failure == nil:
+		return EntryDeleted, nil
+	case sent:
+		return EntryUnanswered, fmt.Errorf("%w: %w", ErrStopDeleteUnanswered, failure)
+	case ctx.Err() == nil || !errors.Is(failure, ctx.Err()):
+		return EntryUnanswered, failure
+	case last == stopFoundChanged:
+		return EntryUnanswered, ErrStopContended
+	}
+	return EntryUnanswered, ErrStopDeadline
 }
 
 func (r *SessionRegistry) readForStop(ctx context.Context, kv bus.KeyValue, sessionID string, fromLeader bool) (nats.KeyValueEntry, error) {

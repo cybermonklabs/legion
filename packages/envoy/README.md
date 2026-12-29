@@ -624,7 +624,7 @@ A refused reader asks again a minute later or on a new connection.
 Other failed reads keep the last successful listing for 30 seconds.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private.
 Without a list it may act on, a request for a project the broker token does not name gets `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list is given back to its consumer; an act for the token's own project or no project and every service credential's request are served.
-While the list is unknown, a registration made with a broker token renews claims only for roles of the token's own projects or roles of no project, and a failed list read leaves existing claims in place.
+While the list is unknown, a registration made with a broker token still renews the role claims its session holds, since a renewal keeps the holder and acts for no project, so another process of the same session cannot take them; one that states a holder epoch for a role of a project the token does not name gets that `503`, and a failed list read frees no claim.
 While it holds no usable list, the listener reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` at WARN every 30 seconds.
 Alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes.
 The compatibility gauge `envoy_private_projects_absent` always reads 0.

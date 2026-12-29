@@ -2,22 +2,31 @@ kind: Fixed
 body: |-
   Shared listeners that read the private-project bucket return `503 private_projects_unknown`
   with `Retry-After: 1` for requests that need the list while the bucket is missing or has no
-  `synced` marker, including on the first read after startup. While the list is unknown,
-  a broker-authenticated registration renews only claims for the projects its token names
-  and for roles of no project. Existing claims stay in place. Upgrade note: a new installation
+  `synced` marker, including on the first read after startup. While the list is unknown, a
+  registration still renews the role claims its session holds, and no claim is freed.
+  Upgrade note: a new installation
   or a lost bucket answers 503 for what needs the list until the bucket exists and holds a
   finished list again: a restore brings the bucket back, or a rerun of the provisioning Job's
   `envoy-infra topology apply` makes it again and Dispatch then writes the list. Dispatch does
-  not make a missing bucket.
+  not make a missing bucket. This replaces what earlier entries say about a missing or unsynced
+  bucket: before its first synced listing a listener no longer reads one as listing no private
+  project, with `ENVOY_STREAMS_OPERATOR_MADE` set or not, and the listeners roll out after
+  Dispatch's first synced listing, not in any order (`deploy/README.md`, Private projects
+  rollout).
   A Legion daemon's clean stop of another session (`DELETE /v1/sessions/<session>` naming
   `if_not_registered_after`) removes only a registration whose projects are exactly the daemon's
   one project, or one made without a broker token and recorded as naming no project, and only
   while each revision the stop reads keeps the scope the stop first read, the credential's
   recorded mark included. The stop deletes only a revision it read and judged. Every other stop
-  gets `403`, as a token gets for acting as another session. A later read that finds the
-  registration gone answers `200 {"deleted":true}`. A stop whose deletes keep losing to writes
-  tries again until the request's 3.5 s budget ends, and only then gets `409` and deletes
-  nothing.
+  gets `403`, as a token gets for acting as another session. The stop's last read or delete
+  before the request's 3.5 s budget ends chooses its answer: a read that finds the registration
+  gone, the read just before a delete among them, or its own delete answers
+  `200 {"deleted":true}`. No count of tries ends the stop. Where a write changed the
+  registration after the stop read it and the budget ended before the stop read it again, the
+  stop gets `409`; where the budget ended before the stop could delete, it gets `503` saying
+  nothing was deleted; a delete sent with no answer gets `503` saying the delete may have
+  landed; and any other error of the bus gets `503` with that error. Only a `200` deleted
+  anything.
 time: 2026-12-27T21:08:39Z
 custom:
     Issue: pr15094
