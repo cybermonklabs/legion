@@ -174,7 +174,9 @@ func TestAnotherCompilerOfTheSameVersionRunsTheTest(t *testing.T) {
 	withCompiler(&cc, "1.2", "2")(w.host)
 	w.settled()
 	madeCompiler{cc.file, "1.2", "1"}.put(w.host, cc.file, "")
-	w.expect("another compiler that says the same version", "TestForeign")
+	if lines, _, _ := w.try("run", w.program, w.store); !strings.HasPrefix(lines[0], "failed ") {
+		t.Errorf("the test fails with another compiler that says the same version, and the engine says %q", lines)
+	}
 	was := w.goTest("TestForeign")
 	w.env = append(w.env, "GOCACHE="+t.TempDir())
 	if now := w.goTest("TestForeign"); was != "PASS" || now != "FAIL" {

@@ -187,7 +187,8 @@ func TestAnEditDuringTheAnalysisIsSeenByTheNextRequest(t *testing.T) {
 	}
 	dir := t.TempDir()
 	h.write("edited.txt", strings.Replace(string(data), "return s.Side * s.Side", "return s.Side * s.Side * 1", 1))
-	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1 $2\" = 'env -json' ] && ! mkdir '%[1]s/first' 2>/dev/null && ! mkdir '%[1]s/second' 2>/dev/null && mkdir '%[1]s/third' 2>/dev/null; then cat '%[2]s' > '%[3]s'; fi\nexec '%[4]s' \"$@\"\n",
+	// The plug-in compiles the packages right after it analysed them.
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1 $2 $3\" = 'list -test -export' ] && mkdir '%[1]s/compiled' 2>/dev/null; then cat '%[2]s' > '%[3]s'; fi\nexec '%[4]s' \"$@\"\n",
 		dir, filepath.Join(h.root, "edited.txt"), source, goes)
 	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
