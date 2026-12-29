@@ -200,6 +200,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.ConsumerAge()
 	case config.NATSConsumerDrill:
 		return natsgrant.ConsumerDrill()
+	case config.NATSCatchupStore:
+		return natsgrant.CatchupStore()
+	case config.NATSCatchupAnswer:
+		return natsgrant.CatchupAnswer()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
 	case config.NATSAuditRead:
@@ -277,6 +281,8 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 func longestLogin(kind config.NATSServiceKind) time.Duration {
 	switch kind {
 	case config.NATSRoleService:
+		return natsgrant.MailLoginLife
+	case config.NATSCatchupStore, config.NATSCatchupAnswer:
 		return natsgrant.MailLoginLife
 	default:
 		return longestServiceToken
