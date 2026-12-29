@@ -200,6 +200,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "statement_timeout", "0")
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -225,7 +226,14 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	return &Store{Pool: wrapped}, nil
 }
 
-var sessionSettings = map[string]string{"jit": "off", "default_transaction_isolation": "read committed"}
+var sessionSettings = map[string]string{
+	"jit":                           "off",
+	"default_transaction_isolation": "read committed",
+	"datestyle":                     "ISO",
+	"intervalstyle":                 "postgres",
+	"bytea_output":                  "hex",
+	"extra_float_digits":            "3",
+}
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
@@ -631,7 +639,7 @@ func (s *Store) applySelection(ctx context.Context, migrations []pgmigrate.Migra
 	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
 		return (m.Baseline == nil || len(recorded) == 0) && selected(m.Version) && createsTextsearch(m)
 	}) {
-		if _, err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
+		if err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
 			return nil, err
 		}
 		migrations = withoutTextsearchCreation(migrations)

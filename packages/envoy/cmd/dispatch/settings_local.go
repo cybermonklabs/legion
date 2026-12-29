@@ -70,8 +70,6 @@ var _ = declareSettingGroup(settingGroup{
 				"path, then prefix `/api/v2/_test`. The v1 path stops serving when v1 ends."},
 		{Name: "DISPATCH_TEST_APPLICATION_NAME", Default: "the supplied DSN, service and PostgreSQL environment", Required: "no",
 			Description: "Root PostgreSQL application name for a test process, selected after connection settings expand without rewriting `DATABASE_URL` or `options`. A present empty value clears the root name; unset preserves the supplied configuration. Each separate pool puts the root name before its own (`<name>/dispatch-rooms`), and goes by its own name alone when the root name is empty; direct connections and transactions that name themselves keep their names. Requires `DISPATCH_TEST_HOOKS=1`, even for an empty value; never set it in a deployment."},
-		{Name: "DISPATCH_TEST_CUTOVER_HOLD_DIR", Required: "no",
-			Description: "Absolute directory for the delivery-rank proof's pre-commit hold. The announcer writes `arrived` after making the cutover and waits for `release` before commit. Requires a testhooks build and `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_EXTRA_LEASE_CALLER", Required: "no",
 			Description: "Reserve one more lease caller with this name to test that startup refuses an undeclared caller. Refused without `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_RUM_INTAKE_ORIGIN", Required: "no",
