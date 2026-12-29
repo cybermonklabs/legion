@@ -1058,7 +1058,7 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 		}
 		fact.TaskRootHistory = history
 	}
-	if change.Resumed && snapshot.Open && snapshot.Parent == nil && fact.Parent == "" && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" {
+	if change.Resumed && !change.ParentChanged && snapshot.Open && snapshot.Parent == nil && fact.Parent == "" && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" {
 		history, resumed, err := q.recoverTaskRootReopen(ctx, snapshot)
 		if errors.Is(err, errTaskRootAdmissionMoved) {
 			return false, nil
@@ -1101,19 +1101,13 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
 		return false, err
 	}
-	if fact.TaskRootHistory == nil && (fact.Parent != "" || stop && snapshot.Parent != nil) {
-		if fact.TaskRootHistory, _, err = q.historyAcrossParentEdit(ctx, fact.Key, fact.Seq); err != nil {
+	if fact.TaskRootHistory == nil && (fact.Parent != "" || change.ParentChanged || stop) {
+		var closed bool
+		if fact.TaskRootHistory, closed, err = q.historyAcrossParentEdit(ctx, fact.Key, fact.Seq); err != nil {
 			return false, err
 		}
-	}
-	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
-		snapshot.Parent == nil && snapshot.Labeled && snapshot.Admission.Eligible {
-		issue, err := store.ReadOnly(ctx, q.work.pool, "distinguish first admission from a retained resume",
-			func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
-				return q.work.records.Issue(ctx, tx, snapshot.Issue)
-			})
-		if err != nil || issue == nil {
-			return false, err
+		if closed && !stop && !(resume && change.Reopened && snapshot.Parent == nil) {
+			return false, nil
 		}
 	}
 	if resume && (change.Reopened || recovered) && snapshot.Parent == nil {
@@ -1345,9 +1339,11 @@ func (q *taskIssueQueue) sessionResumesOwnStop(ctx context.Context, snapshot dis
 	}
 	return store.ReadOnly(ctx, q.work.pool, "read the stop a session's todo may clear", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		issue, err := q.work.records.Issue(ctx, tx, snapshot.Issue)
-		if err != nil || issue == nil ||
-			claim.IsTreeRoot(issue.Key, issue.Tree) && claim.KeyOfProject(snapshot.Project, snapshot.Parent.Issue) {
+		if err != nil || issue == nil {
 			return false, err
+		}
+		if claim.IsTreeRoot(issue.Key, issue.Tree) && claim.KeyOfProject(snapshot.Project, snapshot.Parent.Issue) {
+			return false, nil
 		}
 		by, actor, err := q.work.records.IssueStop(ctx, tx, snapshot.Issue)
 		return by == snapshot.Issue && actor == change.Actor, err

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  In the agent live view, a message that holds a part of a type the view does not know shows its
-  known parts: its words, its reasoning and its tool calls. Before, the view left out the whole
-  message. The unknown part is not shown, and a message whose every part is of an unknown type is
-  still left out.
-time: 2026-12-28T22:13:48.253872595Z
-custom:
-    Issue: LINUX-2501

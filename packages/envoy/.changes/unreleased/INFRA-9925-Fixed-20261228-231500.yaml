@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Registering a plan with a long history works again. Reading a plan version together with the start of each task no longer parses every earlier version when a build with another renderer, or one that recorded no schema version, saved some of them. Dispatch now parses only the version before each task's restart and the versions that it saved without a stamp, and none of them once the saved starts and the block index agree. Some of these reads took more than 8 seconds, and the daemon stops waiting at 10.
-time: 2026-12-28T23:15:00Z
-custom:
-    Issue: INFRA-9925

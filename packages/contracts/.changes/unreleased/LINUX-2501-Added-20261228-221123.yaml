@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  An agent stream's `tool-call` part has an optional `title`: one line of at most
-  `AGENT_STREAM_LIMITS.toolTitleChars` (200) characters that says what the call does. A viewer
-  that does not know the field ignores it.
-time: 2026-12-28T22:11:23Z
-custom:
-  Issue: LINUX-2501

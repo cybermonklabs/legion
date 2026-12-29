@@ -140,7 +140,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A person's manual close does not record a check pass.
 
 - A recorded root stays its own tree when a person links it under another issue.
-  The issue and the other tree's architect are told once, including after replay or restart.
+  When the other tree is live, the issue and that tree's architect are told once, including after replay or restart.
   A parent edit does not skip an unseen verified close or authorize a session to resume that root.
   The person's own park or `todo` still stops or resumes it under its new parent.
 
