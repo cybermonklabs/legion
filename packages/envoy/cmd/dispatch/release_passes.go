@@ -44,6 +44,7 @@ const (
 	versionCountsReleasePass
 	agentProjectionReleasePass
 	userAgentUnreadReleasePass
+	personAnswersReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
@@ -101,6 +102,19 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled user_agent_unread for the direct conversations stored before this release", "pairs", filled)
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassUserAgentUnreadFill, env.Build)
+		},
+	},
+	personAnswersReleasePass: {
+		Name: readiness.PassPersonAnswersFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := store.FillPersonAnswers(ctx, env.Database.Pool)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled person_answers for the answers and replies stored before this release", "rows", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonAnswersFill, env.Build)
 		},
 	},
 	decisionsReleasePass: {
