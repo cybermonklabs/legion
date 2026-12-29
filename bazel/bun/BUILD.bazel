@@ -34,7 +34,7 @@ genrule(
 
 genrule(
     name = "biome",
-    srcs = ["@bun_deps//:node_modules/@biomejs/cli-linux-x64/biome"],
+    srcs = ["@bun_deps//:biome"],
     outs = ["biome_bin"],
     cmd = "cp -L $< $@ && chmod +x $@",
     visibility = ["//visibility:public"],

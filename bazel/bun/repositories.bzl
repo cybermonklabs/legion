@@ -22,6 +22,13 @@ _BUN_ARCH = {
     "x86_64": "x64",
 }
 
+_NPM_ARCH = {
+    "aarch64": "arm64",
+    "amd64": "x64",
+    "arm64": "arm64",
+    "x86_64": "x64",
+}
+
 def _bun_toolchain_impl(rctx):
     version = rctx.read(rctx.attr.version_file).strip()
     arch = _BUN_ARCH.get(rctx.os.arch)
@@ -205,6 +212,21 @@ def _bun_install_impl(rctx):
                     cp.stdout + cp.stderr,
                 )
         exported.append(file)
+    npm_arch = _NPM_ARCH.get(rctx.os.arch, "")
+    for name, template in rctx.attr.platform_binary.items():
+        if not npm_arch:
+            fail("bun_install: no npm arch mapping for %s; cannot resolve platform_binary %s" % (rctx.os.arch, name))
+        source = rctx.path(template.replace("{arch}", npm_arch))
+        if not source.exists:
+            fail(
+                "bun_install: platform binary %s not found at %s (template %s, arch %s)" %
+                (name, source, template, npm_arch),
+            )
+        cp = rctx.execute(["cp", "-L", str(source), name])
+        if cp.return_code != 0:
+            fail("bun_install: failed to stage platform binary %s: %s" % (name, cp.stdout + cp.stderr))
+        rctx.execute(["chmod", "+x", name])
+        exported.append(name)
     rctx.file(
         "BUILD.bazel",
         'exports_files(%s, visibility = ["//visibility:public"])\n' % repr(exported),
@@ -225,6 +247,11 @@ bun_install = repository_rule(
         "bun": attr.label(allow_single_file = True, mandatory = True, doc = "The Bun binary: @bun//:bun."),
         "export_files": attr.string_list(doc = "Specific installed files that a separate Bazel action reads."),
         "package_json": attr.label(allow_single_file = True, mandatory = True, doc = "The project's manifest: //:package.json for the workspace."),
+        "platform_binary": attr.string_dict(
+            doc = "Map from a stable output name to a node_modules path template with {arch}.  " +
+                  "The rule substitutes the host's npm arch (x64, arm64) and copies the binary " +
+                  "to the output name, so downstream rules reference one label on every platform.",
+        ),
         "resolve_from": attr.string_dict(
             doc = "Map from an export_files entry to the npm package that owns it.  " +
                   "When the file is not at the top level (Bun workspace layout), " +

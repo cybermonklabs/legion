@@ -86,8 +86,8 @@ A missing program is a `no-bazel-tool` refusal that names it.
 
 ### Formatting left pending by a patch conflict
 
-The clean base and each clean patched head receive `bazel_format`.
-If a patch conflicts on the carried head, the carry keeps the conflict stages and clean hunks, skips native formatting on that head and reports `FORMATTING PENDING`, with the map ID.
+The clean base and each clean patched head receive `bazel_format` and `biome_format`.
+If a patch conflicts on the carried head, the carry keeps the conflict stages and clean hunks, skips formatting on that head and reports `FORMATTING PENDING`, with the map ID.
 
 Before committing that conflict recovery:
 
@@ -107,6 +107,8 @@ Before committing that conflict recovery:
    Resolve any remaining reference to a name in `bazel_renames` before those checks.
    Stage the results and finish the git merge commit, or describe the resolved jj merge and run `jj new`.
 
+4. If the map sets `biome_format`, run `biome format --write` on the TypeScript, JavaScript, JSON, JSONC and CSS files the map changed, then stage the results.
+
 ### Test bazel_format
 
 The five `TestBazelFormat` tests and `TestRegistryComposedMap` use complete fixtures from the pinned public preparation commit `e1d913cca477f8dc94e99aa99fec09691b0d4e78` (#6877), not a copy of a few Gazelle directives.
@@ -125,7 +127,6 @@ go -C tools test ./moves/... -run 'TestBazelFormat|TestRegistryComposedMap' -tim
 Run this on the permitted native build route, never in an issue pod.
 Without `bazel`, buildozer, buildifier or the fixture source, the native tests skip with the missing prerequisite and this setup path.
 A verification run must supply all of them and have no FAIL or SKIP.
-
 
 ### TypeScript and JSON files after a move
 
@@ -160,7 +161,8 @@ For a `file_rename` that moves TypeScript or JSON files onto a different Biome s
 If a patch conflicts on the carried head, the carry skips formatting on that head and reports `FORMATTING PENDING`, the same as for `bazel_format`.
 Once the conflict is resolved, run `biome format --write` on the files the map changed, then commit.
 
-The Bazel target supplies `biome` from the pinned `@biomejs/cli-linux-x64` binary through `//bazel/bun:biome`, so a map that sets `biome_format` runs in both Bazel and native Go.
+The Bazel target supplies `biome` from the pinned `@biomejs/biome` binary through `//bazel/bun:biome`, so a map that sets `biome_format` runs in both Bazel and native Go.
+
 ### Native clock proof
 
 The native clock proof carries a whole tree of this repository with `bazel_format` and compiles the result in main's graph.

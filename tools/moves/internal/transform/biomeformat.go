@@ -3,8 +3,10 @@ package transform
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -69,6 +71,9 @@ func formatBiome(ctx context.Context, r *gitx.Repo, before, after string, m mani
 	if err := r.CheckoutTree(ctx, after, scratch); err != nil {
 		return "", err
 	}
+	if err := checkBiomeConfig(scratch); err != nil {
+		return "", err
+	}
 
 	if err := runBiome(ctx, biome, scratch, targets); err != nil {
 		return "", err
@@ -113,8 +118,58 @@ func lookBiome(m manifest.Manifest) (string, error) {
 	return found, nil
 }
 
+func checkBiomeConfig(scratch string) error {
+	cleanRoot := filepath.Clean(scratch) + string(filepath.Separator)
+	return filepath.WalkDir(scratch, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		name := d.Name()
+		if name != "biome.json" && name != "biome.jsonc" {
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			rel, _ := filepath.Rel(scratch, p)
+			return fmt.Errorf("biome_format: %s is a symbolic link; configuration files must be regular files to prevent reading outside the checkout", rel)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return checkBiomeExtends(cleanRoot, scratch, p, data)
+	})
+}
+
+func checkBiomeExtends(cleanRoot, root, configPath string, data []byte) error {
+	var config struct {
+		Extends json.RawMessage `json:"extends"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil || len(config.Extends) == 0 {
+		return nil
+	}
+	var paths []string
+	var single string
+	if json.Unmarshal(config.Extends, &single) == nil {
+		paths = []string{single}
+	} else if json.Unmarshal(config.Extends, &paths) != nil {
+		return nil
+	}
+	dir := filepath.Dir(configPath)
+	for _, p := range paths {
+		resolved := filepath.Clean(filepath.Join(dir, filepath.FromSlash(p)))
+		if !strings.HasPrefix(resolved, cleanRoot) && resolved != filepath.Clean(root) {
+			rel, _ := filepath.Rel(root, configPath)
+			return fmt.Errorf("biome_format: %s extends %q, which resolves outside the checkout", rel, p)
+		}
+	}
+	return nil
+}
+
 func runBiome(ctx context.Context, biome, dir string, files []string) error {
-	args := append([]string{"format", "--write"}, files...)
+	args := []string{"format", "--write"}
+	for _, f := range files {
+		args = append(args, "./"+f)
+	}
 	cmd := exec.CommandContext(ctx, biome, args...)
 	cmd.Dir = dir
 	var stderr bytes.Buffer

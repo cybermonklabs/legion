@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
 var biomeProvisioned bool
@@ -264,6 +265,109 @@ func TestBiomeFormat(t *testing.T) {
 			"--", ".", ":(exclude,literal)"+manifest.RegistryDir+"/"+m.ID)
 		if differ != "" {
 			t.Errorf("the applied tree differs from a fresh apply:\n%s", differ)
+		}
+	})
+
+	t.Run("refuses symlink biome.json", func(t *testing.T) {
+		t.Parallel()
+		dir := testrepo.Init(t, map[string]string{
+			"src/hello.ts": unformattedFile(),
+		})
+		// Add biome.json as a symlink in the git tree.
+		testrepo.Git(t, dir, "rm", "-q", "--cached", "--", ".")
+		if err := os.Remove(filepath.Join(dir, "biome.json")); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/etc/hostname", filepath.Join(dir, "biome.json")); err != nil {
+			t.Fatal(err)
+		}
+		testrepo.Git(t, dir, "add", "-A")
+		testrepo.Git(t, dir, "commit", "-q", "--no-verify", "-m", "symlink config")
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:          "20261228000006-biome-symlink",
+			Kind:        manifest.FileRename,
+			Sources:     []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat: true,
+			Reads:       []string{"src/**"},
+			Writes:      []string{"src", "lib"},
+		}
+		_, err = transform.Apply(ctx, r, base+"^{tree}", m)
+		if err == nil {
+			t.Fatal("expected an error for symlink biome.json, got nil")
+		}
+		if !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("error should mention symbolic link: %v", err)
+		}
+	})
+
+	t.Run("refuses extends outside checkout", func(t *testing.T) {
+		t.Parallel()
+		outsideConfig := `{
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "extends": ["../../outside.json"],
+  "formatter": { "enabled": true }
+}
+`
+		dir := testrepo.Init(t, map[string]string{
+			"biome.json":   outsideConfig,
+			"src/hello.ts": unformattedFile(),
+		})
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:          "20261228000007-biome-extends",
+			Kind:        manifest.FileRename,
+			Sources:     []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat: true,
+			Reads:       []string{"src/**"},
+			Writes:      []string{"src", "lib"},
+		}
+		_, err = transform.Apply(ctx, r, base+"^{tree}", m)
+		if err == nil {
+			t.Fatal("expected an error for extends outside checkout, got nil")
+		}
+		if !strings.Contains(err.Error(), "outside the checkout") {
+			t.Fatalf("error should mention outside the checkout: %v", err)
+		}
+	})
+
+	t.Run("formats file with leading dash in name", func(t *testing.T) {
+		t.Parallel()
+		dir := testrepo.Init(t, map[string]string{
+			"biome.json":        biomeConfig(),
+			"src/-dash-file.ts": unformattedFile(),
+		})
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:          "20261228000008-biome-dash",
+			Kind:        manifest.FileRename,
+			Sources:     []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat: true,
+			Reads:       []string{"src/**"},
+			Writes:      []string{"src", "lib"},
+		}
+		tree := testrepo.MoveTree(t, r, base+"^{tree}", m)
+		got := testrepo.Show(t, dir, tree, "lib/-dash-file.ts")
+		if want := showContent(formattedFile()); got != want {
+			t.Errorf("biome_format did not format file with leading dash:\ngot:  %q\nwant: %q", got, want)
 		}
 	})
 }
