@@ -471,13 +471,25 @@ class CaseTimes(unittest.TestCase):
         self.assertIn("read no test.xml", output)
 
     def test_bep_reports_targets_without_results_and_judges_a_cached_one(self):
+        label = "//pkg:go_test"
         interrupted = {"id": {"testSummary": {"label": "//pkg:interrupted"}}, "aborted": {"reason": "USER_INTERRUPTED"}}
-        events = [result("//pkg:go_test", cachedLocally=True), summary("//pkg:unknown", "NO_STATUS"), interrupted]
-        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(61, ("TestSlow", 61))}, bep=events)
-        self.assertEqual(status, 1)
-        self.assertIn("this job did not run it", output)
-        self.assertIn("2 target(s) without a test result, not judged: //pkg:interrupted, //pkg:unknown", output)
-        self.assertNotIn("never started", output)
+        for cached in (False, True):
+            with self.subTest(cached=cached):
+                events = [
+                    result(label, status="PASSED", cachedLocally=cached),
+                    summary(label, "PASSED"),
+                    summary("//pkg:unknown", "NO_STATUS"),
+                    interrupted,
+                ]
+                status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(61, ("TestSlow", 61))}, bep=events)
+                self.assertEqual(status, 1)
+                refusals = [line for line in output.splitlines() if line.startswith("slow test case:")]
+                self.assertEqual(len(refusals), 1, output)
+                self.assertIn(f"{label} TestSlow took 61.0 s", refusals[0])
+                self.assertIn(f"{int(cached)} target(s) with at least one attempt from the cache", output)
+                self.assertIn("slow tests: 2 target(s) without a test result, not judged: "
+                              "//pkg:interrupted, //pkg:unknown", output.splitlines())
+                self.assertNotIn("never started", output)
 
     def test_a_build_event_file_cut_inside_an_event_is_unreadable(self):
         started = json.dumps({"id": {"started": {}}, "started": {"command": "test"}}) + "\n"
