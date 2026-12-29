@@ -41,9 +41,8 @@ const (
 	agentReadTokenColumns = `id::text, name, prefix, scopes, '{}'::text[], created_at, last_used_at, revoked_at, expires_at`
 )
 
-// Each statement of the mint and of a token's last use names its table in its own text, so the
-// census of item-row writers (the code-rule analyzer itemwriters) reads the table it writes, and
-// takes what follows the table from one of these. A read-only token's mint takes no list, so each
+// Each statement of the mint and of a token's last use names its table in its own text and takes
+// what follows the table from one of these. A read-only token's mint takes no list, so each
 // table has its own; a token's last use is one text for the two tables:
 //
 //   - agentTokenInsert and agentReadTokenInsert are the mint of a body that names no expires_at:

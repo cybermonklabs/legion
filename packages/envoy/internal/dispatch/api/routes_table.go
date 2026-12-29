@@ -168,14 +168,13 @@ type routeDecl struct {
 	Reread            keyedReread
 	AnswerHoldsSecret bool
 
-	StatusChangeForm    bool
-	AnswersLatency      bool
-	RefusesClosedOwner  bool
-	AbsentFields        []asof.AbsentField
-	Freshness           Freshness
-	Deadline            Deadline
-	DecisionBlockExempt string
-	GoingExempt         string
+	StatusChangeForm   bool
+	AnswersLatency     bool
+	RefusesClosedOwner bool
+	AbsentFields       []asof.AbsentField
+	Freshness          Freshness
+	Deadline           Deadline
+	GoingExempt        string
 }
 
 var routeDescriptionNumbers = message.NewPrinter(language.English)

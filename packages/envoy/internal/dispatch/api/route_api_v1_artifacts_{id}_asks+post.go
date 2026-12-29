@@ -21,5 +21,4 @@ var routePostV1ArtifactsIdAsks = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: askMentionResponse{}, Request: createAskInput{}, Advice: writeAdvice{},
 	},
-	DecisionBlockExempt: askExemption,
 })

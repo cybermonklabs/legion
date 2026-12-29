@@ -28,7 +28,5 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs:      v2DocumentIDs(),
 		Refusals: askOpenRefusals(projectDocumentRefusals()...),
-
-		DecisionBlockExempt: askExemption,
 	}
 })

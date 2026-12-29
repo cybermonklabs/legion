@@ -200,7 +200,7 @@ func AskBlockHeldSQL(alias string) string {
 // runs here, in SQL (AskBlockHeldSQL) and in the trigger.
 //
 // It answers no reader: it tells a writer a fact of that index, not what anyone may see, so it
-// binds no visibility predicate (visibility_census_test.go's readsWithoutAViewer).
+// binds no visibility predicate.
 func AskBlockHeld(ctx context.Context, q store.Queryer, ask model.Ask) (bool, error) {
 	if ask.BlockID == nil || ask.BlockArtifactID == nil {
 		return false, nil
