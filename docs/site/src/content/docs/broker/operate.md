@@ -2157,10 +2157,11 @@ In the same transaction, the broker holds the session name for the pilot account
 on a retry of a valid registration. It refuses other identities' trades under that name and logs
 when registration takes the name from a live holder. Tokens already issued to that holder keep
 their expiry (`BROKER_ACCESS_TOKEN_SECONDS`).
-A broker whose settings do not name the pilot, as a replica does during a rollout that adds or
-changes `BROKER_ACTOR_PILOT`, keeps that hold while the binding is live: the pass it runs once,
-before its first token exchange or delegation, gives each name held with no expiry that its own
-settings do not fix a 90-day expiry, but never the session of a live actor binding. When it
+The reservation pass of a broker whose settings do not name the pilot, as a replica's do during a
+rollout that adds or changes `BROKER_ACTOR_PILOT`, leaves that hold with no expiry while the
+binding is live: the pass, which it runs once before its first token exchange or delegation,
+gives each name held with no expiry that its own settings do not fix a 90-day expiry, but never
+the session of a live actor binding. When such a broker
 cannot tell whom the pilot acts for, it also refuses a pane registration under the pilot's session
 that the route's earlier checks let through with `409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, and
 writes no pane row.
