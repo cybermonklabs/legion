@@ -18,6 +18,9 @@ body: |-
   in that same transaction. Each lane keeps its own run and sequence, including across a restart
   or a period without Dispatch, and opposite-project writes take their counters in one order.
 
+  Publication accepts the same long issue and tree names as source storage. Writes under one
+  tree's lock retain that scope, with project-wide publication reads confined to the finalizer.
+
   A stop of an agent's earlier process, saved again after the next process started, no longer
   replaces the record of the process that runs.
 time: 2026-12-29T06:25:00Z

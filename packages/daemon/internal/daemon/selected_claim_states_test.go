@@ -102,6 +102,9 @@ func TestSelectedClaimPresenceUsesEveryKeysLocalMembership(t *testing.T) {
 				}
 			}
 		}
+		if _, err := r.records.LockSelectedClaimOwners(ctx, tx, nil, []string{"LEGION"}); err != nil {
+			return err
+		}
 		if err := r.records.PutSelectedClaimBaselines(ctx, tx, "LEGION", selected); err != nil {
 			return err
 		}

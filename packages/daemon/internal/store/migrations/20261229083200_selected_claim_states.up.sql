@@ -15,9 +15,11 @@
 --       drop trigger if exists selected_claims_dirty on step_starts;
 --       drop trigger if exists selected_claims_dirty on slots;
 --       drop trigger if exists selected_claims_dirty on tree_lifecycles;
+--       drop trigger if exists selected_claims_pending on outbox;
 --       drop function if exists selected_claims_mark_dirty();
 --       drop function if exists selected_claims_mark_issue(text, boolean);
---       drop function if exists selected_claims_mark_owner(text, boolean, text, boolean, text);
+--       drop function if exists selected_claims_mark_owner(text, boolean, text, boolean);
+--       drop function if exists selected_claims_mark_pending();
 --       drop table if exists selected_claim_states;
 --       alter table state_publication drop column if exists claims_visible_at,
 --         drop column if exists claim_project, drop column if exists claim_run,
@@ -48,14 +50,14 @@ create table selected_claim_states (
   issue text not null,
   states jsonb not null default '{}',
   trees text[] not null default '{}',
-  unrecorded boolean not null default false,
-  primary key (project, issue)
+  unrecorded boolean not null default false
 );
 
 create index selected_claim_states_trees on selected_claim_states using gin (trees);
 create index selected_claim_states_issue on selected_claim_states (issue);
+create index selected_claim_states_project on selected_claim_states (project);
 
-create function selected_claims_mark_owner(issue_key text, include_descendants boolean, owner_key text, is_token boolean, tree_key text default '')
+create function selected_claims_mark_owner(issue_key text, include_descendants boolean, owner_key text, is_token boolean)
 returns void language plpgsql as $$
 begin
   if issue_key is null or issue_key = '' or owner_key is null or owner_key = '' then return; end if;
@@ -65,23 +67,19 @@ begin
         issue text not null,
         owner text not null,
         token_owner boolean not null,
-        descendants boolean not null,
-        tree text not null,
-        primary key (issue, owner, token_owner, tree)
+        descendants boolean not null
       ) on commit delete rows;
     end if;
     perform set_config('legion.selected_claims_dirty', 'on', true);
   end if;
-  insert into pg_temp.legion_selected_claim_issues as marked (issue, owner, token_owner, descendants, tree)
-    values (issue_key, owner_key, is_token, include_descendants, coalesce(tree_key, ''))
-  on conflict (issue, owner, token_owner, tree) do update set descendants = true
-    where excluded.descendants and not marked.descendants;
+  insert into pg_temp.legion_selected_claim_issues (issue, owner, token_owner, descendants)
+    values (issue_key, owner_key, is_token, include_descendants);
 end
 $$;
 
 create function selected_claims_mark_issue(issue_key text, include_descendants boolean) returns void language plpgsql as $$
 begin
-  perform selected_claims_mark_owner(issue_key, include_descendants, i.project, false, i.tree)
+  perform selected_claims_mark_owner(issue_key, include_descendants, i.project, false)
     from issues i where i.key = issue_key;
 end
 $$;
@@ -105,10 +103,10 @@ begin
         return null;
       end if;
       if tg_op <> 'INSERT' then
-        perform selected_claims_mark_owner(old.issue, false, old.project, true, old.tree);
+        perform selected_claims_mark_owner(old.issue, false, old.project, true);
       end if;
       if tg_op <> 'DELETE' then
-        perform selected_claims_mark_owner(new.issue, false, new.project, true, new.tree);
+        perform selected_claims_mark_owner(new.issue, false, new.project, true);
       end if;
       return null;
     when 'step_starts' then
@@ -129,10 +127,10 @@ begin
         return null;
       end if;
       if tg_op <> 'INSERT' then
-        perform selected_claims_mark_owner(old.key, true, old.project, false, old.tree);
+        perform selected_claims_mark_owner(old.key, true, old.project, false);
       end if;
       if tg_op <> 'DELETE' then
-        perform selected_claims_mark_owner(new.key, true, new.project, false, new.tree);
+        perform selected_claims_mark_owner(new.key, true, new.project, false);
       end if;
       return null;
     when 'slots' then
@@ -191,6 +189,14 @@ begin
           'wait_due', 'core_point', 'selected_claims_refresh');
       create index outbox_state_unsequenced on outbox (issue)
         where state_seq is null and kind in ('state_change', 'state_admission', 'state_boot');
+      create function selected_claims_mark_pending() returns trigger language plpgsql as $pending$
+      begin
+        perform set_config('legion.selected_claims_pending', 'on', true);
+        return null;
+      end $pending$;
+      create trigger selected_claims_pending after insert on outbox
+        for each row when (new.kind in ('state_change', 'state_admission', 'state_boot'))
+        execute function selected_claims_mark_pending();
       alter table state_publication add column claims_visible_at timestamptz,
         add column claim_project text,
         add column claim_run text,

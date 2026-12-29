@@ -39,6 +39,7 @@ func installSelectedClaimPublication(st *store.Store, dispatchProject, projectTo
 }
 
 func (p *selectedClaimPublication) finalize(ctx context.Context, tx pgx.Tx) error {
+	ctx = treelock.AllowProjectRead(ctx, "publish each owning lane without deciding tree state")
 	work, err := p.records.SelectedClaimWork(ctx, tx)
 	if err != nil {
 		return err
@@ -46,7 +47,6 @@ func (p *selectedClaimPublication) finalize(ctx context.Context, tx pgx.Tx) erro
 	if !work.Dirty && work.BootRun == "" && !work.Disable && len(work.Projects) == 0 {
 		return nil
 	}
-	ctx = treelock.AllowProjectRead(ctx, "publish each owning lane without deciding tree state")
 	work.Tokens = append(work.Tokens, p.project)
 	work.Projects = append(work.Projects, p.dispatchProject)
 	tokens, err := p.records.LockSelectedClaimTokens(ctx, tx, work.Tokens, work.Projects)
@@ -85,8 +85,10 @@ func (p *selectedClaimPublication) finalize(ctx context.Context, tx pgx.Tx) erro
 		if !owner.Enabled {
 			continue
 		}
-		if err := p.records.RebindPendingStateRows(ctx, tx, owner.Project, owner.Run); err != nil {
-			return err
+		if slices.Contains(work.PendingProjects, owner.Project) {
+			if err := p.records.RebindPendingStateRows(ctx, tx, owner.Project, owner.Run); err != nil {
+				return err
+			}
 		}
 		if !work.Dirty && !boot {
 			continue

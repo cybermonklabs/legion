@@ -58,6 +58,9 @@ func shownIssues(ctx context.Context, tx pgx.Tx, project, dispatchProject string
 		}
 	}
 	if len(issues) != 0 {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return nil, err
+		}
 		rows, err := tx.Query(ctx, `with roots as materialized (select distinct key from (`+storetext.ShownRoots+`) shown_roots)
 			select c.issue, c.tree from unnest($4::text[], $5::text[]) as c(issue, tree) where `+overClaimShown,
 			project, dispatchProject, at, issues, trees)

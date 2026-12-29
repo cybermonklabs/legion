@@ -85,6 +85,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The daemon injects publication at the pool's transaction-final boundary, after every source mutation and before commit.
   The same dispatcher maintains every affected enabled lane in the source transaction, including a peer lane whose claim a foreign issue write changes.
   Change marks retain actual old and new owner identities; retained membership comes from stored project rows, never an issue-key prefix.
+  Transaction-local marks are append-only exact values with no unique text key, so publication adds no composite-key width limit to source writes.
+  Each owning lane consolidates its marks by issue, preserving descendant intent from any write.
   The marks of changed issues, the selected-state baselines and the queued events roll back with their transaction or savepoint.
 
 - A linger deadline changes which claims the state shows with no write of its own, so `state_publication` holds the instant up to which the lane has published them, and each published state read shows claims as of that instant and never as of its own clock.
@@ -95,13 +97,19 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - Publication takes all candidate claim-project token locks before the complete sorted set of state counters, then sorted project/issue baseline locks.
   The counter set includes pending ordinary state rows, so the deferred sequencer cannot invert the order.
+  An immediate insert trigger records pending state intent separately from claim marks, so state-only writes join the same counter order without a mark heap.
+  Discovery reads transaction settings before any table, and commits that enqueue no state row, publish no change and have no eligible linger timer need no outbox relation lock.
   A project-only candidate takes its counter even before a binding exists and rereads that binding there, without acquiring a token lock afterward.
   Write transactions run at read committed, so selection reads after the counter lock see the preceding publisher's committed source changes and baseline.
+  That counter lock alone keeps one baseline for each exact project and issue: the publisher that holds it updates the baselines its lane already has and inserts only the absent ones, so no write may make a baseline without it.
+  The baseline table has no unique key for this, because an index over both texts refuses the longest issue key that `issues` stores.
   A baseline is the state lane's record of what it published, not tree state, so the tree write fence leaves its table open as it leaves `state_publication`: one root's change can rewrite the baseline of an issue in another tree.
+  The finalizer permits project reads only within derived publication; each underlying project-wide query retains its read fence for other callers.
 
 - A boot commits its event first, its exact project-token/run binding and its full claim rebaseline in one transaction before serving.
   The dispatcher is installed before post-migration startup writes, so those writes can maintain a peer before the local run is bound.
   Peer publication uses the lane's bound run for all its pending state rows and preserves its visibility cutoff; only that lane's own publisher advances its clock boundary.
+  Rebinding uses the exact pending-lane set discovered before the locks; state rows created by the publisher already carry that lane's run.
 
 - The same baseline records synthetic issue presence from non-controller shown claims, including roles with no displayed worker.
   Only a key with no retained issue row in this project has that synthetic phase; initialization and removal never overwrite a recorded phase.

@@ -83,26 +83,30 @@ type selectedClaimsMigrationOutcome struct {
 
 func selectedClaimsMigrationState(t *testing.T, st *Store, installed bool) {
 	t.Helper()
-	var table, functions, refresh, visibleAt bool
-	var triggers int
+	var table, functions, pendingFunction, refresh, visibleAt bool
+	var triggers, pendingTriggers int
 	if err := st.Pool().QueryRow(t.Context(), `select
 		to_regclass('selected_claim_states') is not null,
 		to_regprocedure('selected_claims_mark_dirty()') is not null
 			or to_regprocedure('selected_claims_mark_issue(text,boolean)') is not null,
+		to_regprocedure('selected_claims_mark_pending()') is not null,
 		(select count(*) from pg_trigger where tgname = 'selected_claims_dirty'),
+		(select count(*) from pg_trigger where tgname = 'selected_claims_pending'
+			and tgrelid = 'outbox'::regclass and not tgdeferrable and not tginitdeferred),
 		position('selected_claims_refresh' in pg_get_indexdef('outbox_project_kind_due'::regclass)) > 0,
 		exists (select 1 from pg_attribute where attrelid = 'state_publication'::regclass
 			and attname = 'claims_visible_at' and not attisdropped)`).Scan(
-		&table, &functions, &triggers, &refresh, &visibleAt); err != nil {
+		&table, &functions, &pendingFunction, &triggers, &pendingTriggers, &refresh, &visibleAt); err != nil {
 		t.Fatalf("read the selected-state migration's schema: %v", err)
 	}
-	wantTriggers := 0
+	wantTriggers, wantPendingTriggers := 0, 0
 	if installed {
-		wantTriggers = 6
+		wantTriggers, wantPendingTriggers = 6, 1
 	}
-	if table != installed || functions != installed || triggers != wantTriggers || refresh != installed || visibleAt != installed {
-		t.Fatalf("selected-state schema = table %t, functions %t, triggers %d, refresh index %t, claims_visible_at %t; want installed %t with %d triggers",
-			table, functions, triggers, refresh, visibleAt, installed, wantTriggers)
+	if table != installed || functions != installed || pendingFunction != installed || triggers != wantTriggers ||
+		pendingTriggers != wantPendingTriggers || refresh != installed || visibleAt != installed {
+		t.Fatalf("selected-state schema = table %t, mark functions %t, pending function %t, dirty triggers %d, pending triggers %d, refresh index %t, claims_visible_at %t; want installed %t with %d dirty and %d pending triggers",
+			table, functions, pendingFunction, triggers, pendingTriggers, refresh, visibleAt, installed, wantTriggers, wantPendingTriggers)
 	}
 }
 
@@ -382,6 +386,17 @@ func TestSelectedClaimWayBackChangesNothingWhenItsLockBudgetIsSpent(t *testing.T
 	}
 	if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) != 0 {
 		t.Errorf("after the way back the database holds %q it did not before the migration, and lacks %q", extra, missing)
+	}
+	applySelectedClaimsMigration(t, st, migration)
+	selectedClaimsMigrationState(t, st, true)
+	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('state_change', 'RESTORED', '{}', 0, now(), '')`); err != nil {
+			return err
+		}
+		return expectPendingSelectedClaimWork(ctx, t, tx, true, "RESTORED")
+	}); err != nil {
+		t.Fatalf("pending state discovery after the way back and reapplication: %v", err)
 	}
 }
 

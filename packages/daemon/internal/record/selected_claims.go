@@ -32,33 +32,45 @@ type SelectedClaimOwner struct {
 
 // SelectedClaimWork retains transaction intent and every lane whose deferred state rows take a counter.
 type SelectedClaimWork struct {
-	Dirty    bool
-	BootRun  string
-	Disable  bool
-	At       time.Time
-	Tokens   []string
-	Projects []string
+	Dirty           bool
+	BootRun         string
+	Disable         bool
+	At              time.Time
+	Tokens          []string
+	Projects        []string
+	PendingProjects []string
 }
 
 // SelectedClaimWork reads only this transaction's source provenance and pending state rows.
 func (s *Postgres) SelectedClaimWork(ctx context.Context, tx pgx.Tx) (SelectedClaimWork, error) {
 	var work SelectedClaimWork
-	var pending []string
+	var pending bool
 	var at *time.Time
 	if err := tx.QueryRow(ctx, `select
 		coalesce(current_setting('legion.selected_claims_dirty', true), '') = 'on',
 		coalesce(current_setting('legion.selected_claims_boot', true), ''),
 		coalesce(current_setting('legion.selected_claims_disable', true), '') = 'on',
 		nullif(current_setting('legion.selected_claims_at', true), '')::timestamptz,
-		array(select distinct issue from outbox where state_seq is null
-			and kind in ('state_change', 'state_admission', 'state_boot') order by issue)`).Scan(
+		coalesce(current_setting('legion.selected_claims_pending', true), '') = 'on'`).Scan(
 		&work.Dirty, &work.BootRun, &work.Disable, &at, &pending); err != nil {
 		return work, fmt.Errorf("read selected claim publication work: %w", err)
 	}
 	if at != nil {
 		work.At = at.UTC()
 	}
+	if pending {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return work, err
+		}
+		if err := tx.QueryRow(ctx, `select array(select distinct issue from outbox where state_seq is null
+			and kind in ('state_change', 'state_admission', 'state_boot') order by issue)`).Scan(&work.PendingProjects); err != nil {
+			return work, fmt.Errorf("read pending selected claim projects: %w", err)
+		}
+	}
 	if work.Dirty {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return work, err
+		}
 		if err := tx.QueryRow(ctx, `select
 			array(select distinct owner from pg_temp.legion_selected_claim_issues where token_owner order by owner),
 			array(select distinct project from (
@@ -70,7 +82,7 @@ func (s *Postgres) SelectedClaimWork(ctx context.Context, tx pgx.Tx) (SelectedCl
 			return work, fmt.Errorf("read selected claim owners: %w", err)
 		}
 	}
-	work.Projects = append(work.Projects, pending...)
+	work.Projects = append(work.Projects, work.PendingProjects...)
 	return work, nil
 }
 
@@ -185,11 +197,15 @@ func (s *Postgres) SelectedClaimIssues(ctx context.Context, tx pgx.Tx, project, 
 	if err := tx.QueryRow(ctx, `select coalesce(current_setting('legion.selected_claims_dirty', true), '') = 'on'`).Scan(&dirty); err != nil || !dirty {
 		return nil, err
 	}
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `with marked as materialized (
-		select m.issue as key, m.descendants from pg_temp.legion_selected_claim_issues m
+		select m.issue as key, bool_or(m.descendants) as descendants from pg_temp.legion_selected_claim_issues m
 		where (m.token_owner and m.owner = $2) or (not m.token_owner and m.owner = $1)
 			or exists (select 1 from selected_claim_states b where b.project = $1
-				and (b.issue = m.issue or (m.descendants and b.trees @> array[m.issue]))))
+				and (b.issue = m.issue or (m.descendants and b.trees @> array[m.issue])))
+		group by m.issue)
 		select key from marked
 		union select i.key from marked m join issues i on i.tree = m.key where m.descendants and i.project = $1
 		union select b.issue from marked m join selected_claim_states b on b.project = $1
@@ -263,16 +279,23 @@ func (s *Postgres) SelectedClaimBaselines(ctx context.Context, tx pgx.Tx, projec
 }
 
 // PutSelectedClaimBaselines saves the last projected synthetic presence and role values in their source transaction.
+// The caller must hold the project's state_publication row and name each issue once, because no unique key keeps one
+// baseline for each project and issue: a key on both texts would refuse an issue key that the issues table stores.
 func (s *Postgres) PutSelectedClaimBaselines(ctx context.Context, tx pgx.Tx, project string, baselines []SelectedClaimBaseline) error {
 	raw, err := json.Marshal(baselines)
 	if err != nil {
 		return fmt.Errorf("encode the selected claims of %s: %w", project, err)
 	}
-	if _, err := tx.Exec(ctx, `insert into selected_claim_states (project, issue, unrecorded, states, trees)
-		select $1::text, next.issue, next.unrecorded, coalesce(next.states, '{}'), coalesce(next.trees, '{}')
-		from jsonb_to_recordset($2::jsonb) as next(issue text, unrecorded boolean, states jsonb, trees text[])
-		on conflict (project, issue) do update set unrecorded = excluded.unrecorded,
-			states = excluded.states, trees = excluded.trees`, project, raw); err != nil {
+	if _, err := tx.Exec(ctx, `with next as (
+			select issue, unrecorded, coalesce(states, '{}') as states, coalesce(trees, '{}') as trees
+			from jsonb_to_recordset($2::jsonb) as given(issue text, unrecorded boolean, states jsonb, trees text[])),
+		updated as (
+			update selected_claim_states b set unrecorded = next.unrecorded, states = next.states, trees = next.trees
+			from next where b.project = $1::text and b.issue = next.issue
+			returning b.issue)
+		insert into selected_claim_states (project, issue, unrecorded, states, trees)
+		select $1::text, next.issue, next.unrecorded, next.states, next.trees from next
+		where not exists (select 1 from updated where updated.issue = next.issue)`, project, raw); err != nil {
 		return fmt.Errorf("save the selected claims of %s: %w", project, err)
 	}
 	return nil
@@ -293,12 +316,27 @@ func (SelectedClaimRefresh) OutboxKind() OutboxKind { return OutboxKindSelectedC
 
 // ScheduleSelectedClaimRefresh keeps one pending timer for each root's linger deadline that is after shownAt, and answers the roots it gave one.
 func (s *Postgres) ScheduleSelectedClaimRefresh(ctx context.Context, tx pgx.Tx, project string, issues []string, shownAt time.Time) ([]string, error) {
-	rows, err := tx.Query(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select key from issues
+		where project = $1 and key = tree and key = any($3) and linger_until > $2`, project, shownAt, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the selected claim refresh roots of %s: %w", project, err)
+	}
+	roots, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the selected claim refresh roots of %s: %w", project, err)
+	}
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	rows, err = tx.Query(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		select 'selected_claims_refresh', i.key, jsonb_build_object('dueAt', i.linger_until), 0, i.linger_until, ''
 		from issues i where i.project = $1 and i.key = i.tree and i.key = any($3) and i.linger_until > $2
 		and not exists (select 1 from outbox o where o.kind = 'selected_claims_refresh' and o.issue = i.key
 			and o.payload = jsonb_build_object('dueAt', i.linger_until))
-		returning issue`, project, shownAt, issues)
+		returning issue`, project, shownAt, roots)
 	if err != nil {
 		return nil, fmt.Errorf("schedule the selected claim refreshes of %s: %w", project, err)
 	}
