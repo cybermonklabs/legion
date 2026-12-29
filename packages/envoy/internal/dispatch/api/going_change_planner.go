@@ -50,6 +50,7 @@ func (s *server) worksRuns() bool {
 
 func (s *server) runChangePlanner(ctx context.Context) {
 	if s.plansChanges() {
+		s.log().Info("dispatch: the change planner started")
 		s.changePlanner(ctx).planChanges(ctx)
 	}
 }
