@@ -809,6 +809,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	if l.runsOMP() {
 		command.AgentExecutable = agent[0]
+		if command.ResumeFile != "" {
+			command.ResumeSessionID = l.spec.ResumeSessionID
+		}
 	}
 	return command
 }
