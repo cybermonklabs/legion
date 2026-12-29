@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Policy is every fact of one route that the chain of layers around its handler reads and that is
@@ -20,6 +21,7 @@ type Policy struct {
 	Caller                  Caller
 	Authorities             []AuthorityRule
 	Sight                   SightClass
+	OwnerRules              []store.OwnerRule
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
@@ -102,7 +104,7 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 }
 
 var operationOnlyFields = []string{
-	"Caller", "Sight", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "Read", "Scope", "CallerIntrospection", "ResultsScope",
+	"Caller", "Sight", "OwnerRules", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"DeploysScope", "Judge", "PublisherReads",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey", "RequiresRequestKey", "NoWriteRecipients",
 	"Delegation", "DelegationState", "DelegationRead", "TargetsPathIssue", "HidesRow",
@@ -121,7 +123,7 @@ func defaultRefusals(module string, defaults Policy) []string {
 
 func (row routeRow) policy() Policy {
 	return Policy{
-		Caller: row.Caller, Sight: row.Sight, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, PrivacyStoresReach: row.PrivacyStoresReach,
+		Caller: row.Caller, Sight: row.Sight, OwnerRules: row.OwnerRules, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, PrivacyStoresReach: row.PrivacyStoresReach,
 		Authorities: row.Authorities, Read: row.Read,
 		Scope: row.Scope, ProjectOf: projectPathOf(row.ProjectOf, row.Pattern), SessionPath: row.SessionPath,
 		DocumentOwner: row.DocumentOwner, IDs: row.IDs, HidesRow: row.HidesRow, CallerIntrospection: row.CallerIntrospection,
@@ -148,7 +150,7 @@ func admitsDelegation(p Policy, method string) bool {
 
 func routeFromPolicy(method, pattern string, p Policy, query any, body requestBody, out reflect.Type) apiRoute {
 	row := routeRow{
-		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, VariesOnAsks: p.VariesOnAsks,
+		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, OwnerRules: p.OwnerRules, VariesOnAsks: p.VariesOnAsks,
 		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
 		Query: query, Body: body, Refusals: p.Refusals, List: p.List,
