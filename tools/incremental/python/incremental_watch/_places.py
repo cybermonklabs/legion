@@ -39,6 +39,12 @@ _OF_A_PACKAGE = re.compile(r"\.(dist-info|egg-info|egg-link|egg)$", re.IGNORECAS
 type _Look = tuple[str, str]
 
 
+@functools.lru_cache(maxsize=1024)
+def _real(path: str) -> str:
+    """Each process asks this again and again for the directories of the system."""
+    return os.path.realpath(path)
+
+
 class Places:
     """What is installed, and what the host keeps for itself. The rest counts.
 
@@ -53,12 +59,13 @@ class Places:
         found = dict.fromkeys(
             os.path.join(place, "")
             for path in (*_SYSTEM, sys.prefix, sys.base_prefix, *self.own)
-            for place in (path, os.path.realpath(path))
+            for place in (path, _real(path))
         )
         roots = self.root, os.path.join(os.path.realpath(root), "")
         for entry in entries:
-            path = os.path.join(entry, "")
-            if not path.startswith(roots) and not any(root.startswith(path) for root in roots):
+            path, leads_to = (os.path.join(one, "") for one in (entry, _real(entry)))
+            ways = [(one, root) for one in (path, leads_to) for root in roots]
+            if not any(one.startswith(root) or root.startswith(one) for one, root in ways):
                 found[path] = None
         self._installed = tuple(found)
         self._below = tuple(place for place in found if place.startswith(self.root))

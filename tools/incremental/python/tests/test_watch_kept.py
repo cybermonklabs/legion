@@ -1005,3 +1005,64 @@ def test_a_class_that_came_without_its_module_keeps_what_it_read(root: pathlib.P
         "['own.txt', 'table.txt']",
         "['table.txt']",
     ]
+
+
+def test_each_library_that_looked_can_keep_what_it_found(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    source = "import os\nfound = None\n"
+    asks = "def ask(): os.path.exists('maybe.txt')"
+    keeps = "def ask():\n    global found\n    found = os.path.exists('maybe.txt')"
+    libraries = [
+        load(source + text, name, f"{sys.prefix}/lib/{name}.py")
+        for name, text in (("asks", asks), ("keeps", keeps))
+    ]
+    stage(lambda: [library.ask() for library in libraries])
+    assert stage(lambda: None)["links"] == ["maybe.txt"]
+
+
+def test_what_two_stages_left_is_as_the_first_of_them_saw_it(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """The second one fails, so nobody asks for its record."""
+    keeps = load("texts = []", "keeps")
+
+    def work() -> None:
+        keeps.texts.append(open("table.txt").read())
+
+    first = stage(work)
+    watch.begin(str(root), str(root / ".scratch"))
+    work()
+    watch.pause()
+    assert stage(lambda: None)["as_of"] == {"table.txt": first["began"]}
+
+
+def test_what_a_stage_declared_and_left_is_not_what_a_later_look_finds(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    keeps = load("texts = []", "keeps")
+    watch.begin(str(root), str(root / ".scratch"), [str(root / "table.txt")])
+    keeps.texts.append("what the host read for the stage")
+    watch.pause()
+    watch.finish_stage()
+    os.remove("table.txt")
+    record = stage(lambda: os.path.exists("table.txt"))
+    assert record["files"] == ["table.txt"] and "table.txt" not in record["got"]
+
+
+def test_c_code_is_said_once_when_a_later_stage_loaded_more(
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    keeps = load("texts = []", "keeps")
+    monkeypatch.setattr(_c_code, "COMPILED", (".so",))
+
+    def work(name: str) -> None:
+        load("", name, f"/lib/site-packages/{name}.so")
+        keeps.texts.append(open("table.txt").read())
+
+    stage(lambda: work("one"))
+    (said,) = stage(lambda: work("two"))["missed"]
+    assert said.endswith(": one, two")

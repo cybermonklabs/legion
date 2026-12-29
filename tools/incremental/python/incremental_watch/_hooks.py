@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import _collections_abc
 import builtins
-import ctypes
 import functools
 import glob
 import importlib._bootstrap
@@ -331,16 +330,6 @@ def _is_imported(frame: types.FrameType) -> bool:
     return not is_of_project(outer.f_code.co_filename)
 
 
-def _is_start_of(file: str) -> bool:
-    """Whether the code of this module runs as it is imported, and not one of its functions."""
-    frame: types.FrameType | None = caller(2)
-    while frame is not None and frame.f_code.co_filename == file:
-        if frame.f_code.co_name == "<module>":
-            return True
-        frame = frame.f_back
-    return False
-
-
 def _source_of(path: str) -> str:
     try:
         return _import_system.source_from_cache(path) if path.endswith(".pyc") else path
@@ -457,7 +446,7 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             # The shared one: of a module in Python there is no path.
             library = given[event == "import"]
             is_name = isinstance(library, str | bytes)
-            if event == "ctypes.dlopen" and not _is_start_of(ctypes.__file__):
+            if event == "ctypes.dlopen":
                 _c_code.opens(os.fsdecode(library) if is_name else "the C library")
             if is_name and os.sep in os.fsdecode(library):
                 told.read(whole(library))

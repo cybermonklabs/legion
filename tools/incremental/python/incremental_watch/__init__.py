@@ -32,7 +32,8 @@ the stage is kept. `missed` in its record, or `explain`, names each of the first
 
 Nothing names these:
 
-- a file of the system or of what is installed: `open("/etc/hosts")`;
+- a file of the system or of what is installed: `open("/etc/hosts")`. What a link in there leads to
+  is that too, also where it lies in the project;
 - what is no file, directory, variable or program: `time.time()`, `os.cpu_count()`;
 - what only one of its own changes needs, without which the stage would fail: the directory of what
   it makes or removes, `os.remove("logs/old.txt")`, and that no other thing is in the same place;

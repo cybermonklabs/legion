@@ -528,10 +528,12 @@ def test_what_the_host_keeps_does_not_count(root: pathlib.Path, stage: Finish) -
 
 def test_what_the_host_itself_uses_does_not_count(root: pathlib.Path, stage: Finish) -> None:
     (root / "words.txt").write_text("old")
+    os.utime(root / "words.txt", (1, 1))
     (root / "outputs").mkdir()
     source = """
 import contextlib, os
 def use():
+    os.link('words.txt', 'outputs/words.txt')
     open('words.txt').read()
     os.path.getsize('words.txt')
     os.close(os.open('words.txt', os.O_RDONLY))
@@ -2318,3 +2320,176 @@ def test_the_hooks_leave_what_they_stand_before_as_it_is(root: pathlib.Path) -> 
         os.access("x", os.R_OK, effective_ids=True)
     """
     in_a_new_process(program, root)
+
+
+def test_what_the_host_asks_an_entry_of_the_stage_does_not_count(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "words.txt").write_text("old")
+    host: dict[str, Callable[[os.DirEntry[str]], object]] = {}
+    source = "def ask(entry): return entry.stat()"
+    exec(compile(source, str(root / "host/code.py"), "exec"), host)
+    record = stage(lambda: [host["ask"](one) for one in os.scandir(".")])
+    assert used(record) == {"dirs": ["."]}
+
+
+def test_an_entry_that_python_made_is_one_for_the_stage_too(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "words.txt").write_text("old")
+    (entry,) = os.scandir(".")
+    found = list[bool]()
+    stage(lambda: found.append(isinstance(entry, os.DirEntry)))
+    assert found == [True]
+
+
+def test_what_an_entry_found_is_known(root: pathlib.Path, stage: Finish) -> None:
+    (root / "notes").mkdir()
+    (root / "notes/a.txt").write_text("x")
+
+    def work() -> None:
+        (entry,) = os.scandir("notes")
+        with _hooks.quiet():
+            os.remove("notes/a.txt")
+        with contextlib.suppress(FileNotFoundError):
+            entry.stat()
+
+    assert stage(work)["got"] == {"notes/a.txt": None}
+
+
+def test_a_change_of_what_is_not_there_found_nothing(stage: Finish) -> None:
+    def work() -> None:
+        with contextlib.suppress(FileNotFoundError):
+            os.chmod("maybe.txt", 0o600)
+
+    assert stage(work)["got"] == {"maybe.txt": None}
+
+
+def test_a_move_into_an_open_directory_is_made_there(root: pathlib.Path, stage: Finish) -> None:
+    (root / "notes").mkdir()
+    (root / "a.txt").write_text("x")
+    folder = os.open("notes", os.O_RDONLY)
+
+    def work() -> None:
+        os.listdir("notes")
+        os.rename("a.txt", "b.txt", dst_dir_fd=folder)
+
+    record = stage(work)
+    os.close(folder)
+    assert record["made_in"] == {"notes": ["b.txt"]}
+
+
+def test_a_path_by_way_of_what_is_open_counts_where_that_leads(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "notes").mkdir()
+    (root / "notes/a.txt").write_text("x")
+    notes, process = os.open("notes", os.O_RDONLY), os.open("/proc/self", os.O_RDONLY)
+
+    def by_thread() -> None:
+        open(f"/proc/self/task/{threading.get_native_id()}/fd/{notes}/a.txt").read()
+
+    def by_two() -> None:
+        open(f"/proc/self/fd/{process}/cwd/notes/a.txt").read()
+
+    found = [used(stage(work)) for work in (by_thread, by_two)]
+    os.close(notes)
+    os.close(process)
+    assert found == [{"files": ["notes/a.txt"]}] * 2
+
+
+def test_a_deleted_file_that_is_open_is_no_file_of_the_project(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    def work() -> None:
+        with open("own.txt", "w") as file:
+            os.remove("own.txt")
+            open(f"/proc/self/fd/{file.fileno()}").read()
+
+    assert used(stage(work)) == {}
+
+
+def test_what_a_program_made_and_the_stage_moved_is_its_own(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    def work() -> None:
+        subprocess.run(["sh", "-c", "echo x > half.txt"], check=True)
+        os.rename("half.txt", "whole.txt")
+
+    record = stage(work)
+    assert (record["files"], record["left"]) == ([], [])
+
+
+def test_a_new_file_at_whose_end_it_writes_is_its_own(root: pathlib.Path, stage: Finish) -> None:
+    def work() -> None:
+        with open("log.txt", "a") as file:
+            file.write("x")
+        os.listdir(".")
+
+    assert stage(work)["made_in"] == {".": ["log.txt"]}
+
+
+def test_a_path_that_only_code_of_the_project_can_say_is_said_and_asked_once(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    asked = list[str]()
+
+    class Own(pathlib.PosixPath):
+        def __fspath__(self) -> str:
+            asked.append("once")
+            return str(root)
+
+    record = stage(lambda: subprocess.run(["true"], cwd=Own("no"), check=True))
+    assert asked == ["once"]
+    assert [said for said in record["missed"] if "is an object of the project" in said] != []
+
+
+def test_the_process_that_counts_for_multiprocessing_is_no_program_of_the_stage(
+    root: pathlib.Path,
+) -> None:
+    program = """
+        import os, incremental_watch as watch
+        from multiprocessing import resource_tracker
+        watch.install(own=[])
+        watch.begin(os.getcwd(), ".scratch")
+        resource_tracker.ensure_running()
+        watch.pause()
+        print(watch.finish_stage()["missed"])
+    """
+    assert in_a_new_process(program, root) == "[]\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "file", "said"),
+    [
+        ("tables.part", "site-packages/tables/part.so", "tables"),
+        ("0123__mypyc", "site-packages/0123__mypyc.so", None),
+        ("_struct", "lib-dynload/_struct.so", None),
+        ("_dbm", "lib-dynload/_dbm.so", "dbm"),
+    ],
+)
+def test_the_c_code_beside_pythons_own_library_is_named_by_its_package(
+    name: str,
+    file: str,
+    said: str | None,
+    stage: Finish,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = types.ModuleType(name)
+    module.__file__ = os.path.join(os.path.dirname(os.__file__), file)
+    monkeypatch.setattr(_c_code, "_looked_at", {*sys.modules} - {name})
+    monkeypatch.setattr(_c_code, "COMPILED", (".so",))
+    monkeypatch.setitem(sys.modules, name, module)
+    names = [one.rpartition(": ")[2] for one in stage(lambda: None)["missed"]]
+    assert names == ([] if said is None else [said])
+
+
+def test_a_place_for_modules_that_is_a_link_into_the_project_counts(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (root / "code").mkdir()
+    (root / "code/part.txt").write_text("old")
+    os.symlink(root / "code", root.parent / "linked")
+    monkeypatch.syspath_prepend(root.parent / "linked")
+    record = stage(lambda: (root.parent / "linked/part.txt").read_text())
+    assert record["files"] == [str(root.parent / "linked/part.txt")]

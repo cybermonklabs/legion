@@ -312,7 +312,8 @@ class Seen:
         self.set_by_project.add(name)
 
     def imported(self, module: str) -> None:
-        _kept.imported(module)
+        if not self.is_between:  # what is held then, `Kept.begin` looks at
+            _kept.imported(module)
 
     def _is_compared(self, name: str) -> None:
         if name in _OF_A_SESSION:
