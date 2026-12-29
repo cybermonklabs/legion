@@ -37,7 +37,7 @@ const writeRecipients = "write_recipients"
 // uncompared.
 func MemberFaults(version int, operations []routing.OperationFacts, schemas map[string]json.RawMessage, names map[reflect.Type]string) (faults, uncompared []string) {
 	registry := routing.NewRegistry(names)
-	c := &comparison{schemas: schemas, registry: registry, compared: map[string]bool{}, emptied: map[reflect.Type]bool{}}
+	c := &comparison{version: version, names: names, schemas: schemas, registry: registry, compared: map[string]bool{}, emptied: map[reflect.Type]bool{}}
 	seen := map[reflect.Type]bool{}
 	for _, facts := range operations {
 		if _, served := facts.Registration(version); !served {
@@ -70,11 +70,14 @@ func JSONValues(facts routing.OperationFacts) []any {
 }
 
 type comparison struct {
+	version            int
+	names              map[reflect.Type]string
 	schemas            map[string]json.RawMessage
 	registry           huma.Registry
 	compared           map[string]bool
 	root               string
 	structs            []reached
+	stated             map[string]map[string]any
 	refused            []string
 	emptied            map[reflect.Type]bool
 	faults, uncompared []string
@@ -87,7 +90,12 @@ type reached struct {
 }
 
 func (c *comparison) schemaOf(t reflect.Type) (schema map[string]any, err error) {
-	encoded, err := json.Marshal(c.registry.Schema(t, true, ""))
+	c.registry.Schema(t, true, "")
+	// A struct with no name has no component in the document, so a finished registry has to state it.
+	registry := routing.NewRegistry(c.names)
+	stated := registry.Schema(t, true, "")
+	routing.FinishSchemas(registry, c.version, routing.SchemaSets{})
+	encoded, err := json.Marshal(routing.InPlace(registry, stated))
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +103,7 @@ func (c *comparison) schemaOf(t reflect.Type) (schema map[string]any, err error)
 }
 
 func (c *comparison) compareType(t reflect.Type) {
-	c.structs, c.refused = nil, nil
+	c.structs, c.refused, c.stated = nil, nil, map[string]map[string]any{}
 	value := reflect.New(t).Elem()
 	c.reach(t, "")
 	c.fill(value, "", map[reflect.Type]int{})
@@ -125,7 +133,12 @@ func (c *comparison) compareType(t reflect.Type) {
 		}
 		// A struct below a member that the document lacks has no schema there to compare, and the
 		// name it wants can be another type's. The filled value has named the member.
-		if name, ok := components[held.t]; ok {
+		if held.t.Name() == "" {
+			// The document states it in the place that holds it, where the filled value was compared.
+			if schema, ok := c.stated[held.place]; ok {
+				c.compareEmpty(held, schema)
+			}
+		} else if name, ok := components[held.t]; ok {
 			c.compareEmpty(held, map[string]any{"$ref": routing.SchemaPrefix + name})
 		} else if statesItsOwnSchema(held.t) {
 			schema, err := c.schemaOf(held.t)
@@ -443,6 +456,7 @@ func (c *comparison) compare(written any, schema map[string]any, place string) {
 			}
 		}
 	case map[string]any:
+		c.stated[place] = schema
 		c.compareObject(written, stated, place)
 	case nil:
 	default:

@@ -47,6 +47,11 @@ func NewRegistry(overrides map[reflect.Type]string) huma.Registry {
 			t = t.Elem()
 		}
 		name := typeName(t, overrides)
+		if name == "" && t.Kind() == reflect.Struct {
+			// Huma finds a type that it has seen by this name alone, so a name made from the member's,
+			// which two of these can share, gives the one's schema for the other.
+			return t.String()
+		}
 		if name == "" {
 			return huma.DefaultSchemaNamer(t, hint)
 		}
@@ -123,7 +128,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 // FinishSchemas is the pass after the build: it gives each request body's object today's required
 // members, closes each other object in /api/v2 and none in /api/v1, gives each member what only its Go
 // field says (followFields), lists null in each enum that can be null and gives bytes their format
-// (finishValues), and adds the optional write_recipients member to each answer object of sets.
+// (finishValues), states each struct that has no name where another component holds it (InPlace), and
+// adds the optional write_recipients member to each answer object of sets.
 func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 	requests, requestOnly := typeSet(sets.Requests), typeSet(sets.RequestOnly)
 	components := r.Map()
@@ -148,6 +154,11 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		}
 		schema.PrecomputeMessages()
 	}
+	for name, schema := range components {
+		if !IsUnnamed(name) {
+			InPlace(r, schema)
+		}
+	}
 	if len(sets.Recipients) == 0 {
 		return
 	}
@@ -161,6 +172,42 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		schema.Properties["write_recipients"] = recipients
 		schema.PrecomputeMessages()
 	}
+}
+
+// IsUnnamed reports whether the component name is that of a struct with no name of its own, which is
+// its Go text. The document states such a struct where it is held (InPlace) and holds no component of
+// it.
+func IsUnnamed(name string) bool { return strings.HasPrefix(name, "struct {") }
+
+// InPlace is schema with each struct that has no name stated where schema holds it, as today's
+// document does. FinishSchemas has finished r.
+func InPlace(r huma.Registry, schema *huma.Schema) *huma.Schema {
+	if schema == nil {
+		return nil
+	}
+	held, nullable := schema, false
+	if len(schema.AnyOf) == 2 && schema.AnyOf[1].Type == huma.TypeNull {
+		held, nullable = schema.AnyOf[0], true
+	}
+	if name, refers := strings.CutPrefix(held.Ref, SchemaPrefix); refers && IsUnnamed(name) {
+		stated := *InPlace(r, r.Map()[name])
+		stated.Nullable = stated.Nullable || nullable
+		stated.Description = schema.Description
+		return &stated
+	}
+	for name, member := range schema.Properties {
+		schema.Properties[name] = InPlace(r, member)
+	}
+	schema.Items = InPlace(r, schema.Items)
+	if values, ok := schema.AdditionalProperties.(*huma.Schema); ok {
+		schema.AdditionalProperties = InPlace(r, values)
+	}
+	for _, arms := range [][]*huma.Schema{schema.AnyOf, schema.OneOf, schema.AllOf} {
+		for index, arm := range arms {
+			arms[index] = InPlace(r, arm)
+		}
+	}
+	return schema
 }
 
 func typeSet(types []reflect.Type) map[reflect.Type]bool {

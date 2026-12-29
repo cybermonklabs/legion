@@ -3,6 +3,7 @@ package routing
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -192,4 +193,52 @@ func TestAListIsNullOnlyWhereItsEncodingWritesNull(t *testing.T) {
 		"raw": {},
 		"bytes": {"type": "string", "format": "base64"}
 	}`)
+}
+
+type unnamedForms struct {
+	Mentions []struct {
+		Target string `json:"target"`
+	} `json:"mentions"`
+	Suggestion *struct {
+		Inner struct {
+			Owner *nullOwner `json:"owner"`
+		} `json:"inner" doc:"who writes it"`
+		Text *string `json:"text"`
+	} `json:"suggestion" doc:"what to write"`
+	Empty *struct{} `json:"empty"`
+	Tally []struct {
+		Count int `json:"count"`
+	} `json:"tally,omitempty"`
+	Again []struct {
+		Count int `json:"count"`
+	} `json:"again,omitempty"`
+	ByKey map[string]struct {
+		Count int `json:"count"`
+	} `json:"by_key,omitempty"`
+}
+
+// TestAStructWithNoNameIsStatedInPlace holds each way to hold one to the document's form of today.
+// Huma's own name for the element of a list is the same for each list.
+func TestAStructWithNoNameIsStatedInPlace(t *testing.T) {
+	t.Parallel()
+	for version, closed := range map[int]string{1: "", 2: `"additionalProperties": false,`} {
+		registry := NewRegistry(nil)
+		registry.Schema(reflect.TypeFor[unnamedForms](), true, "")
+		FinishSchemas(registry, version, SchemaSets{})
+		if named := slices.DeleteFunc(names(registry), IsUnnamed); !slices.Equal(named, []string{"NullOwner", "UnnamedForms"}) {
+			t.Errorf("the /api/v%d document's components are %q, want the named types alone", version, named)
+		}
+		counted := `{` + closed + ` "type": "object", "required": ["count"], "properties": {"count": {"type": "integer"}}}`
+		requireJSON(t, "the members", component(t, registry, "UnnamedForms")["properties"], `{
+			"mentions": {"type": ["array", "null"], "items": {`+closed+` "type": "object", "required": ["target"], "properties": {"target": {"type": "string"}}}},
+			"suggestion": {`+closed+` "type": ["object", "null"], "description": "what to write", "required": ["inner", "text"], "properties": {
+				"text": {"type": ["string", "null"]},
+				"inner": {`+closed+` "type": "object", "description": "who writes it", "required": ["owner"], "properties": {
+					"owner": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]}}}}},
+			"empty": {`+closed+` "type": ["object", "null"]},
+			"tally": {"type": "array", "items": `+counted+`},
+			"again": {"type": "array", "items": `+counted+`},
+			"by_key": {"type": "object", "additionalProperties": `+counted+`}
+		}`)
+	}
 }

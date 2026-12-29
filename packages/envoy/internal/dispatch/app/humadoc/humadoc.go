@@ -94,6 +94,9 @@ func Build(version int, inputs Inputs) (Part, error) {
 	}
 	schemas := make(map[string]json.RawMessage, len(b.components))
 	for name, component := range b.components {
+		if routing.IsUnnamed(name) {
+			continue
+		}
 		encoded, err := json.Marshal(component)
 		if err != nil {
 			return Part{}, fmt.Errorf("write the schema %s: %w", name, err)
@@ -323,7 +326,7 @@ func (b *builder) answer(body routing.StatusBody) (map[string]any, error) {
 }
 
 func (b *builder) schema(value any) (map[string]any, error) {
-	return jsonMap(b.registry.Schema(reflect.TypeOf(value), true, ""))
+	return jsonMap(routing.InPlace(b.registry, b.registry.Schema(reflect.TypeOf(value), true, "")))
 }
 
 func referenced(schema map[string]any) (name string, named bool) {
