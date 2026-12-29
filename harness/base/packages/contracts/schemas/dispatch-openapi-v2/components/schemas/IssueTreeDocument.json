@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "position": {
+      "type": "integer"
+    },
+    "slug": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "artifact_id",
+    "slug",
+    "position"
+  ],
+  "type": "object"
+}

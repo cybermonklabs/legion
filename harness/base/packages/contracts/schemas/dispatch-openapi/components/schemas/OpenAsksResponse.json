@@ -1,0 +1,41 @@
+{
+  "properties": {
+    "as_of": {
+      "type": "string"
+    },
+    "asks": {
+      "items": {
+        "$ref": "#/components/schemas/OpenAsk"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "count": {
+      "type": "integer"
+    },
+    "opened_since": {
+      "type": "boolean"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "waiting_on_agent": {
+      "type": "integer"
+    },
+    "waiting_on_human": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "session_id",
+    "as_of",
+    "opened_since",
+    "count",
+    "waiting_on_human",
+    "waiting_on_agent",
+    "asks"
+  ],
+  "type": "object"
+}

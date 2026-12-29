@@ -1,0 +1,52 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "likely_duplicate": {
+      "$ref": "#/components/schemas/DuplicateCandidate"
+    },
+    "missing": {
+      "type": "string"
+    },
+    "near_copy_check": {
+      "type": "string"
+    },
+    "other_projects": {
+      "items": {
+        "$ref": "#/components/schemas/WriteSuggestion"
+      },
+      "type": "array"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "related": {
+      "items": {
+        "$ref": "#/components/schemas/WriteSuggestion"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "search": {
+      "type": "string"
+    },
+    "search_note": {
+      "type": "string"
+    },
+    "search_query": {
+      "type": "string"
+    },
+    "title_matches": {
+      "items": {
+        "$ref": "#/components/schemas/DuplicateCandidate"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "outcome",
+    "related"
+  ],
+  "type": "object"
+}

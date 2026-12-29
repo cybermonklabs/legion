@@ -1,0 +1,14 @@
+kind: Added
+body: >-
+  After recording the removal of deploy-only start holds, a project can enable `blocker_merge_ends_wait` to end code waits when the controller confirms the required merges.
+  A started issue keeps its slot if its blocker reopens after meeting the merge conditions.
+  If a Legion-run blocker has no local record and Dispatch has not observed its generation, a merged plan cannot end the wait.
+  In that case the blocker must be `done`.
+  If the tick's deadline prevents a blocker read from finishing, the controller leaves the stored merge evidence unchanged.
+  The skip neither starts nor resets the timer that limits how long a reopened blocker still counts as done.
+  The state route shows `settings.blocker_merge_ends_wait: true` when the switch is on and omits the key otherwise.
+  The observed view `GET /legion/v1/state?view=observed` returns each issue's current generation at `issues.<key>.generation`.
+  State events report changes to that value as field `generation` (daemon API entry 20261221195623).
+time: 2026-12-21T10:48:25Z
+custom:
+  Issue: INFRA-3570

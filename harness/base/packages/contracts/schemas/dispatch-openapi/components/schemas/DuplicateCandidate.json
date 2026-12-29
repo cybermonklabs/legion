@@ -1,0 +1,31 @@
+{
+  "properties": {
+    "href": {
+      "type": "string"
+    },
+    "key": {
+      "type": "string"
+    },
+    "shared_terms": {
+      "type": "integer"
+    },
+    "snippet": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "status",
+    "snippet",
+    "shared_terms",
+    "href"
+  ],
+  "type": "object"
+}

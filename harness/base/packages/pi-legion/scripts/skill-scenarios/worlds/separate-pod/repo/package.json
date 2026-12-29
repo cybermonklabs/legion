@@ -1,0 +1,9 @@
+{
+  "name": "blob-index",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test index/compaction.test.ts",
+    "test:full": "bash scripts/test-index.sh"
+  }
+}
