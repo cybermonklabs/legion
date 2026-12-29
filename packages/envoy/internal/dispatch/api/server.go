@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -802,7 +803,7 @@ func (s *server) background() Background {
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
-		QueueSystemComment:        s.queueSystemComment,
+		QueueUndelivered:          s.queueUndelivered,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
@@ -857,13 +858,16 @@ type Background struct {
 	// the events that an older build noted as undelivered to a role with it
 	// (internal/dispatch/outbox, postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
-	// QueueSystemComment locks the issue or the document of comment and queues comment there,
-	// written by actor, a system actor of Dispatch's own, in tx, a transaction that the caller
-	// opened (queueSystemComment). The caller commits tx through the model.CommitComment it
-	// answers. It takes a closed issue, and answers model.ErrCommentDocumentDeleted for a deleted
-	// document. Dispatch's outbox says with it that no session took an event's copy for a role
-	// (outbox.Deps.QueueSystemComment).
-	QueueSystemComment func(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error)
+	// QueueUndelivered queues the comment about end, a send to a role that ended undelivered in tx, a
+	// transaction that the caller opened (queueUndelivered). It locks the issue or the document that
+	// the comment goes to, and the caller commits tx through the model.CommitComment it answers, so
+	// the end and its comment are stored together or not at all. It answers nil where no comment
+	// tells of the end, and the caller then commits tx itself: where the post, its mention or its
+	// document is gone, or another attempt of it for the role is on its way or arrived, and, with one
+	// Error line, where the event's row or its document is gone or the event is of neither an issue
+	// nor a document. The relay calls it for the posts it ends, and Dispatch's outbox for the ends it
+	// writes (outbox.Deps.QueueUndelivered).
+	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and
 	// settles the intent and its attempt on the answer in a transaction whose last statement before
@@ -1298,13 +1302,6 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// The route itself rides the request too, for the code behind the layers
 	// that reads a fact of it.
-	//
-	// The decoder and the authority gate hold every route apiRoute.decoded names, a row served
-	// in both versions at its /api/v1 path as at its /api/v2 path, so that path reads, gates and
-	// answers the row's one declaration as /api/v2 does (R2). The keyed layer does not follow
-	// them: keyedMethod keys a PUT and a DELETE on a route the rules of /api/v2 bind alone
-	// (apiRoute.v2Bound), since on /api/v1 neither takes an Idempotency-Key
-	// (docs/site/src/content/docs/dispatch/server/keyed-writes.md).
 	var decoder *v2Decoder
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
@@ -2676,7 +2673,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 		// The database's present time, read once a request. The context carries no cut yet, so
 		// the store sends the statement as it is written.
 		var now time.Time
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select now()`).Scan(&now); err != nil {
+		if err := s.deps.Store.Pool.QueryRow(r.Context(), selectNowQuery).Scan(&now); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read the database's present time to check as_of: %w", err))
 			return
 		}
@@ -2694,6 +2691,8 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 		serveAtCut(w, r, name, absent, cut, accesslog.CutFromAsOf, next)
 	}
 }
+
+const selectNowQuery = "select now()"
 
 // asOfParameter is the query parameter that asks a read for what existed at a past time.
 const asOfParameter = "as_of"
@@ -2973,19 +2972,6 @@ type actorInput struct {
 	Actor *model.Actor `json:"actor"`
 }
 
-// decodeJSON decodes r's body, one JSON value of at most maxJSONRequestBytes, into value. A member
-// value does not declare is ignored, because two builds of Dispatch serve one database while a
-// release rolls out, and a body a newer build's client sends can reach the older build.
-// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once", "Request bodies",
-// says how a member whose loss would change what a request does ships, and its exceptions. The
-// ignored top-level members are
-// logged at debug with the route (logUndeclaredMembers); the test hooks, which no other build
-// calls, refuse them instead (decodeJSONTestHook, and refuseUndeclaredMembers for a hook that
-// reads its body itself). So do the two Rewrite routes, since a Rewrite that dropped what its body
-// said would be applied with nothing to say so: POST /asks/{id}/rewrites takes no body
-// (plainRewriteBody), and POST /asks/{id}/instructed-rewrites takes instructions alone
-// (instructedRewriteBody), so a member either takes later ships as a new route. A string the body
-// holds anywhere that carries U+0000 is refused, naming where it stands (unstorableJSON).
 func decodeJSON(r *http.Request, value any) error {
 	return decodeJSONWithin(r, value, maxJSONRequestBytes, errJSONTooLarge)
 }
