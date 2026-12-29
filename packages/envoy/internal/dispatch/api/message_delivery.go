@@ -46,7 +46,7 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -60,6 +60,10 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", r.PathValue("id"))
+	if err != nil && !unaddressed(err) {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err != nil || message.Target == nil {
 		writeError(w, r, apicode.MessageNotFound, "message not found")
 		return
@@ -268,7 +272,11 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, errMessageMissing)
+		if unaddressed(err) {
+			s.writeHandlerError(w, r, errMessageMissing)
+			return
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token})
@@ -788,7 +796,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, errMessageMissing)
+		if unaddressed(err) {
+			s.writeHandlerError(w, r, errMessageMissing)
+			return
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if message.IssueKey != nil {
@@ -827,7 +839,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		from message_deliveries where message_id = $1 and attempt = $2 for update
 	`, message.ID, input.Attempt))
 	if err != nil {
-		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
+		if unaddressed(err) {
+			writeError(w, r, apicode.MessageNotFound, "message delivery not found")
+			return
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if kept.takes(messageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID) {

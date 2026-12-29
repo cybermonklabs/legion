@@ -658,7 +658,7 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 					t.Fatalf("the walk after the copy's hour: %v\n%s", err, harness.logs.String())
 				}
 				if sender == "session" {
-					says := "No session held the role in the hour that Envoy kept the message."
+					says := hourExpiryExplained
 					if tc.forwarded {
 						says = "The message may have reached that session."
 					}
