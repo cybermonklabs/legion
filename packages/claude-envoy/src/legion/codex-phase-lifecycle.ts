@@ -27,7 +27,8 @@ import {
   readCodexRelayDelivery,
   readRecoverableCodexRelayDeliveries,
 } from "../codex/codex-cli"
-import { hookTakeState, retryHookTake } from "../codex/codex-inbox"
+import { hookTakeState, hookTakes, retryHookTake } from "../codex/codex-inbox"
+import { hasCodexHostRecords } from "../codex/codex-thread-id"
 import { writeAtomicStateFile } from "../session-state"
 import { recordTakenMessage } from "../taken-messages"
 import { clearUpdateAnswered, readUpdateAnsweredMark } from "../update-answered-marker"
@@ -331,7 +332,7 @@ export async function runCodexPhaseLifecycle(deps: {
   const ignoredUpdateMarks = new Set<string>()
   const returnHookTake = async (receipt: HookNews, waiting: boolean): Promise<void> => {
     if (receipt.reservation === null) {
-      if (!waiting) await retryHookTake(receipt.inbox, receipt.entry)
+      if (!waiting) retryHookTake(receipt.inbox, receipt.entry)
     } else if (waiting) {
       await releaseCodexHookTake(phaseSource, receipt.inbox, receipt.entry, receipt.reservation)
     } else {
@@ -361,13 +362,20 @@ export async function runCodexPhaseLifecycle(deps: {
           receipt.turnId !== hook.turnId ||
           receipt.outputDigest !== hook.digest
         ) {
-          if (receipt.turnId === options.endedTurn) await returnHookTake(receipt, false)
+          if (
+            receipt.turnId === options.endedTurn &&
+            (await hookTakes(receipt.inbox, receipt.entry)).length === 0
+          ) {
+            await returnHookTake(receipt, false)
+          }
           continue
         }
         if (!(await confirmCodexHookTake(phaseSource, receipt))) continue
       }
       if (receipt.updateMark !== null) ignoredUpdateMarks.add(receipt.updateMark)
-      await recordTakenMessage(pluginData, taken)
+      if (!hasCodexHostRecords(pluginData, claim.sessionID)) {
+        await recordTakenMessage(pluginData, taken)
+      }
       const target: CodexRelayNewsTarget =
         receipt.waitId === null && receipt.declaration !== null
           ? { kind: "declaration", sequence: receipt.declaration }

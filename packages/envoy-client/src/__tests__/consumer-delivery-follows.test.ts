@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  type ConsumerDelivery,
   type ConsumerDeliverySnapshot,
   ConsumerDeliverySnapshotSchema,
   type ConsumerFrame,
@@ -95,6 +96,9 @@ function answer(fields: Partial<DeliveryAnswer>): DeliveryAnswer {
 
 const seqs = (frames: readonly ConsumerFrame[]) => frames.map((frame) => frame.streamSeq);
 
+const owedSeqs = (delivery: ConsumerDelivery) =>
+  delivery.snapshot().drain?.owed.map(({ seq }) => seq);
+
 function reread(snapshot: ConsumerDeliverySnapshot | undefined): ConsumerDeliverySnapshot {
   return ConsumerDeliverySnapshotSchema.parse(JSON.parse(JSON.stringify(snapshot)));
 }
@@ -135,7 +139,7 @@ describe("adopted follows", () => {
 });
 
 describe("ended follows", () => {
-  test("an ended role follow drains its older frames before narrowing", () => {
+  test("an ended role follow brings its older frames, also where the next registration leaves it out", () => {
     const { delivery, handed, clock, answersTo } = setup();
     delivery.setFollowed([ROLE_TOPIC, OTHER_TOPIC]);
     delivery.receive(relay(5, ROLE_POST, END - MINUTE));
@@ -144,39 +148,37 @@ describe("ended follows", () => {
     delivery.endFollowsAt([ROLE_TOPIC], END);
     delivery.receive(relay(9, OTHER_POST, AFTER_END));
     handed.at(-1)?.done();
-    expect(delivery.endedFollowsDrained()).toEqual([]);
-
-    delivery.receive(relay(5, ROLE_POST, END - MINUTE, 2));
-    expect(seqs(handed)).toEqual([5, 9, 5]);
-    expect(delivery.endedFollowsDrained()).toEqual([]);
-    handed.at(-1)?.done();
-    expect(answersTo(5, 2)).toEqual(["done"]);
-    expect(delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
+    expect(owedSeqs(delivery)).toEqual([5]);
+    expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 4 });
 
     delivery.setFollowed([OTHER_TOPIC]);
-    expect(delivery.endedFollowsDrained()).toEqual([]);
-    expect(Object.keys(delivery.snapshot().follows)).toEqual([OTHER_TOPIC]);
+    delivery.receive(relay(5, ROLE_POST, END - MINUTE, 2));
+    expect(seqs(handed)).toEqual([5, 9, 5]);
+    handed.at(-1)?.done();
+    expect(answersTo(5, 2)).toEqual(["done"]);
+    expect(owedSeqs(delivery)).toEqual([]);
+    expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 9 });
+    expect(Object.keys(delivery.snapshot().follows)).toEqual([OTHER_TOPIC, ROLE_TOPIC]);
   });
 
-  test("a quiet topic waits for a frame beyond the end and clock allowance", () => {
-    const { delivery, handed, clock } = setup();
+  test("a quiet topic brings what it is owed and no later post, whatever other mail came since its end", () => {
+    const { delivery, handed, clock, answersTo } = setup();
     delivery.setFollowed([ROLE_TOPIC]);
     clock.now = END;
     delivery.endFollowsAt([ROLE_TOPIC], END);
-    delivery.receive(relay(1, ROLE_POST, END - MINUTE));
-    handed.at(-1)?.done();
     clock.now = END + 24 * 60 * MINUTE;
-    expect(delivery.endedFollowsDrained()).toEqual([]);
-
     delivery.receive(relay(2, AGENT, LAST_OWED));
     handed.at(-1)?.done();
-    expect(delivery.endedFollowsDrained()).toEqual([]);
-
     delivery.receive(relay(3, AGENT, AFTER_END));
-    expect(delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
+    handed.at(-1)?.done();
+    delivery.receive(relay(4, ROLE_POST, AFTER_END));
+    delivery.receive(relay(1, ROLE_POST, END - MINUTE, 2));
+
+    expect(answersTo(4)).toEqual(["done"]);
+    expect(seqs(handed)).toEqual([2, 3, 1]);
   });
 
-  test("every older frame must complete, in whatever order the retries return", () => {
+  test("every older frame stays owed until it completes, in whatever order the retries return", () => {
     const { delivery, handed, clock } = setup();
     delivery.setFollowed([ROLE_TOPIC]);
     delivery.receive(relay(5, ROLE_POST, END - 2 * MINUTE));
@@ -190,13 +192,14 @@ describe("ended follows", () => {
 
     delivery.receive(relay(6, ROLE_POST, END - MINUTE, 2));
     handed.at(-1)?.done();
-    expect(delivery.endedFollowsDrained()).toEqual([]);
+    expect(owedSeqs(delivery)).toEqual([5]);
     delivery.receive(relay(5, ROLE_POST, END - 2 * MINUTE, 2));
     handed.at(-1)?.done();
-    expect(delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
+    expect(owedSeqs(delivery)).toEqual([]);
+    expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 9 });
   });
 
-  test("a refused frame of another topic does not hold an ended topic", () => {
+  test("a refused frame of another topic is not owed to an ended topic", () => {
     const { delivery, handed, clock } = setup();
     delivery.setFollowed([ROLE_TOPIC, OTHER_TOPIC]);
     clock.now = END;
@@ -205,7 +208,8 @@ describe("ended follows", () => {
     handed.at(-1)?.nak("busy");
     delivery.receive(relay(9, AGENT, AFTER_END));
 
-    expect(delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
+    expect(owedSeqs(delivery)).toEqual([]);
+    expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 7 });
   });
 
   test("a post stored after the end is dropped, and one stored before it still arrives", () => {
@@ -220,9 +224,9 @@ describe("ended follows", () => {
     expect(answersTo(7)).toEqual(["done"]);
     expect(seqs(handed)).toEqual([5, 6]);
     handed[0]?.done();
-    expect(delivery.endedFollowsDrained()).toEqual([]);
+    expect(owedSeqs(delivery)).toEqual([6]);
     handed[1]?.done();
-    expect(delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
+    expect(owedSeqs(delivery)).toEqual([]);
   });
 
   test("a post stored after the end still arrives through another follow of its subject", () => {
@@ -248,10 +252,10 @@ describe("ended follows", () => {
 
     expect(seqs(handed)).toEqual([]);
     expect(answersTo(1)).toEqual(["done"]);
-    expect(delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
+    expect(delivery.snapshot().ended).toEqual({ [ROLE_TOPIC]: END });
   });
 
-  test("a refresh that leaves out an undrained topic does not lose its owed retry", () => {
+  test("a refresh that leaves out an ended topic does not lose its owed retry", () => {
     const { delivery, handed, clock } = setup();
     delivery.setFollowed([ROLE_TOPIC, OTHER_TOPIC]);
     delivery.receive(relay(5, ROLE_POST, END - MINUTE));
@@ -264,7 +268,7 @@ describe("ended follows", () => {
     expect(seqs(handed)).toEqual([5, 5]);
   });
 
-  test("following one ended topic again leaves the other ended topic draining", () => {
+  test("following one ended topic again leaves the other topic ended", () => {
     const { delivery, handed, clock, answersTo } = setup();
     delivery.setFollowed([ROLE_TOPIC, SHARED_TOPIC]);
     clock.now = END;
@@ -275,7 +279,7 @@ describe("ended follows", () => {
 
     expect(seqs(handed)).toEqual([1]);
     expect(answersTo(2)).toEqual(["done"]);
-    expect(delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
+    expect(delivery.snapshot().ended).toEqual({ [ROLE_TOPIC]: END });
   });
 
   test("a topic followed again stays followed from its first time after a restart", () => {
@@ -294,7 +298,56 @@ describe("ended follows", () => {
     restarted.delivery.receive(relay(3, ROLE_POST, END - MINUTE));
 
     expect(seqs(restarted.handed)).toEqual([2, 3]);
-    expect(restarted.delivery.endedFollowsDrained()).toEqual([]);
+    expect(restarted.delivery.snapshot().ended).toBeUndefined();
+  });
+});
+
+describe("an ended topic stays registered", () => {
+  test("a post stored before the end that the session never got still shows after later mail came first", () => {
+    const { delivery, handed, clock } = setup();
+    delivery.setFollowed([ROLE_TOPIC, OTHER_TOPIC]);
+    clock.now = END;
+    delivery.endFollowsAt([ROLE_TOPIC], END);
+    delivery.receive(relay(9, OTHER_POST, AFTER_END));
+    handed.at(-1)?.done();
+    delivery.setFollowed([OTHER_TOPIC]);
+
+    delivery.receive(relay(5, ROLE_POST, END - MINUTE, 2));
+    expect(seqs(handed)).toEqual([9, 5]);
+  });
+
+  test("a session that gets no other mail answers a post stored after the end without showing it", () => {
+    const { delivery, handed, clock, answersTo } = setup();
+    delivery.setFollowed([ROLE_TOPIC]);
+    clock.now = END;
+    delivery.endFollowsAt([ROLE_TOPIC], END);
+    clock.now = END + 24 * 60 * MINUTE;
+    delivery.receive(relay(5, ROLE_POST, clock.now));
+    delivery.setFollowed([]);
+
+    expect(seqs(handed)).toEqual([]);
+    expect(answersTo(5)).toEqual(["done"]);
+    expect(delivery.snapshot().ended).toEqual({ [ROLE_TOPIC]: END });
+    expect(Object.keys(delivery.snapshot().follows)).toEqual([ROLE_TOPIC]);
+  });
+
+  test("a restart while posts are owed shows them, and none that was stored after the end", () => {
+    const original = setup();
+    original.delivery.setFollowed([ROLE_TOPIC, OTHER_TOPIC]);
+    original.clock.now = END;
+    original.delivery.endFollowsAt([ROLE_TOPIC], END);
+    original.delivery.receive(relay(9, OTHER_POST, AFTER_END));
+    original.handed.at(-1)?.done();
+
+    const restarted = setup(END + MINUTE);
+    restarted.delivery.restore(reread(original.delivery.snapshot()));
+    restarted.delivery.setFollowed([OTHER_TOPIC]);
+    restarted.delivery.receive(relay(5, ROLE_POST, END - MINUTE, 2));
+    restarted.delivery.receive(relay(10, ROLE_POST, AFTER_END));
+
+    expect(seqs(restarted.handed)).toEqual([5]);
+    expect(restarted.answersTo(10)).toEqual(["done"]);
+    expect(restarted.delivery.snapshot().ended).toEqual({ [ROLE_TOPIC]: END });
   });
 });
 
@@ -315,12 +368,12 @@ describe("a drain across a restart", () => {
       if (later === "before") restarted.delivery.restore(reread(original.delivery.snapshot()));
       restarted.delivery.setFollowed([ROLE_TOPIC, OTHER_TOPIC]);
 
-      expect(restarted.delivery.endedFollowsDrained()).toEqual([]);
+      expect(owedSeqs(restarted.delivery)).toEqual([5]);
       expect(restarted.delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 4 });
       restarted.delivery.receive(relay(5, ROLE_POST, END - MINUTE, 2));
-      expect(restarted.delivery.endedFollowsDrained()).toEqual([]);
+      expect(seqs(restarted.handed).at(-1)).toBe(5);
       restarted.handed.at(-1)?.done();
-      expect(restarted.delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
+      expect(owedSeqs(restarted.delivery)).toEqual([]);
     });
   }
 
@@ -334,10 +387,10 @@ describe("a drain across a restart", () => {
     const restarted = setup(END + MINUTE);
     restarted.delivery.restore(reread(original.saves.at(-1)));
     restarted.delivery.receive(relay(9, AGENT, AFTER_END));
-    expect(restarted.delivery.endedFollowsDrained()).toEqual([]);
+    expect(owedSeqs(restarted.delivery)).toEqual([5]);
     restarted.delivery.receive(relay(5, ROLE_POST, END - MINUTE, 2));
     restarted.handed.at(-1)?.done();
-    expect(restarted.delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
+    expect(owedSeqs(restarted.delivery)).toEqual([]);
   });
 
   test("a bad stored time is refused and leaves the session's follows as they were", () => {
@@ -371,9 +424,9 @@ describe("what the listener's answer settles in a drain", () => {
 
     delivery.answered(answer({ consumer_start: 6 }));
     expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 5 });
-    expect(delivery.endedFollowsDrained()).toEqual([]);
+    expect(owedSeqs(delivery)).toEqual([6]);
     delivery.answered(answer({ consumer_start: 7 }));
-    expect(delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
+    expect(owedSeqs(delivery)).toEqual([]);
     expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 9 });
   });
 
@@ -387,10 +440,10 @@ describe("what the listener's answer settles in a drain", () => {
     handed.at(-1)?.done();
     delivery.answered(answer({ consumer_start: 10 }));
 
-    expect(delivery.endedFollowsDrained()).toEqual([]);
+    expect(owedSeqs(delivery)).toEqual([5]);
     expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 4 });
     handed[0]?.done();
-    expect(delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
+    expect(owedSeqs(delivery)).toEqual([]);
   });
 
   test("a gap that names a refused frame does not settle it", () => {
@@ -404,12 +457,12 @@ describe("what the listener's answer settles in a drain", () => {
     handed.at(-1)?.done();
     delivery.answered(answer({ gap: true, gap_key: { stream_id: STREAM, sequence: 5 } }));
 
-    expect(delivery.endedFollowsDrained()).toEqual([]);
+    expect(owedSeqs(delivery)).toEqual([5]);
     expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 4 });
   });
 
-  test("stream recreation discards old debts but requires new-stream time evidence", () => {
-    const { delivery, handed, clock } = setup();
+  test("a recreated stream discards the old debts and keeps the end", () => {
+    const { delivery, handed, clock, answersTo } = setup();
     delivery.setFollowed([ROLE_TOPIC]);
     delivery.receive(relay(5, ROLE_POST, END - MINUTE));
     handed.at(-1)?.nak("busy");
@@ -419,11 +472,10 @@ describe("what the listener's answer settles in a drain", () => {
     handed.at(-1)?.done();
     delivery.answered(answer({ stream_id: "stream-new", gap: true, consumer_start: 1 }));
 
-    expect(delivery.endedFollowsDrained()).toEqual([]);
-    delivery.receive(relay(1, AGENT, LAST_OWED, 1, "stream-new"));
-    handed.at(-1)?.done();
-    expect(delivery.endedFollowsDrained()).toEqual([]);
-    delivery.receive(relay(2, AGENT, AFTER_END, 1, "stream-new"));
-    expect(delivery.endedFollowsDrained()).toEqual([ROLE_TOPIC]);
+    expect(owedSeqs(delivery)).toEqual([]);
+    delivery.receive(relay(1, ROLE_POST, AFTER_END, 1, "stream-new"));
+    delivery.receive(relay(2, ROLE_POST, LAST_OWED, 1, "stream-new"));
+    expect(answersTo(1)).toEqual(["done"]);
+    expect(seqs(handed)).toEqual([5, 9, 2]);
   });
 });

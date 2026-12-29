@@ -134,7 +134,6 @@ export const ConsumerDeliverySnapshotSchema = z.object({
   ended: z.record(z.string(), z.number()).optional(),
   drain: z
     .object({
-      passed: z.number().optional(),
       owed: z.array(
         z.object({
           seq: z.number().int().positive(),
@@ -160,7 +159,6 @@ export interface ConsumerDelivery {
   adoptFollows(topics: Iterable<string>): void;
   endFollowsAt(topics: Iterable<string>, atMs: number): void;
   resumeFollows(topics: Iterable<string>): void;
-  endedFollowsDrained(): readonly string[];
   unfollow(topics: Iterable<string>): void;
   persist(): void;
   resumePoint(): ResumePoint | undefined;
@@ -239,7 +237,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let currentEpoch: ConsumerEpoch = { id: receiver + crypto.randomUUID(), startedAt: now() };
   let follows = new Map<string, number>();
   const ended = new Map<string, number>();
-  let passed: number | undefined;
   let streamID: string | undefined;
   let held = new Map<number, HeldFrame>();
   let written: number | undefined;
@@ -336,7 +333,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     if (streamID === id) return;
     streamID = id;
     held = new Map();
-    passed = undefined;
     written = undefined;
     gapFloor = undefined;
     troubled.clear();
@@ -358,12 +354,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
   const reachedThrough = (topics: Iterable<string>, frame: HeldFrame): boolean =>
     isFollowedMail(spansOf(topics), frame, subscribedPatterns);
-
-  const drained = (topic: string, at: number): boolean => {
-    if (passed === undefined || passed <= at + FOLLOW_CLOCK_ALLOWANCE_MS) return false;
-    for (const frame of held.values()) if (reachedThrough([topic], frame)) return false;
-    return true;
-  };
 
   const settle = (entry: Entry, body: "done" | "nak", refusal?: RefusalClass) => {
     if (entry.settled) return;
@@ -568,7 +558,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       }
       switchStream(frame.streamID);
     }
-    passed = Math.max(passed ?? Number.NEGATIVE_INFINITY, frame.storedAtMs);
 
     const key = `${frame.streamID}:${frame.streamSeq}`;
     const first = entries.get(key);
@@ -612,7 +601,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       send(frame.reply, "done");
       held.delete(frame.streamSeq);
       written = Math.max(written ?? 0, frame.streamSeq);
-      if (ended.size > 0) safely("follow drain save", () => persist());
       return;
     }
 
@@ -668,9 +656,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       ...(resume === undefined ? {} : { resume }),
       follows: Object.fromEntries(follows),
       ...(ended.size === 0 ? {} : { ended: Object.fromEntries(ended) }),
-      ...(resume === undefined || ended.size === 0
-        ? {}
-        : { drain: { ...(passed === undefined ? {} : { passed }), owed } }),
+      ...(resume === undefined || ended.size === 0 ? {} : { drain: { owed } }),
     };
   };
 
@@ -752,11 +738,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         if (ownsSubject(topic)) continue;
         next.set(topic, follows.get(topic) ?? at);
       }
-      for (const [topic, until] of ended) {
-        if (next.has(topic)) continue;
+      for (const topic of ended.keys()) {
         const since = follows.get(topic);
-        if (since !== undefined && !drained(topic, until)) next.set(topic, since);
-        else ended.delete(topic);
+        if (since !== undefined && !next.has(topic)) next.set(topic, since);
       }
       follows = next;
       persist();
@@ -776,9 +760,6 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     resumeFollows(topics) {
       for (const topic of topics) ended.delete(topic);
       persist();
-    },
-    endedFollowsDrained() {
-      return [...ended].filter(([topic, at]) => drained(topic, at)).map(([topic]) => topic);
     },
     unfollow(topics) {
       for (const topic of topics) {
@@ -807,9 +788,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       }
       streamID = restored.resume?.stream_id;
       held = new Map();
-      passed = undefined;
       if (streamID !== undefined) {
-        passed = restored.drain?.passed;
         for (const [seq, frame] of owed) {
           if (reachedThrough(ended.keys(), frame)) held.set(seq, frame);
         }

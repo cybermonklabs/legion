@@ -1,10 +1,21 @@
 import { messageFor } from "@legion/envoy-client/errors"
 import {
+  type HandledIdentity,
+  heldAs,
+  repeats,
+  STILL_HELD,
+} from "@legion/envoy-client/host/identity"
+import { StartupDeferral } from "../startup-deferral"
+import {
   type CodexInboxItem,
   fitStatusLine,
+  forgetHookTakes,
+  type HookTake,
   hookTakeState,
+  hookTakes,
   inboxItemName,
   putInbox,
+  retryHookTake,
   takeInbox,
   takenBy,
   withdrawWaiting,
@@ -15,9 +26,32 @@ export interface CodexInboxHandoff {
   readonly entry: string
 }
 
+export interface HookHeldItem extends CodexInboxHandoff {
+  readonly thread: string
+  readonly item: CodexInboxItem
+  readonly isSame: boolean
+}
+
 interface ManagedHandoff extends CodexInboxHandoff {
   readonly item: CodexInboxItem
   readonly stage: boolean
+}
+
+export function isKeptHandoffOf(kept: CodexInboxItem, card: HandledIdentity): boolean {
+  const { eventId, dispatchMessageId: id, dispatchAttempt: attempt } = kept
+  const person =
+    card.person === undefined || id === undefined || attempt === undefined
+      ? undefined
+      : { ...card.person, id, attempt, edited_at: undefined }
+  const named: HandledIdentity = {
+    sessionId: card.sessionId,
+    source: "dispatch",
+    ...(eventId === undefined ? {} : { eventId }),
+    ...(person === undefined ? {} : { person }),
+  }
+  return [named, kept.identity ?? named].some((identity) =>
+    repeats(heldAs(identity, STILL_HELD), card, Infinity),
+  )
 }
 
 export interface CodexDeliveryOptions {
@@ -33,14 +67,11 @@ export interface CodexDeliveryOptions {
       ) => Promise<ManagedHandoff | undefined>)
     | undefined
   readonly resumeManagedHandoff?:
-    | ((
-        inbox: string,
-        messageId: string,
-        eventId: string | undefined,
-      ) => Promise<ManagedHandoff | undefined>)
+    | ((inbox: string, card: HandledIdentity) => Promise<ManagedHandoff | undefined>)
     | undefined
   readonly keepManagedHandoff?: ((handoff: CodexInboxHandoff) => Promise<boolean>) | undefined
   readonly managedHandoffTaken?: ((handoff: CodexInboxHandoff) => Promise<boolean>) | undefined
+  readonly returnManagedHandoff?: ((handoff: CodexInboxHandoff) => Promise<void>) | undefined
   readonly recoverManagedHandoffs?:
     | ((
         inbox: string,
@@ -52,6 +83,19 @@ export interface CodexDeliveryOptions {
     deliveryKey?: string,
     handoff?: CodexInboxHandoff,
   ) => Promise<void>
+  readonly isWithCodex?: (
+    sessionId: string,
+    item: CodexInboxItem,
+    waits: () => void,
+  ) => Promise<boolean>
+  readonly heldByHook?: (item: CodexInboxItem) => Promise<HookHeldItem | undefined>
+  readonly hookTaken?:
+    | ((
+        thread: string,
+        item: CodexInboxItem,
+        takes: readonly HookTake[],
+      ) => Promise<"shown" | "waiting" | "lost">)
+    | undefined
   readonly warn: (text: string) => void
   readonly pollMs?: number
 }
@@ -60,6 +104,7 @@ export interface CodexDelivery {
   deliver(item: CodexInboxItem, deliveryKey?: string): Promise<void>
   turnStarted(): void
   turnEnded(): Promise<void>
+  turnForgotten(): void
   sessionEnded(): void
   sessionResumed(): Promise<void>
   rebind(ended?: boolean): Promise<void>
@@ -71,6 +116,8 @@ const WAITING_POLL_MS = 250
 
 interface Waiter {
   readonly directory: string
+  readonly thread: string
+  readonly item: CodexInboxItem
   readonly confirmHookTake: (() => Promise<boolean>) | undefined
   readonly managed: boolean
   readonly landed: Promise<boolean>
@@ -86,6 +133,9 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   let ended = false
   const waiting = new Map<string, Waiter>()
   let sweeping: Promise<void> = Promise.resolve()
+  let handing: Promise<void> = Promise.resolve()
+  let placing: Promise<void> = Promise.resolve()
+  const halted = Promise.withResolvers<void>()
 
   const sweepOnce = async (): Promise<void> => {
     const directories = new Set([options.inboxDirectory(options.sessionId())])
@@ -108,9 +158,8 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       }
     }
   }
-  const sweep = (): Promise<void> => {
-    if (stopped) return sweeping
-    sweeping = sweeping
+  const handOver = (): Promise<void> => {
+    handing = handing
       .then(async () => {
         if (stopped) return
         await check().catch((error: unknown) => options.warn(messageFor(error)))
@@ -120,6 +169,10 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       .catch((error: unknown) => {
         options.warn(`the Codex inbox could not be swept, and will be again: ${messageFor(error)}`)
       })
+    return handing
+  }
+  const sweep = (): Promise<void> => {
+    if (!stopped) sweeping = sweeping.then(handOver)
     return sweeping
   }
 
@@ -132,16 +185,28 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     }
   }
 
+  const isSameTake = (left: readonly HookTake[], right: readonly HookTake[]): boolean =>
+    left.length === right.length && left.every(({ id }) => right.some((take) => take.id === id))
+
   const check = async (): Promise<void> => {
     for (const [name, waiter] of [...waiting]) {
-      const taken = waiter.managed
-        ? waiter.confirmHookTake !== undefined && (await hookTakeConfirmed(waiter.confirmHookTake))
-        : (await takenBy(waiter.directory, name)) === "hook" &&
-          (waiter.confirmHookTake === undefined ||
-            (await hookTakeConfirmed(waiter.confirmHookTake)))
+      const { confirmHookTake, directory, item, managed, thread } = waiter
+      const isConfirmed = async (): Promise<boolean> =>
+        confirmHookTake !== undefined && (await hookTakeConfirmed(confirmHookTake))
+      let taken = managed && (await isConfirmed())
+      if (!taken && (await takenBy(directory, name)) === "hook") {
+        const takes = await hookTakes(directory, name)
+        const state = (await options.hookTaken?.(thread, item, takes)) ?? "shown"
+        if (state === "lost" && isSameTake(takes, await hookTakes(directory, name))) {
+          if (managed) await options.returnManagedHandoff?.({ inbox: directory, entry: name })
+          else retryHookTake(directory, name)
+        }
+        if (state !== "shown") continue
+        taken = !managed && (confirmHookTake === undefined || (await isConfirmed()))
+      }
       if (!taken) continue
-      if (!waiting.delete(name)) continue
-      waiter.resolve()
+      await forgetHookTakes(directory, name)
+      if (waiting.delete(name)) waiter.resolve()
     }
   }
   let polled = false
@@ -163,90 +228,145 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     }
   }
 
+  const place = async (
+    item: CodexInboxItem,
+    deliveryKey: string | undefined,
+    earlier: Promise<void>,
+    placed: () => void,
+  ): Promise<void> => {
+    const swept = sweeping
+    const ready = Promise.race([earlier, halted.promise])
+      .then(() => swept)
+      .then(() => options.synchronize?.())
+    sweeping = ready.then(
+      () => undefined,
+      () => undefined,
+    )
+    const bindingCurrent = await ready
+    requireOpen()
+    if (bindingCurrent !== undefined && !bindingCurrent()) {
+      throw new Error(
+        "the Codex session changed while its transcript was being read; the message is sent again",
+      )
+    }
+    const sessionId = options.sessionId()
+    const requireSession = (): void => {
+      requireOpen()
+      if (options.sessionId() !== sessionId) {
+        throw new Error("the Codex session changed while a message waited in its queue")
+      }
+    }
+    const directory = options.inboxDirectory(sessionId)
+    if (item.status === true) {
+      await putInbox(directory, { ...item, content: fitStatusLine(item.content) })
+      return
+    }
+    const dispatchMessageId = item.dispatchMessageId
+    const plain =
+      dispatchMessageId !== undefined &&
+      item.take?.sessionId === sessionId &&
+      item.take.messageId === dispatchMessageId
+    const card = item.cardIdentity?.sessionId === sessionId ? item.cardIdentity : undefined
+    const proposed = { inbox: directory, entry: inboxItemName() }
+    const managed =
+      plain && deliveryKey === undefined
+        ? await options.prepareManagedHandoff?.(proposed, { ...item, dispatchMessageId })
+        : card === undefined
+          ? undefined
+          : await options.resumeManagedHandoff?.(directory, card)
+    const isWithCodex =
+      managed === undefined &&
+      deliveryKey === undefined &&
+      (await options.isWithCodex?.(sessionId, item, () => {
+        requireSession()
+        placed()
+      })) === true
+    if (isWithCodex) return
+    const held =
+      managed === undefined && deliveryKey === undefined
+        ? await options.heldByHook?.(item)
+        : undefined
+    const kept = managed ?? held
+    const requireAnswer = (): void => {
+      if (held?.isSame === false) {
+        throw new StartupDeferral("another copy of this message was with a hook of Codex")
+      }
+    }
+    requireSession()
+    if (kept === undefined && !running) await handOver()
+    requireOpen()
+    if (bindingCurrent !== undefined && !bindingCurrent()) {
+      throw new Error("the Codex session changed while preparing its handoff")
+    }
+    if (kept === undefined && (!running || deliveryKey !== undefined)) {
+      await options.queue(item, deliveryKey)
+      return
+    }
+    const { inbox, entry: name } = kept ?? proposed
+    const alreadyWaiting = waiting.get(name)
+    if (alreadyWaiting !== undefined) {
+      placed()
+      await alreadyWaiting.done
+      return requireAnswer()
+    }
+    const managedHookTaken = options.managedHookTaken
+    const managedTaken = options.managedHandoffTaken
+    const confirmHookTake =
+      managed !== undefined && managedTaken !== undefined
+        ? () => managedTaken(managed)
+        : plain && managedHookTaken !== undefined
+          ? () => managedHookTaken(sessionId, inbox, name)
+          : undefined
+    const written = Promise.withResolvers<void>()
+    written.promise.catch(() => undefined)
+    const landed = Promise.withResolvers<boolean>()
+    waiting.set(name, {
+      directory: inbox,
+      thread: held?.thread ?? sessionId,
+      item: held?.item ?? item,
+      done: written.promise,
+      managed: managed !== undefined,
+      confirmHookTake,
+      landed: landed.promise,
+      resolve: written.resolve,
+      reject: written.reject,
+    })
+    try {
+      if (
+        kept === undefined ||
+        (managed?.stage === true && (await hookTakeState(inbox, name)) === undefined)
+      ) {
+        await putInbox(inbox, managed?.item ?? item, name)
+      }
+      landed.resolve(true)
+      placed()
+    } catch (error) {
+      landed.resolve(false)
+      waiting.delete(name)
+      throw error
+    }
+    if (!running && !ended) void sweep()
+    await written.promise
+    requireAnswer()
+  }
+
   return {
     async deliver(item, deliveryKey) {
       requireOpen()
-      const ready = sweeping.then(() => options.synchronize?.())
-      sweeping = ready.then(
-        () => undefined,
-        () => undefined,
-      )
-      const bindingCurrent = await ready
-      requireOpen()
-      if (bindingCurrent !== undefined && !bindingCurrent()) {
-        throw new Error(
-          "the Codex session changed while its transcript was being read; the message is sent again",
-        )
-      }
-      const sessionId = options.sessionId()
-      const directory = options.inboxDirectory(sessionId)
-      if (item.status === true) {
-        await putInbox(directory, { ...item, content: fitStatusLine(item.content) })
-        return
-      }
-      const dispatchMessageId = item.dispatchMessageId
-      const take = item.take?.sessionId === sessionId ? item.take : undefined
-      const plain = dispatchMessageId !== undefined && take?.messageId === dispatchMessageId
-      // Text rendering can omit the card's transcript ID while retaining the verified take.
-      const cardMessageId =
-        item.cardDispatchMessageId ??
-        (dispatchMessageId === undefined ? take?.messageId : undefined)
-      const proposed = { inbox: directory, entry: inboxItemName() }
-      const managed =
-        plain && deliveryKey === undefined
-          ? await options.prepareManagedHandoff?.(proposed, { ...item, dispatchMessageId })
-          : cardMessageId !== undefined && take?.messageId === cardMessageId
-            ? await options.resumeManagedHandoff?.(directory, cardMessageId, item.eventId)
-            : undefined
-      if (managed === undefined && (!running || deliveryKey !== undefined)) {
-        await options.queue(item, deliveryKey)
-        return
-      }
-      requireOpen()
-      if (bindingCurrent !== undefined && !bindingCurrent()) {
-        throw new Error("the Codex session changed while preparing its handoff")
-      }
-      const name = (managed ?? proposed).entry
-      const alreadyWaiting = waiting.get(name)
-      if (alreadyWaiting !== undefined) return alreadyWaiting.done
-      const managedHookTaken = options.managedHookTaken
-      const managedTaken = options.managedHandoffTaken
-      const confirmHookTake =
-        managed !== undefined && managedTaken !== undefined
-          ? () => managedTaken(managed)
-          : plain && managedHookTaken !== undefined
-            ? () => managedHookTaken(sessionId, directory, name)
-            : undefined
-      const written = Promise.withResolvers<void>()
-      written.promise.catch(() => undefined)
-      const landed = Promise.withResolvers<boolean>()
-      waiting.set(name, {
-        directory,
-        done: written.promise,
-        managed: managed !== undefined,
-        confirmHookTake,
-        landed: landed.promise,
-        resolve: written.resolve,
-        reject: written.reject,
-      })
+      const placed = Promise.withResolvers<void>()
+      const earlier = placing
+      placing = placed.promise
       try {
-        if (
-          managed === undefined ||
-          (managed.stage && (await hookTakeState(directory, name)) === undefined)
-        ) {
-          await putInbox(directory, managed?.item ?? item, name)
-        }
-        landed.resolve(true)
-      } catch (error) {
-        landed.resolve(false)
-        waiting.delete(name)
-        throw error
+        await place(item, deliveryKey, earlier, placed.resolve)
+      } finally {
+        placed.resolve()
       }
-      if (!running && !ended) void sweep()
-      await written.promise
     },
     turnStarted() {
       running = true
+    },
+    turnForgotten() {
+      running = false
     },
     turnEnded() {
       running = false
@@ -268,8 +388,10 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     turnRunning: () => running,
     stop() {
       stopped = true
+      halted.resolve()
       clearInterval(timer)
       return sweeping
+        .then(() => handing)
         .then(() => {
           const left = [...waiting]
           waiting.clear()

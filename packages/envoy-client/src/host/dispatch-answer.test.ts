@@ -12,6 +12,7 @@ import {
   DispatchServiceError,
   DispatchUnreachableError,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
 } from "../dispatch-http";
 import { type AnswerNotice, sendDispatchAnswer } from "./dispatch-answer";
 
@@ -40,7 +41,8 @@ afterEach(() => void jest.useRealTimers());
 function send(
   answers: (attempt: number) => Error | undefined,
   tell: (notice: AnswerNotice) => Promise<void> = turn,
-  delivery = DELIVERY
+  delivery = DELIVERY,
+  mayBeStored = false
 ) {
   const stop = new AbortController();
   const tries: number[] = [];
@@ -58,6 +60,7 @@ function send(
       await tell(notice);
       steps.push(notice.text);
     },
+    mayBeStored,
   }).then(
     (value) => {
       steps.push("ended");
@@ -80,6 +83,13 @@ const waitsOf = (tries: readonly number[]) =>
   tries.slice(1).map((at, index) => (at - (tries[index] ?? 0)) / 1_000);
 
 describe("sendDispatchAnswer", () => {
+  test("a refusal of an answer that an earlier process sent says that Dispatch may have stored it", async () => {
+    const { end, steps } = send(() => NOT_ALLOWED, turn, DELIVERY, true);
+
+    expect(await end).toEqual({ kind: "refused", error: NOT_ALLOWED });
+    expect(steps).toEqual([expect.stringContaining("may have stored your answer"), "ended"]);
+  });
+
   test("a refusal for good is told before the caller hears of it", async () => {
     const { end, steps, tries } = send(() => NOT_ALLOWED);
 
@@ -104,7 +114,7 @@ describe("sendDispatchAnswer", () => {
     [
       "a connection that broke after the send",
       "may have stored",
-      new DispatchUnreachableError("socket closed", false, "ECONNRESET"),
+      new DispatchWriteUnsettledError(new Error("socket closed"), 1, undefined),
     ],
     [
       "a connection that never stood",
@@ -344,11 +354,16 @@ describe("sendDispatchAnswer", () => {
   });
 
   test.each([
-    ["refused", () => NOT_ALLOWED, { kind: "answer-lost", beforeRecord: true }],
-    ["waits", () => NOT_SIGNED_IN, { kind: "answer-waits", beforeRecord: false }],
+    ["refused", () => NOT_ALLOWED, "did not store", { kind: "answer-lost", beforeRecord: true }],
+    [
+      "waits",
+      () => NOT_SIGNED_IN,
+      "has not confirmed",
+      { kind: "answer-waits", beforeRecord: false },
+    ],
   ] as const)(
     "the notice of an answer that %s names its attempt and recipient, and says whether a record follows",
-    async (_, answers, { kind, beforeRecord }) => {
+    async (_, answers, said, { kind, beforeRecord }) => {
       const told: AnswerNotice[] = [];
       const tell = async (notice: AnswerNotice) => void told.push(notice);
 
@@ -358,7 +373,7 @@ describe("sendDispatchAnswer", () => {
         stop.abort(new Error("the session ended"));
       }
 
-      const text = expect.stringContaining(ANSWER);
+      const text = expect.stringMatching(new RegExp(`${said} your answer[^]*${ANSWER}`));
       expect(told).toEqual([
         { id: `${kind}:comment ${POST}:session:ses_reader:1`, text, beforeRecord },
         { id: `${kind}:comment ${POST}:role:implementer:1`, text, beforeRecord },

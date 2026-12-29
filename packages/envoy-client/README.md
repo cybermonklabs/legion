@@ -219,12 +219,12 @@ followed (`setFollowed`) are answered `done` and never handed over. A frame deli
 before, or stored before the current epoch began, is `late`, and a host runs no side turn for it.
 `beginEpoch` starts a new epoch for each new NATS connection. `resumePoint` is the stream id and
 the sequence below which the session holds nothing unwritten; `snapshot` and `restore` carry it,
-the follow times, any ended role-topic times (`ended`) and their pending drain state (`drain`)
-across a restart. `adoptFollows` adds listener-only topics with follow time 0 while keeping known
-times; `endFollowsAt` stops later posts on a topic while keeping older owed frames alive until a
-frame stored past the end arrives and every owed frame settles (`endedFollowsDrained`);
-`resumeFollows` cancels an end for an actual follow while keeping the first follow time;
-`setFollowed` neither cancels an end nor drops an undrained topic. The `persist` option receives
+the follow times, the time each ended follow ended (`ended`) and the frames such a follow is owed
+(`drain`) across a restart. `adoptFollows` adds listener-only topics with follow time 0 while keeping
+known times; `endFollowsAt` stops later posts on a topic, while a post stored before the end still
+arrives, however late it comes; `resumeFollows` cancels an end for an actual follow while keeping the
+first follow time; `setFollowed` neither cancels an end nor drops an ended topic, and only `unfollow`
+drops one. The `persist` option receives
 changed snapshots and a notification after a durable gap confirmation becomes ready, even if that
 snapshot is unchanged.
 A session with no resume point of its own has its first consumer created at the first message
@@ -276,8 +276,8 @@ check on a client's own compiled list is `pi-envoy`'s refusal of a deployment ro
 
 ## Durable host records
 
-No plugin keeps these records yet. Each still answers a repeated frame from the delivery ledger of
-the next section.
+The Codex plugin keeps these records. The Oh My Pi and Claude Code plugins do not yet: each still
+answers a repeated frame from the delivery ledger of the next section.
 
 `@legion/envoy-client/host/records` defines the append-only record format and its indexed
 projection. `host/identity` owns repeat matching, `host/card-correlation` puts a message's names on
@@ -305,6 +305,15 @@ meanwhile, so it holds up no other message. A read, lookup, append or confirmati
 handling pending rather than throwing into the relay's three-failure path. The relay continues
 progress while it waits.
 
+A command starts through `begin(text)`, which `effect` gets, or through `withStart`'s `reserve`. It
+reads the records again, saves the start, and rejects with a `StartRefusedError` where a copy of the
+message has started or a Stop took this one back (`isTakenBack`). `takeBack(work)` is what a host's
+Stop asks for each message: `true` means that no start was saved, and that none is from then on.
+
+`recordsOutage({show, stopping})` is the one line that a host shows its agent while the records do
+not answer: after more than a minute, only where a message waits or a start cannot open the
+records, once for each outage, and once more when they answer again.
+
 Adapters return `found`, `absent` or `unavailable` when reading records and looking up a
 conversation row. Only a complete successful search proves absence. An initialized missing
 file, corruption or unsupported required record is unavailable, not a fresh store.
@@ -316,7 +325,7 @@ removes its row from the conversation.
 The projection retains records for the conversation's lifetime without count eviction.
 `repeats` in `host/identity` decides whether a copy is a repeat, from the names that `namesOf` gives.
 Source-bound event ids identify copies across delivery routes. A session publication also
-matches its sender and exact words. A person's exact attempt includes resource id, recipient,
+matches its sender and exact words, of which a record holds the SHA-256 alone. A person's exact attempt includes resource id, recipient,
 attempt and text version; older text does not reappear after a newer version was handled, except
 after a crash between the newer text's line and its record: a line cannot say which text is older. The mode is
 no part of it, since Dispatch can send one attempt again in another mode. It counts only where the
@@ -324,8 +333,8 @@ attempt was passed over: nobody saw it and it started nothing, so a copy in anot
 An identity of a comment says `direct` where the comment is a direct post, which a host handles as
 a message, and not a mention.
 A different attempt with the same eligible key is suppressed for 72 hours after a shown effect
-or answered side question. A durably started or answered command never launches again, and no
-other text of its attempt launches either.
+or answered side question, unless its words were corrected since. A durably started or answered command never launches again, and no
+other copy of its message does, whatever its words, mode, attempt or recipient.
 Refused, withdrawn, failed and passed-over deliveries record no shown effect. A `withdrawn` one says
 `knownToDispatch` where Dispatch itself told of the withdrawal, so no later start asks about it.
 

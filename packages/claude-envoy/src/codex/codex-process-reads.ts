@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process"
-import { processReads, procStarted } from "../session-identity"
+import { readFileSync } from "node:fs"
+import { processExists, processReads, procStarted, procStat } from "../session-identity"
 
 const PS_ENV = { LC_ALL: "C", PATH: process.env["PATH"] ?? "/usr/bin:/bin", TZ: "UTC" } as const
 
@@ -135,4 +136,43 @@ export function processStarted(
 
 export async function processStartedLater(pid: number): Promise<string | undefined> {
   return procStarted(pid) ?? psStarted(await psLater("lstart", pid), () => {})
+}
+
+export interface ProcessIdentity {
+  readonly pid: number
+  readonly started: string
+}
+
+export function processIdentity(pid: number): ProcessIdentity {
+  let failure = "no start was read"
+  const started = processStarted(pid, PS_TIMEOUT_MS, (why) => {
+    failure = why
+  })
+  if (started === undefined) throw new Error(`process ${pid} cannot be named: ${failure}`)
+  return { pid, started }
+}
+
+export async function hasProcessEnded({ pid, started }: ProcessIdentity): Promise<boolean> {
+  if (!processExists(pid)) return true
+  let state = procStat(pid)?.[0]
+  if (state === undefined) {
+    const read = await psLater("stat", pid)
+    if ("stdout" in read) state = read.stdout
+  }
+  if (state !== undefined && /^[XZ]/.test(state)) return true
+  const now = await processStartedLater(pid)
+  return now !== undefined && now !== started
+}
+
+const CLOCK_TICKS_PER_SECOND = 100
+
+export async function processStartTime(pid: number): Promise<number | undefined> {
+  const ticks = procStarted(pid)
+  if (ticks !== undefined) {
+    const uptime = Number(readFileSync(`${processReads.proc}/uptime`, "utf8").split(" ")[0])
+    return Date.now() - (uptime - Number(ticks) / CLOCK_TICKS_PER_SECOND) * 1_000
+  }
+  const read = await psLater("lstart", pid)
+  const time = "stdout" in read ? Date.parse(`${read.stdout} UTC`) : Number.NaN
+  return Number.isFinite(time) ? time : undefined
 }

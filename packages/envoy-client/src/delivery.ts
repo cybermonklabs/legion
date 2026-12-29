@@ -144,6 +144,7 @@ export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcom
   readonly body?: string;
   readonly error?: string;
   readonly followUp?: boolean;
+  readonly key?: string;
 };
 
 export async function postDeliveryReply(
@@ -154,7 +155,7 @@ export async function postDeliveryReply(
   userAgent?: string,
   options: DispatchClientOptions = {}
 ): Promise<void> {
-  const { followUp, ...reply } = result;
+  const { followUp, key, ...reply } = result;
   const client = new DispatchClient(config.url, config.credential, fetch, {
     deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS,
     userAgent,
@@ -171,6 +172,7 @@ export async function postDeliveryReply(
     },
     {
       ...(followUp === undefined ? {} : { followUp }),
+      ...(key === undefined ? {} : { key }),
       ...(delivery.direct === true ? { direct: true } : {}),
     }
   );

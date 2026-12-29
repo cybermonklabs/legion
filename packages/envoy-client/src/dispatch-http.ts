@@ -183,7 +183,7 @@ import {
 } from "@legion/contracts/http-status";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import { z, type ZodType } from "zod";
+import { type ZodType, z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
@@ -2386,7 +2386,7 @@ export class DispatchClient {
     resource: "message" | "comment",
     id: string,
     input: Readonly<Record<string, unknown>>,
-    options: { readonly followUp?: boolean; readonly direct?: boolean } = {}
+    options: { readonly followUp?: boolean; readonly direct?: boolean; readonly key?: string } = {}
   ): Promise<void> {
     const route =
       resource === "message"
@@ -2395,6 +2395,7 @@ export class DispatchClient {
           ? ["comments", id, "direct-replies"]
           : ["comments", id, "reply"];
     await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
+      key: options.key,
       query: options.followUp === true ? { follow_up: "true" } : undefined,
     });
   }
@@ -2961,9 +2962,17 @@ export class DispatchClient {
     try {
       answer =
         "requestKey" in request
-          ? await this.#json("PUT", path, input, undefined, signal, {}, {
-              [IDEMPOTENCY_KEY_HEADER]: request.requestKey,
-            })
+          ? await this.#json(
+              "PUT",
+              path,
+              input,
+              undefined,
+              signal,
+              {},
+              {
+                [IDEMPOTENCY_KEY_HEADER]: request.requestKey,
+              }
+            )
           : await this.#json(
               "GET",
               [...path, request.receiptId.toLowerCase()],
