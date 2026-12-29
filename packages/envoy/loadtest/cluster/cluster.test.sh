@@ -436,7 +436,8 @@ flags_name_dir() {
 # subcommand, as an older build does. Its probe lists DISPATCH_FINAL_METRICS_LOG among its
 # settings unless the image holds one of FAKE_NO_FINAL_METRICS_IMAGE's space-separated words, as
 # legion-envoy-v44.1.0 does not list it. A migrate Job has no end for its first
-# FAKE_MIGRATE_POLLS polls (default 0), then fails where FAKE_MIGRATE_FAIL is set, its pod's
+# FAKE_MIGRATE_POLLS polls (default 0), then fails where FAKE_MIGRATE_FAIL is set (of the Jobs
+# FAKE_MIGRATE_FAIL_JOBS names alone, for the reason FAKE_MIGRATE_FAIL_REASON), its pod's
 # termination message that text, or where its env sets DISPATCH_FINAL_METRICS_LOG and its image's
 # probe does not list it, with `DISPATCH_FINAL_METRICS_LOG: unknown` as an older build's migrate
 # step stops on it, and completes otherwise. Each Job started at 2026-12-20T09:00:00Z, and one
@@ -466,7 +467,7 @@ image_lists_final_metrics() {
   done
 }
 migrate_fail_text() {
-  if [ -n "${FAKE_MIGRATE_FAIL:-}" ]; then
+  if [ -n "${FAKE_MIGRATE_FAIL:-}" ] && [[ " ${FAKE_MIGRATE_FAIL_JOBS:-$1} " == *" $1 "* ]]; then
     printf '%s' "$FAKE_MIGRATE_FAIL"
   elif [ -f "$FAKE_DIR/job.$1.yaml" ] && ! image_lists_final_metrics "$(job_image "$1")" &&
     grep -q 'name: DISPATCH_FINAL_METRICS_LOG' "$FAKE_DIR/job.$1.yaml"; then
@@ -510,11 +511,14 @@ case $verb in
           end=Failed
         else
           end=Complete
+          db=dispatch
+          ! grep -qE 'dbname=dispatch_rank |RANK_DATABASE_URL' "$FAKE_DIR/job.$name.yaml" || db=dispatch_rank
+          printf '%s %s\n' "$db" "$(job_image "$name")" >>"$FAKE_DIR/migrated"
         fi
         printf 'poll %s %s %s\n' "$name" "$(job_line)" "$end" >>"$FAKE_DIR/job-events.log"
-        jq -n --arg n "$name" --arg e "$end" '{metadata: {name: $n},
+        jq -n --arg n "$name" --arg e "$end" --arg r "${FAKE_MIGRATE_FAIL_REASON:-BackoffLimitExceeded}" '{metadata: {name: $n},
           status: ({startTime: "2026-12-20T09:00:00Z"}
-            + (if $e == "running" then {active: 1} else {conditions: [{type: $e, status: "True", lastTransitionTime: "2026-12-20T10:00:00Z"}]} end)
+            + (if $e == "running" then {active: 1} else {conditions: [{type: $e, status: "True", lastTransitionTime: "2026-12-20T10:00:00Z"} + (if $e == "Failed" then {reason: $r} else {} end)]} end)
             + (if $e == "Complete" then {completionTime: "2026-12-20T10:00:00Z"} else {} end))}'
         ;;
       *" get deployments,pods -l "*)
@@ -1816,6 +1820,16 @@ case $verb in
       echo 'error: timed out waiting for the condition' >&2
       exit 1
     fi
+    # FAKE_SERVER_IMAGE: the servers run this image, and are ready only where its own migrate step
+    # completed on their database, since a build waits for its own receipts and dashboard.
+    if [ -n "${FAKE_SERVER_IMAGE:-}" ] && [[ " $* " == *" rollout status deployment/dispatch"* ]]; then
+      db=dispatch
+      [[ " $* " != *" deployment/dispatch-rank "* ]] || db=dispatch_rank
+      if ! grep -qxF "$db $FAKE_SERVER_IMAGE" "$FAKE_DIR/migrated" 2>/dev/null; then
+        echo 'error: timed out waiting for the condition' >&2
+        exit 1
+      fi
+    fi
     if [[ " $* " == *" rollout history deployment/"* ]]; then
       args="$*"
       printf 'deployment.apps/%s\nREVISION  CHANGE-CAUSE\n1         <none>\n2         <none>\n' "${args##*deployment/}"
@@ -2506,7 +2520,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_DRIVE_LOST FAKE_DRIVE_LOST_ON FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
-  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_MIGRATE_LOG FAKE_NO_FINAL_METRICS_IMAGE FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
+  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_FAIL_JOBS FAKE_MIGRATE_FAIL_REASON FAKE_MIGRATE_POD_GONE FAKE_MIGRATE_LOG FAKE_NO_FINAL_METRICS_IMAGE FAKE_READYZ_MISSING FAKE_SERVER_IMAGE FAKE_RC_FAIL_JOB \
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_PVCS FAKE_QUOTA_JSON FAKE_QUOTA_FORBIDDEN FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
@@ -2627,7 +2641,7 @@ reset_fake() {
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
-    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/pg-log-follows" "$fake/copy-vectors-runs" "$fake/quits"
+    "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/pg-log-follows" "$fake/copy-vectors-runs" "$fake/quits" "$fake/migrated"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
@@ -4819,24 +4833,57 @@ run_cluster down --namespace "$ns"
 pass "copy refuses a ranking copy that still holds broker: it exits 1 naming broker, applies no dispatch-rank and scales no Dispatch above 0"
 }
 
+# fallback_problems NAME LINE IMAGE: how the copy, past the line LINE of kubectl.log, did not run the
+# migrate step of the Deployment NAME in its server's image, on that Job's failure in IMAGE, then in
+# the server's image again, and only then start the server.
+fallback_problems() {
+  local name=$1 mark=$2 image=$3 server failed fallback again scale job want
+  server=$(jq -r .images.dispatch "$run_dir/state.json")
+  failed=$(job_event poll "migrate-$name" "$mark" Failed)
+  fallback=$(job_event poll "migrate-image-$name" "$mark" Complete)
+  again=$(job_event poll "migrate-again-$name" "$mark" Complete)
+  scale=$(kube_after "$mark" "scale deployment $name --replicas 1")
+  { [ -n "$failed" ] && [ -n "$fallback" ] && [ -n "$again" ] && [ -n "$scale" ] && ((failed < fallback && fallback < again && again < scale)); } ||
+    printf 'the order is not %s in the server image (failed %s), in --migrate-image (complete %s), in the server image (complete %s), then its start (scale %s)\n' \
+      "$name" "${failed:-none}" "${fallback:-none}" "${again:-none}" "${scale:-none}"
+  for job in "migrate-$name" "migrate-image-$name" "migrate-again-$name"; do
+    want=$server
+    [ "$job" != "migrate-image-$name" ] || want=$image
+    doc_of Job "$job" "$fake/jobs.yaml" | grep -qxF "          image: $want" || printf 'the Job %s does not run %s\n' "$job" "$want"
+    jq -e --arg j "$job" --arg i "$want" --arg f "migrate-$name" --arg e "$at_limit" '.migrate_jobs[$j] | .image == $i and .seconds == 3600
+      and (if $j == $f then .end == "Failed" and .error == $e else .end == "Complete" and (has("error") | not) end)' "$run_dir/state.json" >/dev/null ||
+      printf 'state.json does not record the image, the time and the end or error of the Job %s: %s\n' "$job" "$(jq -c --arg j "$job" '.migrate_jobs[$j]' "$run_dir/state.json")"
+  done
+  ! doc_of Deployment "$name" | grep -qF "$image" || printf 'the server %s runs %s\n' "$name" "$image"
+}
+
 part_copy_resumes() {
 
+local migrate_image problems mark bad why jobs text reason
+local at_limit='migrate: decisions-phase-1: read the ask rows their marker does not mark: ERROR: canceling statement due to statement timeout (SQLSTATE 57014)'
+migrate_image=ghcr.io/example/envoy@sha256:$(printf 'e%.0s' {1..64})
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-copy-resumes
 export "${dsn_sentinel_env[@]}"
 export FAKE_MIGRATE=carries
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
 ((RC == 0)) || fail "up --database cloudsql exited $RC: $(cat "$tmp/out")"
-export FAKE_COPY_FULL_FAIL_ONCE=1
-run_cluster copy --namespace "$ns" "${copy_args[@]}"
-((RC == 1)) || fail "copy whose multiply failed exited $RC, not 1: $(cat "$tmp/out")"
+run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
+FAKE_SERVER_IMAGE=$(jq -r .images.dispatch "$run_dir/state.json")
+export FAKE_COPY_FULL_FAIL_ONCE=1 FAKE_SERVER_IMAGE
+rm -f "$fake/migrated"
+mark=$(wc -l <"$fake/kubectl.log")
+FAKE_MIGRATE_FAIL=$at_limit FAKE_MIGRATE_FAIL_JOBS=migrate-dispatch-rank run_cluster copy --namespace "$ns" "${copy_args[@]}" --migrate-image "$migrate_image"
+{ ((RC == 1)) && grep -q '^copy-multiply ' "$fake/runner-starts"; } || fail "copy whose multiply failed exited $RC, not 1, or did not reach the multiply: $(cat "$tmp/out")"
+problems=$(fallback_problems dispatch-rank "$mark" "$migrate_image")
+[ -z "$problems" ] || fail "copy --migrate-image whose source's ranking met the object read's limit: $problems"
 [ "$(grep -c -- '-rank -rank-side clone' "$fake/rank-clone-runs")" = 1 ] || fail "the first copy did not rank the source once"
 [ -f "$fake/rank-clone-done" ] || fail "the first copy left no source-ranking marker in the step directory"
 [ "$(grep -c '^copy-multiply ' "$fake/runner-starts")" = 1 ] || fail "the first copy did not start the multiply once"
 ! grep -q -- '-end-by' "$fake/runner-starts" || fail "a copy in no run-job Job passed the multiply -end-by: $(grep -- -end-by "$fake/runner-starts")"
 kubectl_lines=$(wc -l <"$fake/kubectl.log")
 started=$EPOCHSECONDS
-LOADTEST_JOB_DEADLINE_SECONDS=172800 run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume --migrate-deadline 21600 --migrate-image "ghcr.io/example/envoy@sha256:$(printf 'e%.0s' {1..64})"
+FAKE_MIGRATE_FAIL=$at_limit FAKE_MIGRATE_FAIL_JOBS=migrate-dispatch LOADTEST_JOB_DEADLINE_SECONDS=172800 run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume --migrate-deadline 21600 --migrate-image "$migrate_image"
 ended=$EPOCHSECONDS
 ((RC == 0)) || fail "copy --resume exited $RC: $(cat "$tmp/out")"
 end_by=$(grep -oE -- '-end-by [0-9TZ:-]+' "$fake/runner-starts" | tail -n 1 | cut -d' ' -f2) || end_by=""
@@ -4848,16 +4895,38 @@ first_scale=$(tail -n +"$((kubectl_lines + 1))" "$fake/kubectl.log" | grep -oE '
 [ "$first_scale" = "scale deployment dispatch --replicas 0" ] ||
   fail "copy --resume's first scale of the copy's Dispatch is '$first_scale', not to 0 before the multiply"
 grep -qF "step 2 is skipped" "$tmp/out" || fail "copy --resume did not skip the source's ranking: $(cat "$tmp/out")"
-doc_of Job migrate-dispatch "$fake/jobs.yaml" | grep -qF "image: ghcr.io/example/envoy@sha256:eeee" ||
-  fail "copy --migrate-image did not give the migrate Job that image: $(doc_of Job migrate-dispatch "$fake/jobs.yaml" | grep image:)"
-! doc_of Deployment dispatch | grep -qF "envoy@sha256:eeee" || fail "copy --migrate-image gave the server that image too"
+problems=$(fallback_problems dispatch "$kubectl_lines" "$migrate_image")
+[ -z "$problems" ] || fail "copy --migrate-image whose migrate Job met the object read's limit: $problems"
+[ "$(jq -c '[.copy.migrate_jobs[].deployment] | unique | length' "$run_dir/state.json")" = 6 ] ||
+  fail "the copy's stage times do not tell its six migrate Jobs apart: $(jq -c .copy.migrate_jobs "$run_dir/state.json")"
+[ "$(awk '$1 == "activeDeadlineSeconds:" { print $2 }' <<<"$(doc_of Job migrate-again-dispatch "$fake/jobs.yaml")")" -le 21600 ] ||
+  fail "the third migrate Job has a deadline past the step's own: $(doc_of Job migrate-again-dispatch "$fake/jobs.yaml" | grep activeDeadlineSeconds)"
 [ "$(grep -c -- '-rank -rank-side clone' "$fake/rank-clone-runs")" = 1 ] || fail "copy --resume ranked the source again: $(cat "$fake/rank-clone-runs")"
 [ "$(grep -c '^copy-rank-make ' "$fake/runner-starts")" = 1 ] || fail "copy --resume made the ranking copy again"
 [ "$(grep -c '^copy-multiply ' "$fake/runner-starts")" = 2 ] || fail "copy --resume did not run the multiply again"
 grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "copy --resume did not reach the copy's ranking (step 5)"
+for bad in "another statement's timeout|migrate-dispatch|migrate: decisions-phase-1: read whether an ask or a follower names no node: ERROR: canceling statement due to statement timeout (SQLSTATE 57014)|" \
+  "another pass's timeout|migrate-dispatch|migrate: version-counts-fill: ERROR: canceling statement due to statement timeout (SQLSTATE 57014)|" \
+  "another error after an attempt at the limit|migrate-dispatch|$at_limit\\nmigrate: open database: connection refused|" \
+  "the Job's deadline|migrate-dispatch|$at_limit|DeadlineExceeded" \
+  "the limit, then an error of the fallback|migrate-dispatch migrate-image-dispatch|$at_limit|" \
+  "the limit twice|migrate-dispatch migrate-again-dispatch|$at_limit|"; do
+  IFS='|' read -r why jobs text reason <<<"$bad"
+  mark=$(wc -l <"$fake/kubectl.log")
+  FAKE_MIGRATE_FAIL=$(printf '%b' "$text") FAKE_MIGRATE_FAIL_JOBS=$jobs FAKE_MIGRATE_FAIL_REASON=$reason run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume
+  { ((RC != 0)) && tail -n1 "$tmp/out" | grep -qF "the migrate step failed: the Job ${jobs##* } of " && [ -z "$(kube_after "$mark" 'scale deployment dispatch --replicas 1')" ]; } ||
+    fail "$why did not stop copy with the error of the Job ${jobs##* } before the server started (exit $RC): $(tail -n 2 "$tmp/out")"
+  [ "$(for f in migrate-image-dispatch migrate-again-dispatch; do [ -z "$(job_creates "$f" "$mark")" ] || printf '%s ' "$f"; done)" = "$(case $jobs in *image*) echo 'migrate-image-dispatch ' ;; *again*) echo 'migrate-image-dispatch migrate-again-dispatch ' ;; esac)" ] ||
+    fail "$why started another migrate Job: $(awk -v a="$mark" '$1 == "create" && $3 > a' "$fake/job-events.log")"
+done
+mark=$(wc -l <"$fake/kubectl.log")
+run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume
+{ ((RC == 0)) && [ -n "$(job_event poll migrate-dispatch "$mark" Complete)" ] && [ -z "$(job_creates migrate-image-dispatch "$mark")$(job_creates migrate-again-dispatch "$mark")" ] &&
+  jq -e '.copy.migrate_jobs | has("migrate-dispatch") and (has("migrate-image-dispatch") or has("migrate-again-dispatch") | not)' "$run_dir/state.json" >/dev/null; } ||
+  fail "copy --migrate-image whose server's own migrate Job completed exited $RC, ran a fallback, or records one: $(jq -c .copy.migrate_jobs "$run_dir/state.json") $(tail -n 2 "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the resumed copy exited $RC: $(cat "$tmp/out")"
-pass "copy resumes: after a failed multiply, copy --resume skips the source's ranking (already in the step directory) and runs the multiply again, then the probe projects, seed-finish and the copy's ranking; in a run-job Job the multiply must end before the Job's deadline by the time the steps after it may take, its migrate deadline among them (-end-by)"
+pass "copy resumes: after a failed multiply, copy --resume skips the source's ranking (already in the step directory) and runs the multiply again, then the probe projects, seed-finish and the copy's ranking; in a run-job Job the multiply must end before the Job's deadline by the time the steps after it may take, its migrate deadline among them (-end-by). With --migrate-image, the source's ranking and the copy each run the server image's own migrate Job first; only where it fails at its object read's limit does a Job of that image run, then the server image's again, within one deadline, before the server starts, and each other failure stops the copy"
 }
 
 pod_up() {

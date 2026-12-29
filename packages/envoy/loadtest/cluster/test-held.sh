@@ -115,9 +115,9 @@ wait_for "the repeated copy to end and the hold before the window" grep -qF 'HOL
 [ "$(held_loads) $(held_starts copy-multiply) $(held_starts copy-rank-make)" = "1 2 1" ] ||
   fail "the repeat loaded the dump or ranked the source again, or did not run the multiply again: $(cat "$fake/runner-starts")"
 ! grep -q '^replay-mix-tf ' "$fake/runner-starts" || fail "--hold-before-window let the window start"
-doc_of Job migrate-dispatch "$fake/jobs.yaml" | grep -qF "image: $migrate_image" ||
-  fail "tenfold --migrate-image did not give the migrate Job that image: $(doc_of Job migrate-dispatch "$fake/jobs.yaml" | grep image:)"
-! doc_of Deployment dispatch | grep -qF "$migrate_image" || fail "tenfold --migrate-image gave the server that image too"
+{ doc_of Job migrate-dispatch "$fake/jobs.yaml" | grep -qxF "          image: $(jq -r .images.dispatch "$run_dir/state.json")" && ! grep -qF "$migrate_image" "$fake/jobs.yaml" &&
+  jq -e --arg i "$migrate_image" '.migrate_image == $i' "$run_dir/state.json" >/dev/null; } ||
+  fail "tenfold --migrate-image did not keep that image for a migrate Job that meets its limit, or ran it with none that did: $(grep -E '^  name: migrate|image:' "$fake/jobs.yaml" | tr '\n' ' ')"
 [ "$(jq -c '[.steps.copy.tries, .steps.load.tries, (.steps.window == null)]' "$run_dir/state.json")" = "[2,1,true]" ] ||
   fail "state.json does not record each step's tries: $(jq -c .steps "$run_dir/state.json")"
 run_cluster next --namespace "$ns" -- window low --rate-multiple 1
