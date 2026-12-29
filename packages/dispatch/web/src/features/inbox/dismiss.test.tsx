@@ -603,7 +603,9 @@ test("a server-held Mute refuses once and releases the queue for another row's D
   const client = seeded(rows);
   client.setQueryData(inboxThreadsQuery().queryKey, capable);
   renderInbox(client);
-  await user.click(await screen.findByRole("button", { name: "Mute: First" }));
+  await screen.findByRole("button", { name: "Dismiss: First" });
+  act(() => document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]')?.focus());
+  await user.keyboard("m");
   await waitFor(() => expect(mute).toHaveBeenCalledTimes(1));
   await user.click(screen.getByRole("button", { name: "Dismiss: Second" }));
   await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
@@ -656,7 +658,8 @@ test.each(["replayed", "expired"] as const)("keeps an unconfirmed Mute (%s)", as
     );
     const view = renderInbox(client, "/", <PendingWritesIndicator />);
     try {
-      await user.click(screen.getByRole("button", { name: "Mute: First" }));
+      act(() => document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]')?.focus());
+      await user.keyboard("m");
       await tick(0);
       expect(mute).toHaveBeenCalledTimes(1);
       const key = mute.mock.calls[0]?.[1].key;

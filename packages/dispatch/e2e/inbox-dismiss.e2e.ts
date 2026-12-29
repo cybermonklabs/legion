@@ -243,7 +243,10 @@ test("a muted thread stays out of the Inbox until Move to Inbox @phone", async (
         .getByRole("button", { name: `Mute: ${REPLY_SUBJECT}` })
         .click();
     } else {
-      await thread.getByRole("button", { name: `Mute: ${REPLY_SUBJECT}` }).click();
+      await selectRow(page, id);
+      await inboxPane(page)
+        .getByRole("button", { name: `Mute: ${REPLY_SUBJECT}` })
+        .click();
     }
     await page.mouse.move(0, 0);
     expect((await sent).postDataJSON()).toEqual({
@@ -323,7 +326,9 @@ test("m mutes an already dismissed thread and keeps it selected in Done", async 
 });
 
 // SLOW(>=2s): Read a seeded thread in the desktop pane and mute it in the drawer over its issue.
-test("the desktop pane and the Inbox drawer offer the same Mute action", async ({ browser }) => {
+test("the desktop pane and the Inbox drawer offer the same Mute action, and the row leaves it to the pane", async ({
+  browser,
+}) => {
   const seeded = await seedInbox();
   const alice = await asUser(browser, "alice");
   try {
@@ -332,6 +337,11 @@ test("the desktop pane and the Inbox drawer offer the same Mute action", async (
     await selectRow(page, id);
     const mute = { name: `Mute: ${REPLY_SUBJECT}` };
     await expect(inboxPane(page).getByRole("button", mute)).toBeVisible();
+    const actions = row(page, id).locator("[data-inbox-row-actions] button");
+    await expect(actions).toHaveCount(2);
+    expect(
+      await actions.evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label")))
+    ).toEqual([expect.stringMatching(/^Copy /), `Dismiss: ${REPLY_SUBJECT}`]);
     await page.goto(`/issues/${seeded.issueKey}`);
     await peekTrigger(page).click();
     const opened = drawer(page);
@@ -373,6 +383,36 @@ test("at the split width the reading column's More holds the thread's Mute", asy
     ]);
     const { rows } = await listMyReplies({ kind: ["reply"], state: "dismissed" });
     expect(rows).toEqual([expect.objectContaining({ thread_id: seeded.reply, muted: true })]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): Seed a real Inbox at 390 px and read a row's controls and its reading view's More.
+test("on a phone a row leaves Mute to its reading view's More and keeps its title's room @phone", async ({
+  browser,
+}) => {
+  const seeded = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    await holdReadMarks(page);
+    await page.goto("/");
+    const id = replyRowId(seeded.reply);
+    const thread = row(page, id);
+    await expect(thread).toBeVisible();
+    const actions = thread.locator("[data-inbox-row-actions] button");
+    await expect(actions).toHaveCount(2);
+    expect(
+      await actions.evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label")))
+    ).toEqual([expect.stringMatching(/^Copy /), `Dismiss: ${REPLY_SUBJECT}`]);
+    await expect(thread.locator("[data-inbox-mute]")).toHaveCount(0);
+    await selectRow(page, id);
+    await readingView(page).getByRole("button", { name: "More", exact: true }).click();
+    await expect(
+      readingView(page).getByRole("button", { name: `Mute: ${REPLY_SUBJECT}` })
+    ).toBeEnabled();
   } finally {
     await alice.close();
   }

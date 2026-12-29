@@ -53,6 +53,7 @@ import {
   responseAttributionHeader,
   webDistOf,
 } from "./harness-processes";
+import { inboxPane, selectRow } from "./inbox-pane";
 import {
   agentRowId,
   asSession,
@@ -181,7 +182,8 @@ test("a prepared earlier web client labels and restores a muted thread", async (
       (await getAgentStates({ headers: producer }))[THREAD_SESSION.session_id]?.unread_replies
     ).toBe(1);
     for (const id of [reply, agent]) {
-      const control = page.locator(`[data-inbox-row="${id}"] [data-inbox-mute="${id}"]`);
+      await selectRow(page, id);
+      const control = inboxPane(page).locator(`[data-inbox-mute="${id}"]`);
       const answer = answerTo(page, "POST", mutePath);
       await control.click();
       await page.mouse.move(0, 0);
@@ -284,6 +286,9 @@ test("the original server refuses a valid Mute and its Inbox offers only Dismiss
     await row.hover();
     await expect(row.getByRole("button", { name: `Dismiss: ${name}` })).toBeVisible();
     await expect(row.getByRole("button", { name: `Mute: ${name}` })).toHaveCount(0);
+    await selectRow(page, replyRowId(id));
+    await expect(inboxPane(page).getByRole("button", { name: `Dismiss: ${name}` })).toBeVisible();
+    await expect(inboxPane(page).getByRole("button", { name: `Mute: ${name}` })).toHaveCount(0);
     const dismissed = watchWrites(page, "POST", dismissPath);
     const muted = watchWrites(page, "POST", mutePath);
     await row.focus();

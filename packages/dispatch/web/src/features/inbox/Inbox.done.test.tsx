@@ -292,7 +292,8 @@ test("e cannot restore the same Done row while its Mute reply is held", async ()
   const { queryClient, unmount } = renderInbox("/?show=done");
   try {
     await waitFor(() => expect(rowIds()).toEqual([id]));
-    await user.click(within(row(id)).getByRole("button", { name: "Mute: Replay window" }));
+    act(() => row(id).focus());
+    await user.keyboard("m");
     await waitFor(() => expect(mute).toHaveBeenCalledTimes(1));
     act(() => row(id).focus());
     await user.keyboard("e");
@@ -356,6 +357,11 @@ test("a rollout hold removes Mute from Done and keeps the existing restore actio
 });
 
 test("legacy Done warns that it cannot show mute status until a capable refetch", async () => {
+  const user = userEvent.setup();
+  const mute = answerRoute<() => Promise<InboxDismissResponse>>(
+    "POST",
+    "/api/v2/me/inbox/mute"
+  ).mockResolvedValue({ dismissed: 1 });
   const rows = [replyRow("c1", { dismissed_at: "2026-10-08T06:00:00Z", subject: "Replay window" })];
   doneReads({ answers: () => answersPage([]), dismissed: rows });
   const replies = spyOn(api, "listMyReplies");
@@ -366,6 +372,9 @@ test("legacy Done warns that it cannot show mute status until a capable refetch"
     const ordinary = within(row("reply:c1"));
     expect(ordinary.queryByRole("button", { name: "Mute: Replay window" })).toBeNull();
     expect(ordinary.getByRole("button", { name: "Move to Inbox: Replay window" })).toBeEnabled();
+    act(() => row("reply:c1").focus());
+    await user.keyboard("m");
+    expect(mute).not.toHaveBeenCalled();
     const capable = { ...dismissedPage(rows), mute_held: false };
     replies.mockResolvedValue(capable);
     await act(async () => {
@@ -374,7 +383,9 @@ test("legacy Done warns that it cannot show mute status until a capable refetch"
     await waitFor(() =>
       expect(screen.queryByText(/mute/i, { selector: '[role="status"]' })).toBeNull()
     );
-    expect(ordinary.getByRole("button", { name: "Mute: Replay window" })).toBeEnabled();
+    act(() => row("reply:c1").focus());
+    await user.keyboard("m");
+    await waitFor(() => expect(mute).toHaveBeenCalledTimes(1));
   } finally {
     unmount();
   }

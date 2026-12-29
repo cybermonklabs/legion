@@ -17,10 +17,16 @@ export interface RowDismiss {
 
 export const RowDismissContext = createContext<RowDismiss | undefined>(undefined);
 
+/** A thread's Dismiss (Move to Inbox in Done) and, where the server allows new mutes, its Mute.
+ *  `mute` false leaves Mute out. The Inbox page's rows do: the open thread's header holds Mute
+ *  from 1280 px and its strip's More below that, and `m` mutes the selected row, so a row's
+ *  title keeps the room it has with mutes held. The drawer's cards keep Mute beside Dismiss. */
 export function DismissControl({
+  mute = true,
   shown = false,
   thread,
 }: {
+  mute?: boolean;
   shown?: boolean;
   thread: MyReplyRow;
 }): ReactNode {
@@ -64,7 +70,7 @@ export function DismissControl({
         return (
           <>
             {restoring && named.muted ? <span className="shrink-0 text-xs">Muted</span> : null}
-            {named.muted || dismiss.canMute !== true
+            {!mute || named.muted || dismiss.canMute !== true
               ? null
               : control(pending?.action === "mute" ? "Muting…" : "Mute", true)}
             {control(label)}
