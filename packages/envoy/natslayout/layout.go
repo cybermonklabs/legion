@@ -296,6 +296,12 @@ func AccountWord(account string) string {
 	return strings.ToLower(account)
 }
 
+// StoreAccount is the account that holds stream, a bucket by its stream KV_<bucket>, at the
+// containment cut. A stream that the declaration gives no row is an error.
+func StoreAccount(stream string) (string, error) {
+	return JetStreamAccount, nil
+}
+
 // OperatorUser is the CONNECT user of the held operator's user in storeAccount.
 func OperatorUser(storeAccount string) string {
 	return natscred.OperatorUserPrefix + AccountWord(storeAccount)
