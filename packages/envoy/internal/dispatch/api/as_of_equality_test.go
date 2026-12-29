@@ -745,7 +745,8 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
 func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []apiRoute) {
-	rig := newAsOfRig(t)
+	withMeaningVectorArms(t, func(t *testing.T, options testServerOptions) {
+	rig := newTracedAsOfRig(t, options)
 	world := seedAsOfWorld(t, rig.handler, rig.database)
 	world.seedHiddenComment(t, rig.handler, rig.database)
 	world.seedAnsweredThenResolved(t, rig.handler, rig.database)
@@ -883,6 +884,7 @@ func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []
 			}
 		})
 	}
+	})
 }
 
 func (w *asOfWorld) hiddenShown(read asOfRead, caller asOfReader, answer asOfAnswer) string {

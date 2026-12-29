@@ -10,7 +10,8 @@ import "testing"
 // at the same cut.
 func TestAPastTimeMeaningSearchSkipsAWindowOfAnotherModel(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "ASMO", "Chart the reef", "The reef survey.")
+	withMeaningVectorArms(t, func(t *testing.T, options testServerOptions) {
+	w := newSearchAtCutWorldWith(t, options, "ASMO", "Chart the reef", "The reef survey.")
 	own := w.message(t, "The buoy line needs new floats.")
 	foreign := w.message(t, "The anchor chain needs fresh shackles.")
 	w.embedPost(t, "message", own, angledVector(0.85, 2))
@@ -49,4 +50,5 @@ func TestAPastTimeMeaningSearchSkipsAWindowOfAnotherModel(t *testing.T) {
 		t.Fatalf("the meaning search at the cut answers %+v, want the message %s (0.95) first and the message %s (0.85) once both windows carry the query embedder's model",
 			again.Results, foreign, own)
 	}
+	})
 }

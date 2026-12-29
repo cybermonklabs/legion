@@ -459,7 +459,9 @@ const capReadable = decidedSearchCountCap
 // on each.
 func TestTheCountCapCountsOnlyRowsItsReaderMayRead(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: hiddenRowsEmbedder{}})
+	withMeaningVectorArms(t, func(t *testing.T, options testServerOptions) {
+	options.embedder = hiddenRowsEmbedder{}
+	handler, database, deps, served := newRegisteredTestServer(t, options)
 	w := &depthWorld{side: "the cap fixture", handler: handler, database: database, served: served, hidden: map[string]bool{}, crowd: map[string][]string{},
 		paths: map[string]int{}}
 	host := createInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
@@ -483,4 +485,5 @@ func TestTheCountCapCountsOnlyRowsItsReaderMayRead(t *testing.T) {
 	drainSearchItems(t, t.Context(), database)
 	check(fmt.Sprintf("with %d readable matches", capReadable+1), true)
 	requireBothPaths(t, "the cap fixture's searches", w.paths)
+	})
 }
