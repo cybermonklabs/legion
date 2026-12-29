@@ -99,7 +99,7 @@ func (w *workflowRuntime) taskLaunchAllowed(ctx context.Context, issue string) (
 		return false, nil
 	}
 	release, found, err := w.bootStore.ReadProjectRelease(ctx, w.projectID)
-	if err != nil || found && release.EndedAt.IsZero() {
+	if err != nil || found && release.EndedAt.IsZero() && (w.releaseStopped == nil || len(w.releaseStopped.projectReleaseIDs) == 0) {
 		return false, err
 	}
 	_, paused, err := w.bootStore.OpenPause(ctx, w.dispatchProject)
