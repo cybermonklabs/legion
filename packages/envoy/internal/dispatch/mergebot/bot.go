@@ -313,10 +313,10 @@ func (b *Bot) Step(ctx context.Context) {
 				blocked[repo] = true
 				break
 			}
-			if seen.evaluation.PassAt.IsZero() || seen.snapshot.UnreadJudgementReason() != "" {
+			if seen.snapshot.UnreadJudgementReason() != "" {
 				seen.unreadUntil = b.latest[repo].unreadUntil
-				if seen.unreadUntil.IsZero() && !seen.evaluation.PassAt.IsZero() {
-					seen.unreadUntil = seen.evaluation.PassAt.Add(mergewindow.GitHubReadBound)
+				if seen.unreadUntil.IsZero() {
+					seen.unreadUntil = seen.at.Add(mergewindow.GitHubReadBound)
 				}
 			}
 			b.latest[repo], processed[repo] = seen, true

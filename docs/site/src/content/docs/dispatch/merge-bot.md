@@ -508,8 +508,7 @@ its staged head, or absent from the window's read because it merged, keeps the r
 same way. In drain and land mode, a member absent from the window's read is not ready.
 Every other still-current staged head needs an admission and ordinary `Ready`, using the
 snapshot's required checks and approval policy. Linked issue acceptance and `before_merge`
-results are reread using the member's own base. A failed readiness read or a fact that fails
-makes the member not ready. If only conflict-worker answers are missing, or
+results are reread using the member's own base. If only conflict-worker answers are missing, or
 only another pull request's facts are missing within the window's read bound, the bot keeps
 the same staging and completed run for the next judgment. It starts no replacement and merges
 no member on the pending judgment. The peer-read bound does not apply to conflict-worker answers.
