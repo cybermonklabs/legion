@@ -988,6 +988,7 @@ go_test(
         "role_handoff_failure_test.go",
         "role_handoff_leader_only_test.go",
         "role_handoff_session_copy_behind_test.go",
+        "role_handover_hidden_test.go",
         "role_handover_pending_counter_test.go",
         "role_handover_pending_test.go",
         "role_holder_stale_episode_test.go",

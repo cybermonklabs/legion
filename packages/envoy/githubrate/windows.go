@@ -65,12 +65,14 @@ func ownReset(held []*resetUsed, reset time.Time) *resetUsed {
 	return nil
 }
 
-func (c *Counter) resetBucket(key counterKey, reset time.Time) Bucket {
-	bucket := Bucket{Reset: reset}
+func (c *Counter) resetBucket(key counterKey, reset time.Time, answer Bucket) Bucket {
 	if r := ownReset(c.resets[key], reset); r != nil {
-		bucket.Used, bucket.Limit = r.used, r.limit
+		return Bucket{Used: r.used, Limit: r.limit, Reset: reset}
 	}
-	return bucket
+	if answer.Reset.Equal(reset) {
+		return answer
+	}
+	return Bucket{Reset: reset}
 }
 
 func (c *Counter) observe(installation, resource string, answer Bucket, now time.Time) (w *counted, accepted bool) {
@@ -153,15 +155,24 @@ func anchor(live []*counted, reset time.Time) (w *counted, unique bool) {
 
 // Observe records a reading in its scheduling window and returns the largest used count for
 // the exact reset the answer names. An idle answer or one without a reset uses the scheduling
-// window's reset when one applies. An idle answer with no applicable window is returned as is.
-// A non-idle answer fails if its reset has passed or if it supplies no reset and the counter
-// does not have exactly one live scheduling window.
+// window's reset when one applies. A passed reset carries only GitHub's own answer. A live
+// window that uniquely matches that reset lets the reading finish without adding its count
+// to the live window. A reading that supplies no reset needs exactly one live window.
 func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := counterKey{installation: installation, counter: resource}
-	w, accepted := c.observe(installation, resource, bucket, c.now())
+	if bucket.Limit <= 0 || bucket.Used < 0 {
+		bucket = Bucket{Reset: bucket.Reset}
+	}
+	now := c.now()
+	w, accepted := c.observe(installation, resource, bucket, now)
 	if !accepted {
+		if !bucket.Reset.IsZero() && !bucket.Reset.After(now) {
+			if _, unique := anchor(c.counts[key], bucket.Reset); unique {
+				return bucket, nil
+			}
+		}
 		return bucket, fmt.Errorf("%s rate reading names reset %s, which has passed, or no reset while %d windows are live",
 			resource, bucket.Reset.UTC().Format(time.RFC3339), len(c.counts[key]))
 	}
@@ -172,7 +183,7 @@ func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket,
 	if bucket.Used > 0 && !bucket.Reset.IsZero() {
 		reset = bucket.Reset
 	}
-	return c.resetBucket(key, reset), nil
+	return c.resetBucket(key, reset, bucket), nil
 }
 
 // Own is installation's own counts on each counter by caller kind, summed over every live window of
