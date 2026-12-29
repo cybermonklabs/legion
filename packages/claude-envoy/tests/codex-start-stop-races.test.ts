@@ -312,6 +312,7 @@ for (const { answer, body, mode, recorded } of [
 
     const second = heldResponses(standIn, REPLIES_PATH)
     second.release()
+    jest.useRealTimers()
     const next = await start(machine, second.standIn)
     const answers = next.relay(raw, 1, 2)
     await passUntil("the relay's done", () => answers().includes("done"))
@@ -354,6 +355,7 @@ test.each([
       await reading
     }
     if (order === "before") await answered()
+    jest.useRealTimers()
     const next = await start(machine, standIn)
     const answers = next.relay(raw, 1, 2)
     await passUntil("the relay's done", () => answers().includes("done"))
@@ -399,6 +401,7 @@ test.each([
       await pass(1_000)
     }
 
+    jest.useRealTimers()
     const next = await start(machine, standIn)
     const answers = next.relay(post("/compact"), 1, 2)
     await passUntil("the relay's done", () => answers().includes("done"))

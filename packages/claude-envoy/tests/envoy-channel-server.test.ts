@@ -733,10 +733,7 @@ for (const [name, frame, route] of [
       expect(commentReplies.map(({ path }) => path)).toEqual([
         `/api/v1/comments/${DIRECT_POST}/${route}`,
       ])
-      expect(commentReplies[0]?.request).toMatchObject({
-        attempt: 1,
-        error: "unexpected mod request: model.fork",
-      })
+      expect(commentReplies[0]?.request).toMatchObject({ attempt: 1, body: SIDE_ANSWER })
     } finally {
       await stop()
     }
