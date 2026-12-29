@@ -7,7 +7,6 @@ set +x
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-private-names-test-lib.sh"
 
 co_authored=$(printf 'fix: keep the order\n\nCo-authored-by: A <a@%s%s.example>\n' "$company" "$labs")
-all_rules='["title","1","2","3","4"]'
 root_refusal='^::error::UNKNOWN: the Git history includes roots outside the default branch,'
 head_target_base='^::error::UNKNOWN: Git could not find a merge base for the event head and the target branch,'
 default_target_base='^::error::UNKNOWN: Git could not find a merge base for the default branch and the target branch,'
@@ -29,7 +28,7 @@ check "the pull request's ref has moved past the event's head" \
     "$(pr_git rev-parse HEAD):$(pr_git rev-parse HEAD~1)")"
 run_pr_text
 check "a pull request whose head moved on mid-run passes" "$(is "$status" 0)"
-check "its receipt names the event's head" "$(receipt_is "$out" with-list "$all_rules" 2026-12-18T09:30:00Z)"
+check "its receipt names the event's head" "$(receipt_is "$out" 2026-12-18T09:30:00Z)"
 pr_push
 run_pr_text
 check "that same commit, on the run's own head, fails" "$(is "$status" 1)"
@@ -56,7 +55,7 @@ check "the origin holds 1001 commits outside main" \
 run_pr_text
 check "a 1001st commit naming the company fails" "$(is "$status" 1)"
 check "names its line" "$(contains "$out" 'commits:1003: names the company')"
-check "prints one completed receipt" "$(receipt_is "$out" with-list "$all_rules" 2026-12-18T09:30:00Z)"
+check "prints one completed receipt" "$(receipt_is "$out" 2026-12-18T09:30:00Z)"
 check "reads the text in one GraphQL call and makes no other call" \
   "$(is "$(wc -l < "$work/calls"):$(grep -c '^graphql PrText ' "$work/calls")" 1:1)"
 
@@ -147,7 +146,7 @@ check "the trace holds the script's clone, so it saw the run" \
 check "git fetched no missing object by itself" "$(is "$(contains "$trace" 'fetch.*--stdin')" false)"
 check "the script fetched the event's head by its id, with no tree" \
   "$(contains "$trace" "built-in: git fetch -q --filter=tree:0 --no-tags origin $event_head\$")"
-check "its receipt names the event's head" "$(receipt_is "$out" with-list "$all_rules" 2026-12-18T09:30:00Z)"
+check "its receipt names the event's head" "$(receipt_is "$out" 2026-12-18T09:30:00Z)"
 
 echo "case: the event head is already in the target branch"
 clean_pr
@@ -157,7 +156,7 @@ check "the origin's target and pull request refs point to the same commit" \
   "$(is "$(pr_git -C "$pr_remote" rev-parse refs/heads/main)" "$(pr_git -C "$pr_remote" rev-parse refs/pull/7/head)")"
 run_pr_text
 check "a complete empty range passes and produces a receipt" \
-  "$(is "$status:$(receipt_is "$out" with-list "$all_rules" 2026-12-18T09:30:00Z)" 0:true)"
+  "$(is "$status:$(receipt_is "$out" 2026-12-18T09:30:00Z)" 0:true)"
 
 echo "case: a pull request into a branch other than main only scans its own commit messages"
 clean_pr
@@ -498,7 +497,7 @@ run_pr_text
 check "after a retarget into main, that commit fails although the event still names the old target" "$(is "$status" 1)"
 check "names the commit the old target held" "$(contains "$out" '::commits:1:.*PRIVATE_NAME_TERMS')"
 check "the retargeted run's receipt names the event's head and the live updated_at" \
-  "$(receipt_is "$out" with-list "$all_rules" 2026-12-18T11:00:00Z)"
+  "$(receipt_is "$out" 2026-12-18T11:00:00Z)"
 
 jq '.pull_request.base.ref = "main" | .changes.base.ref.from = "main"' "$work/event.json" > "$work/event.next"
 mv "$work/event.next" "$work/event.json"

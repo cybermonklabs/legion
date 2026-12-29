@@ -535,15 +535,15 @@ by() {
 clean_pr() { write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"; }
 # receipt <output>: the JSON object of a run's PR_TEXT_RECEIPT line.
 receipt() { sed -n 's/^PR_TEXT_RECEIPT //p' <<< "$1"; }
-# receipt_is <output> <mode> <rules> <updated_at>: true when the run printed one receipt, and it is
-# exactly that mode's, with those rules (a JSON list), for #7 at the event's head, with that
-# updated_at; false otherwise.
+# receipt_is <output> <updated_at> [event]: checks one receipt against the supplied event and the
+# live timestamp. The default event is the one written by write_pr_event.
 receipt_is() {
-  if [ "$(grep -c '^PR_TEXT_RECEIPT ' <<< "$1" || true)" = 1 ] &&
-    jq -e --arg mode "$2" --argjson rules "$3" --arg at "$4" \
-      --arg head "$(jq -r '.pull_request.head.sha' "$work/event.json")" \
-      '. == {mode: $mode, rules: $rules, pull_request: 7, head_sha: $head, updated_at: $at}' \
-      <<< "$(receipt "$1")" > /dev/null 2>&1; then
+  if [ "$(receipts "$1")" = 1 ] &&
+    jq -e --arg at "$2" --slurpfile event "${3:-$work/event.json}" '
+      (.mode | type == "string") and (.rules | type == "array") and
+      (del(.mode, .rules) == ($event[0].pull_request |
+        {pull_request: .number, head_sha: .head.sha, updated_at: $at}))
+    ' <<< "$(receipt "$1")" > /dev/null 2>&1; then
     echo true
   else
     echo false

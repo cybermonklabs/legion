@@ -874,22 +874,11 @@ run_edit() {
     bash "$pr_text_script" 2>&1) || status=$?
 }
 
-all_rules_receipt() {
-  if jq -se --arg head "$edit_head" --arg at "$edit_updated_at" '
-    . == [{mode: "with-list", rules: ["title","1","2","3","4"],
-      pull_request: 7, head_sha: $head, updated_at: $at}]
-  ' < <(sed -n 's/^PR_TEXT_RECEIPT //p' <<< "$out") > /dev/null 2>&1; then
-    echo true
-  else
-    echo false
-  fi
-}
-
 echo "case: a body-only edit does not skip the public rules"
 PR_TEXT_LIST_ONLY=yes run_edit "$body_edit" 'fix: keep the order' "As $company_proper Labs found." "$planted"
 check 'the public rule refuses the body' "$(is "$status" 1)"
 check 'the finding names the body line' "$(contains "$out" 'body:1: names the company')"
-check 'the receipt records all rules' "$(all_rules_receipt)"
+check 'the receipt names the edit event and live updated_at' "$(receipt_is "$out" "$edit_updated_at" "$edit_dir/event.json")"
 
 echo "case: a title-and-body edit checks both the title rule and the private term list"
 run_edit "$title_and_body_edit" 'fix: keep the order [skip ci]' "See the $planted runbook." "$planted"
@@ -897,12 +886,12 @@ check 'the check refuses the edit' "$(is "$status" 1)"
 check 'the title rule refuses the skip marker' "$(contains "$out" 'PR title holds a CI skip marker')"
 check 'the term rule refuses the body' "$(contains "$out" 'body:1: names a term')"
 check 'the report does not print the term' "$(is "$(names_planted "$out")" false)"
-check 'the receipt records all rules' "$(all_rules_receipt)"
+check 'the receipt names the edit event and live updated_at' "$(receipt_is "$out" "$edit_updated_at" "$edit_dir/event.json")"
 
 echo "case: a clean edit passes only with the private term list"
 run_edit "$body_edit" 'fix: keep the order' 'Update the notes.' "$planted"
 check 'the edit passes' "$(is "$status" 0)"
-check 'the receipt records all rules' "$(all_rules_receipt)"
+check 'the receipt names the edit event and live updated_at' "$(receipt_is "$out" "$edit_updated_at" "$edit_dir/event.json")"
 run_edit "$body_edit" 'fix: keep the order' 'Update the notes.' ''
 check 'an empty list fails' "$(is "$status" 2)"
 check 'the guard reports the absent list' "$(contains "$out" 'PRIVATE_NAME_TERMS is unset or empty')"

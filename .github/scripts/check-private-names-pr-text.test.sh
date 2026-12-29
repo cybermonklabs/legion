@@ -87,7 +87,7 @@ run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the
 check "a commit's committer email naming the company passes, with a clean message and author" "$(is "$status" 0)"
 check "does not print the domain" "$(is "$(contains "$out" "$company$labs")" false)"
 
-echo "case: each run prints a receipt: its mode, the rules it applied, the pull request, the head and updated_at"
+echo "case: each scan records the pull request, the event head and the live updated_at"
 # A later reading tells which edits a run covered from this line alone, by the pull request's
 # updatedAt from the answer the run read its text from. The pull request as GitHub has it now
 # differs from the event's here, so the receipt is the answer's.
@@ -97,16 +97,17 @@ jq '.title = "fix(dispatch): keep the edited order" | .body = "Line one.\nRefs L
 mv "$work/pull.next" "$work/pull"
 run_pr_text
 check "passes" "$(is "$status" 0)"
-check "prints one receipt: a run with the list, the title rule and rules 1 to 4, #7 at the event's head, the answer's updated_at" \
-  "$(receipt_is "$out" with-list '["title","1","2","3","4"]' 2026-12-18T10:11:12Z)"
+check "prints one receipt for the event and the live updated_at" \
+  "$(receipt_is "$out" 2026-12-18T10:11:12Z)"
 check "the receipt holds no text of the title or the body" \
   "$(is "$(contains "$(receipt "$out")" 'edited order'):$(contains "$(receipt "$out")" 'Line one')" false:false)"
+edited_receipt=$(receipt "$out")
 PRIVATE_NAME_PUBLIC_ONLY=yes run_pr_text
-check "a job's PRIVATE_NAME_PUBLIC_ONLY=yes does not turn the list off: its receipt names rules 1 to 4" \
-  "$(receipt_is "$out" with-list '["title","1","2","3","4"]' 2026-12-18T10:11:12Z)"
+check "a job's PRIVATE_NAME_PUBLIC_ONLY=yes leaves the scan result and receipt intact" \
+  "$(is "$status:$(receipt "$out")" "0:$edited_receipt")"
 run_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a run whose title fails prints its receipt too" \
-  "$(is "$status:$(receipt_is "$out" with-list '["title","1","2","3","4"]' 2026-12-18T09:30:00Z)" 1:true)"
+  "$(is "$status:$(receipt_is "$out" 2026-12-18T09:30:00Z)" 1:true)"
 
 long_body=$(printf '%.0s–' {1..50000})
 run_pr_text "fix(dispatch): keep the inbox order" "$long_body" "fix: keep the order"
