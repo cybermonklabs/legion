@@ -239,6 +239,13 @@ func TestStagingWindowFromFile(t *testing.T) {
 		}, 0, "splits 1"},
 		// A cancelled publisher ends the run too, and asks for no new push. Without the report
 		// job's exception the cancellation makes the verdict unread, so this row fails there.
+		{"lands-run-with-ci-skipped-beside-a-failed-report-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion, r.Run.Conclusion = "skipped", "failure"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
+			r.JobsTotal = new(2)
+			windowStagingOf(t, w, windowS2).Verdict = "lands"
+		}, 1, "but run 9003's ci job concluded skipped, so the run gave no verdict to land on"},
 		{"lands-run-with-ci-passed-beside-a-cancelled-report-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
