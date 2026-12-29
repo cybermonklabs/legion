@@ -1,9 +1,11 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"time"
 
@@ -26,6 +28,31 @@ type sightCall struct {
 	sent   []string
 	short  bool
 	file   bool
+}
+func sightSameHeaders(a http.Header, callA sightCall, b http.Header, callB sightCall) bool {
+	normalized := func(header http.Header, call sightCall) http.Header {
+		kept := http.Header{}
+		for name, values := range header {
+			switch name {
+			case "Date", "X-Request-Id", "Server-Timing", "Content-Length":
+				continue
+			}
+			for _, value := range values {
+				kept.Add(name, sightNormalized(value, call))
+			}
+		}
+		return kept
+	}
+	return reflect.DeepEqual(normalized(a, callA), normalized(b, callB))
+}
+
+func sightNormalized(body string, call sightCall) string {
+	for i, sent := range call.sent {
+		if sent != "" && sent != "x" {
+			body = strings.ReplaceAll(body, sent, fmt.Sprintf("<value %d>", i))
+		}
+	}
+	return body
 }
 
 func (f *sightFixture) valuesAt(of projectFixture) map[string]string {
