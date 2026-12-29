@@ -58,6 +58,25 @@ func (p ProjectCreatedPayload) WithRankRevision(revision *int64) any {
 	return p
 }
 
+const ProjectRankOrderField = "rank_order"
+
+// ProjectRankOrder is the committed order of issues that wait for a slot.
+type ProjectRankOrder struct {
+	Revision int64    `json:"revision"`
+	Keys     []string `json:"keys" nullable:"false"`
+}
+
+type ProjectRankOrderEventPayload struct {
+	Project
+	Changed   []string         `json:"changed"`
+	RankOrder ProjectRankOrder `json:"rank_order"`
+}
+
+func (p ProjectRankOrderEventPayload) WithRankRevision(revision *int64) any {
+	p.RankRevision = revision
+	return p
+}
+
 // The two visibilities a project has (projects.visibility). Every full member sees a public
 // project; a private one is seen only by its owner and the people and groups its access list
 // names.
@@ -84,8 +103,8 @@ type ProjectAccess struct {
 	NotSignedIn            []string   `json:"not_signed_in"`
 }
 
-// AccessGroup is a named list of full members that an access list can name: its one owner, the
-// full member who made it or was given it, and its members, sorted and never null.
+// AccessGroup is a named list of people, full or restricted members, that an access list can name:
+// its one owner, the full member who made it or was given it, and its members, sorted and never null.
 type AccessGroup struct {
 	Name        string   `json:"name"`
 	Owner       string   `json:"owner"`

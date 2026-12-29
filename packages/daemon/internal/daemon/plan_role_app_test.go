@@ -93,7 +93,7 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the coder's Kubernetes spawn spec: %v", err)
 	}
-	if addressing := kube.Prompt.Addressing; strings.Contains(addressing, "GitHub App is installed") || !strings.Contains(addressing, "acme/widgets") {
+	if addressing := kube.Prompt.Addressing; strings.Contains(addressing, RepositoriesClause([]string{"acme", "globex"})) || !strings.Contains(addressing, "acme/widgets") {
 		t.Errorf("Kubernetes addressing = %q, want the issue's repository without an App-wide reach claim", addressing)
 	}
 }
