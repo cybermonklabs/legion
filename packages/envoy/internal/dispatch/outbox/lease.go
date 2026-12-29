@@ -900,6 +900,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				slog.Error("dispatch outbox: scan", "instance", o.instance, "error", ran.err)
 				end.failed = true
 			}
+			end.failed = end.failed || batch.retry
 			switch {
 			case batch.natsLost:
 				end.natsLost, stop = true, true
@@ -912,6 +913,8 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				endBatches()
 			case batch.blocked:
 				stop = true
+			case batch.retry:
+				due = true
 			case batch.published == 0 && batch.sendable < batchSize:
 				// Nothing more to read now, which the batches still running may change: the scan
 				// starts none of its own accord and returns once the last one has, unless a wake

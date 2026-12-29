@@ -473,6 +473,28 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	if err := resolveDestinations(ctx, deps, events); err != nil {
 		return batchResult{}, err
 	}
+	deferredOwners := map[string]bool{}
+	for _, event := range events {
+		if errors.Is(event.resolveErr, errTaskWakeSourceBusy) {
+			deferredOwners[event.owner] = true
+		}
+	}
+	if len(deferredOwners) != 0 {
+		result.retry = true
+		for owner := range deferredOwners {
+			deps.lanes.deferOwner(owner)
+		}
+		events = slices.DeleteFunc(events, func(event *batchEvent) bool {
+			if !deferredOwners[event.owner] {
+				return false
+			}
+			if event.due {
+				result.sendable--
+			}
+			return true
+		})
+		owners = slices.DeleteFunc(owners, func(owner string) bool { return deferredOwners[owner] })
+	}
 	resolveRoleHolders(ctx, deps, events)
 	chains := planChains(events)
 
@@ -745,6 +767,7 @@ type batchResult struct {
 	blocked, fenced           bool
 	natsLost                  bool
 	excluded                  bool
+	retry                     bool
 	unansweredProbe           *lateProbe
 }
 
@@ -1412,12 +1435,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 					targets = append(targets, target)
 				}
 				targets = append(targets, joinedTargets[event.event.ID]...)
-				var destinations []destination
-				buildErr := deps.lanes.statement(func() error {
-					var err error
-					destinations, err = taskWakeDestinations(ctx, deps, event, targets)
-					return err
-				})
+				destinations, buildErr := taskWakeDestinations(ctx, deps, event, targets)
 				err = errors.Join(err, buildErr)
 				for _, dest := range destinations {
 					to.addDestination(dest)

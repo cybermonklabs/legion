@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -108,5 +111,46 @@ func TestPrivateIssueEventsReachOnlyTheirAuthorizedReaderAfterPublishDenial(t *t
 	}
 	if row := readEventRow(t, database, written[1].ID); row.publishedAt == nil || !samePrivateRecordDestinations(row.destinations, want) {
 		t.Fatalf("private issue %d did not retain both private completions: %+v", written[1].ID, row)
+	}
+}
+
+func TestPrivateIssueFastBatchAndSingleRetryKeepOneStoredIdentity(t *testing.T) {
+	t.Parallel()
+	scene := newPrivateRecordScene(t)
+	seedRecordProjects(t, scene.database)
+	written := appendEvents(t, scene.database, scene.broker,
+		model.Event{IssueKey: new("BB-1"), Type: "issue.updated", Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: map[string]any{"changed": []string{"title"}, "title": "first"}},
+		model.Event{IssueKey: new("BB-1"), Type: "issue.updated", Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: map[string]any{"changed": []string{"title"}, "title": "second"}},
+	)
+	scene.scan(t).await(t)
+	calls, beforeSingles := scene.publisher.snapshot()
+	if len(calls) != 1 || len(calls[0].items) != 4 || calls[0].outcome.Stored != 4 {
+		t.Fatalf("private issue events did not use one four-message batch: %+v", calls)
+	}
+	before := streamMessages(t, scene.conn)
+	if len(before) != 4 {
+		t.Fatalf("first batch stored %d messages, want four", len(before))
+	}
+	if _, err := scene.database.Pool.Exec(t.Context(), `update events set published_at = null,
+		next_attempt_at = null, published_destinations = '{}' where id = any($1::bigint[])`, []int64{written[0].ID, written[1].ID}); err != nil {
+		t.Fatal(err)
+	}
+	scene.outbox.deps.prior.startTurn(written[1].ID)
+	scene.scan(t).await(t)
+	afterCalls, afterSingles := scene.publisher.snapshot()
+	if len(afterCalls) != len(calls) || len(afterSingles)-len(beforeSingles) != 4 {
+		t.Fatalf("lost completion retry was not four single sends: batches=%d singles=%d", len(afterCalls)-len(calls), len(afterSingles)-len(beforeSingles))
+	}
+	after := streamMessages(t, scene.conn)
+	if len(after) != 4 {
+		t.Fatalf("single retry after batch stored %d messages, want four", len(after))
+	}
+	for _, message := range after {
+		item := recordEnvelope(t, message.Data)
+		public := strings.TrimPrefix(message.Subject, "private.BB.")
+		wantID := item.EventID + ":" + public
+		if message.Header.Get(natsgo.MsgIdHdr) != wantID || bus.StoredMsgID(item) != wantID {
+			t.Fatalf("private batch/single identity = %q / %q, want %q", message.Header.Get(natsgo.MsgIdHdr), bus.StoredMsgID(item), wantID)
+		}
 	}
 }

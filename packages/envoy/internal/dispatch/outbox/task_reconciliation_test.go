@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -87,11 +88,52 @@ func TestHiddenSourceCreatesOneGenuineTargetReconciliationAndRetriesItsReceipt(t
 					t.Fatalf("target wire exposes source metadata: %+v", item)
 				}
 			}
-			if _, err := scene.database.Pool.Exec(t.Context(), `update events set published_at = null, next_attempt_at = null where id in ($1, $2)`, source.ID, target.ID); err != nil {
-				t.Fatal(err)
+			storedWakeIDs := func() []string {
+				var ids []string
+				for _, message := range streamMessages(t, scene.conn) {
+					if strings.HasSuffix(message.Subject, "."+report.TaskDependencyChangedEvent) {
+						ids = append(ids, message.Header.Get(natsgo.MsgIdHdr))
+					}
+				}
+				return ids
 			}
-			scene.outbox.deps.prior.startTurn(target.ID)
-			scene.scan(t).await(t)
+			sentWakes := func() int {
+				_, singles := scene.publisher.snapshot()
+				count := 0
+				for _, sent := range singles {
+					if sent.EventID == item.EventID {
+						count++
+					}
+				}
+				return count
+			}
+			firstIDs := storedWakeIDs()
+			if len(firstIDs) != 1 || firstIDs[0] == "" || sentWakes() != 1 {
+				t.Fatalf("first target wake stored ids %v over %d sends, want one identified copy", firstIDs, sentWakes())
+			}
+			flipped := model.ProjectPrivate
+			if visibility == model.ProjectPrivate {
+				flipped = model.ProjectPublic
+			}
+			for resend, projectVisibility := range []string{visibility, flipped} {
+				if _, err := scene.database.Pool.Exec(t.Context(), `update projects set visibility = $1 where key = 'BB'`, projectVisibility); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := scene.database.Pool.Exec(t.Context(), `update events set published_at = null, next_attempt_at = null, published_destinations = '{}' where id = $1`, target.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := scene.database.Pool.Exec(t.Context(), `update events set published_at = null, next_attempt_at = null where id = $1`, source.ID); err != nil {
+					t.Fatal(err)
+				}
+				scene.outbox.deps.prior.startTurn(target.ID)
+				scene.scan(t).await(t)
+				if sent := sentWakes(); sent != resend+2 {
+					t.Fatalf("lost completion with a %s target made %d sends in all, want %d", projectVisibility, sent, resend+2)
+				}
+				if ids := storedWakeIDs(); !slices.Equal(ids, firstIDs) {
+					t.Fatalf("resend with a %s target stored ids %v, want the first copy alone under %v", projectVisibility, ids, firstIDs)
+				}
+			}
 			var count int
 			if err := scene.database.Pool.QueryRow(t.Context(), `select count(*) from outbox_task_reconciliations where source_event_id = $1`, source.ID).Scan(&count); err != nil || count != 1 {
 				t.Fatalf("retry minted %d associations, %v", count, err)
@@ -239,9 +281,25 @@ func TestTwoPublishersAssociateOneTargetEvent(t *testing.T) {
 		})
 	}
 	close(start)
+	busy := 0
 	for range 2 {
-		if err := testwait.Receive(t, "both target association transactions", answers); err != nil {
+		err := testwait.Receive(t, "both target association transactions", answers)
+		switch {
+		case errors.Is(err, errTaskWakePairBusy), errors.Is(err, errTaskWakeSourceBusy):
+			busy++
+		case err != nil:
 			t.Fatal(err)
+		}
+	}
+	if busy == 2 {
+		t.Fatal("both racing publishers found the pair busy")
+	}
+	for range busy {
+		if err := pgx.BeginFunc(t.Context(), scene.database.Pool, func(tx pgx.Tx) error {
+			_, err := appendTaskReconciliation(t.Context(), tx, events.NewBroker(), source.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
+			return err
+		}); err != nil {
+			t.Fatalf("retry of the pair that was busy: %v", err)
 		}
 	}
 	workers.Wait()
@@ -346,7 +404,7 @@ func TestHiddenTargetSetChangesKeepEveryCommittedTargetReceipt(t *testing.T) {
 	seedRecordProjects(t, scene.database)
 	if _, err := scene.database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'AA';
 		insert into issues (key, project_key, number, title, status, created_by, rank)
-		values ('BB-2', 'BB', 2, 'second target', 'open', 'worker', 'b')`); err != nil {
+		values ('BB-2', 'BB', 2, 'second target', 'open', '{"kind":"user","id":"alice"}', 'b')`); err != nil {
 		t.Fatal(err)
 	}
 	source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,

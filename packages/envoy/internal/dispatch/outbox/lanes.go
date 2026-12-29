@@ -13,6 +13,7 @@ type lanes struct {
 	// owners it read are one act and two batches can never take one owner.
 	mu       sync.Mutex
 	inFlight map[string]struct{}
+	deferred map[string]struct{}
 	// statements is the outbox pool's one statement at a time. The pool has two connections, one
 	// of them the publisher hold's renewal, so a renewal would queue behind two batches running a
 	// statement each. It is held around a statement, the drain of its rows included, and around the
@@ -27,7 +28,7 @@ type lanes struct {
 }
 
 func newLanes(wake func()) *lanes {
-	return &lanes{inFlight: map[string]struct{}{}, wake: wake}
+	return &lanes{inFlight: map[string]struct{}{}, deferred: map[string]struct{}{}, wake: wake}
 }
 
 // reserve runs read with the owners in flight, which read leaves alone, and takes the owners of
@@ -46,13 +47,17 @@ func (l *lanes) reserve(read func(inFlight []string) ([]pendingEvent, bool, erro
 	for owner := range l.inFlight {
 		inFlight = append(inFlight, owner)
 	}
+	hadInFlight := len(inFlight) != 0
+	for owner := range l.deferred {
+		inFlight = append(inFlight, owner)
+	}
 	pending, stopped, err = read(inFlight)
 	for _, item := range pending {
 		if item.owner != "" {
 			l.inFlight[item.owner] = struct{}{}
 		}
 	}
-	return pending, stopped, len(inFlight) > 0, err
+	return pending, stopped, hadInFlight, err
 }
 
 // release gives owner's lane back, telling the scan nothing: a batch that gives its lanes back as
@@ -64,6 +69,16 @@ func (l *lanes) release(owner string) {
 	}
 	l.mu.Lock()
 	delete(l.inFlight, owner)
+	l.mu.Unlock()
+}
+
+func (l *lanes) deferOwner(owner string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	delete(l.inFlight, owner)
+	l.deferred[owner] = struct{}{}
 	l.mu.Unlock()
 }
 

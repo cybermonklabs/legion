@@ -976,3 +976,18 @@ test("an event of a type this build does not know reads as its type", () => {
     "Event recorded: artifact.archived",
   ]);
 });
+
+test("target reconciliations describe their purpose in history and activity", () => {
+  const reconciliation: DispatchEvent = {
+    actor: { id: "dispatch-outbox", kind: "system" },
+    created_at: "2026-12-29T00:00:00Z",
+    id: 17,
+    issue_key: "BB-1",
+    notify: false,
+    payload: { pending: true },
+    seq: 3,
+    type: "workflow.task.dependency_changed",
+  };
+  expect(eventDescription(reconciliation)).toEqual(["Task dependencies changed."]);
+  expect(activityDescription(reconciliation)).toEqual(["updated task dependencies"]);
+});
