@@ -457,26 +457,36 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 }
 
 func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) (headWritten, error) {
-	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return headWritten{}, fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
+	var claimed bool
+	var written headWritten
+	err := pool.InBackground(ctx, store.BackgroundStep{
+		Name: "pull-request-heads", Subject: refs.PullRequestHeadLockArg(head.Repo, head.Number),
+		Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if err := duty.CheckFence(ctx, tx); err != nil {
+				return err
+			}
+			if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+				return err
+			}
+			if claimed, err = claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
+				return err
+			}
+			written, err = upsertPullRequestHeadInTx(ctx, tx, broker, head)
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if !claimed {
+				return tx.Rollback(ctx)
+			}
+			return nil
+		},
+	})
+	if err != nil && !errors.Is(err, ErrHeadNotStored) {
+		err = fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return headWritten{}, markHeadNotStored(err)
-	}
-	if claimed, err := claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
-		if err != nil {
-			return headWritten{}, fmt.Errorf("%w: record the delivery of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
-		}
-		return headWritten{}, nil
-	}
-	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, head)
-	if err != nil {
+	if err != nil || !claimed {
 		return headWritten{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return headWritten{}, fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, written.repo, head.Number, err)
 	}
 	if written.applied {
 		projectionCommitted(ctx, projectionHead, time.Now())
@@ -498,7 +508,10 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete && head.keep == nil
 	readIssue, readSource := head.IssueKey, head.AttributionSource
-	if err := store.ExecLockWait(ctx, tx, pullRequestHeadWriteLocks, head.Repo, head.Number); err != nil {
+	if err := lockRepositoryHeadWrites(ctx, tx, []string{head.Repo}); err != nil {
+		return headWritten{}, markHeadNotStored(err)
+	}
+	if err := lockHeadLinkReadOf(ctx, tx, head.Repo, head.Number); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
 	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
@@ -991,7 +1004,7 @@ const insertHeadForAttribution = `
 	on conflict (repo, number) do nothing`
 
 // LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
-// (refs.PullRequestHeadLock), held to tx's end: a writer outside this package that must not write
+// (refs.PullRequestHeadLockOf), held to tx's end: a writer outside this package that must not write
 // while the pull request's head moves takes it before it reads the row, and a head write waits for
 // it, so either that writer's read and write come before the move or the move comes before its
 // read.
@@ -1003,16 +1016,8 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 }
 
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	return store.ExecLockWait(ctx, tx, refs.PullRequestHeadLock, repo, number)
+	return store.LockAdvisory(ctx, tx, refs.PullRequestHeadLockOf(repo, number))
 }
-
-var pullRequestHeadWriteLocks = `
-	with repository_locked as materialized (
-		select pg_advisory_xact_lock_shared(` + repositoryBranchLockKey + `)
-		from (values ($1::text)) named(repo)
-	)
-	select pg_advisory_xact_lock(` + refs.PullRequestHeadLockKey + `)
-	from repository_locked cross join (values ($2::bigint)) pr(number)`
 
 const linkReadHeadState = `h.state in ('open', 'merged')`
 
