@@ -15,6 +15,7 @@ type searchTestOptions struct {
 	searchHedgeAfter          time.Duration
 	searchAddedIssues         bool
 	slotWait                  time.Duration
+	meaningSlots              int
 	embedBudget               time.Duration
 	writeSearchBudget         time.Duration
 	cutStatementBound         time.Duration
@@ -29,7 +30,7 @@ type searchTestOptions struct {
 }
 
 func searchTestInput(options searchTestOptions) SearchDepsInput {
-	return SearchDepsInput{Embedder: options.embedder, HedgeEmbedder: options.hedgeEmbedder, MeaningVectorArms: options.meaningVectorArms, SearchHedgeAfter: options.searchHedgeAfter, SearchAddedIssues: options.searchAddedIssues}
+	return SearchDepsInput{Embedder: options.embedder, HedgeEmbedder: options.hedgeEmbedder, MeaningVectorArms: options.meaningVectorArms, MeaningSlots: options.meaningSlots, SearchHedgeAfter: options.searchHedgeAfter, SearchAddedIssues: options.searchAddedIssues}
 }
 
 func searchTestDeps(options searchTestOptions, deps *Deps) {

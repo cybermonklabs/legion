@@ -930,7 +930,18 @@ func (s *server) goReadWorker(work func()) {
 	go work()
 }
 
-const meaningSearchLimit = 4
+// DefaultMeaningSlots is how many meaning slots a process has where SearchDepsInput.MeaningSlots
+// is zero.
+const DefaultMeaningSlots = 4
+
+// MinMeaningSlots is the fewest meaning slots with which related checks, which leave one slot to
+// searches, can run.
+const MinMeaningSlots = 2
+
+// MeaningSlotConnections is the most connections of the shared pool that the holder of one meaning
+// slot has at once: a search's own and those of its helpers.
+const MeaningSlotConnections = 1 + meaningQueueHelpers
+
 const searchBusyRetryAfterSeconds = 1
 
 // meaningSlotWait is how long an interactive search waits in line for a meaning slot before it
@@ -975,13 +986,18 @@ type meaningSlots struct {
 // caller shares; the first call makes it.
 func (s *server) meaningSearchSlots() meaningSlots {
 	s.meaningSlotsOnce.Do(func() {
+		slots := int64(s.meaningSlotCount())
 		s.meaningSlots = meaningSlots{
-			shared:      semaphore.NewWeighted(meaningSearchLimit),
-			relatedWork: semaphore.NewWeighted(meaningSearchLimit - 1),
+			shared:      semaphore.NewWeighted(slots),
+			relatedWork: semaphore.NewWeighted(slots - 1),
 			filtered:    semaphore.NewWeighted(1),
 		}
 	})
 	return s.meaningSlots
+}
+
+func (s *server) meaningSlotCount() int {
+	return cmp.Or(s.deps.MeaningSlots, DefaultMeaningSlots)
 }
 
 func (s meaningSlots) tryFilteredPlace() bool {
