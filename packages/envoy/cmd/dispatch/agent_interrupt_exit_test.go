@@ -187,7 +187,7 @@ func TestAnAgentInterruptStillReadingItsBodyWhileHTTPDrainsReachesItsTransport(t
 			running: router.background.Running, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
 		}, time.Time{})
 	}()
-	testwait.Until(t, "HTTP's drain to close the listener with the interrupt's request still in flight", func() (error, bool) {
+	_ = testwait.Until(t, "HTTP's drain to close the listener with the interrupt's request still in flight", func() (error, bool) {
 		probe, err := net.Dial("tcp", server.Listener.Addr().String())
 		if err == nil {
 			_ = probe.Close()

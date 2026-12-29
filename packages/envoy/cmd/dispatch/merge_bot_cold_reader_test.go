@@ -107,7 +107,7 @@ func testMergeBotReaderCancellation(t *testing.T, warm bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(t.Context())
+	defer func() { _ = tx.Rollback(t.Context()) }()
 	joined, ledger := documents.Join(t.Context(), tx)
 	defer ledger.Discard()
 	const verification = ":::check{#build when=\"before_merge\" negative_control=\"A failing build.\" ci_check=\"go-checks\"}\nThe build passes.\n:::\n"

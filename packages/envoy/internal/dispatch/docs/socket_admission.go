@@ -399,11 +399,11 @@ func (c *upgradeWriteBoundConn) Write(p []byte) (int, error) {
 		return c.Conn.Write(p)
 	}
 	c.upgraded = true
-	if err := c.Conn.SetWriteDeadline(time.Now().Add(UpgradeWriteWait)); err != nil {
+	if err := c.SetWriteDeadline(time.Now().Add(UpgradeWriteWait)); err != nil {
 		return 0, err
 	}
 	written, err := c.Conn.Write(p)
-	if cleared := c.Conn.SetWriteDeadline(time.Time{}); err == nil {
+	if cleared := c.SetWriteDeadline(time.Time{}); err == nil {
 		err = cleared
 	}
 	return written, err

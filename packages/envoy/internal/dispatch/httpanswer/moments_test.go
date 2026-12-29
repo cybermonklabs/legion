@@ -214,7 +214,7 @@ func (c *momentConn) Write(p []byte) (int, error) {
 }
 
 func (c *momentConn) fill() error {
-	raw, err := c.TCPConn.SyscallConn()
+	raw, err := c.SyscallConn()
 	if err != nil {
 		return err
 	}

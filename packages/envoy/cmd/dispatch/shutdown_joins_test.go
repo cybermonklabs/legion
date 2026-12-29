@@ -69,7 +69,7 @@ func TestShutdownJoinsDetachedWorkARequestStartsWhileHTTPDrains(t *testing.T) {
 			stopAdmission: detached.Stop, running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
 		}, time.Time{})
 	}()
-	testwait.Until(t, "HTTP's drain to close the listener with the request still in flight", func() (error, bool) {
+	_ = testwait.Until(t, "HTTP's drain to close the listener with the request still in flight", func() (error, bool) {
 		conn, err := net.Dial("tcp", listener.Addr().String())
 		if err == nil {
 			_ = conn.Close()
