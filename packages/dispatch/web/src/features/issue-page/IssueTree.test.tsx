@@ -5897,6 +5897,11 @@ test("on a phone a branch's counted line opens its nodes in place", async () => 
 
   const open = line.querySelector("button");
   if (open === null) throw new Error("the counted line opens nothing");
+  act(() => line.focus());
+  await user.keyboard("f");
+  expect(document.activeElement, "f did not reach the counted line's button").toBe(open);
+  await user.keyboard("{Escape}");
+  expect(document.activeElement, "Escape did not give the counted line back").toBe(line);
   await user.click(open);
   await waitFor(() => expect(rowsFor(view.container, "first")).toHaveLength(1));
   expect(rowsFor(view.container, "head")).toHaveLength(1);
