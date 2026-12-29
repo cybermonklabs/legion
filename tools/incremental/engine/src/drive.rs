@@ -152,7 +152,7 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
         let ready = plan.take(all_hold);
         if ready.is_empty() {
             now.extend(plan.waiting().map(|(unit, need)| (unit.to_owned(), Now::Waits(need.to_owned()))));
-            unordered(engine, &mut now);
+            unordered(engine, &plan, &mut now);
             return Ok(now);
         }
         for (unit, verdict) in ready.iter().zip(engine.hold(&ready)?) {
@@ -191,29 +191,27 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
 
 /// Of the units that hold, or that the run puts back, each that reads where a unit writes that can run in this run waits
 /// for it, and in turn each that reads where that one writes. Nothing orders the two ([`Engine::reads_from`]): the run
-/// decides the one before the other writes there, or after. A unit that has no result can write anywhere: each that read
-/// a path that is not there waits for it. Where every unit holds, nothing writes, and nothing is compared.
-fn unordered(engine: &Engine, now: &mut BTreeMap<String, Now>) {
+/// decides the one before the other writes there, or after. A unit writes at the places of its results, or, where it has
+/// none, at those that the plug-in says ([`Unit::writes`]); where it says none, nobody waits for it. Where every unit
+/// holds, nothing writes, and nothing is compared.
+fn unordered(engine: &Engine, plan: &Plan, now: &mut BTreeMap<String, Now>) {
     let is_settled = |is: &Now| matches!(is, Now::Holds(_) | Now::Restores(..) | Now::Unplaced(_));
-    let (mut writes, mut new): (BTreeMap<PathBuf, String>, Option<String>) = (BTreeMap::new(), None);
+    let places = |unit: &str| engine.places_of(unit, plan.unit(unit).map_or(&[][..], |unit| &unit.writes));
+    let mut writes: BTreeMap<PathBuf, String> = BTreeMap::new();
     for (unit, _) in now.iter().filter(|(_, is)| !is_settled(is)) {
-        let Some(places) = engine.places_of(unit) else {
-            new.get_or_insert_with(|| unit.clone());
-            continue;
-        };
-        for place in places {
+        for place in places(unit) {
             writes.entry(place).or_insert_with(|| unit.clone());
         }
     }
-    while !writes.is_empty() || new.is_some() {
+    while !writes.is_empty() {
         let held = now.iter().filter(|(_, is)| matches!(is, Now::Holds(_) | Now::Restores(..)));
-        let reads = |unit: &String| engine.reads_from(unit, &writes, new.as_deref());
-        let found: Vec<(String, String)> = held.filter_map(|(unit, _)| Some((unit.clone(), reads(unit)?))).collect();
+        let found: Vec<(String, String)> =
+            held.filter_map(|(unit, _)| Some((unit.clone(), engine.reads_from(unit, &writes)?))).collect();
         if found.is_empty() {
             return;
         }
         for (unit, by) in found {
-            for place in engine.places_of(&unit).unwrap_or_default() {
+            for place in places(&unit) {
                 writes.entry(place).or_insert_with(|| unit.clone());
             }
             now.insert(unit, Now::Waits(by));

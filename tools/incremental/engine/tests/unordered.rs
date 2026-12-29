@@ -5,8 +5,8 @@
 mod common;
 
 use common::*;
-use incremental::drive::{Now, drive, status};
-use incremental::message::{Asked, Question};
+use incremental::drive::{Now, status};
+use incremental::message::{Answer, Asked, Question, Unit};
 use std::collections::BTreeMap;
 use std::fs;
 
@@ -35,21 +35,27 @@ fn reader_by_its_param(scratch: &Scratch) -> Closures<'_> {
     Closures::new(vec![unit("make"), unit("first"), needs("use", &["first"])], answer, run)
 }
 
+/// Twenty units, each of which looked for a file that is not there, `missing/<unit>.txt`, and `more`.
+fn lookers<'s>(more: &[Unit]) -> Closures<'s> {
+    let run = |name: &str| done(name, vec![Asked::Got(file(&format!("missing/{name}.txt")), Answer::Absent)]);
+    let units = (0..20).map(|number| unit(&format!("r{number}"))).chain(more.iter().cloned()).collect();
+    Closures::new(units, |_: Option<&str>, asked: &Question| yes(asked), run)
+}
+
 #[test]
-fn a_unit_that_read_a_path_that_is_not_there_waits_for_a_unit_that_never_ran() {
+fn a_new_unit_makes_nobody_wait_unless_the_plug_in_says_where_it_writes() {
     let scratch = Scratch::new();
-    let mut plugin = reader_by_its_param(&scratch);
-    scratch.write("in", "1");
-    // `use` and what it needs run alone: `make` has no result, and nobody knows where it writes.
-    let ends = drive(&mut scratch.engine(&mut plugin), &["use".to_owned()], 4).unwrap();
-    assert!(!ends.contains_key("make"), "{ends:?}");
-    let said: BTreeMap<String, Now> = status(&mut scratch.engine(&mut plugin), &[]).unwrap();
-    assert!(matches!(said["make"], Now::Runs(_)), "{said:?}");
-    assert_eq!(said["use"], Now::Waits("make".to_owned()), "{said:?}");
-    // Where `made.txt` is there, a unit that never ran can still write it, but nobody can say so: it holds.
-    scratch.write("made.txt", "");
-    let said: BTreeMap<String, Now> = status(&mut scratch.engine(&mut plugin), &[]).unwrap();
-    assert!(matches!(said["use"], Now::Holds(_)), "{said:?}");
+    runs_then_keeps(&scratch, &mut lookers(&[]));
+    // Nearly every unit looked for something that is not there; a unit without a result could write it, but nobody says
+    // so, and the run keeps the others.
+    let said: BTreeMap<String, Now> = status(&mut scratch.engine(&mut lookers(&[unit("new")])), &[]).unwrap();
+    assert!(matches!(said["new"], Now::Runs(_)), "{said:?}");
+    assert_eq!(said.values().filter(|is| matches!(is, Now::Holds(_))).count(), 20, "{said:?}");
+    // The plug-in says where the new unit writes: the one that looked there waits for it.
+    let new = Unit { writes: vec!["missing/r3.txt".into()], ..unit("new") };
+    let said: BTreeMap<String, Now> = status(&mut scratch.engine(&mut lookers(&[new])), &[]).unwrap();
+    assert_eq!(said["r3"], Now::Waits("new".to_owned()), "{said:?}");
+    assert_eq!(said.values().filter(|is| matches!(is, Now::Holds(_))).count(), 19, "{said:?}");
 }
 
 #[test]
@@ -66,6 +72,8 @@ fn a_unit_that_reads_where_a_unit_that_runs_writes_waits_for_it() {
     // Here the run decides `use` before `make` writes `made.txt`, and keeps it on what it read before; the next run runs
     // it. A run that decides it after `make` wrote runs it at once, as one does where the load of the project read
     // `made.txt` and the units are decided again: what it does turns on the order, and so the status can't say.
+    // TO TURN ROUND once the run orders a unit after one at whose output an answer of its own rests: a run after one that
+    // ended well runs nothing, so this run runs `use` and the next keeps it.
     let ends = scratch.drive(&mut plugin);
     assert_eq!(ends["use"], KEPT, "{ends:?}");
     let next = scratch.drive(&mut plugin);
