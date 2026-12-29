@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -551,4 +552,196 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAClosedTreeEndsTheSessionOfAReviewerWaitingForItsPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		starts int
+	}{
+		{name: "waiting reviewer"},
+		{name: "started reviewer", starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			const issue, project, task = custodyTestIssue, "LEGION", "review"
+			const revision = 6
+			const closeRevision, closeEvent = revision + 1, 1000 + revision + 1
+			const base = "e7a6bac7c4d1c5dda7be69c9117095c5bdb70222"
+			clock := microClock()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			root := record.Issue{Key: issue, Project: project, Tree: issue, Title: "Review",
+				Repo: secondDeathRepo, GitHubRepo: secondDeathRepo, DefaultBranch: "main", Generation: 1,
+				Status: "in_progress", DispatchStatus: "in_progress", Phase: phase.Reviewing, Rank: "U", LastDispatchSeq: revision}
+			putOutboxIssue(t, pool, records, root)
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutSlot(ctx, tx, record.Slot{Issue: issue, Index: 0, AdmittedAt: clock.Now()})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			st := outboxTreeStore(t, pool, issue)
+			rig := newIssueRig(t)
+			onTheClaimsStore(rig.sup, st, true)
+			rig.sup.deps.Clock, rig.rt.Now = clock, clock.Now
+			rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			take, err := st.ReserveTaskTake(ctx, issue, task, revision-1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			worker, err := claim.AgentToken(rig.project, issue, "task-review")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.conns.Register(worker, fake.NewConn())
+			definition := dispatch.WorkflowTask{ID: task, Agent: "task-review", Role: "reviewer",
+				Repository: root.Repo, PullRequest: secondDeathPull}
+			board := &closingReviewBoard{
+				confirmation: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: revision, reviewBase: base},
+				snapshot: dispatch.WorkflowSnapshot{
+					Issue: issue, Project: project, Revision: revision, Status: root.Status, Open: true, Labeled: true,
+					Admission: dispatch.WorkflowAdmission{Eligible: true},
+					Plan:      &dispatch.WorkflowPlan{ID: "review-plan", Tasks: []dispatch.WorkflowTask{definition}},
+					Tasks: []dispatch.WorkflowTaskSlot{{ID: task, Key: task, Role: "reviewer", Attempt: custodyTestAttempt,
+						TeamRun: take.TeamRun, LaunchReady: true, ReadinessRevision: revision}},
+					Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, Task: task, TaskKey: task, Current: true,
+						TeamProject: project, TeamRun: take.TeamRun, Definition: definition}},
+					PullRequests: []dispatch.WorkflowPull{{Repository: root.Repo, Number: secondDeathPull, Head: secondDeathHead, State: "open"}},
+				},
+			}
+			if tc.starts == 0 {
+				board.launchErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "review launch confirmation is unavailable"}
+			}
+			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories,
+				Linger: time.Hour, Clock: clock.Now}, quietLogger(), workflowtest.Core)
+			admission := admit.New(records, engine, 1, project, quietLogger())
+			handlers := admit.Handlers(records, project, engine, admission)
+			runner := &outbox{project: rig.project, dispatchProject: project, pool: pool, records: records, trees: st,
+				supervisor: rig.sup, handlers: handlers, log: quietLogger(), now: clock.Now}
+			work := &workflowRuntime{pool: pool, bootStore: st, records: records, dispatch: board, outbox: runner,
+				dispatchProject: project, projectID: rig.project, engine: engine, log: quietLogger(), now: clock.Now}
+			retried := make(chan error, 1)
+			queue, err := newTaskIssueQueue(work, board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+				err := work.applyTaskSnapshot(ctx, snapshot, nil, nil)
+				if hint.Reload && snapshot.Revision == closeRevision {
+					retried <- err
+				}
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			queue.lifecycleHandlers = handlers
+			start := intake.IssueHint{Issue: issue, Revision: revision, Reload: true}
+			started := make(chan error, 1)
+			if !queue.offer(ctx, start, func(err error) {
+				queue.retryAfter(ctx, start)(err)
+				started <- err
+			}) {
+				t.Fatal("the task issue queue refused the original reviewer launch")
+			}
+			if err := testwait.ReceiveWithin(t, taskCutoverObservation, "the original reviewer launch",
+				"the task issue queue must try the launch", started); !errors.Is(err, board.launchErr) {
+				t.Fatalf("reconcile the original reviewer launch: %v, want %v", err, board.launchErr)
+			}
+			original, found, err := st.LatestTaskLaunch(ctx, issue, task, custodyTestAttempt)
+			if err != nil || !found || original.Launch != 1 || original.Claim != worker || original.EndedAt != nil {
+				t.Fatalf("original review launch = %+v, found %t, err %v", original, found, err)
+			}
+			spawns := rig.rt.CallsOf("Spawn")
+			if len(spawns) != tc.starts || (original.ProcessLocator != nil) != (tc.starts == 1) ||
+				(original.ProcessGeneration != 0) != (tc.starts == 1) {
+				t.Fatalf("original review launch has %d spawns, generation %d and locator %v, want %d spawns",
+					len(spawns), original.ProcessGeneration, original.ProcessLocator, tc.starts)
+			}
+			if tc.starts == 1 {
+				m, unpin, found, err := rig.sup.MachineOf(ctx, worker)
+				if err != nil || !found {
+					t.Fatalf("read the started reviewer: found %t, err %v", found, err)
+				}
+				defer unpin()
+				rig.sayReady(worker, m)
+				if got := m.Claim(); got.State != supervise.StateReady || got.Locator == nil {
+					t.Fatalf("the started reviewer is %s with locator %v, want a ready process", got.State, got.Locator)
+				}
+			}
+			clock.advance(time.Second)
+			closedAt := clock.Now()
+			board.events = map[int64]json.RawMessage{closeEvent: issueEvent(issue, closeRevision, "issue.closed",
+				dispatch.Actor{Kind: "user", ID: "operator"}, map[string]any{
+					"key": issue, "status": "done", "title": root.Title, "rank": root.Rank, "resolved_repo": root.Repo,
+					"labels": []string{"legion"}, "closed_at": closedAt,
+				})}
+			board.snapshot.Revision, board.snapshot.Open, board.snapshot.Status = closeRevision, false, "done"
+			board.snapshot.Admission.Eligible, board.snapshot.Tasks[0].LaunchReady = false, false
+			board.snapshot.Tasks[0].ClosedAt = &closedAt
+			board.launchErr = nil
+			if err := queue.reconcile(ctx, intake.IssueHint{Issue: issue, Revision: closeRevision, Event: closeEvent, Kind: "issue.closed"}); err != nil {
+				t.Fatalf("reconcile the committed close: %v", err)
+			}
+			if closed := readIssue(t, pool, issue); closed == nil || closed.Phase != phase.Done || !closed.Lingers() {
+				t.Fatalf("committed close left issue %+v, want done and lingering", closed)
+			}
+			clock.advance(time.Hour + time.Second)
+			if drained, _ := runner.drain(ctx, issue, []record.OutboxKind{record.OutboxKindLingerClose, record.OutboxKindSupervise}); !drained {
+				t.Fatal("the tree's linger and close rows did not drain")
+			}
+			if tc.starts == 0 {
+				queue.retry(ctx)
+				if err := testwait.ReceiveWithin(t, taskCutoverObservation, "reconciliation after the original launch retry",
+					"the queued retry must read the committed close", retried); err != nil {
+					t.Fatalf("retry the original reviewer launch: %v", err)
+				}
+				testwait.Eventually(t, "the original reviewer retry to settle", func() bool {
+					queue.mu.Lock()
+					defer queue.mu.Unlock()
+					return queue.issues[issue] == nil && queue.retryReads[issue] == 0
+				})
+			}
+			ended, found, err := st.LatestTaskLaunch(ctx, issue, task, custodyTestAttempt)
+			if err != nil || !found || ended.TaskLaunch != original.TaskLaunch || ended.BindingID != original.BindingID || ended.EndedAt == nil {
+				t.Fatalf("the closed tree did not retire the original review launch: got %+v, found %t, err %v", ended, found, err)
+			}
+			stored, found, err := st.ReadClaim(ctx, worker)
+			if err != nil || !found || stored.State != supervise.StateQueued || stored.Locator != nil {
+				t.Fatalf("closed reviewer = %s with locator %v, found %t, err %v, want queued with no process", stored.State, stored.Locator, found, err)
+			}
+			live, err := st.TreeLive(ctx, rig.project, issue)
+			if cleanups := rig.rt.CallsOf("CleanupTree"); err != nil || live || len(cleanups) != 1 || cleanups[0].Tree != issue {
+				t.Fatalf("closed tree live = %t, err %v, runtime cleanups = %+v, want one confirmed cleanup", live, err, cleanups)
+			}
+			if spawns, resumes := len(rig.rt.CallsOf("Spawn")), len(rig.rt.CallsOf("Resume")); spawns != tc.starts || resumes != 0 {
+				t.Fatalf("the closed reviewer spawned %d and resumed %d times, want %d spawns and no resumes", spawns, resumes, tc.starts)
+			}
+			if original.ProcessLocator != nil {
+				observed, err := rig.rt.Probe(ctx, *original.ProcessLocator)
+				if err != nil || observed.Kind != runtime.Gone {
+					t.Fatalf("the original review process is %s, err %v, want gone", observed.Kind, err)
+				}
+			}
+		})
+	}
+}
+
+type closingReviewBoard struct {
+	nativeStopBoard
+	dispatch.TaskIssueClient
+	confirmation taskConfirmationTestClient
+	snapshot     dispatch.WorkflowSnapshot
+	launchErr    error
+}
+
+func (b *closingReviewBoard) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	return b.snapshot, nil
+}
+
+func (b *closingReviewBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	confirmed, err := b.confirmation.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
+	if err != nil {
+		return confirmed, err
+	}
+	return confirmed, b.launchErr
 }
