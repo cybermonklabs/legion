@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -138,6 +139,13 @@ func newCrossRankRig(t *testing.T, trace *crossRankTrace) *crossRankRig {
 	}
 	h, db, _ := newTestServer(t, testServerOptions{settle: time.Hour, tracer: trace})
 	return &crossRankRig{t: t, h: h, db: db, projects: map[string]bool{}, trace: trace}
+}
+
+func (r *crossRankRig) elsewhere() *crossRankRig {
+	r.t.Helper()
+	other := *r
+	other.h, _, _ = newTestServer(r.t, testServerOptions{store: storetest.Reopened(r.t, r.db, func(*pgxpool.Config) {}), settle: time.Hour})
+	return &other
 }
 
 func (r *crossRankTrace) txBackend(name string) uint32 {
