@@ -1697,9 +1697,10 @@ then is refused, the listener exits `1`, its last line naming its credential (an
 public key) and the last refusal. A connect made after the 180 seconds tries ten times, a second
 apart, before it counts as refused.
 
-The other failures of those connects that this section names keep the listener up and not ready, as
-in the rest of its start; an answer that fits none of them ends the start. A NATS that does not
-answer is tried again every 2 seconds, and a grant that refuses
+After most other failures of its start the listener stays up, not ready, and tries again. Its README
+has the whole rule:
+[what ends the start and what it waits out](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/listener/README.md#start-what-ends-it-and-what-it-waits-out).
+A NATS that does not answer is tried again every 2 seconds, and a grant that refuses
 the `ENVOY_NOTIFICATIONS` stream's reconcile after the connect got in, an answer from the NATS
 cluster's state (such as `ENVOY_NATS_REPLICAS` above `1` on a single server), a nats-server release
 below the listener's floor, a refused role lane subscription and a server that refuses a later

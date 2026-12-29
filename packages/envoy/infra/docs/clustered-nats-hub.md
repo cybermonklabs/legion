@@ -341,10 +341,10 @@ one per zone, held hard, with `minDomains` the lesser of `replicas` and 3. With
 
 The Deployment `<n>-listener` runs Envoy's session listener as a workload of its own, at one replica,
 rolled with `maxUnavailable: 0` and `maxSurge: 1`, or recreated with `pulumi.com/skipAwait: "true"`
-under `<l>.replaceUnderHold: true` (below). It stays at one replica, since with a second pod an idle
-session's next message can come about 60 seconds late after the active pod loses its node or its
-network ([The session listener](nats-hub.md#the-session-listener)). The listener is declared once, as `listener`
-or as `tailnet.listener`, and the hub renders the same objects either way but for the listener
+under `<l>.replaceUnderHold: true` (below). It stays at one replica until the
+listener's image meets every condition for more than one pod
+([Replicas and graceful shutdown](gcp-dispatch-inputs.md#replicas-and-graceful-shutdown)). The
+listener is declared once, as `listener` or as `tailnet.listener`, and the hub renders the same objects either way but for the listener
 container's token check, which a listener declared as `listener` always carries (below); `<l>`
 stands for the path it is declared at. The pod runs under the ServiceAccount
 `<n>-listener`, which automounts no token, since the listener calls no Kubernetes API. It runs as uid

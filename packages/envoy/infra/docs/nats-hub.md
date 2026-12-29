@@ -2297,9 +2297,10 @@ seconds of it.
 The session listener runs in a workload of its own, the Deployment `<n>-listener`, and in no host
 pod. The Deployment has one replica, which runs as its `machineId`, and no input changes that
 count. A rolling update runs a second pod beside it for a short time.
-The count stays at one until the listener repairs one limit of a take-over: with a second pod, the
-next message of an idle session can come about 60 seconds late, and behind later ones, after the
-active pod loses its node or its network.
+The count stays at one until the listener's image meets every condition for more than one pod
+([Replicas and graceful shutdown](gcp-dispatch-inputs.md#replicas-and-graceful-shutdown)). One that
+no build meets yet: with a second pod, the next message of an idle session can come about 60 seconds
+late, and behind later ones, after the active pod loses its node or its network.
 Two copies share the one durable `listener-<machine id>`: the second stands by and
 takes the durable over within seconds of the first pod's stop (the delivery lease,
 `cmd/listener/README.md`). With a listener build without the delivery lease, whose `/healthz`
