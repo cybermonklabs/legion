@@ -4,6 +4,7 @@ import { effectiveMode, loadConfig } from "../../lib/config.ts";
 import { newEntry } from "../../lib/entry.ts";
 import { proxySession, report } from "../../lib/failure-report.ts";
 import { LedgerConflictError, openLedger } from "../../lib/ledger.ts";
+import { requireCurrentLedger } from "../../lib/lifecycle-location.ts";
 import { registerDispatchDecisionObserver, registerOverdueWork } from "../../lib/wake-hooks.ts";
 import { requireDispatchSession } from "./identity.ts";
 import { inspectFollow } from "./inspect.ts";
@@ -15,11 +16,12 @@ async function followCommand(args: string[], configPath?: string) {
   if (!values.entry) throw new Error("Usage: owner-proxy follow --entry <id> [--config <path>]");
   const id = values.entry;
   const config = loadConfig(configPath);
-  const ledger = openLedger(config.ledger);
+  const ledgerLocation = requireCurrentLedger(config);
+  const ledger = openLedger(ledgerLocation);
   const session = proxySession();
   async function readCurrent() {
     const current = loadConfig(configPath);
-    if (current.ledger !== config.ledger)
+    if (requireCurrentLedger(current) !== ledgerLocation)
       throw new Error("The follow-through ledger changed during the command");
     return { current, records: await ledger.readDays() };
   }
@@ -43,7 +45,7 @@ async function followCommand(args: string[], configPath?: string) {
           );
         },
         async append(fields, ifLatest) {
-          if (config.ledger.startsWith("dispatch://")) await requireDispatchSession(session);
+          if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);
           try {
             return await ledger.append(
               newEntry({ ...fields, session, actor: `agent:${session}` }),
