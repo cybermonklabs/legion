@@ -114,10 +114,33 @@ func (f *roleForwarder) publish(sessionID string) {
 			continue
 		}
 		go func() {
-			_, err := wait()
-			f.finish(forward, lateForwardFailure(f.cfg, forward, err))
+			ack, err := wait()
+			err = lateForwardFailure(f.cfg, forward, err)
+			finishRoleForward(f.cfg, forward, err)
+			if err == nil {
+				recordLaneForward(f.cfg, forward, item, ack)
+			}
+			f.release()
 		}()
 	}
+}
+
+func recordLaneForward(cfg listenerDeliveryHandlerConfig, forward roleForward, forwarded contracts.Envelope, ack bus.StoredAck) {
+	if ack.Duplicate && !publisherNamesMessage(forward.item) {
+		ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleForwardTimeout)
+		defer cancel()
+		held, _, err := readHoldersCopy(ctx, cfg, forward.sessionID, ack.Sequence)
+		if err != nil {
+			cfg.logger.LogEvent(slog.LevelDebug, "listener could not read the copy that its role forward repeated",
+				slog.String("event_id", forward.item.EventID),
+				slog.String("session_id", forward.sessionID),
+				slog.Uint64("sequence", ack.Sequence),
+				slog.String("error", err.Error()))
+			return
+		}
+		forwarded = held
+	}
+	recordForwarded(cfg, forward.sessionID, forward.item, forwarded, ack.Sequence)
 }
 
 func lateForwardFailure(cfg listenerDeliveryHandlerConfig, forward roleForward, err error) error {

@@ -293,12 +293,12 @@ type silentHub struct {
 	pass  *rolePass
 }
 
-func startPassOnASilentHub(t *testing.T) *silentHub {
+func startPassOnASilentHub(t *testing.T, others ...string) *silentHub {
 	t.Helper()
-	h := &silentHub{passHub: startPassHub(t, passListener, passRoleService), clk: clocktest.New(time.Now()), met: metrics.New(), logs: &logtest.Buffer{}}
+	h := &silentHub{passHub: startPassHub(t, passListener, passUngranted, passRoleService), clk: clocktest.New(time.Now()), met: metrics.New(), logs: &logtest.Buffer{}}
 	h.relay = testnats.StartStallRelay(t, h.URL())
 	environment := h.environment(t, passListener)
-	client, err := bus.Connect([]string{h.relay.URL()}, bustest.Answered(t, bus.WithEnvironment(environment))...)
+	client, err := bus.Connect(append([]string{h.relay.URL()}, others...), bustest.Answered(t, bus.WithEnvironment(environment))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -329,6 +329,51 @@ func (h *silentHub) leavesAQuestionUnanswered(t *testing.T) {
 	h.clk.AwaitArmedAt(t, "the listener's question to NATS", h.clk.Now().Add(bus.RequestTimeout))
 	h.clk.Advance(bus.RequestTimeout)
 	h.clk.AwaitArmedAt(t, "the pause before the next question", h.clk.Now().Add(rolePassConfirmPause))
+}
+
+func (h *silentHub) asksNoMore(t *testing.T, what string) {
+	t.Helper()
+	h.clk.Advance(rolePassConfirmPause)
+	testwait.Eventually(t, what, func() bool {
+		h.pass.running.mu.Lock()
+		defer h.pass.running.mu.Unlock()
+		return h.pass.running.n == 0
+	})
+}
+
+func (h *silentHub) losesItsConfirmation(t *testing.T) {
+	t.Helper()
+	h.relay.Move()
+	h.pass.settle(h.pass.subscribe)
+	if gauge := subscribedGauge(h.met); gauge != passSubscribed {
+		t.Fatalf("the confirmed subscription shows %q, want %q", gauge, passSubscribed)
+	}
+	h.asksNoMore(t, "the initial confirmation retry to finish after its answer")
+	h.goesSilent(t)
+	settled := make(chan struct{})
+	go func() {
+		h.pass.settle(h.pass.subscribe)
+		close(settled)
+	}()
+	h.leavesAQuestionUnanswered(t)
+	testwait.Receive(t, "the unanswered confirmation to return", settled)
+	if gauge := subscribedGauge(h.met); gauge != passNotSubscribed {
+		t.Fatalf("an unanswered confirmation still shows %q, want %q", gauge, passNotSubscribed)
+	}
+	h.relay.Move()
+}
+
+func (h *silentHub) signsInAgain(t *testing.T) {
+	t.Helper()
+	client := h.pass.deps.client
+	hooked := client.HookedConnectionEvents()
+	if err := h.conn.ForceReconnect(); err != nil {
+		t.Fatalf("sign the listener in again: %v", err)
+	}
+	testwait.Eventually(t, "the reconnect hooks of the listener's next sign-in to end", func() bool {
+		stall, err := client.HookStall()
+		return client.HookedConnectionEvents() > hooked && stall == 0 && err == nil
+	})
 }
 
 func TestOneQuestionAtATimeAsksNATSForTheSubscriptionUntilTheListenerStops(t *testing.T) {
@@ -410,6 +455,9 @@ func TestAListenerTakesHandOversOnlyWhileItsServerAsksForACredential(t *testing.
 
 	hub.StopServer(t)
 	shows(passNotSubscribed)
+	testwait.Eventually(t, "the listener to explain why it takes no hand-over on the open server", func() bool {
+		return len(logLines(logs.String(), "asks its clients for no credential")) > 0
+	})
 	anybody := &passRig{service: testnats.Connect(t, open, natsgo.CustomInboxPrefix(natsgrant.RoleServiceInbox))}
 	t.Cleanup(anybody.service.Close)
 	if answer, err := anybody.ask(testwait.Context(t), []byte(`{}`)); err != nil || answer.status != http.StatusServiceUnavailable {
@@ -456,7 +504,8 @@ func TestAListenerTakesHandOversFromTheSignInThatGrantsThemAndIsReadyAllTheTime(
 			defer cancel()
 			answer, err := service.ask(asked, []byte(`{}`))
 			took := err == nil && answer.status == http.StatusBadRequest
-			return subscribedGauge(met) == gauge && took == granted && (granted || errors.Is(err, natsgo.ErrNoResponders))
+			return subscribedGauge(met) == gauge && took == granted && (granted || errors.Is(err, natsgo.ErrNoResponders)) &&
+				len(logLines(logs.String(), subscribed)) >= wantSubscribed && len(logLines(logs.String(), refused)) >= wantRefused
 		})
 		testwait.Eventually(t, "/readyz to serve", func() bool { return readyOf(t, client) == passServing })
 		if got, denied := len(logLines(logs.String(), subscribed)), len(logLines(logs.String(), refused)); got != wantSubscribed || denied != wantRefused {

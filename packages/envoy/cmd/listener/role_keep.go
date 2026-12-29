@@ -994,9 +994,6 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 	}
 
 	lane := &roleKeepLaneCursor{cfg: cfg, role: role, holder: holder, subject: keptLane.cursorSubject(), seq: head.cursorSeq}
-	seen := func(key bus.MsgKey, recipient string) bool {
-		return cfg.dedupeCache.Seen(key, recipient) || cfg.attemptCache.Seen(key, recipient)
-	}
 	endCopy := func(stored bus.StoredMessage, judged keptCopyVerdict) error {
 		if judged.step == keptCopyEnd {
 			if err := lane.end(ctx, stored.Sequence); err != nil {
@@ -1063,7 +1060,19 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			return result, fmt.Errorf("read role %s's kept lane after %d: %w", role, kept, err)
 		}
 		claim := keptCopyClaimOf(head.cursor, stored.Sequence)
-		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, seen)
+		var unread error
+		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, func(key bus.MsgKey, recipient string) bool {
+			if !cfg.dedupeCache.Seen(key, recipient) && !cfg.attemptCache.Seen(key, recipient) {
+				return false
+			}
+			var took bool
+			took, unread = holderTook(ctx, cfg, role, recipient, stored)
+			return took
+		})
+		if unread != nil {
+			result.end = roleKeepDrainFailed
+			return result, fmt.Errorf("read whether %s took role %s's kept message at %d: %w", holder, role, stored.Sequence, unread)
+		}
 		if judged.publishes {
 			report := judged.report
 			judged.report = func() { owe(report) }
@@ -1086,15 +1095,13 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		handed := roleForward{item: item, sessionID: holder, holderEpoch: holderEpoch}
 		forward := handed.forwarded()
-		if keptUnderCallersKey(stored, item) {
-			forward.DedupeKey = callersForwardKey(item)
-		}
+		forward.DedupeKey = keptForwardKey(stored, item, holder)
 		keptAt := keptCopyStart(stored).UnixMilli()
 		forward.KeptAt = &keptAt
 		key := bus.MsgIDKey(item)
 		cfg.attemptCache.Record(key, holder)
-		duplicate, forwarded := forwardKeptCopy(ctx, cfg, role, stored, handed, forward)
-		if errors.Is(forwarded, errLateFrameKeyConflict) {
+		held, sequence, duplicate, forwarded := forwardKeptCopy(ctx, cfg, role, stored, handed, forward)
+		if errors.Is(forwarded, errLateFrameKeyConflict) || errors.Is(forwarded, errKeptKeyConflict) {
 			cfg.attemptCache.Clear(key, holder)
 			if err := endCopy(stored, keptKeyConflictVerdict(&cfg, role, stored, item, judged.at, claim.forwardUnconfirmed())); err != nil {
 				result.end, err = roleKeepWriteFailed(err)
@@ -1121,12 +1128,13 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			result.end = roleKeepDrainFailed
 			return result, lane.release(ctx, kept, unconfirmed, fmt.Errorf("forward role %s's kept message %s to %s: %w", role, item.EventID, holder, forwarded))
 		}
+		recordForwarded(cfg, holder, item, held, sequence)
 		landed, err := lane.confirm(ctx, bus.KeptRoleCursor{Kept: stored.Sequence})
 		report := func() {
 			finishRoleForward(cfg, handed, forwarded,
 				slog.String("role", role),
 				slog.String("source_session", item.SourceSession),
-				slog.String("dedupe_key", forward.DedupeKey),
+				slog.String("dedupe_key", held.DedupeKey),
 				slog.Int64("kept_at", keptAt))
 		}
 		if !landed {

@@ -72,11 +72,12 @@ func forwardRefused(err error) bool {
 	return errors.Is(err, bus.ErrRefused) || errors.Is(err, bus.ErrPublishDenied)
 }
 
-func (d *listenerDeps) confirm(item contracts.Envelope, sessionID string, sequence uint64) {
+func (d *listenerDeps) confirm(item, held contracts.Envelope, sessionID string, sequence uint64) {
 	key := bus.MsgIDKey(item)
 	d.confirmed.RecordStored(key, sessionID, sequence)
 	d.confirmed.RecordForward(forwardRequestOf(item, key), sessionID, sequence)
 	d.delivery.dedupeCache.Record(key, sessionID)
+	recordForwarded(*d.delivery, sessionID, item, held, sequence)
 }
 
 func forwardRequest(item contracts.Envelope) string {
@@ -685,7 +686,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 						continue
 					}
 				}
-				d.confirm(item, send.holder, ack.Sequence)
+				d.confirm(item, held, send.holder, ack.Sequence)
 				if ack.Duplicate || past.msgID != "" {
 					send.deliveredCopy(held, send.holder, sendDelivered)
 					return

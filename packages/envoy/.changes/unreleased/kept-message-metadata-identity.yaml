@@ -1,9 +1,18 @@
 kind: Fixed
 body: |-
-  A kept role message is not mistaken for an earlier forward when only its reply target,
-  superseded message, urgency or reply expectation changed. A second listener compares
-  the reply metadata as well as the message text before treating a stored forward
-  as the kept message.
+  A kept role message is not mistaken for an earlier forward when its words, reply
+  target, superseded message, urgency or reply expectation changed, including on
+  the listener that forwarded the earlier message. A matching stored forward
+  still suppresses an unchanged repeat after the holder stops advertising its
+  delivery mode. The same message is stored once for one holder across its roles.
+  A daemon notice kept with proof of its sender can match the unnamed copy
+  already stored for that holder; a named copy alone proves no unnamed sender.
+  Caller-chosen keys that look minted receive the same complete-message check.
+  A distinct collision under a key the host deduplicates by key ends with a
+  key_conflict letter instead of being discarded without a word.
+  Direct-send-shaped keys share one comparison identity across core and kept
+  lanes, and a fitting receipt-bearing fallback keeps its original envelope
+  form, payload and receipt metadata.
 time: 2026-12-29T09:29:00Z
 custom:
     Issue: INFRA-9913

@@ -535,9 +535,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - `Envoy-Keep-Keyed` (`bus.Keep.Keyed`) marks a kept copy of a role send, whose sender repeats it under the same dedupe key and a new event id.
   The drain forwards such a copy under the id that a repeat takes, so the holder gets one message.
   The listener reads the mark on a kept role lane alone, and the mark does not prove that a listener wrote the copy: the sessions that share a host's NATS user can publish on `notifications.>` (`natsgrant.Host`).
-  A wrong mark loses no message, since a copy whose id holds another message goes out under its own event id.
-  So does a copy that is too large under the caller's key, and a copy with no mark, which an older listener kept or which had no room for the mark under the server's max payload.
-  A repeat of such a message can arrive a second time.
+  A copy whose caller-chosen key holds another message goes out under its own event id, unless the host deduplicates that key by its minted-looking form.
+  That collision ends with a `key_conflict` letter telling the sender to use a new key, since changing the storage id alone would leave the host suppressing the message.
+  A copy that is too large under the caller's key, or has no mark, uses the existing event-id fallback and fitting envelope form; a repeat can arrive a second time.
+  A listener's record of a forward under a logical caller-chosen key points to the actual stored holder copy; the record alone does not prove that a matching copy exists.
+  The drain validates that copy's stored key form, holder and sequence, then compares its sender, words and reply metadata before suppressing a repeat, even where the caller chose a minted-looking key.
+  Two role topics do not distinguish the same message for one holder, even across projects; the comparison grants no access to either copy.
+  An unreadable recorded copy leaves the message kept unless the stream independently proves that copy is gone.
 
 - A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), read with JetStream's header syntax and judged by the subject it is stored under.
   Its raw header block must be one JetStream itself reads as written: canonical CRLF lines up to its first empty line and nothing after it, one `Nats-Msg-Id`, and no header a direct get adds.
@@ -600,11 +604,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The grants are not enough alone, because a consumer of a stream can deliver a stored message onto a subject that its owner may not publish: the listener also ignores a hand-over whose reply address is not in the role service's own inbox.
   A hand-over that names no complete caller, or a kind of caller that the listener does not know, is refused, and never read as a caller with no limits.
   Nor is it enough that the present connection is guarded, because the NATS client keeps a subscription's unread messages over a reconnect and marks none with the connection that brought it: one that anybody sent on an open hub could be read after the listener is back on a guarded one.
-  So each subscription for hand-overs serves only the connection, and the count of its reconnects, on which it was made while the server asked for a credential, and after any reconnect it refuses what it still holds or receives.
+  So each subscription for hand-overs serves only the connection, and the count of its reconnects, on which it was made while the server asked for a credential.
   The listener makes a new subscription, which ends the earlier one, once its reconnect hooks or confirmation retry run on a guarded hub.
-  Until then a hand-over is answered `503`, after a renewed login too, and the rest of the listener serves as before.
+  At a stop, a replacement still being installed admits no new hand-over; work already admitted and callbacks held by the current installed subscription can finish.
   Stopping joins any subscription installation already underway before it waits on the installed subscription's close, so retiring the earlier subscription cannot finish shutdown while its replacement still receives.
-  If that installation wait ends before completion, admission closes before shutdown proceeds, so a replacement still being installed cannot begin a new delegated publish.
+  Stop also retires the subscription's exact recoverable bus registration and joins any binding already underway, so recovery cannot restore new intake after its handle drains or retire a later registration by mistake.
+  An expired installation wait also closes admission before shutdown proceeds.
+  The subscription's availability is invalidated when its receiving connection ends, independently of later reconnect hooks, so an earlier stalled hook cannot leave a false serving signal.
+  The last logged subscription outcome is independent of availability, so an unanswered confirmation cannot hide a later refusal or unguarded-server diagnosis.
 
 - A hand-over of Dispatch does not overtake an older message that is kept for the same role without a keep time of its own.
   A Legion daemon that says that it answers for its stopped agents, which none does today (`legionProjectAnswers`), takes a comment or a message for one at once, so on its stack that one can come before an older event.

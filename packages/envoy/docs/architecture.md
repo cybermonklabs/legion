@@ -30,8 +30,10 @@ It loses them within the same time after the auth service goes back a release.
 At each sign-in to NATS the listener also reads whether the server asks its clients for a credential.
 Where the server does not, anyone could publish a hand-over, so it takes none, answers those that reach it as unavailable, and logs `role pass stopped`, until it is back on a server that asks for one.
 Each reconnect ends the authority of the subscription for these sends, since a message that waited in it can have come over a server that asked for no credential.
-The listener makes a new one after each reconnect to a server that asks for one, and answers a role send that comes before that with `503`.
-An unanswered subscription confirmation keeps `envoy_listener_role_pass_subscribed` at 0 while the listener asks NATS again every five seconds.
+The listener makes a new one after each reconnect to a server that asks for one.
+`envoy_listener_role_pass_subscribed` is 0 from the end of a receiving connection until its replacement subscription is confirmed, and after stopping begins.
+An unanswered subscription confirmation keeps it at 0 while the listener asks NATS again every five seconds.
+An earlier reconnect hook can delay the new subscription without changing the listener's ordinary readiness.
 At a stop it takes no new one and answers each that runs.
 
 ## Core pieces
@@ -894,7 +896,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_origin_copies_too_large_total` | listener | counter | `path`: `lane`, `takeover`, `handover`, `relay`, `drain` | each message the listener ends because its copy fits the max payload only without an `Envoy-Origin-Subject` header it may not lose, with an ERROR line, or a WARN line where the path itself sends the sender a dead letter, as every path but `drain` can ("A copy too large for its origin header", above); one message can count more than once, at one listener too, since each takeover of the role and each listener that tries the copy counts it | sum |
 | `envoy_origin_headers_dropped_total` | listener | counter | `path`: `lane`, `route`, `keep`, `drain`, `late`, `relay`, `takeover`, `handover`; `source`, the source the message claims, `other` for one that no envelope has | each message the listener sends a copy of without its `Envoy-Origin-Subject` header because only that header took the copy past the max payload, counted before the send, with a WARN line ("A copy too large for its origin header", above) | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
-| `envoy_listener_role_pass_subscribed` | listener | gauge | none | 1 while the listener's subscription for the role service's sends stands, 0 otherwise, on every listener; the log says why | maximum |
+| `envoy_listener_role_pass_subscribed` | listener | gauge | none | 1 while NATS has confirmed the hand-over subscription on the current receiving connection, 0 otherwise and once stopping begins; the role-pass log explains a missing confirmation or ended connection | maximum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
 | `envoy_probe_overdue_messages_total` | probe | counter | `path` | each message with no receipt 60 s after its send, by the probe's own clock, once; served at 0 for each path from the start | sum |
@@ -1755,10 +1757,13 @@ records `forward_unsettled`. If a key reused for a second role meets a withdrawn
 the publish route returns `409` and records `forward_key_conflict`, when no earlier forward of the
 send may be stored. The sender must use a new key
 for a different message. A frame for another role that was not withdrawn still gets the duplicate
-answer for the frame that stands. The drain ends a conflicting kept copy with a dead letter to its
-sender or a notice to Dispatch, as applicable. If the copy names no sender session and is not
-Dispatch's, the listener logs the drop at ERROR and counts one failed delivery. The drain
-continues with the next copy.
+answer for the frame that stands. The drain also compares the complete message and sender where a
+caller chose a minted-looking key: its spelling proves no ownership. An ordinary distinct-message
+collision uses the existing event-id fallback. A distinct collision whose key the unchanged host
+deduplicates by ends with `key_conflict`, as does another role's withdrawn-forward conflict.
+The dead letter to the sender, or notice to Dispatch, identifies the conflicting copy and tells its
+sender to use a new key. If the copy names no sender session and is not Dispatch's, the listener
+logs the drop at ERROR and counts one failed delivery. The drain continues with the next copy.
 
 A retry under the same key is the same request, which can be answered as the first send was. So when a frame's
 copy on the kept lane ended its hour with no holder taking it, a later retry that meets the frame

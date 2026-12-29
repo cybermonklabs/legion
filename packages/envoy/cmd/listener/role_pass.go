@@ -49,14 +49,16 @@ type rolePass struct {
 	stopping context.Context
 	stop     context.CancelFunc
 
-	settling                    sync.Mutex
-	settled, unanswered, asking bool
+	settling sync.Mutex
+	outcome  rolePassOutcome
+	asking   bool
 
 	mu         sync.Mutex
 	sub        *nats.Subscription
 	closed     chan struct{}
 	installing chan struct{}
 	lifetime   rolePassLifetime
+	confirmed  rolePassLifetime
 }
 
 type rolePassLifetime struct {
@@ -81,10 +83,36 @@ func (l rolePassLifetime) current(client *bus.Client) bool {
 	return client.Connection() == l.conn && l.conn.Stats().Reconnects == l.reconnects
 }
 
+func (l rolePassLifetime) receives(client *bus.Client) bool {
+	return l.conn != nil && l.conn.IsConnected() && l.current(client)
+}
+
+type rolePassOutcome uint8
+
+const (
+	_ rolePassOutcome = iota
+	rolePassSubscribed
+	rolePassUnanswered
+	rolePassUnguarded
+	rolePassRefused
+)
+
+func rolePassOutcomeOf(err error) rolePassOutcome {
+	switch {
+	case err == nil:
+		return rolePassSubscribed
+	case errors.Is(err, errRolePassUnanswered):
+		return rolePassUnanswered
+	case errors.Is(err, errRolePassUnguarded):
+		return rolePassUnguarded
+	}
+	return rolePassRefused
+}
+
 func newRolePassGauge(met *metrics.Registry) *atomic.Bool {
 	stands := &atomic.Bool{}
 	met.NewGaugeFunc("envoy_listener_role_pass_subscribed",
-		"1 while the NATS server grants this listener the role sends that the role service hands over, 0 otherwise; the listener's log says why.",
+		"1 while NATS has confirmed, on the listener's present connection, its subscription for the role sends that the role service hands over, 0 otherwise and once the listener is stopping; the listener's log says why NATS has not confirmed it, or that the connection ended.",
 		func() int64 {
 			if stands.Load() {
 				return 1
@@ -106,6 +134,7 @@ func startRolePass(deps *listenerDeps, environment func(string) (string, bool), 
 		return nil
 	}
 	pass := newRolePass(deps, stands, requests, logger)
+	deps.client.AddDisconnectHook(pass.show)
 	deps.client.AddReconnectHook(func(context.Context, *nats.Conn) error {
 		pass.settle(pass.subscribe)
 		return nil
@@ -125,19 +154,21 @@ func (p *rolePass) settleLocked(ask func() error) {
 	if p.stopping.Err() != nil {
 		return
 	}
-	first := !p.unanswered
-	if p.unanswered = errors.Is(err, errRolePassUnanswered); p.unanswered {
-		p.stands.Store(false)
-		if first {
-			p.logger.Warn("role pass not confirmed: NATS did not say whether this listener has its subscription for the role service's sends; the listener asks again until it does",
-				slog.String("subject", native.RolePassSubject), slog.String("queue", native.RolePassQueue), slog.Duration("pause", rolePassConfirmPause), slog.String("error", err.Error()))
-		}
-		if !p.asking {
-			p.asking = p.running.TryGo(p.askUntilAnswered)
-		}
-		return
+	outcome := rolePassOutcomeOf(err)
+	p.mu.Lock()
+	p.confirmed = rolePassLifetime{}
+	if outcome == rolePassSubscribed {
+		p.confirmed = p.lifetime
 	}
-	p.note(err)
+	p.showLocked()
+	p.mu.Unlock()
+	if outcome != p.outcome {
+		p.outcome = outcome
+		p.note(err)
+	}
+	if outcome == rolePassUnanswered && !p.asking {
+		p.asking = p.running.TryGo(p.askUntilAnswered)
+	}
 }
 
 func (p *rolePass) askUntilAnswered() {
@@ -148,33 +179,56 @@ func (p *rolePass) askUntilAnswered() {
 func (p *rolePass) askAgain() (unanswered bool) {
 	p.settling.Lock()
 	defer p.settling.Unlock()
-	if p.unanswered {
+	if p.outcome == rolePassUnanswered {
 		p.settleLocked(p.subscribe)
 	}
-	p.asking = p.unanswered
+	p.asking = p.outcome == rolePassUnanswered
 	return p.asking
 }
 
-func (p *rolePass) note(err error) {
-	stands := err == nil
-	if p.settled && p.stands.Load() == stands {
+func (p *rolePass) show() {
+	if !p.deps.client.Connected() {
+		p.stands.Store(false)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.showLocked()
+}
+
+func (p *rolePass) showLocked() {
+	if p.stopping.Err() != nil {
+		p.stands.Store(false)
 		return
 	}
-	p.settled = true
+	stands := p.confirmed.receives(p.deps.client)
 	p.stands.Store(stands)
+	if stands || p.confirmed.conn == nil {
+		return
+	}
+	p.confirmed = rolePassLifetime{}
+	p.running.TryGo(func() {
+		p.logger.Info("role pass interrupted: the NATS connection that this listener took role sends on has ended; it takes none from the role service until NATS has confirmed a new subscription",
+			slog.String("subject", native.RolePassSubject), slog.String("queue", native.RolePassQueue))
+	})
+}
+
+func (p *rolePass) note(err error) {
 	attrs := []slog.Attr{slog.String("subject", native.RolePassSubject), slog.String("queue", native.RolePassQueue)}
-	if stands {
+	if err != nil {
+		attrs = append(attrs, slog.String("error", err.Error()))
+	}
+	switch p.outcome {
+	case rolePassSubscribed:
 		p.logger.Info("role pass subscribed", attrs...)
-		return
+	case rolePassUnanswered:
+		p.logger.Warn("role pass not confirmed: NATS did not say whether this listener has its subscription for the role service's sends; the listener asks again until it does",
+			append(attrs, slog.Duration("pause", rolePassConfirmPause))...)
+	case rolePassUnguarded:
+		p.logger.Error("role pass stopped: this listener takes no role send from the role service until its NATS server asks for a credential again, and serves everything else as before", attrs...)
+	case rolePassRefused:
+		p.logger.Error("role pass refused: this listener takes no role send from the role service, and serves everything else as before; "+
+			"upgrade the secrets broker, whose NATS auth service gives the grant: this listener takes role sends within 15 minutes of that, when it signs in to NATS again, or at once after a restart", attrs...)
 	}
-	if errors.Is(err, errRolePassUnguarded) {
-		p.logger.Error("role pass stopped: this listener takes no role send from the role service until its NATS server asks for a credential again, and serves everything else as before",
-			append(attrs, slog.String("error", err.Error()))...)
-		return
-	}
-	p.logger.Error("role pass refused: this listener takes no role send from the role service, and serves everything else as before; "+
-		"upgrade the secrets broker, whose NATS auth service gives the grant: this listener takes role sends within 15 minutes of that, when it signs in to NATS again, or at once after a restart",
-		append(attrs, slog.String("error", err.Error()))...)
 }
 
 func takesNoRolePass(deps *listenerDeps, environment func(string) (string, bool)) string {
@@ -216,21 +270,16 @@ func (p *rolePass) receiveOn(lifetime rolePassLifetime) error {
 	}
 	p.installing = make(chan struct{})
 	p.mu.Unlock()
-	defer func() {
-		p.mu.Lock()
-		close(p.installing)
-		p.installing = nil
-		p.mu.Unlock()
-	}()
 	sub, err := p.deps.client.SubscribeCore(native.RolePassSubject, p.receive(lifetime), native.RolePassQueue)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	close(p.installing)
+	p.installing = nil
 	if err != nil {
 		return err
 	}
-	closed := make(chan struct{})
-	sub.SetClosedHandler(func(string) { close(closed) })
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.sub, p.closed, p.lifetime = sub, closed, lifetime
+	p.holdLocked(sub)
+	p.lifetime = lifetime
 	if err := p.stopping.Err(); err != nil {
 		p.drainLocked()
 		return err
@@ -272,16 +321,31 @@ func (p *rolePass) drain() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.stop()
+	p.showLocked()
+	if p.installing != nil {
+		p.running.CloseAdmission()
+	}
 	if p.sub != nil {
 		p.drainLocked()
 	}
 }
 
 func (p *rolePass) drainLocked() {
-	if !p.sub.IsValid() || p.sub.Drain() != nil {
+	draining, err := p.deps.client.DrainSubscription(p.sub)
+	if err != nil || draining == nil {
 		p.sub = nil
 		p.running.CloseAdmission()
+		return
 	}
+	if draining != p.sub {
+		p.holdLocked(draining)
+	}
+}
+
+func (p *rolePass) holdLocked(sub *nats.Subscription) {
+	closed := make(chan struct{})
+	sub.SetClosedHandler(func(string) { close(closed) })
+	p.sub, p.closed = sub, closed
 }
 
 func (p *rolePass) await(ctx context.Context) bool {
