@@ -712,13 +712,13 @@ type fakeDispatchPod struct {
 	failGoroutines bool
 }
 
-func podProfile(t *testing.T, bytes int64) []byte {
+func podProfile(t *testing.T, inUse int64) []byte {
 	t.Helper()
 	f := &profile.Function{ID: 1, Name: "work"}
 	loc := &profile.Location{ID: 1, Line: []profile.Line{{Function: f}}}
 	p := &profile.Profile{SampleType: []*profile.ValueType{{Type: "inuse_objects", Unit: "count"}, {Type: "inuse_space", Unit: "bytes"}},
 		PeriodType: &profile.ValueType{Type: "space", Unit: "bytes"}, Period: 1, Function: []*profile.Function{f}, Location: []*profile.Location{loc},
-		Sample: []*profile.Sample{{Location: []*profile.Location{loc}, Value: []int64{1, bytes}}}}
+		Sample: []*profile.Sample{{Location: []*profile.Location{loc}, Value: []int64{1, inUse}}}}
 	var b bytes.Buffer
 	if err := p.Write(&b); err != nil {
 		t.Fatal(err)

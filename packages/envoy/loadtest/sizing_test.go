@@ -405,9 +405,14 @@ func judgeSplitStep(t *testing.T, pods []splitPod) splitJudgement {
 
 func (j splitJudgement) wantLines(t *testing.T, lines ...string) {
 	t.Helper()
+	wantLines(t, j.markdown, lines...)
+}
+
+func wantLines(t *testing.T, text string, lines ...string) {
+	t.Helper()
 	for _, line := range lines {
-		if !strings.Contains(j.markdown, line) {
-			t.Errorf("the Sizing section lacks %q:\n%s", line, j.markdown)
+		if !strings.Contains(text, line) {
+			t.Errorf("no %q in:\n%s", line, text)
 		}
 	}
 }
