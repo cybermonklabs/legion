@@ -754,6 +754,7 @@
 ["TestAPastTimeReadHoldsNoAskAnswerOrResolutionWrittenAfterTheCut"]	300
 ["TestAPastTimeReadStoresNoDisplayTrees"]	300
 ["TestAPastTimeSearchANDsItsWords"]	300
+["TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce"]	300
 ["TestAPastTimeSearchFindsAnEditedMessageByItsTextThen"]	300
 ["TestAPastTimeSearchFindsNoPostDeletedAfterTheCut"]	300
 ["TestAPastTimeThreadListRefusesAPageOfThreads"]	300
