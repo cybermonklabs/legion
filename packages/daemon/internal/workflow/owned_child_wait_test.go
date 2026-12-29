@@ -358,15 +358,17 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Reviewing)
 		seedTasks(t, pool, root.Key, root.Generation,
-			planTask{id: "a", steps: []string{"implementer:a", "tester"}, agents: []claim.Agent{"impl-a", "tester-a"}, state: record.TaskWaiting},
+			planTask{id: "a", steps: []string{"implementer:a", "tester"}, agents: []claim.Agent{"impl-a", "tester-a"}, state: record.TaskWaiting, doesNotMerge: true},
 			planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer-b"}, state: record.TaskRunning, place: stepPlace(2)},
 			planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 		seedTaskPRs(t, pool, root.Key, "a", "b")
 		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 		wait := cwOwnedWait(t, pool, root.Key, "b", phase.Reviewing, phase.AwaitingChildren, "in_progress")
 
+		carried := keyed(t, "a", " Start now.", []string{"implementer:a", "tester"})
+		carried.DoesNotMerge = true
 		mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			keyed(t, "a", " Start now.", []string{"implementer:a", "tester"}), keyed(t, "b", "", []string{"implementer:b", "reviewer"}),
+			carried, keyed(t, "b", "", []string{"implementer:b", "reviewer"}),
 			keyed(t, "c", "", []string{"tester"}, "a", "b"))))
 
 		advanced := issueOf(t, pool, engine, root.Key)

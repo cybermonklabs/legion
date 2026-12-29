@@ -17,9 +17,9 @@ func TestAFactsSettleHandsTheCoreNoStartOfAWaitItDoesNotOwn(t *testing.T) {
 	engine, _ := waitEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "p", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "q", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "s", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "p", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1), doesNotMerge: true},
+		keyedTask{id: "q", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1), doesNotMerge: true},
+		keyedTask{id: "s", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1), doesNotMerge: true},
 		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"p", "q", "s"}, state: record.TaskWaiting})
 	seedTaskPRs(t, pool, root.Key, "s")
 	t1, t2 := stepClock.Add(-2*time.Hour), stepClock.Add(-time.Hour)
