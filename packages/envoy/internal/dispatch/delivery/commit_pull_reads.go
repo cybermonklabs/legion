@@ -372,7 +372,7 @@ func takeCommitPullReadAt(ctx context.Context, pool *store.Pool, installation in
 	var used int64
 	if err := tx.QueryRow(ctx, `
 		select coalesce(sum(used), 0) from commit_pull_read_minutes
-		where installation = $1 and minute >= $2::timestamptz - interval '62 minutes'
+		where installation = $1 and minute >= date_trunc('hour', $2::timestamptz)
 	`, installation, minute).Scan(&used); err != nil {
 		return false, fmt.Errorf("read the commit-pulls budget of installation %d: %w", installation, err)
 	}
