@@ -278,7 +278,7 @@ The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send
 **A migration that adds a column or a table grants the read role the columns it may read.**
 The read role `dispatch_reader` reads by column, and only the columns a migration grants it by name (`20261224052013_dispatch_reader_columns`); a deployment makes its operators' read-only login a member.
 A column a migration adds, and a table or a view it makes, are unreadable to the role until a migration grants them: write `grant select (<column>, ...) on <table> to dispatch_reader;` in the migration that adds them.
-Grant no column that holds a credential, a key, a token or its hash, and name it in `dispatch_reader_test.go`'s `dispatchReaderNeverRead`; `TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema` checks withheld credentials and safe-column access in fresh and deployed-late migration order.
+Grant no column that holds a credential, a key, a token or its hash, and name it in `dispatch_reader_test.go`'s `dispatchReaderNeverRead`; `TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema` checks withheld credentials and safe-column access in fresh and deployed-late migration order, and with the cutover before a migration that has a lower number.
 Grant the role nothing else: no table privilege, no write, no sequence, no default privilege and no membership, since each of those reaches a later column too.
 `schema_migrations` is the runner's table, so the runner grants the role its named columns after each run's migrations (`read_role.go`).
 The cutover grants the named columns of earlier migrations, and an approved later column where a deployed database has it already.
@@ -360,6 +360,13 @@ Do not put extracted file text in `artifact_versions.markdown`, which readers tr
 Require `kind = 'file'` when reading `file_text`: an older build can convert a file to a document without removing the extracted row.
 A file that an agent session owns has no row there, because search is meant to read only the files of issues and projects.
 
+**Search upkeep keeps the embedding queue and the coverage counts outside the request's transaction.**
+A write records a mark in its own transaction, and the worker applies each committed mark and deletes it in one later transaction.
+`embedding_queue` holds waiting text and retry state apart from `embeddings`, so that a queue step does not write the row that holds the vector again.
+Use `DELETE` on `embedding_queue`: its trigger refuses a truncate.
+`server_process_search_upkeep` is a table of its own and no column of `server_processes`, so that its migration takes no lock on that table.
+During the expand release the previous release's triggers still do their work in the write's transaction; `kepttriggers/drop.sql` lets tests use the schema that the next release's contract step leaves.
+
 **Build the search indexes outside schema migrations** because their measured builds over 3.84 GB of text in 696,000 rows took 18 min 22 s, which would hold startup.
 Write a build as text that the migration runner's own scanner reads, or from its parts (`pgmigrate.IndexBuild`), and do not parse its text with libpg_query, because the serving process would then carry the cost of the parser's WebAssembly module, which `packages/envoy/ARCHITECTURE.md` gives.
 `searchIndexSyncLimit` is a size that a boot can wait for: the builds over 63 MB took 6.3 s.
@@ -414,6 +421,10 @@ Queue `refs.ClearExcerpts` after the index gives its bound back, because it wait
 
 The stamp of a document's `block_refs` rows, `refs.RecordExcerpts` and `refs.MarkStaleExcerpts` have bounds of their own, because each can write every mention row of a document: at 150,000 rows the last two took up to 20.6 s and 12.0 s, past a third of the default.
 The Inbox's mark-all, dismissal and `/api/v2/me/marks` writes end each statement, lock waits included, at `inboxReadStatementTimeout`, because they can hold owners' locks that other writes wait for.
+
+The counts fill of an activation of search upkeep (`fillCounts`) locks its input tables before its first read, because that read takes the one snapshot of the whole fill.
+Keep that order.
+With the read first, the fill would miss what another session commits between the snapshot and the lock, and a table that the session truncates, or rewrites with `alter table`, would read as empty.
 
 ## Retired indexes
 

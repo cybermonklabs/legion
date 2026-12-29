@@ -121,8 +121,8 @@ On a database that ranks with BM25, the newest-items read of a conditions-only s
 The BM25 read, capped count and page statement share a repeatable-read snapshot so a concurrent write cannot give them different views of the corpus.
 
 The embedding queue spaces its calls even when none is throttled, because back-to-back calls can trip a provider's rate limit even within its quota.
-Claim and settle a blank row under the same row lock so a concurrent text change cannot be settled as blank.
-PostgreSQL rereads a row that a write changed and committed after the claim's statement began; a later writer waits for the claim's lock and then queues its new text.
+Store a result, a blank row's too, only while the queued row still holds the hash of the text that was read, tested under that row's lock.
+So a text that changed meanwhile is neither settled as blank nor given the vector of its old text.
 Azure AI Foundry can answer `500` to an empty embedding input, which needs no vector.
 pgvector refuses NaN and infinite values, so a non-finite response must not be stored as a successful vector.
 The block-index tick, not the write, writes the windows of the blocks a write records, so such a write holds its owner's lock for its own rows alone, and the windows appear after the write rather than within it.
@@ -144,6 +144,11 @@ Counts run even without an embedder because counted writes do not depend on embe
 Coverage deltas avoid making every write contend on the same counter row.
 The recount runs on a timer and checks source rows to include writes made with triggers disabled or under `session_replication_role = replica`; window kinds are counted from their embedding rows, not rebuilt from owners.
 After such writes, the report can count too many or too few items until the next recount ends.
+That can take about a day once search upkeep is active: the report then reads the upkeep's counts, which each `worker` process recounts about once a day.
+Until then the report reads the older counts, recounted about every ten minutes while their triggers stand.
+Search upkeep becomes active only once its counts are filled from all of its source rows.
+No process embeds until then, and a fill that is cut starts over, so each statement of the fill may take 30 minutes (`upkeep.WholeInputTimeout`), far above the time that it should need.
+The fill locks its source tables before its first read, so that its snapshot misses no write that was still open.
 A change to the window recount's index predicates or regex form requires rebuilding the matching indexes.
 A change to the window kinds or to their blank test (`windowItems`) also owes a migration that replaces `search_coverage_count_embeddings`, which repeats both.
 Group window classes by kind position rather than kind so grouping cannot use the order of a kind index.
@@ -158,6 +163,7 @@ A process with a different identity can return keyword-only results without a de
 After an identity change, meaning search finds only text embedded under the new identity until the queue catches up, and a search at a past time never finds by meaning what was embedded again after that time; the absence of a degradation mark does not prove complete coverage.
 During such a change, with the roles in processes of their own, no queued item is embedded from the stop of the last old `worker` process to that of the last old process: the work waits in the queue.
 An `api` process still embeds search queries with its own embedder.
+The holder of the embedding queue's hold gives it up once its own identity is no longer active, so that a process of the active identity can take it.
 
 A model change on Azure takes a new deployment name or endpoint host, since the embedder's identity names the host and the deployment, not the model behind them.
 Background embedding shares one token bucket across processes because a provider's quota belongs to the account or deployment, not one process; a call whose reservation fails goes out without it.

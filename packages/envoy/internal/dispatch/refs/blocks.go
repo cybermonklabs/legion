@@ -1246,9 +1246,8 @@ const EmbeddedTextVersion = 1
 // writes (BlockIndexing.Queue, docs.windowDocument), windowing the stored latest version's
 // markdown - the text the version write indexed - a tick behind that write.
 //
-// The title the windows embed is read first, and the one statement that writes them is the only
-// one after it, so the transaction takes its transaction id at that statement and holds it only
-// to the commit.
+// The title the windows embed is read before the first write, so the transaction takes its
+// transaction id at that write and holds it only to the commit.
 func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []model.ArtifactBlock) error {
 	title, err := documentTitle(ctx, tx, artifactID)
 	if err != nil {
@@ -1348,7 +1347,7 @@ type blockState struct {
 
 // writeWindows writes windows as the windows of owner ownerKey, of kind kind, in the caller's
 // transaction: each takes the id "<owner key>#<its id suffix>" through
-// embeddings_enqueue_window, which rewrites a row only where the hash of its text moved, and the
+// embedding_windows_enqueue, which rewrites a row only where the hash of its text moved, and the
 // owner's rows of that kind the new set does not name are deleted. Rewriting an owner's windows
 // when none of them changed therefore leaves every row's vector, attempts and wait as they
 // stand, and an owner left with no block loses every window it had.
