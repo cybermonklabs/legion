@@ -107,6 +107,21 @@ func runVerdictJob(jobs []job, actions mergebot.StagingConfig) (string, bool) {
 	return "", false
 }
 
+// reportJobsNamed counts the jobs of a run that GitHub lists under name. A name two jobs carry
+// names no publisher: one of them may run tests of the group, and nothing tells them apart.
+func reportJobsNamed(jobs []job, name string) int {
+	if name == "" {
+		return 0
+	}
+	n := 0
+	for _, j := range jobs {
+		if j.Name == name {
+			n++
+		}
+	}
+	return n
+}
+
 // reportOnlyFailure reports whether the configured report job is the only job of the run that did
 // not pass. GitHub takes a run's conclusion from every job, so such a run concluded failure while
 // the group's own tests passed, and the bot lands the staging on them
@@ -116,13 +131,8 @@ func reportOnlyFailure(jobs []job, actions mergebot.StagingConfig) bool {
 	if actions.ReportJob == "" {
 		return false
 	}
-	report, named := false, 0
-	for _, j := range jobs {
-		if j.Name == actions.ReportJob {
-			named++
-		}
-	}
-	if named != 1 {
+	report := false
+	if reportJobsNamed(jobs, actions.ReportJob) != 1 {
 		return false
 	}
 	for _, j := range jobs {

@@ -96,6 +96,13 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 			judgeEvidence(out, func() {
 				name := fields.Field("name").OptionalText()
 				listed := cmp.Or(name, job)
+				if !fields.Field("uses").Missing() {
+					// A called workflow declares its own jobs, which this check does not read, so
+					// the names the run lists for this job, and how many, are unread. It counts
+					// towards no name.
+					fields.Unread(fmt.Sprintf("job %q calls another workflow, whose jobs this check does not read", listed))
+					return
+				}
 				if target.ReportJob != "" && listed == target.ReportJob {
 					reportNamed++
 				}
@@ -108,10 +115,6 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 				case reportNamed > 1:
 					out.fail("%s has two jobs GitHub lists as %q; a staging push's run lists that job once, and nothing tells two of them apart",
 						target.Workflow, target.ReportJob)
-				case !fields.Field("uses").Missing():
-					// A called workflow declares its own jobs, which this check does not read, so
-					// how many jobs the run lists under this name is unread.
-					fields.Unread(fmt.Sprintf("job %q calls another workflow, whose jobs this check does not read", listed))
 				case !fields.Field("strategy").Missing():
 					out.fail("%s job %q takes a strategy, so its run lists one job for each entry of the matrix, not the one job %q", target.Workflow, listed, target.ReportJob)
 				}
@@ -318,8 +321,11 @@ func branchFilterStarts(list []string) bool {
 			}
 			continue
 		}
+		// A pattern covers the staging refs where it matches every example and reads no character
+		// class: a class picks characters of one position, which the examples cannot stand for,
+		// so a pattern holding one may match each example and miss a staging it never shows.
 		switch {
-		case all && coversStagingRefs(strings.TrimPrefix(pattern, "!")):
+		case all && !strings.ContainsRune(strings.TrimPrefix(pattern, "!"), '['):
 			starts, uneven = !exclude, false
 		case exclude && touchesStagingRefs(strings.TrimPrefix(pattern, "!")):
 			// The exclusion can take back refs under the staging prefix, whether or not the
@@ -350,21 +356,6 @@ func branchPatternCovers(pattern string) (all, some, read bool) {
 		}
 	}
 	return all, some, true
-}
-
-// coversStagingRefs reports whether a branch pattern matches every ref the merge bot pushes a
-// staging to: a literal that is part of the staging prefix, followed by ** and nothing else. A
-// pattern that matches each example ref may still miss a staging the examples do not show, so
-// matching them is not coverage.
-func coversStagingRefs(pattern string) bool {
-	if !strings.HasSuffix(pattern, "**") {
-		return false
-	}
-	literal := strings.TrimSuffix(pattern, "**")
-	if strings.ContainsAny(literal, "*?+[]") {
-		return false
-	}
-	return strings.HasPrefix(stagingRefPrefix, literal)
 }
 
 // touchesStagingRefs reports whether a branch pattern can match a ref under the staging prefix.
@@ -429,7 +420,7 @@ func branchPatternExpression(pattern string) (string, bool) {
 			}
 			expression.WriteString(class)
 			i += end
-			repeatable = false
+			repeatable = true
 		case ']':
 			return "", false
 		default:
