@@ -122,9 +122,8 @@ func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T
 			t.Errorf("%s runner never held the cursor row: it made no pass of its own", runner)
 		}
 	}
-	if judged := countStatements(recorded(), judgingRule); judged != len(suggestionRules(everySuggestion)) {
-		t.Fatalf("the rules ran %d times across the two runners, want the %d of one judging pass: the page was judged twice",
-			judged, len(suggestionRules(everySuggestion)))
+	if judged := countStatements(recorded(), judgingRule); judged != 3 {
+		t.Fatalf("the rules ran %d times across the two runners, want the three of one judging pass: the page was judged twice", judged)
 	}
 }
 

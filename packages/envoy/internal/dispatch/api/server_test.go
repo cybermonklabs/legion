@@ -295,7 +295,7 @@ type testServerOptions struct {
 	checkStatesCurrentHeadExpiry bool
 	questionMapETagKeys          [][]byte
 	questionBlocksCache          *refs.QuestionBlocksCache
-	questionMapHooks             *questionMapReadHooks
+	questionMapHooks             *refs.QuestionHooks
 	graphExcerptLogs             *slog.Logger
 	ciRecord                     *ciRecordRig
 	ciEvidence                   cievents.Reader

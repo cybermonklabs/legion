@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 func init() { addTourSteps("asks", asksTourSteps) }
@@ -182,7 +184,7 @@ func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 	if v1.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/references/questions: %d %s", v1.Code, v1.Body.String())
 	}
-	map1 := decodeBody[referenceQuestions](t, v1)
+	map1 := decodeBody[displaymodel.ReferenceQuestions](t, v1)
 	var want []questionRow
 	for _, question := range map1.Questions {
 		want = append(want, questionRow{question.BlockID, question.Ask, question.Reference})
@@ -197,7 +199,7 @@ func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /api/v2/asks?source=%s: %d %s", source, response.Code, response.Body.String())
 		}
-		list := decodeBody[askListV2](t, response)
+		list := decodeBody[askroutes.AskListV2](t, response)
 		var got []questionRow
 		for _, row := range list.Items {
 			got = append(got, questionRow{row.QuestionBlockID, row.ID, row.Ref})

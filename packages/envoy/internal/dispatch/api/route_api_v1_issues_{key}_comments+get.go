@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -18,7 +19,7 @@ var _ = declareRoute(routeDecl{
 	Successor: successorIs(http.MethodGet, "/issues/{key}/comments"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfCommentListAtACut + " " + asOfThreadPageAtACut},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: []shapedComment{}, Params: issueCommentsQuery{},
+		Status: http.StatusOK, Response: []displaymodel.ShapedComment{}, Params: issueCommentsQuery{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: commentThreadPage{}}},
 	},
 	AbsentFields: asof.CommentFields("/*"),

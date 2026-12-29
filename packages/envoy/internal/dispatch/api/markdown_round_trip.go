@@ -83,7 +83,7 @@ func (s *server) answerFileRoundTrip(w http.ResponseWriter, r *http.Request, inp
 	s.writeRoundTrip(w, r, stored, err)
 }
 
-func (s *server) decodeRoundTrip(w http.ResponseWriter, r *http.Request, limit int64, tooLarge *apiError, input any) bool {
+func (s *server) decodeRoundTrip(w http.ResponseWriter, r *http.Request, limit int64, tooLarge *apicode.Refused, input any) bool {
 	body, err := readJSONBodyAllowingNUL(r, input, limit, tooLarge)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
