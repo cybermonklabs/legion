@@ -3,11 +3,15 @@ set -eu
 
 name=legion-testpg
 dir=${LEGION_TESTPG_DIR:-/var/run/legion/roles/testpg}
-data=$dir/data
+cluster_paths() {
+	data=$dir/data
+	aside=$dir/data.reset
+	init=$dir/data.init
+	log=${LEGION_TESTPG_LOG:-$dir/server.log}
+}
+cluster_paths
+# Keep the configured socket spelling within the kernel's Unix socket path limit.
 sockets=$dir/sockets
-aside=$dir/data.reset
-init=$dir/data.init
-log=${LEGION_TESTPG_LOG:-$dir/server.log}
 superuser=$(id -un)
 
 max_connections=1143
@@ -15,6 +19,13 @@ max_connections=1143
 die() {
 	printf '%s: %s\n' "$name" "$*" >&2
 	exit 1
+}
+
+resolve_cluster() {
+	physical=$(CDPATH='' cd -P "$dir" 2> /dev/null && pwd -P && printf .) ||
+		die "cannot resolve the physical directory of $dir"
+	dir=${physical%??}
+	cluster_paths
 }
 
 collation=en_US.UTF-8
@@ -156,61 +167,80 @@ ours() {
 	[ "$process_mnt" = "$ownmnt" ]
 }
 
-# The shell xargs runs for each batch of links: $0 is the -lname pattern, $1 the quote find puts
-# around a path in its complaints under LC_ALL=C, and the rest the links.
-# It says "scanned N" only when it read all N links of its batch.
-# - Each argument must be a whole /proc/<pid>/cwd: a writer cut short can hand xargs a part of one,
-#   which find would read without error and without reading any cwd.
-# - find must first match its own cwd link: a find without -lname (BusyBox's exits 1 on it) or one
-#   that cannot read a link would otherwise read every batch as holding no match.
-# - find exits 1 when it could not read a link, and also when it failed (memory exhausted), so its
-#   status alone cannot say the batch was read. Status 1 is read only when find said why, and each
-#   line it said must be exactly "find: '<link>': <reason>" for a link of this batch and one of the
-#   two reasons a link of a process can give. Any other line, an empty complaint, a link of another
-#   batch and any other reason leave the batch unread, and the scan then names an unknown holder.
-#   The lines are read from a variable, so no writer of this batch can fail unchecked.
-#   A gone link is a process that ended, or a holder as blind here as it was to main's readlink per
-#   entry: a process whose first thread ended while another thread works on, whose /proc/<pid>/cwd
-#   is gone. A closed link is a process that made itself undumpable, whose cwd is closed to every
-#   reader without ptrace rights. Such a link counts as read, as it did before: a scan that took
-#   each unreadable link as a holder would refuse every reset while any undumpable process of the
-#   same user runs anywhere on the machine, such as another test's helper.
-# shellcheck disable=SC2016 # the batch's shell expands its own arguments
+directory_identity() {
+	identity=$(LC_ALL=C stat --cached=always -Lc '%d:%i' -- "$1" 2> /dev/null) || return 1
+	case $identity in
+	'' | :* | *: | *:*:* | *[!0-9:]*) return 1 ;;
+	*:*) printf '%s\n' "$identity" ;;
+	*) return 1 ;;
+	esac
+}
+
+postmaster_here() {
+	postmaster=$(head -n 1 "$data/postmaster.pid" 2> /dev/null) || return 1
+	case $postmaster in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+	ours "$postmaster" || return 1
+	here=$(directory_identity "$data") || return 1
+	postmaster_cwd=/proc/$postmaster/cwd
+	match=$(sh -c "$holders_batch" "$here" "$holders_records" "$postmaster_cwd") || return 1
+	[ "$match" = "$postmaster_cwd
+scanned 1" ]
+}
+
+# Each batch reads device and inode through the proc magic links with cached statx metadata.
+# It never opens paths taken from those links. The self link must succeed and every input must
+# have exactly one result. Only the two ordinary proc errors count as observed non-matches.
+# Bound each metadata call. Use a regular file so a stalled stat cannot hold the output pipe open.
+# shellcheck disable=SC2016 # the batch's shell and awk expand their own arguments
 holders_batch='
-q=$1
+parser=$1
 shift
-nl="
-"
-for link; do
-	pid=${link#/proc/}
-	pid=${pid%/cwd}
-	case $pid in "" | *[!0-9]*) exit 255 ;; esac
-	[ "$link" = "/proc/$pid/cwd" ] || exit 255
-done
-[ -n "$(find /proc/self/cwd -maxdepth 0 -lname "*" 2> /dev/null)" ] || exit 255
-{ errors=$(LC_ALL=C find "$@" -maxdepth 0 -lname "$0" 2>&1 >&3 3>&-); status=$?; } 3>&1
+records=$(mktemp) || exit 255
+cleanup() { rm -f -- "$records"; }
+trap cleanup EXIT
+status=0
+LC_ALL=C timeout --kill-after=1s 5s stat --cached=always -Lc "%d:%i %n" -- /proc/self/cwd "$@" > "$records" 2>&1 || status=$?
 [ "$status" -le 1 ] || exit 255
-[ "$status" -eq 0 ] || [ -n "$errors" ] || exit 255
-while [ -n "$errors" ]; do
-	line=${errors%%"$nl"*}
-	case $errors in
-	*"$nl"*) errors=${errors#*"$nl"} ;;
-	*) errors= ;;
-	esac
-	case $line in
-	"find: $q"*"$q: No such file or directory") said=${line#"find: $q"} ; said=${said%"$q: No such file or directory"} ;;
-	"find: $q"*"$q: Permission denied") said=${line#"find: $q"} ; said=${said%"$q: Permission denied"} ;;
-	*) exit 255 ;;
-	esac
-	matched=
-	for link; do
-		[ "$said" = "$link" ] || continue
-		matched=1
-		break
-	done
-	[ -n "$matched" ] || exit 255
-done
-echo "scanned $#"
+LC_ALL=C awk -v target="$0" -v status="$status" "$parser" "$@" < "$records" || exit 255
+'
+# shellcheck disable=SC2016 # awk expands these field names
+holders_records='
+BEGIN {
+	quote = sprintf("%c", 39)
+	pending["/proc/self/cwd"] = 1
+	for (arg = 1; arg < ARGC; arg++) {
+		link = ARGV[arg]
+		delete ARGV[arg]
+		if (link !~ /^\/proc\/[0-9]+\/cwd$/ || link in pending) {
+			bad = 1
+			exit 1
+		}
+		pending[link] = 1
+		prefix = "stat: cannot statx " quote link quote ": "
+		missing[prefix "No such file or directory"] = link
+		missing[prefix "Permission denied"] = link
+		count++
+	}
+}
+/^[0-9]+:[0-9]+ \/proc\/([0-9]+|self)\/cwd$/ && $2 in pending {
+	delete pending[$2]
+	if ($2 != "/proc/self/cwd" && $1 == target)
+		print $2
+	next
+}
+status == 1 && $0 in missing && missing[$0] in pending {
+	delete pending[missing[$0]]
+	errors++
+	next
+}
+{ bad = 1; exit 1 }
+END {
+	for (link in pending) bad = 1
+	if (bad || (status == 1 && !errors)) exit 1
+	print "scanned " count
+}
 '
 
 # A missing data directory can be recreated after a cut reset. Look up the entry
@@ -228,40 +258,21 @@ target_absent() (
 	[ "$?" -eq 1 ] && [ "$diagnostic" = "find: './$leaf': No such file or directory" ]
 )
 
-# A process works in $1 when its cwd, read through /proc, is $1. find reads the /proc/<pid>/cwd
-# links, so a scan starts a few processes, not one per /proc entry: a readlink per entry made a
-# scan cost one process start for every process in the pod. find only reads each link, as
-# readlink did, and never enters the directory it names, so a process whose cwd is on a stalled
-# mount cannot hang the scan. The target's glob characters are escaped, so -lname matches it whole.
-# A scan that did not read every link names an unknown holder, so it never reads as no holder.
 holders() {
-	# Each substitution ends in a sentinel, so a final newline of the physical path survives it.
-	target=$(CDPATH='' cd -P "$1" 2> /dev/null && pwd -P && echo .) || {
+	if ! { [ -d "$1" ] && [ -x "$1" ] && target=$(directory_identity "$1"); }; then
 		if target_absent "$1"; then
 			return 1
 		fi
 		holder="unknown (the physical path of $1 could not be read)"
 		return 0
-	}
-	target=${target%??}
-	# A here-document gives sed the path, so sed's own status is the substitution's: a pipeline
-	# would report only its last command.
-	pattern=$(
-		sed 's/[][\\*?]/\\&/g' << EOF && echo .
-$target
-EOF
-	) || {
-		holder="unknown (the scan's pattern for $target could not be made)"
-		return 0
-	}
-	pattern=${pattern%??}
+	fi
 	# The links are listed here, before the scan's subshells start: they share this shell's cwd,
 	# and listed after they started they could read as holders of it. xargs hands them to as few
 	# batches as the limit on a command's arguments allows, however many processes there are.
 	set -- /proc/[0-9]*/cwd
 	# The scan counts only when the batches' counts add up to every link listed, so a batch, a
 	# shell or a writer that failed or died, whatever status reaches this shell, leaves it short.
-	listed=$(printf '%s\n' "$@" | xargs sh -c "$holders_batch" "$pattern" "'" || :)
+	listed=$(printf '%s\n' "$@" | xargs sh -c "$holders_batch" "$target" "$holders_records" || :)
 	scanned=0
 	found=
 	unknown_mnt=
@@ -454,18 +465,12 @@ reset_locked() {
 	else
 		held="the server answered but the list of its databases failed, so it read none"
 	fi
-	here=$(CDPATH='' cd -P "$data" 2> /dev/null && pwd -P) || here=
-	postmaster=$(head -n 1 "$data/postmaster.pid" 2> /dev/null) || postmaster=
-	case $postmaster in
-	'' | *[!0-9]*) ;;
-	*)
-		if [ -n "$here" ] && [ "$(readlink "/proc/$postmaster/cwd" 2> /dev/null)" = "$here" ] && ours "$postmaster"; then
-			"$bin/pg_ctl" --pgdata "$data" --mode fast --wait --timeout 60 stop > /dev/null ||
-				"$bin/pg_ctl" --pgdata "$data" --mode immediate --wait --timeout 60 stop > /dev/null ||
-				echo "$name: reset: neither a fast nor an immediate stop ended the server $data/postmaster.pid names; waiting for its processes all the same" >&2
-		fi
-		;;
-	esac
+	if postmaster_here &&
+		! "$bin/pg_ctl" --pgdata "$data" --mode fast --wait --timeout 60 stop > /dev/null &&
+		postmaster_here &&
+		! "$bin/pg_ctl" --pgdata "$data" --mode immediate --wait --timeout 60 stop > /dev/null; then
+		echo "$name: reset: neither a fast nor an immediate stop ended the server $data/postmaster.pid names; waiting for its processes all the same" >&2
+	fi
 	deadline=$(($(date +%s) + 60))
 	while holders "$data"; do
 		[ "$(date +%s)" -lt "$deadline" ] ||
@@ -490,6 +495,7 @@ ensure)
 	;;
 start-locked)
 	parse_dsn "${LEGION_TEST_PG_DSN:?}"
+	resolve_cluster
 	serving || start
 	;;
 reset)
@@ -497,10 +503,13 @@ reset)
 	;;
 reset-locked)
 	parse_dsn "${LEGION_TEST_PG_DSN:?}"
+	resolve_cluster
 	reset_locked
 	;;
 stop)
+	resolve_cluster
 	bin=$(bindir)
+	postmaster_here || die "stop: cannot identify a server in $data in this mount namespace"
 	"$bin/pg_ctl" --pgdata "$data" --mode fast --wait --timeout 60 stop
 	;;
 check)
