@@ -2070,7 +2070,12 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
-		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
+		countStarted := boundClock.Now()
+		read, err = countBM25(ctx, tx, parameters, read)
+		if parameters.bm25Count() != "" {
+			searchTraceOf(ctx).recordPart(searchStepStatementCount, boundClock.Now().Sub(countStarted), searchOutcome(ctx, searchFailed(ctx, searchEndedAt(err, bound))))
+		}
+		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 	}
@@ -2087,7 +2092,10 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		searchTraceOf(ctx).noteVectorSet(identity)
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)
 		if queue != nil {
-			if err := queue.join(ctx, tx, vector); err != nil {
+			roundStarted := boundClock.Now()
+			err := queue.join(ctx, tx, vector)
+			queue.recordRounds(searchTraceOf(ctx), roundStarted, searchOutcome(ctx, searchFailed(ctx, searchEndedAt(err, bound))))
+			if err != nil {
 				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 			}
 		}
@@ -2115,12 +2123,15 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 	}
+	pageStarted := boundClock.Now()
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
+		searchTraceOf(ctx).recordPart(searchStepPage, boundClock.Now().Sub(pageStarted), searchOutcome(ctx, searchFailed(ctx, searchEndedAt(err, bound))))
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
 	rows.Close()
+	searchTraceOf(ctx).recordPart(searchStepPage, boundClock.Now().Sub(pageStarted), searchOutcome(ctx, searchFailed(ctx, searchEndedAt(err, bound))))
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
