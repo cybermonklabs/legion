@@ -633,9 +633,9 @@ func TestACarriedCallsOwnValueReadDoesNotDelayTheHoldCut(t *testing.T) {
 }
 
 func TestACarriedCallCutsForATimelyReplyToAnOlderAsk(t *testing.T) {
-	t.Run("timely held reply", func(t *testing.T) { carriedCallWithOlderAsk(t, 2900*time.Millisecond) })
+	t.Run("timely held reply", func(t *testing.T) { carriedCallWithOlderAsk(t, hold.AskTimeout-100*time.Millisecond) })
 	t.Run("no reply at the original ask deadline", func(t *testing.T) { carriedCallWithOlderAsk(t, 0) })
-	t.Run("a late held reply is saved for the next check", func(t *testing.T) { carriedCallWithOlderAsk(t, 4*time.Second) })
+	t.Run("a late held reply is saved for the next check", func(t *testing.T) { carriedCallWithOlderAsk(t, hold.AskTimeout+time.Second) })
 }
 
 func carriedCallWithOlderAsk(t *testing.T, replyAfter time.Duration) {
@@ -644,7 +644,7 @@ func carriedCallWithOlderAsk(t *testing.T, replyAfter time.Duration) {
 	start := refresh.Add(54*time.Second + 300*time.Millisecond)
 	wake := refresh.Add(56*time.Second + 490*time.Millisecond)
 	reply := start.Add(replyAfter)
-	askDeadline := start.Add(3 * time.Second)
+	askDeadline := start.Add(hold.AskTimeout)
 	nextWake := wake.Add(watchInterval - hold.DecisionBudget)
 	clk := clocktest.New(refresh.Add(15*time.Second - time.Millisecond))
 
@@ -748,7 +748,7 @@ func carriedCallWithOlderAsk(t *testing.T, replyAfter time.Duration) {
 	dispatch.SetHeld(holdPerson, true)
 	answer()
 	if got := testwait.Receive(t, "the original ask's held reply", (<-chan hold.Verdict)(first)); got.Kind != hold.Held {
-		t.Fatalf("the original ask got %+v at R+%s, want held before its 3s deadline", got, clk.Now().Sub(refresh))
+		t.Fatalf("the original ask got %+v at R+%s, want held before its ask deadline", got, clk.Now().Sub(refresh))
 	}
 	if fellBack {
 		clk.Set(nextWake)

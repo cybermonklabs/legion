@@ -937,7 +937,8 @@ func TestADirectAdmissionWaitsForATimelyHeldAnswer(t *testing.T) {
 	}
 	warm = true
 	dispatch.SetHeld(ada, true)
-	clk.Set(refresh.Add(54 * time.Second))
+	asked := refresh.Add(54 * time.Second)
+	clk.Set(asked)
 	first, joined := make(chan hold.Verdict, 1), make(chan hold.Verdict, 1)
 	go func() { first <- gate.Decide(t.Context(), ada) }()
 	testwait.Receive(t, "the first ask at R+54s", (<-chan struct{})(started))
@@ -947,7 +948,7 @@ func TestADirectAdmissionWaitsForATimelyHeldAnswer(t *testing.T) {
 	case v := <-joined:
 		t.Fatalf("the direct check admitted on the saved answer before the timely held reply: verdict %v", v.Kind)
 	case until := <-clk.joined:
-		if want := refresh.Add(57 * time.Second); !until.Equal(want) {
+		if want := asked.Add(hold.AskTimeout); !until.Equal(want) {
 			t.Fatalf("the joining check waits until R+%s, want R+%s", until.Sub(refresh), want.Sub(refresh))
 		}
 	case <-testwait.Context(t).Done():
