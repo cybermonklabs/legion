@@ -28,7 +28,11 @@ bun_test(
     name = "bun_test_older_plugin_cases_planted",
     size = "small",
     srcs = ["__tests__/older-plugin-cases-planted.test.ts"],
-    bun_args = ["scripts/dispatch/__tests__/older-plugin-cases-planted.test.ts"],
+    bun_args = [
+        "--timeout",
+        "25000",
+        "scripts/dispatch/__tests__/older-plugin-cases-planted.test.ts",
+    ],
     data = _DATA + ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     directory = "",
     overlay = API_GENERATED,

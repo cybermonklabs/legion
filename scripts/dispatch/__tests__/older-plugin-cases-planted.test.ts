@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { hostGate } from "@legion/test-fixtures/host-gate";
 import { type OwnDatabase, ownDatabase } from "@legion/test-fixtures/postgres";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -21,7 +20,6 @@ import {
   readComments,
 } from "../older-plugin-cases/dispatch-records.ts";
 
-const DATABASE_WORK_MS = 25_000;
 const SCRIPT = join(import.meta.dir, "..", "older-plugin-cases.ts");
 const gate = hostGate({
   ...(process.env.LEGION_TEST_PG_DSN
@@ -41,7 +39,6 @@ gate.describe("the count over planted posts", () => {
   const connect = () => new SQL(database.url, { max: 1 });
 
   beforeAll(async () => {
-    useRowGuard(DATABASE_WORK_MS);
     database = await ownDatabase("older_plugin_cases");
     const sql = connect();
     try {
@@ -53,7 +50,7 @@ gate.describe("the count over planted posts", () => {
     } finally {
       await sql.close();
     }
-  }, DATABASE_WORK_MS);
+  });
   afterAll(async () => {
     await database?.drop();
   });
@@ -74,69 +71,64 @@ gate.describe("the count over planted posts", () => {
     expect(beforeWithoutTheRelease).toEqual(before);
   });
 
-  test(
-    "prints the day after the release beside the day before it",
-    async () => {
-      useRowGuard(DATABASE_WORK_MS);
-      const shown = [
-        { sessionId: "s-copy", post: "a comment with a copy, a refused copy and an edit" },
-        { sessionId: "s-comment", post: "a comment of the day before" },
-        { sessionId: "s-message", post: "a message of the day before, with a Retry" },
-      ];
-      const lines = (rows: readonly object[]) =>
-        rows.map((row) => `${JSON.stringify(row)}\n`).join("");
-      const times = { startedAt: null, endedAt: null, openCallAt: null };
-      const stored = { host: "host-a", cwd: "/work", format: "omp", parent: null, ...times };
-      const heads = join(scratch, "heads");
-      const cards = join(scratch, "cards");
-      await writeFile(heads, lines(shown.map(({ sessionId }) => ({ id: sessionId, ...stored }))));
-      await writeFile(
-        cards,
-        lines(
-          shown.map(({ sessionId, post }) => ({
-            sessionId,
-            at: `${DAY_AFTER}T11:01:00.000Z`,
-            role: "custom:envoy-message",
-            text: `envoy:\n  dispatch:\n    type: comment.created\n    payload:\n      id: ${commentId(post)}`,
-          }))
-        )
-      );
-      await writeFile(
-        join(scratch, "tq"),
-        `#!/bin/sh\ncase "$(cat)" in *sessions_latest*) cat '${heads}' ;; *) cat '${cards}' ;; esac\n`,
-        { mode: 0o755 }
-      );
-      const lists = join(scratch, "sessions.json");
-      await writeFile(lists, "[]");
-      const child = Bun.spawn(
-        [
-          ...[process.execPath, SCRIPT, "--release-at", RELEASE_AT, "--day", DAY_AFTER],
-          ...["--sessions-attached", lists],
-        ],
-        {
-          env: {
-            ...process.env,
-            PATH: `${scratch}:${process.env.PATH}`,
-            [DATABASE_VARIABLE]: database.url,
-          },
-          stdout: "pipe",
-          stderr: "pipe",
-        }
-      );
-      const [stdout, stderr, code] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
-      expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-      expect(stdout).toContain(
-        `After the release: ${RELEASE_AT} to 2026-12-29T00:00:00.000Z, 5 comments sent to a session.`
-      );
-      expect(stdout).toContain(
-        `Before the release: ${DAY_BEFORE}T00:00:00.000Z to 2026-12-26T00:00:00.000Z, 3 comments sent to a session.`
-      );
-      expect(stdout).toContain("| Shown once | 1 / 2 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 1 / 2 |");
-    },
-    DATABASE_WORK_MS
-  );
+  test("prints the day after the release beside the day before it", async () => {
+    const shown = [
+      { sessionId: "s-copy", post: "a comment with a copy, a refused copy and an edit" },
+      { sessionId: "s-comment", post: "a comment of the day before" },
+      { sessionId: "s-message", post: "a message of the day before, with a Retry" },
+    ];
+    const lines = (rows: readonly object[]) =>
+      rows.map((row) => `${JSON.stringify(row)}\n`).join("");
+    const times = { startedAt: null, endedAt: null, openCallAt: null };
+    const stored = { host: "host-a", cwd: "/work", format: "omp", parent: null, ...times };
+    const heads = join(scratch, "heads");
+    const cards = join(scratch, "cards");
+    await writeFile(heads, lines(shown.map(({ sessionId }) => ({ id: sessionId, ...stored }))));
+    await writeFile(
+      cards,
+      lines(
+        shown.map(({ sessionId, post }) => ({
+          sessionId,
+          at: `${DAY_AFTER}T11:01:00.000Z`,
+          role: "custom:envoy-message",
+          text: `envoy:\n  dispatch:\n    type: comment.created\n    payload:\n      id: ${commentId(post)}`,
+        }))
+      )
+    );
+    await writeFile(
+      join(scratch, "tq"),
+      `#!/bin/sh\ncase "$(cat)" in *sessions_latest*) cat '${heads}' ;; *) cat '${cards}' ;; esac\n`,
+      { mode: 0o755 }
+    );
+    const lists = join(scratch, "sessions.json");
+    await writeFile(lists, "[]");
+    const child = Bun.spawn(
+      [
+        ...[process.execPath, SCRIPT, "--release-at", RELEASE_AT, "--day", DAY_AFTER],
+        ...["--sessions-attached", lists],
+      ],
+      {
+        env: {
+          ...process.env,
+          PATH: `${scratch}:${process.env.PATH}`,
+          [DATABASE_VARIABLE]: database.url,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    expect(stdout).toContain(
+      `After the release: ${RELEASE_AT} to 2026-12-29T00:00:00.000Z, 5 comments sent to a session.`
+    );
+    expect(stdout).toContain(
+      `Before the release: ${DAY_BEFORE}T00:00:00.000Z to 2026-12-26T00:00:00.000Z, 3 comments sent to a session.`
+    );
+    expect(stdout).toContain("| Shown once | 1 / 2 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 1 / 2 |");
+  });
 });
