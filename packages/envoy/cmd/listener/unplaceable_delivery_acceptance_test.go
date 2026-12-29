@@ -289,6 +289,13 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 		seq = ack.Sequence
 	}
 
+	consumer := "listener-" + strings.ReplaceAll(target, "_", "-")
+	startDurable(t, harness, handler, consumer, subject)
+	return unplaceableDeliveryRun{harness: harness, item: item, exceptions: exceptions, consumer: consumer, seq: seq}
+}
+
+func startDurable(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, consumer, subject string) {
+	t.Helper()
 	inbox := natsgo.NewInbox()
 	subscription, err := harness.client.Conn.Subscribe(inbox, handler)
 	if err != nil {
@@ -298,8 +305,6 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the delivery subscription: %v", err)
 	}
-
-	consumer := "listener-" + strings.ReplaceAll(target, "_", "-")
 	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: inbox}
 	applyListenerConsumerPolicy(&config, []string{subject})
 	config.AckWait = time.Hour
@@ -307,7 +312,6 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 		t.Fatalf("create the durable %s over %s: %v", consumer, subject, err)
 	}
 	t.Cleanup(func() { _ = harness.client.JS().DeleteConsumer(bus.Stream, consumer) })
-	return unplaceableDeliveryRun{harness: harness, item: item, exceptions: exceptions, consumer: consumer, seq: seq}
 }
 
 func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesThisListener(t *testing.T) {
