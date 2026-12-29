@@ -127,21 +127,34 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Error("dispatch: start the merge bot", "error", err)
 		startup.exitBoot()
 	}
-	switch {
-	case !runner.allows(jobMergeWindowReconcile):
-	case len(mergeWindow) > 0:
+	readGitHub := startup.deliveryGitHubReader()
+	if readGitHub != nil && runner.allows(jobMergeWindowReconcile) {
 		botRepos := mergeBotRepositories(boot.MergeBotModes, mergeWindow)
-		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
+		window := delivery.NewWindowReconcile(database.Pool, readGitHub, cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
 			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(botRepos).WithGitHubReadiness(botRepos)
-		if natsClient != nil {
+			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow).WithRepositoryBranchRefresh(boot.ResultsGitHubRepository)
+		if natsClient != nil && len(mergeWindow) > 0 {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
 		}
 		runner.startJob(jobMergeWindowReconcile, func() {
 			windowLeases := leases.jobs[jobMergeWindowReconcile]
 			window.Run(ctx, windowLeases, windowLeases, windowLeases, windowRefreshWake, boot.LeaseInterval)
 		})
+	}
+	switch {
+	case !runner.allows(jobMergeWindowReconcile):
+	case readGitHub != nil && appCtx.GitHub() == nil && len(mergeWindow) > 0:
+		evaluator := mergeWindowEvaluator(boot, database.Pool, readGitHub, mergeWindow, nil, attributor, appCtx.ConflictWorker())
+		evaluator.ReadOnly = true
+		evaluator.ContentsTokens = boot.MergeWindowContentsTokens
+		evaluator.Events = appCtx.APIDeps().Events
+		slog.Info("dispatch: merge window on with broker-backed reads", "repository", boot.ResultsGitHubRepository,
+			"worker", redact.URL(boot.MergeWindowWorkerURL))
+		runner.startJob(jobMergeWindow, func() {
+			mergewindow.Run(ctx, evaluator, leases.jobs[jobMergeWindow], mergeWindowWakes...)
+		})
+	case len(mergeWindow) > 0:
 		worker := appCtx.ConflictWorker()
 		broker, err := openBroker(boot, slog.Default())
 		if err != nil {

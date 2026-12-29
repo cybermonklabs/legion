@@ -74,6 +74,11 @@ func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migratio
 		if err != nil || recorded {
 			return err
 		}
+		if migration.Version == migrations.RetainedTaskHistory {
+			if _, err := tx.Exec(ctx, `select set_config('legion.migrating_project', $1, true)`, p.GateProject()); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return err
 		}
