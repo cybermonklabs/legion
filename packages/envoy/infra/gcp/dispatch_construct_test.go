@@ -552,6 +552,8 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 		{"a seed inside the Azure key secret id", "key", "azureEmbedKeySecret", "projects/example-project/secrets/" + seed},
 		{"a seed as the Azure tenant", "federation", "azureTenantId", seed},
 		{"a seed as the Azure client", "federation", "azureClientId", lower},
+		{"a seed inside the rerank endpoint", "federation", "azureRerankEndpoint", "https://" + lower + ".services.ai.azure.com"},
+		{"a seed as the rerank deployment", "federation", "azureRerankDeployment", seed},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			inputs := dispatchConstructBaseInputs()
@@ -562,6 +564,11 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 						inputs[key] = property.New(value)
 					}
 				}
+			}
+			if row.form == "federation" {
+				inputs["azureRerankEndpoint"] = property.New("https://rerank.example.com")
+				inputs["azureRerankDeployment"] = property.New("example-rerank")
+				inputs["rerankTimeout"] = property.New("500ms")
 			}
 			inputs[row.input] = property.New(row.value).WithDependencies([]resource.URN{upstream})
 			m, _, err := constructDispatch(t, inputs, false)

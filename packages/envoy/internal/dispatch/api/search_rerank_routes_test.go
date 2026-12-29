@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type namedTestReranker struct {
@@ -122,6 +123,39 @@ func TestSearchRerankerFailureKeepsFusedOrderAndRecordsItsTime(t *testing.T) {
 			outcome == "timed_out" && (record.Steps[i].US < bound.Microseconds() || previous.TookMS < bound.Milliseconds()) {
 			t.Errorf("%s: the timed step is missing from the search: %+v, took_ms=%d", outcome, record, previous.TookMS)
 		}
+	}
+}
+
+func TestASearchHoldsNoMeaningSlotWhileItReranks(t *testing.T) {
+	t.Parallel()
+	var served *server
+	everySlotFree := func() bool {
+		return allPlacesFree(served.meaningSearchSlots().shared, meaningSearchLimit)
+	}
+	embedding, reranking := make(chan bool, 1), make(chan bool, 1)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){
+		"mariner": func(context.Context) ([][]float32, error) {
+			embedding <- everySlotFree()
+			return [][]float32{defaultVector()}, nil
+		},
+	}}})
+	createInteractionIssue(t, handler, "SAIL", "Mariner charts", "Tide tables")
+	served.deps.SearchReranking = SearchReranking{Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+		reranking <- everySlotFree()
+		return reverseRerank(ctx, q, inputs)
+	})}
+	answer := searchResponse(t, handler, "q=mariner")
+	if len(answer.Results) == 0 || answer.Degraded != "" || answer.RerankFallback != "" {
+		t.Fatalf("the search answered %+v, want hits by meaning and a rerank", answer)
+	}
+	if testwait.Receive(t, "the search's embedding", embedding) {
+		t.Error("every meaning slot was free while the search embedded its query, so a free slot later shows nothing")
+	}
+	if !testwait.Receive(t, "the search's rerank", reranking) {
+		t.Error("the search still held its meaning slot while it reranked")
+	}
+	if !everySlotFree() {
+		t.Error("a meaning slot is still held after the search")
 	}
 }
 

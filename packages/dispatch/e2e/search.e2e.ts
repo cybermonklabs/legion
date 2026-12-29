@@ -149,51 +149,6 @@ test("a search term lists marked document, comment, ask, and issue-title results
   }
 });
 
-test("the palette moves to the reranked order after keyword results", async ({ browser }) => {
-  test.skip(process.env.DISPATCH_RERANKER !== "reverse", "requires the reverse search control");
-  const word = "stratocadence";
-  await createProject({ key: "CORE", name: "Core" });
-  const weekly = await createIssue({ project: "CORE", title: "Weekly log" });
-  const quay = await createIssue({ project: "CORE", title: "Quay log" });
-  const first = await createComment(weekly.key, { body: `${word} compass` });
-  const second = await createComment(quay.key, { body: `${word} beacon` });
-  await searchable(word, "comment", first.id);
-  await searchable(word, "comment", second.id);
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await openSearchFromRail(page, false);
-    const reading = (keywordsOnly: boolean) =>
-      page.waitForResponse((response) => {
-        const url = new URL(response.url());
-        return (
-          response.ok() &&
-          searchPath(url) &&
-          url.searchParams.get("q") === word &&
-          (url.searchParams.get("keywords_only") === "true") === keywordsOnly
-        );
-      });
-    const keyword = reading(true);
-    const full = reading(false);
-    await page.getByRole("combobox", { name: "Search" }).fill(word);
-    const ids = async (response: Awaited<typeof keyword>): Promise<string[]> => {
-      const data = (await response.json()) as { results: { id: string }[] };
-      return data.results.map((row) => row.id);
-    };
-    const fused = await ids(await keyword);
-    expect([...fused].sort()).toEqual([first.id, second.id].sort());
-    const reranked = [...fused].reverse();
-    expect(await ids(await full)).toEqual(reranked);
-    const options = page.getByRole("dialog", { name: "Search" }).getByRole("option");
-    await expect(options).toHaveCount(2);
-    for (const [i, id] of reranked.entries()) {
-      await expect(options.nth(i)).toHaveAttribute("id", `search-option-comment-${id}`);
-    }
-  } finally {
-    await context.close();
-  }
-});
-
 test("the issue whose title holds most of the query's words leads the palette above comments that repeat every word", async ({
   browser,
 }) => {

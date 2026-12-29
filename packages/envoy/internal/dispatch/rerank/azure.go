@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
@@ -36,6 +38,7 @@ type AzureClient struct {
 	identity   string
 	deployment string
 	tokens     embed.TokenSource
+	signIn     singleflight.Group
 	http       *http.Client
 }
 
@@ -84,6 +87,18 @@ type azureRerankResponse struct {
 	} `json:"results"`
 }
 
+func (c *AzureClient) token(ctx context.Context) (string, error) {
+	own := context.WithoutCancel(ctx)
+	answered := c.signIn.DoChan("", func() (any, error) { return c.tokens.Token(own) })
+	select {
+	case answer := <-answered:
+		token, _ := answer.Val.(string)
+		return token, answer.Err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
 func (c *AzureClient) Rerank(ctx context.Context, query string, inputs []Input) ([]int, error) {
 	if len(inputs) == 0 {
 		return []int{}, nil
@@ -102,7 +117,7 @@ func (c *AzureClient) Rerank(ctx context.Context, query string, inputs []Input) 
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
-	token, err := c.tokens.Token(ctx)
+	token, err := c.token(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("rerank: azure sign-in: %w", err)
 	}

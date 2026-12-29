@@ -853,6 +853,12 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("api://" + lower)
 		}},
+		{"a seed in the rerank timeout", "rerankTimeout", func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureRerankEndpoint = pulumi.String("https://rerank.example.com")
+			a.AzureRerankDeployment = pulumi.String("example-rerank")
+			a.RerankTimeout = pulumi.StringRef(lower)
+		}},
 		{"a lowercase seed as the existing cluster's name", "existingCluster.name", func(a *gcp.DispatchArgs) {
 			a.ExistingCluster = &gcp.DispatchClusterArgs{Name: lower, Location: "us-central1"}
 		}},

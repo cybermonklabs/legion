@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -23,6 +26,10 @@ func (f rerankForTest) Identity() string { return "test" }
 func (f rerankForTest) Rerank(ctx context.Context, query string, inputs []rerank.Input) ([]int, error) {
 	return f(ctx, query, inputs)
 }
+
+type signInForTest string
+
+func (s signInForTest) Token(context.Context) (string, error) { return string(s), nil }
 
 func TestSearchReranksBeforePaginationAndKeepsOrderOnFailure(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -472,6 +479,78 @@ func TestSearchRerankKeepsTheFusedOrderWhenTheCallersDeadlineEnds(t *testing.T) 
 			}
 			if !slices.Equal(got, tc.want) || page.RerankFallback != tc.fallback {
 				t.Errorf("got %v with rerank_fallback %q, want %v with %q", got, page.RerankFallback, tc.want, tc.fallback)
+			}
+		})
+	}
+}
+
+func TestAFailedRerankLogsItsReasonAndNoText(t *testing.T) {
+	const query, title, text, token = "madeupquery", "madeuptitle", "madeuptext", "madeuptoken"
+	echo := fmt.Sprintf(`{"results":[{"index":%q}]}`, strings.Join([]string{query, title, text, token}, " "))
+	for _, tc := range []struct {
+		name, body, outcome, reason string
+		status                      int
+		order                       []int
+	}{
+		{"a refusal", echo, searchOutcomeFailed, "HTTP 401 Unauthorized", http.StatusUnauthorized, nil},
+		{"an answer of another shape", echo, searchOutcomeFailed, "azure decode response", http.StatusOK, nil},
+		{"no answer in time", "", searchOutcomeTimedOut, "context deadline exceeded", 0, nil},
+		{"an order that is not the page's", "", searchOutcomeFailed, "not an order of the page", 0, []int{0, 0}},
+		{"an answer", `{"results":[{"index":1},{"index":0}]}`, "", "", http.StatusOK, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var heard strings.Builder
+			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(&heard, r.Body)
+				heard.WriteString(r.Header.Get("Authorization"))
+				if tc.status == 0 {
+					<-r.Context().Done()
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			client, err := rerank.NewAzure(rerank.AzureConfig{Endpoint: service.URL, Deployment: "example-rerank", Tokens: signInForTest(token), HTTPClient: service.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ranker := SearchReranking{Client: client, Timeout: time.Minute}
+			if tc.outcome == searchOutcomeTimedOut {
+				ranker.Timeout = 200 * time.Millisecond
+			}
+			if tc.order != nil {
+				ranker.Client = rerankForTest(func(context.Context, string, []rerank.Input) ([]int, error) { return tc.order, nil })
+			}
+			page := searchPage{SearchResponse: displaymodel.SearchResponse{Limit: 2}}
+			for _, key := range []string{"ONE-1", "TWO-1"} {
+				page.Results = append(page.Results, displaymodel.SearchResult{Kind: "issue", ID: key})
+				page.inputs = append(page.inputs, rerank.Input{Kind: "issue", OwnerKey: key, OwnerTitle: title, Text: text})
+			}
+			logged := captureLog(t)
+			if err := ranker.finishPage(t.Context(), searchParameters{text: query, limit: 2}, &page); err != nil {
+				t.Fatal(err)
+			}
+			service.Close()
+			if page.RerankFallback != tc.outcome {
+				t.Fatalf("rerank_fallback %q, want %q", page.RerankFallback, tc.outcome)
+			}
+			warned := logged.Lines("dispatch search: reranking")
+			if tc.outcome == "" {
+				if warned != "" {
+					t.Errorf("a search that was reranked logged %s", warned)
+				}
+				return
+			}
+			if strings.Count(warned, "level=WARN") != 1 || !strings.Contains(warned, "outcome="+tc.outcome) || !strings.Contains(warned, tc.reason) {
+				t.Errorf("logged %q, want one warning with outcome=%s and %q", warned, tc.outcome, tc.reason)
+			}
+			for _, secret := range []string{query, title, text, token} {
+				if tc.order == nil && !strings.Contains(heard.String(), secret) {
+					t.Errorf("the service was not sent %s, so its absence from the log shows nothing", secret)
+				}
+				if strings.Contains(logged.String(), secret) {
+					t.Errorf("the log holds %s: %s", secret, logged.String())
+				}
 			}
 		})
 	}

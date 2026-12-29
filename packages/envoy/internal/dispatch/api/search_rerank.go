@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -13,6 +14,10 @@ const (
 	searchRerankDepth      = 50
 	searchRerankCharacters = 600
 )
+
+const searchRerankUnavailableLine = "dispatch search: reranking gave no order, keeping the fused order"
+
+var errSearchRerankOrder = errors.New("the answer is not an order of the page's hits")
 
 type SearchReranking struct {
 	Client  rerank.Reranker
@@ -55,11 +60,17 @@ func (r SearchReranking) finishPage(ctx context.Context, params searchParameters
 	switch {
 	case ended != nil, !time.Now().Before(deadline), errors.Is(err, context.DeadlineExceeded):
 		outcome = searchOutcomeTimedOut
-	case err != nil, !applySearchRerank(page, positions):
+		if err == nil {
+			err = context.DeadlineExceeded
+		}
+	case err != nil:
 		outcome = searchOutcomeFailed
+	case !applySearchRerank(page, positions):
+		outcome, err = searchOutcomeFailed, errSearchRerankOrder
 	}
-	if outcome != "reranked" {
+	if err != nil {
 		page.RerankFallback = outcome
+		slog.Warn(searchRerankUnavailableLine, "outcome", outcome, "error", err)
 	}
 	start := min(params.offset, len(page.Results))
 	end := min(params.offset+params.limit, len(page.Results))
