@@ -287,3 +287,13 @@ from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('supert
 	createIssueDocument(t, handler, issue, "ci.md", ":::check{#ci ci_repo=\"acme/parser\" branches=\"legion/ACME-1\"}\nCI.\n:::\n")
 	createIssueDocument(t, handler, issue, "sized.md", ":::plan_task{#build size=\"90\"}\nBuild it.\n:::\n")
 }
+
+func taskAttributeVersions(t *testing.T, name string) pmdoc.BlockElementVersions {
+	t.Helper()
+	attribute := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: name}
+	versions, declared := attribute.Versions()
+	if !declared {
+		t.Fatalf("the manifest declares no %s", attribute)
+	}
+	return versions
+}

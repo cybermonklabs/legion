@@ -85,14 +85,15 @@ func TestIssueIntervalsMatchTheFormerViewOnEDGE(t *testing.T) {
 
 func claimViewStore(t *testing.T, project string) *telemetrytest.Store {
 	t.Helper()
+	views := []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh}
 	if project == "TL" {
 		store := migratedStore(t)
-		holdTimelineRefreshes(t, store)
+		stopRefreshes(t, store, views...)
 		timelineIssues(t).send(store)
 		return store
 	}
 	store := migratedStoreNoReader(t)
-	holdTimelineRefreshes(t, store)
+	stopRefreshes(t, store, views...)
 	fill := map[string][]string{"MIX": mixFill, "WIDE": wideFill("WIDE", 3, 3000, 40, 12, 9100000), "EDGE": edgeFill}[project]
 	for _, statement := range fill {
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
