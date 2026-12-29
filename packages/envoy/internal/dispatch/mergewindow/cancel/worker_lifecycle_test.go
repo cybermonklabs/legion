@@ -159,7 +159,7 @@ var lifeRows = []traceCase{
 			t.Fatalf("a repeated delivery after a recorded 409 sent %v", r.gh.sent()[sent:])
 		}
 	}},
-	{"repeat-retries-failed-only", func(t *testing.T, r *rig) {
+	{"reissue-retries-failed-only", func(t *testing.T, r *rig) {
 		a := groupRun(3001, 7, 1, 3001, ago(10))
 		queued := groupRun(3002, 7, 3, 3002, ago(8))
 		queued.Status = "queued"
@@ -172,8 +172,19 @@ var lifeRows = []traceCase{
 		r.requirePosts(3001, 3002)
 		r.requireOutcome(id, "guid-b", cancel.OutcomeFailed)
 		r.clock.Set(t0.Add(30 * time.Second))
-		if recorded := record(t, r.db.Pool, startedOf("guid-b", b), r.clock.Now()); recorded != cancel.EventReopened {
-			t.Fatalf("a repeated delivery of a failed event was %s, want reopened", recorded)
+		sent := len(r.gh.sent())
+		if recorded := record(t, r.db.Pool, startedOf("guid-b", b), r.clock.Now()); recorded != cancel.EventUnchanged {
+			t.Fatalf("a repeat of a failed event's own issuance was %s, want unchanged: a replay of the stream is no retry", recorded)
+		}
+		r.drain(w)
+		if len(r.gh.sent()) != sent {
+			t.Fatalf("a repeat of a failed event's own issuance sent %v", r.gh.sent()[sent:])
+		}
+		r.requireOutcome(id, "guid-b", cancel.OutcomeFailed)
+		reissued := startedOf("guid-b", b)
+		reissued.IssuedAt = t0.Add(29 * time.Second)
+		if recorded := record(t, r.db.Pool, reissued, r.clock.Now()); recorded != cancel.EventReopened {
+			t.Fatalf("a later issuance of a failed event was %s, want reopened", recorded)
 		}
 		r.drain(w)
 		r.requirePosts(3001, 3002, 3002)
@@ -184,7 +195,7 @@ var lifeRows = []traceCase{
 			}
 		}
 		if reread == 0 {
-			t.Fatal("the repeated delivery tried the failed run again with no read of the runs as they stand")
+			t.Fatal("the later issuance tried the failed run again with no read of the runs as they stand")
 		}
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}},

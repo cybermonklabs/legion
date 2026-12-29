@@ -155,14 +155,15 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		}
 	})
 
-	t.Run("a repeated delivery adds no event and opens only a failed one again", func(t *testing.T) {
+	t.Run("a repeated delivery adds no event, and only a later issuance opens a failed one again", func(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		in := &Intake{pool: pool, attributor: NewAttributor(), cancels: cancelTestEntries, heldDurable: heldDurable{tuning: tuningFor(t)}}
-		fields := mergeGroupFields("acme/widgets", "checks_requested", "h1")
-		deliver := func(step string) cancelEventRow {
+		original := mergeGroupEnvelope(t, "guid-repeated", mergeGroupFields("acme/widgets", "checks_requested", "h1"))
+		deliver := func(step string, envelope *contracts.Envelope) cancelEventRow {
 			t.Helper()
-			if handled, err := in.route(ctx, nil, mergeGroupEnvelope(t, "guid-repeated", fields)); handled || err != nil {
+			repeat := *envelope
+			if handled, err := in.route(ctx, nil, &repeat); handled || err != nil {
 				t.Fatalf("%s: route = %t, %v; want not handled and no error", step, handled, err)
 			}
 			rows := cancelEvents(t, ctx, pool)
@@ -183,17 +184,23 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 			}
 		}
 
-		first := deliver("the first delivery")
-		if again := deliver("a delivery while the event is open"); !again.received.Equal(first.received) || again.decided != nil {
+		first := deliver("the first delivery", original)
+		if again := deliver("a delivery while the event is open", original); !again.received.Equal(first.received) || again.decided != nil {
 			t.Fatalf("an open event delivered again = %+v, want it left as it was: %+v", again, first)
 		}
 		decide(cancel.OutcomeFailed)
-		if reopened := deliver("a delivery after a failed call"); reopened.decided != nil || reopened.outcome != nil || !reopened.received.After(first.received) {
-			t.Fatalf("a failed event delivered again = %+v, want it open again, received anew", reopened)
+		if replayed := deliver("the same envelope after a failed call, as a replay of the stream brings it", original); replayed.outcome == nil || *replayed.outcome != string(cancel.OutcomeFailed) || !replayed.received.Equal(first.received) {
+			t.Fatalf("a failed event whose own envelope came again = %+v, want it left failed: a replay is no retry", replayed)
+		}
+		reissued := *original
+		reissued.IssuedAt += time.Second.Milliseconds()
+		if reopened := deliver("the delivery issued again after a failed call", &reissued); reopened.decided != nil || reopened.outcome != nil || !reopened.received.After(first.received) || !reopened.issued.Equal(time.UnixMilli(reissued.IssuedAt)) {
+			t.Fatalf("a failed event issued again = %+v, want it open again, received anew, at the later issuance", reopened)
 		}
 		decide(cancel.OutcomeCancelled)
-		if kept := deliver("a delivery after the calls succeeded"); kept.outcome == nil || *kept.outcome != string(cancel.OutcomeCancelled) {
-			t.Fatalf("an event whose calls succeeded, delivered again = %+v, want it left decided cancelled", kept)
+		reissued.IssuedAt += time.Second.Milliseconds()
+		if kept := deliver("a later issuance after the calls succeeded", &reissued); kept.outcome == nil || *kept.outcome != string(cancel.OutcomeCancelled) {
+			t.Fatalf("an event whose calls succeeded, issued again = %+v, want it left decided cancelled", kept)
 		}
 	})
 
