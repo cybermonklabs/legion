@@ -325,7 +325,7 @@ func TestAFailedStatementOfTheReplyStageFailsTheRead(t *testing.T) {
 			`alter table comment_deliveries rename to comment_deliveries_unreadable`,
 		}},
 		{"it fails as it runs and no ask has a reply", false, []string{
-			`update comments set ask_id = null`,
+			`update comments set ask_id = null, turn = null`,
 			`alter table comment_deliveries rename to comment_deliveries_unreadable`,
 			`create function fail_this_statement() returns boolean language plpgsql immutable as $$
 			begin
