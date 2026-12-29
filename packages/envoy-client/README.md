@@ -434,7 +434,26 @@ every subscribe call, so a caller that names a followed topic again is shown its
 
 `RoleMail` (`src/native/role-mail.ts`) holds the roles of one session in one process.
 No host uses it yet.
-It reaches the services through a `RoleWire` that it is given; the one for the hub is not written yet.
+`openRoleMail` (`src/native/role-links.ts`) gives it the NATS `RoleWire`.
+The host supplies its session id, process id, host callbacks, logger, presence callback and sign-in function.
+`RoleLinks` can also be constructed separately: pass it as `wire`, pass `links.capabilities` to the mail's `capabilities` option, and call `links.start(mail)` once.
+`capabilities()` returns the capabilities of the presence last written on the connection.
+It is empty until that first write, and a change to the presence callback alone does not change it.
+
+`brokerSignIn` (`src/native/broker-sign-in.ts`) builds the sign-in function from an existing `SessionNatsCredential`, a callback that gives its complete `NatsToken` snapshot, the server addresses and a connection name.
+The credential and snapshot callbacks must name the same session and broker client.
+For the package's shared broker client, keep one credential from `sessionNatsCredential(env, session)` and read the snapshot from `heldTokenFor(env, session)`.
+The snapshot includes the token and its proof key; its authority is the token answer supplied by the broker, not decoded from the access token.
+File credentials state no role rights and leave all mail with the listener.
+The host must have a native-session NATS grant that permits heartbeats and the context-bound role and catchup reply subjects.
+No plugin starts this wire automatically.
+
+A custom sign-in returns `SignedIn`: `connection`, `rights`, `current()` and `follow(changed)`.
+`current()` must be false if authentication or rights changed during the dial.
+`follow` starts credential renewal and reports a change of rights; its returned function stops that work.
+The wire owns and closes each supplied connection.
+The old connection keeps heartbeats while a replacement waits, and redials with its old authentication snapshot until the replacement stands.
+The host ends role mail with `close(withinMs)` or `crash()`, not by releasing every wanted role.
 
 The host names a role with its project.
 `want` takes a role that nobody live has, and `take` takes one by force from the holder whose epoch `holder` gave.
@@ -503,7 +522,9 @@ Two rules are the host's:
 
 `tellSession` does the same for the heartbeat, a lost connection included: `presence-silent`, `presence-answers`, and `presence-refused` with the service's code.
 Where the service refuses the end of the presence, the close goes on, and one line in the log says that the session can look alive for 300 seconds.
-`presence-unfit` names a field of the presence that the service cannot take, such as a directory that is too long, and the session is not present until the host gives one that fits.
+`presence-unfit` names an invalid session or process identity, and presence waits until the host supplies one that fits.
+The library fits the other presence text, including title, tmux place and directory: controls become spaces, broken characters are replaced, and long text is cut at a whole UTF-8 character.
+One log line names each changed field and its original byte length, never its text.
 None of these ends a role.
 Its word `no-rights` means that the session's sign-in states no rights: the library makes no call for a role any more, and the session's mail stays with the listener.
 
