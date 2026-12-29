@@ -1,0 +1,744 @@
+import { afterEach, beforeEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+
+import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
+import { graphNode } from "../../../__tests__/graph-fixture";
+import { api } from "../../../api/client";
+import { referenceTargetsQuery } from "../../../api/queries";
+import type {
+  CommentWithTrees,
+  GraphEdge,
+  GraphReferences,
+  ReferenceTarget,
+  ReferenceTargets,
+} from "../../../api/types";
+import { markdownClassName } from "../../refs/markdown-engine";
+import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
+import { MarginSlotProvider } from "../margin-slot";
+import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
+import { failRefreshOverHeld } from "../refresh-over-held-fixture";
+import { SHOW_MORE, showMoreName } from "../show-more-fixture";
+import { NodeReferences } from "./NodeReferences";
+import { blockTarget, servingTask } from "./serving-task-fixture";
+
+const STATEMENT = "dispatch://LAY-2/spec#b-r1";
+
+const ANSWER: GraphReferences = {
+  edges: [
+    {
+      created_at: "2026-11-15T10:00:00Z",
+      direction: "in",
+      excerpt: { text: "Thread 1 opens here. Its second paragraph is a block of its own." },
+      kind: "mentions",
+      node: graphNode({
+        id: "11111111-1111-4111-8111-111111111111",
+        issue_key: "LAY-2",
+        kind: "comment",
+        ref: "dispatch://LAY-2/comment/11111111-1111-4111-8111-111111111111",
+      }),
+      source_seq: null,
+    },
+    {
+      created_at: "2026-11-15T09:00:00Z",
+      direction: "in",
+      excerpt: {
+        block_id: "c1",
+        text:
+          ':::check{#c1 serves="dispatch://LAY-2/spec#b-r1"}\n' +
+          "Check 1 of the redesign holds its own row and its own state.\n" +
+          ":::",
+      },
+      kind: "serves",
+      node: graphNode({
+        block_id: "c1",
+        document: "dispatch://LAY-2/artifact/verification-md",
+        id: "verification-md#c1",
+        issue_key: "LAY-2",
+        kind: "block",
+        ref: "dispatch://LAY-2/artifact/verification-md#b-c1",
+      }),
+      source_seq: null,
+    },
+  ],
+  node: graphNode({
+    block_id: "r1",
+    id: "spec#r1",
+    issue_key: "LAY-2",
+    kind: "block",
+    ref: STATEMENT,
+  }),
+};
+
+const COMMENTS: readonly CommentWithTrees[] = [
+  {
+    ...commentDeliveryFields(),
+    anchor: null,
+    ask_id: null,
+    author: { id: "alice", kind: "user" },
+    body: "Thread **1** opens here.\n\nIts second paragraph is a block of its own.",
+    body_tree: {
+      content: [
+        {
+          content: [
+            { text: "Thread ", type: "text" },
+            { marks: [{ type: "strong" }], text: "1", type: "text" },
+            { text: " opens here.", type: "text" },
+          ],
+          type: "paragraph",
+        },
+        {
+          content: [{ text: "Its second paragraph is a block of its own.", type: "text" }],
+          type: "paragraph",
+        },
+      ],
+      type: "doc",
+    },
+    created_at: "2026-11-15T10:00:00Z",
+    edited_at: null,
+    id: "11111111-1111-4111-8111-111111111111",
+    issue_key: "LAY-2",
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  },
+];
+
+const MENTION = "Thread 1 opens here. Its second paragraph is a block of its own.";
+
+const NOON = new Date(2026, 10, 19, 12, 0, 0, 0);
+beforeEach(() => setSystemTime(NOON));
+afterEach(() => setSystemTime());
+
+function november(day: number, hour: number): string {
+  return new Date(2026, 10, day, hour).toISOString();
+}
+
+let restore: (() => void) | undefined;
+afterEach(() => {
+  restore?.();
+  restore = undefined;
+});
+
+interface Drawn {
+  readonly node: { readonly id: string; readonly type: "issue" | "plan_task" | "requirement" };
+  readonly reference: string | undefined;
+}
+
+const STATEMENT_ROW: Drawn = {
+  node: { id: "spec#b-r1", type: "requirement" },
+  reference: STATEMENT,
+};
+
+function draw(
+  detailsOpen: boolean,
+  drawn: Drawn = STATEMENT_ROW,
+  answer = ANSWER,
+  named: readonly ReferenceTarget[] = []
+) {
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(answer);
+  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(
+    async (refs) => ({ targets: named.filter((target) => refs.includes(target.ref)) })
+  );
+  const itemReads = [
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listIssueMessages").mockResolvedValue([]),
+  ];
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["comments", "LAY-2"], COMMENTS);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MarginSlotProvider
+          drawer={{
+            closedByReader: () => false,
+            open: detailsOpen,
+            setOpen: () => {},
+            setPage: () => {},
+          }}
+        >
+          <NodeReferences node={drawn.node} reference={drawn.reference} />
+        </MarginSlotProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  restore = () => {
+    getReferences.mockRestore();
+    getReferenceTargets.mockRestore();
+    for (const read of itemReads) read.mockRestore();
+    view.unmount();
+    client.clear();
+  };
+  return { client, getReferences, getReferenceTargets, itemReads, view };
+}
+
+function failRefreshThenFirstRead({
+  client,
+  getReferences,
+}: {
+  readonly client: QueryClient;
+  readonly getReferences: Mock<typeof api.getReferences>;
+}): Promise<void> {
+  const key = ["references", "to", STATEMENT];
+  return failRefreshOverHeld({
+    client,
+    failNextFetch: () =>
+      getReferences.mockRejectedValueOnce(new Error("the references' read failed")),
+    held: "the list",
+    queryKey: key,
+    refresh: () => client.invalidateQueries({ queryKey: key }),
+    stillDrawn: () => expect(screen.queryByRole("link", { name: MENTION })).not.toBeNull(),
+  });
+}
+
+test("the reader opening the list reads it once, and every node that references the row is a link to it", async () => {
+  const { getReferences, getReferenceTargets, itemReads } = draw(true);
+  const control = await screen.findByRole("button", {
+    name: NODE_REFERENCES_WORDS.what_references,
+  });
+  await userEvent.click(control);
+  expect(getReferences.mock.calls).toEqual([[STATEMENT]]);
+  expect(control.getAttribute("aria-expanded")).toBe("true");
+
+  const mention = await screen.findByRole("link", { name: MENTION });
+  expect(mention.getAttribute("href")).toBe(
+    "/issues/LAY-2/comments/11111111-1111-4111-8111-111111111111"
+  );
+  const check = screen.getByRole("link", { name: NODE_REFERENCES_WORDS.edges.serves });
+  expect(check.getAttribute("href")).toBe("/issues/LAY-2/artifacts/verification-md#b-c1");
+  const list = screen.getByRole("list");
+  expect(list.textContent).toContain(NODE_REFERENCES_WORDS.edges.serves);
+  expect(list.textContent).toContain(NODE_REFERENCES_WORDS.kinds.comment);
+  expect(itemReads.map((read) => read.mock.calls.length)).toEqual([0, 0, 0]);
+  await waitFor(() =>
+    expect(
+      getReferenceTargets.mock.calls,
+      "the citing block was not named by one names read of its address"
+    ).toEqual([[["dispatch://LAY-2/artifact/verification-md#b-c1"]]])
+  );
+});
+
+test("the focus moving to another row closes the list, so the next row costs no read", async () => {
+  const { getReferences, view } = draw(true);
+  await userEvent.click(
+    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+  );
+  expect(getReferences.mock.calls).toHaveLength(1);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const onRow = (drawn: Drawn) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MarginSlotProvider
+          drawer={{
+            closedByReader: () => false,
+            open: true,
+            setOpen: () => {},
+            setPage: () => {},
+          }}
+        >
+          <NodeReferences node={drawn.node} reference={drawn.reference} />
+        </MarginSlotProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  view.rerender(
+    onRow({
+      node: { id: "spec#b-r2", type: "requirement" },
+      reference: "dispatch://LAY-2/spec#b-r2",
+    })
+  );
+  const control = await screen.findByRole("button", {
+    name: NODE_REFERENCES_WORDS.what_references,
+  });
+  expect(control.getAttribute("aria-expanded")).toBe("false");
+  expect(getReferences.mock.calls).toHaveLength(1);
+  view.rerender(onRow(STATEMENT_ROW));
+  expect(
+    screen
+      .getByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+      .getAttribute("aria-expanded"),
+    "the list opened again as the focus came back to its row"
+  ).toBe("false");
+  expect(getReferences.mock.calls).toHaveLength(1);
+});
+
+test("the issue itself draws no list here, because Details' References row holds it", () => {
+  const { getReferences } = draw(true, {
+    node: { id: "LAY-2", type: "issue" },
+    reference: "dispatch://LAY-2",
+  });
+  expect(screen.queryByRole("button", { name: NODE_REFERENCES_WORDS.what_references })).toBeNull();
+  expect(getReferences.mock.calls).toHaveLength(0);
+});
+
+test("a row the model gives no address draws no list", () => {
+  const { getReferences } = draw(true, {
+    node: { id: "spec#b-r1", type: "requirement" },
+    reference: undefined,
+  });
+  expect(screen.queryByRole("button", { name: NODE_REFERENCES_WORDS.what_references })).toBeNull();
+  expect(getReferences.mock.calls).toHaveLength(0);
+});
+
+test("a refresh that fails over the references held draws no line, and their Retry pressed by keyboard keeps the focus when its read fails again", async () => {
+  const { client, getReferences } = draw(true);
+  const restoreFocus = emulateChromiumFocusFixup();
+  const key = ["references", "to", STATEMENT];
+  try {
+    await userEvent.click(
+      await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+    );
+    await screen.findByRole("link", { name: MENTION });
+    await failRefreshThenFirstRead({ client, getReferences });
+    const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
+    const again = Promise.withResolvers<GraphReferences>();
+    getReferences.mockImplementationOnce(() => again.promise);
+
+    retry.focus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(getReferences).toHaveBeenCalledTimes(4));
+    expect(
+      document.activeElement,
+      "the references' Retry left the focus on the page while it read"
+    ).toBe(retry);
+
+    again.reject(new Error("the references' read failed again"));
+    await waitFor(() => expect(client.getQueryState(key)?.fetchStatus).toBe("idle"));
+    expect(screen.getByRole("alert").textContent).toBe(ANSWER_LINES.references_unreadable);
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.retry })).toBe(retry);
+    expect(
+      document.activeElement,
+      "the references' Retry whose read failed again left the focus on the page"
+    ).toBe(retry);
+  } finally {
+    restoreFocus();
+  }
+});
+
+test("a refresh that fails over a list of none keeps None and says no failure", async () => {
+  const { client, getReferences } = draw(true, STATEMENT_ROW, { ...ANSWER, edges: [] });
+  const key = ["references", "to", STATEMENT];
+  await userEvent.click(
+    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+  );
+  await screen.findByText(CONTROL_LABELS.none);
+  getReferences.mockRejectedValueOnce(new Error("the references' read failed"));
+  await act(() => client.invalidateQueries({ queryKey: key }));
+  expect(client.getQueryState(key)?.status, "the refresh did not fail").toBe("error");
+  expect(screen.queryByRole("alert"), "a failed refresh said a failure over None").toBeNull();
+  expect(
+    screen.queryByRole("button", { name: CONTROL_LABELS.retry }),
+    "a failed refresh offered a Retry of a read that holds its answer"
+  ).toBeNull();
+  expect(
+    screen.queryByText(CONTROL_LABELS.none),
+    "a failed refresh took away the None its answer drew"
+  ).not.toBeNull();
+});
+
+test("a first read of the references that failed keeps its line and its Retry, with the focus, while Retry reads again", async () => {
+  const { getReferences } = draw(true);
+  getReferences.mockRejectedValueOnce(new Error("the references' read failed"));
+  const restoreFocus = emulateChromiumFocusFixup();
+  try {
+    const control = await screen.findByRole("button", {
+      name: NODE_REFERENCES_WORDS.what_references,
+    });
+    await userEvent.click(control);
+    const failed = await screen.findByRole("alert");
+    expect(failed.textContent).toBe(ANSWER_LINES.references_unreadable);
+    const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
+    const again = Promise.withResolvers<GraphReferences>();
+    getReferences.mockImplementationOnce(() => again.promise);
+
+    act(() => retry.focus());
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(getReferences).toHaveBeenCalledTimes(2));
+    await waitFor(() => {
+      expect(
+        retry,
+        "the line and its Retry went while the read Retry sent again is out"
+      ).toBeInTheDocument();
+      expect(retry, "Retry does not read busy while the read it sent again is out").toHaveAttribute(
+        "aria-busy",
+        "true"
+      );
+    });
+    expect(retry, "Retry turned disabled while the read it sent again is out").toBeEnabled();
+    expect(document.activeElement, "Retry lost the focus while the read it sent again is out").toBe(
+      retry
+    );
+    expect(
+      screen.queryByText(ANSWER_LINES.references_loading),
+      "the list says it is loading beside the failure its Retry reads again"
+    ).toBeNull();
+
+    await act(async () => again.reject(new Error("the references' read failed")));
+    await waitFor(() =>
+      expect(retry, "Retry still reads busy after the read failed again").not.toHaveAttribute(
+        "aria-busy"
+      )
+    );
+    const failedAgain = screen.getByRole("alert");
+    expect(failedAgain.textContent).toBe(ANSWER_LINES.references_unreadable);
+    expect(
+      failedAgain,
+      "the second failure was not drawn afresh, so a screen reader would not say it"
+    ).not.toBe(failed);
+    expect(
+      screen.getByRole("button", { name: CONTROL_LABELS.retry }),
+      "the line came back with another Retry"
+    ).toBe(retry);
+    expect(document.activeElement, "Retry lost the focus when the read failed again").toBe(retry);
+
+    await userEvent.keyboard("{Enter}");
+    await screen.findByRole("link", { name: MENTION });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      document.activeElement,
+      "the list answered, and the focus fell to the page rather than to the control that opens it"
+    ).toBe(control);
+  } finally {
+    restoreFocus();
+  }
+});
+
+test("an edge of a kind or to a node this page does not know is left out", async () => {
+  const [mention, check] = ANSWER.edges ?? [];
+  if (mention === undefined || check === undefined) throw new Error("the answer lost its edges");
+  draw(true, STATEMENT_ROW, {
+    ...ANSWER,
+    edges: [
+      mention,
+      { ...check, kind: "verifies" } as unknown as GraphEdge,
+      {
+        ...mention,
+        node: { id: "future-1", kind: "future", ref: "dispatch://LAY-2/future/future-1" },
+      } as unknown as GraphEdge,
+    ],
+  });
+  await userEvent.click(
+    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+  );
+  await screen.findByRole("link", { name: MENTION });
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+});
+
+test("a comment's block that mentions the row reads as that comment, with where it is from and when", async () => {
+  const block = (id: string, text: string): GraphEdge => ({
+    created_at: november(14, 10),
+    direction: "in",
+    excerpt: { text },
+    kind: "mentions",
+    node: graphNode({
+      id,
+      issue_key: "LAY-9",
+      kind: "block",
+      parent: {
+        id: "22222222-2222-4222-8222-222222222222",
+        kind: "comment",
+        ref: "dispatch://LAY-9/comment/22222222-2222-4222-8222-222222222222",
+      },
+      ref: `dispatch://LAY-9/comment/22222222-2222-4222-8222-222222222222#${id}`,
+    }),
+    source_seq: null,
+  });
+  const [mention] = ANSWER.edges ?? [];
+  if (mention === undefined) throw new Error("the answer lost its edges");
+  draw(true, STATEMENT_ROW, {
+    ...ANSWER,
+    edges: [
+      block("b1", "It cites the statement from another issue."),
+      block("b2", "Twice."),
+      { ...mention, created_at: november(15, 10) },
+    ],
+  });
+  await userEvent.click(
+    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+  );
+  const link = await screen.findByRole("link", { name: NODE_REFERENCES_WORDS.kinds.comment });
+  expect(link.getAttribute("href")).toBe(
+    "/issues/LAY-9/comments/22222222-2222-4222-8222-222222222222"
+  );
+  const items = screen.getAllByRole("listitem");
+  expect(items).toHaveLength(2);
+  const text = (item: HTMLElement | undefined) => (item?.textContent ?? "").replace(/\s+/g, " ");
+  expect(text(items[0])).toContain(NODE_REFERENCES_WORDS.kinds.comment);
+  expect(text(items[0])).not.toContain(NODE_REFERENCES_WORDS.kinds.block);
+  expect(items[0]?.querySelector("[data-reference-source]")?.textContent).toBe("LAY-9");
+  expect(items[0]?.querySelector("[data-reference-time]")?.textContent).toBe("14 Nov");
+  expect(items[1]?.querySelector("[data-reference-source]")).toBeNull();
+  expect(items[1]?.querySelector("[data-reference-time]")?.textContent).toBe("15 Nov");
+});
+
+test("a citing block of another issue the names read names nothing for is drawn by its kind's word with its issue and its time, never its excerpt", async () => {
+  const stored = "The **rail** follows [the statement](dispatch://LAY-2/spec#b-r1) closely.";
+  const elsewhere: GraphEdge = {
+    created_at: november(13, 10),
+    direction: "in",
+    excerpt: { block_id: "r4", text: stored },
+    kind: "mentions",
+    node: graphNode({
+      block_id: "r4",
+      document: "dispatch://CORE-2/spec",
+      id: "spec#r4",
+      issue_key: "CORE-2",
+      kind: "block",
+      ref: "dispatch://CORE-2/spec#b-r4",
+      text: stored,
+    }),
+    source_seq: null,
+  };
+  draw(true, STATEMENT_ROW, { ...ANSWER, edges: [elsewhere] });
+  await userEvent.click(
+    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+  );
+  const [item, ...more] = await screen.findAllByRole("listitem");
+  expect(more).toHaveLength(0);
+  const text = (item?.textContent ?? "").replace(/\s+/g, " ");
+  for (const held of ["dispatch://", "**", "rail", "follows", "statement", "closely"]) {
+    expect(text, `the row draws "${held}" of the excerpt`).not.toContain(held);
+  }
+  expect(item?.querySelector("[data-reference-source]")?.textContent).toBe("CORE-2");
+  expect(item?.querySelector("[data-reference-time]")?.textContent).toBe("13 Nov");
+  expect(screen.getByRole("link", { name: NODE_REFERENCES_WORDS.kinds.block })).toBeDefined();
+});
+
+test("a node the read gives no words for is drawn by its word alone, with no address", async () => {
+  const wordless: GraphEdge = {
+    created_at: "2026-11-15T08:00:00Z",
+    direction: "in",
+    kind: "serves",
+    node: graphNode({
+      block_id: "c2",
+      document: "dispatch://LAY-2/artifact/verification-md",
+      id: "verification-md#c2",
+      issue_key: "LAY-2",
+      kind: "block",
+      ref: "dispatch://LAY-2/artifact/verification-md#b-c2",
+    }),
+    source_seq: null,
+  };
+  draw(true, STATEMENT_ROW, { ...ANSWER, edges: [wordless] });
+  await userEvent.click(
+    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+  );
+  const link = await screen.findByRole("link", { name: NODE_REFERENCES_WORDS.edges.serves });
+  expect(link.getAttribute("href")).toBe("/issues/LAY-2/artifacts/verification-md#b-c2");
+  const items = screen.getAllByRole("listitem");
+  expect(items).toHaveLength(1);
+  const text = (items[0]?.textContent ?? "").replace(/\s+/g, " ").trim();
+  for (const name of ["dispatch://", "verification-md", "verification", "c2", "#b-", "LAY-2"]) {
+    expect(text, `the row names the node by "${name}"`).not.toContain(name);
+  }
+  expect(text.startsWith(NODE_REFERENCES_WORDS.edges.serves)).toBe(true);
+  expect(text.split(NODE_REFERENCES_WORDS.edges.serves)).toHaveLength(2);
+});
+
+test("two tasks of one plan that serve the row are each named by the first line of its own words", async () => {
+  const first = "Draw the history in Details.";
+  const second = "Read the history from the event log.";
+  const tasks = [
+    servingTask("t1", `${first} Each entry keeps its day.`),
+    servingTask("t2", `${second} It pages two hundred at a time.`),
+  ];
+  draw(
+    true,
+    STATEMENT_ROW,
+    { ...ANSWER, edges: tasks.map((task) => task.edge) },
+    tasks.map((task) => task.target)
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+  );
+  await waitFor(() =>
+    expect(screen.queryAllByRole("listitem"), "the list does not draw the two tasks").toHaveLength(
+      2
+    )
+  );
+  await waitFor(() =>
+    expect(
+      screen.getAllByRole("listitem").map((item) => within(item).getByRole("link").textContent),
+      "each task's row is not named by its own first line"
+    ).toEqual([first, second])
+  );
+  const items = screen.getAllByRole("listitem");
+  expect(
+    within(items[0] as HTMLElement)
+      .getByRole("link")
+      .getAttribute("href")
+  ).toBe("/issues/LAY-2/artifacts/plan-md#b-t1");
+  for (const item of items) {
+    const text = (item.textContent ?? "").replace(/\s+/g, " ");
+    expect(text, "a task's row does not say what the task does for the row").toContain(
+      NODE_REFERENCES_WORDS.edges.serves
+    );
+    expect(item.querySelector("[data-reference-time]")?.textContent).toBe("15 Nov");
+    for (const held of [
+      "Each entry",
+      "two hundred",
+      ":::",
+      "dispatch://",
+      "plan-md",
+      "#b-",
+      "t1",
+    ]) {
+      expect(text, `a task's row draws "${held}"`).not.toContain(held);
+    }
+  }
+});
+
+test("a citing block whose reading holds no word is drawn by its tie's word alone", async () => {
+  const task = servingTask("t3", "---", [{ type: "horizontal_rule" }]);
+  const { getReferenceTargets } = draw(true, STATEMENT_ROW, { ...ANSWER, edges: [task.edge] }, [
+    task.target,
+  ]);
+  await userEvent.click(
+    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+  );
+  const link = await screen.findByRole("link", { name: NODE_REFERENCES_WORDS.edges.serves });
+  await waitFor(() => expect(getReferenceTargets).toHaveBeenCalledTimes(1));
+  expect(link.getAttribute("href")).toBe("/issues/LAY-2/artifacts/plan-md#b-t3");
+  const items = screen.getAllByRole("listitem");
+  expect(items).toHaveLength(1);
+  const text = (items[0]?.textContent ?? "").replace(/\s+/g, " ").trim();
+  for (const name of ["---", ":::", "dispatch://", "plan-md", "t3", "#b-"]) {
+    expect(text, `the row names the task by "${name}"`).not.toContain(name);
+  }
+  expect(text.split(NODE_REFERENCES_WORDS.edges.serves), "the word is drawn twice").toHaveLength(2);
+});
+
+const TASK_ROW: Drawn = {
+  node: { id: "plan-md#b-t1", type: "plan_task" },
+  reference: "dispatch://LAY-2/artifact/plan-md#b-t1",
+};
+
+// If this test fails because it is brittle, delete it.
+test("a code block that quotes the row is named by its code's first line, drawn as code with its address as typed", async () => {
+  const quoted = TASK_ROW.reference ?? "";
+  const ref = "dispatch://LAY-2/artifact/notes-md#b-c9";
+  const line = `See ${quoted} for the history.`;
+  const code = `${line}\nThen read the log.`;
+  const quoting: GraphEdge = {
+    created_at: november(14, 10),
+    direction: "in",
+    excerpt: { block_id: "c9", text: `\`\`\`\n${code}\n\`\`\`` },
+    kind: "mentions",
+    node: graphNode({
+      block_id: "c9",
+      document: "dispatch://LAY-2/artifact/notes-md",
+      id: "notes-md#c9",
+      issue_key: "LAY-2",
+      kind: "block",
+      ref,
+    }),
+    source_seq: null,
+  };
+  draw(true, TASK_ROW, { ...ANSWER, edges: [quoting] }, [
+    blockTarget(
+      ref,
+      [{ content: [{ text: code, type: "text" }], type: "code_block" }],
+      `\`\`\`\n${code}\n\`\`\``
+    ),
+  ]);
+  await userEvent.click(
+    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+  );
+  const item = await waitFor(() => {
+    const [only] = screen.getAllByRole("listitem");
+    expect(
+      only?.querySelector("a")?.textContent,
+      "the code block's row is still named by its word alone"
+    ).not.toBe(NODE_REFERENCES_WORDS.kinds.block);
+    return only as HTMLElement;
+  });
+  const link = within(item).getByRole("link");
+  const drawnCode = link.querySelector("code");
+  expect(
+    drawnCode?.textContent,
+    "the code block's row does not draw its code's first line as code"
+  ).toBe(line);
+  expect(
+    drawnCode?.parentElement?.className,
+    "the code block's line is not drawn in the look of a code span in a node's words"
+  ).toBe(markdownClassName);
+  expect(link.getAttribute("href")).toBe("/issues/LAY-2/artifacts/notes-md#b-c9");
+  const text = (item.textContent ?? "").replace(/\s+/g, " ");
+  expect(text, "the code block's row does not say it is a document's").toContain(
+    NODE_REFERENCES_WORDS.kinds.block
+  );
+  expect(text, "the code block's row draws its code's second line").not.toContain("Then read");
+  expect(item.querySelector("[data-reference-time]")?.textContent).toBe("14 Nov");
+});
+
+test("a citing block whose names read has not answered, or answered it gone, is drawn by its tie's word", async () => {
+  const task = servingTask("t1", "Draw the history in Details. Each entry keeps its day.");
+  const { client, getReferenceTargets } = draw(true, STATEMENT_ROW, {
+    ...ANSWER,
+    edges: [task.edge],
+  });
+  const held = Promise.withResolvers<ReferenceTargets>();
+  getReferenceTargets.mockImplementationOnce(() => held.promise);
+  await userEvent.click(
+    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+  );
+  await waitFor(() => expect(getReferenceTargets).toHaveBeenCalledTimes(1));
+  expect(
+    screen.getByRole("listitem").querySelector("a")?.textContent,
+    "the row whose names read is out is not drawn by its tie's word"
+  ).toBe(NODE_REFERENCES_WORDS.edges.serves);
+  await act(async () =>
+    held.resolve({ targets: [{ gone: true, kind: "block", name: "", ref: task.target.ref }] })
+  );
+  expect(
+    client.getQueryState(referenceTargetsQuery([task.target.ref]).queryKey)?.status,
+    "the names read's answer did not land"
+  ).toBe("success");
+  expect(
+    screen.getByRole("listitem").querySelector("a")?.textContent,
+    "the row whose block the names read answered gone is not drawn by its tie's word"
+  ).toBe(NODE_REFERENCES_WORDS.edges.serves);
+});
+
+test("the references draw 20 rows at a time, and Show more draws the rest, moves the focus to the first it drew and goes", async () => {
+  const [, check] = ANSWER.edges ?? [];
+  if (check === undefined) throw new Error("the answer lost its check");
+  const checks = Array.from(
+    { length: 25 },
+    (_, index): GraphEdge => ({
+      ...check,
+      node: graphNode({
+        block_id: `c${index + 1}`,
+        document: "dispatch://LAY-2/artifact/verification-md",
+        id: `verification-md#c${index + 1}`,
+        issue_key: "LAY-2",
+        kind: "block",
+        ref: `dispatch://LAY-2/artifact/verification-md#b-c${index + 1}`,
+      }),
+    })
+  );
+  draw(true, STATEMENT_ROW, { ...ANSWER, edges: checks });
+  await userEvent.click(
+    await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
+  );
+  const rows = () => screen.getAllByRole("listitem");
+  await waitFor(() => expect(rows(), "the list does not draw its first 20 rows").toHaveLength(20));
+  const more = screen.getByRole("button", { name: SHOW_MORE });
+  expect(more.textContent).toBe(showMoreName(5));
+
+  act(() => more.focus());
+  await userEvent.keyboard("{Enter}");
+  expect(rows()).toHaveLength(25);
+  expect(more.isConnected, "Show more stayed once every row was drawn").toBe(false);
+  const firstDrawn = rows()[20];
+  if (firstDrawn === undefined) throw new Error("the list drew no 21st row");
+  expect(document.activeElement, "Show more did not move the focus to the first row it drew").toBe(
+    within(firstDrawn).getByRole("link")
+  );
+});

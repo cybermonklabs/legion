@@ -1,0 +1,76 @@
+import { randomUUID } from "node:crypto";
+import type { ConsumerFrame } from "../consumer-delivery";
+import type { DispatchDelivery, RenderInboundResult } from "../delivery";
+import { readInboundCard } from "../inbound-card";
+import { type HandledIdentity, PersonIdentitySchema } from "./identity";
+
+export function deliveryTarget(sessionId: string, delivery: DispatchDelivery): string {
+  const { target } = delivery.replyFields;
+  return target ?? `session:${sessionId}`;
+}
+
+const field = (holder: unknown, key: string): unknown =>
+  typeof holder === "object" && holder !== null ? Reflect.get(holder, key) : undefined;
+
+function editedAt(payload: string | undefined): string | undefined {
+  if (payload === undefined) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(payload);
+  } catch {
+    return undefined;
+  }
+  const edited = field(field(field(value, "event") ?? value, "payload"), "edited_at");
+  const parsed = PersonIdentitySchema.shape.edited_at.safeParse(edited);
+  return parsed.success ? parsed.data : undefined;
+}
+
+const named = (value: string | undefined): string | undefined => (value === "" ? undefined : value);
+
+export function frameIdentity(
+  sessionId: string,
+  rendered: RenderInboundResult,
+  frame?: Pick<ConsumerFrame, "streamID" | "streamSeq">
+): HandledIdentity {
+  const { envelope, delivery } = rendered;
+  const source = named(envelope?.source) ?? "envoy";
+  const senderSession = named(envelope?.source_session);
+  const sourceEventId = named(envelope?.source_event_id);
+  const dedupeKey = named(envelope?.dedupe_key);
+  const edited = delivery === undefined ? undefined : editedAt(envelope?.payload);
+  const person =
+    delivery === undefined || source !== "dispatch"
+      ? undefined
+      : PersonIdentitySchema.safeParse({
+          resource: delivery.resource,
+          id: delivery.id,
+          target: deliveryTarget(sessionId, delivery),
+          attempt: delivery.attempt,
+          mode: delivery.mode,
+          ...(edited === undefined ? {} : { edited_at: edited }),
+          ...(delivery.direct === true ? { direct: true } : {}),
+        }).data;
+  return {
+    sessionId,
+    source,
+    ...(rendered.skip ? { silent: true } : {}),
+    ...(source === "agent" ||
+    source === "envoy" ||
+    (source !== "dispatch" && senderSession !== undefined)
+      ? {
+          sessionMail: true,
+          sender: senderSession ?? source,
+          words:
+            readInboundCard(rendered.content)?.said ?? JSON.stringify([null, rendered.content]),
+        }
+      : {}),
+    eventId:
+      named(envelope?.event_id) ??
+      (frame === undefined
+        ? `delivery:${randomUUID()}`
+        : `relay:${frame.streamID}:${frame.streamSeq}`),
+    ...(sourceEventId === undefined ? {} : { sourceEventId }),
+    ...(dedupeKey === undefined ? {} : { dedupeKey }),
+    ...(person === undefined ? {} : { person }),
+  };
+}

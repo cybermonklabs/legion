@@ -1,0 +1,11 @@
+["TestEachRuleThatWalksMatchesCountsEachCharacterOfALineOnce"]	300
+["TestLintFindsEachHardRule"]	300
+["TestLintLeavesAdvisoryRulesOut"]	300
+["TestLintSplitsLinesAsPythonDoes"]	300
+["TestNoFencesWritesEachFenceMarkerAsWhiteSpace"]	300
+["TestPortMatchesSteLintOnTheCorpus"]	300
+["TestRotationsAreTheGroupsNoOneTextUsesEachVerbOf"]	300
+["TestRotationsJoinTheVerbsOfTexts"]	300
+["TestSpaceIsPythonsWhitespace"]	300
+["TestTheReadersOfATextOfDispatchReadNoFence"]	300
+["TestWordsAreWhatSteLintLints"]	300

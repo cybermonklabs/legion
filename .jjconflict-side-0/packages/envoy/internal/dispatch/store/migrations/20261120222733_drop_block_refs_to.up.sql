@@ -1,0 +1,6 @@
+-- replaces: 20261120222733_drop_block_refs_to.up.sql sha256:7c07a67953717c3bfb41f56e20266f836218a49b77d28ac8dbda246ce54bba16
+-- replaces: 20261120222733_drop_block_refs_to.up.sql sha256:e549afe00bcdd8cd92a6ab6ebf591283ba7ca244c6bf2725048f5c535cbf9aa0
+-- replaces: 20261120222733_drop_block_refs_to.up.sql sha256:e5031b2f1854d9a610b2f1534336f195741333e4b30dca574acc8ee67c0d5644
+-- replaces: 20261120222733_drop_block_refs_to.up.sql sha256:58d3f550f8d4e6f080e17663d4e9338b3c2b978cf8423063bfca7185c19f4741
+set local lock_timeout = '120s';
+drop index block_refs_to;

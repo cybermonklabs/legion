@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  TestEverySearchStatementRunsInsideItsBoundedTransaction runs its 135 searches on up to four
+  servers at once, each with its own pool and statement trace over the test's one database, so
+  Postgres plans their statements side by side and not one after another. Each search is still
+  checked against the statements its own server ran while it ran, with the same assertions.
+time: 2026-12-27T21:54:16Z
+custom:
+  Issue: INFRA-9347

@@ -1,0 +1,18 @@
+# nats-intake-export-to-fanout: each route's deliveries are also exported to fan-out's account, a third account.
+# package: ./natslayout/
+# must fail: TestTheIntakeReceiverCrossesExactlyItsCalls
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass
+# package: ./infra/core/
+# must fail: TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -295,7 +295,7 @@
+ 		switch {
+ 		case call == bus.IntakeDeliverySubjects+".>":
+ 			for _, route := range routes {
+-				b.service(holder(deliveries), IntakeAccount, route, Response{})
++				b.service(holder(deliveries), IntakeAccount, route, Response{}); b.service(holder(deliveries), FanoutAccount, route, Response{})
+ 			}
+ 		case strings.HasPrefix(call, objSubjects+strings.TrimPrefix(bodies, objStream)+"."), slices.Contains(tokens, bodies):
+ 			b.service(holder(bodies), IntakeAccount, call, Response{})

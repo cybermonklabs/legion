@@ -1,0 +1,17 @@
+# nats-verify-disjoint-cover-unchecked: disjoint-pair takes a listing without judging that each form lies under one of its imports.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/disjoint-form-uncovered
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -834,11 +834,6 @@
+ 		if natsgrant.SubjectsOverlap(d.FirstForm, d.SecondForm) {
+ 			j.refuse(RuleDisjointPair, d.Account, d.Second, "its forms %s and %s share a subject", d.FirstForm, d.SecondForm)
+ 		}
+-		for _, form := range []string{d.FirstForm, d.SecondForm} {
+-			if n := btoi(subjectUnder(form, d.First)) + btoi(subjectUnder(form, d.Second)); n != 1 {
+-				j.refuse(RuleDisjointPair, d.Account, form, "the form lies under %d of the imports %s and %s, not exactly one", n, d.First, d.Second)
+-			}
+-		}
+ 		meet, ok := natsgrant.SubjectsMeet(d.First, d.Second)
+ 		if !ok {
+ 			continue

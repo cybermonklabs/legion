@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  checks/subject-order/depguard.yml also holds that the independent evaluation,
+  internal/dispatch/evals/independent, imports nothing of the Envoy module but its own package:
+  an evaluation shares none of the code that it evaluates.
+time: 2026-12-28T04:30:00.000000000Z
+custom:
+  Issue: INFRA-7486

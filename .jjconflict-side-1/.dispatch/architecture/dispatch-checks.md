@@ -1,0 +1,39 @@
+---
+title: Dispatch checks and results
+parent: dispatch-server
+depends_on:
+  daemon: runtime
+  dispatch-documents: build
+  dispatch-github: build
+  dispatch-issues: build
+  dispatch-legion: build
+  dispatch-lib: build
+  dispatch-platform: build
+  dispatch-store: build
+  envoy-ci-evidence: build
+  envoy-eventline: build
+  envoy-listener: build
+  pi-legion: runtime
+paths:
+  - packages/envoy/internal/dispatch/checkapply
+  - packages/envoy/internal/dispatch/cireconcile
+  - packages/envoy/internal/dispatch/evals
+  - packages/envoy/internal/dispatch/specresults
+  - packages/envoy/internal/dispatch/model/checks_model.go
+  - packages/envoy/internal/dispatch/api/apicode/checks_codes.go
+  - packages/envoy/internal/dispatch/api/apicode/checks_conditions.go
+  - packages/envoy/internal/cistore/read_watch.go
+  - packages/envoy/internal/cistore/read_watch_test.go
+  - packages/envoy/internal/cistore/verify_watch.go
+  - packages/envoy/internal/cistore/verify_watch_test.go
+  - packages/envoy/internal/cistore/verify_watch_listing_test.go
+  - packages/envoy/internal/cistore/verify_watch_stall_test.go
+  - packages/envoy/internal/cistore/verify_window_test.go
+  - packages/envoy/internal/cistore/marks.go
+  - packages/envoy/internal/cistore/marks_test.go
+  - packages/envoy/dispatchwire/checks
+  - packages/envoy/dispatchwire/events/checks.go
+  - packages/envoy/internal/dispatch/api/deps_checks.go
+  - packages/envoy/internal/dispatch/api/server_results_state.go
+  - packages/envoy/internal/dispatch/api/testserver_checks_test.go
+---

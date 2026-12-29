@@ -1,0 +1,14 @@
+# nats-session-path-successor-of-a-person-alone: a service's session does not start where the one that it replaces is.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestASuccessorStartsWhereTheSessionThatItReplacesIs/same-service
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -227,7 +227,7 @@
+ 	}
+ 	names = names[:min(len(names), ReplacesLimit)]
+ 	rows, err := s.Pool.Query(ctx, `select p.session, p.path from `+s.table("session_paths")+` p
+-		where p.session = any($1) and p.holder = $2 and `+counts, names, holder)
++		where p.session = any($1) and p.holder = $2 and p.holder like 'person:%' and `+counts, names, holder)
+ 	if err != nil {
+ 		return "", fmt.Errorf("sessionpath: read the replaced sessions: %w", err)
+ 	}

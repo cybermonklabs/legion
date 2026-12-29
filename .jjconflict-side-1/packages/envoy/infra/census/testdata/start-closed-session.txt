@@ -1,0 +1,5 @@
+reading start=2026-12-23T11:59:58Z hub=hub/hub
+census-json-v1 {"schemaVersion":1,"startedAt":"2026-12-23T11:59:58Z","finishedAt":"2026-12-23T12:00:00Z","servers":[{"name":"hub-2","id":"SERVER2","varzBefore":{"version":"2.15.4","gitCommit":"abc1234","now":"2026-12-23T11:59:58Z","start":"2026-12-23T10:00:00Z","configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:fixture"},"varzAfter":{"version":"2.15.4","gitCommit":"abc1234","now":"2026-12-23T12:00:00Z","start":"2026-12-23T10:00:00Z","configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:fixture"},"healthz":{"ok":true,"message":"ok"},"closedWindow":{"complete":true,"since":"2026-12-23T10:00:00Z"},"connections":[{"cid":"99","state":"closed","authorizedUser":"session/real","class":"auth-service","kind":"session","user":"","lang":"","type":"client","start":"2026-12-23T11:00:00Z","stop":"2026-12-23T11:57:00Z","reason":"Client Closed"}]}],"unknown":[]}
+reading end=2026-12-23T12:00:00Z servers=1 unknown=0 open=0 closed=1
+verdict session-user PASS
+verdict static-users PASS

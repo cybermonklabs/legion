@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "found": {
+      "type": "integer"
+    },
+    "limit": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "code",
+    "error",
+    "found",
+    "limit"
+  ],
+  "type": "object"
+}

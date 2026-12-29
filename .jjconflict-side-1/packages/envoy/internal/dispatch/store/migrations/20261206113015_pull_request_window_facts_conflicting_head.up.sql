@@ -1,0 +1,6 @@
+-- replaces: 20261206113015_pull_request_window_facts_conflicting_head.up.sql sha256:70d7d4df5321e5d69ad66964146461162d1f313defc267d6b40b7388730cd49d
+-- replaces: 20261206113015_pull_request_window_facts_conflicting_head.up.sql sha256:6a9445f1bc4615358c6c61a3515191cda6af55e2e7239d7d8ad09d88f2dc40ca
+-- replaces: 20261206113015_pull_request_window_facts_conflicting_head.up.sql sha256:16dbc24f5f5d0a1d7944422a38432efde15e8caf324095c9d65a182cd6dcc035
+alter table pull_request_window_facts
+    add column conflicting_head text,
+    add column conflicting_base_ref text;

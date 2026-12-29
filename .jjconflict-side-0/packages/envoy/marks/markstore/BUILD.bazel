@@ -1,0 +1,60 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "markstore",
+    srcs = [
+        "direct.go",
+        "doc.go",
+        "errors.go",
+        "owner.go",
+        "since.go",
+        "store.go",
+        "writes.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/marks/markstore",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "markstore_test",
+    size = "small",  # keep
+    srcs = [
+        "export_test.go",
+        "owner_test.go",
+        "store_test.go",
+    ],
+    embed = [":markstore"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "markstore_natslive_test",
+    size = "small",
+    of = "markstore_test",
+    deadline = 60,
+    tag = "natslive",
+)

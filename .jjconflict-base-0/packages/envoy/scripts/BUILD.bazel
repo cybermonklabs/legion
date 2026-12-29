@@ -1,0 +1,1056 @@
+load("@dispatch_build_pins//:pins.bzl", "PINS")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel:dispatch_inputs.bzl", "DISPATCH_RELEASE_RECIPE_FILES")
+load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:module_seed.bzl", "go_module_seed")
+load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load(":defs.bzl", "dispatch_release_build")
+load(":forced-order.bzl", "forced_order_binaries")  # keep
+load(":hooked_binaries.bzl", "hooked_test_binaries")
+load(":lastseqfault.bzl", "lastseqfault_tests")
+
+tool_harness_test(
+    name = "daemon_release_gate_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "daemon_release_gate_test",
+    ],
+    data = [
+        "daemon-release-gate.sh",
+        "daemon_release_gate_test.py",
+        "lib/daemon-release-gate-read-developer-box.sh",
+        "lib/daemon-release-gate-read-image-clients.sh",
+        "lib/daemon-release-gate-read-vm-hub.sh",
+        "scoped-daemon-proof.py",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
+)
+
+sh_binary(
+    name = "e2e_local_runner",
+    srcs = ["e2e-local-bazel.sh"],
+)
+
+with_tools_test(
+    name = "e2e_local",
+    size = "medium",
+    args = ["$(rootpath :e2e_local_binaries)"],
+    data = [
+        "e2e-local.sh",
+        ":e2e_local_binaries",
+        ":files_fixtures_github_any",
+        "//:bazel_pins",
+        "//packages/envoy-client:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    tags = ["block-network"],
+    test = ":e2e_local_runner",
+    tools = [
+        "bun",
+        "bun_checkout",
+        "jq",
+        "source_tree",
+    ],
+)
+
+static_binaries(
+    name = "e2e_local_binaries",
+    binaries = {
+        "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
+        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
+    },
+)
+
+# keep
+harness_test(
+    name = "e2e_refill",
+    size = "small",
+    src = "e2e-refill.sh",
+    args = [
+        "--binaries",
+        "$(rootpath :e2e_refill_binaries)",
+    ],
+    data = [
+        "lib/listener-rig.sh",
+        "lib/nats-host.sh",
+        ":e2e_refill_binaries",
+    ],
+    shard_count = 7,
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# keep
+static_binaries(
+    name = "e2e_refill_binaries",
+    binaries = {
+        "//packages/envoy/cmd/listener:listener_test_quick_reread": "listener-quick-reread",
+        "//packages/envoy/cmd/listener:listener_test_refill": "listener",
+        "//packages/envoy/cmd/listener:listener_test_refill_short_stale": "listener-short-stale",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
+        "//packages/envoy/internal/testnats/cmd/loopbackhost": "loopbackhost",
+        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
+        "//packages/envoy/internal/testnats/cmd/refillrig": "refillrig",
+    },
+)
+
+filegroup(
+    name = "reads_dispatch_config",
+    srcs = ["fixtures/shell-quote.json"],
+    visibility = ["//packages/envoy/internal/dispatch/config:__pkg__"],
+)
+
+filegroup(
+    name = "reads_inventory",
+    srcs = ["database-skips.sh"],
+    visibility = ["//tools/inventory:__pkg__"],
+)
+
+filegroup(
+    name = "reads_pi_legion",
+    srcs = [
+        "lib/nats-host.sh",
+        "lib/pg-url.sh",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
+    name = "reads_scripts_e2e_lib",
+    srcs = [
+        "lib/exec-env.sh",
+        "lib/nats-host.sh",
+        "lib/pg-url.sh",
+        "lib/rig-banner.sh",
+    ],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "callout_stack",
+    srcs = [
+        "dev-stack.sh",
+        "lib/approve-stack.sh",
+        "lib/callout-stack.sh",
+        "lib/exec-env.sh",
+        "lib/pg-url.sh",
+        "lib/project-access-stack.sh",
+        "lib/rig-banner.sh",
+        "//packages/dispatch:e2e/acceptance/dispatch-lines.jq",
+        "//scripts/e2e/lib:credential_guard",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "reads_scripts_search_measure",
+    srcs = [
+        "corpus-copy-tables.txt",
+        "fixtures/pg-url.json",
+    ],
+    visibility = ["//scripts/search-measure:__pkg__"],
+)
+
+exports_files(
+    ["fixtures/github/push.json"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/architecture:__pkg__",
+        "//packages/envoy/internal/dispatch/delivery:__pkg__",
+    ],
+)
+
+exports_files(
+    ["fixtures/github/workflow-run-default-branch-schedule.json"],
+    visibility = [
+        "//packages/envoy/internal/ghrename:__pkg__",
+        "//packages/envoy/internal/webhook:__pkg__",
+    ],
+)
+
+filegroup(
+    name = "files_fixtures_github_any",
+    srcs = glob(["fixtures/github/*"]),
+    visibility = [
+        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/intake/intaketest:__pkg__",
+        "//packages/envoy/internal/webhook:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
+    name = "files_fixtures_github_recorded_any",
+    srcs = glob(["fixtures/github/recorded/*"]),
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/contractshape:__pkg__",
+        "//packages/envoy/githubbody:__pkg__",
+        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/cievents:__pkg__",
+        "//packages/envoy/internal/intake/intaketest:__pkg__",
+        "//packages/envoy/internal/webhook:__pkg__",
+        "//packages/envoy/loadtest/cmd/ci-webhook-replay:__pkg__",
+        "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
+    name = "files_fixtures_slack_any",
+    srcs = glob(["fixtures/slack/*"]),
+    visibility = [
+        "//packages/envoy/internal/intake/receiver:__pkg__",
+        "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
+    ],
+)
+
+exports_files(
+    ["airlock-lean-axioms.sh"],
+    visibility = [
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//tests/models:__pkg__",
+        "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/pg-url.json",
+        "lib/ca-policy.jq",
+        "lib/legacy-subjects-gate-callout-publishers.json",
+    ],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/cipherd:__pkg__",
+        "//packages/envoy/internal/cipher/natscallout:__pkg__",
+        "//packages/envoy/pgdsn:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["excerpt-writes.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
+)
+
+_GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.golden" % name for name in [
+    "callout",
+    "callout-before-timeout",
+    "callout-private",
+    "callout-private-before-timeout",
+    "containment",
+    "first-hold",
+    "first-hold-private",
+    "no-callout-before-timeout",
+]]
+
+# keep
+with_tools_test(
+    name = "legacy_subjects_gate_reader_test",
+    size = "small",
+    args = ["$(rootpath lib/legacy-subjects-gate-publishers.jq)"] + ["$(rootpath %s)" % golden for golden in _GATE_READER_GOLDENS],
+    data = ["lib/legacy-subjects-gate-publishers.jq"] + _GATE_READER_GOLDENS,
+    test = ":legacy-subjects-gate-reader.test.sh",
+    tools = ["jq"],
+)
+
+_FORCED_ORDER_INTAKE = ["./internal/intake"]
+
+_FORCED_ORDER_INTAKE_SOURCES = [
+    ":forced_order_intake_go_srcs",
+    "//:go_work",
+    "//packages/daemon/internal/intake:all_files",
+    "//packages/daemon/internal/testnats:all_files",
+    "//packages/envoy/internal/testnats:all_files",
+    "//packages/envoy/testnatsinprocess:all_files",
+]
+
+_FORCED_ORDER_LINKED = [
+    "./internal/bus",
+    "./consumernames",
+]
+
+_FORCED_ORDER_LINKED_SOURCES = [
+    ":forced_order_linked_go_srcs",
+    "//:go_work",
+    "//packages/envoy/consumernames:all_files",
+    "//packages/envoy/internal/bus:all_files",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
+_FORCED_ORDER_DISPATCH = {
+    "dispatch": [
+        "./cmd/dispatch",
+        "./internal/dispatch/legion",
+    ],
+    "listener": ["./cmd/listener"],
+}
+
+_FORCED_ORDER_DISPATCH_SOURCES = [
+    ":forced_order_dispatch_go_srcs",
+    "//:go_work",
+    "//packages/envoy/cmd/dispatch:all_files",
+    "//packages/envoy/cmd/listener:all_files",
+    "//packages/envoy/internal/dispatch/legion:all_files",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
+_FORCED_ORDER_V2_10_29 = ["./consumernames"]
+
+_FORCED_ORDER_V2_10_29_SOURCES = [
+    ":forced_order_go_srcs",
+    "//:go_work",
+    "//packages/envoy/internal/testnats:forced_order_v2_10_29_hooks",
+]
+
+# keep
+tool_harness_test(
+    name = "forced_order_prepare_test",
+    size = "small",
+    src = "forced-order-prepare.test.sh",
+    data = ["forced-order.sh"],
+    tags = ["block-network"],
+    tools = [
+        "go",
+        "jq",
+    ],
+)
+
+# keep
+go_module_seed(
+    name = "forced_order_seed",
+    testonly = True,
+    cgo = True,
+    flags = [
+        "-tags",
+        "odatrace",
+        "-trimpath",
+        "-race",
+    ],
+    module = "packages/envoy",
+    deps = [
+        "//packages/daemon/internal/intake:intake_test",
+        "//packages/envoy/cmd/dispatch:dispatch_test",
+        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/consumernames:consumernames_test",
+        "//packages/envoy/internal/bus:bus_test",
+        "//packages/envoy/internal/dispatch/legion:legion_test",
+    ],
+)
+
+# keep
+forced_order_binaries(
+    name = "forced_order_intake_binaries",
+    testonly = True,
+    srcs = ["forced-order.sh"] + _FORCED_ORDER_INTAKE_SOURCES,
+    memory = 2000,
+    module = "packages/daemon",
+    packages = _FORCED_ORDER_INTAKE,
+    seed = ":forced_order_seed",
+)
+
+# keep
+forced_order_binaries(
+    name = "forced_order_linked_binaries",
+    testonly = True,
+    srcs = ["forced-order.sh"] + _FORCED_ORDER_LINKED_SOURCES,
+    memory = 2000,
+    module = "packages/envoy",
+    packages = _FORCED_ORDER_LINKED,
+    seed = ":forced_order_seed",
+)
+
+# keep
+forced_order_binaries(
+    name = "forced_order_dispatch_binaries",
+    testonly = True,
+    srcs = ["forced-order.sh"] + _FORCED_ORDER_DISPATCH_SOURCES,
+    memory = 4000,
+    module = "packages/envoy",
+    packages = [package for packages in _FORCED_ORDER_DISPATCH.values() for package in packages],
+    seed = ":forced_order_seed",
+)
+
+# keep
+forced_order_binaries(
+    name = "forced_order_v2_10_29_binaries",
+    testonly = True,
+    srcs = ["forced-order.sh"] + _FORCED_ORDER_V2_10_29_SOURCES,
+    memory = 2000,
+    module = "packages/envoy",
+    packages = _FORCED_ORDER_V2_10_29,
+    seed = ":forced_order_seed",
+    server = "2.10.29",
+)
+
+# keep
+[
+    with_tools_test(
+        name = "forced_order_intake%s_test" % suffix,
+        size = "small",
+        args = [
+            "packages/daemon",
+            "github.com/sjawhar/legion/daemon",
+            "$(rootpath :forced_order_intake_binaries)",
+            "$(rootpath //bazel/go:test2json)",
+            "TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite",
+        ] + _FORCED_ORDER_INTAKE,
+        data = _FORCED_ORDER_INTAKE_SOURCES + [
+            "go-test-report.sh",
+            ":forced_order_intake_binaries",
+            "//bazel/go:test2json",
+        ],
+        env = {} if order < 0 else {"FORCED_ORDER_INTAKE_R3_TREATMENT": str(order)},
+        services = ["postgres"],
+        shard_count = 12 if order < 0 else 0,
+        tags = [
+            "cpu:2",
+            "resources:memory:1700",
+            "x86_64",
+        ],
+        test = ":forced-order-run.sh",
+        tools = ["jq"],
+    )
+    for suffix, order in [("", -1)] + [(
+        "_r3_treatment_%d" % (order + 1),
+        order,
+    ) for order in range(4)]
+]
+
+# keep
+with_tools_test(
+    name = "forced_order_linked_test",
+    size = "small",
+    args = [
+        "packages/envoy",
+        "github.com/sjawhar/envoy",
+        "$(rootpath :forced_order_linked_binaries)",
+        "$(rootpath //bazel/go:test2json)",
+        "-",
+    ] + _FORCED_ORDER_LINKED,
+    data = _FORCED_ORDER_LINKED_SOURCES + [
+        "go-test-report.sh",
+        ":forced_order_linked_binaries",
+        "//bazel/go:test2json",
+    ],
+    env = {"GO_TEST_TIMEOUT": "10m"},
+    shard_count = 6,
+    tags = [
+        "cpu:2",
+        "resources:memory:3300",
+    ],
+    test = ":forced-order-run.sh",
+    tools = ["jq"],
+)
+
+# keep
+[
+    with_tools_test(
+        name = "forced_order_%s_test" % name,
+        size = "small",
+        args = [
+            "packages/envoy",
+            "github.com/sjawhar/envoy",
+            "$(rootpath :forced_order_dispatch_binaries)",
+            "$(rootpath //bazel/go:test2json)",
+            "-",
+        ] + packages,
+        data = _FORCED_ORDER_DISPATCH_SOURCES + [
+            "go-test-report.sh",
+            ":forced_order_dispatch_binaries",
+            "//bazel/go:test2json",
+        ],
+        env = {
+            "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+            "GO_TEST_TIMEOUT": "10m",
+        },
+        services = ["postgres"],
+        tags = [
+            "cpu:2",
+            "resources:memory:3300",
+        ],
+        test = ":forced-order-run.sh",
+        tools = ["jq"],
+    )
+    for name, packages in _FORCED_ORDER_DISPATCH.items()
+]
+
+# keep
+with_tools_test(
+    name = "forced_order_v2_10_29_test",
+    size = "small",
+    args = [
+        "packages/envoy",
+        "github.com/sjawhar/envoy",
+        "$(rootpath :forced_order_v2_10_29_binaries)",
+        "$(rootpath //bazel/go:test2json)",
+        "-",
+    ] + _FORCED_ORDER_V2_10_29,
+    data = _FORCED_ORDER_V2_10_29_SOURCES + [
+        "go-test-report.sh",
+        ":forced_order_v2_10_29_binaries",
+        "//bazel/go:test2json",
+    ],
+    env = {"GO_TEST_TIMEOUT": "10m"},
+    shard_count = 5,
+    tags = ["cpu:2"],
+    test = ":forced-order-run.sh",
+    tools = ["jq"],
+)
+
+# keep
+tool_harness_test(
+    name = "go_test_report_test",
+    size = "small",
+    src = "go-test-report.test.sh",
+    data = ["go-test-report.sh"],
+    tools = ["jq"],
+)
+
+# keep
+tool_harness_test(
+    name = "forced_order_report_test",
+    size = "small",
+    src = "forced-order-report.test.sh",
+    data = [
+        "forced-order.sh",
+        "forced-order-run.sh",
+        "go-test-report.sh",
+    ],
+    tools = ["jq"],
+)
+
+# keep
+go_srcs(
+    name = "forced_order_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/consumernames:consumernames_test"],
+)
+
+# keep
+go_srcs(
+    name = "forced_order_linked_go_srcs",
+    testonly = True,
+    deps = [
+        "//packages/envoy/consumernames:consumernames_test",
+        "//packages/envoy/internal/bus:bus_test",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "forced_order_dispatch_go_srcs",
+    testonly = True,
+    deps = [
+        "//packages/envoy/cmd/dispatch:dispatch_test",
+        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/internal/dispatch/legion:legion_test",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "forced_order_intake_go_srcs",
+    testonly = True,
+    deps = ["//packages/daemon/internal/intake:intake_test"],
+)
+
+go_module_seed(
+    name = "lastseqfault_seed",
+    testonly = True,
+    flags = [
+        "-tags",
+        "odatrace",
+        "-trimpath",
+    ],
+    module = "packages/envoy",
+    deps = [
+        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/internal/lastseqfault:lastseqfault_test",
+    ],
+)
+
+hooked_test_binaries(
+    name = "lastseqfault_binaries",
+    testonly = True,
+    srcs = [
+        "forced-order.sh",
+        ":lastseqfault_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    module = "packages/envoy",
+    packages = ["./internal/lastseqfault/"],
+    seed = ":lastseqfault_seed",
+)
+
+hooked_test_binaries(
+    name = "lastseqfault_listener_binaries",
+    testonly = True,
+    srcs = [
+        "forced-order.sh",
+        ":lastseqfault_listener_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    module = "packages/envoy",
+    packages = ["./cmd/listener/"],
+    seed = ":lastseqfault_seed",
+)
+
+_LASTSEQFAULT_AFTER_LANDING = [
+    "leader-copy/before-reads/envoy",
+    "leader-copy/before-reads/planted-success",
+    "leader-copy/after-reads/envoy",
+    "leader-copy/after-reads/planted-success",
+    "every-copy/before-reads/envoy",
+    "every-copy/before-reads/planted-success",
+    "every-copy/after-reads/envoy",
+    "every-copy/after-reads/planted-success",
+    "transient/envoy",
+    "transient/planted-no-gate",
+    "transient/faulted-read",
+]
+
+_LASTSEQFAULT_BEFORE_LANDING = [
+    "leader-copy/after-reads/envoy",
+    "leader-copy/after-reads/planted-success",
+    "every-copy/after-reads/envoy",
+    "every-copy/after-reads/planted-success",
+    "transient/envoy",
+    "transient/planted-no-gate",
+    "transient/faulted-read",
+]
+
+lastseqfault_tests(
+    name = "lastseqfault",
+    binaries = ":lastseqfault_binaries",
+    cases = {
+        "TestLastSeqFaultTheRoleClaim": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheRoleClaimBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
+    },
+    data = ["//packages/envoy/internal/lastseqfault:all_files"],
+    package = "./internal/lastseqfault/",
+)
+
+lastseqfault_tests(
+    name = "lastseqfault_listener",
+    binaries = ":lastseqfault_listener_binaries",
+    cases = {
+        "TestLastSeqFaultTheHandoverRecord": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheHandoverRecordInFlight": _LASTSEQFAULT_BEFORE_LANDING,
+        "TestLastSeqFaultTheKeptRoleCursor": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheKeptRoleCursorBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
+        "TestLastSeqFaultTheTakeoverRecord": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheTakeoverRecordInFlight": _LASTSEQFAULT_BEFORE_LANDING,
+    },
+    data = [
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/lastseqfault:all_files",
+    ],
+    package = "./cmd/listener/",
+)
+
+# keep
+[
+    with_tools_test(
+        name = "hooked_copy_path_%s_test" % group,
+        size = "small",
+        args = ["$(rootpath :%s_binaries)" % group],
+        data = [":%s_binaries" % group],
+        test = ":hooked-copy-path.test.sh",
+        tools = ["go_sdk"],
+    )
+    for group in [
+        "forced_order_dispatch",
+        "forced_order_intake",
+        "forced_order_linked",
+        "forced_order_v2_10_29",
+        "lastseqfault",
+        "lastseqfault_listener",
+    ]
+]
+
+# keep
+go_srcs(
+    name = "lastseqfault_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/lastseqfault:lastseqfault_test"],
+)
+
+# keep
+go_srcs(
+    name = "lastseqfault_listener_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/cmd/listener:listener_test"],
+)
+
+# keep
+tool_harness_test(
+    name = "callout_check_stack_test",
+    size = "small",
+    src = "callout-check.sh",
+    args = [
+        "--binaries",
+        "$(rootpath :callout_check_binaries)",
+    ],
+    data = [
+        "lib/airlock-stack.sh",
+        "lib/rig-banner.sh",
+        ":callout_check_binaries",
+        ":callout_stack",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+        "//packages/dispatch:e2e/acceptance/dispatch-lines.jq",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
+    env = {
+        "POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+        "TMPDIR": "/tmp",
+    },
+    services = ["postgres"],
+    tags = ["resources:memory:2000"],
+    tools = ["loopback_libpq"],
+)
+
+# keep
+static_binaries(
+    name = "callout_check_binaries",
+    binaries = {
+        "//packages/envoy/cmd/cipher": "agent-secrets",
+        "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
+        "//packages/envoy/cmd/cipherd": "broker",
+        "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
+        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/cmd/natsprobe": "natsprobe",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
+        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
+    },
+)
+
+_COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
+    "//packages/contracts:api_documents",
+    "//packages/contracts:srcs",
+    "//packages/design:srcs",
+    "//packages/dispatch:count_filters_reads",
+    "//packages/envoy-client:test_support",
+    "//packages/proof-editor:srcs",
+    "//packages/test-fixtures:srcs",
+]
+
+bun_script_test(
+    name = "count_filters_typecheck",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "--no-install",
+        "tsgo",
+        "--noEmit",
+        "-p",
+        "packages/envoy/scripts/count-filters",
+    ],
+    data = _COUNT_FILTERS_DATA,
+    directory = "",
+    overlay = API_GENERATED,
+    tools = ["node"],
+)
+
+bun_script_test(
+    name = "count_filters",
+    size = "small",
+    command = [
+        "bun",
+        "packages/envoy/scripts/count-filters/run.ts",
+    ],
+    data = _COUNT_FILTERS_DATA + ["//packages/envoy:envoy_stack_binaries"],
+    deadline = 60,
+    directory = "",
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+    },
+    overlay = API_GENERATED,
+    services = ["postgres_bun"],
+)
+
+all_files()
+
+# keep
+exports_files(
+    [
+        "build-dispatch-build.sh",
+        "lib/pg-url.sh",
+    ],
+    visibility = [
+        "//docs/site:__pkg__",
+        "//packages/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+exports_files(
+    ["dispatch-build-pins.txt"],
+    visibility = ["//:__pkg__"],
+)
+
+exports_files(
+    ["dispatch-build-test.sh"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+sh_binary(
+    name = "require_one_go_test_pass",
+    srcs = ["require-one-go-test-pass.sh"],
+    data = ["//bazel/go:test2json"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+tool_harness_test(
+    name = "release_source_test",
+    size = "small",
+    src = "release-source.test.sh",
+    data = [
+        "release-install-tar.sh",
+        "release-source.sh",
+        "//bazel/bun:check-optional-packages.mjs",
+        "//bazel/bun:testdata/registry.mjs",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "bun",
+        "git",
+        "tar",
+    ],
+)
+
+filegroup(
+    name = "dispatch_release_recipe",
+    srcs = DISPATCH_RELEASE_RECIPE_FILES.values(),
+    visibility = ["//scripts:__pkg__"],
+)
+
+[
+    dispatch_release_build(
+        name = "dispatch_%s_release" % build,
+        # That release compiles go-pgquery's parser from WebAssembly at each start, for about 1.5 s of
+        # CPU; with this tag the same module links the C parser.
+        cgo_gotags = ["pgquery_cgo"] if build == "base" else [],
+        commit = PINS[pin],
+        recipe = dispatch_release_recipe("dispatch_%s_release_source" % build),
+        source = "@dispatch_%s_release_source//:release" % build,
+        tags = ["manual"],
+        visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
+            ["//packages/dispatch:__pkg__"] if build == "previous" else []
+        ),
+    )
+    for build, pin in [
+        ("base", "BASE_COMMIT"),
+        ("previous", "PREVIOUS_RELEASE_COMMIT"),
+        ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
+    ]
+]
+
+dispatch_release_build(
+    name = "issue_create_producer",
+    recipe = dispatch_release_recipe("dispatch_issue_create_source"),
+    source = "@dispatch_issue_create_source//:release",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+genrule(
+    name = "pinned_jq",
+    srcs = ["//bazel/tools:jq"],
+    outs = ["pinned-jq/jq"],
+    cmd = "cp $< $@",
+    executable = True,
+)
+
+sh_binary(
+    name = "backend_count_check",
+    srcs = ["backend-count-check.sh"],
+    data = [
+        "backend-count.sh",
+        ":pinned_jq",
+        "//bazel/go:test2json",
+        "//packages/envoy/internal/cipher/secretstore/backends:all_files",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/cipher:__pkg__",
+        "//packages/envoy/internal/cipher/api:__pkg__",
+    ],
+)
+
+sh_binary(
+    name = "database_skips_check",
+    srcs = ["database-skips-check.sh"],
+    data = [
+        "database-skips.sh",
+        ":pinned_jq",
+        "//bazel/go:test2json",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/cipherd:__pkg__",
+        "//packages/envoy/infra/census/integration:__pkg__",
+        "//packages/envoy/internal/cipher:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/githubapi:__pkg__",
+        "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
+        "//packages/envoy/internal/holdrecord:__pkg__",
+    ],
+)
+
+sh_binary(
+    name = "required_cases_check",
+    srcs = ["required-cases-check.sh"],
+    data = [
+        "database-skips.sh",
+        "database-skips-check.sh",
+        ":pinned_jq",
+        "//bazel/go:test2json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+tool_harness_test(
+    name = "required_cases_check_test",
+    size = "small",
+    src = "required-cases-check.test.sh",
+    args = ["$(rootpath //bazel/go:test2json)"],
+    data = [
+        "database-skips.sh",
+        "database-skips-check.sh",
+        "required-cases-check.sh",
+        ":pinned_jq",
+        "//bazel/go:test2json",
+    ],
+    tools = ["jq"],
+)
+
+sh_binary(
+    name = "api_no_database_skips_check",
+    srcs = ["api-no-database-skips.sh"],
+    data = ["database-skips.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+exports_files(
+    [
+        "pack-envoy-binaries.sh",
+        "squawk-migrations.sh",
+    ],
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["extract-envoy-image.sh"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+harness_test(
+    name = "squawk_migrations_test",
+    size = "small",
+    src = "squawk-migrations.test.sh",
+    data = [
+        "squawk-migrations.sh",
+        "//bazel:change-base.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
+
+tool_harness_test(
+    name = "forced_order_test",
+    size = "small",
+    src = "forced-order.test.sh",
+    data = [
+        "forced-order.sh",
+        "go-test-report.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "go_sdk",
+        "go_stdlib",
+        "jq",
+        "patch",
+    ],
+)
+
+tool_harness_test(
+    name = "revocation_check_test",
+    size = "small",
+    src = "revocation-check.test.sh",
+    data = [
+        "lib/go-overlay.sh",
+        "lib/pg-url.sh",
+        "revocation-check.sh",
+        "//bazel/sh:load-function.sh",
+        "//bazel/sh:test-lib.sh",
+        "//scripts/e2e/lib:target_go",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_sdk",
+        "go_stdlib",
+        "jq",
+    ],
+)
+
+exports_files(
+    ["newest-public-release.sh"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+filegroup(
+    name = "release_readers",
+    testonly = True,
+    srcs = [
+        "build-dispatch-build.sh",
+        "build-released-scalar-client.sh",
+        "lib/await.sh",
+        "lib/check-stack.sh",
+        "lib/exec-env.sh",
+        "lib/rig-banner.sh",
+        "newest-public-release.sh",
+        "proxy-chain-check.sh",
+    ],
+)
+
+tool_harness_test(
+    name = "newest_public_release_test",
+    size = "small",
+    src = "newest-public-release.test.sh",
+    data = [
+        ":release_readers",
+        "//packages/dispatch:release_readers",
+        "//scripts:e2e/dispatch-live-stop.sh",
+        "//scripts/e2e/lib:release_readers",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "bun",
+        "git",
+        "jq",
+        "tar",
+    ],
+)

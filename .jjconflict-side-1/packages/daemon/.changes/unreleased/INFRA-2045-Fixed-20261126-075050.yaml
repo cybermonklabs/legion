@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    The controller keeper's start message is the daemon's own task and resumes no suspended
+    controller: a suspended claim refuses it without queuing a task or launching a process. The
+    next launch's ready sends the message again.
+time: 2026-11-26T07:50:50Z
+custom:
+    Issue: INFRA-2045

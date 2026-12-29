@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  `envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>` purges `ENVOY_NOTIFICATIONS`
+  under a writer hold, after it records each range `dispatch-ci` may still need as a gap in
+  Dispatch's database. It connects as the deployment's operator: it presents the operator's
+  platform identity token from `<file>` as the user `service` to the hub's auth service, and takes
+  replies under `_INBOX_envoy._operator`. The held operator's grant (`natsgrant.Operator` of
+  `held`) adds `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` and
+  `$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS`, the two calls the command makes beyond the
+  operator's reads; `released` stays read-only, so outside a hold the command fails with the
+  server's permissions violation before it writes a gap or purges. The broker must run this
+  release before an operator runs the command under a hold.
+time: 2026-12-20T00:34:15Z
+custom:
+  Issue: INFRA-3663

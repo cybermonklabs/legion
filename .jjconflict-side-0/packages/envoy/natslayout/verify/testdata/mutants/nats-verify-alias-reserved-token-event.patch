@@ -1,0 +1,14 @@
+# nats-verify-alias-reserved-token-event: jsapi-alias leaves EVENT out of the reserved JetStream tokens, so an alias under $JS.EVENT.API. passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/alias-reserved-token-event
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -863,7 +863,7 @@
+ }
+ 
+ func jsapiAlias(j *judge) {
+-	reserved := []string{"ACK", "FC", "SNAPSHOT", "EVENT"}
++	reserved := []string{"ACK", "FC", "SNAPSHOT"}
+ 	for _, a := range j.l.Accounts {
+ 		if a.JetStream == nil {
+ 			continue

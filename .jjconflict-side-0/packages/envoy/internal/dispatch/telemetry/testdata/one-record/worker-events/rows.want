@@ -1,0 +1,12 @@
+legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	0	launch	LEGION-1	implementer	session-1				fresh	2026-01-01 00:00:00.000
+legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	1	prompt	LEGION-1	implementer	session-1	delivery-1	delivery-1.send-1			2026-01-01 00:00:00.000
+legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	2	prompt_result	LEGION-1	implementer	session-1	delivery-1	delivery-1.send-1	sent		2026-01-01 00:00:00.000
+legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	3	prompt_refused	LEGION-1	implementer	session-1	delivery-1	delivery-1.send-1			2026-01-01 00:00:00.000
+legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	4	prompt_result	LEGION-1	implementer	session-1	delivery-2	delivery-2.send-1	timeout		2026-01-01 00:00:00.000
+legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	5	prompt_confirmed	LEGION-1	implementer	session-1	delivery-2	delivery-2.send-1			2026-01-01 00:00:00.000
+legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	6	release	LEGION-1	implementer	session-1					2026-01-01 00:00:00.000
+legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	7	end	LEGION-1	implementer	session-1					2026-01-01 00:00:00.000
+legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	8	launch	LEGION-1	implementer	session-1				resume	2026-01-01 00:00:00.000
+legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	9	notice	LEGION-1	architect	session-2					2026-01-01 00:00:00.000
+legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	10	send_back	LEGION-1	tester						2026-01-01 00:00:00.000
+legion	LEGION	5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80	legion-outbox:77:1797665400123456	11	tick								2026-01-01 00:00:00.000

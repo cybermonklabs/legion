@@ -1,0 +1,16 @@
+# nats-reader-without-info-import: READER_MAILBOXES imports no $JS.API.INFO, so the server gives it the system account's $JS.API.> route.
+# package: ./infra/core/
+# must fail: TestNoReaderAccountImportsTheSystemAPIRoute
+# must fail: TestNoReaderAccountImportsTheSystemAPIRouteAfterAReload
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -371,6 +371,9 @@
+ 				reads = append(reads, natsgrant.StepDown().Publish...)
+ 			}
+ 			for _, read := range reads {
++				if account == storeAccounts[1] && read == jsAPI+"INFO" {
++					continue
++				}
+ 				b.service(account, ReaderAccount(account), read, readResponse)
+ 			}
+ 		}

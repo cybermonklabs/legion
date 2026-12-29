@@ -1,0 +1,69 @@
+package store
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+const podDisksVersion = 20261124182040
+
+func TestTheDisksOfAnIssuesPodsArriveWith20261124182040(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	migrateThrough(t, store, podDisksVersion-1)
+	exec := func(statement string, args ...any) error {
+		t.Helper()
+		_, err := store.Pool().Exec(ctx, statement, args...)
+		return err
+	}
+	if err := exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('INFRA-945', 'INFRA-945', 'INFRA', 'root', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
+		t.Fatalf("record INFRA-945: %v", err)
+	}
+	const disks = `select issue || '/' || pod_uid || '/' || to_char(kept_since at time zone 'UTC', 'HH24:MI:SS') || '/' || holds_earlier_work
+		from issue_pod_disks order by issue, pod_uid`
+	if err := exec(disks); err == nil || !strings.Contains(err.Error(), "issue_pod_disks") {
+		t.Fatalf("before the migration a read of the disks of the pods = %v, want the table to be missing", err)
+	}
+
+	migrateThrough(t, store, podDisksVersion)
+	if got := rowsAsText(t, store, disks); len(got) != 0 {
+		t.Fatalf("after the migration the table holds %v, want it empty", got)
+	}
+	const insert = `insert into issue_pod_disks (issue, pod_uid, kept_since, holds_earlier_work) values ($1, $2, $3, $4)`
+	at := time.Date(2026, 11, 23, 9, 30, 0, 0, time.UTC)
+	if err := exec(insert, "INFRA-945", "pod-of-a-kept-volume", at, false); err != nil {
+		t.Fatalf("record the first pod of a volume: %v", err)
+	}
+	if got, want := rowsAsText(t, store, disks), []string{"INFRA-945/pod-of-a-kept-volume/09:30:00/false"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after this release's start the table holds %v, want %v", got, want)
+	}
+
+	if err := exec(insert, "OTHER-8", "pod-of-a-kept-volume", at, true); err != nil {
+		t.Fatalf("the same pod of another issue: %v", err)
+	}
+	for _, refused := range []struct {
+		what  string
+		issue string
+		pod   string
+		kept  *time.Time
+		mark  *bool
+	}{
+		{"the same issue and pod again", "INFRA-945", "pod-of-a-kept-volume", &at, new(true)},
+		{"a row with no pod", "INFRA-945", "", &at, new(true)},
+		{"a row with no kept volume", "INFRA-945", "pod-of-a-later-pod", nil, new(true)},
+		{"a row with no mark", "INFRA-945", "pod-of-a-later-pod", &at, nil},
+	} {
+		if err := exec(insert, refused.issue, refused.pod, refused.kept, refused.mark); err == nil {
+			t.Fatalf("%s was written, want it refused", refused.what)
+		}
+	}
+	if got, want := rowsAsText(t, store, disks), []string{"INFRA-945/pod-of-a-kept-volume/09:30:00/false",
+		"OTHER-8/pod-of-a-kept-volume/09:30:00/true"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the table holds %v, want %v", got, want)
+	}
+}

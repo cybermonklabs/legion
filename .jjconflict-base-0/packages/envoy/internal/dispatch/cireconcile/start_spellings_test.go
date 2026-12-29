@@ -1,0 +1,89 @@
+package cireconcile
+
+import (
+	"strconv"
+	"testing"
+)
+
+func TestTheStartReadFindsTheRecordOfALowerCasedRowUnderGitHubsSpelling(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.github.setRepository(rowRepository, gitHubRepository, repositoryID)
+	recorded, unrecorded := head(81), head(82)
+	run := atHead(gitHubRepository, recorded.sha, checkRun(81, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
+	h.post("check_run", webhookFor("check_run", run, recorded.number), "d81")
+	h.seedHead(rowRepository, recorded.number, recorded.sha, "open", longAgo)
+	h.seedHead(rowRepository, unrecorded.number, unrecorded.sha, "open", longAgo)
+	if state := h.stateAt(rowRepository, recorded.number, recorded.sha); state != nil {
+		t.Fatalf("the webhook wrote a record under the row's lower-cased name: %+v", state)
+	}
+
+	h.pass()
+
+	wantStartMissing(t, h, unrecorded.number)
+	wantStartCounts(t, startSummary(t, h), 2, 1, 0, true)
+}
+
+func TestTheStartReadLooksUnderEverySpellingOfARepositoryTheBucketHolds(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.github.setRepository(rowRepository, gitHubRepository, repositoryID)
+	githubSpelled, rowSpelled, unrecorded := head(83), head(84), head(85)
+	run := atHead(gitHubRepository, githubSpelled.sha, checkRun(83, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
+	h.post("check_run", webhookFor("check_run", run, githubSpelled.number), "d83")
+	h.putRecordAt(rowOwner, rowName, rowSpelled, h.completedRecord())
+	for _, pull := range []fakePull{githubSpelled, rowSpelled, unrecorded} {
+		h.seedHead(rowRepository, pull.number, pull.sha, "open", longAgo)
+	}
+
+	h.pass()
+
+	wantStartMissing(t, h, unrecorded.number)
+	wantStartCounts(t, startSummary(t, h), 3, 1, 1, true)
+}
+
+func TestAStartReadWhoseMarksReadFailedJudgesOnlyAHeadItsRowsSpellingFindsCarried(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	failingMarks(h.reconciler)
+	h.github.setRepository(rowRepository, gitHubRepository, repositoryID)
+	twoSpellings, carriedAtTheRow, unrecorded := head(86), head(87), head(89)
+	run := atHead(gitHubRepository, twoSpellings.sha, checkRun(86, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
+	h.post("check_run", webhookFor("check_run", run, twoSpellings.number), "d86")
+	h.putRecordAt(rowOwner, rowName, twoSpellings, h.completedRecord())
+	carried := h.completedRecord()
+	carried.Webhook, carried.WebhookAt = true, h.ciClock.Now().UnixMilli()
+	h.putRecordAt(rowOwner, rowName, carriedAtTheRow, carried)
+	for _, pull := range []fakePull{twoSpellings, carriedAtTheRow, unrecorded} {
+		h.seedHead(rowRepository, pull.number, pull.sha, "open", longAgo)
+	}
+
+	h.pass()
+
+	wantStartMissing(t, h)
+	wantStartCounts(t, startSummary(t, h), 1, 0, 0, false)
+}
+
+func TestAReadThatRestoresOnlyMetadataLogsNoRepair(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	restored, missing := fakePull{number: 7, sha: headSHA}, head(88)
+	h.listHeads(restored, missing)
+	h.putOlderListenerRecord(h.completedRecord())
+	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
+	h.github.setCheckRuns(gitHubRepository, missing.sha,
+		atHead(gitHubRepository, missing.sha, checkRun(88, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
+
+	h.pass()
+
+	if state := h.stateAt(gitHubRepository, restored.number, restored.sha); state == nil || state.Checks["ci-ok"].AppID != strconv.Itoa(otherApp) {
+		t.Fatalf("the read left the record %+v, want ci-ok's App id restored", state)
+	}
+	if records := number(t, h.passLine(), "records"); records != 2 {
+		t.Errorf("the pass line counts %d records changed, want the restored one and the made one", records)
+	}
+	repairs := h.lines(repairedLine)
+	if len(repairs) != 1 || repairs[0]["pr"] != float64(missing.number) || repairs[0]["sha"] != missing.sha {
+		t.Errorf("the pass logged the repairs %v, want only pull request %d's", repairs, missing.number)
+	}
+}

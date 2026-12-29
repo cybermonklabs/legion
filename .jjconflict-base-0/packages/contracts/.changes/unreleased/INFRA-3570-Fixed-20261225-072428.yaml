@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  `WorkflowRunReportReceiptSchema` reads a receipt's `pull_request` ({repository, number}), the
+  field Dispatch's report receipt carries, so the schema and the generated `Receipt` agree again.
+time: 2026-12-25T07:24:28Z
+custom:
+  Issue: INFRA-3570

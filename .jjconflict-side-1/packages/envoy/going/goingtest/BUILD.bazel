@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "goingtest",
+    srcs = ["goingtest.go"],
+    importpath = "github.com/sjawhar/envoy/going/goingtest",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/going"],
+)
