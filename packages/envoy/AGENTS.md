@@ -60,6 +60,9 @@ Run each command from `packages/envoy`, unless it names another directory.
   - A document's block index marked as current: does `BlockIndexing.queueStand` (`internal/dispatch/refs/block_stand.go`) mark it?
     Otherwise an old index can replace a newer one.
 
+  - A new statement that reads a document block's text: does it read the view `document_block_history`, and not its table `document_block_texts`?
+    Otherwise it takes a block for removed once a later release stores the block's text as a range of its version (`ARCHITECTURE.md`, "Invariants").
+
   - A new comment, document block or block reference, or a change of what the graph says about one: does the same transaction write its node and its links?
     Compare `queueCommentRow` and `queueCommentCreated` (`internal/dispatch/api/comment_create.go`), and `storeArtifact` (`internal/dispatch/api/artifacts.go`).
     Otherwise links show wrong data.
