@@ -510,6 +510,8 @@ If a different row holds focus, it keeps focus.
   If the session is no longer in the live session list, the line says that Dispatch does not know whether the agent read the message.
   On the page that sent it, or on a page whose loaded rows count as above, it adds that sending it again may run it twice, with **Send again**.
   If the session accepted the message and then answered with an error, the line shows that answer.
+  If Dispatch stored a failure for the accepted message before it stored the send's receipt, the live view and the Inbox note read that the message was accepted as a turn and that the attempt failed, with the stored reason, and the message's card reads **Failed** with that reason.
+  Dispatch does not record who stored that reason, so these lines do not name the session as its author.
   If the session reported that it closed before the agent saw the message, and the session is no longer in the live session list, every page says so, with the same warning and **Send again**.
   Each of these lines goes while a loaded row of the conversation carries the message, and stays gone in a tab that has shown such a row.
 

@@ -2,10 +2,10 @@ import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 
 import type { MessageDelivery, MessageDeliveryMode } from "../../api/types";
 import {
+  acceptedAttemptFailure,
   deliveryMode,
   deliveryOutcomeState,
   keptForRole,
-  rowAnsweredWithError,
 } from "../conversation/delivery";
 import type { ReplyDelivery } from "../conversation/ReplyTurn";
 import type {
@@ -36,7 +36,7 @@ export function deliveryAttempts(
     return {
       acceptedAs: attempt.accepted_as === "user_turn" ? "user_turn" : null,
       attempt: attempt.attempt,
-      answeredWithError: rowAnsweredWithError(attempt),
+      answeredWithError: acceptedAttemptFailure(attempt) !== undefined,
       createdAt: attempt.created_at,
       delivery: deliveryMode(attempt.delivery) ?? "steer",
       duplicate: attempt.duplicate,

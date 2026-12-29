@@ -27,6 +27,7 @@ import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
 import {
+  acceptedAttemptFailure,
   type DeliveryOutcome,
   deliveryMode,
   deliveryOutcomeState,
@@ -353,7 +354,7 @@ function ItemControls({
       const mode = deliveryMode(row.delivery) ?? "steer";
       const target = message?.target ?? undefined;
       return {
-        answeredWithError: rowAnsweredWithError(row),
+        answeredWithError: acceptedAttemptFailure(row) !== undefined,
         createdAt: row.created_at,
         duplicate: row.duplicate,
         error: row.error,

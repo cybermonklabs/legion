@@ -3,14 +3,13 @@ import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-con
 
 import type { Message, MessageDelivery } from "../../api/types";
 import {
+  acceptedAttemptFailure,
   acceptedParts,
-  answeredErrorText,
   closedBeforeSeenText,
   deliveryMode,
   KEPT_FOR_ROLE_WINDOW_MS,
   keptForRole,
   queuedAttemptParts,
-  rowAnsweredWithError,
   unknownReadFact,
   unknownReadText,
 } from "../conversation/delivery";
@@ -70,7 +69,8 @@ export function sendStatusMarks(
     const recipient = kept ? (source.target ?? THIS_SESSION) : THIS_SESSION;
     return { sendStatus: queuedAttemptParts(recipient, kept).join("") };
   }
-  if (rowAnsweredWithError(latest)) return { sendStatus: answeredErrorText(latest.error) };
+  const failure = acceptedAttemptFailure(latest);
+  if (failure !== undefined) return { sendStatus: failure };
   if (latest.reply_id != null) {
     const reply = storedById.get(latest.reply_id);
     const moved = reply?.author.id === sessionId && reply.body === MOVED_ACCEPTED_SEND_REPLY;

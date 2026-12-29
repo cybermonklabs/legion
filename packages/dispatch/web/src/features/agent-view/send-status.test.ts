@@ -22,6 +22,8 @@ const UNKNOWN_ONLY = "Dispatch does not know whether the agent read this message
 const UNKNOWN = `${UNKNOWN_ONLY} ${RUNS_TWICE}`;
 const CLOSED = `The session reported that it closed before the agent saw this message. ${RUNS_TWICE}`;
 const REFUSED = "The session answered: The session refused the turn";
+const FAILED_AFTER_ACCEPT =
+  "Accepted as a turn of the live conversation. The attempt failed: The session refused the turn";
 
 const accepted = { accepted_as: "user_turn", accepted_at: SENT } as const;
 const HOUR = 3_600_000;
@@ -182,10 +184,23 @@ test.each([
     { sendStatus: REFUSED },
   ],
   [
+    "an accept the session refused before Dispatch stored the send's receipt",
+    [
+      attempt({
+        ...accepted,
+        envelope_id: null,
+        error: "The session refused the turn",
+        state: "failed",
+      }),
+    ],
+    { ...ended, ...notSending },
+    { sendStatus: FAILED_AFTER_ACCEPT },
+  ],
+  [
     "an accept the listener timed out on after the session took it",
     [attempt({ ...accepted, envelope_id: null, error: "no receipt", state: "failed" })],
     {},
-    { sendStatus: ACCEPTED },
+    { sendStatus: "Accepted as a turn of the live conversation. The attempt failed: no receipt" },
   ],
   ["an accept the session answered", [attempt({ ...accepted, reply_id: ordinary.id })], {}, {}],
   [

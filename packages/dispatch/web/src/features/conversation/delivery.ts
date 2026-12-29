@@ -193,6 +193,18 @@ export function answeredErrorText(error: string | null | undefined): string {
   return `The session answered: ${error ?? "the attempt failed"}`;
 }
 
+export function acceptedAttemptFailure(row: {
+  readonly accepted_as?: string | null;
+  readonly envelope_id: string | null;
+  readonly error: string | null;
+  readonly state: string;
+}): string | undefined {
+  if (row.state !== "failed") return undefined;
+  if (rowAnsweredWithError(row)) return answeredErrorText(row.error);
+  if (row.accepted_as !== "user_turn" || row.error === null) return undefined;
+  return `${acceptedTurn}. The attempt failed: ${row.error}`;
+}
+
 export const KEPT_FOR_ROLE_WINDOW_MS = 3_600_000;
 
 export const keptForRoleWait =

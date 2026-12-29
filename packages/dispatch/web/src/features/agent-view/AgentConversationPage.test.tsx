@@ -3685,6 +3685,25 @@ test("a Send its session accepted and then refused shows the session's answer, n
   expect(within(row).queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
 });
 
+test("a Send that failed before Dispatch stored its receipt shows the stored error once the session is gone, and offers no Send again", async () => {
+  const body = "Start an agent on the cache costs";
+  const { view } = await steerBeforeLater("early-failure", body, {
+    ...ACCEPTED_FIELDS,
+    envelope_id: null,
+    error: "The session refused the turn",
+    state: "failed",
+  });
+
+  await nextRegistryRead(view, []);
+  expect(
+    await screen.findByText(
+      "Accepted as a turn of the live conversation. The attempt failed: The session refused the turn"
+    )
+  ).toBeInTheDocument();
+  expect(screen.queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+});
+
 test("an accepted Send claims nothing about the agent's read while the live list cannot be read", async () => {
   const body = "Start an agent on the cache costs";
   const { row } = await steerBeforeLater(
