@@ -307,8 +307,9 @@ func algebraLater(a, b *time.Time) *time.Time {
 	return a
 }
 
-// stores is the design's 2.3 over the model's rows: InsertCIGap stores g unless a row of its epoch
-// records it.
+// stores is the design's 2.3 over the model's rows, with the plan owner's ruling that a
+// fetch_ledger_unverified row's identity includes its gap_to: InsertCIGap stores g unless a row of
+// its epoch records it.
 func (m *algebraModel) stores(g cievents.CIGapRow) bool {
 	first, last, anchor := int64(g.First), int64(g.Last), int64(g.UnappliedFrom)
 	for _, r := range m.rows {
@@ -325,7 +326,8 @@ func (m *algebraModel) stores(g cievents.CIGapRow) bool {
 			(sameReason || (anchor != 0 && r.legacy)):
 			return false
 		case g.Unmeasured && g.Reason != cievents.CIGapOldestUncommitted && g.Reason != cievents.CIGapConsumerRecreated &&
-			r.first == first && r.last == last && r.from.Equal(g.From) && sameReason:
+			r.first == first && r.last == last && r.from.Equal(g.From) && sameReason &&
+			(g.Reason != cievents.CIGapFetchLedgerUnverified || r.to.Equal(g.To)):
 			return false
 		}
 	}

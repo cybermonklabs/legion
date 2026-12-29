@@ -114,6 +114,11 @@ const (
 	CIGapOperatorPurge              = "operator_purge"
 )
 
+// CIGapFetchLedgerUnverified is the reason of the row a later release writes, once, for each
+// discontinuity of its fetch ledger. The row is opaque, so its gap_to is a cutoff of the lane hold,
+// and InsertCIGap stores a row of a later discontinuity of the same extent and gap_from.
+const CIGapFetchLedgerUnverified = "fetch_ledger_unverified"
+
 // CIGapRow is one observation of the copy lane as ci_event_gaps stores it. ClosedAt is nil for an
 // open row. UnappliedFrom is 0 for a row with no anchor.
 type CIGapRow struct {
@@ -132,8 +137,10 @@ type CIGapRow struct {
 // already records it: for a measured row or a guarded replacement, a row of the same kind and
 // extent whose bounds are at least as tight; for an age alarm, a row of the same episode (onset
 // gap_from and anchor, compared null-safe; a row stored before this release with no reason matches
-// only when anchored); for any other unmeasured row, an identical observation. It changes no stored
-// row. The caller holds the lane lock (LockCILane), which makes the check exact.
+// only when anchored); for a fetch_ledger_unverified row, an identical observation with the same
+// gap_to, the cutoff of its discontinuity; for any other unmeasured row, an identical observation.
+// It changes no stored row. The caller holds the lane lock (LockCILane), which makes the check
+// exact.
 func InsertCIGap(ctx context.Context, tx pgx.Tx, gap CIGapRow) (id int64, inserted bool, err error) {
 	var anchor *int64
 	if gap.UnappliedFrom != 0 {
@@ -157,7 +164,8 @@ func InsertCIGap(ctx context.Context, tx pgx.Tx, gap CIGapRow) (id int64, insert
 				and g.unapplied_from is not distinct from $8::bigint
 				and (g.reason = 'oldest_uncommitted' or ($8::bigint is not null and g.reason is null and g.unapplied_from = $8::bigint)))
 			or ($7 and $10::text is distinct from 'oldest_uncommitted' and $10::text is distinct from 'consumer_recreated'
-				and g.first_seq = $2 and g.last_seq = $3 and g.gap_from = $4 and g.reason is not distinct from $10::text)))
+				and g.first_seq = $2 and g.last_seq = $3 and g.gap_from = $4 and g.reason is not distinct from $10::text
+				and ($10::text is distinct from 'fetch_ledger_unverified' or g.gap_to = $5))))
 		returning id`,
 		gap.Epoch, int64(gap.First), int64(gap.Last), gap.From, gap.To, gap.ClosedAt, gap.Unmeasured, anchor,
 		gap.OperatorPurge, reason, gap.DurableProved).Scan(&id)
