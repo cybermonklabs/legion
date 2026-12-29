@@ -167,7 +167,7 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	handle := keeper.handle
 	keeper.handle = func(delivery *intakeDelivery, message intakeMessage) {
 		handle(delivery, message)
-		if meta, err := message.msg.Metadata(); err == nil && meta.Sequence.Stream == mergeSeq.Load() && meta.NumDelivered > 1 {
+		if meta, err := message.msg.Metadata(); err == nil && meta.Sequence.Stream == mergeSeq.Load() {
 			keeperRedos.Add(1)
 		}
 	}

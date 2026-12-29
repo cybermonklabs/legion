@@ -1177,24 +1177,24 @@ func TestAResultsMemoReadOfACutListReadsNoHistory(t *testing.T) {
 
 // TestNoPairingButTheThreeNamedWalksAHistoryTwiceInAPass: one reconcile pass over #N, for each
 // pairing of its head row (unread, or complete as the release before left it) with its delivery
-// row (read, read once and then left stale, never read, never read and stored again under another
-// spelling of its repository, partial, or none, its merge owed by an intake GitHub rate-limited),
-// walks the comparison at most once, but for three pairings of an unread head row: the head pass
-// walks it, and partial completion, the backfill or the owed merge's replay walks it again, since
-// no column holds the sessions a partial row, a row no read ever reached or a row not yet stored
-// needs. The two spellings' rows take one read between them. Where the pass's first walk fails, at
-// a page GitHub answers 502 at each of its three tries and serves after them, or at a comparison
-// GitHub's cap refuses for good, no later step of the pass walks it again: the backfill and partial
-// completion ask GitHub nothing more of it, so the pass reads the list once, but for the owed
-// merge's replay, which reads the list before its walk would begin.
+// row (read, read once and then left stale, never read, partial, either of the last two stored
+// again under another spelling of its repository, or none, its merge owed by an intake GitHub
+// rate-limited), walks the comparison at most once, but for three pairings of an unread head row:
+// the head pass walks it, and partial completion, the backfill or the owed merge's replay walks it
+// again, since no column holds the sessions a partial row, a row no read ever reached or a row not
+// yet stored needs. The two spellings' rows take one read between them. Where the pass's first
+// walk fails, at a page GitHub answers 502 at each of its three tries and serves after them, or at
+// a comparison GitHub's cap refuses for good, no later step of the pass walks it again: the
+// backfill and partial completion ask GitHub nothing more of it, so the pass reads the list once,
+// but for the owed merge's replay, which reads the list before its walk would begin.
 func TestNoPairingButTheThreeNamedWalksAHistoryTwiceInAPass(t *testing.T) {
 	t.Parallel()
 	for _, read := range []string{"whole", "a page that fails, then answers", "refused for good"} {
 		for _, head := range []string{"unread", "complete"} {
-			for _, delivery := range []string{"read", "stale", "never read", "never read, two spellings", "partial", "owed"} {
+			for _, delivery := range []string{"read", "stale", "never read", "never read, two spellings", "partial", "partial, two spellings", "owed"} {
 				walks := 1
 				switch {
-				case head == "unread" && (delivery == "partial" || strings.HasPrefix(delivery, "never read") || delivery == "owed"):
+				case head == "unread" && (strings.HasPrefix(delivery, "partial") || strings.HasPrefix(delivery, "never read") || delivery == "owed"):
 					walks = 2
 				case head == "complete" && delivery == "read":
 					walks = 0
@@ -1245,7 +1245,7 @@ func TestNoPairingButTheThreeNamedWalksAHistoryTwiceInAPass(t *testing.T) {
 						if head == "complete" {
 							pr.IssueKey = &r.issues.bystander
 						}
-					case "partial":
+					case "partial", "partial, two spellings":
 						pr.Partial = true
 					}
 					if delivery == "owed" {
@@ -1264,7 +1264,7 @@ func TestNoPairingButTheThreeNamedWalksAHistoryTwiceInAPass(t *testing.T) {
 						}
 					}
 					const otherSpelling = "Acme/Gadgets"
-					if delivery == "never read, two spellings" {
+					if strings.HasSuffix(delivery, "two spellings") {
 						(&everyMove{t: t, ctx: r.ctx, pool: r.pool}).copyDeliveryRow(r.h.number, otherSpelling)
 					}
 					reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
@@ -1280,7 +1280,7 @@ func TestNoPairingButTheThreeNamedWalksAHistoryTwiceInAPass(t *testing.T) {
 						return
 					}
 					r.wantBothRows(t, "after the pass", r.issues.own)
-					if delivery == "never read, two spellings" {
+					if strings.HasSuffix(delivery, "two spellings") {
 						if other := deliveryReadOf(t, r.ctx, r.pool, otherSpelling, r.h.number); other.issue != r.issues.own || !slices.Contains(other.sessions, "ses-older-step") {
 							t.Errorf("#%d's row under %s is credited to %q with the sessions %v; want %s and commit 20's session from the one read",
 								r.h.number, otherSpelling, other.issue, other.sessions, r.issues.own)
@@ -1439,5 +1439,56 @@ func TestAMergeClaimCommitsOnlyWithItsDeliveryRow(t *testing.T) {
 	}
 	if n := claims(); n != 1 {
 		t.Errorf("the merge's pull_request effect is claimed %d times, want once, with the row", n)
+	}
+}
+
+// TestARefreshThatFailsAfterItsWholeReadLeavesThePassNothingToRead: in one reconcile pass the head
+// refresh of #N, whose head row is unread, reads its whole history and then cannot resolve the
+// issues it names, so its write fails. The backfill of #N's stale delivery row in the same pass
+// asks GitHub nothing of it and leaves the row for a later pass: the pass walks the comparison
+// once.
+func TestARefreshThatFailsAfterItsWholeReadLeavesThePassNothingToRead(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 8615, true)
+	seedHistoryHead(t, r, true)
+	storeListedDelivery(t, r, nil)
+	if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+		t.Fatalf("forget #%d's inputs: %v", r.h.number, err)
+	}
+	var pages, pageOnes atomic.Int32
+	r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, page int) bool {
+		switch {
+		case what == "compare" && page == 1:
+			pageOnes.Add(1)
+		case what == "compare" && page == 2 && pages.Add(1) == 1:
+			if _, err := r.pool.Exec(r.ctx, `alter table issues rename to issues_away`); err != nil {
+				t.Errorf("take the issues away: %v", err)
+			}
+		}
+		return false
+	}
+	ctx := withHistoryReads(r.ctx)
+	reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
+	reconcile.clock = noPageWaits{}
+	if err := reconcile.reconcilePullRequestHeads(ctx, time.Now()); err != nil {
+		t.Fatalf("refresh the stale heads: %v", err)
+	}
+	if _, err := r.pool.Exec(r.ctx, `alter table issues_away rename to issues`); err != nil {
+		t.Fatalf("give the issues back: %v", err)
+	}
+	before := r.calls.counts()
+	if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
+		t.Fatalf("read the attribution inputs: %v", err)
+	}
+	if got := r.calls.counts(); got != before || pageOnes.Load() != 1 {
+		t.Errorf("the backfill made calls up to %s, from %+v, and the pass walked the comparison %d times; want no call and one walk",
+			r.calls, before, pageOnes.Load())
+	}
+	unread, err := ListUnreadAttributionPullRequests(r.ctx, r.pool, attributionBackfillRows)
+	if err != nil {
+		t.Fatalf("list the unread rows: %v", err)
+	}
+	if !slices.ContainsFunc(unread, func(pr DeliveryPullRequest) bool { return pr.Number == r.h.number }) {
+		t.Errorf("the next pass lists %v; want #%d, which this pass left for it", unread, r.h.number)
 	}
 }
