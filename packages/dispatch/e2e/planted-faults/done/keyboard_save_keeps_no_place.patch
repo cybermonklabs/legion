@@ -1,5 +1,5 @@
 A Change answer pressed by key (Enter, `r`: a click with no pointer) keeps no place in Done. It
-fails done.e2e.ts "done items at 1440x900", "done items at 1280x900, the reading column's width",
+fails done.e2e.ts "done items at 1440x900", "done items at 1024x900, the reading column's width",
 "done items at 768x1024" and "done items at 390x844 @phone @phone-only", each at "the
 approve-token answer: after a save the list keeps its place, its scroll position and its row
 order".
