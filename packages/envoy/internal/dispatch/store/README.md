@@ -709,6 +709,8 @@ Nothing measures the load of the fill there, and apart from the fill's own check
 
 `first_started_at` and `size_at_first_start` (bytes) are for the program that watches alone: the server neither reads nor writes them.
 So is `graph_tuples_paused_at`, when the fill first stood paused with `graph_tuples` begun: the program sets it once and never empties or moves it, so that it pauses before that table no second time after somebody let the table go on.
+`go_on` records the last resume number consumed by the watcher, so a replacement cannot reuse an earlier request to lift a later pause.
+The server neither reads nor changes it.
 A full member who sees every project reads and writes a row without keys as before, so a paused fill hides nothing while every project is public.
 `store.KeyFillsDone` answers false while `paused` is true, even where every table has its `done_at`; it does not look at `watched_until`, because the watch ends with the fill.
 It says that the walks have ended, not that every row has its keys: a row that names a source which nothing knows yet stays without keys, and `key_fills.unsourced` counts it. The checks of the stored keys that a later release adds are the proof, once they are validated.

@@ -111,6 +111,9 @@ func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *tes
 	for _, version := range []string{"v1", "v2"} {
 		for _, keyed := range []bool{false, true} {
 			name := version + map[bool]string{false: "/unkeyed", true: "/keyed"}[keyed]
+			if version == "v1" && keyed {
+				name = version + "/with-key-header"
+			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				ctx := testwait.Context(t)
@@ -211,21 +214,29 @@ func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *tes
 					t.Fatalf("delete answered %+v, want the withdrawn message and its author's mark", deleted)
 				}
 				if keyed {
-					if answer.Header().Get(contracts.IdempotencyKeyHeader) != key || replayed(answer) {
-						t.Fatalf("first keyed delete headers: %v", answer.Header())
-					}
-					replay := send()
-					if replay.Code != http.StatusOK || !replayed(replay) {
-						t.Fatalf("keyed delete replay: %d %s, headers=%v", replay.Code, replay.Body.String(), replay.Header())
-					}
+					repeated := send()
 					if version == "v1" {
-						if code, _ := refusalOf(t, replay); code != contracts.IdempotencyAnswerNotKept {
-							t.Fatalf("v1 delete replay code=%q, want its ordinary %s", code, contracts.IdempotencyAnswerNotKept)
+						for _, response := range []*httptest.ResponseRecorder{answer, repeated} {
+							if response.Header().Get(contracts.IdempotencyKeyHeader) != "" || response.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
+								t.Fatalf("v1 DELETE must ignore the key header: status=%d headers=%v", response.Code, response.Header())
+							}
+						}
+						if code, _ := refusalOf(t, repeated); repeated.Code != http.StatusConflict || code != "POST_DELETED" {
+							t.Fatalf("v1 DELETE repeated with the same key header: %d %s, want 409 POST_DELETED", repeated.Code, repeated.Body.String())
+						}
+						if got := countRows(t, database, `select count(*) from request_keys where login = 'alice' and idempotency_key = $1`, key); got != 0 {
+							t.Fatalf("v1 DELETE left %d request keys, want none", got)
 						}
 					} else {
-						repeated := decodeBody[model.Message](t, replay)
-						if repeated.ID != messageID || repeated.Body != "" || repeated.DeletedAt == nil || !repeated.DeletedAt.Equal(*deleted.DeletedAt) {
-							t.Fatalf("keyed replay answered %+v, want the same deletion as %+v", repeated, deleted)
+						if answer.Header().Get(contracts.IdempotencyKeyHeader) != key || replayed(answer) {
+							t.Fatalf("first keyed delete headers: %v", answer.Header())
+						}
+						if repeated.Code != http.StatusOK || !replayed(repeated) || repeated.Header().Get(contracts.IdempotencyKeyHeader) != key {
+							t.Fatalf("keyed delete replay: %d %s, headers=%v", repeated.Code, repeated.Body.String(), repeated.Header())
+						}
+						replayedMessage := decodeBody[model.Message](t, repeated)
+						if replayedMessage.ID != messageID || replayedMessage.Body != "" || replayedMessage.DeletedAt == nil || !replayedMessage.DeletedAt.Equal(*deleted.DeletedAt) {
+							t.Fatalf("keyed replay answered %+v, want the same deletion as %+v", replayedMessage, deleted)
 						}
 					}
 				}

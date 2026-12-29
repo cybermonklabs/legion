@@ -50,13 +50,18 @@ func TestANewDatabaseHoldsOnlyRowsThatLeaveTheKeyFillRunning(t *testing.T) {
 	database := openTestStore(t)
 	var held, watched bool
 	var nodes int
+	var goOn int
 	if err := database.Pool.QueryRow(t.Context(), `select exists (select from projects) or exists (select from issues)
 		or exists (select from events) or exists (select from agent_sessions), (select count(*) from graph_nodes),
-		(select num_nonnulls(watched_until, first_started_at, size_at_first_start, graph_tuples_paused_at) <> 0 from key_fill_control)`).Scan(&held, &nodes, &watched); err != nil {
+		(select num_nonnulls(watched_until, first_started_at, size_at_first_start, graph_tuples_paused_at) <> 0 from key_fill_control),
+		(select go_on from key_fill_control)`).Scan(&held, &nodes, &watched, &goOn); err != nil {
 		t.Fatal(err)
 	}
 	if held || nodes == 0 || watched {
 		t.Errorf("a new database holds a row of projects, issues, events or agent_sessions: %t, %d rows of graph_nodes, and a watch of the key fill: %t; want none, the migrations' own and none", held, nodes, watched)
+	}
+	if goOn != 0 {
+		t.Errorf("a new database has consumed resume number %d, want 0", goOn)
 	}
 	requireKeyFillPaused(t, database, "on a new database", false)
 }
@@ -67,11 +72,15 @@ func TestAnotherMigrateKeepsWhatTheOperatorChose(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			database := openTestStore(t)
 			plant(t, database, "projects", map[string]any{"key": "ALPHA"})
-			changeRow(t, database, `update key_fill_control set paused = $1`, paused)
+			changeRow(t, database, `update key_fill_control set paused = $1, go_on = 7`, paused)
 			if err := database.Migrate(t.Context()); err != nil {
 				t.Fatalf("migrate again: %v", err)
 			}
 			requireKeyFillPaused(t, database, "after another migrate run", paused)
+			var goOn int
+			if err := database.Pool.QueryRow(t.Context(), `select go_on from key_fill_control`).Scan(&goOn); err != nil || goOn != 7 {
+				t.Errorf("after another migrate run, consumed resume number = %d (%v), want 7", goOn, err)
+			}
 		})
 	}
 }
@@ -192,6 +201,7 @@ func TestTheKeyFillHasOnePause(t *testing.T) {
 		{`insert into key_fill_control (paused) values (true)`, "23505"},
 		{`insert into key_fill_control (singleton, paused) values (false, true)`, "23514"},
 		{`update key_fill_control set paused = null`, "23502"},
+		{`update key_fill_control set go_on = null`, "23502"},
 	} {
 		if _, err := database.Pool.Exec(t.Context(), row.statement); !ReadSQLState(err).Is(row.state) {
 			t.Errorf("%s: %v, want SQLSTATE %s", row.statement, err, row.state)

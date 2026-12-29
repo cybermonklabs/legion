@@ -24,6 +24,8 @@
 -- the first start. So is graph_tuples_paused_at: when the fill first stood paused with graph_tuples
 -- begun. The program sets it once and never empties or moves it, so that it pauses before that table
 -- no second time after somebody let the table go on.
+-- go_on is the last resume number that the watcher consumed, so replacing the watcher cannot
+-- reuse an earlier request to lift a later pause. The server neither reads nor changes it.
 --
 -- The row is made here, once, so no restart or later release changes what the operator chose. It
 -- starts paused where projects, issues, events or agent_sessions holds a row, since the fill then has
@@ -44,6 +46,7 @@ create table public.key_fill_control (
   first_started_at timestamptz,
   size_at_first_start bigint,
   graph_tuples_paused_at timestamptz,
+  go_on integer not null default 0,
   stopped_because text,
   last_repair text,
   waits_for text,
@@ -62,7 +65,7 @@ do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (singleton, paused, duty, wal_bytes_per_second, watched_until, first_started_at, size_at_first_start,
-        graph_tuples_paused_at, stopped_because, last_repair, waits_for, rest_until, rest_by)
+        graph_tuples_paused_at, go_on, stopped_because, last_repair, waits_for, rest_until, rest_by)
       on public.key_fill_control to dispatch_reader;
   end if;
 end
