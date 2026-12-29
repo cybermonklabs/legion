@@ -1,0 +1,5 @@
+{
+  "exit": 0,
+  "stderr": "",
+  "stdout": ":::plan_task{#child steps=\"implementer\" issue=\"dispatch://ACME-2\"}\nBuild the parser.\n:::\n\n\nDocument token: sha256:0e109935d0db8350680419f7d1de6c8cadca295457676a038575b781b8026d88\n"
+}

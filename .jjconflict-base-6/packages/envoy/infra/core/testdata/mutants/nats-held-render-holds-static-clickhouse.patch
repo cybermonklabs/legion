@@ -1,0 +1,18 @@
+# nats-held-render-holds-static-clickhouse: the held render gives a static clickHouse user natsgrant.HeldAPI of its rules, so the reader loses the pull and acknowledgements the auth service still gives its callout credential.
+# package: ./infra/core/
+# must fail: TestTheHeldRenderReplacesOnlyWritersWithNoStopPath/clickhouse
+--- a/packages/envoy/infra/core/permissions.go
++++ b/packages/envoy/infra/core/permissions.go
+@@ -137,6 +137,11 @@
+ 			Subscribe: u.Subscribe.Allow, SubscribeDeny: u.Subscribe.Deny,
+ 		})), true
+-	case KindListener, KindListenerHost, KindHost, KindDispatch, KindClickHouse:
++	case KindClickHouse:
++		return rules(natsgrant.HeldAPI(natsgrant.Permissions{
++			Publish: u.Publish.Allow, PublishDeny: u.Publish.Deny,
++			Subscribe: u.Subscribe.Allow, SubscribeDeny: u.Subscribe.Deny,
++		})), true
++	case KindListener, KindListenerHost, KindHost, KindDispatch:
+ 		return kept, true
+ 	}
+ 	return Permissions{}, false

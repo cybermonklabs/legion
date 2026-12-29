@@ -1,0 +1,31 @@
+{
+  "properties": {
+    "components_without_work": {
+      "type": "integer"
+    },
+    "issues_done": {
+      "type": "integer"
+    },
+    "issues_total": {
+      "type": "integer"
+    },
+    "not_architectural": {
+      "type": "integer"
+    },
+    "retired_links": {
+      "type": "integer"
+    },
+    "unassigned": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "issues_done",
+    "issues_total",
+    "unassigned",
+    "not_architectural",
+    "components_without_work",
+    "retired_links"
+  ],
+  "type": "object"
+}

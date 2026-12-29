@@ -1,0 +1,14 @@
+# nats-verify-disjoint-deny-by-overlap: disjoint-pair takes a deny that overlaps the pair's intersection, in place of one that covers it.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/disjoint-deny-overlap-only
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -843,7 +843,7 @@
+ 		if !ok {
+ 			continue
+ 		}
+-		if !slices.ContainsFunc(d.ClientDeny, func(deny string) bool { return subjectUnder(meet, deny) }) {
++		if !slices.ContainsFunc(d.ClientDeny, func(deny string) bool { return natsgrant.SubjectsOverlap(meet, deny) }) {
+ 			j.refuse(RuleDisjointPair, d.Account, d.Second, "its deny %v does not cover %s, which both imports match", d.ClientDeny, meet)
+ 		}
+ 		for _, o := range j.placed(d.Account) {

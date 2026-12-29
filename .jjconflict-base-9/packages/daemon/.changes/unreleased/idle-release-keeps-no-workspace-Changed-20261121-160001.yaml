@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The release of a pod no claim owns, and the close of a departed child's pod with no live claim,
+  keep a pod whose workspace holds unpushed work or cannot be read. The close of a departed child's
+  pod with a live role reads the workspace through that role first and declines the same way.
+  A decline stays until a role of the issue starts a turn or a process again, or the runtime holds
+  another pod for the issue; a failed read is asked again after an hour. A read after such a turn
+  that finds the same work keeps the decline and sends no second message, a role that takes over is
+  told once, a failed read keeps the work the earlier read found, and a clean read deletes the
+  decline. The read counts work against every remote branch and tag, and the daemon takes an
+  answer only where its commit IDs are 40 hexadecimal digits. A turn after a left pod's check was
+  queued holds the close; a turn after the check holds the role stop and leaves the Sandbox
+  suspension without acting. A decline is stamped with the moment its read began.
+time: 2026-11-21T16:00:01Z
+custom:
+  Issue: idle-release-keeps-no-workspace

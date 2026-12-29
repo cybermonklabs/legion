@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `legion` tool's `register_plan` text tells the owner to keep a task with implementation work in later versions of the plan. Legion refuses to remove that work without a recorded disposition, which this release cannot take. Neither `register_plan` nor `stop_task` tells the owner to stop a task to remove its work.
+time: 2026-12-18T02:00:19Z
+custom:
+    Issue: plan-drop-refusal

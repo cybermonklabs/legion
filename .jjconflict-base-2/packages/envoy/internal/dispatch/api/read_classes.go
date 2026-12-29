@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
 )
 
 type ReadWrites int
@@ -60,10 +60,10 @@ type Read struct {
 
 const docsCompactionNote = "Writes nothing itself. A cold read of a document whose stored history holds more than one doc_updates row queues the document on the document service's compaction queue (noteStoredUpdates), and the queue's worker compacts it later on its own context: it updates and deletes doc_updates and deletes doc_compaction_owed, as the hourly sweep does for every due document, whoever reads it. A compaction changes nothing a reader reads."
 
-func AsOfDescription(read Read, absent []asof.AbsentField) string {
+func AsOfDescription(read Read, fields []absent.Field) string {
 	switch read.AsOf {
 	case AsOfAnswers:
-		return " " + strings.Join([]string{read.AtACut, asOfAnswersDescription, asOfAbsentDescription(absent), asOfCutErrorDescription}, " ")
+		return " " + strings.Join([]string{read.AtACut, asOfAnswersDescription, asOfAbsentDescription(fields), asOfCutErrorDescription}, " ")
 	case AsOfCaller:
 		return " " + asOfCallerDescription
 	case AsOfNoHistory:
@@ -85,12 +85,12 @@ const asOfCutErrorDescription = "Dispatch dates each write by the start of its t
 	"In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. " +
 	"Production's event log held an event 249 s older than an event with a lower id."
 
-func asOfAbsentDescription(absent []asof.AbsentField) string {
-	if len(absent) == 0 {
+func asOfAbsentDescription(fields []absent.Field) string {
+	if len(fields) == 0 {
 		return "At a cut the answer leaves out no member."
 	}
-	pointers := make([]string, len(absent))
-	for index, field := range absent {
+	pointers := make([]string, len(fields))
+	for index, field := range fields {
 		pointers[index] = field.Pointer
 	}
 	return "At a cut the answer can leave out these members, because the records at the cut do not give them: " +

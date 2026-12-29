@@ -1,0 +1,18 @@
+# nats-walk-raw-destination: the verifier's walk compares an import's raw MapTo destination in place of its normalized pattern, and the render, which runs it, passes those mappings too.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/map-dollar-placeholder
+# must fail: TestTheVerifierRefuses/map-wildcard-function
+# package: ./infra/core/
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/map-dollar-placeholder
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/map-wildcard-function
+--- a/packages/envoy/natslayout/verify/verify.go
++++ b/packages/envoy/natslayout/verify/verify.go
+@@ -419,7 +419,7 @@
+ 			return "", fmt.Errorf("the mapping of %s onto %s: nats-server reads %s in one way in the import's subject and in another as a message arrives", i.Subject, to, token)
+ 		}
+ 	}
+-	return strings.Join(tokens, "."), nil
++	return to, nil
+ }
+ 
+ func transformTokenize(subject string) string {

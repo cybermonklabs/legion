@@ -1,0 +1,14 @@
+{
+  "runner": "playwright",
+  "target": "//packages/dispatch:e2e_full_shard_12",
+  "tests": [
+    {
+      "id": "e2e/issue-page-m.e2e.ts › /activity read cold opens Details with the history's heading at the top of its view › chromium › ",
+      "assertion": "/activity left the history's heading below the top of Details' view"
+    },
+    {
+      "id": "e2e/issue-page-m.e2e.ts › t v from a load with Details shut opens Details with the history's heading at the top of its view › chromium › ",
+      "assertion": "t v left the history's heading below the top of Details' view"
+    }
+  ]
+}

@@ -1,0 +1,150 @@
+package duty_test
+
+import (
+	"context"
+	"log/slog"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func startLeasedLoop(t *testing.T, fake *clocktest.Fake, logger *slog.Logger, leases duty.Leases, name string, interval time.Duration, pass func(context.Context)) {
+	t.Helper()
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		duty.RunLeasedOn(ctx, fake, logger, leases, name, interval, duty.TickAfterInterval, pass)
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the leased loop to return after cancellation", done)
+	})
+}
+
+func startLoggedLeasedLoop(t *testing.T, fake *clocktest.Fake, leases duty.Leases, name string, interval time.Duration, pass func(context.Context)) *logtest.Buffer {
+	t.Helper()
+	logs := &logtest.Buffer{}
+	logger := slog.New(slog.NewTextHandler(logs, nil))
+	startLeasedLoop(t, fake, logger, leases, name, interval, pass)
+	return logs
+}
+
+type leasedTick struct {
+	due, period time.Time
+	ran         bool
+}
+
+var leasedTickLine = regexp.MustCompile(`msg="dispatch duty: leased pass (ran|skipped)" lease=\S+ due=(\S+) period=(\S+)`)
+
+func nextLeasedTick(t *testing.T, logs *logtest.Buffer, name, what string) leasedTick {
+	t.Helper()
+	line := testwait.Next(t, "the Exclusive log line for "+what, logs.Stream(), func(line string) bool {
+		return strings.Contains(line, " lease="+name+" ") || strings.HasSuffix(line, " lease="+name)
+	})
+	fields := leasedTickLine.FindStringSubmatch(line)
+	if fields == nil {
+		t.Fatalf("%s logged %q, want a tick that read its period", what, line)
+	}
+	due, err := time.Parse(time.RFC3339Nano, fields[2])
+	if err != nil {
+		t.Fatalf("the due of %q: %v", line, err)
+	}
+	period, err := time.Parse(time.RFC3339Nano, fields[3])
+	if err != nil {
+		t.Fatalf("the period of %q: %v", line, err)
+	}
+	return leasedTick{due: due, period: period, ran: fields[1] == "ran"}
+}
+
+type lateLeases struct {
+	duty.Leases
+	entered chan<- struct{}
+	release <-chan struct{}
+}
+
+func (l lateLeases) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
+	select {
+	case <-l.release:
+	default:
+		close(l.entered)
+		select {
+		case <-l.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return l.Leases.Acquire(ctx)
+}
+
+func TestRunLeasedHandsExclusiveTheMomentEachTickFired(t *testing.T) {
+	t.Parallel()
+	const name, interval = "fired-moment-loop", time.Minute
+	start := tickDue.Add(50 * time.Second)
+	at := func(tick int) time.Time { return start.Add(time.Duration(tick) * interval) }
+	fake := clocktest.New(start)
+	database := storetest.Open(t)
+	fire := func(what string, moment time.Time, loops int) {
+		t.Helper()
+		armed := fake.AwaitArmed(t, what, loops)
+		for _, deadline := range armed {
+			if !deadline.Equal(moment) {
+				t.Fatalf("%s: armed at %s, want %s", what, deadline, moment)
+			}
+		}
+		fake.Set(moment)
+	}
+	requireTick := func(logs *logtest.Buffer, what string, fired time.Time, ran bool) {
+		t.Helper()
+		got := nextLeasedTick(t, logs, name, what)
+		period := duty.PeriodBoundary(fired, interval)
+		if !got.due.Equal(fired) || !got.period.Equal(period) || got.ran != ran {
+			t.Fatalf("%s: handed Exclusive %s, took the period at %s and ran %t; want %s, the moment it fired, the period at %s, and ran %t",
+				what, got.due.UTC().Format(time.TimeOnly), got.period.UTC().Format(time.TimeOnly), got.ran,
+				fired.Format(time.TimeOnly), period.Format(time.TimeOnly), ran)
+		}
+	}
+
+	firstTickSet := make(chan struct{})
+	overran := false
+	first := startLoggedLeasedLoop(t, fake, leasesOf(t, database), name, interval, func(ctx context.Context) {
+		if !overran {
+			overran = true
+			select {
+			case <-firstTickSet:
+				fake.Advance(2*interval + 15*time.Second)
+			case <-ctx.Done():
+			}
+		}
+	})
+	fire("the first process's first tick", at(1), 1)
+	close(firstTickSet)
+	requireTick(first, "the first process's first tick", at(1), true)
+	requireTick(first, "the retained overrun tick, taken at 12:04:05", at(2), true)
+	fire("the first process's tick after the overrun", at(4), 1)
+	requireTick(first, "the first process's tick after the overrun", at(4), true)
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	secondLeases := leasesOf(t, storetest.SecondProcess(t, database))
+	second := startLoggedLeasedLoop(t, fake, lateLeases{Leases: secondLeases, entered: entered, release: release}, name, interval, func(context.Context) {})
+	fire("both processes' ticks on the shared grid", at(5), 2)
+	testwait.Receive(t, "the second process to take its tick and wait before acquiring the lease", entered)
+	requireTick(first, "the first process's tick with the second process held", at(5), true)
+	fire("the first process's next tick, with the second process still held", at(6), 1)
+	requireTick(first, "the first process's next tick", at(6), true)
+	fake.AwaitArmedAt(t, "the first process's next tick, after it gives back the lease", at(7))
+	fake.Set(at(6).Add(15 * time.Second))
+	close(release)
+	requireTick(second, "the second process's held tick", at(5), false)
+	requireTick(second, "the second process's overrun tick, taken at 12:07:05", at(6), false)
+	fake.AwaitArmedCountAt(t, "both processes' next ticks after both leases are returned", at(7), 2)
+}

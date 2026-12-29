@@ -1,0 +1,32 @@
+{
+  "properties": {
+    "issues": {
+      "items": {
+        "$ref": "#/components/schemas/IssueSummary"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "next_after": {
+      "type": "string"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "issues",
+    "total",
+    "limit",
+    "offset"
+  ],
+  "type": "object"
+}

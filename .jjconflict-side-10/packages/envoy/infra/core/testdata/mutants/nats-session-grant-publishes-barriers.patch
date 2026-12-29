@@ -1,0 +1,16 @@
+# nats-session-grant-publishes-barriers: the grant of one session (natsgrant.Session) also publishes both stream barriers, which the held operator alone publishes.
+# package: ./infra/core/
+# must fail: TestNoBuiltOrRenderedGrantStoresABarrier/session-grant
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -632,7 +632,9 @@
+ 	if !SessionToken(sessionID) {
+ 		return Permissions{}, fmt.Errorf("session id %q is not one subject token", sessionID)
+ 	}
+-	return session(sessionID, bus.SessionReplies(sessionID)), nil
++	p := session(sessionID, bus.SessionReplies(sessionID))
++	p.Publish = append(p.Publish, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier)
++	return p, nil
+ }
+ 
+ func SessionToken(id string) bool {

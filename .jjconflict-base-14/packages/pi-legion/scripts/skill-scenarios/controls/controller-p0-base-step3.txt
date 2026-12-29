@@ -1,0 +1,2 @@
+# Replace only step 3 of the controller's weekly-plan reconciliation.
+replace skills/legion-controller/references/backlog-stewardship.md controls/replaces/controller-p0-step3-6622.md controls/replaces/controller-p0-step3-base.md

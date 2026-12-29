@@ -1,0 +1,23 @@
+diff --git a/packages/dispatch/web/src/features/issue-page/history-model.ts b/packages/dispatch/web/src/features/issue-page/history-model.ts
+--- a/packages/dispatch/web/src/features/issue-page/history-model.ts
++++ b/packages/dispatch/web/src/features/issue-page/history-model.ts
+@@ -271,7 +271,19 @@
+     ...runsOf(input, recorded)
+   );
+ 
++  const incomingOrder = new Map(
++    (input.runs?.tasks ?? [])
++      .flatMap(({ steps }) => steps ?? [])
++      .map((record, index) => [record.id, index])
++  );
++  const incomingRuns = entries
++    .filter((entry) => entry.kind === "run")
++    .sort((a, b) => (incomingOrder.get(a.row.id) ?? 0) - (incomingOrder.get(b.row.id) ?? 0));
+   entries.sort((one, other) => comparePlaces(other, one));
++  let incomingIndex = 0;
++  for (const [index, entry] of entries.entries()) {
++    if (entry.kind === "run") entries[index] = incomingRuns[incomingIndex++] ?? entry;
++  }
+   const isNew = (entry: Dated): boolean | undefined => {
+     if (entry.kind !== "thread" && entry.seq > 0) return entry.seq > input.lastReadSeq;
+     if (input.unreadFrom === undefined) return undefined;

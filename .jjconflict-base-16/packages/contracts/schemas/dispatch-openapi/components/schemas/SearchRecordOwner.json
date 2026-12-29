@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "issue_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "project": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "issue_key"
+  ],
+  "type": "object"
+}

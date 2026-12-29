@@ -1,0 +1,404 @@
+package admit
+
+import (
+	"context"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+const seededEntry = 3
+
+func seededEntryTask(issue string) string { return "Carry the work of " + issue + " on." }
+
+func putWorkerClaim(t *testing.T, pool *pgxpool.Pool, root, key string, role claim.Role, generation uint64,
+	state supervise.ClaimState,
+) claim.Token {
+	t.Helper()
+	return putWorkerClaimForProject(t, pool, testProject, root, key, role, generation, state)
+}
+
+func putWorkerClaimForProject(t *testing.T, pool *pgxpool.Pool, dispatchProject, root, key string, role claim.Role,
+	generation uint64, state supervise.ClaimState,
+) claim.Token {
+	t.Helper()
+	project, err := claim.ProjectToken(dispatchProject)
+	if err != nil {
+		t.Fatalf("project token of %s: %v", dispatchProject, err)
+	}
+	token, err := claim.NewToken(project, key, role)
+	if err != nil {
+		t.Fatalf("claim token of the %s of %s: %v", role, key, err)
+	}
+	putWorkerClaimAs(t, pool, project, root, key, token, role, generation, state)
+	return token
+}
+
+func putWorkerClaimAs(t *testing.T, pool *pgxpool.Pool, project, root, key string, token claim.Token, role claim.Role, generation uint64,
+	state supervise.ClaimState,
+) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		serving_generation, last_start_row, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, $3, $4, $5, $6, 'ses_worker', '/sessions/ses_worker.jsonl', $7, $6, 0, 0, 0, 0, 0)`,
+		string(token), project, root, key, string(role), int64(generation), string(state)); err != nil {
+		t.Fatalf("record the %s %s claim %s of %s: %v", state, role, token, key, err)
+	}
+}
+
+func putWorkerTask(t *testing.T, pool *pgxpool.Pool, token claim.Token, generation uint64, stands phase.Phase, confirmed bool) {
+	t.Helper()
+	var at *time.Time
+	if confirmed {
+		at = &fixedNow
+	}
+	if _, err := pool.Exec(context.Background(), `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase, confirmed_at)
+		values ($1, 'outbox:11', 'Carry on.', $2, $3, $4, $5)`,
+		string(token), fixedNow, int64(generation), string(stands), at); err != nil {
+		t.Fatalf("record the task the claim %s holds: %v", token, err)
+	}
+}
+
+func markGivenEntry(t *testing.T, pool *pgxpool.Pool, token claim.Token, entry int64) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `update claims set given_entry = $2 where token = $1`,
+		string(token), entry); err != nil {
+		t.Fatalf("record the entry %d the claim %s was given: %v", entry, token, err)
+	}
+}
+
+func taskedStartEntries(t *testing.T, pool *pgxpool.Pool, issue string) []int64 {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select coalesce((payload->>'entry')::bigint, 0) from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'task', '') <> ''
+		order by id`, issue)
+	if err != nil {
+		t.Fatalf("list the entries the starts of %s are of: %v", issue, err)
+	}
+	defer rows.Close()
+	var named []int64
+	for rows.Next() {
+		var entry int64
+		if err := rows.Scan(&entry); err != nil {
+			t.Fatalf("read an entry a start of %s is of: %v", issue, err)
+		}
+		named = append(named, entry)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("list the entries the starts of %s are of: %v", issue, err)
+	}
+	return named
+}
+
+func owedStarts(t *testing.T, pool *pgxpool.Pool, issue string) []midPhaseStart {
+	t.Helper()
+	var owed []midPhaseStart
+	for _, start := range startsOf(t, pool, issue) {
+		if start.needsSlot {
+			owed = append(owed, start)
+		}
+	}
+	return owed
+}
+
+func seedTreeAndMember(t *testing.T, pool *pgxpool.Pool, root, key string, stands phase.Phase, generation uint64, lingers bool) {
+	t.Helper()
+	seedTreeAndMemberForProject(t, pool, testProject, root, key, stands, generation, lingers)
+}
+
+func seedTreeAndMemberForProject(t *testing.T, pool *pgxpool.Pool, project, root, key string, stands phase.Phase,
+	generation uint64, lingers bool,
+) {
+	t.Helper()
+	tree := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: project, Title: "the root of " + key, Tree: root, Phase: phase.Accepting,
+		Generation: generation, Status: "needs_review", DispatchStatus: "needs_review", Rank: root,
+		HandedOver: true, LastDispatchSeq: 1}
+	if lingers {
+		until := fixedNow.Add(time.Hour)
+		tree.Phase, tree.Status, tree.DispatchStatus, tree.LingerUntil = phase.Done, "in_progress", "in_progress", &until
+	}
+	putIssue(t, pool, tree)
+	seedLifecycleForProject(t, pool, project, root)
+	parent := root
+	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: project, Title: "the member " + key, Tree: root, Parent: &parent, Phase: stands,
+		Generation: generation, Status: "in_progress", DispatchStatus: "in_progress", Rank: key, LastDispatchSeq: 2})
+}
+
+type slotRepairRow struct {
+	name           string
+	root, key      string
+	stands         phase.Phase
+	generation     uint64
+	lingers        bool
+	state          supervise.ClaimState
+	taskGeneration uint64
+	confirmed      bool
+	given          int64
+	queuedStart    bool
+	repaired       bool
+	slotGivenBack  bool
+	why            string
+}
+
+func seedSlotRepairRow(t *testing.T, pool *pgxpool.Pool, row slotRepairRow) {
+	t.Helper()
+	seedTreeAndMember(t, pool, row.root, row.key, row.stands, row.generation, row.lingers)
+	takeSlot(t, pool, row.key)
+	role := recordtest.LineRole(row.stands)
+	token := putWorkerClaim(t, pool, row.root, row.key, role, row.generation, row.state)
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: row.key, Role: role, Claim: token}, seededEntry, seededEntryTask(row.key), fixedNow)
+	if row.given != 0 {
+		markGivenEntry(t, pool, token, row.given)
+	}
+	if row.taskGeneration != 0 {
+		putWorkerTask(t, pool, token, row.taskGeneration, row.stands, row.confirmed)
+	}
+	if row.queuedStart {
+		inTx(t, pool, func(tx pgx.Tx) {
+			if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), row.key, record.SuperviseRequest{
+				Op: "start", Tree: row.root, Role: role, Generation: row.generation, Phase: row.stands,
+				Task: "Carry on.", Entry: seededEntry}, fixedNow); err != nil {
+				t.Fatalf("queue the start %s already has: %v", row.key, err)
+			}
+		})
+	}
+}
+
+type owedRepairRow struct {
+	name      string
+	root, key string
+	stands    phase.Phase
+	state     supervise.ClaimState
+	holdsTask bool
+	kept      bool
+	why       string
+}
+
+func seedOwedRepairRow(t *testing.T, pool *pgxpool.Pool, row owedRepairRow) {
+	t.Helper()
+	seedTreeAndMember(t, pool, row.root, row.key, row.stands, 1, false)
+	role := recordtest.LineRole(row.stands)
+	token := putWorkerClaim(t, pool, row.root, row.key, role, 1, row.state)
+	if row.holdsTask {
+		putWorkerTask(t, pool, token, 1, row.stands, false)
+	}
+	request := record.SuperviseRequest{Op: "start", Tree: row.root, Role: role, Generation: 1, Phase: row.stands,
+		Task: "Carry on.", Entry: seededEntry}
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), row.key, request, fixedNow); err != nil {
+			t.Fatalf("owe %s its start through the workflow's own writer: %v", row.key, err)
+		}
+	})
+	if owed := owedStarts(t, pool, row.key); len(owed) != 1 {
+		t.Fatalf("the starts %s owes before the pass = %+v, want the one its fixture wrote: the row's own premise", row.key, owed)
+	}
+}
+
+func capFiller(t *testing.T, pool *pgxpool.Pool, root, key string) {
+	t.Helper()
+	seedTreeAndMember(t, pool, root, key, phase.Testing, 1, false)
+	takeSlot(t, pool, key)
+	putWorkerClaim(t, pool, root, key, claim.RoleTester, 1, supervise.StateWorking)
+}
+
+func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
+	t.Parallel()
+	t.Run("the repair of a slot whose worker has no task", func(t *testing.T) {
+		rows := []slotRepairRow{
+			{name: "a claim whose session the daemon ended", root: "LEGION-510", key: "LEGION-511", stands: phase.Testing,
+				generation: 1, state: supervise.StateQueued,
+				taskGeneration: 1, confirmed: true, repaired: true,
+				why: "the daemon's own end of a worker's session leaves it with no task and nothing else to start it, which is what this repair exists for"},
+			{name: "a failed claim", root: "LEGION-520", key: "LEGION-521", stands: phase.Testing,
+				generation: 1, state: supervise.StateFailed, taskGeneration: 1, confirmed: true, repaired: true,
+				why: "a claim that spent its launch budget runs nothing, so its slot holds a worker with no task"},
+			{name: "a queued claim", root: "LEGION-530", key: "LEGION-531", stands: phase.Testing,
+				generation: 1, state: supervise.StateQueued, taskGeneration: 1, confirmed: true, repaired: true,
+				why: "nothing was ever launched for a queued claim, so its slot holds a worker with no task"},
+			{name: "a claim holding a task of an older generation", root: "LEGION-540", key: "LEGION-541", stands: phase.Testing,
+				generation: 2, state: supervise.StateQueued,
+				taskGeneration: 1, repaired: true,
+				why: "the task the claim holds is of the run before this one, which no claim still works whatever its state (supervise.Delivery.StillWorked)"},
+			{name: "an architect's role", root: "LEGION-560", key: "LEGION-561", stands: phase.Accepting,
+				generation: 1, state: supervise.StateQueued,
+				taskGeneration: 1, confirmed: true, slotGivenBack: true,
+				why: "this row changes the phase alone, to the one an architect works: the repair starts phase workers, and an architect is started by its tree's own admission. Accepting keeps no row, so the release takes the member's row back (record.KeepsSlot) and the repair reaches it on no row at all; the skip of the role is what answers it"},
+			{name: "a slot whose root lingers", root: "LEGION-570", key: "LEGION-571", stands: phase.Testing,
+				generation: 1, lingers: true, state: supervise.StateQueued,
+				taskGeneration: 1, confirmed: true, slotGivenBack: true,
+				why: "this row changes the root's own record alone, to the one a park left: nothing of a tree that has left the workflow is started again until its re-admission. The pass answers before the repair reads the slots — a member of a lingering tree is at work for nothing — so what this row reads is the pass's whole answer rather than the repair's own skip of the root"},
+			{name: "a role with a start already queued", root: "LEGION-580", key: "LEGION-581", stands: phase.Testing,
+				generation: 1, state: supervise.StateQueued,
+				taskGeneration: 1, confirmed: true, queuedStart: true,
+				why: "this row changes the queued rows alone, adding the start the workflow has already written for this very entry: the worker is started by that row when its slot comes, and a second start would give the phase two tasks (workflow.OwedEntry)"},
+		}
+		pool := migratedPool(t)
+		before := make(map[string][]midPhaseStart, len(rows))
+		for _, row := range rows {
+			seedSlotRepairRow(t, pool, row)
+			seeded := startsOf(t, pool, row.key)
+			want := 0
+			if row.queuedStart {
+				want = 1
+			}
+			if len(seeded) != want {
+				t.Fatalf("the start rows of %s before the pass = %+v, want %d: the row's own premise", row.key, seeded, want)
+			}
+			before[row.key] = seeded
+		}
+		tick(t, pool, quiet(t, len(rows)), "tick")
+
+		for _, row := range rows {
+			t.Run(row.name, func(t *testing.T) {
+				if held := holdsSlot(t, pool, row.key); held == row.slotGivenBack {
+					t.Fatalf("after the pass %s holds one of the cap's rows = %t, want %t: an issue holds its row from the moment the daemon starts it while it stands in a phase that keeps one, except while it waits on another issue there; accepting, retro and merging keep none (record.KeepsSlot), and the pass deletes it when the tree it belongs to has left (record.NeedsSlot), which the repair neither does nor undoes: %s",
+						row.key, held, !row.slotGivenBack, row.why)
+				}
+				got := startsOf(t, pool, row.key)
+				if !row.repaired {
+					if !slices.Equal(got, before[row.key]) {
+						t.Fatalf("the start rows of %s after the pass = %+v, want the %+v its fixture left and nothing more: %s",
+							row.key, got, before[row.key], row.why)
+					}
+					return
+				}
+				if len(got) != 1 {
+					t.Fatalf("the start rows of %s after the pass = %+v, want the one row that carries the task (workflow.StartOrOwe): %s",
+						row.key, got, row.why)
+				}
+				tasked := got
+				role := recordtest.LineRole(row.stands)
+				if tasked[0].role != role || !tasked[0].needsSlot {
+					t.Fatalf("the start %s carries a task on after the pass = %+v, want the %s's, held for the issue's own slot: the repair starts the worker of the phase the issue stands in, and its task waits for the slot, as the start of a worker in a phase that keeps one does (record.SlotRule.PhaseKeepsSlot)",
+						row.key, tasked[0], role)
+				}
+				if want := seededEntryTask(row.key); tasked[0].task != want {
+					t.Fatalf("the task the start of %s carries = %q, want the %q its phase entry names: the repair sends the work the record holds for that entry, so the worker is given the task it is owed rather than one composed again",
+						row.key, tasked[0].task, want)
+				}
+				named := taskedStartEntries(t, pool, row.key)
+				onRow, work := entryOf(t, pool, row.key, role)
+				if onRow != seededEntry || work != seededEntryTask(row.key) {
+					t.Fatalf("the entry the %s of %s stands on after the pass is %d naming %q, want the entry %d and work %q it already stood on: the repair raises none, so a completion still in flight is never refused for an entry nothing delivered",
+						role, row.key, onRow, work, seededEntry, seededEntryTask(row.key))
+				}
+				if len(named) != 1 || named[0] != onRow {
+					t.Fatalf("the entries the starts of %s are of = %d, want the one %d its role stands on: %s",
+						row.key, named, onRow, row.why)
+				}
+			})
+		}
+	})
+
+	t.Run("an owed start of a working or queued claim is kept", func(t *testing.T) {
+		rows := []owedRepairRow{
+			{name: "a live claim", root: "LEGION-610", key: "LEGION-611", stands: phase.Implementing,
+				state: supervise.StateWorking, kept: true,
+				why: "a worker that runs keeps the start the transition wrote, which acts the moment its slot comes"},
+			{name: "a claim whose session the daemon ended", root: "LEGION-620", key: "LEGION-621", stands: phase.Implementing,
+				state: supervise.StateQueued, kept: true,
+				why: "the start itself starts the session the claim kept"},
+		}
+		pool := migratedPool(t)
+		capFiller(t, pool, "LEGION-600", "LEGION-601")
+		for _, row := range rows {
+			seedOwedRepairRow(t, pool, row)
+		}
+		tick(t, pool, quiet(t, 1), "tick")
+
+		for _, row := range rows {
+			t.Run(row.name, func(t *testing.T) {
+				assertOwedAfterThePass(t, pool, row)
+			})
+		}
+	})
+}
+
+func assertOwedAfterThePass(t *testing.T, pool *pgxpool.Pool, row owedRepairRow) {
+	t.Helper()
+	owed := owedStarts(t, pool, row.key)
+	line := waitingLine(t, pool, testProject, nil)
+	if row.kept {
+		if len(owed) != 1 {
+			t.Fatalf("the starts %s owes after the pass = %+v, want the one its fixture wrote: %s", row.key, owed, row.why)
+		}
+		if !slices.Contains(line, row.key) {
+			t.Fatalf("the waiting line after the pass = %v, want %s in it: it holds no slot and owes its worker a start: %s", line, row.key, row.why)
+		}
+		return
+	}
+	if len(owed) != 0 {
+		t.Fatalf("the starts %s owes after the pass = %+v, want none: %s", row.key, owed, row.why)
+	}
+	if slices.Contains(line, row.key) {
+		t.Fatalf("the waiting line after the pass = %v, want %s out of it: the repair ended the row that put it there: %s", line, row.key, row.why)
+	}
+}
+
+const retriedTask = "Carry on with the phase. The operator retried this phase's worker."
+
+func theOwedStart(t *testing.T, pool *pgxpool.Pool, key string) record.OwedStart {
+	t.Helper()
+	var found []record.OwedStart
+	inTx(t, pool, func(tx pgx.Tx) {
+		owed, err := record.NewStore().OwedStarts(context.Background(), tx, testProject)
+		if err != nil {
+			t.Fatalf("list the starts %s owes its workers: %v", testProject, err)
+		}
+		for _, start := range owed {
+			if start.Issue == key {
+				found = append(found, start)
+			}
+		}
+	})
+	if len(found) != 1 {
+		t.Fatalf("the starts %s owes = %+v, want the one its fixture wrote", key, found)
+	}
+	return found[0]
+}
+
+func TestARetryWrittenBeforeAPassKeepsTheStartItWrote(t *testing.T) {
+	t.Parallel()
+	row := owedRepairRow{root: "LEGION-810", key: "LEGION-811", stands: phase.Implementing,
+		state: supervise.StateQueued, kept: true,
+		why: "the retry wrote this row through the row the issue already owed, so it is the workflow's own next start of this worker"}
+	pool := migratedPool(t)
+	capFiller(t, pool, "LEGION-800", "LEGION-801")
+	seedOwedRepairRow(t, pool, row)
+	owedBefore := theOwedStart(t, pool, row.key)
+
+	retry := record.SuperviseRequest{Op: "start", Tree: row.root, Role: recordtest.LineRole(row.stands),
+		Generation: 1, Phase: row.stands, Task: retriedTask, Entry: seededEntry}
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), row.key, retry, fixedNow); err != nil {
+			t.Fatalf("write the operator's retry of %s through the workflow's own writer: %v", row.key, err)
+		}
+	})
+	rewritten := theOwedStart(t, pool, row.key)
+	if !rewritten.CreatedAt.Equal(owedBefore.CreatedAt) {
+		t.Fatalf("after the retry %s owes a row created at %s, want the %s the row it already owed was created at: the replacement keeps the issue its place in the waiting line",
+			row.key, rewritten.CreatedAt, owedBefore.CreatedAt)
+	}
+	if owed := owedStarts(t, pool, row.key); len(owed) != 1 || owed[0].task != retriedTask {
+		t.Fatalf("the starts %s owes after the retry = %+v, want the one row carrying the retry's task: the retry replaces the payload of the row the issue owes", row.key, owed)
+	}
+
+	tick(t, pool, quiet(t, 1), "tick")
+
+	assertOwedAfterThePass(t, pool, row)
+	if owed := owedStarts(t, pool, row.key); len(owed) != 1 || owed[0].task != retriedTask {
+		t.Fatalf("the starts %s owes after the pass = %+v, want the retry's own row, task and all: %s", row.key, owed, row.why)
+	}
+}

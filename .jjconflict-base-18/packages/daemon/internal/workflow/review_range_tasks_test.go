@@ -1,0 +1,267 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
+)
+
+type rangeRecords struct {
+	taskRecords
+	issue record.Issue
+	plan  *record.StoredPlan
+	rows  []record.PhaseRow
+}
+
+func (s *rangeRecords) Issue(context.Context, pgx.Tx, string) (*record.Issue, error) {
+	issue := s.issue
+	return &issue, nil
+}
+
+func (s *rangeRecords) Plan(context.Context, pgx.Tx, string, uint64) (*record.StoredPlan, error) {
+	return s.plan, nil
+}
+
+func (s *rangeRecords) Phases(context.Context, pgx.Tx, string) ([]record.PhaseRow, error) {
+	return slices.Clone(s.rows), nil
+}
+
+func (s *rangeRecords) PutPhase(_ context.Context, _ pgx.Tx, row record.PhaseRow) error {
+	at := slices.IndexFunc(s.rows, func(kept record.PhaseRow) bool {
+		return kept.Issue == row.Issue && kept.Role == row.Role && kept.StepTask == row.StepTask && kept.StepPlace == row.StepPlace
+	})
+	if at < 0 {
+		s.rows = append(s.rows, row)
+		return nil
+	}
+	s.rows[at] = row
+	return nil
+}
+
+func (s *rangeRecords) ClaimSession(context.Context, pgx.Tx, claim.Token) (string, plan.AgentID, error) {
+	return "", "", nil
+}
+
+func (s *rangeRecords) BaselineAgentTold(context.Context, pgx.Tx, string, record.ToldAgent, string, time.Time) error {
+	return nil
+}
+
+func (s *rangeRecords) AssignmentsFor(context.Context, pgx.Tx, []string) (map[string][]record.Assignment, error) {
+	return nil, nil
+}
+
+func (s *rangeRecords) Enqueue(context.Context, pgx.Tx, record.OutboxRow) error {
+	return nil
+}
+
+func rangeSteps(task string, n int, roles ...string) []record.PlanStep {
+	steps := make([]record.PlanStep, len(roles))
+	for i, role := range roles {
+		agent, typ := claim.Agent(role), plan.TypeReview
+		if n > 1 {
+			agent = claim.Agent(fmt.Sprintf("%s-%d", role, n))
+		}
+		if role == "implementer" {
+			typ = plan.TypeImplementation
+		}
+		steps[i] = record.PlanStep{Task: task, Position: i + 1, Role: role, Type: typ, Agent: agent}
+	}
+	return steps
+}
+
+type rangeRig struct {
+	t       *testing.T
+	engine  *Engine
+	records *rangeRecords
+}
+
+func newRangeRig(t *testing.T, aSteps []record.PlanStep) *rangeRig {
+	t.Helper()
+	records := &rangeRecords{
+		issue: record.Issue{Key: roundKey, Project: "legion", Generation: 1, Tree: roundKey},
+		plan: &record.StoredPlan{
+			Tasks: []record.PlanTask{
+				{Task: "a", State: record.TaskRunning, Place: stepPlace(1), Branch: "legion/" + roundKey + ".a"},
+				{Task: "b", State: record.TaskRunning, Place: stepPlace(1), Branch: "legion/" + roundKey + ".b"},
+				{Task: "c", Needs: []string{"a", "b"}, State: record.TaskWaiting},
+			},
+			Steps: map[string][]record.PlanStep{
+				"a": aSteps,
+				"b": rangeSteps("b", 2, "implementer", "reviewer"),
+				"c": rangeSteps("c", 3, "implementer", "reviewer"),
+			},
+		},
+	}
+	records.taskRecords = taskRecordsAt(t, records.issue, records.plan, nil)
+	records.plan = records.taskRecords.plan
+	r := &rangeRig{t: t, engine: New(records, Config{ReviewAppLogin: testReviewApp}, slog.New(slog.DiscardHandler), testCore), records: records}
+	r.stands()
+	return r
+}
+
+func (r *rangeRig) stands() {
+	r.t.Helper()
+	r.records.issue.Phase, r.records.issue.Hold = issuePhaseOfTasks(walksOf(roundKey, r.records.plan))
+}
+
+func (r *rangeRig) scope(task string) TaskScope {
+	r.t.Helper()
+	s, ok := scopeOn(r.records.issue, r.records.plan, task)
+	if !ok {
+		r.t.Fatalf("the scope of task %s of %s: held %t", task, roundKey, ok)
+	}
+	return s
+}
+
+func (r *rangeRig) startsAt(task string, place int) (int64, string) {
+	r.t.Helper()
+	at := slices.IndexFunc(r.records.plan.Tasks, func(row record.PlanTask) bool { return row.Task == task })
+	left := r.scope(task)
+	from, back := left.standsAt(), place < left.walk.Place.Position
+	if place == left.walk.Place.Position {
+		from = ""
+	}
+	r.records.plan.Tasks[at].Place = stepPlace(place)
+	if err := r.records.Store.MoveTask(r.t.Context(), r.records.tx, r.records.plan.Tasks[at].ID, stepPlace(place), record.TaskRunning); err != nil {
+		r.t.Fatal(err)
+	}
+	r.stands()
+	s := r.scope(task)
+	role := claim.Role(s.walk.Steps[place-1].Role)
+	entry, sent, err := r.engine.enter(r.engine.OpenFact(r.records.scoped), r.records.tx, &s, role, fmt.Sprintf("Work on step %d of %s.", place, task), from, back, nil, taskPull{})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return entry, sent
+}
+
+func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, names map[string]string) {
+	r.t.Helper()
+	_, sent := r.startsAt(task, place)
+	named := func(task string) string {
+		_, sentences, _ := reviewround.Split(task)
+		for head, name := range names {
+			sentences = strings.ReplaceAll(sentences, head, name)
+		}
+		return sentences
+	}
+	round := reviewround.RoundSentence(reviewed)
+	if !strings.HasSuffix(sent, round) {
+		r.t.Errorf("%s is sent a task naming %q, want %q", what, named(sent), named(round))
+	}
+	news := record.SuperviseRequest{Op: "start", Role: claim.RoleReviewer, Task: "The approved spec moved.", PlanTask: task,
+		Phase: phase.Reviewing, News: true}
+	told, err := RoundTask(context.Background(), r.records.tx, r.records, roundKey, &news)
+	if err != nil {
+		r.t.Fatalf("RoundTask: %v", err)
+	}
+	if want := news.Task + round; told != want {
+		r.t.Errorf("a start for news of %s's reviewer after %s names %q, want %q", task, what, named(told), named(round))
+	}
+}
+
+func (r *rangeRig) decides(task, state, head string) {
+	r.t.Helper()
+	s := r.scope(task)
+	reviewer := phaseRowIn(r.records.rows, s.issue, s.walk, claim.RoleReviewer)
+	run, err := r.engine.entryRunOn(r.t.Context(), r.records.tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	review := intake.PullRequestReview{State: state, Author: testReviewApp,
+		Body: "The review of " + task + ".", Submitted: submittedAt(reviewClaim, head, run.Entry.Entry)}
+	if why := reviewedCommitStays(review, run); why != "" {
+		r.t.Fatalf("the review of %s at %s moves no commit: %s", task, head, why)
+	}
+	run, _, err = r.records.Store.EndRun(r.t.Context(), r.records.tx, run.Ref, head)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	run = legacyReviewEndRecord(run, head, "ses-reviewer")
+	if state == "approved" {
+		run.Kept.Result = new(string(ResultPassed))
+	}
+	body, err := json.Marshal(run.Kept)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.records.tx.Exec(r.t.Context(), `update step_starts set record = $7
+		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
+		run.Ref.Issue(), int64(run.Ref.Generation()), run.Ref.Task().String(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), body); err != nil {
+		r.t.Fatal(err)
+	}
+	reviewer.Decision = &record.ReviewDecision{State: state, Body: review.Body, Head: r.engine.reviewHead(review)}
+	if err := recordReview(r.t.Context(), r.records.tx, r.records, s.issue, &reviewer, run, reviewer.Decision.Head); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.records.PutPhase(context.Background(), nil, reviewer); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestEachTasksReviewGetsTheCommitOfItsOwnLastReview(t *testing.T) {
+	t.Parallel()
+	xa, xb, x, y, z := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40),
+		strings.Repeat("e", 40)
+	names := map[string]string{xa: "Xa", xb: "Xb", x: "X", y: "Y", z: "Z"}
+	rowB := func(r *rangeRig) {
+		r.startsAt("a", 1)
+		r.reviewStarts("the review of a at place 2", "a", 2, "", names)
+		r.decides("a", "approved", x)
+		r.startsAt("b", 1)
+		r.reviewStarts("the first review of b", "b", 2, "", names)
+		r.decides("b", "changes_requested", xb)
+		r.startsAt("a", 3)
+		r.reviewStarts("the first run of the review of a at place 4", "a", 4, x, names)
+	}
+	for _, row := range []struct {
+		name   string
+		aSteps []record.PlanStep
+		run    func(r *rangeRig)
+	}{
+		{"(a) tasks a and b each implementer reviewer", rangeSteps("a", 1, "implementer", "reviewer"), func(r *rangeRig) {
+			r.startsAt("a", 1)
+			r.startsAt("b", 1)
+			r.reviewStarts("the first review of a", "a", 2, "", names)
+			r.decides("a", "changes_requested", xa)
+			r.reviewStarts("the first review of b", "b", 2, "", names)
+			r.decides("b", "changes_requested", xb)
+			r.startsAt("a", 1)
+			r.reviewStarts("the second review of a", "a", 2, xa, names)
+			r.startsAt("b", 1)
+			r.reviewStarts("the second review of b", "b", 2, xb, names)
+		}},
+		{"(b) task a's review at place 4 after its review at place 2 and b's between",
+			rangeSteps("a", 1, "implementer", "reviewer", "implementer", "reviewer"), rowB},
+		{"(c) the next run of a's review at place 4 after it requested changes",
+			rangeSteps("a", 1, "implementer", "reviewer", "implementer", "reviewer"), func(r *rangeRig) {
+				rowB(r)
+				r.decides("a", "changes_requested", y)
+				r.startsAt("b", 1)
+				r.reviewStarts("the second review of b", "b", 2, xb, names)
+				r.decides("b", "changes_requested", z)
+				r.startsAt("a", 3)
+				r.reviewStarts("the next run of the review of a at place 4", "a", 4, y, names)
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.run(newRangeRig(t, row.aSteps))
+		})
+	}
+}

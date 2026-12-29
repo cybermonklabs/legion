@@ -1,0 +1,47 @@
+{
+  "get": {
+    "description": "Everyone who worked an issue, running or not, as {issue_key, people, agents, legion_registry}. people (kind user) is one row per canonical login: the assignee, everyone who claimed it, posted a comment, message, ask or document version on it or its documents, or answered one of its asks. agents (kind session) is one row per session id: the same event actors that are sessions (the Legion daemon's legion-daemon:\u003cPROJECT\u003e writer left out), merged with every session that holds or held a role of the issue, which adds legion {role, role_token, started_at, replaced_by, replaced_at}. Those sessions are Dispatch's own records: each pair of a role and a session that the issue's stored role holders by session (issue_role_session_holders, two sessions of one role among them) or one of its issue.role_holders_changed events names, started_at being the first time Dispatch recorded the pair and role_token legion-\u003cproject\u003e-\u003cissue\u003e-\u003crole\u003e lower-cased, one token for every session of the role. The events carry the fold, one session per role, so a session that has left the stored set is in the view only where a write made it its role's fold holder. Within a role the sessions the stored set names are current and stand last, whatever the times, the others before them, each group in the order of each pair's newest recorded time, then session id; replaced_by and replaced_at name the session that comes after it and the first time that session took the role after this one's last hold, null for a current session and for the role's last session. A session that held more than one role is one row carrying the entry of the role the stored set names for it, or where the stored set names none, the pair it took last (newest recorded time, ties in role order), standing where that entry stands. Each row carries reasons (assignee, claimed, posted, answered) and last_at; no running state. An agent row also carries the newest title the session stamped on what it wrote. The route asks no listener, so legion_registry is ok; a server of an earlier release answers unavailable when its listener did not answer, with only the sessions the events name. An unknown issue returns 404 NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "operationId": "getApiV1IssuesByKeyCollaborators",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/IssueCollaborators"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ask_part": {
+      "$ref": "#/components/schemas/SearchCoverageCounts"
+    },
+    "comment_block": {
+      "$ref": "#/components/schemas/SearchCoverageCounts"
+    },
+    "document_block": {
+      "$ref": "#/components/schemas/SearchCoverageCounts"
+    },
+    "issue": {
+      "$ref": "#/components/schemas/SearchCoverageCounts"
+    },
+    "message_block": {
+      "$ref": "#/components/schemas/SearchCoverageCounts"
+    }
+  },
+  "required": [
+    "issue",
+    "document_block",
+    "comment_block",
+    "message_block",
+    "ask_part"
+  ],
+  "type": "object"
+}

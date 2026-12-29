@@ -1,0 +1,14 @@
+{
+  "runner": "playwright",
+  "target": "//packages/dispatch:e2e_full_shard_203",
+  "tests": [
+    {
+      "id": "e2e/table-controls-interactions.e2e.ts › an epic group's Merge hands the focus from its Epic actions to the Epic actions of the heading line now at their place once its line goes, or of the line before it where the group was drawn last, never the column head or the body, at 1440 and 390 @webkit › chromium › ",
+      "assertion": "the focus is on Project issues table, not on the Epic actions of"
+    },
+    {
+      "id": "e2e/table-controls-interactions.e2e.ts › an epic group's Merge hands the focus from its Epic actions to the Epic actions of the heading line now at their place once its line goes, or of the line before it where the group was drawn last, never the column head or the body, at 1440 and 390 @webkit › webkit › ",
+      "assertion": "the focus is on Project issues table, not on the Epic actions of"
+    }
+  ]
+}

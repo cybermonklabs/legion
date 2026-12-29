@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Dispatch now appends a `deploy.written` with each write of a deploy row, in the write's
+  transaction: a deploy `dispatch deploy` records, and each row the delivery timeline writes for a
+  production run or moves for its rerun. It appends one on each project that names the deploy's
+  repository as its default or as one of its issues' own, its payload the row as written (the shape
+  `GET /api/v1/deploys` answers), and it notifies nobody. A repeat of a stored deploy appends none.
+  The event store reads it: migration `20261222073103_project_deploys`, which Dispatch applies at
+  boot with the store's other migrations, adds the view `events.project_deploys` (one row for each
+  project and deploy, the row as its newest write left it, each program's deployed build marked
+  current, as `dispatch deploys --repo` lists it) and `events.project_deploys_public`, which
+  `legion_reader` reads. A deploy recorded before this release has no event, so no row, until its
+  program deploys again.
+time: 2026-12-22T07:31:03Z
+custom:
+    Issue: INFRA-979
