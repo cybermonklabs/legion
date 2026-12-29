@@ -108,8 +108,7 @@ type Deps struct {
 	KeptLanes KeptLaneReader
 	// RoleSender sends each event's copy for a role through Envoy's role service, a copy that is kept
 	// again among them. Nil leaves them to the forwards and keeps of this package. No copy goes from
-	// one way to the other. It is the API server's own (api.Deps.RoleSender), and no production start
-	// sets either.
+	// one way to the other. cmd/dispatch passes the API server's own (api.Deps.RoleSender).
 	RoleSender rolesend.Sender
 	// QueueUndelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of

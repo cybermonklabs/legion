@@ -13,15 +13,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -31,8 +35,48 @@ const (
 	deadLetter      = "dispatch outbox: event reached dead-letter threshold"
 )
 
+// contractRoles answers Dispatch's real sender with what told says, in the bytes of the role service's
+// contract. An answer that nobody knows is no answer in time.
+type contractRoles struct{ told *toldRoles }
+
+func (contractRoles) MaxPayload() int64 { return native.RoleServiceRequestMaxBytes }
+
+func (s contractRoles) Request(ctx context.Context, body []byte) (envoybus.RoleServiceAnswer, error) {
+	sent, err := native.DecodeRoleSendRequest(body)
+	if err != nil {
+		return envoybus.RoleServiceAnswer{}, fmt.Errorf("the role service cannot read %s: %w", body, err)
+	}
+	request := rolesend.Request{
+		PublicationID: sent.PublicationID, Projects: sent.Projects, ConnectedOnly: sent.DeliveryMode == native.RoleDeliveryConnectedOnly,
+	}
+	if err := json.Unmarshal(sent.Envelope, &request.Envelope); err != nil {
+		return envoybus.RoleServiceAnswer{}, fmt.Errorf("the role service cannot read the envelope %s: %w", sent.Envelope, err)
+	}
+	request.Role = strings.TrimPrefix(request.Envelope.Topic, contracts.RoleTopicPrefix)
+	told := s.told.Send(ctx, request)
+	if told.Reason == rolesend.MaybeStored {
+		return envoybus.RoleServiceAnswer{}, context.DeadlineExceeded
+	}
+	answer := map[string]any{"publication_id": sent.PublicationID, "outcome": told.Outcome}
+	if told.EventID != "" {
+		answer["event_id"] = told.EventID
+	}
+	if told.Reason != "" {
+		answer["reason"] = told.Reason
+	}
+	if told.Holder != "" {
+		answer["holder"] = map[string]any{"session": told.Holder}
+	}
+	if told.Outcome == rolesend.Unavailable {
+		answer["retry_after_ms"] = native.RoleUnavailableRetryMS
+	}
+	encoded, err := json.Marshal(answer)
+	return envoybus.RoleServiceAnswer{Body: encoded}, err
+}
+
 // servedRig is Dispatch's outbox and API server on one database and a real stream. At service both
-// send to told, which puts what it answers stored on the role's kept lane, as the listener does. The test moves the stored times (age) and makes the passes (pass), so no row waits.
+// send through one real sender to told, which puts what it answers stored on the role's kept lane, as
+// the listener does. The test moves the stored times (age) and makes the passes (pass), so no row waits.
 type servedRig struct {
 	*roleRig
 	handler  http.Handler
@@ -50,7 +94,13 @@ func newServedRig(t *testing.T, service bool, change ...func(*Deps)) *servedRig 
 	if !service {
 		return newRigSending(t, nil, change...)
 	}
-	return newRigSending(t, func(rig *servedRig) rolesend.Sender { return rig.told }, change...)
+	return newRigSending(t, func(rig *servedRig) rolesend.Sender {
+		caller, err := dispatchenvoy.NewRoleCaller("example-dispatch")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dispatchenvoy.NewRoleSender(caller, contractRoles{rig.told}, clock.Real(), slog.New(slog.DiscardHandler))
+	}, change...)
 }
 
 // newRigSending is the rig at service with sender's Sender, or at listener where sender is nil.
@@ -401,6 +451,26 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		}
 		rig.requireEventTold(t, event, notDelivered, "(`too_large`)", written(event))
 
+		const quotes = 150_000
+		event = rig.event(t)
+		rig.exec(t, `update events set payload = jsonb_set(payload, '{title}', to_jsonb(repeat('"', $2))) where id = $1`, event.ID, quotes)
+		event.Payload = map[string]any{"title": strings.Repeat(`"`, quotes)}
+		whole, _, err := Envelope(event, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The request holds the envelope as text, so each quote is escaped once more there.
+		if encoded, err := json.Marshal(whole); err != nil || len(encoded) >= native.RoleServiceRequestMaxBytes {
+			t.Fatalf("the envelope has %d bytes (%v), want one that fits where its request does not", len(encoded), err)
+		}
+		rig.told.tell(stored)
+		rig.pass(t)
+		if asked := rig.asked(fmt.Sprint(event.ID)); len(asked) != 1 || !payloadLeftOut(t, asked[0]) {
+			t.Fatalf("the event whose request is too large was sent by %+v, want once and without its payload", asked)
+		}
+		if publishedAt(t, rig.database, event.ID) == nil {
+			t.Error("the event is still owed after its small copy arrived")
+		}
 		if told := undeliveredComments(t, rig.database); len(told) != 1 {
 			t.Errorf("the undelivered comments are %+v, want that of the refused event alone", told)
 		}

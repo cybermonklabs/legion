@@ -2669,10 +2669,9 @@ comment has the role, the event's id and the reason.
 Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `Deps`), each comment,
 message and event's copy for a role goes to Envoy's role service, and never back to the listener's
 publish route or to the outbox's own forwards and keeps. `internal/dispatch/rolesend` holds the
-rules that both sides follow. No production start sets a role sender. Every try has the same key, so
-the stream drops a repeat: `publish.<dedupe id>` for a post, and the event's own dedupe key for an
-event's copy. A copy that is kept again has a publication id of its own (`bus.KeptAttemptMsgID`).
-The answer decides:
+rules that both sides follow. Every try has the same key, so the stream drops a repeat:
+`publish.<dedupe id>` for a post, and the event's own dedupe key for an event's copy. A copy that is
+kept again has a publication id of its own (`bus.KeptAttemptMsgID`). The answer decides:
 
 | Answer | What Dispatch does |
 | --- | --- |

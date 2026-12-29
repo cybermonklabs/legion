@@ -5,18 +5,24 @@ go_library(
     srcs = [
         "account_token.go",
         "client.go",
+        "role_service.go",
+        "role_service_waits.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/envoy",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/envoybus",
         "//packages/envoy/fileerr",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/redact",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/roleholder",
+        "@com_github_nats_io_nats_go//micro",
     ],
 )
 
@@ -30,6 +36,7 @@ go_test(
         "client_transport_test.go",
         "google_identity_test.go",
         "identity_unchecked_test.go",
+        "role_service_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/envoy/envoy_test.tsv",
     data = glob(["testdata/**"]),
@@ -37,11 +44,20 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/envoybus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//micro",
+        "@com_github_stretchr_testify//require",
     ],
 )
 

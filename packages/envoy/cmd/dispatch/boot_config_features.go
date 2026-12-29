@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -256,6 +258,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		}
 	}
 	collectResultsGitHub(env, &boot, problems)
+	collectRoleDelivery(env, &boot, problems)
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
 	// leave a deployment that meant to refuse issue creation taking it.
 	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
@@ -413,6 +416,29 @@ func strictOnOffSetting(env settingValues, name string) (bool, error) {
 	default:
 		return false, fmt.Errorf("%s=%q (expected on, off or unset)", name, value)
 	}
+}
+
+func collectRoleDelivery(env settingValues, boot *bootConfig, problems *settingProblems) {
+	boot.RoleDelivery = cmp.Or(env.get(roleDeliverySetting), roleDeliveryListener)
+	switch boot.RoleDelivery {
+	case roleDeliveryListener:
+		return
+	case roleDeliveryService:
+	default:
+		problems.invalid(roleDeliverySetting, fmt.Errorf("%s=%q (expected %s, %s or unset)", roleDeliverySetting, boot.RoleDelivery, roleDeliveryListener, roleDeliveryService))
+		return
+	}
+	machineID := strings.TrimSpace(env.get(machineIDSetting))
+	if machineID == "" {
+		problems.add(machineIDSetting, "required", fmt.Errorf("%s is required at %s=%s: Dispatch asks the role service under that id", machineIDSetting, roleDeliverySetting, roleDeliveryService))
+		return
+	}
+	caller, err := dispatchenvoy.NewRoleCaller(machineID)
+	if err != nil {
+		problems.invalid(machineIDSetting, fmt.Errorf("%s is no id that the role service takes: %w", machineIDSetting, err))
+		return
+	}
+	boot.RoleCaller = caller
 }
 
 // rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.
