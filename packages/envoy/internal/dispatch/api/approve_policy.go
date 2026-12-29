@@ -209,6 +209,9 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 		if route.Version != apiV2 && !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 			return
 		}
+		if !s.requireCallerReads(w, r, route.HidesRow(id), route.ProjectOf) {
+			return
+		}
 		kind, err := s.askKind(r.Context(), id)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows) && route.Version == apiV2:
