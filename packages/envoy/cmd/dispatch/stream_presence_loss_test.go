@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -23,7 +24,10 @@ func TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain(t *
 	held := hold.Hold("$JS.API.STREAM.INFO." + bus.Stream)
 	log := &logtest.Recorder{}
 	answer := make(chan streamState, 1)
-	go func() { answer <- checkStreamAtStart(testwait.Context(t), publisher, clock.Real(), slog.New(log)) }()
+	go func() {
+		state, _ := checkStreamAtStart(testwait.Context(t), publisher, clocktest.New(time.Now()), slog.New(log))
+		answer <- state
+	}()
 	testwait.Receive(t, "the hold to withhold the start's stream read", held.Withheld())
 	hold.Cut()
 	state := testwait.Receive(t, "the start check whose read the drop lost", answer)
@@ -48,7 +52,7 @@ func TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain(t *
 	}
 
 	hold.Restore()
-	presence := newStreamPresence(state)
+	presence := newStreamPresence(state, nil)
 	followCtx, stop := context.WithCancel(testwait.Context(t))
 	followed := make(chan struct{})
 	go func() {
@@ -60,6 +64,39 @@ func TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain(t *
 		<-followed
 	})
 	testwait.Until(t, "the follow to read the stream present once the connection was back", func() (streamState, bool) {
+		return presence.state(), presence.state() == streamPresent
+	})
+}
+
+func TestAStreamReadTheFollowLostWithItsConnectionIsReadAgainOnTheNewConnection(t *testing.T) {
+	t.Parallel()
+	_, server := testnats.Start(t)
+	hold := testnats.StartReplyHold(t, server)
+	t.Cleanup(hold.Restore)
+	publisher := connectDispatchPublisher(t, server, hold.URL(), bus.WithStreamSubjectsRefresh(time.Hour))
+	held := hold.Hold("$JS.API.STREAM.INFO." + bus.Stream)
+	presence := newStreamPresence(streamUnknown, nil)
+	ctx, stop := context.WithCancel(testwait.Context(t))
+	followed := make(chan struct{})
+	go func() {
+		defer close(followed)
+		presence.follow(ctx, publisher, clocktest.New(time.Now()), slog.New(&logtest.Recorder{}))
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-followed
+	})
+	testwait.Receive(t, "the hold to withhold the follow's stream read", held.Withheld())
+	hold.Cut()
+	testwait.Until(t, "the publisher to read its connection down once the hold was cut", func() (bool, bool) {
+		up := publisher.Connection().IsConnected()
+		return up, !up
+	})
+	if got := presence.state(); got == streamPresent {
+		t.Fatalf("the follow whose read the drop lost read the stream %v while the connection was down", got)
+	}
+	hold.Restore()
+	testwait.Until(t, "the follow to read the stream present once the connection was back, its period's clock standing still", func() (streamState, bool) {
 		return presence.state(), presence.state() == streamPresent
 	})
 }

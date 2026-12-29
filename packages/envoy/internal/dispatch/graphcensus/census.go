@@ -266,10 +266,10 @@ func (r *StoreReport) Unpopulated() []string {
 // refuses nothing on zero rows alone (projection.mayBeEmpty); a driver over a corpus that holds
 // them still reads the count.
 //
-// A database the store does not exist in yet (Absent) has nothing to census. The sizing is taken
-// on just such a database (R4 reads before the first migration), and the sizing refuses nothing
-// (SizingReport), so there a census with the sizing passes on the sizing alone, and a census
-// asked for without it refuses, since it read nothing.
+// A database whose store this build cannot census (Absent) has no kind to read. The sizing can be
+// taken there where the database has the view document_block_history, and a sizing that was taken
+// refuses nothing (SizingReport), so there a census with the sizing passes on the sizing alone, and
+// a census asked for without it refuses, since it read nothing.
 func (r *StoreReport) Refused() bool {
 	if r.Absent {
 		return r.Sizing == nil
@@ -282,6 +282,8 @@ func (r *StoreReport) Refused() bool {
 // transaction is read only, and every statement it runs is a select, but for the settings it opens
 // with (`set local`: no JIT, no statement_timeout and a longer idle limit, store.CommandReadIdle)
 // and the savepoint the growth pass reads the store's type nodes in (installStoreBlockSchema).
+// Each kind is one statement of a few dozen subplans that runs once, and a Postgres built with JIT
+// spends seconds compiling it as soon as a table's statistics count its rows.
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds
@@ -296,9 +298,10 @@ func (r *StoreReport) Refused() bool {
 // and projection rows rather than tuples.
 //
 // sizing adds the growth pass (SizingReport), which reads the same snapshot. The growth pass
-// reads no table of the store but its type nodes, and those only where the store holds them, so
-// it runs on a database this build's migrations have not reached, where the census reads no kind
-// and says the store is absent (storeAbsence).
+// reads no table of the store but its type nodes, and those only where the store holds them. So
+// where a migration later than document_block_history's is not applied, the census reads no kind
+// and says the store is absent (storeAbsence), and the growth pass runs. Where the database holds
+// no such view, the growth pass ends in errNoBlockHistory.
 //
 // declined is the restore's test of which returns it declines (ReturnDeclined), which the
 // dangling-citation counter reads its returning set through: nil where the caller has none, and
@@ -317,23 +320,11 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		return nil, err
 	}
 	defer conn.Close(ctx)
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := beginCensus(ctx, conn, "graph store")
 	if err != nil {
-		return nil, fmt.Errorf("open the census snapshot: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	// No statement of the census is JIT-compiled: each kind is one statement of a few dozen
-	// subplans that runs once, and a Postgres built with JIT spends seconds compiling it as soon
-	// as a table's statistics count its rows.
-	if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
-		return nil, fmt.Errorf("turn JIT off for the census snapshot: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
-		return nil, fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
-	}
-	if err := store.AllowIdle(ctx, tx, store.CommandReadIdle); err != nil {
 		return nil, err
 	}
+	defer tx.Rollback(ctx)
 	report := &StoreReport{}
 	// The store is looked up before any kind is read, so a database this build's migrations have
 	// not reached answers that rather than failing at the first statement that names a table or a

@@ -457,7 +457,10 @@ func TestTheBatchListenerProbeDistinguishesTheAskingTransactionFromItsSibling(t 
 			next.ServeHTTP(w, r)
 		})
 	}
-	handler, database, _ := newTestServer(t, testServerOptions{store: requests, envoyURL: listenerURL, referenceReadGate: gate})
+	handler, database, _ := newTestServer(t, testServerOptions{
+		store: requests, envoyURL: listenerURL,
+		graphTestOptions: graphTestOptions{referenceReadGate: gate},
+	})
 	issue := createInteractionIssue(t, handler, "TEST", "A batch with a paused member", "A spec.")
 	const id = "b1000000-0000-4000-8000-000000000001"
 	ref := seedSuccessorMessage(t, database, issue.Key, id, "before", "An edge across a conversation.")

@@ -5,4 +5,8 @@ go_library(
     srcs = ["commitfault.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
 )

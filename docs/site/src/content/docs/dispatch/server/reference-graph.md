@@ -3,6 +3,11 @@ title: Reference graph
 ---
 ## Reference graph
 
+For task-form plan selection, `needs` can name an issue, a selected document task by block reference, or a task in a selected documentless plan.
+For example, `dispatch://ACME-2/tasks/default/build` names `default/build` from `GET /api/v2/issues/ACME-2/workflow`.
+Dispatch checks that the target is visible and present when the need is added.
+If a selected plan later removes the named task, the need keeps waiting for the original key.
+
 ```bash
 DATABASE_URL=postgres://... DISPATCH_SERVER_URL=https://... envoy-dispatch rebuild-refs
 ```
