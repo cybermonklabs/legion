@@ -1519,6 +1519,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	}
 	for _, event := range resolvable {
 		to, err := eventDestinations(event, found)
+		if event.marked && slices.ContainsFunc(event.recipients, func(row eventRecipient) bool { return row.Reason == model.RecipientReasonClaimant }) {
+			err = errors.Join(err, errors.New("control: the batch fails every event that has a claimant row"))
+		}
 		if source, wakes, own := taskDependencySource(event.event, event.record); wakes {
 			if dependencyErr != nil {
 				err = errors.Join(err, dependencyErr)
