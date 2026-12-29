@@ -97,31 +97,16 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	}
 	sweep.leader = leader
 	if sweep.through == 0 {
-		// The old carry is checked against its own end before other names join it. A pass can
-		// publish its index and end before it records its state, so the copies an index of another
-		// leader's reads names are carried too, where their own end stands. While the sweep carries
-		// names, that index stays for the drains, which read it as another leader's, by its named
-		// copies alone, until this pass publishes its own: a pass that cannot read the record ends
-		// before it publishes. The search progress drains noted under it goes: it rests on the
-		// former leader's reads.
+		// The old carry is checked against its own end before a record adds names to it. While the
+		// sweep carries names, the index the former reads published stays for the drains, which
+		// read it as another leader's, by its named copies alone, until this pass publishes its own:
+		// a pass that cannot read the record ends before it publishes.
 		if !sweep.keepCarried(ctx, cfg) {
 			handOverTakenRoles(ctx, cfg, sweep)
 			return
 		}
-		if named, end, ok := cfg.keptIndex.namedOfAnotherLeader(sweep.stream, leader); ok && len(named.lanes) != 0 {
-			gone, read := carriedEndGone(ctx, cfg, end)
-			if !read {
-				handOverTakenRoles(ctx, cfg, sweep)
-				return
-			}
-			if !gone {
-				sweep.carry(named, end)
-			}
-		}
 		if len(sweep.carried.lanes) == 0 {
 			cfg.keptIndex.clear()
-		} else {
-			cfg.keptIndex.forgetFound()
 		}
 		if !sweep.adopt(ctx, cfg, last, leader) {
 			handOverTakenRoles(ctx, cfg, sweep)
@@ -345,16 +330,13 @@ func (s *keptRoleSweep) unstage() {
 }
 
 // carry keeps the copies held names, not its open stretches, as copies another leader's reads
-// named, with end, the message those reads rested on. A carry of no names keeps no end.
+// named, with end, the message those reads rested on.
 func (s *keptRoleSweep) carry(held keptCopyWalk, end walkedKeptCopy) {
 	var named keptCopyWalk
 	held.each(named.add)
-	if len(named.lanes) == 0 {
-		return
-	}
-	read := end
-	if len(s.carried.lanes) != 0 && s.carried.read.seq > end.seq {
-		read = s.carried.read
+	read := s.carried.read
+	if end.seq >= read.seq {
+		read = end
 	}
 	s.carried = s.carried.before(named)
 	s.carried.read = read
@@ -371,27 +353,15 @@ func (s *keptRoleSweep) restart() {
 // copies' reads rested on left it: a stream whose sequences went back can hold another copy of a
 // lane at a carried copy's sequence. A leader that cannot read that message shows only that.
 func (s *keptRoleSweep) keepCarried(ctx context.Context, cfg listenerDeliveryHandlerConfig) bool {
-	if len(s.carried.lanes) == 0 {
-		s.carried = keptCopyWalk{}
+	end := s.carried.read
+	if len(s.carried.lanes) == 0 || end.seq == 0 {
 		return true
-	}
-	gone, read := carriedEndGone(ctx, cfg, s.carried.read)
-	if gone {
-		s.carried = keptCopyWalk{}
-	}
-	return read
-}
-
-// carriedEndGone answers whether the stream shows that end, the message carried copies' reads
-// rested on, left it, and false for read where it could not be read back to tell.
-func carriedEndGone(ctx context.Context, cfg listenerDeliveryHandlerConfig, end walkedKeptCopy) (gone, read bool) {
-	if end.seq == 0 {
-		return false, true
 	}
 	stands, err := storedAtStands(ctx, cfg.client, end.seq, end.stored)
 	if errors.Is(err, bus.ErrUnreadableSubject) {
-		return false, true
+		return true
 	}
+	gone := false
 	if err == nil && !stands {
 		gone, err = storedAtGone(ctx, cfg.client, end.seq, end.stored)
 	}
@@ -401,13 +371,14 @@ func carriedEndGone(ctx context.Context, cfg listenerDeliveryHandlerConfig, end 
 				slog.Uint64("sequence", end.seq),
 				slog.String("error", err.Error()))
 		}
-		return false, false
+		return false
 	}
 	if gone {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep found the stream no longer holding the message the copies it carries rest on, so it drops them: the stream went back past them",
 			slog.Uint64("sequence", end.seq))
+		s.carried = keptCopyWalk{}
 	}
-	return gone, true
+	return true
 }
 
 func (s *keptRoleSweep) takeFound(found map[keptLane]keptFound) {
