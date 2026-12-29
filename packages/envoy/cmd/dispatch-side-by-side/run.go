@@ -96,11 +96,11 @@ func newClient() *http.Client {
 // of. list is the whole of the list the answer is a page of, on a route of idOrdered.
 type served struct {
 	// sent is the request as this side was sent it.
-	sent                 sidebyside.Request
-	answer               answer
-	list                 []any
-	changes              []sidebyside.ComparisonChange
-	published            sidebyside.Published
+	sent                  sidebyside.Request
+	answer                answer
+	list                  []any
+	changes               []sidebyside.ComparisonChange
+	published             sidebyside.Published
 	owed, private, unheld []string
 	// unsettled is what the side still did where it had not settled in time.
 	unsettled  string

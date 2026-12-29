@@ -106,7 +106,6 @@ func TestRowsAlikeButForIDsPairOnceAnotherTableTeachesTheirIDs(t *testing.T) {
 	}
 }
 
-
 func TestASegmentedColumnComparesAllButItsTimesAndTransactionIDs(t *testing.T) {
 	t.Parallel()
 	run := onePlainRequest()
@@ -201,7 +200,6 @@ func TestAnEventNumberedOtherwiseIsNamed(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
-
 
 // Each owner numbers its own events, so the numbers of two events that one transaction wrote for two
 // owners say nothing of which came first. Their ids do, and a reader of the feed gets them in that

@@ -56,7 +56,7 @@ type sideEvidence struct {
 	List []any `json:"list,omitempty"`
 	// Changes are the rows the side wrote, each as often as it wrote it.
 	Changes   []sidebyside.ComparisonChange `json:"changes"`
-	Published sidebyside.Published         `json:"published"`
+	Published sidebyside.Published          `json:"published"`
 	// Unsettled is what the side still did where it had not settled in time. Its Changes are then those
 	// up to there, and what it published is not read.
 	Unsettled string `json:"unsettled,omitempty"`
