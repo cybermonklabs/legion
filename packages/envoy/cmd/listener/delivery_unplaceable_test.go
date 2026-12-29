@@ -12,19 +12,20 @@ func TestUnplaceableRetryWindowFitsTheBoundsItDependsOn(t *testing.T) {
 		t.Fatalf("a cap of %d messages held back at once against the durable's MaxAckPending of %d leaves most of the pending budget to the wait: enough messages to sessions with no record would hold every slot at once and stall this machine's durable for every topic",
 			unplaceableDeferralCap, consumerMaxAckPending)
 	}
+	settleCap := productionReceiveConfig().settleCap
 	for _, window := range []time.Duration{0, 2 * time.Second, defaultUnplaceableRetryWindow, 10 * time.Minute} {
-		if pending, expiry := window+consumerAckWait, unplaceableDeferralExpiry(window); expiry <= pending {
-			t.Fatalf("at a %s window a slot expires after %s, no later than the %s a waiting message can stay pending (its %s NAK delay plus the durable's %s AckWait): a slot would be reclaimed while its message is still held, and the cap would stop bounding the durable's pending messages",
-				window, expiry, pending, window, consumerAckWait)
+		if pending, expiry := window+consumerAckWait+settleCap, unplaceableDeferralExpiry(window); expiry <= pending {
+			t.Fatalf("at a %s window a slot expires after %s, no later than the %s a waiting message can stay pending (its %s NAK delay, the durable's %s AckWait and the %s settle hold): a slot would be reclaimed while its message is still held, and the cap would stop bounding the durable's pending messages",
+				window, expiry, pending, window, consumerAckWait, settleCap)
 		}
 	}
 	if pending, expiry := consumerCopyHold+listenerConsumerAckWait(), unplaceableDeferralExpiry(0); expiry <= pending {
 		t.Fatalf("a copy held %s for its session's consumer can stay pending %s, past the %s a slot and its mark last at a zero window: the copy's next delivery would find no mark and hold it again rather than decide it",
 			consumerCopyHold, pending, expiry)
 	}
-	if consumerCopyHold >= listenerConsumerAckWait() {
-		t.Fatalf("a copy held %s for its session's consumer is held at least the durable's AckWait of %s: the server would redeliver it before the hold passed",
-			consumerCopyHold, listenerConsumerAckWait())
+	if ackWait := listenerConsumerAckWait(); ackWait <= relayReceiptWait {
+		t.Fatalf("the durable's AckWait of %s is not above the relay's %s receipt wait: a copy whose hold NAK was lost would be decided before a session that took its first frame had acknowledged it, and that session woken",
+			ackWait, relayReceiptWait)
 	}
 	if slow := relayReceiptWait + relayPauseFirst + relayReceiptWait; consumerCopyHold < slow {
 		t.Fatalf("a copy is held %s for its session's consumer, under the %s a live session that missed one frame takes to acknowledge it (a %s receipt wait, the relay's %s pause, and the receipt wait of the frame it sends again): a live session would have its wake reported at every message",
