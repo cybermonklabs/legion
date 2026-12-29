@@ -124,6 +124,7 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	case <-drained:
 	case <-c.After(httpDrain):
 		slog.Warn("dispatch: settle documents with requests still in flight")
+		<-drained
 	}
 	documentCtx, cancelDocuments := c.WithTimeout(context.Background(), documentShutdownTimeout)
 	defer cancelDocuments()
