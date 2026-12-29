@@ -219,14 +219,18 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	const catalogOnlyColumn = "a catalog-only ADD COLUMN, nullable or with a constant default, that writes no row, " +
 		"under lock_timeout = '500ms', so it waits at most 500 ms behind a long read and the runner retries it"
 	acceptedHeldLocks := map[string]map[string]string{
-		"20261227170000_comments_direct_posts": {"comments": catalogOnlyColumn},
-		"20261227170016_comments_moved":        {"comments": catalogOnlyColumn},
+		"20261227170000_comments_direct_posts":  {"comments": catalogOnlyColumn},
+		"20261227170016_comments_moved":         {"comments": catalogOnlyColumn},
+		"20261227170017_comments_answer_target": {"comments": catalogOnlyColumn},
 	}
 	wantAboveAccessRead["20261227170000_comments_direct_posts"] = map[string][]string{
 		"broadcasts": {"ShareRowExclusiveLock"},
 		"comments":   {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 	}
 	wantAboveAccessRead["20261227170016_comments_moved"] = map[string][]string{
+		"comments": {"AccessExclusiveLock"},
+	}
+	wantAboveAccessRead["20261227170017_comments_answer_target"] = map[string][]string{
 		"comments": {"AccessExclusiveLock"},
 	}
 	// The bridge puts a trigger on each of these, and takes them all in SHARE ROW EXCLUSIVE before it
