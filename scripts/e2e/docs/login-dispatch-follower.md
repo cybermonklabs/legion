@@ -61,8 +61,17 @@ Each round admits every session on three separate fixtures:
 Every side runs a first-path wave and a stored-path wave.
 The first wave removes fixture path and held-list rows before timing starts.
 Each wave starts all sessions together and retries failed connections with the preserved two-to-three-second delay.
+At most 512 TCP connections wait for the server's initial `INFO` at once, equally for every arm.
+The dialer releases that slot before proof creation or `CONNECT`, so it does not limit concurrent sign-in requests.
+Waiting for a dial slot remains part of the timed wave.
 The driver retains the time of each successful admission, its median, p99 and last-in time.
 It also records Apply completion, client errors, process refusal reasons, dropped requests and unanswered path reads.
+Each round also records the network namespace's `ListenOverflows`, `ListenDrops` and `RetransSegs` deltas, and one client error per cause.
+The resources record includes the kernel's `somaxconn` limit.
+A round with a positive listen-drop or overflow delta is `not_measured`, not a pass or failure of the auth service.
+The judge retains that round's evidence but compares no phase with an unmeasured round.
+Missing or malformed counters fail the evidence check.
+An unmeasured round makes the command exit nonzero and prevents qualification; it is never silently replaced.
 All sessions must eventually be admitted.
 
 The candidate's median last-in time must be at most 1.2 times the baseline's, separately for first and stored waves.
