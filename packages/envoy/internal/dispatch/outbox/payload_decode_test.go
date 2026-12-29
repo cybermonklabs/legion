@@ -225,3 +225,14 @@ func TestUndecodedControllerEventsKeepTheirOwnerWithholding(t *testing.T) {
 		}
 	}
 }
+
+func TestUndecodedIssueUpdateWakesDependentsWithoutReadingChanged(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct { name string; payload any; wakes bool } {
+		{"undecodable", model.UndecodedEventPayload(`{"changed":7}`), true},
+		{"decodable unrelated change", map[string]any{"changed":[]any{"title"}}, false},
+	} {
+		source, wakes, own := taskDependencySource(model.Event{IssueKey:new("TEST-1"), Type:"issue.updated", Payload:tc.payload},nil)
+		if wakes!=tc.wakes || own || (wakes && source!="TEST-1") { t.Errorf("%s: source=%q wakes=%v own=%v, want wakes=%v",tc.name,source,wakes,own,tc.wakes) }
+	}
+}

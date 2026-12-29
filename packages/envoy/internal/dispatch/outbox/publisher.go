@@ -1398,6 +1398,9 @@ func taskDependencySource(event model.Event, record *recordIssue) (source string
 	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, report.Event, model.PlanRecordedEventType, "issue.closed", "issue.pull_request_attribution_changed", "pull_request.finalized":
 		return *event.IssueKey, true, false
 	case "issue.updated":
+		if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded {
+			return *event.IssueKey, true, false
+		}
 		changed := payloadStrings(event.Payload, "changed")
 		if !slices.Contains(changed, "status") && !slices.Contains(changed, "blocked_by") {
 			return "", false, false
