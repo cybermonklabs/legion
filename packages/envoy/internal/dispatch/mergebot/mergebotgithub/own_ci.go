@@ -139,10 +139,11 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 // and work moved to another job.
 //
 // In job ci of the rules copy, its parallel groups' steps included, a step that sets
-// continue-on-error may fail, and a step with a literal name and no if: other than always() must
-// run. A step's key is its literal name or, for a step with no name, its id, action or script; a
-// step named by an expression has none. Each step of the rules copy stands in the head's: by its
-// name or id, and a step with neither in order with the head's next step with neither
+// continue-on-error, or that stands in a parallel: group that sets it, may fail, and a step with a
+// literal name and no if: other than always() must run. A step's key is its literal name, else its
+// id; the steps with neither share one key, the parallel: groups with neither another, and a step
+// named by an expression has none. Each step of the rules copy stands in the head's: by its name
+// or id, and a step with neither in order with the head's next step with neither
 // (ownCIKeepsSteps). The reader checks the rules in this order, and the fact names the first that
 // fails:
 //
@@ -151,21 +152,28 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 //     (required_step). A place of that name whose step has another if: may be skipped. On a stop
 //     at the limit, the failed step that reached its limit may fail, and a step listed after it
 //     that has no if: may be skipped;
+//   - where the rules copy holds Build and test, under any condition, or job ci lists it, a passed
+//     job ci lists Build and test as a success (no_build);
 //   - some job of the head's copy can be named ci (workflow_job): by its key ci, its literal name
 //     ci, spaces around it aside, or a name expression whose surrounding text does not rule ci out;
 //   - no such job sets continue-on-error where the rules copy's job ci does not (tolerated_job);
-//   - each mapping under such a job's steps, at any depth, that sets continue-on-error, also by an
-//     alias, is a tolerance of the rules copy (tolerated_step): a step with the same key, at the
-//     same place among the steps of that key, and every key but its work the same as one of its
-//     steps that sets it; a step without a key the same YAML node as such a step there; and another
-//     mapping, such as an action's inputs, the same text as such a mapping there. Where the rules copy holds a job of the same key, other than
-//     job ci, with every key but steps: and env: the same, and its name reads no needs output, that
-//     job is the one compared, and its tolerances count too, except for the names of steps that
-//     must run;
+//   - each mapping under such a job's steps, at any depth and also through an alias, that lets a
+//     failure pass is a tolerance of the rules copy (tolerated_step): a step with the same key, at
+//     the same place among the steps of that key, and every key but its work the same as such a
+//     step there; a step without a key the same YAML node as such a step there, at the same place
+//     among the steps of that node; and a mapping that is not a step, such as one under a key
+//     GitHub may add later, the same text as such a mapping there. A mapping under a step's work is
+//     work: an action's input or a step's variable named continue-on-error lets no failure pass.
+//     Where the rules copy holds a job of the same key, other than job ci, with every key but
+//     steps: and env: the same, and its name reads no needs output, that job is the one compared,
+//     and its tolerances count too, except for the names of steps that must run;
 //   - the workflow's keys but jobs:, env: and concurrency: are the rules copy's, and each such job
 //     has the id of the job it is compared with, holds every key of it but steps: and env:, and
 //     keeps its steps (ownCIKeepsSteps); no added step does the work of a step that must run but as
-//     one such step runs (required_step).
+//     one such step runs (required_step);
+//   - no such job holds more steps GitHub may list as Build and test, by a literal name or a name
+//     expression, than the job it is compared with (build_step): the listing would show the added
+//     step's success as the build's.
 //
 // A continue-on-error other than the boolean false lets a step or job fail. The reads are two
 // contents calls (GET .../contents/<path>?ref=), and a comparison and a third contents call only
@@ -275,21 +283,6 @@ func draftSkippedRun(run delivery.FetchedRun, jobs []delivery.FetchedJob) bool {
 	})
 }
 
-// ownCIBuildStep is whether name is the name of a step that runs the build: Build and test on the
-// runner, or the build service's step in its place.
-func ownCIBuildStep(name string) bool {
-	return name == runner.BazelBuildStep || name == ownCIServiceBuildStep
-}
-
-// ownCIBuilt is whether the run's listing shows that the build ran: Build and test a success, or the
-// build service's step run with any conclusion, whose result only the service's receipt gives.
-func ownCIBuilt(steps []delivery.FetchedStep) bool {
-	return slices.ContainsFunc(steps, func(step delivery.FetchedStep) bool {
-		return step.Conclusion != nil && (step.Name == runner.BazelBuildStep && *step.Conclusion == "success" ||
-			step.Name == ownCIServiceBuildStep && *step.Conclusion != "skipped")
-	})
-}
-
 func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.FetchedRun, jobs []delivery.FetchedJob, number int, head, baseRef string) (mergebot.OwnCI, error) {
 	attempt := *run.RunAttempt
 	fact := func(state mergebot.OwnCIState, why string) mergebot.OwnCI { return ownCIFact(state, run.RunID, why) }
@@ -312,55 +305,31 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	if !passed && !failedExactly(job.Conclusion) {
 		return fact(mergebot.OwnCINotPassed, *job.Conclusion), nil
 	}
-	buildFailed, onService := "", false
+	buildFailed := false
 	for _, step := range job.Steps {
 		if step.Status != "completed" || step.Conclusion == nil || !cievidence.Conclusion(*step.Conclusion).Ended() {
 			return fact(mergebot.OwnCIUnread, "steps"), errors.New("the completed ci job has an unfinished step")
 		}
-		onService = onService || step.Name == ownCIServiceBuildStep && *step.Conclusion != "skipped"
 		if *step.Conclusion == "success" || *step.Conclusion == "skipped" {
 			continue
 		}
 		if passed {
 			return fact(mergebot.OwnCIUnread, "steps"), errors.New("a step contradicts the ci job's success")
 		}
-		if buildFailed != "" || step.Name != runner.BazelBuildStep && step.Name != ownCIServiceBuildStep || !failedExactly(step.Conclusion) {
+		if buildFailed || step.Name != runner.BazelBuildStep || !failedExactly(step.Conclusion) {
 			return fact(mergebot.OwnCINotPassed, "other_step"), nil
 		}
-		buildFailed = step.Name
-	}
-	// A run that took the build service's path has the service's result, which only a receipt the
-	// reader can check gives. No such receipt reaches the reader yet: the jobs listing gives no job
-	// id, the released receipt names no submitted manifest digest and no command mode, and no
-	// transport carries the producer's custody. So such a run is unread, a timeout included, and
-	// never the hosted timeout below.
-	verdict := func() (mergebot.OwnCIState, string) {
-		return ownCIReceiptVerdict(ownCIReceiptRun{repository: owner + "/" + name, run: run.RunID, attempt: attempt}, ownCIReceiptEvidence{})
+		buildFailed = true
 	}
 	if passed {
 		token, err := r.client.RepositoryToken(ctx, owner, name)
 		if err != nil {
 			return fact(mergebot.OwnCIUnread, "workflow"), err
 		}
-		kept, err := r.ownCIWorkflowFact(ctx, token, owner, name, run, job, "", fact(mergebot.OwnCIPassed, ""))
-		switch {
-		case err != nil || kept.State != mergebot.OwnCIPassed:
-			return kept, err
-		case onService:
-			state, why := verdict()
-			return fact(state, why), nil
-		}
-		return kept, nil
+		return r.ownCIWorkflowFact(ctx, token, owner, name, run, job, "", fact(mergebot.OwnCIPassed, ""))
 	}
-	if buildFailed == "" {
+	if !buildFailed {
 		return fact(mergebot.OwnCIUnread, "steps"), errors.New("the failed ci job has no unsuccessful step")
-	}
-	if buildFailed == ownCIServiceBuildStep {
-		state, why := verdict()
-		if state == mergebot.OwnCIPassed {
-			return fact(mergebot.OwnCIUnread, "service_result"), errors.New("the service's receipt passes a run GitHub failed")
-		}
-		return fact(state, why), nil
 	}
 	token, err := r.client.RepositoryToken(ctx, owner, name)
 	if err != nil {

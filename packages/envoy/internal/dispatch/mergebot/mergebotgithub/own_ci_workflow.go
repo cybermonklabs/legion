@@ -3,6 +3,7 @@ package mergebotgithub
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
 const ownCITrustedRef = "HEAD"
@@ -117,14 +119,16 @@ var ownCIJobFree = []string{"steps", "env"}
 var ownCIWorkflowFree = []string{"jobs", "env", "concurrency"}
 
 // ownCIWorkflowBroken is the first rule of the rules copy that the run breaks, in this order, or ""
-// where it breaks none: the run's listing (required_step); where the rules copy holds a step that
-// runs the build (ownCIBuildStep), under any condition, and the run passed, a listing in which the
-// build ran (no_build); a job of the head's copy that may be named ci (workflow_job); such a job's
-// continue-on-error (tolerated_job); a tolerance under its steps (tolerated_step); then the
-// workflow's keys (ownCIWorkflowFree), the job's id, which github.job reads, its keys and its steps
-// (required_step). With head nil, only the listing is judged. The rules copy may hold the build
-// both on the runner and on the build service, each under a condition, which no step that must run
-// covers: a run that skipped both lists every step a success or skipped and ran no build.
+// where it breaks none: the run's listing (required_step); where the rules copy holds the step that
+// runs the build (Build and test), under any condition, or the run lists one, and the run passed, a
+// listing in which the build ran, Build and test a success (no_build), so a run that skipped a
+// conditional build, or a run of a copy that held the build judged against a rules copy that holds
+// none, does not pass with its build skipped; a job of the head's copy that may be named ci
+// (workflow_job); such a job's continue-on-error (tolerated_job); a tolerance under its steps
+// (tolerated_step); then the workflow's keys (ownCIWorkflowFree), the job's id, which github.job
+// reads, its keys and its steps (required_step); and last a step added to such a job that GitHub
+// may list as Build and test, whatever it runs (build_step), since the reader reads the build from
+// the names in the listing. With head nil, only the listing is judged.
 func ownCIWorkflowBroken(head *ownCIWorkflowFile, rules ownCIWorkflowFile, steps []delivery.FetchedStep, failed string) (string, error) {
 	var keys []string
 	for key, job := range rules.Jobs {
@@ -146,7 +150,7 @@ func ownCIWorkflowBroken(head *ownCIWorkflowFile, rules ownCIWorkflowFile, steps
 		must := ownCIAlways(step.If)
 		mustRun[name] = mustRun[name] || must
 		required[name] = append(required[name], ownCIRequired{optional: !must, always: step.If.Kind != 0})
-		builds = builds || ownCIBuildStep(name)
+		builds = builds || name == runner.BazelBuildStep
 	}
 	for name := range required {
 		if !mustRun[name] {
@@ -156,7 +160,14 @@ func ownCIWorkflowBroken(head *ownCIWorkflowFile, rules ownCIWorkflowFile, steps
 	if !ownCIRequiredListed(steps, required, failed) {
 		return "required_step", nil
 	}
-	if failed == "" && builds && !ownCIBuilt(steps) {
+	listed, built := false, false
+	for _, step := range steps {
+		if step.Name == runner.BazelBuildStep {
+			listed = true
+			built = built || step.Conclusion != nil && *step.Conclusion == "success"
+		}
+	}
+	if failed == "" && (builds || listed) && !built {
 		return "no_build", nil
 	}
 	if head == nil {
@@ -210,7 +221,29 @@ func ownCIWorkflowBroken(head *ownCIWorkflowFile, rules ownCIWorkflowFile, steps
 			return "required_step", nil
 		}
 	}
+	// The listing names steps, so a head that adds a step GitHub may list as Build and test makes the
+	// listing say the build ran while the build step skipped: GitHub lists the added step's success
+	// under the name the reader reads. A head may add steps, but none of these.
+	for _, at := range jobs {
+		if ownCIBuildSteps(at.job) > ownCIBuildSteps(at.kin) {
+			return "build_step", nil
+		}
+	}
 	return "", nil
+}
+
+// ownCIBuildSteps is the number of the job's steps GitHub may list as Build and test
+// (mayBeABuild), flattened through its groups, whatever each step runs and under which condition.
+// The head keeps every step of the rules' job (ownCIKeepsSteps), so it holds more only where it adds
+// one.
+func ownCIBuildSteps(job ownCIWorkflowJob) int {
+	count := 0
+	for _, step := range ownCIFlatSteps(job.Steps) {
+		if step.mayBeABuild() {
+			count++
+		}
+	}
+	return count
 }
 
 // ownCIKin is whether a head job that may be named ci, other than job ci, is judged against the
@@ -224,89 +257,139 @@ func ownCIKin(rules, head ownCIWorkflowJob) bool {
 }
 
 // ownCITolerance is a mapping under a job's steps that lets a failure pass: a step of the job
-// (step), with its key and its place among the job's steps of that key (nth), or a mapping that is
-// not a step, such as an action's inputs, one of which is named continue-on-error.
+// (step), by a continue-on-error of its own or as a step of a parallel: group that lets a failure
+// pass, whose steps may fail with it; or a mapping that is not a step, such as one under a key
+// GitHub may add later. A mapping under a step's work (ownCIWorkFree) is none: an action's inputs
+// and a step's env are work, which a head may change, and GitHub fails a step whose action or
+// script fails, whatever an input or a variable named continue-on-error says.
 type ownCITolerance struct {
 	node *yaml.Node
 	key  string
 	nth  int
+	form ownCIForm
 	step *ownCIWorkflowStep
 }
 
-// form is a text that two tolerances without a step key share exactly when they are the same: a
-// step named by an expression as the same YAML node, and a mapping that is not a step as the same
-// text, since the runner reads an action's inputs as text. A step's form and an input's never meet.
-func (t ownCITolerance) form() string {
-	var b strings.Builder
-	if t.step != nil {
-		b.WriteString("step")
-		ownCIWriteForm(&b, t.node, true)
-		return b.String()
-	}
-	b.WriteString("input")
-	ownCIWriteForm(&b, t.node, false)
-	return b.String()
-}
-
-// ownCITolerances is the rules' tolerances, found at once: a step with a key by that key and its
-// place among the steps of that key, any other by its form. So a strict step and a tolerated step
-// of one name keep apart, and a head's tolerance is matched in constant time whatever the number
-// of the rules'.
-type ownCITolerances struct {
-	keyed map[ownCIStepAt]ownCITolerance
-	forms map[string]bool
-}
-
+// ownCIStepAt is which tolerance one is: a step with a key (ownCIWorkflowStep.key) by that key, a
+// step without one, named by an expression, by its form, so as the same YAML node, and a mapping
+// that is not a step by its form; each with its place (nth) among the job's steps, or its
+// mappings that let a failure pass, of that key or form. So a strict step and a tolerated step of
+// one name keep apart, and one tolerated step of the rules' tolerates one step of the head's.
 type ownCIStepAt struct {
-	key string
-	nth int
+	key  string
+	form ownCIForm
+	step bool
+	nth  int
 }
+
+func (t ownCITolerance) at() ownCIStepAt {
+	return ownCIStepAt{key: t.key, form: t.form, step: t.step != nil, nth: t.nth}
+}
+
+// ownCITolerances is the rules' tolerances by which one each is (ownCIStepAt), so that a head's
+// tolerance is matched in constant time whatever the number of the rules'.
+type ownCITolerances map[ownCIStepAt]ownCITolerance
 
 func ownCIIndexed(rules []ownCITolerance) ownCITolerances {
-	set := ownCITolerances{keyed: make(map[ownCIStepAt]ownCITolerance, len(rules)), forms: map[string]bool{}}
+	set := make(ownCITolerances, len(rules))
 	for _, rule := range rules {
-		if rule.step != nil && rule.key != "" {
-			set.keyed[ownCIStepAt{rule.key, rule.nth}] = rule
-			continue
-		}
-		set.forms[rule.form()] = true
+		set[rule.at()] = rule
 	}
 	return set
 }
 
-// holds is whether the tolerance is one of the rules': a step with the same key at the same place
-// among the steps of that key, with every key but its work the same (ownCIWorkFree), or a
-// tolerance without a step key of the same form. A step's tolerance and an input's are never taken
-// for each other.
+// holds is whether the tolerance is one of the rules': the same one (ownCIStepAt), and for a step
+// with a key every key but its work the same (ownCIWorkFree). A step's tolerance and a mapping's
+// are never taken for each other.
 func (s ownCITolerances) holds(t ownCITolerance) bool {
-	if t.step != nil && t.key != "" {
-		rule, found := s.keyed[ownCIStepAt{t.key, t.nth}]
-		return found && ownCISameKeys(rule.node, t.node, ownCIWorkFree...)
+	rule, found := s[t.at()]
+	if !found || t.step == nil || t.key == "" {
+		return found
 	}
-	return s.forms[t.form()]
+	return ownCISameKeys(rule.node, t.node, ownCIWorkFree...)
 }
 
 // ownCITolerating is each mapping under the job's steps that lets a failure pass, wherever an alias
-// gives it its continue-on-error (ownCIToleratingSteps). The head's copy and the rules' copy are
-// read the same way.
+// gives it its continue-on-error, a step once for each place it stands at. The head's copy and
+// the rules' copy are read the same way. Each node's form is computed once (ownCIForms), so the
+// read is linear in the job's nodes, aliases resolved, also where tolerated groups nest.
 func ownCITolerating(job ownCIWorkflowJob) []ownCITolerance {
-	flat := ownCIFlatSteps(job.Steps)
-	steps := make(map[*yaml.Node]*ownCIWorkflowStep, len(flat))
-	nth, count := make(map[*yaml.Node]int, len(flat)), map[string]int{}
-	for _, step := range flat {
-		key := step.key()
-		steps[step.node], nth[step.node] = step, count[key]
-		count[key]++
-	}
+	flat, group := ownCIGroupedSteps(job.Steps)
+	forms, count := ownCIForms{}, map[ownCIStepAt]int{}
+	tolerates := make([]bool, len(flat))
 	var found []ownCITolerance
-	for _, node := range ownCIToleratingSteps(&job.tree, map[*yaml.Node]bool{}, nil) {
-		if step := steps[node]; step != nil {
-			found = append(found, ownCITolerance{node: node, key: step.key(), nth: nth[node], step: step})
-			continue
+	for i, step := range flat {
+		at := ownCIStepAt{key: step.key(), step: true}
+		if at.key == "" {
+			at.form = forms.of(step.node)
 		}
-		found = append(found, ownCITolerance{node: node})
+		nth := count[at]
+		count[at]++
+		tolerates[i] = step.tolerates || group[i] >= 0 && tolerates[group[i]]
+		if tolerates[i] {
+			found = append(found, ownCITolerance{node: step.node, key: at.key, nth: nth, form: at.form, step: step})
+		}
+		for k := 0; k+1 < len(step.node.Content); k += 2 {
+			if key, _ := ownCIScalar(step.node.Content[k]); !slices.Contains(ownCIWorkFree, key) {
+				found = ownCIToleratingMappings(step.node.Content[k], forms, count, found)
+				found = ownCIToleratingMappings(step.node.Content[k+1], forms, count, found)
+			}
+		}
 	}
 	return found
+}
+
+// ownCIToleratingMappings appends each mapping under node, node included, that lets a failure pass
+// by a continue-on-error of its own, as a tolerance that is not a step. A copy that
+// ownCIWorkflowRead read holds no alias that holds itself, and no more than its budget of nodes
+// once its aliases are resolved, so the walk ends and is linear in that budget.
+func ownCIToleratingMappings(node *yaml.Node, forms ownCIForms, count map[ownCIStepAt]int, found []ownCITolerance) []ownCITolerance {
+	node = ownCIResolved(node)
+	if node.Kind == yaml.MappingNode && ownCIMappingTolerates(node) {
+		at := ownCIStepAt{form: forms.of(node)}
+		found = append(found, ownCITolerance{node: node, nth: count[at], form: at.form})
+		count[at]++
+	}
+	for _, child := range node.Content {
+		found = ownCIToleratingMappings(child, forms, count, found)
+	}
+	return found
+}
+
+// ownCIForm is a SHA-256 digest that two YAML trees share exactly when they are the same
+// (ownCISameNode): the same kinds, tags and texts, a sequence's items in order and a mapping of
+// keys that are text and none repeats in any order, aliases resolved, as ownCIWriteForm writes
+// them with tags.
+type ownCIForm [sha256.Size]byte
+
+// ownCIForms is the form of each node a read asked for, each computed once from the node's own
+// text and its children's forms, so that the forms of a tree and of every tree under it cost what
+// the tree holds: a tolerated group under another is not written out again at each level.
+type ownCIForms map[*yaml.Node]ownCIForm
+
+func (f ownCIForms) of(node *yaml.Node) ownCIForm {
+	node = ownCIResolved(node)
+	if form, found := f[node]; found {
+		return form
+	}
+	h := sha256.New()
+	tag := node.ShortTag()
+	fmt.Fprintf(h, "%d %d:%s %d:%s %d", node.Kind, len(tag), tag, len(node.Value), node.Value, len(node.Content))
+	children := node.Content
+	if at, unique := ownCIKeyIndex(node, true); unique && len(at) > 1 {
+		children = make([]*yaml.Node, 0, len(node.Content))
+		for _, key := range slices.Sorted(maps.Keys(at)) {
+			children = append(children, node.Content[at[key]], node.Content[at[key]+1])
+		}
+	}
+	for _, child := range children {
+		form := f.of(child)
+		h.Write(form[:])
+	}
+	var form ownCIForm
+	h.Sum(form[:0])
+	f[node] = form
+	return form
 }
 
 type ownCIRequired struct {
@@ -435,10 +518,15 @@ func ownCIKeepsSteps(rules, head ownCIWorkflowJob) bool {
 			switch {
 			case used[i] || len(other.Parallel) > 0:
 			case named && (keys[i] != key || !ownCISameKeys(step.node, other.node, ownCIWorkFree...)):
-			case unnamed && (other.Name.Kind != 0 || other.ID.Kind != 0 || !ownCISameKeys(step.node, other.node, ownCIWorkFree...)):
+			case unnamed && (other.Name.Kind != 0 || other.ID.Kind != 0):
+			case unnamed && !ownCISameKeys(step.node, other.node, ownCIWorkFree...):
+				// The head's next step with neither name nor id stands for this one, or none does.
+				return false
 			case !named && !unnamed && !ownCISameNode(step.node, other.node):
 			case fits(keptGroup[k], heldGroup[i]):
 				at = i
+			case unnamed:
+				return false
 			}
 		}
 		if at < 0 {
@@ -726,17 +814,27 @@ func ownCIKeyIndex(node *yaml.Node, tags bool) (map[string]int, bool) {
 }
 
 // ownCIConditionText is the expression an if: holds: its text, without the ${{ }} around it where
-// it is one expression, which GitHub reads as the same condition; false where it is not text.
+// it is one expression, which GitHub reads as the same condition; false where it is not text. An
+// expression ends at the first }} outside a quoted string, as GitHub's parser reads it: each quote
+// opens or closes a string, so the ” that escapes a quote in one closes it and opens it again.
 func ownCIConditionText(node *yaml.Node) (string, bool) {
 	text, scalar := ownCIScalar(node)
 	if !scalar {
 		return "", false
 	}
 	text = strings.TrimSpace(text)
-	if inner, wrapped := strings.CutPrefix(text, "${{"); wrapped {
-		// ${{ a }} == ${{ b }} stays whole: GitHub reads it as a string, which is always true.
-		if inner, closed := strings.CutSuffix(inner, "}}"); closed && !strings.Contains(inner, "}}") && !strings.Contains(inner, "${{") {
-			text = strings.TrimSpace(inner)
+	inner, wrapped := strings.CutPrefix(text, "${{")
+	quoted := false
+	for i := 0; wrapped && i < len(inner); i++ {
+		switch {
+		case inner[i] == '\'':
+			quoted = !quoted
+		case !quoted && strings.HasPrefix(inner[i:], "}}"):
+			// ${{ a }} == ${{ b }} stays whole: GitHub reads it as a string, which is always true.
+			if i+len("}}") == len(inner) {
+				return strings.TrimSpace(inner[:i]), true
+			}
+			return text, true
 		}
 	}
 	return text, true
@@ -893,21 +991,6 @@ func ownCIGroupedSteps(steps []ownCIWorkflowStep) ([]*ownCIWorkflowStep, []int) 
 	}
 	walk(steps, -1)
 	return flat, group
-}
-
-func ownCIToleratingSteps(node *yaml.Node, seen map[*yaml.Node]bool, found []*yaml.Node) []*yaml.Node {
-	node = ownCIResolved(node)
-	if seen[node] {
-		return found
-	}
-	seen[node] = true
-	if node.Kind == yaml.MappingNode && ownCIMappingTolerates(node) {
-		found = append(found, node)
-	}
-	for _, child := range node.Content {
-		found = ownCIToleratingSteps(child, seen, found)
-	}
-	return found
 }
 
 // ownCIMappingTolerates is whether a mapping lets a failure pass by a continue-on-error of its own.
@@ -1168,39 +1251,54 @@ func (j ownCIWorkflowJob) mayBeNamedCI(key string) bool {
 	if j.namedCI(key) {
 		return true
 	}
-	if j.Name.Kind == 0 {
-		return false
-	}
-	text, scalar := ownCIScalar(&j.Name)
+	return j.Name.Kind != 0 && ownCIMayRead(&j.Name, mergebot.CICheck)
+}
+
+// ownCIMayRead is whether GitHub may show the name node as name: a node that is not one scalar, a
+// scalar that is name, or an expression whose text around it is name's start and end.
+func ownCIMayRead(node *yaml.Node, name string) bool {
+	text, scalar := ownCIScalar(node)
 	start, end := strings.Index(text, "${{"), strings.LastIndex(text, "}}")
 	if !scalar || start < 0 {
-		return !scalar || strings.TrimSpace(text) == mergebot.CICheck
+		return !scalar || strings.TrimSpace(text) == name
 	}
 	prefix, suffix := strings.TrimLeftFunc(text[:start], unicode.IsSpace), ""
 	if end > start {
 		suffix = strings.TrimRightFunc(text[end+2:], unicode.IsSpace)
 	}
-	ci := mergebot.CICheck
-	return len(prefix)+len(suffix) <= len(ci) && strings.HasPrefix(ci, prefix) && strings.HasSuffix(ci, suffix)
+	return len(prefix)+len(suffix) <= len(name) && strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix)
 }
 
+// mayBeABuild is whether GitHub may list the step as Build and test: by its literal name, or by a
+// name an expression may make that.
+func (s ownCIWorkflowStep) mayBeABuild() bool {
+	if s.Name.Kind == 0 {
+		return false
+	}
+	if name, literal := ownCIText(&s.Name); literal {
+		return name == runner.BazelBuildStep
+	}
+	return ownCIMayRead(&s.Name, runner.BazelBuildStep)
+}
+
+// key is what tells a step apart from the job's other steps: its literal name, else its id, else,
+// for a step with neither, its place among the job's steps with neither, so that all of those
+// share one key, and the parallel: groups with neither another; "" for a step named by an
+// expression or by a value that is not text, which only the same YAML node is.
 func (s ownCIWorkflowStep) key() string {
-	if s.Name.Kind != 0 {
+	switch {
+	case s.Name.Kind != 0:
 		if name, literal := ownCIText(&s.Name); literal {
 			return "name:" + name
 		}
 		return ""
-	}
-	for _, field := range []struct {
-		prefix string
-		node   *yaml.Node
-	}{{"id:", &s.ID}, {"uses:", &s.Uses}, {"run:", &s.Run}} {
-		if field.node.Kind != 0 {
-			if text, scalar := ownCIScalar(field.node); scalar {
-				return field.prefix + text
-			}
-			return ""
+	case s.ID.Kind != 0:
+		if id, scalar := ownCIScalar(&s.ID); scalar {
+			return "id:" + id
 		}
+		return ""
+	case len(s.Parallel) > 0:
+		return "parallel"
 	}
-	return ""
+	return "unnamed"
 }

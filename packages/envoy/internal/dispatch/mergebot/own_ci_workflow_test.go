@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"cmp"
 	"crypto/sha1"
 	"encoding/hex"
 	"fmt"
@@ -665,10 +666,11 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 		{name: "a_conditional_steps_script_changed", want: passed, wantFileReads: 2,
 			head:    edit(collectBlock+"        run: python3 collect.py\n", "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n        run: python3 collect.py --all\n"),
 			trusted: edit(collectBlock, "      - name: Collect test reports\n        if: github.event_name == 'pull_request'\n")},
-		{name: "a_nameless_tolerated_steps_script_changed", want: refused("tolerated_step"), wantFileReads: 3,
+		// A step with neither name nor id is the head's next step with neither, and its script is
+		// its work: one that keeps its place and every other key is the same tolerated step.
+		{name: "a_nameless_tolerated_steps_script_changed", want: passed, wantFileReads: 2,
 			head:    edit(buildStep, "      - continue-on-error: true\n        run: upload-logs.sh --all\n"+buildStep),
-			trusted: edit(buildStep, namelessTolerated+buildStep),
-			fork:    edit(buildStep, namelessTolerated+buildStep)},
+			trusted: edit(buildStep, namelessTolerated+buildStep)},
 		{name: "the_workflow_renamed", want: refused("required_step"), wantFileReads: 3,
 			head: edit("name: CI\n", "name: CI (pull requests)\n")},
 		{name: "a_run_name_added", want: refused("required_step"), wantFileReads: 3,
@@ -918,79 +920,54 @@ func TestOwnCIPassReadsAWorkflowOfAtMostItsBudgetOfNodes(t *testing.T) {
 	}
 }
 
-// ownCIServiceSteps are the steps that run the build on the build service, in the order of the
-// default branch's dormant copy that holds them (8e3a9a7d, against f8656f30), each under the
-// condition that chooses that path; Build and test runs on the runner under the other.
-var ownCIServiceSteps = []string{
-	"Check out the protected build service recipe",
-	"Prepare the ordinary build service inputs",
-	"Check out the enrolled build service client",
-	"Verify the enrolled client revision",
-	"Build and test on the build service",
-	"Verify the build service result",
-	"Upload verified Bazel evidence",
-}
-
-func ownCIServiceWorkflow(t *testing.T) string {
-	t.Helper()
-	var steps strings.Builder
-	for i, name := range ownCIServiceSteps {
-		fmt.Fprintf(&steps, "      - name: %s\n        if: env.LEGION_ORDINARY_CI == '1'\n        run: service-step.sh %d\n", name, i)
-	}
-	return editedWorkflow(t, buildStep, steps.String()+buildStep+"        if: env.LEGION_ORDINARY_CI != '1'\n")
-}
-
-// TestOwnCIPassNeedsTheBuildToHaveRun tests a passed ci whose default branch's copy runs the build
-// either on the runner (Build and test) or on the build service, each under a condition. A skipped
-// step is not a passed step: a run that skipped both paths ran no build, and is refused (no_build),
-// though every step it lists is a success or skipped; as any broken rule, the read judges it again
-// against the merge base's copy, which holds the same steps. A run that took the service's path has
-// the service's result, which only a receipt the reader can check gives, and none reaches the
-// reader yet, so it is unread (service_receipt), its steps all planted as successes or its service
-// build failed alike, and never the hosted timeout. A run on the runner with the service's steps
-// skipped passes as before. No run of either kind has been observed; the case comes from reading
-// the dormant copy. Where the rules copy holds no step that runs the build, the rule asks nothing:
+// TestOwnCIPassNeedsTheBuildToHaveRun tests a passed ci whose default branch's copy runs Build and
+// test under a condition, so that no step that must run covers it. A skipped step is not a passed
+// step: a run that skipped the build lists every step a success or skipped and ran no build, and is
+// refused (no_build); as any broken rule, the read judges it again against the merge base's copy,
+// which holds the same steps. The listing names steps, so a head that adds a step GitHub may list as
+// Build and test, whatever it runs, before or after the real one or named by an expression, is
+// refused (build_step): its success would read as the build's. A step of another name added changes
+// nothing. A head and merge base whose copy holds the conditional build, judged against a default
+// branch's copy that holds no build step, is refused too when its listing shows the build skipped:
+// the rule is asked where the rules copy or the listing names Build and test. Where the rules copy
+// holds no Build and test and the listing names none, the rule asks nothing:
 // TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail passes such copies.
 func TestOwnCIPassNeedsTheBuildToHaveRun(t *testing.T) {
 	t.Parallel()
 	const run, check = 1001, 1008
-	listing := func(hosted, service string) [][2]string {
-		steps := [][2]string{{"Set up job", "success"}, {"Check test inventory against the comparison base", "success"}, {"Select affected targets with bazel-diff", "success"}}
-		for _, name := range ownCIServiceSteps {
-			steps = append(steps, [2]string{name, service})
-		}
-		steps = append(steps, [2]string{"Build and test", hosted})
-		return append(steps, ownCIWorkflowSteps[4:]...)
-	}
-	failedOnService := listing("skipped", "success")
-	for i, step := range failedOnService {
-		if step[0] == ownCIServiceSteps[4] {
-			failedOnService[i][1] = "failure"
-			for j := i + 1; j < i+3; j++ {
-				failedOnService[j][1] = "skipped"
-			}
-		}
+	const condition = "        if: env.RUN_BUILD == 'true'\n"
+	conditional := editedWorkflow(t, buildStep, buildStep+condition)
+	noOp := func(name string) string { return "      - name: " + name + "\n        run: echo no build here\n" }
+	addedBefore := editWorkflow(t, conditional, buildStep, noOp("Build and test")+buildStep)
+	addedAfter := conditional + noOp("Build and test")
+	addedByExpression := editWorkflow(t, conditional, buildStep, noOp("${{ 'Build and test' }}")+buildStep)
+	addedOther := editWorkflow(t, conditional, buildStep, noOp("Print a note")+buildStep)
+	lintInstead := editedWorkflow(t, buildBlock, "      - name: Lint\n"+condition+"        run: lint.sh\n")
+	skipped := stepsWith("Build and test", "Build and test", "skipped")
+	withAdded := func(at int, name string) [][2]string {
+		return slices.Insert(slices.Clone(skipped), at, [2]string{name, "success"})
 	}
 	for _, row := range []struct {
-		name          string
-		conclusion    string
-		steps         [][2]string
-		want          mergebot.OwnCI
-		wantFileReads int
+		name                string
+		steps               [][2]string
+		head, trusted, fork string
+		want                mergebot.OwnCI
+		wantFileReads       int
 	}{
-		{"built_on_the_runner_with_the_service_steps_skipped", "success", listing("success", "skipped"), mergebot.OwnCI{State: mergebot.OwnCIPassed, Run: run}, 2},
-		{"both_paths_skipped", "success", listing("skipped", "skipped"), mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: run, Why: "no_build"}, 3},
-		{"the_service_steps_planted_successful_without_a_receipt", "success", listing("skipped", "success"), mergebot.OwnCI{State: mergebot.OwnCIUnread, Run: run, Why: "service_receipt"}, 2},
-		{"both_paths_successful", "success", listing("success", "success"), mergebot.OwnCI{State: mergebot.OwnCIUnread, Run: run, Why: "service_receipt"}, 2},
-		{"the_service_build_failed", "failure", failedOnService, mergebot.OwnCI{State: mergebot.OwnCIUnread, Run: run, Why: "service_receipt"}, 0},
+		{"built", ownCIWorkflowSteps, "", "", "", mergebot.OwnCI{State: mergebot.OwnCIPassed, Run: run}, 2},
+		{"the_build_skipped", skipped, "", "", "", mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: run, Why: "no_build"}, 3},
+		{"the_build_skipped_and_a_step_named_build_and_test_added_before", withAdded(3, "Build and test"), addedBefore, "", "", mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: run, Why: "build_step"}, 3},
+		{"the_build_skipped_and_a_step_named_build_and_test_added_after", withAdded(len(skipped)-1, "Build and test"), addedAfter, "", "", mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: run, Why: "build_step"}, 3},
+		{"the_build_skipped_and_a_step_named_by_an_expression_added", withAdded(3, "Build and test"), addedByExpression, "", "", mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: run, Why: "build_step"}, 3},
+		{"the_build_skipped_and_a_step_of_another_name_added", withAdded(3, "Print a note"), addedOther, "", "", mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: run, Why: "no_build"}, 3},
+		{"the_build_skipped_in_a_copy_the_default_branch_dropped_it_from", skipped, "", lintInstead, "", mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: run, Why: "no_build"}, 3},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			w := newOwnCIWorld()
-			w.finished(ownCIRunOf(run, 1, ownCIHead, ownCIHeadBranch, "completed", row.conclusion, ownCIStart, ownCINumber), ciJobs(1, ownCIHead, row.conclusion, check, row.steps...))
+			w.finished(ownCIRunOf(run, 1, ownCIHead, ownCIHeadBranch, "completed", "success", ownCIStart, ownCINumber), ciJobs(1, ownCIHead, "success", check, row.steps...))
 			ownCIWorkflowWorld(w)
-			workflow := ownCIServiceWorkflow(t)
-			w.workflows[ownCIHead], w.workflows["HEAD"], w.workflows[ownCIFork] = workflow, workflow, workflow
+			w.workflows[ownCIHead], w.workflows["HEAD"], w.workflows[ownCIFork] = cmp.Or(row.head, conditional), cmp.Or(row.trusted, conditional), cmp.Or(row.fork, conditional)
 			reads := ownCIReads(t, w)
 			if got := reads.OwnCI(t.Context(), ownCIRepo, ownCINumber, ownCIHead, "main"); got != row.want {
 				t.Fatalf("OwnCI = %+v, want %+v", got, row.want)

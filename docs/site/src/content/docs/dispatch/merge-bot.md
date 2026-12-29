@@ -171,24 +171,30 @@ the head's copy stands as in the rules copy, in each job that GitHub could name 
 - Each step of the rules copy, with every key but its work the same: `name`, `id`, `if`,
   `continue-on-error`, `shell`, `working-directory`, `timeout-minutes`, `background` and any
   other, a `wait:` step whole. A step with a literal name is matched by its name, else by its
-  `id`; a step with neither is matched, in order, with the head's next step that has neither. So
-  an expression that reads a step by its `id` reads the same step, and a step's work cannot go
-  under another condition, tolerance, shell or directory, or be removed, while its other keys stay.
-  A step named by an expression stands as the same YAML node, its work included.
+  `id`; a step with neither is matched, in order, with the head's next step that has neither,
+  even where a later one holds its other keys. So an expression that reads a step by its `id`
+  reads the same step, and a step's work cannot go under another condition, tolerance, shell or
+  directory, or be removed, while its other keys stay. A step named by an expression stands as the
+  same YAML node, its work included.
 - A value compares with its YAML tag, since an expression reads it: `true` and `'true'` are a
   boolean and a string. A mapping's keys may stand in any order, as YAML gives them none. An `if:`
   compares as the expression it holds, so `if: a` and `if: ${{ a }}` are one condition, but
-  `${{ a }} == ${{ b }}` is a string, which is always true.
+  `${{ a }} == ${{ b }}` is a string, which is always true. As GitHub reads it, an expression ends
+  at the first `}}` outside a quoted string, so `${{ contains(x, '}}') }}` is `contains(x, '}}')`.
 - The steps of the rules copy stand in the same order, and in the same `parallel:` groups, each
   group with the same keys but its steps: a step that runs beside another does not wait for it, and
   a step that reads another's outcome sees nothing before it.
 - An added step may not let a failure pass (a `continue-on-error` other than `false`), also where
   an alias gives it; only the same step, at the same place among the steps of its name, as one the
-  rules copy tolerates may, and an action's input named `continue-on-error` counts only as the same
-  inputs, read as text, as such inputs there. An added step that does the work of a step that
-  must run (the same script, or the same action with the same inputs, as the runner reads them:
-  input names in any case, no inputs and an empty `with:` alike) runs as one such step runs, with
-  every key but its name, `id` and work the same.
+  rules copy tolerates may. A step with neither name nor `id` has its place among the steps with
+  neither, and a step named by an expression among the same YAML nodes, so one tolerated step
+  allows one copy of it. A step of a `parallel:` group that may fail counts as a step that may
+  fail, as the group's `continue-on-error` can cover the wait that ends the group. An action's
+  input or a step's variable named `continue-on-error` is work, not a tolerance: GitHub fails a
+  step whose action or script fails, whatever its inputs and environment say. An added step that
+  does the work of a step that must run (the same script, or the same action with the same inputs,
+  as the runner reads them: input names in any case, no inputs and an empty `with:` alike) runs as
+  one such step runs, with every key but its name, `id` and work the same.
 
 A key GitHub adds later is refused until the default branch's copy holds it: the list of what may
 change is the work, not a list of what may not. A tolerated step whose script moves to an added
@@ -205,31 +211,26 @@ job `ci`. Such a job is compared with the rules copy's job of the same key inste
 that job's tolerances except for the names of steps that must run, only where every key of the
 two but `steps` and `env` is the same and the name reads no `needs` output. The bot checks the
 rules in this order and gives the first that fails as the reason: the run's listing
-(`required_step`), a job that could be named `ci` (`workflow_job`), a tolerated job
-(`tolerated_job`), a tolerated step (`tolerated_step`), then the workflow's and the job's keys and
-the steps (`required_step`). A removed or skipped reporting step that runs `always()` breaks the
-rules, even where it may fail. Where a name is held both by a step that must run and by a step with
-another `if:`, the run must list the name as often, in that order, and only a conditional place
-may be skipped. A stop at the limit may show the failed step that reached its limit, and, after
-it, skipped steps that have no `if:`. The bot judges the workflow before it reads the stop's
-annotations and artifact.
+(`required_step`), the build (`no_build`, below), a job that could be named `ci`
+(`workflow_job`), a tolerated job (`tolerated_job`), a tolerated step (`tolerated_step`), the
+workflow's and the job's keys and the steps (`required_step`), and last an added step that GitHub
+may list as Build and test (`build_step`, below). A removed or skipped reporting step that runs
+`always()` breaks the rules, even where it may fail. Where a name is held both by a step that must
+run and by a step with another `if:`, the run must list the name as often, in that order, and only
+a conditional place may be skipped. A stop at the limit may show the failed step that reached its
+limit, and, after it, skipped steps that have no `if:`. The bot judges the workflow before it
+reads the stop's annotations and artifact.
 
-The run must also have built, where the rules copy holds a step that runs the build: Build and
-test, on the runner, or `Build and test on the build service` in its place. A passed job that lists
-Build and test as a success built on the runner. The rules copy may hold both, each under a
-condition, so neither must run, and a run may then skip both: such a run ran no build, though every
-step it lists is a success or skipped, and it does not pass (`no_build`). The bot checks this after
-the run's listing (`required_step`) and before the other rules. A run whose step
-`Build and test on the build service` ran, with any conclusion, has the service's result, which
-only the service's receipt tells. The bot takes it only from a receipt it can check: one bound to
-the run, its attempt and job, the submitted CREATE request by its digest and repository, the
-command mode, and the binding the producer wrote, under the producer's custody apart from the
-attempt that collected the result. The released receipt names no manifest digest and no command
-mode, and no route carries the producer's custody to the bot yet, so such a run is unread
-(`service_receipt`), a failure of the service's build included. A service run that a checked
-receipt says stopped before its command started, or cut off while it ran, does not pass
-(`service_not_run`, `service_timed_out`) and is never read as a stop at the limit, whose terms stay
-those of Build and test.
+The run must also have built, where the rules copy holds the step Build and test, under any
+condition, or the run lists it: the run must list Build and test as a success. Where the rules
+copy runs Build and test under a condition, the step need not run, and a run that skipped it ran no
+build, though every step it lists is a success or skipped; it does not pass (`no_build`). The bot
+asks this also where the default branch's copy holds no Build and test and the run lists one, so a
+branch whose own copy holds a conditional Build and test that its run skipped does not pass
+against a default branch that dropped the step. The bot reads the build from the names in the
+run's listing, so a head may not add a step that GitHub may list as Build and test, whatever the
+step runs, also one whose name is an expression that could form that name (`build_step`): its
+success would read as the build's.
 
 A run that breaks the default branch's rules is judged again against the copy at the head's merge
 base with the default branch, and passes where it keeps that copy's rules. This serves a branch
@@ -472,7 +473,7 @@ The bot writes each numbered push intent before sending it. A contents-write ins
 is used for the worker's fetch/build, push and later ref deletion; it is not persisted in staging
 rows. The ref is `<prefix><lowercase UUIDv7>/<positive push number>`, numbered from 1, with one
 prefix for each tester: `automation/merge-bot/` for the GitHub tester and
-`automation/merge-bot-build/` for the build-service tester. The shadow's prefix is
+`automation/merge-bot-build/` for the build service's tester. The shadow's prefix is
 `automation/merge-bot-shadow/`. A restart or a retry pushes the same commit to the next number
 under the same prefix. No ref is the bare `<prefix><UUIDv7>`, which Git cannot hold beside the
 numbered refs. Only the GitHub tester's prefix is under the push trigger of `ci.yaml`, so only its

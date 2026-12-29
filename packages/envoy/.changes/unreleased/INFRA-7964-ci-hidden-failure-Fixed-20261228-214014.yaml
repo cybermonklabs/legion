@@ -6,9 +6,9 @@ body: |-
   the pull request's own copy of the workflow. The bot now reads the run's workflow file at the
   head and on the default branch. In the default branch's job `ci`, a step with
   `continue-on-error` may fail, and a step with a literal name and no `if:` other than `always()`
-  must run, the steps of parallel groups included. The run must list each step that must run,
-  each a success. The bot cannot tell whether a step's work (its `run`, `uses`, `with` and `env`,
-  and job `ci`'s `env`) does what it says, and that work is the one thing a head may change.
+  must run, the steps of parallel groups included. The run must list each step that must run, each
+  a success. The bot cannot tell whether a step's work (its `run`, `uses`, `with` and `env`, and
+  job `ci`'s `env`) does what it says, and that work is the one thing a head may change.
   Everything else in the head's copy must stand as in the default branch's: the workflow's keys
   but `jobs`, `env` and `concurrency` (its `name`, `on`, `defaults`, `permissions` and the rest),
   job `ci`'s id and every other key of it (`runs-on`, `container`, `if`, `needs`, `strategy`,
@@ -16,28 +16,29 @@ body: |-
   `continue-on-error`, `shell`, `working-directory`, `background` and the rest), in the same order
   and parallel groups, also a key GitHub adds later. A value compares with its YAML tag, so `true`
   and `'true'` differ, except in a step's inputs, which the runner reads as text; a mapping's keys
-  may stand in any order, and `if: a` and `if: ${{ a }}` are one condition. Steps are matched by
-  name, else by `id`, and a step with neither in order with the head's next such step. An added
-  step may not let a failure pass, and an added step that does the work of a step that must run
-  must run as one such step runs. So moving `name:`,
-  `id:`, `if:`, `shell:`, `working-directory:` or `continue-on-error:` lines between steps, or
-  adding a `container:`, cannot skip, tolerate or empty a step's work. Otherwise the fact is
-  `not_passed` with the reason `required_step`, `tolerated_step`, `tolerated_job` or
-  `workflow_job`. Where the rules copy holds a step that runs the build, a passed job must also
-  have built: Build and test a success on the runner gives that, and a run that skipped both Build
-  and test and the build service's path is `not_passed` with the reason `no_build`. A run whose step `Build and test on the build service` ran is
-  unread (`service_receipt`) until a receipt the bot can check, bound to the run, its CREATE
-  request and its command mode under the producer's custody, reaches it; a native timeout never
-  reads as stopped at the limit. A run that breaks these rules is judged again against the copy at the head's
-  merge base with the default branch, so a branch that forked before the default branch's copy
-  changed, such as a layer of a stack on an older base, still passes. Where the head's copy is the
-  merge base's copy, the branch left the file alone, and only the run's listing is judged. A copy
-  that cannot be read, holds more than 256 KiB, is not YAML, holds more than one YAML document, a
-  YAML merge key (`<<`, which GitHub does not run) or more than 16,384 nodes once its aliases are
-  resolved (each 64 bytes of text counting as one more), or repeats a key in a mapping the bot
-  reads (not a step's `env:`, say, which GitHub accepts) leaves the fact unread, which never
-  passes; the bot does not keep such a failed read and reads again. This costs two GitHub reads for
-  each run attempt, and two more only where the first judgment fails.
+  may stand in any order, and `if: a` and `if: ${{ a }}` are one condition, also where `a` holds
+  `}}` in a quoted string. Steps are matched by name, else by `id`, and a step with neither in
+  order with the head's next such step. An added step may not let a failure pass: one tolerated
+  step allows one copy of it, a step of a parallel group that may fail counts as one that may
+  fail, and an action's input or a variable named `continue-on-error` is work, not a tolerance. An
+  added step that does the work of a step that must run must run as one such step runs. So moving
+  `name:`, `id:`, `if:`, `shell:`, `working-directory:` or `continue-on-error:` lines between
+  steps, or adding a `container:`, cannot skip, tolerate or empty a step's work. Otherwise the
+  fact is `not_passed` with the reason `required_step`, `tolerated_step`, `tolerated_job` or
+  `workflow_job`. Where the rules copy holds Build and test, under any condition, or the run lists
+  it, a passed job must also have built: a run that lists no Build and test success, such as one
+  that skipped a conditional build, is `not_passed` with the reason `no_build`. A head may not add
+  a step GitHub may list as Build and test (`build_step`): its success would read as the build's.
+  A run that breaks these rules is judged again against the copy at the head's merge base with the
+  default branch, so a branch that forked before the default branch's copy changed, such as a
+  layer of a stack on an older base, still passes. Where the head's copy is the merge base's copy,
+  the branch left the file alone, and only the run's listing is judged. A copy that cannot be
+  read, holds more than 256 KiB, is not YAML, holds more than one YAML document, a YAML merge key
+  (`<<`, which GitHub does not run) or more than 16,384 nodes once its aliases are resolved (each
+  64 bytes of text counting as one more), or repeats a key in a mapping the bot reads (not a
+  step's `env:`, say, which GitHub accepts) leaves the fact unread, which never passes; the bot
+  does not keep such a failed read and reads again. This costs two GitHub reads of the workflow
+  file for each run attempt, and two more only where the first judgment fails.
 time: 2026-12-28T21:40:14Z
 custom:
   Issue: INFRA-7964
