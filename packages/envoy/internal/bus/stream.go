@@ -643,12 +643,21 @@ func SessionReplies(sessionID string) string {
 const ConnectionProbeHeader = "Envoy-Probe"
 
 // KeptTopicPrefix begins the listener's kept lane: the role messages it kept because it could not
-// deliver them and the drain cursors over them (cmd/listener/role_keep.go). The listener alone
-// publishes under it and reads it, no session may register a topic under it
-// (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers one: the
-// stream carries the prefix (streamCarriedSubjects) where no consumer filter does
-// (StreamSubjects).
+// deliver them and the drain cursors over them (cmd/listener/role_keep.go), the expiry notices
+// Dispatch's outbox reads (KeptExpiredSubjectPrefix), and the stored notices to each project's
+// daemon (KeptDaemonPrefix). No session may register a topic under it
+// (ReachesPrivateStreamSubject), and no consumer of the notification stream that this package's
+// filters build delivers one: the stream carries the prefix (streamCarriedSubjects) where no
+// consumer filter does (StreamSubjects). A reader of one of its notice families reads that family
+// from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
+
+// ListTopicPrefix begins each session's list of topics and rights, which the read service stores and
+// services alone read. A list is no message, so no session may register a topic under it, its own list
+// included (ReachesPrivateStreamSubject), and no consumer filter of the listener's covers it
+// (StreamSubjects). A session consumer can still hold a list that an older filter took in, so each
+// session relay refuses every list by its subject.
+const ListTopicPrefix = NotificationTopicPrefix + "envoy.list."
 
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
 // sweep reads the role back from each default copy's subject after this prefix
@@ -705,13 +714,28 @@ func KeptRoleForSubjects(role string) string {
 	return KeptRoleForPrefix + "*.role." + role
 }
 
-// KeptSessionPrefix and KeptDaemonPrefix begin the role service's kept lanes of a session and of a
-// daemon, under KeptTopicPrefix: the role service's storage identity alone writes them, never a
-// listener.
-const (
-	KeptSessionPrefix = KeptTopicPrefix + "session."
-	KeptDaemonPrefix  = KeptTopicPrefix + "daemon."
-)
+// KeptDaemonPrefix begins the stored notices to each project's daemon (KeptDaemonSubject), which
+// the role service's storage identity alone writes, never a listener. It lies under
+// KeptTopicPrefix, so the stream carries it as one of the listener's own lanes
+// (listenerOwnStreamLanes): no consumer filter this package computes takes it, no session may
+// register an interest reaching it, the publish route refuses a topic under it, and the kept-role
+// sweep, which reads the whole kept prefix, passes over it: ParseKeptRoleSubject names no role copy
+// in it. The daemon of project <P> reads its own notices through a durable consumer it creates on
+// the stream itself, filtered to KeptDaemonPrefix + <P> + ".>", which no other project's notice
+// matches.
+const KeptDaemonPrefix = KeptTopicPrefix + "daemon."
+
+// KeptDaemonSubject is the subject of a stored notice to project's daemon about a message for
+// role: notifications.envoy.kept.daemon.<project>.<role>. project is the project's key, the token
+// a reader takes the project from (contracts.SubjectProject), never read from role; role keeps
+// its spelling, as KeptRoleSubject writes it.
+func KeptDaemonSubject(project, role string) string {
+	return KeptDaemonPrefix + project + "." + role
+}
+
+// KeptSessionPrefix begins the role service's kept lane of a session, under KeptTopicPrefix: the
+// role service's storage identity alone writes it, never a listener.
+const KeptSessionPrefix = KeptTopicPrefix + "session."
 
 // ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane
 // reports a zero keep time. Cursors, expiry notices and subjects that name no role lane return
@@ -835,6 +859,7 @@ var privateStreamSubjects = []string{
 	SessionResumeSubjectPrefix + ">",
 	TakeoverSubjectPrefix + ">",
 	DirectSendReceiptPrefix + ">",
+	ListTopicPrefix + ">",
 }
 
 // PrivateStreamSubjects returns a copy of the stream's private subject patterns.
@@ -907,20 +932,21 @@ func IsTaskSubagentAgentTopic(topic string) bool {
 
 // ReachesPrivateStreamSubject reports whether a topic sessionID registers as an interest reaches a
 // private stream subject (privateStreamSubjects) that is not its own: it overlaps one under NATS
-// wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane (a session's
-// own included), another project's controller notice lane, and wildcards reaching any of them
-// (notifications.>, notifications.*.<x>, notifications.envoy.>) count. It permits an exact
-// task-subagent subject that names this session as parent, with no wildcard in either form. It
-// also permits the session's agent subject, in either form (contracts.LegacyAgentSubject, and
-// contracts.AgentSubject under a project, NoProject or a wildcard over every project, whose old
-// form contracts.LegacyTwin reads back), and the controller notice lane of a project whose
-// controller role roles names (ControllerNoticeRole), which its holder registers because a session
-// receives what its own consumer delivers and nothing else, the lane's core subscription having
-// gone with the rest of that receive path. roles is what the session holds, as each controller
-// role's own claim record says (store.Registry's controllerLaneRoles, which reads the record of
-// every lane's role from the claim bucket rather than the listener's copy of the claims), so a
-// session that lost the role loses the lane at its next registration. A session id holding `*` or
-// `>` makes a wildcard of its "own" agent subject, which is no session's alone and counts too.
+// wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane and a list
+// (ListTopicPrefix), a session's own included, another project's controller notice lane, and
+// wildcards reaching any of them (notifications.>, notifications.*.<x>, notifications.envoy.>)
+// count. It permits an exact task-subagent subject that names this session as parent, with no
+// wildcard in either form. It also permits the session's agent subject, in either form
+// (contracts.LegacyAgentSubject, and contracts.AgentSubject under a project, NoProject or a
+// wildcard over every project, whose old form contracts.LegacyTwin reads back), and the controller
+// notice lane of a project whose controller role roles names (ControllerNoticeRole), which its
+// holder registers because a session receives what its own consumer delivers and nothing else, the
+// lane's core subscription having gone with the rest of that receive path. roles is what the
+// session holds, as each controller role's own claim record says (store.Registry's
+// controllerLaneRoles, which reads the record of every lane's role from the claim bucket rather
+// than the listener's copy of the claims), so a session that lost the role loses the lane at its
+// next registration. A session id holding `*` or `>` makes a wildcard of its "own" agent subject,
+// which is no session's alone and counts too.
 func ReachesPrivateStreamSubject(sessionID, topic string, roles []string) bool {
 	if !OverlapsPrivateStreamSubject(topic) {
 		return false

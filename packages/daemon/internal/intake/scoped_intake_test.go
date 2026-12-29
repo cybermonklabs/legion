@@ -101,6 +101,9 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	checkSent := publish(t, adminJS, "notifications.github.sjawhar.legion.pr.42.checks", capturedGitHubEnvelope(t, "checks.json"))
 	wakeSent := publish(t, adminJS, legionWakeSubject, envelopeJSON(t, "scope-wake", "envoy",
 		fmt.Sprintf(`{"kind":%q,"session":"ses_scope_wake","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
+	notice := expiredKeptNotice()
+	noticeSent := publishKeptNotice(t, adminJS, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
+	publishKeptNotice(t, adminJS, notice.subject, "a-stored-notice-of-another-project", []byte(notice.body))
 	foreignSent := publish(t, adminJS, "private.ACME.notifications.dispatch.issue.ACME-5768.issue.updated",
 		readTestdata(t, "testdata/dispatch/issue-updated-link-own-repository.json"))
 
@@ -161,13 +164,20 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		return c
 	}
 	consumers := connect()
+	kept, err := stream.Consumer(ctx, keptConsumerName(spec.Project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kept.CachedInfo().Config.FilterSubject; got != keptNoticeFilter(spec.Project) {
+		t.Fatalf("the scoped daemon's stored notices consumer filters %q, want its own project's %q", got, keptNoticeFilter(spec.Project))
+	}
 	const rankDurable = "legion-go-CAPTURE-project"
 	if _, found := intakeRecordOf(t, pool, rankDurable, projectSent.Sequence); !found {
 		t.Fatal("the saved failure did not move to the rank durable")
 	}
 	target, err := consumers.DispatchTarget(ctx)
 	if err != nil || target != int64(issueSent.Sequence) {
-		t.Fatalf("DispatchTarget = %d, %v; want the last Dispatch event at %d before the foreign event at %d",
+		t.Fatalf("DispatchTarget = %d, %v; want %d, the last event on the Dispatch filters before the GitHub, wake, stored notice and foreign messages through %d",
 			target, err, issueSent.Sequence, foreignSent.Sequence)
 	}
 	point, err := consumers.StreamPoint(ctx)
@@ -190,8 +200,8 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 			t.Fatalf("lag before the first delivery = %+v, want no age and %q", lag, OldestNotHeld)
 		}
 	}
-	if waiting != 4 {
-		t.Fatalf("control: %d consumers have messages waiting, want the issue, rank, GitHub and wake ones", waiting)
+	if waiting != 5 {
+		t.Fatalf("control: %d consumers have messages waiting, want the issue, rank, GitHub, wake and stored notice ones", waiting)
 	}
 	if strings.Contains(logs.String(), "$JS.API.STREAM.MSG.GET") {
 		t.Fatalf("the scoped daemon asked for a stored message, which its grant does not hold:\n%s", logs.String())
@@ -209,11 +219,12 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	}
 	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), checkSent)
 	assertAcknowledgedThrough(t, stream, WakeConsumerName(spec.Project), wakeSent)
+	assertAcknowledgedThrough(t, stream, keptConsumerName(spec.Project), noticeSent)
 	privateWake := publish(t, adminJS, "private.CAPTURE.notifications.legion.wake", envelopeJSON(t, "private-scope-wake", "envoy",
 		fmt.Sprintf(`{"kind":%q,"session":"ses_private_scope_wake","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
 	assertAcknowledgedThrough(t, stream, "legion-go-CAPTURE-private-wake", privateWake)
-	want := map[string]int{"intake.DispatchIssue": 1, "intake.ForeignIssue": 1, "intake.ProjectUpdated": 1, "intake.PullRequestOpened": 1, "intake.PullRequestChecks": 1, "intake.ListenerWake": 2}
-	for range 7 {
+	want := map[string]int{"intake.DispatchIssue": 1, "intake.ForeignIssue": 1, "intake.ProjectUpdated": 1, "intake.PullRequestOpened": 1, "intake.PullRequestChecks": 1, "intake.ListenerWake": 2, "intake.KeptNotice": 1}
+	for range 8 {
 		kind := testwait.Receive(t, "the scoped daemon to apply a retained fact", applied)
 		if want[kind] == 0 {
 			t.Fatalf("unexpected or duplicate fact %s", kind)
