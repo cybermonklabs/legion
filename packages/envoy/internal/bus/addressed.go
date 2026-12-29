@@ -49,6 +49,13 @@ func deliveryAddress(consumer PushConsumer, js nats.JetStreamContext) (string, e
 	}
 }
 
+// OwnMessages is handler for a subscription on conn to the address that consumer delivers to: it is
+// handed every message that consumer delivered, whatever headers it has, and no other. consumer is
+// the name on the server.
+func (c *Client) OwnMessages(conn *nats.Conn, stream, consumer string, handler nats.MsgHandler) nats.MsgHandler {
+	return ownMessages(c.ownDeliveries(stream, consumer), conn, handler)
+}
+
 func ownMessages(own *natsconn.OwnDeliveries, conn *nats.Conn, handler nats.MsgHandler) nats.MsgHandler {
 	return func(msg *nats.Msg) {
 		if asked, control := serverControl(msg); control {

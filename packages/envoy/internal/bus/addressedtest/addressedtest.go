@@ -15,14 +15,17 @@ import (
 )
 
 // Reader stores empty messages with the headers of the server's own requests for the reader
-// that subscribe starts under grant. Each must reach the handler, stay unconfirmed until the handler
-// confirms it, and make the reader publish nothing.
-func Reader(t *testing.T, grant natsgrant.Permissions, consumer string, subscribe func(*bus.Client, nats.MsgHandler) (*nats.Subscription, error)) {
+// that start starts under grant. Each must reach the handler, stay unconfirmed until the handler
+// confirms it, and make the reader publish nothing. A message at the reader's address that its
+// consumer did not deliver must not reach the handler or be answered. start returns once the reader reads.
+func Reader(t *testing.T, grant natsgrant.Permissions, consumer string, start func(*bus.Client, nats.MsgHandler) (stop func(), err error)) {
 	t.Helper()
 	const output, flow, fence = "example.addressed.output", "$JS.FC.example.addressed.token", "example.addressed.fence"
+	const another = "example-another"
+	const answers = "$JS.ACK." + bus.Stream + "." + another + ".>"
 	seed, key := testnats.User(t)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: key, Grant: testnats.Grant{
-		Publish:   testnats.GrantRules{Allow: append(grant.Publish, output, flow), Deny: grant.PublishDeny},
+		Publish:   testnats.GrantRules{Allow: append(grant.Publish, output, flow, answers), Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
 	}})
 	admin := testnats.Connect(t, server.AdminURL)
@@ -32,7 +35,7 @@ func Reader(t *testing.T, grant natsgrant.Permissions, consumer string, subscrib
 	_, err = js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: nats.MemoryStorage})
 	require.NoError(t, err)
 	published := make(chan *nats.Msg, 16)
-	for _, subject := range []string{output, flow, fence} {
+	for _, subject := range []string{output, flow, answers, fence} {
 		_, err := admin.ChanSubscribe(subject, published)
 		require.NoError(t, err)
 	}
@@ -41,9 +44,9 @@ func Reader(t *testing.T, grant natsgrant.Permissions, consumer string, subscrib
 	require.NoError(t, err)
 	t.Cleanup(func() { bustest.Close(t, reader) })
 	handled := make(chan *nats.Msg, 16)
-	sub, err := subscribe(reader, func(msg *nats.Msg) { handled <- msg })
+	stop, err := start(reader, func(msg *nats.Msg) { handled <- msg })
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	t.Cleanup(stop)
 	store := func(header nats.Header, body string) {
 		t.Helper()
 		_, err := js.PublishMsg(&nats.Msg{Subject: "notifications.legion.example.state", Header: header, Data: []byte(body)})
@@ -85,4 +88,35 @@ func Reader(t *testing.T, grant natsgrant.Permissions, consumer string, subscrib
 			require.Equal(t, 1, info.NumAckPending, "only the waiting message is still unconfirmed")
 		})
 	}
+	info, err := js.ConsumerInfo(bus.Stream, consumer)
+	require.NoError(t, err)
+	address := info.Config.DeliverSubject
+	unanswered := func(t *testing.T) {
+		t.Helper()
+		store(nil, "behind it")
+		require.Equal(t, "behind it", string(testwait.Receive(t, "the message behind it", handled).Data), "the handler got a message that the reader's consumer did not deliver")
+		require.NoError(t, reader.Connection().FlushWithContext(testnats.Context(t)))
+		require.NoError(t, admin.Publish(fence, nil))
+		require.Equal(t, fence, testwait.Receive(t, "the fence", published).Subject, "the reader answered a message that its consumer did not deliver")
+	}
+	t.Run("delivered by no consumer", func(t *testing.T) {
+		require.NoError(t, admin.PublishMsg(&nats.Msg{Subject: address, Reply: output, Data: []byte("no consumer's")}))
+		require.NoError(t, admin.FlushWithContext(testnats.Context(t)))
+		unanswered(t)
+	})
+	t.Run("delivered by another consumer", func(t *testing.T) {
+		_, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: another, DeliverSubject: address, DeliverPolicy: nats.DeliverNewPolicy, AckPolicy: nats.AckExplicitPolicy})
+		require.NoError(t, err)
+		store(nil, "delivered by both")
+		testwait.Until(t, "the other consumer to deliver its copy", func() (int, bool) {
+			info, err := js.ConsumerInfo(bus.Stream, another)
+			require.NoError(t, err)
+			return info.NumAckPending, info.NumAckPending == 1
+		})
+		own, err := testwait.Receive(t, "the copy of the reader's own consumer", handled).Metadata()
+		require.NoError(t, err)
+		require.Equal(t, consumer, own.Consumer)
+		require.NoError(t, js.DeleteConsumer(bus.Stream, another))
+		unanswered(t)
+	})
 }
