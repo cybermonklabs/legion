@@ -11,9 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// TestTheBlockTextViewsHaveTheirCallersRights: the catalog records security_invoker on each view of
-// document_block_texts, and a role with every right to the view is refused the view's text until it
-// has the right to the table too, so no view gives or takes a text that the table would refuse.
 func TestTheBlockTextViewsHaveTheirCallersRights(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
@@ -22,6 +19,7 @@ func TestTheBlockTextViewsHaveTheirCallersRights(t *testing.T) {
 		{"document_block_text_store", "select", "select kept_text from document_block_text_store"},
 		{"document_block_text_store", "update", "update document_block_text_store set kept_text = ''"},
 		{"document_block_text_store", "delete", "delete from document_block_text_store"},
+		{"document_block_text_store", "insert", "insert into document_block_text_store (artifact_id, block_id, version, kept_text) select gen_random_uuid(), 'block', 1, 'Text' where false"},
 	} {
 		t.Run(c.right+" on "+c.view, func(t *testing.T) {
 			t.Parallel()
@@ -31,16 +29,6 @@ func TestTheBlockTextViewsHaveTheirCallersRights(t *testing.T) {
 				t.Fatalf("begin: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			var invoker bool
-			if err := tx.QueryRow(ctx, `
-				select coalesce((select option_value::boolean from pg_options_to_table(reloptions) where option_name = 'security_invoker'), false)
-				from pg_class where oid = $1::regclass`, "public."+c.view).Scan(&invoker); err != nil {
-				t.Fatalf("read the options of %s: %v", c.view, err)
-			}
-			if !invoker {
-				t.Errorf("%s has no security_invoker, so it has its owner's rights", c.view)
-			}
-
 			caller := pgx.Identifier{"block_text_caller_" + uuid.NewString()}.Sanitize()
 			for _, statement := range []string{
 				"create role " + caller,

@@ -38,7 +38,7 @@ var oneHopTables = []copyTable{
 	{"artifact_versions", []string{"artifact_id", "number", "authors"}},
 	{"document_indexed_versions", []string{"artifact_id", "version"}},
 	{"document_blocks", []string{"artifact_id", "block_id", "node_id", "type", "text_sha256", "excerpt", "changed_version", "changed_at"}},
-	{"document_block_texts", []string{"artifact_id", "block_id", "version", "text"}},
+	{"document_block_texts", []string{"artifact_id", "block_id", "version", "kept_text"}},
 	{"asks", []string{"id", "issue_key", "author", "question"}},
 	{"ask_blocks", []string{"ask_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "changed_revision", "changed_at"}},
 	{"comments", []string{"id", "issue_key", "author", "body"}},

@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Dispatch can store a long past document block text once, in its document version. A worker pass,
+  which starts paused, replaces a matching past text of 4,096 bytes or more with its byte range,
+  SHA-256 and opening. `document_block_history` still returns the whole text. It refuses a text
+  whose version is missing or changed, instead of returning another text or reporting the block
+  removed. The table column is now `kept_text`. A save or second indexing through
+  `document_block_text_store` restores the row to a whole text.
+
+  Start the pass with `UPDATE public.document_block_text_compaction SET paused = false WHERE
+  singleton`, and pause it by setting `paused = true`. It uses
+  `DISPATCH_MEANING_FILL_DUTY` and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`. Worker logs name
+  each skipped document version and report `versions_skipped` for the pass.
+time: 2026-12-29T09:01:00Z
+custom:
+    Issue: INFRA-7288
