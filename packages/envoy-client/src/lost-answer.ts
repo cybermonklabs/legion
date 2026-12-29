@@ -77,7 +77,10 @@ function commandsOfEach(delivery: DispatchDelivery): PostCommands {
   const known = commandsOf(delivery);
   if (known !== undefined) return known;
   const { id, issueKey, resource } = delivery;
-  const post = { name: `${resource} ${id}`, read: commandLine("dispatch_read", { [resource]: id }) };
+  const post = {
+    name: `${resource} ${id}`,
+    read: commandLine("dispatch_read", { [resource]: id }),
+  };
   if (resource === "message") return { ...post, send: messageReplyCommand(id, issueKey) };
   return {
     ...post,
