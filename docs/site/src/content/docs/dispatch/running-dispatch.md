@@ -600,7 +600,7 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 the outbox's reply path is ready, as `/readyz` reads it:
 
 ```json
-{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
 ```
 
 - `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
@@ -613,6 +613,9 @@ the outbox's reply path is ready, as `/readyz` reads it:
 - `nats` is whether NATS is connected, or `null` when NATS is turned off. A server serves while NATS
   is down, so it never decides `ok` or the status, and a NATS that stops answering without closing
   the connection reads `false` within three seconds.
+- `missing_streams` is `[]` if the last stream read found `ENVOY_NOTIFICATIONS` and `["ENVOY_NOTIFICATIONS"]` if it confirmed the stream was missing.
+  It is `null` when presence is unknown or NATS is turned off.
+  It reports a cached result and does not decide `ok` or the status.
 - `outbox_nats` is whether the outbox's own NATS connection is connected, or `null` when NATS is
   turned off. It never decides `ok`, the status or readiness. A process that does not run the
   [`worker` role](#roles) opens no such connection: this field and the three below are
@@ -631,9 +634,6 @@ the outbox's reply path is ready, as `/readyz` reads it:
 - `outbox_one_at_a_time` is `true` while the outbox sends one publish at a time, with no fast batch, by
   its own settings: `ENVOY_MACHINE_ID` is unset, or `DISPATCH_OUTBOX_LANE_WINDOW` is `1` or `2`. It is `null`
   when NATS is turned off.
-- `missing_streams` is `[]` if the last stream read found `ENVOY_NOTIFICATIONS` and `["ENVOY_NOTIFICATIONS"]` if it confirmed the stream was missing.
-  It is `null` when presence is unknown or NATS is turned off.
-  It reports a cached result and does not decide `ok` or the status.
 - `files` is whether the file store's bucket (`DISPATCH_FILE_STORE_BUCKET`) answered within two
   seconds, or `null` when no bucket is set. It never decides `ok` or the status: a bucket that
   stops answering is `200` with `files: false`, so an outage of the bucket fails uploads and
@@ -812,17 +812,6 @@ whole of a forward's answer, for every holder alike - and `failed` any other fai
 publish also logs at ERROR, naming the subject: `dispatch outbox: publish event` for an event, and
 `dispatch outbox: publish expired copy` for an expired copy.
 
-`envoy_dispatch_outbox_role_forwards_held_total` counts a role-routed event the outbox held
-rather than sent, labelled `holder_state` with the state its holder was in: `unresponsive` for a
-holder that stopped answering, `undated` for one nothing dates, `unresolved` for a claim or
-session read that did not answer, and `unclaimed-controller` for a controller-feed event while no live
-session holds the controller role. An event's hold is a wait and not a failure - nothing was sent,
-and the event is retried - so it is counted
-here rather than with the failures above. An event whose every failure is such a hold logs its
-back-off at INFO (`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
-counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
-holder`). An event that reaches the dead-letter threshold logs at ERROR however it was held.
-
 `envoy_dispatch_outbox_publish_round_trip_seconds` is a histogram, with no label, of the seconds from each acknowledged publish of the outbox's NATS client, to a topic or to a session's subject, to its answer, leaving out role forwards: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
 Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and are coarser above, so its median reads the round trip to NATS.
 `envoy_dispatch_outbox_windows_total` counts each run of one owner's publishes to one destination (its topics, a session or a dependent issue) the outbox handed to a JetStream fast batch, labelled `outcome`: `batch` where the batch covered the run whole, `stopped` where it stopped or went unanswered part-way with some of it sent, and `one_at_a_time` where none of it was sent.
@@ -836,6 +825,17 @@ Only a lost connection or a stopped pass releases a run's unconfirmed events to 
 After a take of the publisher hold, the events up to that last one go one publish at a time, and higher-numbered events go in runs again.
 `one_at_a_time` means none of the run was sent, whether a gate or a pre-send refusal stopped it.
 When the stream or its server disallows fast batches, the outbox logs `dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time` at WARN once, then `dispatch outbox: the stream takes fast batches again` once a batch goes whole.
+
+`envoy_dispatch_outbox_role_forwards_held_total` counts a role-routed event the outbox held
+rather than sent, labelled `holder_state` with the state its holder was in: `unresponsive` for a
+holder that stopped answering, `undated` for one nothing dates, `unresolved` for a claim or
+session read that did not answer, and `unclaimed-controller` for a controller-feed event while no live
+session holds the controller role. An event's hold is a wait and not a failure - nothing was sent,
+and the event is retried - so it is counted
+here rather than with the failures above. An event whose every failure is such a hold logs its
+back-off at INFO (`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
+counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
+holder`). An event that reaches the dead-letter threshold logs at ERROR however it was held.
 
 A comment's mention waits until every earlier event of its issue that its recipient may take first
 has been published, so the recipient takes them in order. The recipient is the mentioned session,
