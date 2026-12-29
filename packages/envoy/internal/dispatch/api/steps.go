@@ -225,16 +225,11 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		}
 	}
 
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	project, ok := s.lockRecordedIssue(w, r, tx, key)
+	tx, project, ok := s.beginRecordWrite(w, r, key)
 	if !ok {
 		return
 	}
+	defer tx.Rollback(r.Context())
 	write.ID, write.Issue, write.Project = r.PathValue("id"), key, &project
 	put := workflowstore.PutStep
 	if assignee {
@@ -346,22 +341,27 @@ func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor m
 	return nil
 }
 
-func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pgx.Tx, key string) (string, bool) {
-	err := refuseMissingIssue(r.Context(), tx, key)
-	if err == nil {
-		err = store.LockOwnersShared(r.Context(), tx, store.IssueOwner(key))
-	}
+// beginRecordWrite opens the transaction of a write of key's plan, steps or attestations once the
+// write has its turn, and answers the issue's project. Such writes share the issue's lock, so they
+// do not wait for each other. It answers a refusal itself.
+func (s *server) beginRecordWrite(w http.ResponseWriter, r *http.Request, key string) (pgx.Tx, string, bool) {
 	var project string
-	if err == nil {
-		err = tx.QueryRow(r.Context(), `
-		select project_key from issues where key = $1
-	`, key).Scan(&project)
-	}
+	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := refuseMissingIssue(ctx, tx, key); err != nil {
+			return err
+		}
+		if err := store.LockOwnersShared(ctx, tx, store.IssueOwner(key)); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `
+			select project_key from issues where key = $1
+		`, key).Scan(&project)
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
-		return "", false
+		return nil, "", false
 	}
-	return project, true
+	return tx, project, true
 }
 
 func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {

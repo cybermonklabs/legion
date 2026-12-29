@@ -308,7 +308,7 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader
-	tx, err := s.begin(ctx)
+	tx, err := s.beginReasoningWrite(ctx, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -412,7 +412,7 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	tx, err := s.begin(ctx)
+	tx, err := s.beginReasoningWrite(ctx, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -501,21 +501,16 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader
-	tx, err := s.begin(ctx)
+	var named []string
+	if input.PreventedBy != nil {
+		named = append(named, *input.PreventedBy)
+	}
+	tx, err := s.beginReasoningWrite(ctx, key, named...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	if input.PreventedBy != nil {
-		if err := lockReasoningOwners(ctx, tx, key, []string{*input.PreventedBy}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				err = nodeNotFound(key, input.Lens)
-			}
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
