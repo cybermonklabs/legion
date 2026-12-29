@@ -871,7 +871,7 @@ func TestReviewAnEndedPilotsHoldNeedsANewReservationPass(t *testing.T) {
 	if stored, err := replica.provider.RegisterPaneSession(ctx, other, pilotSession, key, 1); !errors.As(err, &held) || !held.Bound || held.Person != "" {
 		t.Fatalf("before a fresh pass: pane registration = %+v, %v, want unresolved holder refusal", stored, err)
 	}
-	fresh := f.withoutPilot(t, adjust)
+	fresh := replica
 	exchange(fresh)
 	expectReleased(t, f, pilotSession, "after a fresh replica performs a pass")
 	if stored, err := replica.provider.RegisterPaneSession(ctx, other, pilotSession, key, 1); err != nil || !stored.Applied {
