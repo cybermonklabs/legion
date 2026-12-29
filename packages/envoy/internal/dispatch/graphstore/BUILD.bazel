@@ -50,6 +50,7 @@ go_test(
     srcs = [
         "append_only_test.go",
         "append_segments_test.go",
+        "arms_into_conversation_test.go",
         "attribute_values_test.go",
         "attributes_embedded_null_test.go",
         "attributes_test.go",
