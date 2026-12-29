@@ -205,6 +205,11 @@ export function AgentConversationPage({
   const { plan, subagents, turn } = conversation;
   const [holdLine, setHoldLine] = useState<LineHold>();
   const lineHold = useCallback((hold: LineHold | null) => setHoldLine(() => hold ?? undefined), []);
+  const [holdChildLine, setHoldChildLine] = useState<LineHold>();
+  const childLine = useCallback(
+    (hold: LineHold | null) => setHoldChildLine(() => hold ?? undefined),
+    []
+  );
   const views = useLiveViews();
   const active = hasPlan(plan) || hasSubagents(subagents);
   const [seenActive, setSeenActive] = useState(() => views.hadActivity(sessionId));
@@ -227,10 +232,13 @@ export function AgentConversationPage({
       const wait = setTimeout(() => setListsDrawn(listsWanted), LISTS_WAIT_MS);
       return () => clearTimeout(wait);
     }
-    const release = listsDrawn === null ? undefined : holdLine?.();
+    const releases = listsDrawn === null ? [] : [holdLine?.(), holdChildLine?.()];
     setListsDrawn(listsWanted);
-    if (release !== undefined) afterResize(release);
-  }, [front, holdLine, listsDrawn, listsWanted]);
+    if (releases.length === 0) return;
+    afterResize(() => {
+      for (const release of releases) release?.();
+    });
+  }, [front, holdChildLine, holdLine, listsDrawn, listsWanted]);
   const listsShown = listsDrawn === "pane" || listsDrawn === "pills";
   useLayoutEffect(() => {
     if (listsShown) views.rememberActivity(sessionId);
@@ -414,7 +422,7 @@ export function AgentConversationPage({
   const footerRef = useRef<HTMLDivElement>(null);
   const footerRow = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
-  const holdParent = useCallback(() => lineHold.current?.(), []);
+  const holdParent = useCallback(() => holdLine?.(), [holdLine]);
   const opened = useOpenedSubagent({
     front,
     holdParent,
@@ -672,6 +680,7 @@ export function AgentConversationPage({
                 <SubagentTranscript
                   back={opened.back}
                   front={front}
+                  lineHold={childLine}
                   listed={opened.listed}
                   sessionId={sessionId}
                   subagent={child}

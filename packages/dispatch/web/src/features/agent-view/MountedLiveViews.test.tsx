@@ -1,4 +1,13 @@
-import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  type Mock,
+  spyOn,
+  test,
+} from "bun:test";
 import type { AgentInterruptResponse, AgentStreamFrame } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -845,4 +854,159 @@ test("the workspace address does not carry another login's last pane into this l
   expect(mountedSessions()).toEqual([REVIEWER]);
   expect(screen.getByTestId("address")).toHaveTextContent(`/agents/${REVIEWER}/live`);
   expect(JSON.parse(window.sessionStorage.getItem(OPEN_ORDER_KEY) ?? "[]")).toEqual([REVIEWER]);
+});
+
+const SCOUT_CURSOR = "child.AAAAAAAAAAAAAAAAAAAAAA";
+
+function childList(): AgentStreamFrame {
+  return {
+    kind: "subagents",
+    seq: 1,
+    subagents: [
+      {
+        agent: "task",
+        id: "Scout",
+        state: "running",
+        title: "Map the relay",
+        transcriptCursor: SCOUT_CURSOR,
+      },
+    ],
+    v: 1,
+  };
+}
+
+function wideColumns(): void {
+  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get: () => 1_000,
+  });
+  spies.push({
+    mockRestore: () => {
+      if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+      else Object.defineProperty(HTMLElement.prototype, "clientWidth", own);
+    },
+  });
+}
+
+let failing = false;
+
+function answerChild(): void {
+  spies.push(
+    spyOn(api, "getAgentStreamHistory").mockImplementation(async (session) => {
+      if (failing) throw new ApiError(503, { code: "STREAM_UNAVAILABLE" });
+      return {
+        frames: [
+          {
+            kind: "message",
+            message: {
+              at: 1_000,
+              id: "a-child",
+              parts: [{ text: "The relay passes pages through.", type: "text" }],
+              role: "assistant",
+              streaming: false,
+            },
+            seq: 1,
+            v: 1,
+          },
+        ],
+        kind: "history",
+        session_id: session,
+        v: 1,
+      };
+    })
+  );
+}
+
+function tell(socket: FakeLiveSocket, session: string): void {
+  const sub = subscriptionOf(socket, session);
+  act(() => {
+    socket.receive({ type: "agent", sub, event: "responder", data: { responding: true, v: 1 } });
+    socket.receive({
+      type: "agent",
+      sub,
+      event: "replay",
+      data: { earlier: null, frames: [assistantFrame(`p-${session}`)], session_id: session, v: 1 },
+    });
+    socket.receive({ type: "agent", sub, event: "frame", data: childList() });
+  });
+}
+
+const childOf = (session: string) =>
+  within(viewOf(session)).queryByRole("region", { name: /Transcript of/u });
+
+async function openChild(session: string): Promise<HTMLElement> {
+  const pane = await within(viewOf(session)).findByRole("complementary", { name: "Activity" });
+  await userEvent.click(within(pane).getByRole("button", { name: /Map the relay/u }));
+  return within(viewOf(session)).findByRole("region", { name: /Transcript of/u });
+}
+
+async function settleAll(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, 200);
+  await act(async () => promise);
+}
+
+function focusNow(): string {
+  const at = document.activeElement;
+  return `${at?.tagName.toLowerCase()} ${at?.getAttribute("data-testid") ?? at?.getAttribute("aria-label") ?? ""}`;
+}
+
+async function oneView(): Promise<HTMLElement> {
+  wideColumns();
+  mockDispatch();
+  answerChild();
+  renderShell(`/agents/${PLANNER}/live`);
+  await screen.findByTestId("agent-conversation");
+  tell(openSocket(), PLANNER);
+  return openChild(PLANNER);
+}
+
+describe("a subagent's transcript in the workspace", () => {
+  afterEach(() => {
+    failing = false;
+  });
+
+  test("Escape goes back after a click on the session's name in the header", async () => {
+    const child = await oneView();
+    await within(child).findByText("The relay passes pages through.");
+    await userEvent.click(within(viewOf(PLANNER)).getByRole("heading", { level: 1 }));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(childOf(PLANNER)).toBeNull());
+  });
+
+  test("Escape goes back after Try again was pressed and answered", async () => {
+    failing = true;
+    const child = await oneView();
+    await within(child).findByText("Could not read this subagent's transcript.");
+    failing = false;
+    await userEvent.click(within(child).getByRole("button", { name: "Try again" }));
+    await within(child).findByText("The relay passes pages through.");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(childOf(PLANNER)).toBeNull());
+  });
+
+  test("with a subagent open in each of two views, both stay open across a visit to another page and the browser's Back, and the way back in the one opened last leaves the other open", async () => {
+    areaWidth = 2_000;
+    wideColumns();
+    mockDispatch();
+    answerChild();
+    renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
+    await waitFor(() => expect(mountedSessions()).toEqual([PLANNER, REVIEWER]));
+    await waitFor(() => expect(screen.getAllByTestId("agent-conversation")).toHaveLength(2));
+    const socket = openSocket();
+    tell(socket, PLANNER);
+    tell(socket, REVIEWER);
+    await openChild(PLANNER);
+    const right = await openChild(REVIEWER);
+    await userEvent.click(screen.getByRole("link", { name: "Leave for Agents" }));
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    await settleAll();
+    expect(childOf(PLANNER)).not.toBeNull();
+    expect(childOf(REVIEWER)).not.toBeNull();
+    await userEvent.click(within(right).getByRole("button", { name: /^Back to/u }));
+    await waitFor(() => expect(childOf(REVIEWER)).toBeNull());
+    await settleAll();
+    expect(childOf(PLANNER)).not.toBeNull();
+  });
 });
