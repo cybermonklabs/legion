@@ -85,6 +85,9 @@ type connectOpts struct {
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	writeDeadline               time.Duration
 	inboxPrefix                 string
+	permissionErrOnSubscribe    bool
+	observer                    *connectionObserver
+	replyPathHooks              ReplyPathHooks
 	remoteNATSAuthorized        bool
 	streamMessageReads          bool
 	maxPayloadCap               int64
@@ -125,6 +128,9 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.inboxPrefix != "" {
 		settings = append(settings, nats.CustomInboxPrefix(o.inboxPrefix))
+	}
+	if o.permissionErrOnSubscribe {
+		settings = append(settings, nats.PermissionErrOnSubscribe(true))
 	}
 	if o.reconnectWait != 0 {
 		settings = append(settings, nats.ReconnectWait(o.reconnectWait))
@@ -427,6 +433,7 @@ type Client struct {
 	connFlagMu    sync.Mutex
 	installedConn *nats.Conn
 	connReports   map[*nats.Conn]connectionReport
+	observer      *connectionObserver
 
 	reconnectQueueMu sync.Mutex
 	reconnectQueue   []*nats.Conn
@@ -451,6 +458,7 @@ type Client struct {
 	coreQueues              []string
 	streamMessageReads      bool
 	maxPayloadCap           int64
+	inboxPrefix             string
 	lossAtOnce              bool
 	keeperStepGuard         time.Duration
 	startGuard              time.Duration
@@ -466,6 +474,12 @@ type Client struct {
 	unreadable              unreadableSeries
 	storedReads             storedReadGate
 	finishedTakeovers       finishedTakeovers
+	acknowledgedSends       atomic.Pointer[func(time.Duration)]
+	batchVersionMu          sync.Mutex
+	batchVersionLife        <-chan struct{}
+	batchVersion            string
+	batchVersionRead        uint64
+	batchGateReads          atomic.Uint64
 
 	recovering int32
 	stopCh     chan struct{}
@@ -642,6 +656,8 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		afterPublishTransport:       opts.afterPublishTransport,
 		streamMessageReads:          opts.streamMessageReads,
 		maxPayloadCap:               opts.maxPayloadCap,
+		inboxPrefix:                 opts.inboxPrefix,
+		observer:                    opts.observer,
 		lossAtOnce:                  opts.lossAtOnce,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
@@ -1013,6 +1029,13 @@ func (c *Client) noteConnectionFlag(nc *nats.Conn, connected bool) {
 	if c.installedConn != nc {
 		return
 	}
+	if c.observer != nil {
+		if connected {
+			c.observer.began(nc)
+		} else {
+			c.observer.ended(nc)
+		}
+	}
 	if connected {
 		c.connectedConn.Store(nc)
 	} else {
@@ -1033,6 +1056,9 @@ func (c *Client) markConnected(nc *nats.Conn, dialedUp bool, maxPayload int64) {
 	c.maxPayload.Store(report.maxPayload)
 	c.connReports = map[*nats.Conn]connectionReport{nc: report}
 	c.installedConn = nc
+	if c.observer != nil {
+		c.observer.installed(nc, report.up)
+	}
 	if report.up {
 		c.connectedConn.Store(nc)
 		return
@@ -1580,6 +1606,9 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	refusal, ok := readSubscriptionRefusal(err)
 	if !ok {
 		return
+	}
+	if c.observer != nil {
+		c.observer.refused(nc, refusal.subject, err.Error())
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -2159,9 +2188,6 @@ func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Env
 }
 
 func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
-	if err := checkSubject(subject); err != nil {
-		return StoredAck{}, err
-	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
@@ -2174,6 +2200,12 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
+	if err := checkSubject(subject); err != nil {
+		return StoredAck{}, err
+	}
+	if err := c.lineFits(msg, muxReply); err != nil {
+		return StoredAck{}, err
+	}
 	if err := c.fitForward(msg, item, originDropped); err != nil {
 		return StoredAck{}, err
 	}
@@ -2198,6 +2230,9 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 		return StoredAck{}, err
 	}
 	if err := checkSubject(item.Topic); err != nil {
+		return StoredAck{}, err
+	}
+	if err := c.lineFits(msg, muxReply); err != nil {
 		return StoredAck{}, err
 	}
 	ack, err := c.sendStoredWithin(ctx, msg)
@@ -2373,6 +2408,9 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
+	if err := c.lineFits(msg, muxReply); err != nil {
+		return StoredAck{}, err
+	}
 	if err := c.checkSend(msg); err != nil {
 		return StoredAck{}, err
 	}
@@ -2414,6 +2452,9 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 		return err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data}
+	if err := c.lineFits(msg, noReply); err != nil {
+		return err
+	}
 	if err := c.checkSend(msg); err != nil {
 		return err
 	}
@@ -2520,6 +2561,9 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, err
 	}
 	forward := &nats.Msg{Subject: subject, Data: data, Header: forwardHeader(msgID, keep)}
+	if err := c.lineFits(forward, inboxReply); err != nil {
+		return nil, err
+	}
 	if err := c.fitForward(forward, item, keep.OriginDropped); err != nil {
 		return nil, err
 	}
