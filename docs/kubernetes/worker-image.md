@@ -463,7 +463,8 @@ The distribution image has no operating system or entry point and cannot run by 
 
 Use a Linux amd64 base with glibc 2.41 or newer, the supported baseline from Debian 13.
 The base provides the Legion user and writable home, the launcher mount points, CA certificates, shells, and any tools your worker needs.
-Install Git at `/usr/bin/git`, Jujutsu at `/usr/local/bin/jj`, GitHub CLI at `/usr/local/libexec/gh-real`, and kubectl at `/usr/local/bin/kubectl` for the copied wrappers.
+Install Git at `/usr/bin/git`, Jujutsu at `/usr/local/bin/jj`, and GitHub CLI at `/usr/local/libexec/gh-real` for the copied wrappers.
+Install stock kubectl at `/usr/local/bin/kubectl` in the base.
 Install any deployment-specific wrappers for the copied executables after this copy.
 Put `/opt/legion/bin` and `/opt/omp/bin` first on `PATH`.
 Legion's bundled plugins run on Oh My Pi or Bun, both included.

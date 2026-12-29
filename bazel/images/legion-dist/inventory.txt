@@ -2,7 +2,6 @@ opt/legion/bin/agent-secrets
 opt/legion/bin/gh
 opt/legion/bin/git
 opt/legion/bin/jj
-opt/legion/bin/kubectl
 opt/legion/bin/legion
 opt/legion/bin/legion-carry
 opt/legion/bin/legion-harness
@@ -24,8 +23,6 @@ opt/legion/codex/version
 opt/legion/githooks/pre-push
 opt/legion/githooks/prepush-check
 opt/legion/githooks/prepush-work
-opt/legion/lib/kubectl-incluster/fallback.sh
-opt/legion/lib/kubectl-incluster/in-cluster.kubeconfig
 opt/legion/pi-dispatch/bin/dispatch
 opt/legion/pi-dispatch/dist/THIRD_PARTY_NOTICES
 opt/legion/pi-dispatch/dist/dispatch.js
