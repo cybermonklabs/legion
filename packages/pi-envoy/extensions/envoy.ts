@@ -5962,6 +5962,7 @@ function installAgentStream(
   const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
   const subagentTranscripts = new SubagentTranscripts({
     sessionFile,
+    sources: (signs) => transcriptSources.subagent(signs),
     storage: () => vars.activeSessionContext?.sessionManager.getStorage?.(),
   });
   const agentStreamWork = new SessionWork({

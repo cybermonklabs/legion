@@ -25,12 +25,18 @@ const said = (role: "user" | "assistant", text: string, at: number) => ({
   timestamp: at,
 });
 
-const storedChild = (childFile: string) =>
+const storedChild = (childFile: string, parentSession?: string) =>
   new Map([
     [
       childFile,
       [
-        { cwd: "/work", id: "child", timestamp: "2026-12-28T20:00:00.000Z", type: "session" },
+        {
+          cwd: "/work",
+          id: "child",
+          parentSession,
+          timestamp: "2026-12-28T20:00:00.000Z",
+          type: "session",
+        },
         { id: "c1", message: said("user", "Read the relay", 10), parentId: null, type: "message" },
         { id: "c2", message: said("assistant", "It relays.", 20), parentId: "c1", type: "message" },
       ]
@@ -48,6 +54,7 @@ function storedContext(session: string, stored: ReadonlyMap<string, string>): Se
       getBranch: () => [],
       getEntries: () => [],
       getEntry: () => undefined,
+      getHeader: () => ({ id: session, type: "session" }),
       getLeafId: () => null,
       getSessionFile: () => `/stored-sessions/2026-12-28T20-00-00-000Z_${session}.jsonl`,
       getStorage: () => ({
@@ -90,7 +97,7 @@ describe("envoy OMP extension", () => {
     const parentFile = `/stored-sessions/2026-12-28T20-00-00-000Z_${session}.jsonl`;
     const childFile = path.join(parentFile.replace(/\.jsonl$/u, ""), "Scout.jsonl");
     expect(existsSync(childFile)).toBe(false);
-    const stored = storedChild(childFile);
+    const stored = storedChild(childFile, parentFile);
     const context = storedContext(session, stored);
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -111,7 +118,12 @@ describe("envoy OMP extension", () => {
         answerOn("inbox-children-page")
       );
       const page = JSON.parse(decoder.decode(answered.data)) as AgentStreamHistoryPage;
-      expect(page).toMatchObject({ kind: "history", session_id: session, v: 1 });
+      expect(page).toMatchObject({
+        kind: "history",
+        session_id: session,
+        transcriptSources: { kind: "none" },
+        v: 1,
+      });
       expect(
         page.frames.flatMap((frame) =>
           frame.kind === "message" ? [[frame.message.role, frame.message.parts]] : []

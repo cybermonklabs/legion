@@ -1,10 +1,17 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { type TranscriptSources, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts";
+import {
+  AGENT_STREAM_LIMITS,
+  type AgentStreamHistoryPage,
+  type TranscriptSources,
+  UNKNOWN_TRANSCRIPT_SOURCES,
+} from "@legion/contracts";
+import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children";
 import type { HostSessionFiles, SessionContext } from "@legion/pi-shared/pi-types";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
+import { SubagentTranscripts } from "./subagent-transcripts";
 import { createTranscriptSources, TRANSCRIPT_SOURCES_WAIT_MS } from "./transcript-sources";
 
 const temporary = temporaryDirectories("transcript-sources");
@@ -22,6 +29,7 @@ afterEach(() => {
 interface Header {
   readonly id: string;
   readonly parentSession?: unknown;
+  readonly seanceSource?: string;
   readonly additionalDirectories?: readonly string[];
 }
 
@@ -1367,3 +1375,331 @@ test.each(PLACES)(
     expect(later.current("next")).toEqual(resumed);
   }
 );
+
+const spoken = (id: string, words: string, timestamp: number): object => ({
+  type: "message",
+  id,
+  parentId: null,
+  message: { role: "user", content: [{ type: "text", text: words }], timestamp },
+});
+const SPAWNED = { type: "session_init", id: "spawned", parentId: null, task: "Look at it." };
+const CONSULTED_SPAWNED = {
+  type: "custom",
+  customType: "source_session_init",
+  id: "was-spawned",
+  parentId: null,
+  data: SPAWNED,
+};
+const OWN = [SPAWNED, spoken("own", "of the subagent", 1)];
+const COPIED = [CONSULTED_SPAWNED, spoken("copied", "of the consulted session", 1), ...OWN];
+
+interface Served {
+  readonly header?: Header;
+  readonly file?: string;
+  readonly hostFiles?: HostSessionFiles;
+}
+
+async function serving({
+  header = { id: "served" },
+  file = fileOf("served"),
+  hostFiles = files,
+}: Served = {}) {
+  let session = manager(header, { entries: WORDS, file, skipped: 0 });
+  const sources = createTranscriptSources({
+    changed: () => undefined,
+    files: () => hostFiles,
+    session: () => session,
+  });
+  const stored = new Map<string, string>();
+  const record = path.join(file.replace(/\.jsonl$/, ""), "Worker.jsonl");
+  const transcripts = new SubagentTranscripts({
+    sessionFile: () => session.getSessionFile(),
+    sources: (signs) => sources.subagent(signs),
+    storage: () => ({ readText: async (key) => stored.get(key) ?? "" }),
+  });
+  const children = new AgentStreamChildren();
+  const cursor = children.cursor(record, transcripts.source(record));
+  await sources.reading();
+  const page = async (before: string | undefined = cursor): Promise<AgentStreamHistoryPage> => {
+    const answer = await children.history("served", before);
+    if (answer === undefined) throw new Error("the record gave no page");
+    return answer;
+  };
+  return {
+    move: (next: Manager) => {
+      session = next;
+    },
+    page,
+    says: async () => (await page()).transcriptSources,
+    sources,
+    write: (...rows: readonly (object | string)[]) =>
+      stored.set(
+        record,
+        rows.map((row) => (typeof row === "string" ? `${row}\n` : lines(row))).join("")
+      ),
+  };
+}
+
+const wordsOf = ({ frames }: AgentStreamHistoryPage): string[] =>
+  frames.flatMap((frame) =>
+    frame.kind === "message"
+      ? frame.message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
+      : []
+  );
+
+const ALONE: Header = { id: "served" };
+const FORKED: Header = { id: "served", parentSession: "left" };
+const consults = (id: string): Header => ({
+  id: "worker",
+  parentSession: id,
+  seanceSource: fileOf(id),
+});
+const only = (kind: "sessions" | "incomplete", ...sessions: string[]): TranscriptSources => ({
+  kind,
+  sessions,
+});
+
+test.each<[string, Header, () => readonly (object | string)[], TranscriptSources]>([
+  [
+    "a subagent of the session",
+    ALONE,
+    () => [headerLine({ id: "worker", parentSession: fileOf("served") }), ...OWN],
+    NONE,
+  ],
+  [
+    "a subagent of a session that is a fork",
+    FORKED,
+    () => [headerLine({ id: "worker", parentSession: fileOf("served") }), ...OWN],
+    LEFT,
+  ],
+  [
+    "a subagent of the session that this one was forked from",
+    FORKED,
+    () => [headerLine({ id: "worker", parentSession: fileOf("left") }), ...OWN],
+    LEFT,
+  ],
+  [
+    "a subagent of a session that has moved to another folder",
+    ALONE,
+    () => [headerLine({ id: "worker", parentSession: fileOf("served", "before") }), ...OWN],
+    NONE,
+  ],
+  [
+    "a consulted session",
+    ALONE,
+    () => {
+      saved({ id: "third" });
+      return [headerLine(consults("third")), ...COPIED];
+    },
+    only("sessions", "third"),
+  ],
+  [
+    "a consulted session that is a fork",
+    ALONE,
+    () => {
+      saved({ id: "first" });
+      saved({ id: "third", parentSession: "first" });
+      return [headerLine(consults("third")), ...COPIED];
+    },
+    only("sessions", "third", "first"),
+  ],
+  [
+    "a consulted session, in a session that is a fork",
+    FORKED,
+    () => {
+      saved({ id: "third" });
+      return [headerLine(consults("third")), ...COPIED];
+    },
+    only("sessions", "third", "left"),
+  ],
+  [
+    "a consulted session that is a fork of the session itself",
+    ALONE,
+    () => {
+      saved({ id: "third", parentSession: fileOf("served") });
+      return [headerLine(consults("third")), ...COPIED];
+    },
+    only("sessions", "third"),
+  ],
+  ["the session itself, consulted", ALONE, () => [headerLine(consults("served")), ...COPIED], NONE],
+  [
+    "a consulted session that cannot be read",
+    ALONE,
+    () => [headerLine(consults("third")), ...COPIED],
+    only("incomplete", "third"),
+  ],
+  [
+    "a consulted session that was imported",
+    ALONE,
+    () => {
+      saved({ id: "third" }, "project", imported);
+      return [headerLine(consults("third")), ...COPIED];
+    },
+    only("incomplete", "third", "claude-session"),
+  ],
+  [
+    "a consulted session, whose copy holds an import's record",
+    ALONE,
+    () => {
+      saved({ id: "third" });
+      return [headerLine(consults("third")), imported, ...COPIED];
+    },
+    only("incomplete", "claude-session", "third"),
+  ],
+  [
+    "a consulted session, whose copy holds an import's record that is damaged",
+    ALONE,
+    () => {
+      saved({ id: "third" });
+      return [headerLine(consults("third")), JSON.stringify(imported).slice(0, -2), ...COPIED];
+    },
+    only("incomplete", "third"),
+  ],
+  [
+    "a consulted session, in a record that moved to a file of its own and names the session as its parent",
+    ALONE,
+    () => {
+      saved({ id: "third" });
+      return [headerLine({ ...consults("third"), parentSession: "served" }), ...COPIED];
+    },
+    only("incomplete", "third"),
+  ],
+  [
+    "a consulted session whose file has a name of its own",
+    ALONE,
+    () => [headerLine({ ...consults("third"), seanceSource: "/x/own-name.jsonl" }), ...COPIED],
+    only("incomplete", "third"),
+  ],
+  [
+    "a consulted session that had no header to read",
+    ALONE,
+    () => {
+      saved({ id: "third" });
+      return [headerLine({ id: "worker", seanceSource: fileOf("third") }), ...COPIED];
+    },
+    only("incomplete", "third"),
+  ],
+  [
+    "a subagent of a subagent",
+    ALONE,
+    () => [
+      headerLine({
+        id: "worker",
+        parentSession: path.join(fileOf("served").replace(/\.jsonl$/, ""), "Scout.jsonl"),
+      }),
+      ...OWN,
+    ],
+    UNKNOWN_TRANSCRIPT_SOURCES,
+  ],
+  [
+    "a subagent whose header names no parent",
+    ALONE,
+    () => [headerLine({ id: "worker" }), ...OWN],
+    UNKNOWN_TRANSCRIPT_SOURCES,
+  ],
+  [
+    "a subagent whose header is damaged",
+    FORKED,
+    () => [
+      JSON.stringify(headerLine({ id: "worker", parentSession: fileOf("served") })).slice(0, -2),
+      ...OWN,
+    ],
+    LEFT_AND_MORE,
+  ],
+  ["a subagent whose header is lost", ALONE, () => OWN, UNKNOWN_TRANSCRIPT_SOURCES],
+])(
+  "a page of the record of %s says what the record brings beside what the session says of itself",
+  async (_record, header, rows, sources) => {
+    saved({ id: "left" });
+    const { says, write } = await serving({ header });
+    const title = { type: "title", v: 1, title: "", pad: " " };
+    write(title, ...rows());
+    expect(await says()).toEqual(sources);
+  }
+);
+
+test("a subagent from before a fork brings nothing, also where the session that was forked is in a database alone", async () => {
+  const { move, says, sources, write } = await serving();
+  const left = manager({ id: "left" }, { file: fileOf("left") });
+  move(left);
+  sources.began(left);
+  const fork = { id: "served", parentSession: fileOf("left") };
+  move(manager(fork, { entries: WORDS, file: fileOf("served"), skipped: 0 }));
+  write(headerLine({ id: "worker", parentSession: fileOf("left") }), ...OWN);
+  expect(await says()).toEqual(LEFT);
+});
+
+test("a session whose file has a name of its own is known by it in its subagent's record", async () => {
+  const file = path.join(bucket("project"), "own-name.jsonl");
+  const { move, says, sources, write } = await serving({ file });
+  write(headerLine({ id: "worker", parentSession: file }), ...OWN);
+  expect(await says()).toEqual(UNKNOWN_TRANSCRIPT_SOURCES);
+  move(manager({ id: "other" }));
+  sources.current("other");
+  const begins = manager({ id: "served" }, { file });
+  move(begins);
+  sources.began(begins);
+  expect(await says()).toEqual(NONE);
+});
+
+test("a record that is replaced while its page is made keeps its rows and its statement together, and so does each page after it", async () => {
+  saved({ id: "third" });
+  const asked = Promise.withResolvers<void>();
+  const found = Promise.withResolvers<void>();
+  const { page, write } = await serving({
+    hostFiles: {
+      findSessionFiles: async (id, sessionsRoot) => {
+        asked.resolve();
+        await found.promise;
+        return files.findSessionFiles(id, sessionsRoot);
+      },
+    },
+  });
+  const many = (words: string) =>
+    Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) => ({
+      ...spoken(`${words}-${index}`, words, index + 1),
+      parentId: index === 0 ? null : `${words}-${index - 1}`,
+    }));
+  write(headerLine(consults("third")), ...many("of the consulted session"));
+  const before = page();
+  await asked.promise;
+  write(headerLine({ id: "worker", parentSession: fileOf("served") }), ...many("of the subagent"));
+  const after = await page();
+  expect(new Set(wordsOf(after))).toEqual(new Set(["of the subagent"]));
+  expect(after.transcriptSources).toEqual(NONE);
+
+  found.resolve();
+  const old = await before;
+  expect(new Set(wordsOf(old))).toEqual(new Set(["of the consulted session"]));
+  expect(old.transcriptSources).toEqual(only("sessions", "third"));
+  const earlier = await page(old.earlier);
+  expect(new Set(wordsOf(earlier))).toEqual(new Set(["of the subagent"]));
+  expect(earlier.transcriptSources).toEqual(NONE);
+});
+
+test("a page says what the record and the session show by then, and the consulted session is looked for once", async () => {
+  saved({ id: "third" });
+  let searches = 0;
+  const { move, page, says, sources, write } = await serving({
+    hostFiles: {
+      findSessionFiles: async (id, sessionsRoot) => {
+        searches += 1;
+        return files.findSessionFiles(id, sessionsRoot);
+      },
+    },
+  });
+  const rows = [headerLine(consults("third")), ...COPIED];
+  write(...rows);
+  expect(await says()).toEqual(only("sessions", "third"));
+  expect(await says()).toEqual(only("sessions", "third"));
+  expect(searches).toBe(1);
+
+  write(...rows, imported);
+  expect((await page()).transcriptSources).toEqual(only("incomplete", "claude-session", "third"));
+  expect(searches).toBe(1);
+
+  write(...rows);
+  move(manager({ id: "served", parentSession: "gone" }, { file: fileOf("served", "elsewhere") }));
+  await sources.reading();
+  expect(await says()).toEqual(only("incomplete", "third", "gone"));
+});

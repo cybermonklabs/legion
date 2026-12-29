@@ -2,7 +2,12 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { AGENT_STREAM_HISTORY_PROBE, type TranscriptSources } from "@legion/contracts";
+import {
+  AGENT_STREAM_HISTORY_PROBE,
+  type AgentStreamFrame,
+  type AgentStreamHistoryPage,
+  type TranscriptSources,
+} from "@legion/contracts";
 import {
   type Block,
   type Cleanup,
@@ -40,6 +45,7 @@ interface Host {
   says(statement: TranscriptSources): Promise<void>;
   command(command: Answer): Promise<Answer>;
   prompt(message: string): Promise<void>;
+  watchSubagents(): Promise<(name: string) => Promise<AgentStreamHistoryPage>>;
   end(): Promise<void>;
 }
 
@@ -50,7 +56,10 @@ interface Told {
 
 async function startHost(
   config: readonly string[] = [],
-  reply: (turn: number) => Block = (turn) => ({ type: "text", text: `Answer ${turn}.` })
+  reply: (turn: number, request: string) => Block = (turn) => ({
+    type: "text",
+    text: `Answer ${turn}.`,
+  })
 ) {
   const { binary, nats } = setup();
   const { home, sessions, workspace } = await ompRoot(binary, "transcript-sources-omp-", cleanup);
@@ -58,7 +67,7 @@ async function startHost(
   const { base, requests } = serveStandin(cleanup, (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       turns += 1;
-      return new Response(messageStream([reply(turns)], `msg_${turns}`), {
+      return new Response(messageStream([reply(turns, JSON.stringify(body))], `msg_${turns}`), {
         headers: { "content-type": "text/event-stream" },
       });
     }
@@ -175,6 +184,30 @@ async function startHost(
         const before = turns;
         await command({ type: "prompt", message });
         await until("the turn to settle", async () => turns > before && (await state()).isSettled);
+      },
+      async watchSubagents() {
+        const { id } = await session();
+        const cursors = new Map<string, string>();
+        const stream = bus.subscribe(`agentstream.${id}.frames`, {
+          callback: (_error, message) => {
+            const frame = message.json<AgentStreamFrame>();
+            if (frame.kind !== "subagents") return;
+            for (const { id: name, transcriptCursor } of frame.subagents) {
+              if (transcriptCursor !== undefined) cursors.set(name, transcriptCursor);
+            }
+          },
+        });
+        cleanup.push(async () => stream.unsubscribe());
+        await until("the session's replay", () => ask(id, { type: "replay" }));
+        return async (name) => {
+          const before = await until(`the cursor of ${name}`, () => cursors.get(name));
+          return until(`the rows of ${name}`, async () => {
+            const page = (await ask(id, { type: "history", before })) as unknown as
+              | AgentStreamHistoryPage
+              | undefined;
+            return page?.frames.length ? page : undefined;
+          });
+        };
       },
       end: () => rpc.end(),
     };
@@ -353,6 +386,57 @@ test.skipIf(skip)(
     await save({ id, parentSession: 7 }, message("user", "aaaa0001", null, "The first case?"));
     const host = open("--resume", id);
     await host.says({ kind: "incomplete", sessions: [] });
+    await host.end();
+  }
+);
+
+test.skipIf(skip)(
+  "a page of a subagent's record says what Oh My Pi copied into it: nothing for a task, and the whole session for one that is consulted",
+  async () => {
+    const secret = "What only the consulted session was asked.";
+    const delegate = "Start the two agents.";
+    let consults = false;
+    let thirdID = "";
+    const { open } = await startHost([], (turn, request) => {
+      const last = request.lastIndexOf(delegate);
+      if (last === -1 || request.includes('"tool_result"')) {
+        return { type: "text", text: `Answer ${turn}.` };
+      }
+      consults = request.includes("sourceSession");
+      return call("task", {
+        i: "Starting two agents",
+        context: "Each agent has a conversation of its own.",
+        tasks: [
+          { name: "Worker", task: "Say one word.", solutionSpace: "Any word." },
+          ...(consults
+            ? [
+                {
+                  name: "Sage",
+                  agent: "seance",
+                  sourceSession: thirdID,
+                  task: "Say what was asked.",
+                },
+              ]
+            : []),
+        ],
+      });
+    });
+    const host = open();
+    await host.prompt(secret);
+    thirdID = (await host.session()).id;
+    await host.command({ type: "new_session" });
+    const pageOf = await host.watchSubagents();
+    await host.prompt(delegate);
+    await host.says({ kind: "none" });
+
+    const worker = await pageOf("Worker");
+    expect(JSON.stringify(worker.frames)).toContain("Say one word.");
+    expect(worker.transcriptSources).toEqual({ kind: "none" });
+    if (consults) {
+      const sage = await pageOf("Sage");
+      expect(JSON.stringify(sage.frames)).toContain(secret);
+      expect(sage.transcriptSources).toEqual({ kind: "sessions", sessions: [thirdID] });
+    }
     await host.end();
   }
 );

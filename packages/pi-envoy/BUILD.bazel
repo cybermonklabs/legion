@@ -93,6 +93,7 @@ _OMP_PARTS = {
         "imported": "a session that Oh My Pi imported",
         "planned": "a session that Oh My Pi opens for an approved plan",
         "resumed": "a session that Oh My Pi resumes",
+        "subagents": "a page of a subagent",
     },
 }
 

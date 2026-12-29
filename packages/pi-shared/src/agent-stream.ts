@@ -960,7 +960,9 @@ export class AgentStreamPublisher {
         if (transcript === undefined || this.#attachedHistory() !== history || !this.watched) {
           return undefined;
         }
-        return this.#transcriptPage(history, boundary, transcript);
+        const page = await this.#transcriptPage(history, boundary, transcript);
+        if (page === undefined || transcript.transcriptSources === undefined) return page;
+        return { ...page, transcriptSources: transcript.transcriptSources() };
       },
       secret,
       sessionID,
@@ -1839,7 +1841,7 @@ export class AgentStreamPublisher {
     if (page === undefined || this.#attachedHistory() !== history || !this.watched) {
       return undefined;
     }
-    return { ...page, transcriptSources: this.#deps.transcriptSources() };
+    return { transcriptSources: this.#deps.transcriptSources(), ...page };
   }
 
   #ringPage(
