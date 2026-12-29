@@ -13,7 +13,7 @@ import {
   ROW_ATTRIBUTE,
   rowDomId,
 } from "./TreeRow";
-import { kindsTyped, type Line, type LineKind } from "./tree-lines";
+import { kindsTyped, type Line, type LineKind, needsFailsWhen } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
 const WRITING = dispatchWritingBox("conversation-composer", "comment");
@@ -147,7 +147,11 @@ function TreeLineView({
             onChange={(change) => hands.type(line.key, change.body)}
             onFocus={stay}
             onKeyDown={(event) => {
-              if (line.kind === "check" && event.key === "ArrowDown" && endOf(event)) {
+              const down = event.key === "ArrowDown";
+              /** A check is not written until it says how its run is shown able to fail, so at the
+                  end of its words Enter goes on to that field, where Enter ends the check. */
+              const on = event.key === "Enter" && !event.shiftKey;
+              if (line.kind === "check" && (down || on) && endOf(event)) {
                 event.preventDefault();
                 negative.current?.focus();
                 return;
@@ -200,6 +204,15 @@ function TreeLineView({
             placeholder={TREE_WORDS.failsWhen}
             value={line.negative ?? ""}
           />
+        )}
+        {!needsFailsWhen(line) ? null : (
+          <span
+            className="basis-full pt-1 text-xs font-semibold text-page-waiting-text"
+            data-tree-needs=""
+            role="status"
+          >
+            {TREE_WORDS.needsFailsWhen}
+          </span>
         )}
         {line.failed === undefined ? null : (
           <span

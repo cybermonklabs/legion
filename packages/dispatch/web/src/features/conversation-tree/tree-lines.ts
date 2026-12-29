@@ -1,4 +1,4 @@
-import type { WriteRequest } from "../../api/client";
+import { apiErrorMessage, type WriteRequest } from "../../api/client";
 import { type AssembledTree, isRemoved, rowIdOf, type TreeRow } from "./assemble";
 import { nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 
@@ -99,6 +99,19 @@ export function readKindTag(
     return { kind, rest: text.slice(0, at) + text.slice(found.index + found[0].length) };
   }
   return undefined;
+}
+
+/** True where a check line does not yet say how its run is shown able to fail. The server refuses
+ *  such a check, so nothing sends it: the words stay in the line until the writer fills the field.
+ *  A line already stored is the server's, and this is not asked of it again. */
+export function needsFailsWhen(line: Line): boolean {
+  return line.kind === "check" && line.stored === undefined && (line.negative ?? "").trim() === "";
+}
+
+/** The server names the op a refusal came from, "op 1 (create): ", which the writer of one row has
+ *  no use for: one row is one op. The words after it say what the row needs. */
+export function refusalWords(error: unknown, fallback: string): string {
+  return apiErrorMessage(error, fallback).replace(/^op \d+ \([a-z]+\): /u, "");
 }
 
 /** True where the line holds nothing but a kind the writer is choosing: a # and the letters of a

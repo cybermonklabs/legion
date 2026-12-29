@@ -34,6 +34,7 @@ export const TREE_WORDS = {
   },
   crumbs: "Where this zoom stands",
   failsWhen: "Fails when… (how this check could fail)",
+  needsFailsWhen: "needs Fails when",
   noFailsWhen: "not written yet: e adds it",
   wholeTree: "Whole tree",
   menu: {

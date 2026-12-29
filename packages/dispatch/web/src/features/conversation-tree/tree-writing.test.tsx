@@ -55,6 +55,7 @@ interface Store {
   retracted?: string[];
   askedAt?: Record<string, unknown>[];
   refuseDelete?: ApiError;
+  refuseWrite?: ApiError;
 }
 
 function addressOf(node: ConversationNode): string {
@@ -174,6 +175,7 @@ async function withTree(
     if (request.path.endsWith("/node-operations")) {
       const ops = (request.body as { readonly ops: readonly { readonly kind?: string }[] }).ops;
       store.sent.push({ body: request.body as Sent["body"] });
+      if (store.refuseWrite !== undefined) throw store.refuseWrite;
       return {
         nodes: ops.map((op, index) => ({
           address: `dispatch://${KEY}/${op.kind ?? "requirement"}/n-new-${index}`,
@@ -185,6 +187,7 @@ async function withTree(
     if (!request.path.endsWith("/comments")) throw new ApiError(404, { code: "NOT_FOUND" });
     const sent = { body: request.body as Sent["body"] };
     store.sent.push(sent);
+    if (store.refuseWrite !== undefined) throw store.refuseWrite;
     await store.held;
     return write(store, sent.body);
   }) as never);
@@ -684,10 +687,18 @@ test(
 
       await user.keyboard("check ");
       await waitFor(() => expect(line.getAttribute("data-tree-kind")).toBe("check"));
-      await user.keyboard("The map holds every row.{Escape}");
+      /** A check goes once it says how its run is shown able to fail: Enter at the end of the
+          words goes on to that field, and Escape there ends the check. */
+      await user.keyboard("The map holds every row.{Enter}");
+      await user.keyboard("A row is left out and the map still says it is whole.{Escape}");
       await waitFor(() => expect(store.sent).toHaveLength(1));
       expect(store.sent[0]?.body.ops).toMatchObject([
-        { kind: "check", op: "create", text: "The map holds every row." },
+        {
+          fields: { negative_control: "A row is left out and the map still says it is whole." },
+          kind: "check",
+          op: "create",
+          text: "The map holds every row.",
+        },
       ]);
     });
   },
@@ -722,3 +733,63 @@ test(
   },
   POST_PAUSE_MS + 30_000
 );
+
+test("a check line is not sent until it says how its run could fail: Enter at the end of its words goes to that field, and the line says what it needs", async () => {
+  const store: Store = { held: undefined, nodes: nodesWithBareCheck(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const rule = row(`requirement/${IDS.r3}`);
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Enter}");
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (found === null) throw new Error("Enter opened no row");
+      return found;
+    });
+    await user.keyboard("#check ");
+    await waitFor(() => expect(line.getAttribute("data-tree-kind")).toBe("check"));
+    await user.keyboard("The map holds every row.");
+    expect(line.querySelector("[data-tree-needs]")?.textContent).toBe(TREE_WORDS.needsFailsWhen);
+    const fails = line.querySelector<HTMLInputElement>("[data-tree-negative]");
+    if (fails === null) throw new Error("a check line offers no Fails when field");
+
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(fails);
+
+    /** Left with the field empty, the check is not sent, and the words stay in the row. */
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    expect(store.sent.length).toBe(0);
+    const kept = document.querySelector<HTMLElement>("[data-tree-line]");
+    expect(kept?.textContent).toContain("The map holds every row.");
+    expect(kept?.querySelector("[data-tree-needs]")?.textContent).toBe(TREE_WORDS.needsFailsWhen);
+  });
+});
+
+test("a refusal the tree shows gives the server's words without the op it counted", async () => {
+  const store: Store = {
+    held: undefined,
+    nodes: nodesWithBareCheck(),
+    refuseWrite: new ApiError(400, {
+      code: "NEGATIVE_CONTROL_REQUIRED",
+      error:
+        "op 1 (create): a before_merge check needs a negative_control: how its run is shown able to fail",
+    }),
+    sent: [],
+  };
+  await withTree(store, async ({ row, user }) => {
+    const rule = row(`requirement/${IDS.r3}`);
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Enter}");
+    await user.keyboard("A thought of my own.{Escape}");
+    const said = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-unsaved]");
+      if (found === null || found.textContent === "") throw new Error("the row says nothing yet");
+      return found;
+    });
+    expect(said.textContent).toBe(
+      "a before_merge check needs a negative_control: how its run is shown able to fail"
+    );
+  });
+});

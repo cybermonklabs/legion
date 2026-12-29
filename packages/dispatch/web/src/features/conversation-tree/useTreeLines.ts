@@ -1,6 +1,6 @@
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, api, apiErrorMessage, type WriteRequest } from "../../api/client";
+import { ApiError, api, type WriteRequest } from "../../api/client";
 import type { AssembledTree } from "./assemble";
 import {
   afterAddress,
@@ -10,9 +10,11 @@ import {
   keepLines,
   type Line,
   type LineKind,
+  needsFailsWhen,
   newLineKey,
   onlyAKind,
   readLines,
+  refusalWords,
   type StoredNode,
   storedFrom,
   storedRowId,
@@ -129,6 +131,9 @@ export function useTreeLines({
       /** A line holding only the kind the writer is choosing is not a thought: nothing stores it,
           not the pause and not the leave. */
       if (onlyAKind(line.text) && line.stored === undefined) return;
+      /** A check the server refuses for want of its negative control is not sent at all: the line
+          keeps the words, and says what it still needs. */
+      if (needsFailsWhen(line)) return;
       if (flying.current.has(key)) {
         again.current.add(key);
         return;
@@ -192,7 +197,7 @@ export function useTreeLines({
           (error: unknown) => {
             const outright = refusedOutright(error);
             patch(key, (held) => ({
-              failed: apiErrorMessage(error, TREE_WORDS.notes.unsaved),
+              failed: refusalWords(error, TREE_WORDS.notes.unsaved),
               ...(outright && creating ? { create: undefined } : {}),
               text: held.text,
             }));

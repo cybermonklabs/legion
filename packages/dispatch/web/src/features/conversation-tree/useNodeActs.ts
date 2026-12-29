@@ -1,7 +1,7 @@
 import { type InfiniteData, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useState } from "react";
 
-import { ApiError, api, apiErrorMessage, type WriteRequest } from "../../api/client";
+import { ApiError, api, type WriteRequest } from "../../api/client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AssembledTree, checksServingOnly, isRemoved, type TreeRow } from "./assemble";
@@ -16,7 +16,7 @@ import {
   nodeAddress,
   sendNodeOperations,
 } from "./conversation-wire";
-import { editRequest, type StoredNode } from "./tree-lines";
+import { editRequest, refusalWords, type StoredNode } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
 export const REQUIREMENT_HAS_CHECKS = "REQUIREMENT_HAS_CHECKS";
@@ -246,7 +246,7 @@ export function useNodeActs({
       } else if (endedWithoutVerdict(error)) {
         note(acted, TREE_WORDS.notes.unknown);
       } else {
-        note(acted, apiErrorMessage(error, TREE_WORDS.notes.refused));
+        note(acted, refusalWords(error, TREE_WORDS.notes.refused));
       }
       void readAgain();
     },
@@ -438,7 +438,7 @@ export function useNodeActs({
         .send(request, { key: crypto.randomUUID() })
         .then(
           () => note(rows, undefined),
-          (error: unknown) => note(rows, apiErrorMessage(error, TREE_WORDS.notes.refused))
+          (error: unknown) => note(rows, refusalWords(error, TREE_WORDS.notes.refused))
         )
         .finally(() => {
           hold(rows, false);
