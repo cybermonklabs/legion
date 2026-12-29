@@ -436,6 +436,68 @@ func TestTheRoleHoldersCopyWaitsForAMentionThatNamesNoSessionYet(t *testing.T) {
 	}
 }
 
+func TestTheRoleHoldersCopyDoesNotWaitForAnAbandonedUnpinnedMention(t *testing.T) {
+	t.Parallel()
+	const comment = "00000000-0000-0000-0009-000000000005"
+	const role, holder = "d4-abandoned-reviewer", "s-d4-abandoned-holder"
+	const target = "role:" + role
+	const eventID = int64(9105)
+	for _, row := range []struct {
+		name        string
+		retryFailed bool
+	}{
+		{name: "the abandoned attempt is newest"},
+		{name: "a failed Retry follows the abandoned attempt", retryFailed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", nil)
+			seedDelivery(t, database, comment, target, "", "pending")
+			if _, err := database.Pool.Exec(ctx, `
+				update comment_deliveries set created_at = now() - interval '80 hours', claimed_at = null
+				where comment_id = $1 and target = $2 and attempt = 1
+			`, comment, target); err != nil {
+				t.Fatalf("abandon the unpinned role attempt: %v", err)
+			}
+			wantKey := ""
+			if row.retryFailed {
+				seedDelivery(t, database, comment, target, holder, "failed")
+				wantKey = "agent." + holder + "." + comment + ":" + target + ":steer:2"
+			}
+			var state string
+			var session *string
+			var abandoned, pastWindow, hasIntent bool
+			if err := database.Pool.QueryRow(ctx, `
+				select d.state, d.session_id, `+model.MentionAbandonedSQL("d")+`,
+				       d.created_at < now() - interval '72 hours',
+				       exists (select 1 from delivery_intents i
+				               where i.post_kind = 'comment' and i.post_id = d.comment_id
+				                 and i.target = d.target and i.attempt = d.attempt)
+				from comment_deliveries d
+				where d.comment_id = $1 and d.target = $2 and d.attempt = 1
+			`, comment, target).Scan(&state, &session, &abandoned, &pastWindow, &hasIntent); err != nil {
+				t.Fatalf("read the old role attempt: %v", err)
+			}
+			if state != model.DeliveryStatePending || session != nil || !abandoned || !pastWindow || hasIntent {
+				t.Fatalf("the old role attempt reads state=%q session=%v abandoned=%v past72h=%v hasIntent=%v, want pending, unpinned, abandoned, past72h, and no intent",
+					state, session, abandoned, pastWindow, hasIntent)
+			}
+			listener := newStandInListener(t, map[string]string{holder: answersStored}, map[string]string{role: holder})
+			holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: listener}
+			deps := Deps{Store: database, RoleClaims: holders, Sessions: holders}
+			resolved, err := resolveRole(ctx, deps, role)
+			if err != nil || resolved.Holder != holder {
+				t.Fatalf("the role resolves to %+v (%v), want holder %q", resolved, err, holder)
+			}
+			if skip, key, err := decidePostIntentCopy(ctx, deps, comment, eventID, holder, []string{target}); err != nil || skip || key != wantKey {
+				t.Errorf("the holder's copy is decided skip=%v key=%q err=%v, want skip=false key=%q and no error", skip, key, err, wantKey)
+			}
+		})
+	}
+}
+
 // A mention of a role of the comment's own issue, while nobody holds it, is kept for the role's
 // next holder, and its attempt settles queued and names no session. That gave the comment to nobody
 // yet, so a copy decided after the keep still goes to the issue's claimant and to an ask's

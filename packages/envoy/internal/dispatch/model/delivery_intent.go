@@ -217,7 +217,7 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // relay's claim or between that claim and the send.
 //
 // AwaitsRoleService says of a retry that no message left: the role service did not take it, or the
-// send window passed before publication. It waits without counting a failure of the carrying event.
+// send window passed before publication. The carrying event backs off and counts another attempt.
 type IntentOutcome struct {
 	Settled           bool
 	State             string

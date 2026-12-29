@@ -366,6 +366,9 @@ The three share one module, which pins their dependency versions, and one image;
   Only it deletes the issue's marks and clears the issue's own owed stamps, since a settle that starts again reads from those what is still to do.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
+  The listener client receives each relay's send limit and checks it after authorization before every HTTP try.
+  A try stopped there follows the unsent-delivery cleanup; a request already started keeps its answer window, since ending it early would leave delivery uncertain.
+  Calls that carry no send limit keep the client's ordinary request window.
 
 - A post is a comment whose owner is an issue, a document or one session (`comments_one_owner_or_session`); a post owned by a session is a direct post of that session's conversation (`comments.direct_session_id`).
   Every stored message is the comment of the same id, and the message routes are adapters over comments, so an older caller loses no write.

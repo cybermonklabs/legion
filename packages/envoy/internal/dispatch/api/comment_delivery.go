@@ -77,6 +77,7 @@ type sendOutcome struct {
 	refused     *ResolvedMention
 	reached     string
 	roleNotKept bool
+	notSent     bool
 	destination string
 	answer      *rolesend.Answer
 }
@@ -149,7 +150,11 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d preparedDelivery) s
 		input.Role = routeRole(d.route)
 	}
 	input.DirectSend = d.directSend
+	input.Deadline = d.deadline
 	send, err := s.deps.Envoy.Send(ctx, input)
+	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
+		return sendOutcome{notSent: true}
+	}
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)
 	}
@@ -245,7 +250,11 @@ func (s *server) publishForRole(ctx context.Context, d preparedDelivery) sendOut
 		IdempotencyKey: d.idempotencyKey,
 		Urgency:        deref(d.urgency),
 		ExpectsReply:   deliveryExpectsReply(d.target.Delivery, d.wanted),
+		Deadline:       d.deadline,
 	})
+	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
+		return sendOutcome{notSent: true}
+	}
 	if err != nil {
 		return sendOutcome{failure: listenerFailureText(err)}
 	}

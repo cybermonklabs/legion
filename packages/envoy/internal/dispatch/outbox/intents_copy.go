@@ -214,21 +214,22 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 // role lookup keeps failing would hold every session's copy - and the owner's later events to
 // those sessions - for as long as the intent retries (model.DeliveryIntent.RetryDeadline).
 //
-// A role whose holder cannot be read may be held by sessionID, so the copy waits, until the
-// attempt reads abandoned (model.MentionAbandonedSQL): no send is coming for the attempt while it
-// reads so, and the copy goes out rather than waiting on a holder nothing can name.
+// A role whose holder cannot be read may be held by sessionID, so the copy waits.
+//
+// No copy waits for an attempt that reads abandoned (model.MentionAbandonedSQL), whoever holds its
+// role: no send is coming for it, so nothing would end the wait.
 func copyWaitsForIntentAttempt(
 	ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string,
 ) bool {
-	if !read.goesBeforeTheCopy() {
+	if read.abandoned || !read.goesBeforeTheCopy() {
 		return false
 	}
 	if read.sessionID != nil || !strings.HasPrefix(read.target, "role:") {
-		return !read.abandoned
+		return true
 	}
 	resolved, err := resolveRole(ctx, deps, strings.TrimPrefix(read.target, "role:"))
 	if err != nil {
-		return !read.abandoned
+		return true
 	}
 	return resolved.Holder == sessionID
 }

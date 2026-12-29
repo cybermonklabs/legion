@@ -2,22 +2,27 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -220,7 +225,8 @@ func TestAFirstTryThatOutlastsTheFirstDayIsTheLast(t *testing.T) {
 		"s-outage": {title: "outage", capabilities: []string{"steer"}, answer: readAsBeforeOutage},
 	}, nil)
 	fake := newFixedStartFake()
-	rig := newIntentRig(t, "DAY", listener, nil, testServerOptions{clock: fake})
+	rig := newIntentRig(t, "DAY", listener, nil, testServerOptions{})
+	rig.served.deps.Clock = fake
 	mention, _ := rig.mention(t, "a mention of s-outage", "session:s-outage")
 	for _, post := range []string{mention, rig.issueMessage(t, "a message to s-outage", "session:s-outage")} {
 		intent := intentsOf(t, rig.database, post)[0]
@@ -279,9 +285,9 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 					"s-takes": {title: "takes", capabilities: []string{"steer"}},
 				}, nil)
 				fake, stamp, queued := newFixedStartFake(), storetest.NewStatementGate(), NewAgentPublishRecorder()
-				options := testServerOptions{clock: fake, tracer: stamp}
-				options.agentPublisher = queued
+				options := testServerOptions{tracer: stamp, agentPublisher: queued}
 				rig := newIntentRig(t, "WAIT", listener, nil, options)
+				rig.served.deps.Clock = fake
 				var post string
 				if kind == model.IntentPostComment {
 					post, _ = rig.mention(t, t.Name(), "session:"+row.session)
@@ -345,6 +351,95 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
+	// Not parallel: t.Setenv selects the metadata server for Dispatch's identity.
+	for _, kind := range []string{model.IntentPostComment, model.IntentPostMessage} {
+		t.Run(kind, func(t *testing.T) {
+			listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+				"s-takes": {title: "takes", capabilities: []string{"steer"}},
+			}, nil)
+			fake, stamp := newFixedStartFake(), storetest.NewStatementGate()
+			rig := newIntentRig(t, "LTK", listener, nil, testServerOptions{clock: fake, tracer: stamp})
+			if rig.served.deps.RoleSender != nil {
+				t.Fatal("the listener regression requires no role sender")
+			}
+			var post string
+			if kind == model.IntentPostComment {
+				post, _ = rig.mention(t, t.Name(), "session:s-takes")
+			} else {
+				post = rig.issueMessage(t, t.Name(), "session:s-takes")
+			}
+			intent := intentOfPost(t, rig.database, post)
+			before := attemptOfPost(t, rig.database, listenerwire.DispatchPost{Kind: kind, ID: post}, 1)
+			if intent.EventID == nil {
+				t.Fatal("the post has no event to publish before its relay")
+			}
+			if _, err := rig.database.Pool.Exec(t.Context(),
+				`update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+				t.Fatalf("publish the post's event: %v", err)
+			}
+			fake.Set(intent.CreatedAt.Add(23 * time.Hour))
+			started, release := make(chan struct{}, 1), make(chan struct{})
+			open := sync.OnceFunc(func() { close(release) })
+			token := "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString(
+				[]byte(fmt.Sprintf(`{"exp":%d}`, time.Now().Add(time.Hour).Unix()))) + ".signature"
+			metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				started <- struct{}{}
+				<-release
+				w.Header().Set("Metadata-Flavor", "Google")
+				_, _ = w.Write([]byte(token))
+			}))
+			defer metadata.Close()
+			defer open()
+			t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
+			clientClock := newFixedStartFake()
+			mark, stamped := 0, false
+			stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
+				stamped = true
+				mark = rig.listened.mark()
+				clientClock.Set(time.Now())
+				dispatchenvoy.WithClock(clientClock)(rig.served.deps.Envoy)
+				dispatchenvoy.WithGoogleIdentity("envoy-listener")(rig.served.deps.Envoy)
+			})
+			type result struct {
+				outcome model.IntentOutcome
+				err     error
+			}
+			answered := make(chan result, 1)
+			answers := 0
+			go func() {
+				outcome, err := rig.served.relayIntent(t.Context(), intent, nil, model.Fence{
+					OnAnswered: func() { answers++ },
+				})
+				answered <- result{outcome, err}
+			}()
+			testwait.Receive(t, "the listener identity token to be requested after the first-try write", started)
+			if !stamped {
+				t.Fatal("the relay requested identity before its first-try write")
+			}
+			fake.Set(intent.CreatedAt.Add(25 * time.Hour))
+			clientClock.Set(time.Now().Add(2 * time.Hour))
+			open()
+			got := testwait.Receive(t, "the relay to leave the late-identity request unsent", answered)
+			if requests := rig.listened.since(mark); len(requests) != 0 {
+				t.Errorf("the listener received %v after identity passed the relay limit, want no requests", requests)
+			}
+			stored := intentOfPost(t, rig.database, post)
+			if got.err != nil || !got.outcome.Retry || !got.outcome.AwaitsRoleService || got.outcome.Settled ||
+				stored.State != model.IntentPending || stored.LastError != nil {
+				t.Errorf("the unsent post answered %+v (%v), storing %+v; want it pending in its 72-hour window",
+					got.outcome, got.err, stored)
+			}
+			if stored.FirstTriedAt != nil || stored.AttemptCount != 0 || stored.NextAttemptAt != nil || answers != 0 {
+				t.Errorf("the unsent post left %+v and %d answered tries; want no first try or retry accounting", stored, answers)
+			}
+			if attempt := attemptOfPost(t, rig.database, listenerwire.DispatchPost{Kind: kind, ID: post}, 1); attempt != before {
+				t.Errorf("the unsent attempt is %+v, want its earlier resolution %+v", attempt, before)
+			}
+		})
 	}
 }
 

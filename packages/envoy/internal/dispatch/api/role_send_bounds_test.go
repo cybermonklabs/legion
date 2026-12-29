@@ -167,6 +167,40 @@ func TestARoleSendThatNeverLeavesClearsOnlyItsOwnFirstTry(t *testing.T) {
 	}
 }
 
+const (
+	firstPublisher = "00000000-0000-0000-0000-000000000001"
+	nextPublisher  = "00000000-0000-0000-0000-000000000002"
+)
+
+var errPublisherHoldTaken = errors.New("another process took the publisher hold")
+
+func (rig *roleSendRig) givePublisherHold(t *testing.T, holder string) {
+	t.Helper()
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into duty_holds (name, holder, expires_at)
+		values ('dispatch-outbox', $1, now() + interval '1 hour')
+		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at
+	`, holder); err != nil {
+		t.Fatalf("give the publisher hold to %s: %v", holder, err)
+	}
+}
+
+func publisherFence(holder string) model.Fence {
+	return model.Fence{Hold: func(ctx context.Context, tx pgx.Tx) error {
+		var mine bool
+		if err := tx.QueryRow(ctx, `
+			select holder = $1::uuid and expires_at > now()
+			from duty_holds where name = 'dispatch-outbox' for share
+		`, holder).Scan(&mine); err != nil {
+			return err
+		}
+		if !mine {
+			return errPublisherHoldTaken
+		}
+		return nil
+	}}
+}
+
 func TestANotSentRoleSendClearsItsFirstTryOnlyUnderItsPublisherHold(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
@@ -191,14 +225,7 @@ func TestANotSentRoleSendClearsItsFirstTryOnlyUnderItsPublisherHold(t *testing.T
 					}
 				}
 				rig.reads.set(holds(roleHolder, "steer"))
-				const firstHolder = "00000000-0000-0000-0000-000000000001"
-				const nextHolder = "00000000-0000-0000-0000-000000000002"
-				if _, err := rig.database.Pool.Exec(t.Context(), `
-					insert into duty_holds (name, holder, expires_at)
-					values ('dispatch-outbox', $1, now() + interval '1 hour')
-				`, firstHolder); err != nil {
-					t.Fatalf("take the publisher hold: %v", err)
-				}
+				rig.givePublisherHold(t, firstPublisher)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				var firstTry *time.Time
@@ -212,30 +239,13 @@ func TestANotSentRoleSendClearsItsFirstTryOnlyUnderItsPublisherHold(t *testing.T
 					}
 					if row.cancelled {
 						cancel()
-					} else if _, err := rig.database.Pool.Exec(t.Context(), `
-						update duty_holds set holder = $1, expires_at = now() + interval '1 hour'
-						where name = 'dispatch-outbox'
-					`, nextHolder); err != nil {
-						t.Fatalf("give the publisher hold to the next process: %v", err)
+					} else {
+						rig.givePublisherHold(t, nextPublisher)
 					}
 				}
-				lostHold := errors.New("another process took the publisher hold")
-				fence := model.Fence{Hold: func(ctx context.Context, tx pgx.Tx) error {
-					var mine bool
-					if err := tx.QueryRow(ctx, `
-						select holder = $1::uuid and expires_at > now()
-						from duty_holds where name = 'dispatch-outbox' for share
-					`, firstHolder).Scan(&mine); err != nil {
-						return err
-					}
-					if !mine {
-						return lostHold
-					}
-					return nil
-				}}
 				rig.sender.tell(rolesend.Answer{Outcome: rolesend.NotSent})
-				outcome, err := rig.server.relayIntent(ctx, intentOfPost(t, rig.database, post.ID), nil, fence)
-				wantError := lostHold
+				outcome, err := rig.server.relayIntent(ctx, intentOfPost(t, rig.database, post.ID), nil, publisherFence(firstPublisher))
+				wantError := errPublisherHoldTaken
 				if row.cancelled {
 					wantError = model.ErrFencePassed
 				}
@@ -405,51 +415,73 @@ func TestARoleTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 func TestARoleTryWhoseFirstTryChangedBeforeItsSendIsLeftAlone(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
-		for _, tried := range []bool{false, true} {
-			name := kind + ", first try"
-			if tried {
-				name = kind + ", later try"
-			}
-			t.Run(name, func(t *testing.T) {
+		for _, row := range []struct {
+			name                    string
+			tried, pinned, holdLost bool
+		}{
+			{name: "first try"},
+			{name: "later try", tried: true},
+			{name: "first try with a recorded holder", pinned: true},
+			{name: "first try whose publisher hold is lost", pinned: true, holdLost: true},
+			{name: "later try whose publisher hold is lost", tried: true, pinned: true, holdLost: true},
+		} {
+			t.Run(kind+", "+row.name, func(t *testing.T) {
 				t.Parallel()
 				stamp := storetest.NewStatementGate()
 				rig := newRoleSendRig(t, func(input *testServerOptions) { input.tracer = stamp })
 				post := rig.seed(t, kind)
-				if tried {
+				if row.tried {
 					if _, err := rig.database.Pool.Exec(t.Context(),
 						`update delivery_intents set first_tried_at = created_at where post_id = $1`, post.ID); err != nil {
 						t.Fatalf("record the earlier try: %v", err)
 					}
 				}
+				if row.pinned {
+					rig.reads.set(holds(roleHolder, "steer"))
+				}
+				rig.givePublisherHold(t, firstPublisher)
 				intent := intentOfPost(t, rig.database, post.ID)
 				var replaced bool
 				var want time.Time
+				var atWrite recordedAttempt
 				stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
 					replaced = true
+					atWrite = attemptOfPost(t, rig.database, post, 1)
 					if err := rig.database.Pool.QueryRow(t.Context(), `
 						update delivery_intents set first_tried_at = created_at + interval '1 second'
 						where id = $1 returning first_tried_at
 					`, intent.ID).Scan(&want); err != nil {
 						t.Fatalf("replace the claimed first try: %v", err)
 					}
+					if row.holdLost {
+						rig.givePublisherHold(t, nextPublisher)
+					}
 				})
-				if outcome, err := rig.server.relayIntent(t.Context(), intent, nil, model.Fence{}); err != nil ||
-					outcome != (model.IntentOutcome{}) {
-					t.Errorf("the relay answered %+v (%v), want the changed intent left alone", outcome, err)
-				}
+				outcome, err := rig.server.relayIntent(t.Context(), intent, nil, publisherFence(firstPublisher))
 				if !replaced {
-					t.Error("the relay did not compare its claimed first try before sending")
+					t.Fatal("the relay did not compare its claimed first try before sending")
+				}
+				if row.pinned && atWrite.session != roleHolder {
+					t.Fatalf("at the first-try write the attempt is %+v, want the role's holder recorded", atWrite)
+				}
+				wantOutcome, wantAttempt := model.IntentOutcome{}, recordedAttempt{state: model.DeliveryStatePending}
+				var wantError error
+				if row.holdLost {
+					wantOutcome, wantAttempt, wantError = model.IntentOutcome{}, atWrite, errPublisherHoldTaken
+				}
+				if !errors.Is(err, wantError) || outcome != wantOutcome {
+					t.Errorf("the relay answered %+v (%v), want %+v (%v)", outcome, err, wantOutcome, wantError)
 				}
 				stored := intentOfPost(t, rig.database, post.ID)
 				if stored.FirstTriedAt == nil || !stored.FirstTriedAt.Equal(want) || stored.State != model.IntentPending ||
-					stored.AttemptCount != 0 || stored.LastError != nil {
+					stored.AttemptCount != 0 || stored.NextAttemptAt != nil || stored.LastError != nil {
 					t.Errorf("the changed intent is %+v, want it pending with first try %v unchanged", stored, want)
 				}
 				if requests := rig.sender.requests(); len(requests) != 0 {
 					t.Errorf("the role service took %+v, want nothing after the first try changed", requests)
 				}
-				if attempt := attemptOfPost(t, rig.database, post, 1); attempt != (recordedAttempt{state: model.DeliveryStatePending}) {
-					t.Errorf("the unsent attempt is %+v, want its resolution undone", attempt)
+				if attempt := attemptOfPost(t, rig.database, post, 1); attempt != wantAttempt {
+					t.Errorf("the unsent attempt is %+v, want %+v", attempt, wantAttempt)
 				}
 			})
 		}

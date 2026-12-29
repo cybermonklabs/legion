@@ -45,7 +45,7 @@ func (m ResolvedMention) lacksMode() bool {
 }
 
 func (outcome sendOutcome) leftUnsent() bool {
-	return outcome.answer != nil && outcome.answer.Outcome == rolesend.NotSent
+	return outcome.notSent || outcome.answer != nil && outcome.answer.Outcome == rolesend.NotSent
 }
 
 func (outcome sendOutcome) takenByRoleService() bool {

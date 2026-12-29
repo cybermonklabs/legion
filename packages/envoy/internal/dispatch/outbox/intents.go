@@ -459,8 +459,9 @@ func committedBefore(a, b model.DeliveryIntent) bool {
 // still due, and none of the lane's later intents while it, or any earlier pending intent of the
 // lane's owner and target, is one the pass cannot read - waiting out a back-off, or an attempt-1
 // intent whose event is not published yet (loadDuePassIntents, earlierUnreadIntentSQL), unless
-// that intent is past its bound. An expired intent is launched without the copy rule's read,
-// since it settles failed without a send; its turn then lets the lane's later intents go on.
+// that intent is past its selected bound. It is launched without the copy rule's read and the relay
+// confirms expiry from its claim. A settled failure lets the lane continue; a stale bound leaves the
+// intent pending and stops the lane.
 // An intent already relaying behind one that did not settle is stopped by its turn before its send
 // and leaves its intent pending, with no try counted. The answers are
 // read in the lane's order: a settled intent sets settledAny, a relay error or a failed copy-rule
