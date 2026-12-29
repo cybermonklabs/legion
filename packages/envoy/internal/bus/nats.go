@@ -470,6 +470,7 @@ type Client struct {
 	requestWait             time.Duration
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	unreadable              unreadableSeries
+	storedReads             storedReadGate
 	finishedTakeovers       finishedTakeovers
 	acknowledgedSends       atomic.Pointer[func(time.Duration)]
 	batchVersionMu          sync.Mutex
