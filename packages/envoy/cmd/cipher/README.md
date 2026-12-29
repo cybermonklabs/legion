@@ -82,42 +82,6 @@ start each agent as a machine session, so the helper signs for it:
 agent-secrets register --wait 10 --exec -- <agent command>
 ```
 
-`--exec` also starts the command with `OMP_SERVICE_REQUESTER` naming the session's root: the
-command itself where it became a new session's root or the helper did not answer, and otherwise
-the root of the session it joined. A register run inside an existing session's tree joins that
-session and makes no root of its own (from under omp's service broker, the session above the
-broker). The helper names that root by its pid alone, so `register` reads its start ticks after
-the answer and names it only while it is still an ancestor of the command; otherwise the command
-names itself. An omp with pi-envoy names itself in its own environment over that value, and the
-helper follows the value the command started with when that omp is itself under the broker.
-Its limits:
-
-- An omp that loads no pi-envoy and was not started by this release's `register --exec` names
-  nothing itself. Where its environment lacks the variable, it hands its services the broker's
-  own value: the broker gives a service whose environment lacks the variable its own, that of the
-  omp that started the broker. Those services sign as that omp's session, as every service under
-  the broker did before this release, or are refused where the broker holds no value either.
-  Where it inherited another session's value, it hands its services that value, and they sign as
-  that session, also where the omp runs its own broker (before this release they signed as the
-  session of the omp that started the broker). A launcher that starts omp without `register`, as
-  when no helper answers, should export `OMP_SERVICE_REQUESTER=` (empty) first: its services
-  then carry the empty value, which the helper refuses.
-- An omp launched without the variable (not under `register --exec`) in a project whose `.env`
-  file declares `OMP_SERVICE_REQUESTER` drops pi-envoy's value from the environment it gives
-  commands and services, so its services take the broker's value as above.
-- A service started with an `OMP_SERVICE_REQUESTER` of its own (in the environment its start
-  names) carries that value.
-- A service signs only while the process its value names lives: a service that outlives the omp
-  that asked for it, a nested omp's included, is refused once that omp exits, even while the
-  session's root lives on.
-- An omp run as a service through `register --exec` names the session above the broker, which
-  is the session of the omp that started the broker, not always the one whose service it is.
-- `register` checks that the root it names is still its ancestor by reading each ancestor's
-  parent by pid, as the helper's own walks do, so a pid an ancestor gave up during that walk and
-  another process took is read as that process.
-
-Start omp under `register --exec`.
-
 ## Build
 
 ```sh
