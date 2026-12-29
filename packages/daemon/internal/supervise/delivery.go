@@ -991,7 +991,7 @@ func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, 
 	return AskedTask{Task: p.Task, DeliveryID: id}
 }
 
-func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver) error {
+func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver, byCommand bool) error {
 	m.mu.Lock()
 	defer m.unlock()
 	pending := m.claim.Pending
@@ -1006,6 +1006,9 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 	}
 	if !pending.ConfirmedAt.IsZero() || !pending.DeliveredAt.IsZero() || m.send != nil || m.awaitsResult() {
 		return ErrDeliveryPending
+	}
+	if byCommand {
+		return m.retirePending(ctx)
 	}
 	launch := *request.TaskLaunch
 	next := Delivery{ID: id, Role: pending.Role, QueuedAt: pending.QueuedAt,

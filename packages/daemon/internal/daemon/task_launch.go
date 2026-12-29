@@ -229,6 +229,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if attempt.Definition.Agent == "owner" && agent == string(claim.RoleArchitect) && podPlacement == nil {
 		role = claim.RoleArchitect
 	}
+	byCommand := w.agentProgramRole != nil && w.agentProgramRole(role)
 	if !claim.IsRoleName(name) || slices.Contains(claim.PodNames, claim.Role(name)) {
 		sum := sha256.Sum256([]byte(agent))
 		name = fmt.Sprintf("task-%x", sum[:12])
@@ -519,6 +520,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return err
 	}
 	c := m.View().Claim
+	noDelivery := byCommand || w.agentRunOrdered(c.Token, c.Generation)
 	reviewTask := taskUsesReviewRange(attempt.Definition)
 	_, podRuntime := sup.deps.Runtime.(runtime.TaskPodPlacement)
 	productionInPod := podRuntime && attempt.Definition.Type == "production"
@@ -532,7 +534,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	var recoverNotice func(supervise.Claim) bool
 	if c.Pending != nil && !adoptQueued {
 		if c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch.TaskLaunch {
-			if !(reviewTask || productionInPod) || launch.ProcessGeneration != 0 || (c.Locator != nil && c.ProcessEndedAt().IsZero()) {
+			if noDelivery {
+				if err := m.DropBoundTaskDelivery(ctx, launch.TaskLaunch, launch.TaskLaunchProof); err != nil {
+					return err
+				}
+				c = m.View().Claim
+			} else if !(reviewTask || productionInPod) || launch.ProcessGeneration != 0 || (c.Locator != nil && c.ProcessEndedAt().IsZero()) {
 				return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
 			}
 		} else {
@@ -650,7 +657,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		!opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
 		return store.ErrTaskCustodyChanged
 	}
-	byCommand := w.agentProgramRole != nil && w.agentProgramRole(role)
 	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed,
 		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand})
 	if err != nil {
@@ -671,6 +677,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: text, PlanTask: slot.Key,
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
+	if adoptQueued && noDelivery {
+		if err := m.AdoptQueuedTaskDelivery(ctx, queued.ID, delivery, true); err != nil {
+			return err
+		}
+		adoptQueued = false
+		c = m.View().Claim
+	}
 	if binding.Session != "" {
 		if issue != snapshot.Issue {
 			if tracker, ok := sup.deps.Runtime.(runtime.TaskScopeTracker); ok {
@@ -689,12 +702,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 		if adoptQueued {
-			if err := m.AdoptQueuedTaskDelivery(ctx, queued.ID, delivery); err != nil {
+			if err := m.AdoptQueuedTaskDelivery(ctx, queued.ID, delivery, false); err != nil {
 				return err
 			}
 			return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
 		}
-		if w.agentRunOrdered(c.Token, c.Generation) {
+		if noDelivery {
 			return nil
 		}
 		return m.Handle(ctx, delivery)
@@ -724,7 +737,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	if adoptQueued {
-		if err := m.AdoptQueuedTaskDelivery(ctx, queued.ID, delivery); err != nil {
+		if err := m.AdoptQueuedTaskDelivery(ctx, queued.ID, delivery, false); err != nil {
 			return err
 		}
 	}
