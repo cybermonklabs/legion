@@ -1,5 +1,8 @@
-import { type BrokerToken, PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
+import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
 import type { DeliveryCapability } from "@legion/contracts";
+import { LoggableError } from "../errors";
+import { brokerRedialWaitMs } from "../nats-connection";
+import type { NatsToken, NatsTokenFunctions } from "../nats-credential";
 import type { ListSessionsInput, SessionInfo } from "../transport";
 
 export type TransportPath = "relay" | "native";
@@ -39,7 +42,10 @@ function nativeUnavailable(capabilities: NativePathCapabilities): string | undef
   }
   if (capabilities.listenerSocket) return "this host receives mail on the listener's socket";
   if (capabilities.host === "codex" && !capabilities.codexTakeBackApproved) {
-    return "native delivery on Codex awaits its take-back check or a person's decision";
+    return (
+      "this Codex build cannot take back a message already queued for agent input; " +
+      "use relay delivery or a host that supports taking it back"
+    );
   }
   return undefined;
 }
@@ -61,70 +67,69 @@ export function tokenPathRequest(input: {
   return replaces.length === 0 ? { paths } : { paths, replaces };
 }
 
-export interface PathToken {
-  readonly token: Pick<BrokerToken, "path" | "pathProblem" | "authority">;
-}
-
 export type DeliveryModes =
   | { readonly kind: "pending" }
   | { readonly kind: "known"; readonly takes: readonly DeliveryCapability[] };
 
-export interface TransportConnection<Token extends PathToken> {
-  readonly ready: Promise<void>;
-  readonly closed: Promise<unknown>;
+export interface TransportConnection {
   close(): Promise<void>;
-  updateToken(token: Token): void | Promise<void>;
   sendFrame(frame: Uint8Array): boolean;
   onOrder(take: (order: Uint8Array) => void): void;
 }
 
-export interface TransportBroker<Token extends PathToken> {
-  read(request: TokenPathRequest, signal: AbortSignal, fresh: boolean): Promise<Token>;
+export interface TransportBroker extends NatsTokenFunctions {
   admitted(): void;
 }
 
-export interface TransportListener {
-  listSessions(input?: ListSessionsInput): Promise<readonly SessionInfo[]>;
+export interface TransportFactoryInput<Context> {
+  readonly signal: AbortSignal;
+  readonly tokens: NatsTokenFunctions | undefined;
+  readonly context: Context;
+  readonly takes: () => readonly DeliveryCapability[];
+  readonly connection: (up: boolean) => void;
 }
 
-export interface PathNotice {
-  readonly kind: "unknown" | "unavailable";
-  readonly text: string;
-}
+export type PathNotice =
+  | { readonly kind: "unknown" | "unavailable"; readonly text: string }
+  | {
+      readonly kind: "silent" | "recovered" | "ended";
+      readonly text: string;
+      readonly since: number;
+      readonly at: number;
+      readonly elapsedMs: number;
+    };
 
 export type TransportPathStatus =
   | { readonly kind: "disconnected" | "closed" }
-  | { readonly kind: "connecting" | "connected" | "switching"; readonly path: TransportPath }
+  | {
+      readonly kind: "connecting" | "connected" | "switching" | "close-failed";
+      readonly path: TransportPath;
+    }
   | { readonly kind: "waiting-modes"; readonly path: "native" }
   | { readonly kind: "unknown" | "unavailable"; readonly reason: string };
 
-export interface TransportPathOptions<
-  Token extends PathToken,
-  Context,
-  Listener extends TransportListener,
-> {
+export interface TransportPathOptions<Context> {
   readonly context: Context;
   readonly capabilities: NativePathCapabilities;
   readonly firstConnectionStands: boolean;
-  readonly replaced: readonly TokenReplacement[];
   readonly deliveryModes: DeliveryModes;
-  readonly broker?: TransportBroker<Token>;
-  readonly startRelay: (input: {
-    readonly signal: AbortSignal;
-    readonly token: Token | undefined;
-    readonly context: Context;
-  }) => Promise<TransportConnection<Token>>;
-  readonly startNative: (input: {
-    readonly token: Token;
-    readonly signal: AbortSignal;
-    readonly context: Context;
-    readonly takes: readonly DeliveryCapability[];
-  }) => Promise<TransportConnection<Token>>;
-  readonly listener: Listener;
-  readonly isNativeSession: (session: SessionInfo) => boolean;
+  readonly broker?: TransportBroker;
+  readonly startRelay: (input: TransportFactoryInput<Context>) => Promise<TransportConnection>;
+  readonly startNative: (input: TransportFactoryInput<Context>) => Promise<TransportConnection>;
   readonly tell: (notice: PathNotice) => void;
   readonly onError: (error: unknown) => void;
-  readonly scheduleRetry?: (retry: () => void) => () => void;
+  readonly scheduleRetry?: (delayMs: number, retry: () => void) => () => void;
+  readonly now?: () => number;
+  readonly random?: () => number;
+}
+
+export interface TransportPathController {
+  start(): Promise<void>;
+  setDeliveryModes(modes: DeliveryModes): Promise<void>;
+  status(): TransportPathStatus;
+  sendFrame(frame: Uint8Array): boolean;
+  onOrder(take: (order: Uint8Array) => void): void;
+  close(): Promise<void>;
 }
 
 export interface TransportSessionList {
@@ -132,56 +137,137 @@ export interface TransportSessionList {
   readonly notice?: string;
 }
 
-export interface TransportPathController<Listener extends TransportListener> {
-  readonly listener: Listener;
-  start(): Promise<void>;
-  renew(): Promise<void>;
-  reconnect(): Promise<void>;
-  setDeliveryModes(modes: DeliveryModes): Promise<void>;
-  status(): TransportPathStatus;
-  sendFrame(frame: Uint8Array): boolean;
-  onOrder(take: (order: Uint8Array) => void): void;
-  listSessions(input?: ListSessionsInput): Promise<TransportSessionList>;
-  close(): Promise<void>;
+export async function listTransportSessions(
+  listener: { listSessions(input?: ListSessionsInput): Promise<readonly SessionInfo[]> },
+  isNativeSession: (session: SessionInfo) => boolean,
+  input?: ListSessionsInput
+): Promise<TransportSessionList> {
+  const sessions = await listener.listSessions(input);
+  return sessions.some(isNativeSession)
+    ? { sessions }
+    : {
+        sessions,
+        notice: "A session missing from this list can still be live on native delivery.",
+      };
 }
 
-interface ActiveConnection<Token extends PathToken> {
+interface ActiveConnection {
   readonly path: TransportPath;
-  readonly connection: TransportConnection<Token>;
-  delivering: boolean;
+  readonly life: AbortController;
+  opening: Promise<TransportConnection | undefined>;
+  connection: TransportConnection | undefined;
+  up: boolean;
+  leaving: boolean;
 }
 
-function schedulePathRetry(retry: () => void): () => void {
-  const timer = setTimeout(retry, PATH_ASK_EVERY_MS);
-  timer.unref();
+interface ConnectionSilence {
+  readonly since: number;
+  told: boolean;
+  readonly cancel: () => void;
+}
+
+type Choice =
+  | { readonly kind: "path"; readonly path: TransportPath }
+  | { readonly kind: "unknown" | "unavailable"; readonly reason: string };
+
+function choiceOf(snapshot: NatsToken): Choice {
+  const { path, pathProblem, authority } = snapshot.token;
+  if (path === "legacy" || (path === "" && pathProblem === "")) {
+    return { kind: "path", path: "relay" };
+  }
+  if (path === "native" && authority !== null) return { kind: "path", path: "native" };
+  return {
+    kind: "unknown",
+    reason:
+      path === "native"
+        ? "the native token answer has no session rights"
+        : pathProblem || "the token answer names a path this build does not know",
+  };
+}
+
+function scheduleTimer(delayMs: number, run: () => void): () => void {
+  const timer = setTimeout(run, delayMs);
+  timer.unref?.();
   return () => clearTimeout(timer);
 }
 
-export function createTransportPath<
-  Token extends PathToken,
-  Context,
-  Listener extends TransportListener,
->(options: TransportPathOptions<Token, Context, Listener>): TransportPathController<Listener> {
+function untilReplaced(signal: AbortSignal): Promise<never> {
+  const { promise, reject } = Promise.withResolvers<never>();
+  const end = () =>
+    reject(new LoggableError("this connection cannot use the session's token answer"));
+  if (signal.aborted) end();
+  else signal.addEventListener("abort", end, { once: true });
+  return promise;
+}
+
+export function createTransportPath<Context>(
+  options: TransportPathOptions<Context>
+): TransportPathController {
   let state: TransportPathStatus = { kind: "disconnected" };
-  let active: ActiveConnection<Token> | undefined;
+  let active: ActiveConnection | undefined;
   let modes = options.deliveryModes;
-  let firstConnectionStands = options.firstConnectionStands;
-  let ended = false;
-  const lifetime = new AbortController();
+  let knownTakes = modes.kind === "known" ? modes.takes : [];
+  let admitted = options.firstConnectionStands;
   let started = false;
+  let ended = false;
   let tail = Promise.resolve();
   let closing: Promise<void> | undefined;
   let cancelRetry: (() => void) | undefined;
+  let pending: NatsToken | undefined;
+  let revision = 0;
+  let failures = 0;
   let takeOrder: ((order: Uint8Array) => void) | undefined;
+  let silence: ConnectionSilence | undefined;
+  const life = new AbortController();
   const told = new Set<string>();
-  const schedule = options.scheduleRetry ?? schedulePathRetry;
+  const schedule = options.scheduleRetry ?? scheduleTimer;
+  const now = options.now ?? Date.now;
 
   function serial(run: () => Promise<void>): Promise<void> {
     const work = tail.then(run);
-    tail = work.catch(() => {
-      if (!ended) retry();
-    });
+    tail = work.catch(options.onError);
     return work;
+  }
+
+  function noConnection(): void {
+    if (ended || silence !== undefined) return;
+    const since = now();
+    const episode: ConnectionSilence = {
+      since,
+      told: false,
+      cancel: scheduleTimer(120_000, () => {
+        if (silence !== episode) return;
+        episode.told = true;
+        const at = now();
+        options.tell({
+          kind: "silent",
+          since,
+          at,
+          elapsedMs: at - since,
+          text: `No Envoy connection has stood for ${Math.floor((at - since) / 1_000)} seconds. Messages cannot arrive; the session keeps trying.`,
+        });
+      }),
+    };
+    silence = episode;
+  }
+
+  function finishSilence(kind: "recovered" | "ended"): void {
+    const episode = silence;
+    if (episode === undefined) return;
+    silence = undefined;
+    episode.cancel();
+    if (!episode.told) return;
+    const at = now();
+    options.tell({
+      kind,
+      since: episode.since,
+      at,
+      elapsedMs: at - episode.since,
+      text:
+        kind === "recovered"
+          ? `Envoy is connected again after ${Math.floor((at - episode.since) / 1_000)} seconds without a connection.`
+          : `The session ended after ${Math.floor((at - episode.since) / 1_000)} seconds without an Envoy connection.`,
+    });
   }
 
   function clearRetry(): void {
@@ -189,256 +275,279 @@ export function createTransportPath<
     cancelRetry = undefined;
   }
 
-  function retry(): void {
+  function retry(delayMs: number, force: boolean): void {
     if (ended || cancelRetry !== undefined) return;
-    cancelRetry = schedule(() => {
+    cancelRetry = schedule(delayMs, () => {
       cancelRetry = undefined;
-      void serial(() => select("renew")).catch(options.onError);
+      if (force && pending !== undefined) options.broker?.drop(pending);
+      void read().catch(options.onError);
     });
   }
 
-  function tell(kind: PathNotice["kind"], reason: string, text: string): void {
-    const key = `${kind}\u0000${reason}`;
+  function failed(error: unknown): void {
+    if (ended) return;
+    options.onError(error);
+    if (active?.up !== true) {
+      noConnection();
+      if (active === undefined) state = { kind: "disconnected" };
+    }
+    retry(
+      pending === undefined
+        ? brokerRedialWaitMs(++failures, options.random ?? Math.random)
+        : PATH_ASK_EVERY_MS,
+      pending !== undefined
+    );
+  }
+
+  function tell(choice: Extract<Choice, { kind: "unknown" | "unavailable" }>): void {
+    const key = `${choice.kind}\u0000${choice.reason}`;
     if (told.has(key)) return;
     told.add(key);
-    options.tell({ kind, text });
+    options.tell({
+      kind: choice.kind,
+      text: `No messages arrive now: ${choice.reason}. The session asks again by itself.`,
+    });
+  }
+
+  function report(current: ActiveConnection, up: boolean): void {
+    if (ended || active !== current || current.leaving) return;
+    current.up = up;
+    state = { kind: up ? "connected" : "connecting", path: current.path };
+    if (up) {
+      told.clear();
+      failures = 0;
+      finishSilence("recovered");
+      if (!admitted) {
+        admitted = true;
+        options.broker?.admitted();
+      }
+    } else {
+      noConnection();
+    }
   }
 
   async function stopConnection(): Promise<void> {
     const previous = active;
     if (previous === undefined) return;
-    previous.delivering = false;
+    previous.leaving = true;
+    previous.up = false;
+    previous.life.abort();
+    noConnection();
     state = { kind: "switching", path: previous.path };
-    await previous.connection.close();
+    const connection = await previous.opening;
+    try {
+      await connection?.close();
+    } catch (error) {
+      state = { kind: "close-failed", path: previous.path };
+      throw error;
+    }
     if (active === previous) active = undefined;
     state = { kind: "disconnected" };
   }
 
-  async function unknown(reason: string, missing: "path" | "rights"): Promise<void> {
-    await stopConnection();
-    if (ended) return;
-    state = { kind: "unknown", reason };
-    const what = missing === "path" ? "on which path this session is" : "what this session may see";
-    tell(
-      "unknown",
-      reason,
-      `No messages arrive now: Envoy's sign-in does not say ${what} (${reason}). ` +
-        "The session asks again by itself."
-    );
-    retry();
+  function selected(snapshot: NatsToken, current: ActiveConnection): boolean {
+    const choice = choiceOf(snapshot);
+    return choice.kind === "path" && choice.path === current.path;
   }
 
-  async function unavailable(reason: string): Promise<void> {
-    await stopConnection();
-    if (ended) return;
-    state = { kind: "unavailable", reason };
-    tell(
-      "unavailable",
-      reason,
-      `No messages arrive now: ${reason}. Neither transport was started.`
-    );
-    retry();
-  }
-
-  async function connect(path: TransportPath, token: Token | undefined): Promise<void> {
-    if (active?.delivering && active.path === path && token !== undefined) {
-      await active.connection.updateToken(token);
-      return;
-    }
-    if (active?.delivering && active.path === path && token === undefined) return;
-    await stopConnection();
-    if (ended) return;
-    if (path === "native" && modes.kind === "pending") {
-      state = { kind: "waiting-modes", path };
-      return;
-    }
-    state = { kind: "switching", path };
-    let connection: TransportConnection<Token>;
-    try {
-      if (path === "native") {
-        if (token === undefined || modes.kind !== "known") {
-          throw new Error("native transport requires a token and known delivery modes");
+  function functionsFor(current: ActiveConnection): NatsTokenFunctions | undefined {
+    const broker = options.broker;
+    if (broker === undefined) return undefined;
+    return {
+      tradeBeforeRedial: true,
+      trade: async (signal, waitForReady) => {
+        const signalFor = AbortSignal.any([
+          current.life.signal,
+          life.signal,
+          ...(signal === undefined ? [] : [signal]),
+        ]);
+        signalFor.throwIfAborted();
+        let snapshot: NatsToken;
+        try {
+          snapshot = await broker.trade(signalFor, waitForReady);
+          signalFor.throwIfAborted();
+        } catch (error) {
+          if (!signalFor.aborted) options.onError(error);
+          throw error;
         }
-        connection = await options.startNative({
-          token,
-          context: options.context,
-          takes: modes.takes,
-          signal: lifetime.signal,
-        });
-      } else {
-        connection = await options.startRelay({
-          token,
-          context: options.context,
-          signal: lifetime.signal,
-        });
-      }
-    } catch (error) {
-      state = { kind: "disconnected" };
-      throw error;
-    }
-    const current: ActiveConnection<Token> = { path, connection, delivering: !ended };
-    active = current;
-    let stood = false;
-    connection.onOrder((order) => {
-      if (!ended && active === current && current.delivering) takeOrder?.(order);
-    });
-    const disconnected = (): void => {
-      if (ended || active !== current || !current.delivering) return;
-      current.delivering = false;
-      void serial(async () => {
-        if (ended || active !== current) return;
-        active = undefined;
-        state = { kind: "disconnected" };
-        if (stood) await select("reconnect");
-        else retry();
-      }).catch(options.onError);
-    };
-    void connection.closed.then(disconnected, (error: unknown) => {
-      if (!ended && active === current) options.onError(error);
-      disconnected();
-    });
-    if (!ended) state = { kind: "connecting", path };
-    void connection.ready.then(
-      () => {
-        if (ended || active !== current || !current.delivering) return;
-        stood = true;
-        if (!firstConnectionStands) {
-          firstConnectionStands = true;
-          options.broker?.admitted();
+        if (active === current && !current.leaving && selected(snapshot, current)) {
+          if (pending !== undefined) {
+            pending = undefined;
+            revision++;
+            clearRetry();
+          }
+          return snapshot;
         }
-        state = { kind: "connected", path };
-        told.clear();
+        if (active === current && !current.leaving) void observe(snapshot).catch(options.onError);
+        return untilReplaced(signalFor);
       },
-      (error: unknown) => {
-        if (ended || active !== current || !current.delivering) return;
-        options.onError(error);
-        current.delivering = false;
-        void serial(async () => {
-          if (ended || active !== current) return;
-          await stopConnection();
-          retry();
-        }).catch(options.onError);
-      }
-    );
+      held: (session) => {
+        if (ended || active !== current || current.leaving) return undefined;
+        const snapshot = broker.held(session);
+        return snapshot !== undefined && selected(snapshot, current) ? snapshot : undefined;
+      },
+      drop: (snapshot) => {
+        if (ended || active !== current || current.leaving) return;
+        report(current, false);
+        broker.drop(snapshot);
+        if (pending !== undefined) broker.drop(pending);
+      },
+    };
   }
 
-  async function select(why: "start" | "renew" | "reconnect"): Promise<void> {
-    if (ended) return;
-    clearRetry();
-    if (options.broker === undefined) {
-      await connect("relay", undefined);
-      return;
-    }
-    const readingFor = active?.delivering ? active : undefined;
-    let token: Token;
-    try {
-      token = await options.broker.read(
-        tokenPathRequest({
-          capabilities: options.capabilities,
-          firstConnectionStands,
-          replaced: options.replaced,
-        }),
-        lifetime.signal,
-        readingFor === undefined
+  function connect(path: TransportPath): void {
+    noConnection();
+    const current: ActiveConnection = {
+      path,
+      life: new AbortController(),
+      up: false,
+      leaving: false,
+      opening: Promise.resolve(undefined),
+      connection: undefined,
+    };
+    active = current;
+    state = { kind: "connecting", path };
+    const input: TransportFactoryInput<Context> = {
+      context: options.context,
+      signal: current.life.signal,
+      tokens: functionsFor(current),
+      takes: () => knownTakes,
+      connection: (up) => report(current, up),
+    };
+    current.opening = Promise.resolve()
+      .then(() => (path === "native" ? options.startNative(input) : options.startRelay(input)))
+      .then(
+        (connection) => {
+          current.connection = connection;
+          connection.onOrder((order) => {
+            if (!ended && active === current && current.up && !current.leaving) takeOrder?.(order);
+          });
+          return connection;
+        },
+        (error: unknown) => {
+          if (active === current && !current.leaving) {
+            active = undefined;
+            failed(error);
+          }
+          return undefined;
+        }
       );
-    } catch (error) {
-      if (ended) return;
-      options.onError(error);
-      if (!active?.delivering) state = { kind: "disconnected" };
-      retry();
-      return;
-    }
-    if (ended) return;
-    if (readingFor !== undefined && !readingFor.delivering) return;
-    const answer = token.token;
-    const pathKnown =
-      answer.path === "legacy" || (answer.path === "native" && answer.authority !== null);
-    if (why === "renew" && active?.delivering && !pathKnown) {
-      retry();
-      return;
-    }
-    if (answer.path === "") {
-      if (answer.pathProblem !== "") await unknown(answer.pathProblem, "path");
-      else await connect("relay", token);
-      return;
-    }
-    if (answer.path === "legacy") {
-      await connect("relay", token);
-      return;
-    }
-    if (answer.path !== "native") {
-      await unknown("the token answer names a path this build does not know", "path");
-      return;
-    }
-    if (answer.authority === null) {
-      await unknown("the native token answer has no session rights", "rights");
-      return;
-    }
-    const reason = nativeUnavailable(options.capabilities);
-    if (reason !== undefined) {
-      await unavailable(reason);
-      return;
-    }
-    await connect("native", token);
   }
 
-  const controller: TransportPathController<Listener> = {
-    listener: options.listener,
-    start: () => {
-      if (started || ended) return tail;
+  async function apply(snapshot: NatsToken): Promise<void> {
+    if (ended) return;
+    const choice = choiceOf(snapshot);
+    if (choice.kind === "path" && active?.path === choice.path && !active.leaving) {
+      pending = undefined;
+      clearRetry();
+      return;
+    }
+    const unavailable =
+      choice.kind === "path" && choice.path === "native"
+        ? nativeUnavailable(options.capabilities)
+        : undefined;
+    const decision: Choice =
+      unavailable === undefined ? choice : { kind: "unavailable", reason: unavailable };
+    const waitingModes =
+      decision.kind === "path" && decision.path === "native" && modes.kind === "pending";
+    const pathlessNative =
+      active?.path === "native" &&
+      active.up &&
+      snapshot.token.path === "" &&
+      snapshot.token.pathProblem === "";
+    if (active?.up && (decision.kind !== "path" || waitingModes || pathlessNative)) {
+      retry(PATH_ASK_EVERY_MS, true);
+      return;
+    }
+    await stopConnection();
+    if (ended) return;
+    if (waitingModes) {
+      state = { kind: "waiting-modes", path: "native" };
+      retry(PATH_ASK_EVERY_MS, true);
+      return;
+    }
+    if (decision.kind !== "path") {
+      state = { kind: decision.kind, reason: decision.reason };
+      tell(decision);
+      retry(PATH_ASK_EVERY_MS, true);
+      return;
+    }
+    pending = undefined;
+    clearRetry();
+    connect(decision.path);
+  }
+
+  function observe(snapshot: NatsToken): Promise<void> {
+    pending = snapshot;
+    const seen = ++revision;
+    return serial(async () => {
+      if (seen !== revision || ended) return;
+      try {
+        await apply(snapshot);
+      } catch (error) {
+        options.onError(error);
+        retry(brokerRedialWaitMs(++failures, options.random ?? Math.random), false);
+      }
+    });
+  }
+
+  async function read(): Promise<void> {
+    if (ended) return;
+    const broker = options.broker;
+    if (broker === undefined) {
+      await serial(async () => {
+        if (!ended && active === undefined) connect("relay");
+      });
+      return;
+    }
+    try {
+      const snapshot = await broker.trade(life.signal, true);
+      if (!ended) await observe(snapshot);
+    } catch (error) {
+      failed(error);
+    }
+  }
+
+  return {
+    start: async () => {
+      if (started || ended) return;
       started = true;
-      return serial(() => select("start"));
+      noConnection();
+      await read();
+      await active?.opening;
     },
-    renew: () => serial(() => select("renew")),
-    reconnect: () =>
-      serial(async () => {
-        if (ended) return;
-        clearRetry();
-        await stopConnection();
-        await select("reconnect");
-      }),
-    setDeliveryModes: (next) =>
-      serial(async () => {
-        if (ended) return;
-        const unchanged =
-          modes.kind === next.kind &&
-          (modes.kind === "pending" ||
-            (next.kind === "known" &&
-              modes.takes.length === next.takes.length &&
-              modes.takes.every((mode) => next.takes.includes(mode))));
-        if (unchanged) return;
-        modes = next;
-        if (active?.path === "relay") return;
-        if (active?.path === "native") await stopConnection();
-        if (started) await select("reconnect");
-      }),
+    setDeliveryModes: async (next) => {
+      if (ended) return;
+      modes = next;
+      if (next.kind === "known") knownTakes = next.takes;
+      if (started && next.kind === "known" && pending !== undefined && active?.path !== "native") {
+        await observe(pending);
+        await active?.opening;
+      }
+    },
     status: () => state,
     sendFrame: (frame) =>
-      !ended && active?.delivering === true ? active.connection.sendFrame(frame) : false,
+      !ended && active?.up === true && !active.leaving
+        ? (active.connection?.sendFrame(frame) ?? false)
+        : false,
     onOrder: (take) => {
       takeOrder = take;
-    },
-    listSessions: async (input) => {
-      const sessions = await options.listener.listSessions(input);
-      return sessions.some(options.isNativeSession)
-        ? { sessions }
-        : {
-            sessions,
-            notice: "A session missing from this list can still be live on native delivery.",
-          };
     },
     close: () => {
       if (closing !== undefined) return closing;
       ended = true;
-      lifetime.abort();
+      life.abort();
+      finishSilence("ended");
       clearRetry();
-      if (active !== undefined) active.delivering = false;
-      closing = serial(async () => {
+      const work = serial(async () => {
         await stopConnection();
         state = { kind: "closed" };
       });
-      return closing;
+      closing = work;
+      void work.catch(() => {
+        if (closing === work) closing = undefined;
+      });
+      return work;
     },
   };
-  return controller;
 }

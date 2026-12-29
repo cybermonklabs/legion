@@ -123,6 +123,7 @@ export interface NatsTokenFunctions {
   readonly trade: (signal?: AbortSignal, waitForReady?: boolean) => Promise<NatsToken>;
   readonly held: (session: string) => NatsToken | undefined;
   readonly drop: (token: NatsToken) => void;
+  readonly tradeBeforeRedial?: boolean | undefined;
 }
 
 function sharedTokenFunctions(
@@ -245,6 +246,13 @@ export function brokerNatsCredential(
     renew,
     authenticator(nonce?: string): Auth {
       if (nonce === undefined || nonce === "") throw new LoggableError(noAuthService(source));
+      if (
+        tokens.tradeBeforeRedial === true &&
+        presentedAdmitted &&
+        held?.token.accessToken === presented
+      ) {
+        drop();
+      }
       if (!live() || asksAgain()) adopt();
       const snapshot = held;
       if (snapshot === undefined || !live()) {

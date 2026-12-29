@@ -494,4 +494,61 @@ describe("a broker credential on a token client of the host's own", () => {
       client.close();
     }
   });
+  test("a path-selected redial trades after admission without discarding an unpresented renewal", async () => {
+    const broker = stubBroker(600);
+    const { AGENT_SECRETS_MACHINE_TOKEN_FILE: identityFile = "" } = podEnvironment(broker.url);
+    const client = new BrokerTokenClient({
+      brokerUrl: broker.url,
+      key: await newDpopKey(),
+      subject: projectedToken(identityFile, "identityFile"),
+      session: "ses_path",
+    });
+    const functions = tokenFunctionsOf(client, "ses_path");
+    const credential = brokerNatsCredential({}, "ses_path", undefined, undefined, {
+      ...functions,
+      tradeBeforeRedial: true,
+    });
+    try {
+      await credential.ready();
+      const first = client.inHand();
+      expect(first).toBeDefined();
+      expect(credential.authenticator("first")).toMatchObject({ auth_token: first?.accessToken });
+      credential.admitted();
+      expect(credential.authenticator("redial")).toBeUndefined();
+      expect(client.inHand()).toBeUndefined();
+      await turnsUntil("the redial's new token", () => broker.state.minted.length === 2);
+      await credential.ready();
+      const second = client.inHand();
+      expect(second?.accessToken).not.toBe(first?.accessToken);
+      expect(credential.authenticator("redial-ready")).toMatchObject({
+        auth_token: second?.accessToken,
+      });
+      credential.admitted();
+      client.drop();
+      await credential.renew();
+      const renewed = client.inHand();
+      expect(renewed?.accessToken).not.toBe(second?.accessToken);
+      expect(credential.authenticator("planned-reconnect")).toMatchObject({
+        auth_token: renewed?.accessToken,
+      });
+      expect(client.inHand()).toBe(renewed);
+      expect(broker.state.minted).toHaveLength(3);
+    } finally {
+      client.close();
+    }
+  });
+
+  test("a default redial keeps its living admitted token while the broker is away", async () => {
+    const broker = stubBroker(600);
+    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_default");
+    await credential.ready();
+    const first = credential.authenticator("first");
+    if (first === undefined || !("auth_token" in first)) throw new Error("no first token");
+    credential.admitted();
+    broker.state.down = true;
+    expect(credential.authenticator("redial")).toMatchObject({
+      auth_token: first.auth_token,
+    });
+    expect(broker.state.trades).toBe(1);
+  });
 });

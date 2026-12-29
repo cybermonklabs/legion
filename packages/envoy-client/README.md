@@ -276,31 +276,37 @@ check on a client's own compiled list is `pi-envoy`'s refusal of a deployment ro
 
 ## Token-selected transport
 
-`@legion/envoy-client/host/transport-path` owns one session's path choice. It reads
-`BrokerToken.path`, `pathProblem` and `authority` from `@legion/cipher-client`; it does not
-parse token responses. `tokenPathRequest` supplies that client's `paths` and `replaces`
-options. The broker client writes the wire fields `envoy_paths` and `envoy_replaces`.
-Replacement records arrive newest first; answered entries are left out and at most sixteen
-are named until the first connection stands.
+`@legion/envoy-client/host/transport-path` puts path-filtered `NatsTokenFunctions` between each session connection and its broker client.
+It reads the parsed `BrokerToken.path`, `pathProblem` and `authority`; it parses no token responses.
+Call `tokenPathRequest` once when constructing each `BrokerTokenClient` to set its fixed `paths` and initial `replaces` options.
+The broker client writes `envoy_paths` and `envoy_replaces`, leaves out answered predecessors, and names at most sixteen in newest-first order until its `admitted()` method clears them.
 
-The controller starts relay without a broker, or when the answer names neither a path nor
-a reason. A failed trade starts nothing. A reason without a path, or native without rights,
-starts nothing, tells the agent once and requests another answer. An incomplete renewal
-leaves a running transport alone. Each reconnect requests a fresh answer. A path change
-waits for the old connection's `close()` before it starts the new one.
+Without a broker, the controller starts relay.
+A broker token reaches relay when its answer says `legacy`, or names neither a path nor a reason.
+It reaches native only when the answer says `native` and includes authority.
+A reason without a path, native without rights, an unavailable native path or pending native delivery modes starts no connection.
+A live connection keeps running while such an answer is held back and asked for again every thirty seconds.
+Native also holds back a pathless renewal while up; after a drop that answer selects relay.
+A failed trade leaves an existing connection alone.
+A selectable path change aborts the old connection's token trades and awaits its `close()` before starting the other factory.
+A failed close keeps the next path from starting and can be tried again, including on session close.
 
-Hosts inject the existing session and role state, a broker adapter, the listener client and
-lazy connection factories. A factory returns a handle before sign-in stands; its `ready`
-promise marks the first established connection, and `closed` marks its end. Token updates
-reach that same handle. With `fresh` true the broker adapter must discard a held answer
-before reading; it passes the controller's abort signal through to the trade. Only known
-delivery modes reach a native factory. Pending modes start no native connection and refuse
-no mode. No plugin uses this controller or advertises native yet.
+Factories receive the same session and role `context`, their lifetime `signal`, filtered `tokens`, a current `takes()` function and a `connection(up)` callback.
+They must honour that signal during startup and report only their current connection's up and down transitions.
+Ordinary drops redial inside nats.js or the native library without replacing the factory object.
+The filtered token functions opt into a new trade before an admitted token could be used on redial; an unpresented renewal survives its planned reconnect.
+Other broker credential callers keep the default ability to redial with a live token while the broker is away.
+First-dial failures use the broker redial backoff.
+After two minutes without a connection, the controller emits `silent`; a later connection or session close emits `recovered` or `ended` with the outage's elapsed time.
 
-Live-view frames and orders use the selected connection. The unchanged listener remains
-available for sends. Session lists also come from the listener; the host supplies the
-predicate that recognizes a native session in that list. Where it finds none, the result
-warns that a missing session can still be live on native delivery.
+Only known delivery modes start native.
+A relay stays up while modes are pending.
+A running native library keeps the last known modes during a pending update and reads each new known list for presence without restarting.
+An unknown update therefore withdraws no delivery capability.
+Live-view frames and orders use only the current connection.
+Sends and session lists continue through the unchanged listener client.
+`listTransportSessions` adds a warning when the listener list names no native session, since a missing session can still be live on native delivery.
+No plugin uses this controller or advertises native yet.
 
 ## Durable host records
 

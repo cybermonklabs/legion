@@ -17,14 +17,22 @@ pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code an
   "Role mail" below says how it is divided.
   Nothing uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out.
 
-- Transport selection (`src/host/transport-path.ts`): one session controller reads the broker client's parsed path answer and serializes closing one transport before starting the other.
-  Its request builder advertises native only with durable host records, subscription removals and all required mail-library parts.
-  Hosts supply lazy connection factories; the controller imports no native library and starts none while delivery modes are unknown.
+- Transport selection (`src/host/transport-path.ts`): a session gives each connection path-filtered broker token functions.
+  A token reaches a connection only when its answer selects that path, with authority on native.
+  A selectable path change closes the old transport before the new factory starts; ordinary drops stay inside nats.js or the native library.
+  A running transport keeps its token while an incomplete renewal is held back, and a running relay stays until native delivery modes are known.
+  Factories report each connection's up and down transitions, including its first admission; the controller tells the host after two minutes without a connection, and when that outage recovers or ends.
+  Delivery modes are read from a function for current presence, never used to restart a running native library.
+  A pending mode update retains the last known list, since removing a capability from presence makes the library refuse queued mail in that mode.
+  No host uses this controller or advertises native yet.
 
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
+  A path-selecting host opts into a new trade before an admitted token could be presented again on redial.
+  An unpresented renewal survives its planned reconnect; callers without that option can still redial with a live token while the broker is away.
+  `tokenPathRequest` is evaluated once when constructing each `BrokerTokenClient`, whose paths are fixed and whose replacement list is cleared by its `admitted()` method.
 
 - The Envoy tools' descriptions, one wording for every host; the Envoy skill (`skills/envoy/` at the repository root) supplies the working guidance they leave out.
 

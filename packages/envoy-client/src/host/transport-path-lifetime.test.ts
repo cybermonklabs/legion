@@ -1,14 +1,16 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
+import { newDpopKey } from "@legion/cipher-client/dpop";
 import type { BrokerToken } from "@legion/cipher-client/token-client";
 import { turn } from "@legion/test-fixtures/fake-clock";
+import { fakeConnection } from "../__tests__/nats-keeper-stand-ins";
+import { brokerNatsCredential, keepNatsCredential, type NatsToken } from "../nats-credential";
 import {
   createTransportPath,
   type NativePathCapabilities,
-  type PathToken,
-  type TokenPathRequest,
-  type TransportConnection,
+  type TransportFactoryInput,
 } from "./transport-path";
 
+const key = await newDpopKey();
 const capabilities: NativePathCapabilities = {
   host: "claude",
   durableRecords: true,
@@ -18,8 +20,7 @@ const capabilities: NativePathCapabilities = {
   listenerSocket: false,
   codexTakeBackApproved: false,
 };
-
-const authority: BrokerToken["authority"] = {
+const authority: NonNullable<BrokerToken["authority"]> = {
   scope: "",
   read_only: false,
   approve_only: false,
@@ -27,133 +28,145 @@ const authority: BrokerToken["authority"] = {
   binding_generation: 0,
   on_behalf_of: "service:example",
 };
-
-function token(path: string): PathToken {
-  return { token: { path, pathProblem: "", authority } };
+function snapshot(number: number, path: string, renewsAt = Date.now() + 3_600_000): NatsToken {
+  return {
+    key,
+    session: "ses_current",
+    renewsAt,
+    token: {
+      accessToken: `token-${number}`,
+      tokenType: "DPoP",
+      expiresAt: new Date(Date.now() + 7_200_000),
+      credentialId: "credential",
+      credentialExpiresAt: null,
+      scope: "",
+      approveRequest: null,
+      path,
+      pathProblem: "",
+      authority,
+    },
+  };
 }
 
-test("a closed connection during a renewal reads a fresh answer before reconnecting", async () => {
-  const renewed = Promise.withResolvers<PathToken>();
-  const closed = Promise.withResolvers<void>();
-  const requests: TokenPathRequest[] = [];
-  const started: PathToken[] = [];
-  let reads = 0;
-  const connection: TransportConnection<PathToken> = {
-    ready: Promise.resolve(),
-    closed: closed.promise,
-    close: async () => {},
-    updateToken: () => {
-      throw new Error("a closed connection must not take a renewal");
-    },
-    sendFrame: () => true,
-    onOrder: () => {},
-  };
-  const selector = createTransportPath({
+afterEach(() => jest.useRealTimers());
+
+test("a live native renewal with no path cannot trigger the credential keeper's planned sign-in", async () => {
+  jest.useFakeTimers();
+  let held = snapshot(1, "native", Date.now() + 1_000);
+  let trades = 0;
+  let input: TransportFactoryInput<object> | undefined;
+  let stop = () => {};
+  const fake = fakeConnection(() => {});
+  const controller = createTransportPath({
     context: {},
     capabilities,
     firstConnectionStands: false,
-    replaced: [],
-    deliveryModes: { kind: "known", takes: [] },
+    deliveryModes: { kind: "known", takes: ["aside"] },
     broker: {
-      read: (request) => {
-        requests.push(request);
-        reads++;
-        return reads === 2 ? renewed.promise : Promise.resolve(token("native"));
+      trade: async () => {
+        trades++;
+        return held;
       },
+      held: () => held,
+      drop: () => {},
       admitted: () => {},
     },
     startRelay: async () => {
-      throw new Error("no relay fallback");
+      throw new Error("native must not switch while up");
     },
-    startNative: async ({ token: selected }) => {
-      started.push(selected);
-      return started.length === 1
-        ? connection
-        : { ...connection, closed: new Promise<void>(() => {}), updateToken: () => {} };
+    startNative: async (given) => {
+      input = given;
+      const credential = brokerNatsCredential(
+        {},
+        "ses_current",
+        undefined,
+        undefined,
+        given.tokens
+      );
+      await credential.ready();
+      credential.authenticator("first");
+      credential.admitted();
+      stop = keepNatsCredential(fake.connection, credential, () => {});
+      given.connection(true);
+      return {
+        close: async () => {
+          stop();
+          fake.close();
+        },
+        sendFrame: () => true,
+        onOrder: () => {},
+      };
     },
-    isNativeSession: () => false,
-    listener: { listSessions: async () => [] },
     tell: () => {},
     onError: (error) => {
       throw error;
     },
   });
-  await selector.start();
-  const renewal = selector.renew();
+  await controller.start();
+  held = snapshot(2, "");
+  jest.advanceTimersByTime(1_000);
   await turn();
-  closed.resolve();
-  await turn();
-  renewed.resolve(token("native"));
-  await renewal;
-  await turn();
-  expect(requests).toHaveLength(3);
-  expect(started).toHaveLength(2);
-  await selector.close();
+  expect(trades).toBe(3);
+  expect(fake.reconnects).toEqual([]);
+  expect(input?.tokens?.held("ses_current")).toBeUndefined();
+  expect(controller.status()).toEqual({ kind: "connected", path: "native" });
+  await controller.close();
 });
 
-test("queued renewals wait for the old path to close", async () => {
-  const gate = Promise.withResolvers<void>();
-  const events: string[] = [];
-  const answers = [token("legacy"), token("native"), token("legacy")];
-  const create = (path: string): TransportConnection<PathToken> => ({
-    ready: Promise.resolve(),
-    closed: new Promise<void>(() => {}),
-    close: async () => {
-      events.push(`close ${path}`);
-      if (path === "relay") await gate.promise;
-      events.push(`closed ${path}`);
-    },
-    updateToken: () => {},
-    sendFrame: () => true,
-    onOrder: () => {},
-  });
-  const selector = createTransportPath({
+test("a path change aborts an open token trade before waiting for the connection's close", async () => {
+  let held = snapshot(1, "legacy");
+  let tradeEnded = false;
+  let trade: Promise<unknown> | undefined;
+  const paths: string[] = [];
+  const controller = createTransportPath({
     context: {},
     capabilities,
     firstConnectionStands: false,
-    replaced: [],
     deliveryModes: { kind: "known", takes: [] },
     broker: {
-      read: async () => {
-        events.push("read");
-        const answer = answers.shift();
-        if (answer === undefined) throw new Error("unexpected token request");
-        return answer;
-      },
+      trade: async () => held,
+      held: () => held,
+      drop: () => {},
       admitted: () => {},
     },
-    startRelay: async () => {
-      events.push("start relay");
-      return create("relay");
+    startRelay: async (input) => {
+      paths.push("relay");
+      input.connection(true);
+      held = snapshot(2, "native");
+      trade = input.tokens?.trade().then(
+        () => {
+          throw new Error("the old connection received the new path's token");
+        },
+        () => {
+          tradeEnded = true;
+        }
+      );
+      return {
+        close: async () => {
+          await trade;
+        },
+        sendFrame: () => true,
+        onOrder: () => {},
+      };
     },
-    isNativeSession: () => false,
-    startNative: async () => {
-      events.push("start native");
-      return create("native");
+    startNative: async (input) => {
+      expect(tradeEnded).toBe(true);
+      paths.push("native");
+      input.connection(true);
+      return {
+        close: async () => {},
+        sendFrame: () => true,
+        onOrder: () => {},
+      };
     },
-    listener: { listSessions: async () => [] },
     tell: () => {},
-    onError: () => {},
+    onError: (error) => {
+      throw error;
+    },
   });
-  await selector.start();
-  const native = selector.renew();
-  const relay = selector.renew();
+  await controller.start();
   await turn();
-  expect(events).toEqual(["read", "start relay", "read", "close relay"]);
-  gate.resolve();
-  await native;
-  await relay;
-  expect(events).toEqual([
-    "read",
-    "start relay",
-    "read",
-    "close relay",
-    "closed relay",
-    "start native",
-    "read",
-    "close native",
-    "closed native",
-    "start relay",
-  ]);
-  await selector.close();
+  expect(paths).toEqual(["relay", "native"]);
+  expect(controller.status()).toEqual({ kind: "connected", path: "native" });
+  await controller.close();
 });
