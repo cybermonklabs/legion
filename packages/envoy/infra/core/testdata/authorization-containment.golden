@@ -840,7 +840,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
     ]
   }
-  # Catch-up's answering and census identities, which write no protected family: they stand apart from catch-up's storage and from CLIENTS, and serve catch-up's session and live subjects to CLIENTS.
+  # Catch-up's answering identity, which writes no protected family: it stands apart from catch-up's storage and from CLIENTS, and serves catch-up's session and live subjects to CLIENTS.
   SERVING {
     exports: [
       {"accounts": ["CLIENTS"], "response_threshold": "30m0s", "response_type": "singleton", "service": "envoy.catchup.v1.*.session.>"}

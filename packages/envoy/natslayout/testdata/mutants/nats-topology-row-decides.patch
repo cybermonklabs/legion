@@ -1,6 +1,6 @@
 # nats-topology-row-decides: topology's table overrides the account of a store that has a row of its own, so the private-projects bucket moves to STORE at the containment cut.
 # package: ./natslayout/
-# must fail: TestOnlyStoreAccountsHoldJetStream/containment
+# must fail: TestOnlyStoreAccountsHoldJetStream
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -90,6 +90,9 @@

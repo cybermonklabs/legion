@@ -1,4 +1,4 @@
-# nats-layout-drops-kept-lane: the first hold's crossing of the kept lanes leaves out the kept expiry notices.
+# nats-layout-drops-kept-lane: CLIENTS' crossing of the kept lanes leaves out the kept expiry notices.
 # package: ./infra/core/
 # must fail: TestEveryClosedListFamilyAndLegionLaneStillLands/kept-lane
 --- a/packages/envoy/natslayout/declared.go
