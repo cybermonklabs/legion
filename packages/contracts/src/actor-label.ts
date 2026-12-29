@@ -21,8 +21,6 @@ export function actorActText(person: string, act: ActorAct | WrittenActorAct | u
   return person;
 }
 
-/** Whether a session id is the name under which a Legion daemon sends and writes. It is no session:
- *  a message sent to it reaches nobody. */
 export function isLegionDaemonSession(id: string): boolean {
   return id.startsWith("legion-daemon:");
 }

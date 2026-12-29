@@ -1605,7 +1605,9 @@ export function inboundCardRecord(
     event?.payloadSessions ?? [],
     message?.message
   );
-  const role = envelope.sender?.roles?.[0];
+  const role = isLegionDaemonSession(envelope.source_session ?? "")
+    ? undefined
+    : envelope.sender?.roles?.[0];
   const wantsNoReply = envelope.expects_reply === false;
   const reply = wantsNoReply ? undefined : (event?.reply ?? replyWith(envelope));
   const sourceIssue =
