@@ -206,8 +206,8 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	if settings.LingerHours != 1.5 || settings.WorkerStopTimeoutSeconds != 30 || settings.Controller != config.ControllerLaunchDaemon {
 		t.Errorf("linger_hours %v, worker_stop_timeout_seconds %d, controller %q; want 1.5, 30, daemon", settings.LingerHours, settings.WorkerStopTimeoutSeconds, settings.Controller)
 	}
-	if settings.ConsumerNames != consumernames.ModeFresh {
-		t.Errorf("consumer_names = %q, want the file's fresh", settings.ConsumerNames)
+	if settings.ConsumerNames != consumernames.ModeFixed {
+		t.Errorf("consumer_names = %q, want fixed", settings.ConsumerNames)
 	}
 	controller := settings.Runtime.Kubernetes.Resources.Controller
 	if controller.CPU != "2" || controller.CPURequest != "1" || controller.MemoryRequest != "4Gi" || controller.EphemeralStorage != "10Gi" {

@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
@@ -245,7 +244,6 @@ func defaultsFor(port int) Config {
 		PodUpdateGrace:          30 * time.Minute,
 		GoalCheckInterval:       time.Hour,
 		ControllerLaunch:        ControllerLaunchOperator,
-		ConsumerNames:           consumernames.ModeFixed,
 		ControllerSessionMaxAge: 72 * time.Hour,
 		Hooks:                   DefaultHooks(),
 	}
