@@ -8,10 +8,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -238,6 +240,147 @@ func TestARunDeliveryAtADispatchMergeNeedsTheOnePullRequestOfTheRun(t *testing.T
 				t.Fatalf("the reads %v (seen before the run %v, legacy %v, another issue's %v, forks %v, run opened after the first read: %t) "+
 					"delivered the run at #%d, want #%d (0: no delivery)", tc.reads, tc.seen, tc.legacy, tc.otherIssue, tc.fork, tc.opensAfterFirstRead, got, tc.want)
 			}
+		})
+	}
+}
+
+func TestNativeFlowDeliveryAcrossReopen(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		oldWasMerged bool
+	}{
+		{name: "closed_unmerged_can_deliver_in_next_run"},
+		{name: "undated_replay_keeps_original_delivery", oldWasMerged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const key, project, repo = "LEGION-8", "LEGION", "acme/widgets"
+			const firstPull, nextPull = 42, 43
+			ctx := t.Context()
+			st := openOutboxStore(t, isolatedOutboxPool(t))
+			pool, records := st.Pool(), record.NewStore()
+			now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+			firstOutcome := now.Add(time.Minute)
+			secondOutcome := now.Add(4 * time.Minute)
+			log := quietLogger()
+			engine := workflow.New(records, workflow.Config{Project: project, Clock: func() time.Time { return now }}, log, workflowtest.Core)
+			w := &workflowRuntime{pool: pool, records: records, engine: engine}
+			issue := record.Issue{Key: key, Tree: key, Project: project, Title: key, Repo: repo, GitHubRepo: repo,
+				DefaultBranch: "main", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
+				DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}
+			write := func(what string, f func(context.Context, pgx.Tx) error) {
+				t.Helper()
+				if err := store.TransactScoped(ctx, pool, what, treelock.Exclusive(), f); err != nil {
+					t.Fatalf("%s: %v", what, err)
+				}
+			}
+			openRun := func(id *int64) func(context.Context, pgx.Tx) error {
+				return func(ctx context.Context, tx pgx.Tx) error {
+					if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
+						return err
+					}
+					if err := records.OpenFlowRun(ctx, tx, issue, now, "admission", false); err != nil {
+						return err
+					}
+					return tx.QueryRow(ctx, `select id from flow_runs where project = $1 and issue = $2 and ended_at is null`, project, key).Scan(id)
+				}
+			}
+			var firstRun, nextRun int64
+			write("open the first flow run", openRun(&firstRun))
+			apply := func(snapshot dispatch.WorkflowSnapshot) {
+				t.Helper()
+				if err := w.closeDelivered(ctx, snapshot); err != nil {
+					t.Fatalf("apply workflow revision %d: %v", snapshot.Revision, err)
+				}
+			}
+			wantRun := func(id int64, ended bool, wantAt time.Time, wantNumber int) {
+				t.Helper()
+				var wasEnded bool
+				var deliveredAt *time.Time
+				var repository *string
+				var number *int
+				err := pool.QueryRow(ctx, `select ended_at is not null, delivered_at, delivery_pr_repo, delivery_pr_number
+					from flow_runs where project = $1 and issue = $2 and id = $3`, project, key, id).Scan(&wasEnded, &deliveredAt, &repository, &number)
+				if err != nil || wasEnded != ended {
+					t.Fatalf("run %d ended = %t, want %t: %v", id, wasEnded, ended, err)
+				}
+				if wantAt.IsZero() {
+					if deliveredAt != nil || repository != nil || number != nil {
+						t.Fatalf("run %d recorded delivery at %v for %v#%v, want none", id, deliveredAt, repository, number)
+					}
+					return
+				}
+				if deliveredAt == nil || !deliveredAt.Equal(wantAt) || repository == nil || *repository != repo || number == nil || *number != wantNumber {
+					t.Fatalf("run %d recorded delivery at %v for %v#%v, want %s#%d at %v", id, deliveredAt, repository, number, repo, wantNumber, wantAt)
+				}
+			}
+			var firstCredit time.Time
+			var firstCreditedPull int
+			oldPull := record.PullRequest{Issue: key, Repo: repo, Number: firstPull, Branch: "legion/LEGION-8",
+				Base: "main", HeadSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", State: record.PullRequestClosed}
+			now = firstOutcome
+			first := deliveredSnapshot(key, nil)
+			if tc.oldWasMerged {
+				oldPull.State, oldPull.MergeSHA, oldPull.MergedAsOwn = record.PullRequestMerged, first.PullRequests[0].Merge, true
+				firstCredit, firstCreditedPull = firstOutcome, firstPull
+			} else {
+				first.PullRequests[0].State, first.PullRequests[0].Merge, first.PullRequests[0].Protected = "closed", "", false
+				first.Attempts[0].Delivered = false
+			}
+			write("save the first pull's final state", func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutPullRequest(ctx, tx, oldPull)
+			})
+			apply(first)
+			wantRun(firstRun, false, firstCredit, firstCreditedPull)
+			now = now.Add(time.Minute)
+			write("end and clear the original generation", func(ctx context.Context, tx pgx.Tx) error {
+				if err := records.EndFlowRun(ctx, tx, issue, now, "done"); err != nil {
+					return err
+				}
+				return engine.ClearGeneration(ctx, tx, issue, now)
+			})
+			var wasCleared bool
+			if err := pool.QueryRow(ctx, `select exists (select 1 from cleared_pull_requests where repo = $1 and number = $2 and issue = $3)
+				and not exists (select 1 from pull_requests where repo = $1 and number = $2)`, repo, firstPull, key).Scan(&wasCleared); err != nil || !wasCleared {
+				t.Fatalf("cleared original pull = %t, want only its tombstone: %v", wasCleared, err)
+			}
+			issue.Generation++
+			now = now.Add(time.Minute)
+			write("open the next flow run", openRun(&nextRun))
+			if nextRun == firstRun {
+				t.Fatalf("reopen reused the ended run %d", firstRun)
+			}
+			wantRun(firstRun, true, firstCredit, firstCreditedPull)
+			wantRun(nextRun, false, time.Time{}, 0)
+
+			now = secondOutcome
+			merged := deliveredSnapshot(key, func(s *dispatch.WorkflowSnapshot) {
+				s.Revision++
+				s.Plan.Generation = 2
+			})
+			apply(merged)
+			wantNumber := firstPull
+			if tc.oldWasMerged {
+				wantRun(nextRun, false, time.Time{}, 0)
+				var observed time.Time
+				if err := pool.QueryRow(ctx, `select first_recorded_at from flow_merge_observations
+					where project = $1 and repo = $2 and number = $3 and issue = $4`, project, repo, firstPull, key).Scan(&observed); err != nil || !observed.Equal(firstOutcome) {
+					t.Fatalf("first observation after undated replay = %v, want %v: %v", observed, firstOutcome, err)
+				}
+				merged.Revision++
+				merged.PullRequests[0].Number = nextPull
+				merged.PullRequests[0].Head = "cccccccccccccccccccccccccccccccccccccccc"
+				merged.PullRequests[0].Merge = "dddddddddddddddddddddddddddddddddddddddd"
+				merged.Checks[0].Head = merged.PullRequests[0].Merge
+				apply(merged)
+				wantNumber = nextPull
+			}
+			wantRun(nextRun, false, secondOutcome, wantNumber)
+			now = now.Add(time.Minute)
+			apply(merged)
+			wantRun(firstRun, true, firstCredit, firstCreditedPull)
+			wantRun(nextRun, false, secondOutcome, wantNumber)
 		})
 	}
 }
