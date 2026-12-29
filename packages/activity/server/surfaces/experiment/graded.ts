@@ -105,20 +105,22 @@ export function readGraded(
       added,
     };
   });
+  const replicaReason = "replica status is unavailable for events.graded_runs";
   const reason =
     missing.length > 0
-      ? `the telemetry pipeline holds no grade of ${missing.join(", ")}: its grade loader does not read these runs yet (LINUX-4116)`
+      ? replicaStatusUnavailable
+        ? `the grade read returned no records for ${missing.join(", ")}. Replica status is unavailable for events.graded_runs`
+        : `the telemetry pipeline holds no grade of ${missing.join(", ")}: its grade loader does not read these runs yet (LINUX-4116)`
       : listed.some((repository) => repository.added === null)
-        ? "no grade was pushed in the window"
+        ? replicaStatusUnavailable
+          ? replicaReason
+          : "no grade was pushed in the window"
         : null;
   return {
     repositories: listed,
     functionsAdded,
     pointsAdded,
     coversWindow,
-    reason:
-      replicaStatusUnavailable && reason !== null
-        ? "replica status is unavailable for events.graded_runs"
-        : reason,
+    reason,
   };
 }

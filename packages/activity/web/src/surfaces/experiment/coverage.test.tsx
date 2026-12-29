@@ -1,8 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { Experiment, ExperimentList } from "../../../../server/surfaces/experiment/contract";
-import type { Selection } from "../../../../shared/contract";
+import {
+  type Experiment,
+  type ExperimentList,
+  toolCostCoverageSource,
+} from "../../../../server/surfaces/experiment/contract";
+import { replicaStatusUnavailable, type Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
 import type { SurfaceProps } from "../../surface";
 
@@ -182,15 +186,19 @@ test.each(["events.graded_runs", "transcripts.usage", "events.github_deliveries"
 );
 
 test("Experiment distinguishes an unchecked empty grade window from confirmed absence", () => {
+  const repo = "demo/repo";
+  const source = "events.graded_runs";
   const response: Experiment = {
     ...emptyPage,
     graded: {
       ...emptyPage.graded,
-      repositories: [{ repo: "demo/repo", before: null, grades: [], added: null }],
+      repositories: [{ repo, before: null, grades: [], added: null }],
     },
   };
-  const noGrade = "no grade pushed in the window";
-  expect(page(response)).toContain(noGrade);
+  const repositoryDetail = (markup: string) => markup.split(`${repo}: `)[1]?.split("</p>")[0];
+  const checked = page(response);
+  expect(repositoryDetail(checked)).toEqual(expect.any(String));
+  expect(checked).not.toContain(replicaStatusUnavailable);
   const unchecked = page({
     ...response,
     receipt: {
@@ -198,17 +206,61 @@ test("Experiment distinguishes an unchecked empty grade window from confirmed ab
       coverage: [
         ...response.receipt.coverage,
         {
-          source: "events.graded_runs",
+          source,
           host: null,
           through: null,
           state: "unknown",
-          detail: "Replica status unavailable. Results may be incomplete.",
+          detail: replicaStatusUnavailable,
         },
       ],
     },
   });
-  expect(unchecked).toContain("demo/repo: grades in this window are unknown");
-  expect(unchecked).not.toContain(noGrade);
+  expect(repositoryDetail(unchecked)).toEqual(expect.any(String));
+  expect(repositoryDetail(unchecked)).not.toBe(repositoryDetail(checked));
+  expect(unchecked).toContain(`${source}. ${replicaStatusUnavailable}`);
+});
+
+test("Experiment shows an independent grade reason beside unavailable replica status", () => {
+  const reason = "The selected repository has no grade configuration.";
+  const source = "events.graded_runs";
+  const markup = page({
+    ...emptyPage,
+    graded: { ...emptyPage.graded, reason },
+    receipt: {
+      ...emptyPage.receipt,
+      coverage: [
+        { source, host: null, through: null, state: "unknown", detail: replicaStatusUnavailable },
+      ],
+    },
+  });
+  for (const label of ['aria-label="Summary"', 'aria-labelledby="experiment-graded"']) {
+    const section = markup.split(label)[1]?.split("</section>")[0] ?? "";
+    expect(section).toContain(reason);
+    expect(section).toContain(replicaStatusUnavailable);
+  }
+});
+
+test("Experiment shows the supplied hold reason beside tool time and model cost", () => {
+  const detail = "A load remains open on the selected fixture host.";
+  const markup = page({
+    ...emptyPage,
+    receipt: {
+      ...emptyPage.receipt,
+      coverage: [
+        {
+          source: toolCostCoverageSource,
+          host: null,
+          through: window.to,
+          state: "unknown",
+          detail,
+        },
+      ],
+    },
+  });
+  for (const label of ['aria-label="Summary"', 'aria-labelledby="experiment-tools"']) {
+    const section = markup.split(label)[1]?.split("</section>")[0] ?? "";
+    expect(section).toContain(detail);
+  }
 });
 
 test("Experiment shows the store cutoff limit beside tool totals, session tools, and tool-derived cost", () => {
@@ -429,7 +481,7 @@ test("the Experiment chooser reports no sessions for a complete empty list", asy
 });
 
 test("the Experiment chooser labels an empty result with an unavailable session replica", async () => {
-  const notice = "Replica status unavailable. Results may be incomplete.";
+  const source = "transcripts.sessions";
   const view = await chooser({
     ...emptyList,
     receipt: {
@@ -437,18 +489,36 @@ test("the Experiment chooser labels an empty result with an unavailable session 
       coverage: [
         ...emptyList.receipt.coverage,
         {
-          source: "transcripts.sessions",
+          source,
           host: null,
           through: null,
           state: "unknown",
-          detail: notice,
+          detail: replicaStatusUnavailable,
         },
       ],
     },
   });
   expect(view.queryByText(emptyMessage)?.textContent).toBeUndefined();
-  expect(view.getByText("No confirmed experiment has sessions in this window.")).toBeDefined();
-  expect(view.getByText(`transcripts.sessions. ${notice}`)).toBeDefined();
+  expect(view.queryByRole("button")).toBeNull();
+  expect(view.getByText(`${source}. ${replicaStatusUnavailable}`)).toBeDefined();
+});
+
+test("the Experiment chooser keeps unrelated replica problems out of membership", async () => {
+  const view = await chooser({
+    ...emptyList,
+    receipt: {
+      ...emptyList.receipt,
+      coverage: ["events.graded_runs", "transcripts.usage"].map((source) => ({
+        source,
+        host: null,
+        through: null,
+        state: "unknown",
+        detail: replicaStatusUnavailable,
+      })),
+    },
+  });
+  expect(view.getByText(emptyMessage)).toBeDefined();
+  expect(view.queryByText(new RegExp(replicaStatusUnavailable))).toBeNull();
 });
 
 test("the Experiment chooser can report an empty list when legacy trials are not configured", async () => {

@@ -8,6 +8,7 @@ import {
   surfacePreparation,
   unknownSessionsSource,
 } from "../../model";
+import { experimentRefusals } from "../../model/experiment-refusals";
 import { readWork } from "../../model/work-sums";
 import { type Bindings, experimentScopeSql, iso, type SelectionRead } from "../../selection";
 import { openLoadReason } from "../../sources/store";
@@ -15,6 +16,7 @@ import {
   type DeliveredKind,
   type Experiment,
   type ExperimentList,
+  toolCostCoverageSource,
   toolDayCutLimit,
   toolDaySource,
 } from "./contract";
@@ -127,27 +129,64 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   }
   // Tool time and model cost count whole UTC hours inside the window, as far as the step read them.
   const preparation = surfacePreparation(db, experimentSurface);
-  const openToolLoad = [
-    read.receipt.refreshError,
-    preparation?.reason,
-    preparation?.historyError,
-  ].some((reason) => reason?.includes(openLoadReason));
   const firstHour = Math.ceil(read.from / hourMs) * hourMs;
-  const toolFrom =
-    preparation?.completeFrom == null
-      ? firstHour
-      : Math.max(firstHour, Math.ceil(preparation.completeFrom / hourMs) * hourMs);
+  const keptWindow = db
+    .query<{ from: number; to: number }, []>(
+      `SELECT read_from AS "from", read_to AS "to" FROM experiment_read_window WHERE id = 1`
+    )
+    .get();
+  const coveredFrom = Math.max(
+    read.from,
+    keptWindow?.from ?? read.from,
+    preparation?.completeFrom ?? read.from
+  );
+  const toolFrom = Math.ceil(coveredFrom / hourMs) * hourMs;
   const observed = preparation?.generation == null ? null : preparation.observedAt;
   // Whole hours inside the window. A window that ends after the last read keeps its last hour,
   // which holds only the time read so far.
-  const toolTo =
+  const requestedToolTo =
     observed !== null && observed < read.to ? read.to : Math.floor(read.to / hourMs) * hourMs;
-  const toolThrough = observed === null ? null : Math.min(toolTo, observed);
+  const toolThrough =
+    observed === null ? null : Math.min(requestedToolTo, observed, keptWindow?.to ?? observed);
+  const toolTo = toolThrough ?? requestedToolTo;
+  const hosts = db
+    .query<{ host: string }, []>(
+      "SELECT DISTINCT host FROM temp.experiment_read_sessions ORDER BY host"
+    )
+    .all()
+    .map(({ host }) => host);
+  const selectedHosts = new Set(hosts);
+  const refusals = experimentRefusals(db, preparation);
+  const selectedOpenLoads = [...refusals.values()]
+    .flat()
+    .filter(({ host, status }) => status === "open_load" && selectedHosts.has(host));
+  const legacyOpenLoad =
+    hosts.length > 0 &&
+    ((!refusals.has("core") && read.receipt.refreshError?.includes(openLoadReason)) ||
+      (!refusals.has("foreground") && preparation?.reason?.includes(openLoadReason)) ||
+      (!refusals.has("history") && preparation?.historyError?.includes(openLoadReason)));
+  const openToolLoad =
+    legacyOpenLoad ||
+    (toolThrough !== null &&
+      toolFrom < toolThrough &&
+      selectedOpenLoads.some(({ from, to }) => from < toolThrough && toolFrom < to));
+  const historyHeld = (refusals.get("history") ?? []).some(
+    ({ host, status, from, to }) =>
+      selectedHosts.has(host) &&
+      status === "open_load" &&
+      from < Math.min(toolFrom, read.to) &&
+      read.from < to
+  );
   const unknownCount =
     totalSessions === 0 &&
     read.receipt.coverage.some(({ source }) => source === unknownSessionsSource);
   const toolsRead =
     !openToolLoad && !unknownCount && toolThrough !== null && toolFrom < toolThrough;
+  const toolHoldDetail = openToolLoad
+    ? `Tool time and model cost are unknown because ${openLoadReason}.`
+    : historyHeld
+      ? `Earlier tool time and model cost are waiting because ${openLoadReason}.`
+      : null;
   const ids = `${sessions}, ids AS (
       SELECT host, session_id, min(role) AS role FROM sessions GROUP BY host, session_id
     )`;
@@ -308,7 +347,7 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
       ? null
       : [...costs.values()].reduce((sum, value) => sum + value.usd, 0);
   // A cost per graded function needs cost read over the same window as the grades.
-  const wholeWindow = toolsRead && toolFrom === firstHour;
+  const wholeWindow = toolsRead && toolFrom === firstHour && toolThrough === requestedToolTo;
   const gradeReplicaUnavailable = read.receipt.coverage.some(
     ({ source, state, detail }) =>
       source === "events.graded_runs" && state === "unknown" && detail === replicaStatusUnavailable
@@ -320,10 +359,6 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   // Sessions on the same hosts that belong to no experiment, over the same hours.
   let others: Experiment["others"] = null;
   if (toolsRead) {
-    const hosts = db
-      .query<{ host: string }, Bindings>(`${ids} SELECT DISTINCT host FROM ids ORDER BY host`)
-      .all(bindings)
-      .map(({ host }) => host);
     // A join against the members, which SQLite indexes on its own, not a row-value NOT IN.
     const outside = (table: string, select: string, rest = "") =>
       `WITH members AS (SELECT DISTINCT host, session_id FROM experiment_memberships)
@@ -374,13 +409,13 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     notes.push(
       "“Outside its records” is time a session was open before its first or after its last classified entry; it is not work. A Legion session's record ends at the newest entry of its source, which comes 7 minutes after its last message, so most of this time is that tail."
     );
-  if (openToolLoad) notes.push(`Tool time and model cost are unknown because ${openLoadReason}.`);
-  else if (!toolsRead)
+  if (toolHoldDetail !== null) notes.push(toolHoldDetail);
+  if (!openToolLoad && !toolsRead)
     notes.push("Tool time and model cost have not been read for this window yet.");
-  else {
+  else if (toolsRead) {
     if (!wholeWindow)
       notes.push(
-        `Tool time and model cost are read only from ${iso(toolFrom)} so far; the earlier days are still loading, so the cost per graded function is not shown.`
+        `Tool time and model cost cover ${iso(toolFrom)} to ${iso(toolTo)}. Cost per graded function requires the full window.`
       );
     notes.push(
       "A nested agent run lasts as long as its subagent's session, and that session is counted too, so tool time can be more than agent work."
@@ -396,22 +431,34 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   }
   db.run("DROP TABLE temp.experiment_read_sessions");
   return {
-    receipt:
-      toolsRead && toolThrough !== null
-        ? {
-            ...read.receipt,
-            coverage: [
-              ...read.receipt.coverage,
+    receipt: {
+      ...read.receipt,
+      coverage: [
+        ...read.receipt.coverage,
+        ...(toolsRead && toolThrough !== null
+          ? [
               {
                 source: toolDaySource,
                 host: null,
                 through: iso(toolThrough),
-                state: "partial",
+                state: "partial" as const,
                 detail: `${toolDayCutLimit} This affects totals by class and role, session tool times, and model cost coverage and cost per graded function.`,
               },
-            ],
-          }
-        : read.receipt,
+            ]
+          : []),
+        ...(toolHoldDetail !== null
+          ? [
+              {
+                source: toolCostCoverageSource,
+                host: null,
+                through: toolThrough === null ? null : iso(toolThrough),
+                state: openToolLoad ? ("unknown" as const) : ("partial" as const),
+                detail: toolHoldDetail,
+              },
+            ]
+          : []),
+      ],
+    },
     graded,
     delivered: {
       rule: deliveredRule,

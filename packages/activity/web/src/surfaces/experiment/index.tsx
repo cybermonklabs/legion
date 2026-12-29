@@ -11,6 +11,7 @@ import {
   type Experiment,
   experimentListSchema,
   experimentSchema,
+  toolCostCoverageSource,
   toolDayCutLimit,
   toolDaySource,
 } from "../../../../server/surfaces/experiment/contract";
@@ -170,6 +171,16 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
     ({ state, detail }) => state === "unknown" && detail === replicaStatusUnavailable
   );
   const toolCoverage = receipt.coverage.find(({ source }) => source === toolDaySource);
+  const toolHold = receipt.coverage.find(({ source }) => source === toolCostCoverageSource)?.detail;
+  const toolReplicaCoverage = receipt.coverage.filter(({ source }) =>
+    [
+      "events.tool_call_days",
+      "transcripts.loads",
+      "transcripts.load_starts",
+      "transcripts.resets",
+      "transcripts.usage",
+    ].includes(source)
+  );
   const toolLimit = toolCoverage ? toolDayCutLimit : null;
   const unknownCount =
     total.sessions === 0 && sessionCoverage.some(({ state }) => state === "unknown");
@@ -198,13 +209,12 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
                   : "Unknown"
             }
             detail={
-              gradeUnavailable
+              graded.reason ??
+              (gradeUnavailable
                 ? "Grade data may be incomplete"
-                : graded.reason !== null
-                  ? "See the notes below"
-                  : graded.coversWindow
-                    ? "By the CI grades of main, over the window"
-                    : `Since the first grade in the window, ${clock.format(new Date(graded.repositories[0]?.added?.from ?? receipt.window.from))} UTC`
+                : graded.coversWindow
+                  ? "By the CI grades of main, over the window"
+                  : `Since the first grade in the window, ${clock.format(new Date(graded.repositories[0]?.added?.from ?? receipt.window.from))} UTC`)
             }
           />
           <Stat
@@ -226,11 +236,12 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
             value={experiment.cost?.usd == null ? "Unknown" : dollars.format(experiment.cost.usd)}
             detail={[
               experiment.cost === null
-                ? "Not read yet"
+                ? (toolHold ?? "Not read yet")
                 : experiment.cost.perFunctionUsd === null
                   ? "Cost per graded function not shown; see the notes below"
                   : `${dollars.format(experiment.cost.perFunctionUsd)} per graded function`,
               experiment.cost && toolLimit && `Cost coverage uses tool records. ${toolLimit}`,
+              experiment.cost && toolHold,
             ]
               .filter(Boolean)
               .join(" ")}
@@ -331,25 +342,28 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
         </ul>
       </section>
 
-      {experiment.tools && (
+      {(experiment.tools || toolHold) && (
         <section className={panel} aria-labelledby="experiment-tools">
           <h3 id="experiment-tools" className={heading}>
             Tool time by kind of call
           </h3>
-          <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-            The hours that tool calls ran, by the telemetry pipeline's kind of call, from{" "}
-            {clock.format(new Date(experiment.tools.from))} to{" "}
-            {clock.format(new Date(experiment.tools.through))} UTC, in whole hours.
-          </p>
+          {experiment.tools && (
+            <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
+              The hours that tool calls ran, by the telemetry pipeline's kind of call, from{" "}
+              {clock.format(new Date(experiment.tools.from))} to{" "}
+              {clock.format(new Date(experiment.tools.through))} UTC, in whole hours.
+            </p>
+          )}
+          {toolHold && <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>{toolHold}</p>}
           {toolCoverage && (
             <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
               {toolCoverage.source}. {toolLimit}
             </p>
           )}
-          <ReplicaStatusNotice
-            coverage={receipt.coverage.filter(({ source }) => source === "events.tool_call_days")}
-          />
-          <ToolTable tools={experiment.tools} roles={roles.map((role) => role.role)} />
+          <ReplicaStatusNotice coverage={toolReplicaCoverage} />
+          {experiment.tools && (
+            <ToolTable tools={experiment.tools} roles={roles.map((role) => role.role)} />
+          )}
           {experiment.others && experiment.others.sessions > 0 && (
             <div className={`mt-4 rounded-md bg-surface-muted p-3 text-sm`}>
               <p className="font-medium">
@@ -371,16 +385,21 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
         </section>
       )}
 
-      {graded.repositories.length > 0 && (
+      {(graded.repositories.length > 0 || graded.reason !== null || gradeUnavailable) && (
         <section className={panel} aria-labelledby="experiment-graded">
           <h3 id="experiment-graded" className={heading}>
             Graded output of main
           </h3>
-          <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-            Each CI grade of main: the functions whose proof and link both built, and the boot
-            points. The push time is when the graded commit reached main; the grade time is when its
-            grade ended.
-          </p>
+          {graded.repositories.length > 0 && (
+            <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
+              Each CI grade of main: the functions whose proof and link both built, and the boot
+              points. The push time is when the graded commit reached main, and the grade time is
+              when the grade ended.
+            </p>
+          )}
+          {graded.reason !== null && (
+            <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>{graded.reason}</p>
+          )}
           <ReplicaStatusNotice coverage={gradeCoverage} />
           {graded.repositories.map((repository) => (
             <div key={repository.repo} className="mb-4 overflow-x-auto">
@@ -540,7 +559,15 @@ function ExperimentChooser({
   const unknownSessionCoverage = receipt.coverage.filter(
     ({ source, state }) => state === "unknown" && sessionCutCoverageSources.includes(source)
   );
-  const hasReplicaWarning = receipt.coverage.some(
+  const membershipReplicaCoverage = receipt.coverage.filter(({ source }) =>
+    [
+      "transcripts.sessions",
+      "transcripts.loads",
+      "transcripts.load_starts",
+      "events.session_batches",
+    ].includes(source)
+  );
+  const hasReplicaWarning = membershipReplicaCoverage.some(
     ({ detail, state }) => state === "unknown" && detail === replicaStatusUnavailable
   );
   const emptyMessage = hasReplicaWarning
@@ -582,7 +609,7 @@ function ExperimentChooser({
         </ul>
       )}
       <SessionCoverage coverage={unknownSessionCoverage} />
-      <ReplicaStatusNotice coverage={receipt.coverage} />
+      <ReplicaStatusNotice coverage={membershipReplicaCoverage} />
     </section>
   );
 }

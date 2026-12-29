@@ -7,9 +7,12 @@ import type {
   SurfaceStepContext,
   WriteGeneration,
 } from "../../model";
+import { publishExperimentHostProof } from "../../model/experiment-refusals";
+import { surfacePreparation } from "../../model/surface-steps";
 import { cutGuard, type OpenLoadWait, openLoadWait, refuseCut } from "../../sources/cut-guard";
 import { unavailableReplicaStatus, withReplicaScope } from "../../sources/replica";
 import {
+  type HostCoverageRange,
   type Params,
   partsWithinFieldLimit,
   type StoreReader,
@@ -360,18 +363,18 @@ async function atCut<T>(
   store: StoreReader,
   wait: OpenLoadWait | null,
   hosts: readonly string[],
-  observed: number,
+  range: HostCoverageRange,
   signal: AbortSignal,
   read: () => Promise<T>
 ): Promise<T> {
   const guard = cutGuard(store, {
-    observedAt: observed,
+    observedAt: range.observedAt,
     depends: {},
     ...(wait === null ? {} : { wait }),
   });
-  refuseCut(await guard.hosts(hosts, signal));
+  refuseCut(await guard.hosts(hosts, signal), range);
   const result = await read();
-  refuseCut(await guard.after(signal, { waitForOpenLoads: false }));
+  refuseCut(await guard.after(signal, { waitForOpenLoads: false }), range);
   return result;
 }
 const floorDay = (ms: number) => Math.floor(ms / dayMs) * dayMs;
@@ -443,12 +446,26 @@ export function refresh(
       async prepare(
         cut,
         signal,
-        { db, generation, last }
+        { db, generation, last, resetCheckpoint }
       ): Promise<WriteGeneration | PartialWrite> {
         const hosts = checkExperimentHosts(generation, generation.experimentHosts());
         const kept = readKeptHosts(db);
         const windowStart = floorHour(cut.from);
         const observed = cut.observedAt ?? cut.to;
+        const before = resetCheckpoint ? surfacePreparation(db, experimentSurface) : last;
+        const range = (from: number): HostCoverageRange => ({
+          from,
+          to: cut.to,
+          observedAt: observed,
+        });
+        const prove = (writer: Database, generation: string, from: number) =>
+          publishExperimentHostProof(
+            writer,
+            before,
+            { generation, observedAt: observed },
+            hosts,
+            range(from)
+          );
         const keptWindow =
           db
             .query<{ from: number; to: number }, []>(
@@ -464,10 +481,10 @@ export function refresh(
           writer.run("DELETE FROM experiment_cost_hours WHERE hour < ?", [windowStart]);
         };
         if (plan.fresh) {
-          const part = await atCut(store, loadWait, hosts, observed, signal, () =>
+          const part = await atCut(store, loadWait, hosts, range(plan.from), signal, () =>
             readPart(store, hosts, plan.from, cut.to, observed, signal)
           );
-          const write: WriteGeneration = (writer) => {
+          const write: WriteGeneration = (writer, generation) => {
             writer.run("DELETE FROM experiment_tool_hours");
             writer.run("DELETE FROM experiment_cost_hours");
             writer.run("DELETE FROM experiment_read_hosts");
@@ -475,6 +492,7 @@ export function refresh(
             for (const name of hosts) host.run(name);
             writePart(writer, part);
             keepWindow(writer, windowStart, cut.to);
+            prove(writer, generation, plan.from);
             return undefined;
           };
           return { write, completeFrom: plan.from, invalidates: true };
@@ -487,7 +505,7 @@ export function refresh(
           store,
           loadWait,
           hosts,
-          observed,
+          range(windowStart),
           signal,
           async () => {
             const changes = changedDays(
@@ -520,7 +538,7 @@ export function refresh(
             return { changes, read };
           }
         );
-        return (writer) => {
+        return (writer, generation) => {
           dropOld(writer);
           const tools = writer.query(
             "DELETE FROM experiment_tool_hours WHERE host = ? AND session_id = ? AND hour >= ? AND hour < ?"
@@ -534,6 +552,7 @@ export function refresh(
           }
           insertRows(writer, read.tools, read.costs);
           keepWindow(writer, windowStart, cut.to);
+          prove(writer, generation, Math.max(windowStart, last?.completeFrom ?? windowStart));
           return undefined;
         };
       },
@@ -544,9 +563,10 @@ export function refresh(
         if (from >= to) return null;
         const hosts = checkExperimentHosts(generation, readKeptHosts(db));
         const observed = cut.observedAt ?? cut.to;
+        const range = { from, to, observedAt: observed };
         const { part, unavailable } = await withReplicaScope(async () => {
           if (hosts.length > 0) await store.proveReplica?.(signal);
-          const part = await atCut(store, loadWait, hosts, observed, signal, () =>
+          const part = await atCut(store, loadWait, hosts, range, signal, () =>
             readPart(store, hosts, from, to, observed, signal)
           );
           if (hosts.length > 0) await store.proveReplica?.(signal);
@@ -554,6 +574,8 @@ export function refresh(
         }, "experimentHistory")();
         const write: WriteGeneration = (writer) => {
           writePart(writer, part);
+          if (last && unavailable.length === 0)
+            publishExperimentHostProof(writer, last, last, hosts, range);
           return undefined;
         };
         const completeFrom = from <= cut.from ? null : from;

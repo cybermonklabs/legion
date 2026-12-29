@@ -402,6 +402,16 @@ const experimentCutNotes: Migration = {
     ALTER TABLE generation ADD COLUMN experiment_cut_notes_generation_id TEXT;`,
 };
 
+const experimentReadRefusals: Migration = {
+  id: "experiment-read-refusals.001",
+  sql: `CREATE TABLE experiment_read_refusals (
+    kind TEXT PRIMARY KEY CHECK (kind IN ('core', 'foreground', 'history')),
+    generation_id TEXT NOT NULL,
+    observed_at INTEGER NOT NULL,
+    refusals TEXT NOT NULL CHECK (json_valid(refusals))
+  ) WITHOUT ROWID, STRICT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -437,6 +447,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     replicaProof,
     replicaReadCheckpoint,
     experimentCutNotes,
+    experimentReadRefusals,
     ...migrations,
   ];
   const ids = new Set<string>();

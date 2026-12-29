@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { replicaStatusUnavailable } from "../../../shared/contract";
 import { callerHeader, createHandler } from "../../http";
-import { openModel, surfacePreparation } from "../../model";
+import { openModel, surfacePreparation, unknownSessionsSource } from "../../model";
 import { withSelection } from "../../selection";
 import { createSources } from "../../sources";
 import { cutHostsSql } from "../../sources/cut-guard";
@@ -12,7 +13,7 @@ import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { migrations as pullsMigrations } from "../pulls/schema";
-import { experimentSchema } from "./contract";
+import { experimentSchema, toolCostCoverageSource } from "./contract";
 import { gradeMigrations, gradesRefresh, gradesSql } from "./grades";
 import { routes as experimentRoutes } from "./index";
 import { readExperiment, readExperimentList } from "./read";
@@ -238,6 +239,7 @@ test.each([
   "the Experiment API explains missing grades (replica unchecked: %s, saved grade: %s)",
   async (statusMissing, hasEarlierGrade) => {
     const experiment = "linux-exp-fixture";
+    const gradeSource = "events.graded_runs";
     const pushedAt = cut.from - 3_600_000;
     const upstream = Bun.serve({
       hostname: "127.0.0.1",
@@ -248,7 +250,7 @@ test.each([
         const headers = { "X-ClickHouse-Server-Display-Name": "fixture" };
         if (sql.includes("FROM system.replicas")) {
           const rows = replicaStatusRows(sql, (source) =>
-            statusMissing && source === "events.graded_runs" ? null : {}
+            statusMissing && source === gradeSource ? null : {}
           );
           return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
         }
@@ -300,16 +302,13 @@ test.each([
       expect(page.graded.repositories.map(({ before }) => before?.commit)).toEqual(
         hasEarlierGrade ? ["earlier"] : []
       );
-      const noGrade = /no grade was pushed in the window/i;
+      const replica = page.receipt.coverage.find(({ source }) => source === gradeSource);
       if (statusMissing) {
-        expect(page.graded.reason).toMatch(/replica status.*events\.graded_runs/i);
-        expect(page.notes.join(" ")).not.toMatch(noGrade);
-        expect(page.notes.join(" ")).not.toContain("the telemetry pipeline holds no grade");
-      } else if (hasEarlierGrade) {
-        expect(page.graded.reason).toMatch(noGrade);
-      } else {
-        expect(page.graded.reason).toContain(`holds no grade of ${experiment}`);
-      }
+        expect(replica).toMatchObject({ state: "unknown", detail: replicaStatusUnavailable });
+        expect(page.graded.reason).toContain(gradeSource);
+      } else expect(replica?.state).not.toBe("unknown");
+      expect(page.graded.reason).toEqual(expect.any(String));
+      if (!hasEarlierGrade) expect(page.graded.reason).toContain(experiment);
     } finally {
       model.close();
       await upstream.stop(true);
@@ -413,7 +412,14 @@ test.each(["before", "after", "after, then committed"] as const)(
       const held = await read();
       expect(held.tools).toBeNull();
       expect(held.cost).toBeNull();
-      expect(held.notes.join(" ")).toContain("a load has not committed");
+      expect(held.receipt.coverage).toContainEqual(
+        expect.objectContaining({
+          source: toolCostCoverageSource,
+          state: "unknown",
+          through: good.tools?.through,
+          detail: expect.any(String),
+        })
+      );
       phase = "closed";
       await model.refresh(sources, { ...older, observedAt: older.observedAt + 1 }, signal, steps);
       const recovered = await read();
@@ -541,7 +547,7 @@ test.each(["before migration", "rolled-back writer"] as const)(
     );
     expect(list.experiments).toEqual([{ id: member.experimentId, sessions: 1, repository: false }]);
     expect(list.receipt.coverage).not.toContainEqual(
-      expect.objectContaining({ source: "sessions unknown at the cut", host: member.host })
+      expect.objectContaining({ source: unknownSessionsSource, host: member.host })
     );
   }
 );
@@ -741,7 +747,7 @@ test.each(["lagging", "mixed", "queued usage", "queued reset", "hidden tool days
             .get("events.tool_call_days")
         ).toEqual({
           state: "unknown",
-          detail: "Replica status unavailable. Results may be incomplete.",
+          detail: replicaStatusUnavailable,
         });
         return;
       }

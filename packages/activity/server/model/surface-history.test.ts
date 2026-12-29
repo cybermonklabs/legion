@@ -3,7 +3,7 @@ import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { eventReplicaStatusSources } from "../../shared/contract";
+import { eventReplicaStatusSources, replicaStatusUnavailable } from "../../shared/contract";
 import { cutHostsSql } from "../sources/cut-guard";
 import { createReader, StoreResponseError } from "../sources/store";
 import { replicaStatusRows, storeAnswer } from "../sources/store.fixture";
@@ -81,7 +81,7 @@ test.each(["experiment", "pulls"] as const)(
     const earlierHour = day + 12 * hour;
     const member = { host: "fixture-host", sessionId: "fixture-session" };
     const pull = { repo: "example/widgets", number: 7 };
-    const notice = "Replica status unavailable. Results may be incomplete.";
+    const notice = replicaStatusUnavailable;
     const unavailable = new Set(
       surface === "experiment"
         ? ["events.tool_call_days", "transcripts.resets"]
@@ -255,12 +255,14 @@ test.each(["experiment", "pulls"] as const)(
         END`);
 
       await model.fillHistory(Date.now() + 30_000, signal);
-      expect(errors.mock.calls).toEqual([
-        [
-          `Activity could not write ${surface} history.`,
-          expect.objectContaining({ message: "history fixture refused the completed checkpoint" }),
-        ],
+      expect(errors.mock.calls.map(([, cause]) => cause)).toEqual([
+        expect.objectContaining({ message: "history fixture refused the completed checkpoint" }),
       ]);
+      expect(
+        model.db
+          .query("SELECT failed_waits, reason FROM surface_history_status WHERE surface = ?")
+          .get(surface)
+      ).toMatchObject({ failed_waits: 1, reason: expect.any(String) });
       expect(surfacePreparation(model.db, surface)).toEqual(before);
       expect(data.values()).toEqual([]);
       expect(notices.values(notice)).toEqual([]);

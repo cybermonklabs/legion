@@ -73,6 +73,12 @@ export type HostCoverageStatus = "no_baseline" | "generation_changed" | "open_lo
 /** The saved coverage reason for a host load that is still open. */
 export const openLoadReason = "a load has not committed";
 
+export interface HostCoverageRange {
+  from: number;
+  to: number;
+  observedAt: number;
+}
+
 /**
  * A read at a cut that a required host makes unproven as a whole (`server/sources/cut-guard.ts`).
  * Its caller keeps nothing of the read: no partial total, no cursor advance. `waitedMs` is how long
@@ -81,7 +87,8 @@ export const openLoadReason = "a load has not committed";
 export class HostCoverageError extends Error {
   constructor(
     readonly hosts: readonly { host: string; status: HostCoverageStatus }[],
-    readonly waitedMs = 0
+    readonly waitedMs = 0,
+    readonly range?: HostCoverageRange
   ) {
     super(
       `The transcript store did not prove ${hosts.length} host${hosts.length === 1 ? "" : "s"} at the cut: ${hosts

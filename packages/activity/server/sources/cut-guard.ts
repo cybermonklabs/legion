@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   HostCoverageError,
+  type HostCoverageRange,
   type HostCoverageStatus,
   type Params,
   partsWithinFieldLimit,
@@ -385,8 +386,8 @@ export function cutGuard(
  * Throws for a refused verdict: `HostCoverageError` when a host refused the read, else
  * `SessionCoverageError` with the refused sessions.
  */
-export function refuseCut(verdict: CutVerdict) {
+export function refuseCut(verdict: CutVerdict, range?: HostCoverageRange) {
   if (verdict.proven) return;
-  if (verdict.hosts.length > 0) throw new HostCoverageError(verdict.hosts, verdict.waitedMs);
+  if (verdict.hosts.length > 0) throw new HostCoverageError(verdict.hosts, verdict.waitedMs, range);
   throw new SessionCoverageError(verdict.sessions);
 }

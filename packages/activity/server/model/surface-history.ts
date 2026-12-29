@@ -1,6 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { replicaStatusUnavailable } from "../../shared/contract";
+import { HostCoverageError } from "../sources/store";
 import type { ReadCut } from "../sources/types";
+import { recordExperimentRefusal } from "./experiment-refusals";
 import { type Generation, openReadModel, type ReadModel } from "./index";
 import {
   announcePublished,
@@ -144,6 +146,7 @@ export async function fillSurfaceHistory(
       let progressed = false;
       let completed = false;
       let reason = noProgress;
+      let held: { error: HostCoverageError; preparation: SurfacePreparation } | undefined;
       while (!stop.aborted && Date.now() < budgetEndsAt) {
         const last = currentPartial(step.surface);
         if (!last) break;
@@ -155,6 +158,13 @@ export async function fillSurfaceHistory(
           ]);
         } catch (error) {
           reason = deadline.aborted ? timeoutReason : readFailureCause(error);
+          if (
+            !stop.aborted &&
+            step.surface === "experiment" &&
+            error instanceof HostCoverageError &&
+            error.range
+          )
+            held = { error, preparation: last };
           if (!stop.aborted)
             console.error(`Activity could not prepare ${step.surface} history.`, error);
           break;
@@ -185,8 +195,27 @@ export async function fillSurfaceHistory(
           break;
         }
       }
-      if (index === 0 && !signal.aborted && model.current()?.id === generation.id)
-        saveTurn(model.db, step.surface, startedAt, progressed ? null : reason);
+      if (!signal.aborted && model.current()?.id === generation.id) {
+        model.db
+          .transaction(() => {
+            if (
+              held?.error.range &&
+              currentPartial(step.surface)?.completeFrom === held.preparation.completeFrom
+            ) {
+              recordExperimentRefusal(
+                model.db,
+                "history",
+                held.preparation,
+                held.error,
+                held.error.range
+              );
+              saveTurn(model.db, step.surface, startedAt, reason);
+            } else if (index === 0) {
+              saveTurn(model.db, step.surface, startedAt, progressed ? null : reason);
+            }
+          })
+          .immediate();
+      }
       if (!completed) break;
     }
   } finally {
