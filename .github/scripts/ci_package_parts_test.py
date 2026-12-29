@@ -56,6 +56,14 @@ class RoutingTest(unittest.TestCase):
                                  '//packages/envoy/internal/dispatch/apiv2:test'])
         self.assert_parts(infra=[WRITER], other=[DISPATCH])
 
+    def test_web_with_root_or_scripts(self):
+        for package in ['', 'scripts', 'scripts/e2e/lib']:
+            with self.subTest(package=package):
+                self.assert_parts(layout=LAYOUT, web=[WEB], other=[f'//{package}:test'])
+        self.assert_parts(layout=LAYOUT, web=[WEB],
+                          other=['//:root_test', '//scripts/e2e/lib:proofs', '//scripts:control'])
+        self.assert_parts(layout=LAYOUT, other=[WEB, '//scripts-old:control'])
+
     def test_web_only(self):
         self.assert_parts(layout=LAYOUT, other=[WEB])
         self.assert_parts(layout=LAYOUT, other=[WEB, '//packages/envoy-client:client_test'])
