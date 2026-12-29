@@ -10,11 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -44,15 +47,26 @@ var taskCopiesControls = map[string]string{
 	"calls-unread":              "one-pod",
 }
 
+const taskCopiesFaultEnv = "TASK_COPIES_FAULT"
+
+var taskCopiesFaults = map[string]string{
+	"plan-unread":       "two-tasks-two-copies",
+	"a-results-omitted": "d-starts-from-the-join",
+	"a-review-omitted":  "d-starts-from-the-join",
+	"one-launch-unread": "one-pod",
+}
+
 var taskCopiesInputLine = regexp.MustCompile(`(?m)^Input (\S+) at ([0-9a-f]{40}): `)
 
 type taskCopiesLive struct {
 	*liveTasksRun
-	fixture   *composedOutside
-	processes *composedWorkerRuntime
-	main      string
-	receipts  map[string]report.Receipt
-	steps     map[string]taskStep
+	fixture      *composedOutside
+	processes    *composedWorkerRuntime
+	main         string
+	a            composedWorker
+	receipts     map[string]report.Receipt
+	steps        map[string]taskStep
+	participants map[string][]composedWorkerStart
 }
 
 //nolint:paralleltest // The script supplies one broker and evidence directory.
@@ -87,13 +101,20 @@ func TestTaskCopiesLive(t *testing.T) {
 	}
 	r.git = fixturegit.Isolated(t, filepath.Join(r.root, "home"))
 	control := liveControlOf(t, taskCopiesControlEnv, taskCopiesControls)
+	variable, controls := taskCopiesControlEnv, taskCopiesControls
+	if fault := liveControlOf(t, taskCopiesFaultEnv, taskCopiesFaults); fault != "" {
+		if control != "" {
+			t.Fatal("select one task-copies control at a time")
+		}
+		variable, controls, control = taskCopiesFaultEnv, taskCopiesFaults, fault
+	}
 	processes := f.workerRuntimes[f.home]
 	r.rt = processes.Runtime
 	r.pod = &tasksPod{Runtime: r.rt, rig: r, pods: map[string]string{}, copies: map[string]podCopy{}, dropsBranch: control == "working-copy-drops-branch"}
 	processes.taskCopiesPod = r.pod
 	l := &taskCopiesLive{
-		liveTasksRun: &liveTasksRun{tasksRig: r, variable: taskCopiesControlEnv, controls: taskCopiesControls, control: control},
-		fixture: f, processes: processes, main: main,
+		liveTasksRun: &liveTasksRun{tasksRig: r, variable: variable, controls: controls, control: control},
+		fixture: f, processes: processes, main: main, participants: map[string][]composedWorkerStart{},
 	}
 	example := f.issue(f.home, "Independent tasks and their joined inputs", "backlog", "")
 	conflict := f.issue(f.home, "Conflicting task inputs", "backlog", "")
@@ -133,6 +154,14 @@ func (l *taskCopiesLive) selectPlan(issue scratchIssue, conflicting bool) {
 		delete(needs, "c")
 		needs["e"] = append(needs["e"], "b")
 	}
+	if !conflicting {
+		switch l.control {
+		case "a-results-omitted":
+			needs["d"] = []string{"c", "review-c"}
+		case "a-review-omitted":
+			needs["d"] = []string{"a", "c", "review-c"}
+		}
+	}
 	var plan []map[string]any
 	var markdown strings.Builder
 	for _, id := range examplePlan.order {
@@ -169,12 +198,26 @@ func (l *taskCopiesLive) selectPlan(issue scratchIssue, conflicting bool) {
 	if !conflicting && l.control == "rows-deleted" {
 		l.deleteSelectedPlan(selected, len(plan))
 	}
-	if after := l.workflow("before-admit"); after.Plan == nil || len(after.Tasks) == 0 {
+	after := l.workflow("before-admit")
+	if !conflicting && l.control == "plan-unread" {
+		after.Plan = nil
+	}
+	if after.Plan == nil && len(after.Tasks) == 0 {
 		l.nothingRead("Dispatch enumerated no selected tasks for %s", l.key)
-	} else if after.Plan.ID != selected || len(after.Tasks) != len(plan) {
-		l.t.Fatalf("Dispatch enumerated plan %s with %d tasks, want %s with %d", after.Plan.ID, len(after.Tasks), selected, len(plan))
+	}
+	gotPlan := ""
+	if after.Plan != nil {
+		gotPlan = after.Plan.ID
+	}
+	if gotPlan != selected || len(after.Tasks) != len(plan) {
+		l.t.Fatalf("Dispatch enumerated plan %q with %d tasks, want %q with %d", gotPlan, len(after.Tasks), selected, len(plan))
 	}
 	l.fixture.admitWithApprovedSpec(l.fixture.home, issue)
+	architect := l.fixture.home.architects[l.key]
+	if architect.session == "" || architect.launch.Claim == "" || architect.launch.Generation == 0 {
+		l.nothingRead("no registered architect for %s", l.key)
+	}
+	l.participants[l.key] = []composedWorkerStart{{Claim: architect.launch.Claim, Generation: architect.launch.Generation}}
 }
 
 func (l *taskCopiesLive) deleteSelectedPlan(id string, count int) {
@@ -289,6 +332,7 @@ func (l *taskCopiesLive) start(id string, role claim.Role, needs ...string) comp
 	if len(attempt.Inputs) != len(needs) {
 		l.t.Fatalf("task %s recorded %d inputs for %v, want %d", id, len(attempt.Inputs), needs, len(needs))
 	}
+	l.participants[l.key] = append(l.participants[l.key], w.start)
 	return w
 }
 
@@ -296,7 +340,7 @@ func (l *taskCopiesLive) inTurn(w composedWorker) {
 	l.t.Helper()
 	testwait.WithinPolling(l.t, 10*time.Second, testwait.Poll, "the worker's open turn", func() bool {
 		c := l.fixture.home.d.claim(w.start.Claim)
-		return c.Session == w.start.Session && claimHeldIn(c, supervise.StateWorking, nil) && c.InTurn
+		return c.Generation == w.start.Generation && c.Session == w.start.Session && claimHeldIn(c, supervise.StateWorking, nil) && c.InTurn
 	})
 }
 
@@ -317,12 +361,11 @@ func (l *taskCopiesLive) twoTasksTwoCopies() {
 		l.t.Fatalf("A and B used %+v and %+v, want distinct worktrees of the same issue clone", left, right)
 	}
 	l.note("%s: A and B held simultaneous turns on %s and %s", l.key, left.dir, right.dir)
-	l.commitAndReport("a", a, left)
+	l.a = a
 	l.commitAndReport("b", b, right)
 	if l.conflicting || l.control != "no-needs" {
 		l.held("before-b-review", "c")
 	}
-	l.review("a")
 	l.review("b")
 }
 
@@ -394,6 +437,13 @@ func (l *taskCopiesLive) prepare(id string, worker composedWorker, baseID string
 
 func (l *taskCopiesLive) commitAndReport(id string, worker composedWorker, step taskStep) {
 	l.t.Helper()
+	last := l.commitAndPush(id, step)
+	l.receipts[id] = l.fixture.report(worker, report.Facts{Summary: "Implemented task " + id, Commit: last, Body: "{}"})
+	l.fixture.completed(l.key+"-reported-"+id, l.key, worker, l.receipts[id])
+}
+
+func (l *taskCopiesLive) commitAndPush(id string, step taskStep) string {
+	l.t.Helper()
 	if id != "e" {
 		for path, contents := range l.workOf(id) {
 			if err := os.WriteFile(filepath.Join(l.local(l.key, step.dir), path), []byte(contents), 0o644); err != nil {
@@ -409,11 +459,7 @@ func (l *taskCopiesLive) commitAndReport(id string, worker composedWorker, step 
 		l.t.Fatalf("task %s pushed %s from %s, origin holds %s", id, last, step.dir, remote)
 	}
 	l.lasts[id] = last
-	if l.conflicting && id == "d" && l.control == "implementer-gone" {
-		return
-	}
-	l.receipts[id] = l.fixture.report(worker, report.Facts{Summary: "Implemented task " + id, Commit: last, Body: "{}"})
-	l.fixture.completed(l.key+"-reported-"+id, l.key, worker, l.receipts[id])
+	return last
 }
 
 func (l *taskCopiesLive) review(id string) {
@@ -443,6 +489,13 @@ func (l *taskCopiesLive) walkToD() composedWorker {
 	l.commitAndReport("c", c, step)
 	l.held("before-c-review", "d", "e")
 	l.review("c")
+	l.fixture.assertStandingVerdict(l.key+"-c-before-a-report", l.key, l.receipts["c"])
+	l.fixture.assertStandingVerdict(l.key+"-c-review-before-a-report", l.key, l.receipts["review-c"])
+	l.held("after-c-review-before-a-report", "d")
+	l.commitAndReport("a", l.a, l.steps["a"])
+	l.fixture.assertStandingVerdict(l.key+"-a-before-its-review", l.key, l.receipts["a"])
+	l.held("after-a-report-before-a-review", "d")
+	l.review("a")
 	d := l.start("d", claim.RoleImplementer, "a", "review-a", "c", "review-c")
 	l.held("before-d-report", "e")
 	return d
@@ -485,14 +538,21 @@ func (l *taskCopiesLive) dStartsFromTheJoin() {
 func (l *taskCopiesLive) joinConflictRepaired() {
 	l.t.Helper()
 	d := l.walkToD()
+	var recovered *taskCopiesRecovery
 	if l.control == "implementer-gone" {
-		l.implementerGone(d)
+		recovered = l.implementerGone(d)
+		d = recovered.worker
 	}
 	step := l.prepare("d", d, "a", "c")
 	if l.conflictedInput != "c" {
 		l.t.Fatalf("d's agent hit a conflict merging %q, want c at %s", l.conflictedInput, l.lasts["c"])
 	}
-	l.commitAndReport("d", d, step)
+	if recovered == nil {
+		l.commitAndReport("d", d, step)
+	} else {
+		last := l.commitAndPush("d", step)
+		l.reportRecoveredD(recovered, last)
+	}
 	lasts := maps.Clone(l.lasts)
 	if l.control == "lasts-unrecorded" {
 		delete(lasts, "a")
@@ -531,7 +591,13 @@ func (l *taskCopiesLive) joinConflictRepaired() {
 	l.note("%s: repair %s contains both lines and D committed %s from it", l.key, joined, lasts["d"])
 }
 
-func (l *taskCopiesLive) implementerGone(w composedWorker) {
+type taskCopiesRecovery struct {
+	worker          composedWorker
+	stream          *shim
+	previousBinding string
+}
+
+func (l *taskCopiesLive) implementerGone(w composedWorker) *taskCopiesRecovery {
 	l.t.Helper()
 	l.inTurn(w)
 	var original runtime.Locator
@@ -561,10 +627,10 @@ func (l *taskCopiesLive) implementerGone(w composedWorker) {
 		}
 		return false
 	})
-	l.receiveRecovery(w, replacement)
+	return l.receiveRecovery(w, replacement)
 }
 
-func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement composedLaunch) {
+func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement composedLaunch) *taskCopiesRecovery {
 	l.t.Helper()
 	r := l.fixture.home
 	boot := l.fixture.streams[r]
@@ -594,6 +660,7 @@ func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement co
 	if status != http.StatusNoContent {
 		l.t.Fatalf("D's replacement ready returned HTTP %d %s", status, body)
 	}
+	recovered := false
 	for {
 		switch frame := stream.next().(type) {
 		case shimwire.NegotiateProtocol:
@@ -601,6 +668,34 @@ func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement co
 		case shimwire.GetState:
 			stream.answerState(frame.ID, false)
 		case shimwire.Prompt:
+			if recovered {
+				if frame.TaskLaunch == nil || *frame.TaskLaunch != bound.TaskLaunch || frame.DeliveryID != bound.BindingID {
+					l.t.Fatalf("D's next delivery %s names launch %+v, want %+v", frame.DeliveryID, frame.TaskLaunch, bound.TaskLaunch)
+				}
+				var authorized api.ClaimTaskResponse
+				status, body := r.d.request(http.MethodPost, "/legion/v1/claims/task", claim.TaskDeliveryRequest{
+					BootCaller: claim.BootCaller{BootToken: spec.BootToken}, Generation: spec.Generation,
+					DeliveryID: frame.DeliveryID, TaskLaunch: *frame.TaskLaunch,
+				}, false)
+				if status != http.StatusOK || json.Unmarshal(body, &authorized) != nil || authorized.DeliveryID != frame.DeliveryID {
+					l.t.Fatalf("D's replacement delivery was not authorized: HTTP %d %s", status, body)
+				}
+				w := composedWorker{start: previous.start, brief: frame.Message}
+				w.start.PID, w.start.StartTicks = 0, 0
+				w.start.Launch, w.start.Generation, w.start.Delivery = bound.Launch, spec.Generation, frame.DeliveryID
+				binding, err := composedReportBinding(frame.Message, w.start)
+				if err != nil || binding != bound.BindingID ||
+					!slices.Equal(taskCopiesInputLine.FindAllString(frame.Message, -1), taskCopiesInputLine.FindAllString(previous.brief, -1)) {
+					l.t.Fatalf("D's replacement did not receive its current binding and original revisions: binding %q (%v)", binding, err)
+				}
+				w.start.BindingID = binding
+				stream.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
+				stream.send(shimwire.AgentStart{DeliveryID: frame.DeliveryID})
+				l.inTurn(w)
+				l.participants[l.key] = append(l.participants[l.key], w.start)
+				composedCapture(l.t, l.key+"-d-recovered-start.json", w.start)
+				return &taskCopiesRecovery{worker: w, stream: stream, previousBinding: previous.start.BindingID}
+			}
 			held, found, err := st.ReadClaim(ctx, spec.Claim)
 			if err != nil || !found || held.Generation != spec.Generation || held.Session != previous.start.Session ||
 				held.Pending == nil || held.Pending.TaskLaunch != nil || !held.Pending.Relaunch() ||
@@ -615,9 +710,40 @@ func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement co
 				return c.Generation == spec.Generation && c.Session == previous.start.Session && c.InTurn
 			})
 			l.note("D's session %s received its recovery turn in generation %d after generation %d ended", previous.start.Session, spec.Generation, previous.start.Generation)
-			return
+			stream.send(shimwire.AgentEnd{})
+			recovered = true
 		}
 	}
+}
+
+func (l *taskCopiesLive) reportRecoveredD(recovery *taskCopiesRecovery, head string) {
+	l.t.Helper()
+	w := recovery.worker
+	role := l.fixture.registerRole(l.fixture.home, w.start.Session, w.start.Generation)
+	transport, err := composedRoleTransport(l.fixture.broker.URL, role.session, getenvOf(map[string]string{
+		cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
+		cipherclient.MachineTokenFileVar: role.subject, cipherclient.KeyDirVar: role.keyDir,
+	}))
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
+	path := "/api/v2/issues/" + w.start.Issue + "/runs/" + w.start.Attempt + "/reports"
+	facts := report.Facts{Summary: "Implemented task d", Commit: head, Body: "{}"}
+	submission := report.Submission{Launch: w.start.Launch, BindingID: recovery.previousBinding, Facts: facts}
+	l.fixture.callKeyedWith(client, l.key+"-d-stale-binding", http.MethodPut, path, uuid.NewString(), submission, http.StatusConflict)
+	submission.BindingID = w.start.BindingID
+	body := l.fixture.callKeyedWith(client, l.key+"-d-recovered-report", http.MethodPut, path, uuid.NewString(), submission, http.StatusOK)
+	var receipt report.Receipt
+	if err := json.Unmarshal(body, &receipt); err != nil || receipt.ID == "" || receipt.Status != report.Accepted ||
+		!receipt.ForLaunch(w.start.Issue, w.start.Attempt, w.start.Launch, w.start.Session) || !receipt.Facts.SameAs(facts) {
+		l.t.Fatalf("D's repaired head %s did not receive an accepted launch %d receipt: %s (%v)", head, w.start.Launch, body, err)
+	}
+	recovery.stream.send(shimwire.AgentEnd{})
+	l.receipts["d"] = receipt
+	l.fixture.completed(l.key+"-reported-d", l.key, w, receipt)
+	l.fixture.assertStandingVerdict(l.key+"-recovered-d-stands", l.key, receipt)
+	l.note("%s: Dispatch accepted D's repaired head %s in original session %s on launch %d", l.key, head, w.start.Session, w.start.Launch)
 }
 
 func (l *taskCopiesLive) onePod(issues ...string) {
@@ -627,6 +753,17 @@ func (l *taskCopiesLive) onePod(issues ...string) {
 	if l.control == "calls-unread" {
 		launches, creates, calls = nil, nil, nil
 	}
+	if l.control == "one-launch-unread" {
+		b := l.fixture.workflow("pod-control-participant", issues[0]).slot(l.t, "b").Key
+		for _, expected := range l.participants[issues[0]] {
+			if expected.Task == b {
+				launches = slices.DeleteFunc(launches, func(launch tasksPodLaunch) bool {
+					return launch.claim == expected.Claim && launch.generation == expected.Generation
+				})
+				break
+			}
+		}
+	}
 	for _, issue := range issues {
 		var pods []string
 		for _, creation := range creates {
@@ -635,12 +772,17 @@ func (l *taskCopiesLive) onePod(issues ...string) {
 			}
 		}
 		byWorker := map[claim.Token]int{}
+		byGeneration := map[claim.Token]map[uint64]int{}
 		for _, launch := range launches {
 			if key, ok := launch.claim.Issue(); ok && key == issue {
 				if len(pods) != 1 || launch.pod != pods[0] {
 					l.t.Fatalf("%s of %s went to %s, want the issue's one pod: %v", launch.method, launch.claim, launch.pod, pods)
 				}
 				byWorker[launch.claim]++
+				if byGeneration[launch.claim] == nil {
+					byGeneration[launch.claim] = map[uint64]int{}
+				}
+				byGeneration[launch.claim][launch.generation]++
 			}
 		}
 		if len(byWorker) == 0 {
@@ -649,6 +791,16 @@ func (l *taskCopiesLive) onePod(issues ...string) {
 		for _, launch := range l.processes.launchesFor(issue) {
 			if launch.task != "" && (launch.locator.Sandbox == nil || launch.locator.Sandbox.PodUID != pods[0]) {
 				l.t.Fatalf("native task %s did not start in %s's one pod %s: %+v", launch.task, issue, pods[0], launch.locator)
+			}
+		}
+		expected := l.participants[issue]
+		if len(expected) == 0 {
+			l.nothingRead("no participating claims were observed for %s", issue)
+		}
+		for _, worker := range expected {
+			if count := byGeneration[worker.Claim][worker.Generation]; count != 1 {
+				l.t.Fatalf("%s generation %d has %d launch records in %s's pod %s, want one among %d recorded claims",
+					worker.Claim, worker.Generation, count, issue, pods[0], len(byWorker))
 			}
 		}
 		for worker, count := range byWorker {
