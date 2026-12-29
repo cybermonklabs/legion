@@ -251,8 +251,15 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		ciCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
+	holdRole(t, handler, issue.Key, "tester", "ses-tester")
+	posts := 0
+	// Each result goes under a key of its own, as `dispatch result` sends it.
 	post := func() *httptest.ResponseRecorder {
-		return recordResult(t, handler, issue.Key, resultBody(block, "pass", headCommit, map[string]any{"role": "tester"}))
+		t.Helper()
+		posts++
+		return keyedSessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results",
+			resultBody(block, "pass", headCommit, map[string]any{"role": "tester", "actor": map[string]any{"kind": "session", "id": "ses-tester"}}),
+			fmt.Sprintf("absent-job-%d", posts))
 	}
 	requireRefusedWithoutWriting := func(when string) {
 		t.Helper()
@@ -649,7 +656,7 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 }
 
 type savedHeadReader struct {
-	inner     cievents.Reader
+	inner     cievents.HeadsReader
 	repo, sha string
 	saved     *cievents.Head
 }
@@ -659,4 +666,16 @@ func (r *savedHeadReader) Read(ctx context.Context, repo, sha string) (cievents.
 		return *r.saved, nil
 	}
 	return r.inner.Read(ctx, repo, sha)
+}
+
+func (r *savedHeadReader) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	heads := make([]cievents.Head, len(refs))
+	for i, ref := range refs {
+		head, err := r.Read(ctx, ref.Repo, ref.SHA)
+		if err != nil {
+			return nil, err
+		}
+		heads[i] = head
+	}
+	return heads, nil
 }

@@ -103,12 +103,22 @@ func runTests(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		return 1
 	}
+<<<<<<< 2536e1800696893fb659eca3d8f4310cbdc254e2
 	code := listenerservertest.Run(func() int {
 		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
+=======
+	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
+	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
+>>>>>>> eab70d57575438b2a62f0ad33084c2d640e7ef10
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
+		code = max(code, 1)
+	}
+	if refused := refusedUndeclaredRules(); len(refused) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: requests of this run were refused an owner rule that their route does not declare (OwnerRules):\n\t%s\n",
+			strings.Join(refused, "\n\t"))
 		code = max(code, 1)
 	}
 	census := takeContentWriteCensus()
@@ -194,6 +204,7 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 }
 
 type testServerOptions struct {
+<<<<<<< 2536e1800696893fb659eca3d8f4310cbdc254e2
 	testHooks              bool
 	servedOrigins          []string
 	formerOrigins          []string
@@ -251,6 +262,117 @@ type testServerOptions struct {
 	graphTestOptions
 	asksTestOptions
 	projectsTestOptions
+=======
+	newIssueLabel            string
+	newIssueSession          string
+	specRoots                string
+	testHooks                bool
+	documentTestHooks        bool
+	searchItemsWorkerRuns    bool
+	servedOrigins            []string
+	formerOrigins            []string
+	pushPublicKey            string
+	pushEndpointOrigins      []string
+	store                    *store.Store
+	ciStamps                 CIStamps
+	telemetry                *telemetry.Reader
+	mergeWindowRepos         []string
+	mergeWindowQueueCaps     mergewindow.QueueCaps
+	noMergeBot               bool
+	conflictWorker           *conflicts.Client
+	app                      *auth.AppConfig
+	githubAPIBase            string
+	resultsGitHubTokenSource githubapp.RepositoryTokenSource
+	githubOAuth              *githuboauth.Client
+	settle                   time.Duration
+	deferBlockIndexBlocks    int
+	documentClock            clock.Clock
+	oidc                     ServiceTokenVerifier
+	admins                   []string
+	accessAccounts           []ServiceSubject
+	privacyStores            PrivacyStores
+	brokerTokens             func(*store.Store) *ciphertoken.Verifier
+	agentSecretsURL          string
+	identity                 identity.Identity
+	identityCache            *identity.Cache
+	identityCacheOff         bool
+	envoyURL                 string
+	envoyTimeout             time.Duration
+	persistence              func(*store.Store) docs.VersionedStore
+	documentSocket           bool
+	documentLogger           *slog.Logger
+	logger                   *slog.Logger
+	agentStream              agentstream.Source
+	agentPublisher           AgentPublisher
+	noAgentPublisher         bool
+	podView                  PodReader
+	embedder                 embed.Embedder
+	answerer                 Answerer
+	answerModel              string
+	files                    files.Store
+	largeFileStorage         string
+	lifetime                 context.Context
+	clock                    clock.Clock
+	credentialCheck          time.Duration
+	noCompactionQueue        bool
+	pageWaits                interface {
+		Sleep(ctx context.Context, d time.Duration) error
+	}
+	takeoverWindow               time.Duration
+	defineBound                  time.Duration
+	tracer                       pgx.QueryTracer
+	liveSocketAge                func() time.Duration
+	liveSocketClock              clock.Clock
+	liveSocketPingClock          clock.Clock
+	goingStreamPollClock         clock.Clock
+	bodyDrainClock               clock.Clock
+	horizonClock                 clock.Clock
+	liveKinds                    map[string]liveKind
+	dashboardEntry               string
+	rewriteDefine                *RewriteDefine
+	testModels                   map[string]reviewer.Model
+	buildCommit                  string
+	dashboardAssets              DashboardAssets
+	browserPeers                 bool
+	duplicateBound               time.Duration
+	referencesBound              time.Duration
+	issueMapWalkLimit            int
+	inboxStatementBound          time.Duration
+	searchHedgeAfter             time.Duration
+	searchAddedIssues            bool
+	slotWait                     time.Duration
+	cutStatementBound            time.Duration
+	claimWalkStatement           string
+	claimWalkBound               time.Duration
+	relay                        bool
+	processLiveWindow            time.Duration
+	afterIssueLoad               func(ctx context.Context, key string)
+	relatedBound                 time.Duration
+	metrics                      *metrics.Registry
+	documentRoomIdle             time.Duration
+	shares                       *accesslog.Shares
+	issueCreateScope             bool
+	outageIssueProjects          []string
+	deployRecorderRows           DeployRecorderRows
+	projectRepositoryReaders     []ServiceSubject
+	sessionMoveConsumers         []ServiceSubject
+	exclusionRosterReaders       map[string]string
+	parentStatusRuleProjects     []string
+	listenerRosterUncached       bool
+	notices                      *pglisten.Hub
+	outboxPublisher              outbox.Publisher
+	ciRecords                    delivery.CIRecords
+	checkStatesCurrentHeadExpiry bool
+	questionMapETagKeys          [][]byte
+	questionBlocksCache          *refs.QuestionBlocksCache
+	questionMapHooks             *questionMapReadHooks
+	graphExcerptLogs             *slog.Logger
+	ciRecord                     *ciRecordRig
+	ciEvidence                   cievents.HeadsReader
+	dispatchChecks               cievents.DispatchChecks
+	githubRate                   *githubrate.Counter
+	stagedCI                     bool
+>>>>>>> eab70d57575438b2a62f0ad33084c2d640e7ef10
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
