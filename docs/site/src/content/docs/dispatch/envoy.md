@@ -1327,23 +1327,17 @@ The `$JS.ACK` row is the subject a consumer acknowledges a message on. The `gith
 daemon's publish of its GitHub API use, each minute ([Running
 Legion](/legion/legion/running-legion/)), and no other notification subject; the notification
 stream acknowledges each such message on `_INBOX.>`. Replies to the API requests come
-back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) is how `legion state` reads the
-stored time of a consumer's oldest waiting message where the daemon does not hold that message
-itself, and how the daemon confirms
-its Dispatch consumer has nothing waiting before admission releases the roots it held for that
-consumer to catch up. It is also how the daemon finds the last message on that consumer's subjects
-at a listing, which is as far as the consumer has to come before those roots are released. It only
-reads, one message at a time. A daemon whose user lacks it still
-runs. NATS does not answer a request it refuses, so the daemon's state shows such a consumer
-as `unavailable: read the oldest waiting message: context deadline exceeded`, its
-waiting count still shown and the other consumers unchanged; a reconcile reads the Dispatch
-consumer as not idle and holds the roots its listing shows behind their log, the hold poller
-releases them on the consumer's own count, and the daemon's log names the refused subject. Such a
-daemon waits for the last message of the whole stream instead, so one new Dispatch event that keeps
-failing can hold those roots until the daemon applies it or gives it up. A daemon
-with `scoped_nats_intake` sends no such get: it confirms the Dispatch consumer through a short-lived
-probe consumer, its hold poller holds the roots until a probe answers, and its state gives the age
-of a consumer's oldest waiting message only where the daemon holds that message.
+back on `_INBOX.>`.
+
+With shared intake, `legion state` uses `STREAM.MSG.GET` to read the timestamp of a consumer's
+oldest waiting message when the daemon does not hold the message. NATS does not answer a refused
+request. In this case, `legion state` still shows the waiting count and reports the age as
+unavailable. With scoped intake, the daemon reports the age only when it holds the message.
+
+For repository recovery and admission holds, the daemon uses short-lived consumers to ask the
+stream leader about matching Dispatch events. These requests use `CONSUMER.CREATE`. If shared
+intake cannot confirm the last matching event, recovery waits for the stream's last sequence.
+An unanswered probe cannot establish that a quiet consumer reached a hold's target.
 
 Once its consumers are open, the daemon requests deletion of its project's retired
 `legion-go-<project>-dispatch-server` consumer.
