@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -86,29 +87,30 @@ type rosterFetch struct {
 }
 
 func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
-	if s.deps.Envoy == nil {
-		return routeRoster{reason: model.RouteReasonUnreachable}, nil
+	var b pgx.Batch
+	read := s.queueRouteRoster(&b, rosterAskScope{})
+	if b.Len() != 0 {
+		started := time.Now()
+		read.err = s.deps.Store.Pool.SendBatch(ctx, &b).Close()
+		read.readTime = time.Since(started)
 	}
-	started := time.Now()
-	defer func() { accesslog.TimingOf(ctx).AddRosterWait(time.Since(started)) }()
-	if s.deps.ListenerRosterUncached {
-		return s.listRouteRoster(ctx), nil
-	}
-	stored, err := s.storedRouteRoster(ctx)
-	if err != nil {
-		return routeRoster{}, fmt.Errorf("read the stored listener answer: %w", err)
-	}
-	if stored.held && stored.fresh {
-		return stored.roster, nil
+	return read.finish(ctx, s)
+}
+
+func (s *server) finishRouteRoster(ctx context.Context, stored storedRoster) routeRoster {
+	if stored.fresh {
+		roster := stored.roster
+		roster.fieldsVisible = stored.fieldsVisible
+		return roster
 	}
 	cache := &s.rosters
 	cache.mu.Lock()
 	fetch := cache.fetch
 	if fetch == nil {
-		if cache.builtSent.After(stored.sent) {
+		if cache.builtSent.After(stored.sent) && cache.builtExpires().After(stored.now) {
 			roster := cache.built
 			cache.mu.Unlock()
-			return roster, nil
+			return roster
 		}
 		fetch = &rosterFetch{done: make(chan struct{})}
 		cache.fetch = fetch
@@ -120,9 +122,9 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 	defer cache.waiting.Add(-1)
 	select {
 	case <-fetch.done:
-		return fetch.roster, nil
+		return fetch.roster
 	case <-ctx.Done():
-		return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %w", envoy.ErrUnavailable, ctx.Err())}, nil
+		return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %w", envoy.ErrUnavailable, ctx.Err())}
 	}
 }
 
@@ -191,6 +193,10 @@ func (s *server) readRouteRosterForViewer(ctx context.Context, selection *routeS
 	if err != nil {
 		return routeRoster{}, err
 	}
+	return s.routeRosterForViewer(ctx, roster, selection)
+}
+
+func (s *server) routeRosterForViewer(ctx context.Context, roster routeRoster, selection *routeSelection) (routeRoster, error) {
 	if len(roster.sessions) == 0 {
 		return roster, nil
 	}
@@ -215,6 +221,10 @@ func (s *server) readRouteRosterForViewer(ctx context.Context, selection *routeS
 // holder, without hiding the issue.
 func (s *server) routeRosterOrUnknown(ctx context.Context, selection *routeSelection) routeRoster {
 	roster, err := s.readRouteRosterForViewer(ctx, selection)
+	return routeRosterOrUnknown(ctx, roster, err)
+}
+
+func routeRosterOrUnknown(ctx context.Context, roster routeRoster, err error) routeRoster {
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("dispatch: routes read unknown", "error", err)
@@ -224,12 +234,18 @@ func (s *server) routeRosterOrUnknown(ctx context.Context, selection *routeSelec
 	return roster
 }
 
-const routeRosterQuery = `
-	select now(), coalesce(r.answered, false), r.sent_at, r.expires_at,
+var routeRosterQuery = `
+	select statement_timestamp(), coalesce(r.answered, false), r.sent_at, r.expires_at,
 	       coalesce(case when r.reason_sent_at = r.sent_at then r.reason end, ''),
 	       coalesce(case when r.reason_sent_at = r.sent_at then r.retry_after end, ''),
 	       ` + storedRosterMarks + `,
-	       case when r.sent_at is distinct from $1::timestamptz then r.sessions end
+	       case when r.sent_at is distinct from $1::timestamptz then r.sessions end,
+	       case when $2::jsonb is not null and r.answered and r.expires_at > statement_timestamp() then (
+	           select coalesce(jsonb_object_agg(candidate.session_id, ` + access.RosterFieldsClause("candidate.session_id", "candidate.projects", "$2") + `), '{}'::jsonb)
+	           from jsonb_to_recordset(r.sessions) as candidate(session_id text, projects jsonb, roles jsonb)
+	           where (candidate.session_id = any($3::text[]) or candidate.roles ?| $4::text[])
+	             and ` + access.SessionClause("candidate.session_id", "$2") + `
+	       ) end
 	from (values (true)) as one (present)
 	left join route_roster r on true`
 
@@ -257,37 +273,104 @@ func (s *server) rosterMarksAccepted() []string {
 }
 
 type storedRoster struct {
-	roster routeRoster
-	// held: the row holds an answer this process may read.
-	held  bool
-	fresh bool
-	now   time.Time
-	sent  time.Time
+	roster        routeRoster
+	fieldsVisible map[string]bool
+	held          bool
+	fresh         bool
+	now           time.Time
+	sent          time.Time
 }
 
 func (s *server) storedRouteRoster(ctx context.Context) (storedRoster, error) {
-	cache := &s.rosters
+	built, known := s.rosters.storedBasis()
+	return s.rosters.scanStored(s.deps.Store.Pool.QueryRow(ctx, routeRosterQuery, known, nil, nil, nil), built, s.rosterMarksAccepted())
+}
+
+type queuedRouteRoster struct {
+	storedRoster
+	uncached bool
+	err      error
+	readTime time.Duration
+}
+
+type rosterAskScope struct {
+	viewer   []byte
+	sessions []string
+	roles    []string
+}
+
+func (s *server) queueRouteRoster(b *pgx.Batch, scope rosterAskScope) *queuedRouteRoster {
+	if s.deps.Envoy == nil {
+		return nil
+	}
+	if s.deps.ListenerRosterUncached {
+		return &queuedRouteRoster{uncached: true}
+	}
+	read := new(queuedRouteRoster)
+	built, known := s.rosters.storedBasis()
+	accepted := s.rosterMarksAccepted()
+	b.Queue(routeRosterQuery, known, scope.viewer, scope.sessions, scope.roles).QueryRow(func(row pgx.Row) error {
+		start := time.Now()
+		read.storedRoster, read.err = s.rosters.scanStored(row, built, accepted)
+		if read.err == nil {
+			read.readTime = time.Since(start)
+		}
+		return read.err
+	})
+	return read
+}
+
+func (read *queuedRouteRoster) finish(ctx context.Context, s *server) (routeRoster, error) {
+	if read == nil {
+		return routeRoster{reason: model.RouteReasonUnreachable}, nil
+	}
+	wait := read.readTime
+	defer func() { accesslog.TimingOf(ctx).AddRosterWait(wait) }()
+	if read.err != nil {
+		return routeRoster{}, fmt.Errorf("read the stored listener answer: %w", read.err)
+	}
+	started := time.Now()
+	var roster routeRoster
+	if read.uncached {
+		roster = s.listRouteRoster(ctx)
+	} else {
+		roster = s.finishRouteRoster(ctx, read.storedRoster)
+	}
+	wait += time.Since(started)
+	return roster, nil
+}
+
+func (cache *rosterCache) builtExpires() time.Time {
+	if cache.built.answered {
+		return cache.builtSent.Add(cache.ttl)
+	}
+	return cache.builtSent.Add(cache.silenceTTL)
+}
+
+func (cache *rosterCache) storedBasis() (routeRoster, *time.Time) {
 	cache.mu.Lock()
 	built, builtSent := cache.built, cache.builtSent
 	cache.mu.Unlock()
-	var known *time.Time
-	if !builtSent.IsZero() {
-		known = &builtSent
+	if builtSent.IsZero() {
+		return built, nil
 	}
+	return built, &builtSent
+}
+
+func (cache *rosterCache) scanStored(row pgx.Row, built routeRoster, accepted []string) (storedRoster, error) {
 	var answered bool
 	var reason, retryAfter, marks string
 	var sentAt, expiresAt *time.Time
 	var sessions []byte
 	var stored storedRoster
-	if err := s.deps.Store.Pool.QueryRow(ctx, routeRosterQuery, known).
-		Scan(&stored.now, &answered, &sentAt, &expiresAt, &reason, &retryAfter, &marks, &sessions); err != nil {
+	if err := row.Scan(&stored.now, &answered, &sentAt, &expiresAt, &reason, &retryAfter, &marks, &sessions, &stored.fieldsVisible); err != nil {
 		return storedRoster{}, err
 	}
 	if sentAt == nil {
 		return stored, nil
 	}
 	stored.sent = *sentAt
-	if !slices.Contains(s.rosterMarksAccepted(), marks) {
+	if !slices.Contains(accepted, marks) {
 		return stored, nil
 	}
 	stored.roster = built

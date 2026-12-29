@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Dispatch records, with each claim and each renewal of a claim, the owner that the claiming
+  session's token names in its authority, in the new table `issue_claim_mark_owners`: the owner's
+  name, empty text where the authority names no owner, or NULL where the credential proves no
+  session or the introspection answer holds no authority that Dispatch can read. A release or a
+  close of the issue deletes the row. Nothing reads the table yet, and until the broker puts
+  `authority` in its introspection answer, every claim records NULL.
+time: 2026-12-29T04:52:54Z
+custom:
+    Issue: INFRA-9380

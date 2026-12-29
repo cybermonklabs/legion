@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -156,6 +157,219 @@ func claimEvents(t *testing.T, handler http.Handler, key string) []claimEventRow
 		}
 	}
 	return claims
+}
+
+func TestClaimRecordsTheTokensMarkOwner(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		authority string
+		want      *string
+	}{
+		{name: "named", authority: "legion-test", want: new("legion-test")},
+		{name: "none", want: new("")},
+		{name: "absent"},
+		{name: "malformed"},
+		{name: "unproven"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBrokerTokenRig(t)
+			key := claimIssueKey(t, rig.handler, "todo")
+			path := "/api/v1/issues/" + key + "/claim"
+			if tc.name == "unproven" {
+				wantStatus(t, "claim", bearerRequest(t, rig.handler, http.MethodPost, path, map[string]any{
+					"actor": claimActorBody(brokerTestSession, "worker"),
+				}), http.StatusOK)
+			} else {
+				caller := newBrokerCaller(t)
+				answer := personScopedTokenAnswer(caller.jkt)
+				switch tc.name {
+				case "absent":
+				case "malformed":
+					answer.Authority = json.RawMessage(`{"owner":"legion-test"}`)
+				default:
+					answer.Authority = issueClaimAuthority(t, answer, tc.authority)
+				}
+				rig.broker.Says("claim-token", answer)
+				wantStatus(t, "claim", rig.serve(caller.presenting(t, http.MethodPost, path, "claim-token", map[string]any{})), http.StatusOK)
+			}
+			assertIssueClaimMarkOwner(t, rig.database, key, tc.want)
+		})
+	}
+}
+
+func TestClaimRenewalRecordsTheNewTokensMarkOwner(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	key := claimIssueKey(t, rig.handler, "todo")
+	path := "/api/v2/issues/" + key + "/claim"
+	take := func(token, owner string) claimedIssue {
+		t.Helper()
+		answer := personScopedTokenAnswer(caller.jkt)
+		answer.Authority = issueClaimAuthority(t, answer, owner)
+		rig.broker.Says(token, answer)
+		response := rig.serve(caller.presenting(t, http.MethodPut, path, token, map[string]any{}))
+		wantStatus(t, "claim", response, http.StatusOK)
+		return decodeBody[claimedIssue](t, response)
+	}
+	initial := take("first-token", "legion-test")
+	assertIssueClaimMarkOwner(t, rig.database, key, new("legion-test"))
+	renewed := take("second-token", "theorem-session")
+	assertIssueClaimMarkOwner(t, rig.database, key, new("theorem-session"))
+	if initial.Claim == nil || renewed.Claim == nil || *renewed.Claim != *initial.Claim {
+		t.Fatalf("renewal claim = %+v, want the original claim %+v", renewed.Claim, initial.Claim)
+	}
+	if events := claimEvents(t, rig.handler, key); len(events) != 1 {
+		t.Fatalf("renewal changed the issue's claim events: %+v", events)
+	}
+}
+
+func TestClaimRenewalTakesTheIssueRowBeforeItsMarkOwner(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	key := claimIssueKey(t, rig.handler, "todo")
+	path := "/api/v2/issues/" + key + "/claim"
+	for _, token := range []string{"first-token", "second-token"} {
+		answer := personScopedTokenAnswer(caller.jkt)
+		answer.Authority = issueClaimAuthority(t, answer, "legion-test")
+		rig.broker.Says(token, answer)
+	}
+	wantStatus(t, "claim", rig.serve(caller.presenting(t, http.MethodPut, path, "first-token", map[string]any{})), http.StatusOK)
+
+	holder, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := holder.Exec(t.Context(), `select 1 from issues where key = $1 for update`, key); err != nil {
+		t.Fatal(err)
+	}
+	renewal := caller.presenting(t, http.MethodPut, path, "second-token", map[string]any{})
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.serve(renewal) }()
+	testwait.UntilBeforeAnswer(t, "the renewal waits for the issue row before it writes the mark owner", "renewal", answered, func() (bool, bool) {
+		var waiting bool
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select exists (select 1 from pg_stat_activity where datname = current_database()
+			and wait_event_type = 'Lock' and query like 'insert into issue_claim_mark_owners%')
+		`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, "renew", testwait.Receive(t, "the renewal to answer", answered), http.StatusOK)
+	assertIssueClaimMarkOwner(t, rig.database, key, new("legion-test"))
+}
+
+func TestClaimTakeoverRecordsTheNewHoldersMarkOwner(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	key := claimIssueKey(t, rig.handler, "todo")
+	path := "/api/v1/issues/" + key + "/claim"
+	first := personScopedTokenAnswer(caller.jkt)
+	first.Authority = issueClaimAuthority(t, first, "legion-test")
+	rig.broker.Says("first-token", first)
+	wantStatus(t, "take the claim", rig.serve(caller.presenting(t, http.MethodPost, path, "first-token", map[string]any{})), http.StatusOK)
+	assertIssueClaimMarkOwner(t, rig.database, key, new("legion-test"))
+
+	second := personScopedTokenAnswer(caller.jkt)
+	second.Session = "ses_73a1e4b92c60"
+	second.Authority = issueClaimAuthority(t, second, "theorem-session")
+	rig.broker.Says("second-token", second)
+	taken := rig.serve(caller.presenting(t, http.MethodPost, path, "second-token", map[string]any{"force": true}))
+	wantStatus(t, "take over the claim", taken, http.StatusOK)
+	if issue := decodeBody[claimedIssue](t, taken); issue.Claim == nil || issue.Claim.Actor.ID != second.Session {
+		t.Fatalf("takeover claim = %+v, want holder %s", issue.Claim, second.Session)
+	}
+	assertIssueClaimMarkOwner(t, rig.database, key, new("theorem-session"))
+}
+
+func TestClaimClearsItsMarkOwner(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"release", "close"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			rig := newBrokerTokenRig(t)
+			caller := newBrokerCaller(t)
+			key := claimIssueKey(t, rig.handler, "todo")
+			path := "/api/v1/issues/" + key + "/claim"
+			answer := personScopedTokenAnswer(caller.jkt)
+			answer.Authority = issueClaimAuthority(t, answer, "legion-test")
+			rig.broker.Says("claim-token", answer)
+			wantStatus(t, "claim", rig.serve(caller.presenting(t, http.MethodPost, path, "claim-token", map[string]any{})), http.StatusOK)
+			assertIssueClaimMarkOwner(t, rig.database, key, new("legion-test"))
+
+			var cleared *httptest.ResponseRecorder
+			if action == "release" {
+				cleared = rig.serve(caller.presenting(t, http.MethodDelete, path, "claim-token", map[string]any{}))
+			} else {
+				cleared = dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"status": "done"}, "alice")
+			}
+			wantStatus(t, action, cleared, http.StatusOK)
+			if issue := decodeBody[claimedIssue](t, cleared); issue.Claim != nil {
+				t.Fatalf("%s left the issue claimed: %+v", action, issue.Claim)
+			}
+			var exists bool
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select exists (select 1 from issue_claim_mark_owners where key = $1)
+			`, key).Scan(&exists); err != nil {
+				t.Fatal(err)
+			}
+			if exists {
+				t.Fatalf("%s left a mark-owner row for %s", action, key)
+			}
+		})
+	}
+}
+
+func issueClaimAuthority(t *testing.T, answer oauthwire.Introspection, owner string) json.RawMessage {
+	t.Helper()
+	authority, err := oauthwire.Authority(oauthwire.Claims{
+		Person:       answer.Person,
+		ProjectScope: answer.ProjectScope,
+		Projects:     answer.Projects,
+		Owner:        owner,
+	}, strings.Fields(answer.Scope))
+	if err != nil {
+		t.Fatalf("encode token authority: %v", err)
+	}
+	return authority
+}
+
+func assertIssueClaimMarkOwner(t *testing.T, database *store.Store, key string, want *string) {
+	t.Helper()
+	var owner *string
+	var sameHolder, sameTime bool
+	err := database.Pool.QueryRow(t.Context(), `
+		select m.mark_owner, m.claimed_by is not distinct from i.claimed_by,
+		       m.claimed_at is not distinct from i.claimed_at
+		from issue_claim_mark_owners m join issues i using (key)
+		where m.key = $1
+	`, key).Scan(&owner, &sameHolder, &sameTime)
+	if err != nil {
+		t.Fatalf("read the mark owner of %s: %v", key, err)
+	}
+	if owner == nil && want != nil {
+		t.Fatalf("mark_owner = NULL, want %q", *want)
+	}
+	if owner != nil {
+		if want == nil {
+			t.Fatalf("mark_owner = %q, want NULL", *owner)
+		}
+		if *owner != *want {
+			t.Fatalf("mark_owner = %q, want %q", *owner, *want)
+		}
+	}
+	if !sameHolder || !sameTime {
+		t.Fatalf("mark-owner row matches issue holder=%t and claimed_at=%t, want both true", sameHolder, sameTime)
+	}
 }
 
 func TestClaimRefusesALiveHolderAndPassesOnWhenThatSessionEnds(t *testing.T) {

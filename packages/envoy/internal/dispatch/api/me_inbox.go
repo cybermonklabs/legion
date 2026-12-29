@@ -254,9 +254,16 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			}
 			reader.primeDisplayTrees(stored)
 		}
-		asks, askRanks = s.shapeInboxAsks(groupCtx, reads, reader), ranks
+		resolveRoute := s.askRouteReachReader(groupCtx, func(yield func(*string) bool) {
+			for i := range reads {
+				if !yield(reads[i].thread.reach.Route) {
+					return
+				}
+			}
+		})
+		asks, askRanks = shapeInboxAsks(reads, resolveRoute, reader), ranks
 		reader.resolve()
-		return s.inboxAtTheCutUnder(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
+		return s.meInboxAtTheCut(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})
 	group.Go(func() error {
 		shaped := make([]displaymodel.MyReplyRow, len(page.Agents))
