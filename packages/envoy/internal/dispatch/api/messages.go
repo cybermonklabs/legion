@@ -275,7 +275,7 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 	if errors.Is(err, pgx.ErrNoRows) {
 		if !s.replayDefinitionAnswer(w, r, id, status, stored) {
 			w.Header().Del(contracts.IdempotencyReplayedHeader)
-			s.sendOnToTheLaterBuild(w, r)
+			s.writeMissingMessage(w, r, errLaterPost)
 		}
 		return
 	}
