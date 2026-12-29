@@ -485,8 +485,8 @@ function AskShortRow({
   );
   const after = (
     <>
-      {/* The column's head draws the Snooze and the Assign to me of the question the column
-          shows, and a short row draws neither of its own. A snooze or an Assign to me of this
+      {/* The card in the reading column draws, in its head band, the Snooze and the Assign to me
+          of the question the column shows, and a short row draws neither of its own. A snooze or an Assign to me of this
           ask can be out or failed while the column shows another question: the reader moved the
           selection after pressing it in the head. The row draws the control then, so its
           `Snoozing…` or `Assigning…`, its refusal and its Retry stay on the row they are
@@ -514,7 +514,7 @@ function AskShortRow({
           `Handing on…`, its refusal and its Retry, and a line for an answer, a decline or a
           question back, which says it is out or why it failed. That Retry is the card's, once
           the column shows the question again. So does a refusal the Inbox holds of the card's
-          own Retry of a kept hand-on, answer, question back, or the head's of a kept Approve:
+          own Retry of a kept hand-on, answer, question back, or the foot's of a kept Approve:
           the row says it as it says a refused press of the same kind. It is the one alert only when
           the hold chooses no surface for the subject (`HeldRetryRefusal.alert`).
           A remounted card or head may announce instead. Later row, card and head displays are plain
@@ -800,8 +800,8 @@ const InboxCardRow = memo(function InboxCardRow({
   );
 });
 
-/** A Reply or an Agent row where the question rows are cards: the row's mark over the card's
- *  shell, whose thread body - and whose **Dismiss** - is written elsewhere. */
+/** A Reply or an Agent row where the question rows are cards: the row's mark, which the card
+ *  draws in its head band, over the card's shell, whose thread body - and whose **Dismiss** - is written elsewhere. */
 function ThreadCardRow({
   group: groupKey,
   marked,
@@ -2642,8 +2642,8 @@ function InboxBody({
     const row = handRow();
     return row === undefined ? undefined : dismissRow(row);
   };
-  /** Where the Inbox's keys act: the reading column while it is on - its head's Snooze, owner
-   *  link and Copy ref, and the answer form of whatever it is showing - else the row holding
+  /** Where the Inbox's keys act: the reading column while it is on - the Snooze in its card's
+   *  head band, and Open page and Copy reference in that head's More, and the answer form of whatever it is showing - else the row holding
    *  the focus. Null where there is neither, which is an Inbox with nothing selected (a wide
    *  but empty list, or the commit a snooze of the selected row leaves behind) and a list
    *  nothing in is focused. */
@@ -2911,7 +2911,7 @@ function InboxBody({
    *  (`ProofDocument.tsx`), so the first `[data-ask-option]` under the column is the first open
    *  block's, which is another question than the one the reader selected. Null where the
    *  selected row has no card drawn for it: an approval, whose column is the document's
-   *  version and whose answer is the head's own Approve, a document whose block has not
+   *  version and whose answer is the Approve in its card's foot, a document whose block has not
    *  mounted its card yet, and every thread row, which asks nothing. Outside the column the
    *  keys act on the focused row, as all of them do. */
   const answerHand = () => {
@@ -4716,7 +4716,7 @@ function InboxBody({
       // drawer - draws its own Dismiss from here (`DismissControl`).
       <RowDismissContext value={rowDismiss}>
         <RowsLeftContext value={left}>
-          {/* Every Snooze this list draws - a row's, and the column head's - is held while the
+          {/* Every Snooze this list draws - a row's, and the one in the column card's head band - is held while the
             bar's own Snooze write is out over its ask (`SnoozeControl`). */}
           <DoneViewContext value={doneView}>
             <BulkSnoozingContext value={bulkSnoozing}>

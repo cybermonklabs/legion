@@ -8,8 +8,7 @@ This package has no `AGENTS.md`.
 ## Parts
 
 - `@legion/design/theme.css` defines the light and dark colour roles as Tailwind v4 theme variables, the stacking layers of popups, modals and notices, and shared line height and spacing.
-  A consumer imports it into its Tailwind stylesheet, and its `@source` directives tell that build to emit the utilities the controls use.
-  A consumer of forms or compositions adds `@source` directives for them, as the consumer page does.
+  A consumer imports it into its Tailwind stylesheet, and its `@source` directives tell that build to emit the utilities the controls, the forms and the compositions use, so a consumer needs none of its own; the consumer page adds one for its own pages.
 
 - `@legion/design/ui` provides React controls such as buttons, fields, menus, dialogs, popovers and tooltips.
   Many of the controls, including dialogs and popovers, wrap Base UI and share focus and layering behaviour.

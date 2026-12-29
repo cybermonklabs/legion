@@ -99,8 +99,8 @@ right column picks by itself at 1024 px is not one you opened: when the window n
 shows.
 
 The [Inbox drawer](#opening-the-inbox-as-a-drawer), at any width, has no right column either: each
-of its rows holds its own card, a question with its controls, a thread with its messages,
-**Open**, **Mark read** and **Dismiss**.
+of its rows holds its own card, a question with its controls, a thread with its messages and
+**Mark read**; **Dismiss** is in the card's head band and **Open page** in that head's **More** (⋯).
 
 ## How the list is ordered and grouped
 
@@ -258,8 +258,7 @@ beside it to open the agent's [live view](/legion/dispatch/agents/#the-live-view
 ### Snooze
 
 You can put off an ask instead of answering it now. Every ask has a **Snooze** control with four
-choices, at the head of the right column, or on the ask's own row where there is no second
-column:
+choices, in the head band of its card:
 
 | Choice | Comes back |
 | --- | --- |
@@ -325,8 +324,7 @@ your Inbox, and out of nobody else's.
 A new write by somebody else in a thread you took part in puts it back in your Inbox, unread, also
 the thread of an ask you answered.
 
-To remove a thread, choose **Dismiss** on its row, in the reading column's
-header, or on the card.
+To remove a thread, choose **Dismiss** in the head band of its card, or on its row in the list.
 Press `e` to dismiss the current row.
 If you select several rows, the selection bar dismisses them together.
 An open question has no **Dismiss** control: answer or snooze it instead.
@@ -345,8 +343,8 @@ If no row remains, focus moves to the empty message.
 
 The address `/replies` opens the Inbox with **Threads** selected.
 
-In the drawer each thread row is a card, with **Open**, which goes to the thread's own page,
-**Mark read** and **Dismiss**.
+In the drawer each thread row is a card: **Mark read** at its foot, **Dismiss** in its head band,
+and **Open page**, which goes to the thread's own page, in the head's **More** (⋯).
 
 ## Done
 
@@ -355,7 +353,7 @@ An ask's thread is the ask itself, so an ask you answered and whose thread you d
 The newest thing you did comes first.
 When two actions have the same timestamp, their ask or thread identifiers decide the order, in descending byte order.
 This is the same order the dismissed-thread pages use, independent of the browser's locale.
-Done draws its rows, its right column and its cards as the Inbox draws them.
+Done draws its rows as the Inbox draws them. Its right column keeps the older head above the card: the owner line, **Open page**, the copy button and **Dismiss**.
 
 **Done** is a button at the end of the header line, after the search box.
 In the [drawer](#opening-the-inbox-as-a-drawer) it is in the header, before **Close**, and on a phone it is the first control of **Inbox options**, and the phone bar's title then reads **Done**.
@@ -396,7 +394,7 @@ Each answer and reply shows what you picked and wrote, or your reply, who made i
 The ask's current answer reads `current`, an answer you replaced since reads **Changed since**, also after the ask was closed or opened again, and the answer your mark is on reads **✓ Agreed**.
 
 In the drawer an answered ask is a card with the same line of controls, the ask's card, **Your answers and replies**, and **Open**.
-While its thread is dismissed, the card shows the thread in place of the ask's card, with **Open**, **Mark read** and **Move to Inbox**, as a thread's card does.
+While its thread is dismissed, the card shows the thread in place of the ask's card, with **Open**, **Mark read** and **Move to Inbox**.
 
 In Done, **Filter** has one more field, **Answered by**: **An agent, through your token** keeps the asks whose newest answer an agent gave through a token of yours that holds `approve`, and **You** keeps the rest.
 Either choice leaves out the dismissed threads and the asks you only replied on.
@@ -511,6 +509,7 @@ the ask before you, the card says so and offers no retry.
 
 The left half of one button is the card's action.
 On an ask that offers options — a question with options, or an approval request — it reads **Ask back** until you pick an option, and **Answer** after.
+An approval opened in the Inbox's reading column is the exception: its foot holds **Reply**, **Approve** and **Request changes** as separate buttons, and the chevron beside **Reply** opens the menu alone.
 On an ask with no options it reads **Answer**.
 The chevron on its right half opens every other action of the card, each with its key:
 
@@ -602,7 +601,7 @@ An answer you gave can also be changed from its row in [Done](#done).
 ### Ask back
 
 When you cannot answer yet, type what you need to know in the answer box.
-On an ask that offers options, with no option picked, the card's action reads **Ask back**: one press, or `Ctrl+Enter`, sends it.
+On an ask that offers options, with no option picked, the card's action reads **Ask back**: one press, or `Ctrl+Enter`, sends it. In the Inbox's reading column an approval sends it with **Reply** instead.
 To answer in your own words instead, pick **Other** and type.
 Everywhere else — on an ask with no options, and on an ask with options once you picked one — choose **Ask back** in the card's menu, or press `b`: either sends what the box holds at once, and the action goes on reading **Answer**.
 Your question is posted as a reply on the ask.
@@ -645,14 +644,13 @@ If a document gets a new version after the column shows the request, Dispatch re
 The column says nothing was approved. It offers the request again with the new versions.
 
 For other refusals from Dispatch, you see Dispatch's reason in the card's foot, beside
-**Approve**. If Dispatch refuses **Approve** because of the form of The Spec, the reason appears
-only once: where the document's own approval chip already shows it, the foot leaves it out. In
-that case, **Request changes** opens with Dispatch's reason filled in.
+**Approve**. Where Dispatch refuses **Approve** because of the form of The Spec, **Request
+changes** opens with that reason filled in.
 
 Where you approved the document before, every block that changed since the version you approved is
 marked, and **Next change** moves the column to the next one.
 
-Where there is no second column the request is a card.
+In the drawer and on the issue page the request is a card with no reading column of its own.
 Its question is `Approve <document> (version N)?`, followed by the agent's summary of what that version proposes.
 The card offers two fixed choices and no Other row:
 
@@ -711,8 +709,8 @@ whatever page you're on, and so does a header button, which differs by screen wi
   its own count; a separate **Peek** button beside it, with no count of its own, opens the drawer
   instead.
 
-The drawer holds no second column at any width: every row is a card, as it is on the narrow
-Inbox page. The actions are the same: answer, ask back, snooze, read a thread or open a row
+The drawer holds no second column at any width: every row is a card. The actions are the same:
+answer, ask back, snooze, read a thread or open a row
 without losing your place. The page underneath keeps its state, a half-typed message included,
 so a reply you were drafting is still there when you close the drawer.
 
@@ -747,15 +745,15 @@ thread shows its subject and, under its issue, who replied.
 
 Tap a row to open it.
 One strip, 44 px tall, lies over the top of the item: **←** back to the list, the item's title on one line, a settled ask record's urgency when it is blocking or high, and **‹** and **›** to the previous and the next item.
-The item's own controls are in its card: **Priority**, **Assign to me**, **Snooze** and **Dismiss** in the head band, **Open page**, **Reviews** and the copy button in the head's **⋯** (More), and **Approve** and **Request changes** in the foot of an approval.
+The item's own controls are in its card: **Priority**, **Snooze** and **Dismiss** in the head band, **Assign to me**, **Open page**, **Reviews** and **Copy reference** in the head's **⋯** (More), and **Approve** and **Request changes** in the foot of an approval.
 Swipe left across an open item to read the next one, or right to read the previous one.
 An open question's card shows its urgency as a word in its head band, with no label in the strip.
 The strip slides away as you scroll the item down and comes back as you scroll up, or as you move the focus into it.
 The item's words start right under the strip, also while the keyboard is up.
 `h` moves the focus to **Snooze** in the card's head band, and `y` copies the ask's reference from its card. To search, go back to the list and press `f`.
 
-Under the question of an opened approval, the item shows the name and version of the one
-document known to await you, or a count if several documents wait.
+Under the question of an opened approval, the card lists each document of the request with its
+version.
 The card's approval line shows the request's state as a pill — **Awaiting approval**, or
 **Approved** with its version — and **Reviews**, in the head's **⋯** (More), opens the document's reviews.
 

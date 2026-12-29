@@ -1754,7 +1754,7 @@ elsewhere while its Reply holds the focus hands the focus into no other turn, wh
 Open filter takes away, its row that a pinned card unpinned on another device while its
 Unpin holds the focus hands the focus into no other card, whose card the Pinned tab takes
 away, its row that a date the reader gives the search bar's Updated since is their press,
-whose box the date takes away, its row that a Snooze pick in the reading column's head
+whose box the date takes away, its row that a Snooze pick in the reading column card's head band
 takes none of the reader's next keys as text, whose Snooze the snoozed row takes away, its
 row that a bulk Dismiss deep in the Inbox's list hands the focus to the row now at the marked
 row's place in sight, whose bar and rows the
