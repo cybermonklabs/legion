@@ -27,8 +27,13 @@ run_cluster restore --namespace "$ns" --finish
 grep -qF '/work/loadgen restore -finish -dsn-file "$f"' "$fake/runner-starts" || fail "restore --finish did not run loadgen restore -finish: $(cat "$fake/runner-starts")"
 [ "$(jq -r '"\(.restore.bucket) \(.restore.snapshot) \(.restore.dump_prefix) \(.restore.build_started_at) \(.restore.size_bytes)"' "$run_dir/state.json")" = \
   "$restore_bucket $restore_snapshot $restore_prefix $restore_start 10737418240" ] || fail "restore --finish did not record the restore: $(jq -c .restore "$run_dir/state.json")"
-run_cluster restore --namespace "$ns" --dump-claim small-dump --dump-prefix "$restore_prefix" --dump-stage-gib 20
+run_cluster restore --namespace "$ns" --dump-claim small-dump --dump-prefix "$restore_prefix" --dump-stage-gib 20 --accept-dump "$restore_snapshot"
+{ ((RC != 0)) && grep -qF -- '--accept-dump needs --accept-dump-reason' "$tmp/out"; } || fail "restore took an old dump with no reason: exit $RC: $(tail -n 3 "$tmp/out")"
+run_cluster restore --namespace "$ns" --dump-claim small-dump --dump-prefix "$restore_prefix" --dump-stage-gib 20 --accept-dump "$restore_snapshot" --accept-dump-reason "the first run's dump"
 ((RC == 0)) || fail "restore --dump-claim exited $RC: $(tail -n 5 "$tmp/out")"
+{ grep -qF " sh /dump $restore_prefix 4 /stage $restore_snapshot the first run's dump" "$fake/restore-runs" &&
+  jq -e --arg s "$restore_snapshot" '.restore.accept == {snapshot: $s, reason: "the first run\u0027s dump"}' "$run_dir/state.json" >/dev/null; } ||
+  fail "restore did not pass the accepted dump to loadgen, or state.json does not keep it: $(tail -n 1 "$fake/restore-runs") $(jq -c .restore "$run_dir/state.json")"
 { [ "$(grep -c 'persistentVolumeClaim: {claimName: small-dump, readOnly: true}' "$fake/created.yaml")" = 1 ] && [ "$(grep -c 'gcsfuse.csi.storage.gke.io' "$fake/created.yaml")" = 1 ] &&
   [ "$(jq -c '.restore | [.claim, .bucket]' "$run_dir/state.json")" = '["small-dump",null]' ]; } || fail "restore --dump-claim did not mount the claim in place of the bucket: $(grep -n -A2 'name: dump$' "$fake/created.yaml") $(jq -c .restore "$run_dir/state.json")"
 run_cluster down --namespace "$ns"

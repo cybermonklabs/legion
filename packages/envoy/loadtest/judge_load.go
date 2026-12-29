@@ -89,9 +89,9 @@ func loadMeasures(in judgeInput) []measure {
 	f := in.Load
 	var out []measure
 	built, builtReason := snapshotToBuildHours(in.Copy)
-	out = append(out, line(measureCopySnapshotToBuild, unitHours, compareAtMost, tenfoldBoundHours, built, builtReason))
+	out = append(out, acceptDumpAge(line(measureCopySnapshotToBuild, unitHours, compareAtMost, tenfoldBoundHours, built, builtReason), in.Copy))
 	ready, readyReason := readyToStartHours(in.Copy, f.RunStart)
-	out = append(out, line(measureRunReadyToStart, unitHours, compareAtMost, tenfoldBoundHours, ready, readyReason))
+	out = append(out, acceptCopyAge(line(measureRunReadyToStart, unitHours, compareAtMost, tenfoldBoundHours, ready, readyReason), in.Copy, in.AcceptCopyAge))
 	out = append(out, rateMultipleLine(f, line))
 	if f.WindowSeconds > 0 {
 		peak := float64(f.Offered) / f.WindowSeconds

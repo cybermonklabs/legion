@@ -39,12 +39,14 @@ type deployLockReading struct {
 }
 
 type copyFacts struct {
+	CopyID           string             `json:"copy_id,omitempty"`
 	Multiple         int                `json:"multiple"`
 	MultipleRule     string             `json:"multiple_rule,omitempty"`
 	SourceKind       string             `json:"source_kind,omitempty"`
 	SnapshotTime     *time.Time         `json:"snapshot_time,omitempty"`
 	RecoveryPoint    *time.Time         `json:"recovery_point,omitempty"`
 	BuildStartedAt   *time.Time         `json:"build_started_at,omitempty"`
+	AcceptedDump     *acceptedDump      `json:"accepted_dump,omitempty"`
 	ReadyAt          *time.Time         `json:"ready_at,omitempty"`
 	SourceOpenChecks *int64             `json:"source_open_checks,omitempty"`
 	CopyOpenChecks   *int64             `json:"copy_open_checks,omitempty"`

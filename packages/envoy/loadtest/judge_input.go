@@ -535,8 +535,8 @@ func readStepCopyFacts(step string) (*copyFacts, error) {
 	if err != nil || !found {
 		return nil, err
 	}
-	facts := &copyFacts{Multiple: rec.Multiple, MultipleRule: rec.MultipleRule.Rule, ReadyAt: rec.ReadyAt, OneSourceSeed: rec.OneSourceSeed,
-		LiveSessions: rec.Census.LiveSessions, projectSpans: rec.ProjectSpans}
+	facts := &copyFacts{CopyID: rec.CopyID, Multiple: rec.Multiple, MultipleRule: rec.MultipleRule.Rule, ReadyAt: rec.ReadyAt, OneSourceSeed: rec.OneSourceSeed,
+		AcceptedDump: rec.Source.AcceptedDump, LiveSessions: rec.Census.LiveSessions, projectSpans: rec.ProjectSpans}
 	if types := rec.Census.EventTypes; types.Clone.ByType != nil && types.Copy.ByType != nil {
 		facts.EventTypes = &types
 	}

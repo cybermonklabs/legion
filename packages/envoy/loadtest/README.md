@@ -217,6 +217,7 @@ Reports are collected under `LOADTEST_VM_ROOT` on the worker; `down` stops the c
 **The copy.** A CronJob in the deployment repo dumps production's `dispatch` database at one snapshot, credentials masked, with an ordered SHA-256 manifest.
 `cluster.sh restore --dump-bucket <bucket> --dump-prefix dumps/<snapshot>/ --dump-stage-gib 500` loads it into the copy's Postgres pod as ServiceAccount `dispatch-copy-restore` (`--restore-service-account`), mounting only that prefix read-only via Cloud Storage FUSE CSI and copying it first onto the Job's own 500 GiB claim.
 Before loading, `loadgen restore` refuses manifest/part mismatches, snapshots over 24 h old, missing extensions, or dump TOCs naming no PostgreSQL version, two, or another major.minor than the copy's.
+`loadgen restore` and `loadgen copy` each take an older snapshot only by name (`-accept-dump <snapshot time> -accept-dump-reason <text>`), and *copy.json*'s source records its age and the reason.
 `loadgen dump -dsn-file <file> -out <dir>` writes a dump of the same form from a database `dispatch-seed` seeded, so a small copy can prove each step first; its copy's source is of kind `seed`.
 `cluster.sh copy` multiplies each project (`--multiple`, else least reaching 10× per kind), scrubs private text, renames private keys and ranks source/copy; replicas keep workflow plans/runs.
 Private Markdown keeps typed joins, sparse history and delta bases; checkpoints are atomic.
@@ -377,7 +378,7 @@ Each `replay-mix`/`tenfold --report-note TEXT` (repeatable, deciding nothing) an
 | `results.github_requests_per_read` | At most 0 GitHub calls a results read (Dispatch's GitHub call counter, caller kind `results`), reported if the run names the fake. |
 | `github.<installation>.<core\|graphql>.calls_per_hour`, `.busiest_hour`, `.f349`; `github.app.calls_per_hour` | At most 50% of the installation's hourly limit; the busiest hour at most 80%; at most 40% (f349); the App's own calls an hour, with no limit. Reported. |
 | `github.fake.unhandled` | At most 0 requests the counted fake process answered 501 since it started, reported; unmeasured without both snapshots of the same process. |
-| `copy.snapshot_to_build_hours`, `run.ready_to_start_hours` | At most 24 h from snapshot to build start and from copy ready to run start, gated under `-floors tenfold`. |
+| `copy.snapshot_to_build_hours`, `run.ready_to_start_hours` | At most 24 h from snapshot to build start and from copy ready to run start, gated under `-floors tenfold`; over it, `accepted_exception` (neither a pass nor a fail) for a dump taken with `-accept-dump`, or for the copy `loadgen judge -accept-copy-age <copy id> -accept-copy-age-reason <text>` names. |
 | `copy.migrate_job.<deployment>.duration`, `.task_run_starts_fill` | The copy's migrate and rank Jobs (*migrate-jobs.json*): start to end, and the pass's time and rows from the log; reported. |
 | `copy.events.check_state_changed` | `check.state_changed`'s count and share of all events in *copy.json*'s census at the dump and the copy's multiple; reported. |
 | `production.at_snapshot` | Under *REPORT.md*'s run line: issues, events and live sessions (an event in the 24 h before) at the snapshot beside the copy's, and each multiple; reported. |

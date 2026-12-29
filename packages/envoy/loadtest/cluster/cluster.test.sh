@@ -6192,8 +6192,10 @@ grep -qxF -- "schedule-check -schedule $replay_schedule_file -schedule-start-min
 local before=0 from
 [ ! -f "$fake/kubectl.log" ] || before=$(wc -l <"$fake/kubectl.log")
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20 \
-  --private-projects ACME,BETA "${fake_args[@]}" "${mix_args[@]}"
+  --private-projects ACME,BETA "${fake_args[@]}" "${mix_args[@]}" --accept-dump "$restore_snapshot" --accept-dump-reason "the first run's dump"
 ((RC == 0)) || fail "tenfold exited $RC: $(cat "$tmp/out")"
+grep -qF -- " -copy-id" "$fake/runner-starts" && grep -qF -- " -accept-dump $restore_snapshot -accept-dump-reason 'the first run'\\''s dump'" "$fake/runner-starts" ||
+  fail "tenfold's multiply does not take the accepted dump: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
 from=$(awk -v b="$before" 'NR > b && index($0, "scale deployment listener --replicas 0") { print NR; exit }' "$fake/kubectl.log")
 [ -n "$from" ] || fail "tenfold's restore did not stop the listener: $(listener_lines "$before")"
 listener_up_before_dispatch "$from" ||

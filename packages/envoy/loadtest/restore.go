@@ -239,14 +239,6 @@ func (m *dumpManifest) checkMaskedColumns() error {
 	return nil
 }
 
-func checkBuildFresh(snapshot, buildStart time.Time) error {
-	if age := buildStart.Sub(snapshot); age > buildMaxAge {
-		return fmt.Errorf("the source's snapshot (%s) is %s before the copy's build started (%s), more than %s",
-			snapshot.UTC().Format(time.RFC3339Nano), age.Round(time.Second), buildStart.UTC().Format(time.RFC3339Nano), buildMaxAge)
-	}
-	return nil
-}
-
 func sumDumpPart(dir, name string) (string, int64, error) {
 	f, err := os.Open(filepath.Join(dir, filepath.FromSlash(name)))
 	if err != nil {
@@ -462,6 +454,7 @@ type restoreOptions struct {
 	Jobs         int
 	Stage        string
 	StageReaders int
+	Accept       *acceptedDump
 }
 
 const (
@@ -515,8 +508,16 @@ func loadDump(ctx context.Context, dsn string, opts restoreOptions, logger *log.
 	}
 	logger.Printf("the dump's snapshot is at %s; the restore, which starts the copy's build, starts at %s",
 		m.snapshot.Format(time.RFC3339Nano), opts.Start.UTC().Format(time.RFC3339Nano))
-	if err := checkBuildFresh(m.snapshot, opts.Start); err != nil {
+	sum := sha256.Sum256(raw)
+	source := copySource{
+		Kind: m.Source.copyKind(), SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC(), DumpPrefix: opts.DumpPrefix,
+		ManifestSHA256: hex.EncodeToString(sum[:]), ReleaseLastMigration: m.Release.LastMigration,
+	}
+	if err := source.checkFresh(opts.Accept); err != nil {
 		return err
+	}
+	if a := source.AcceptedDump; a != nil {
+		logger.Printf("accepted the dump by -%s, %.2f hours old at the build's start: %s", acceptDumpFlag, a.AgeHours, a.Reason)
 	}
 	if err := checkDumpPrefix(opts.Dir, m); err != nil {
 		return err
@@ -632,14 +633,7 @@ func loadDump(ctx context.Context, dsn string, opts restoreOptions, logger *log.
 	}); err != nil {
 		return err
 	}
-	sum := sha256.Sum256(raw)
-	rec := restoreRecord{
-		copySource: copySource{
-			Kind: m.Source.copyKind(), SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC(), DumpPrefix: opts.DumpPrefix,
-			ManifestSHA256: hex.EncodeToString(sum[:]), ReleaseLastMigration: m.Release.LastMigration,
-		},
-		DumpServerVersion: dumpVersion, CopyServerVersion: copyVersion, Stages: stages,
-	}
+	rec := restoreRecord{copySource: source, DumpServerVersion: dumpVersion, CopyServerVersion: copyVersion, Stages: stages}
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		return writeRestoreRecord(ctx, tx, restoreRecordLoaded, rec)
 	})
@@ -784,7 +778,7 @@ func readDSNFile(path string) (string, error) {
 }
 
 func runRestore(args []string) error {
-	flags := newCommandFlagSet("restore", "-dsn-file <file> {-dump <dir> -dump-prefix <prefix> [-jobs <n>] [-stage <dir> [-stage-readers <n>]] | -finish}",
+	flags := newCommandFlagSet("restore", "-dsn-file <file> {-dump <dir> -dump-prefix <prefix> [-accept-dump <snapshot time> -accept-dump-reason <text>] [-jobs <n>] [-stage <dir> [-stage-readers <n>]] | -finish}",
 		`Restores a dump of production's dispatch database into an empty database, and records the dump
 as the copy's source (copy.json's source), with the restore's start as the start of the copy's
 build (its build_started_at) and the kind dump, or seed where the manifest's source.seed is true,
@@ -795,7 +789,8 @@ manifest.json and every part it lists.
 
 Before it loads anything, it refuses a manifest that lacks a field, has another format or names
 other masked columns than the masking decision's; a part whose SHA-256 or size differs, naming it;
-a dump whose snapshot is more than 24 hours before the restore's own start, printing both times;
+a dump whose snapshot is more than 24 hours before the restore's own start, printing both times,
+unless -accept-dump names that snapshot;
 a dump whose custom-format parts' TOCs name no PostgreSQL version, or another major.minor than the
 target's server runs, naming both, since a run counts only on the source's version; and an
 extension the dump creates that the target's server does not offer, naming it. It then
@@ -825,6 +820,7 @@ records no finished load, and changes nothing where the restore was finished alr
 	stage := flags.String("stage", "", "a directory on a disk of its own the parts are copied into, checked and loaded from (default: none, they are read where -dump holds them)")
 	finish := flags.Bool("finish", false, "analyze and record a database whose load ended, and load nothing; it takes no other flag than -dsn-file")
 	readers := flags.Int("stage-readers", 24, "the byte ranges each part is copied in at once into -stage")
+	acceptDumpFlags(flags)
 	if err := parseCommandFlags(flags, args); err != nil {
 		return err
 	}
@@ -844,6 +840,10 @@ records no finished load, and changes nothing where the restore was finished alr
 	case *readers < 1:
 		return fmt.Errorf("-stage-readers must be at least 1, not %d", *readers)
 	}
+	accept, err := acceptedDumpOf(flags)
+	if err != nil {
+		return err
+	}
 	start := time.Now().UTC()
 	dsn, err := readDSNFile(*dsnFile)
 	if err != nil {
@@ -851,7 +851,7 @@ records no finished load, and changes nothing where the restore was finished alr
 	}
 	logger := newLogger("restore")
 	restore := func() (restoreRecord, error) {
-		return restoreDump(context.Background(), dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs, Stage: *stage, StageReaders: *readers}, logger)
+		return restoreDump(context.Background(), dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs, Stage: *stage, StageReaders: *readers, Accept: accept}, logger)
 	}
 	if *finish {
 		restore = func() (restoreRecord, error) { return finishRestoreAt(context.Background(), dsn, logger) }

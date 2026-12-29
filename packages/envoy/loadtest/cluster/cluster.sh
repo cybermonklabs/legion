@@ -334,6 +334,7 @@
 #       checker for SHA (Prebuilt binaries, below).
 #   cluster.sh restore --namespace NS (--dump-bucket BUCKET | --dump-claim CLAIM) --dump-prefix dumps/<snapshot>/
 #                      --dump-stage-gib N [--restore-service-account dispatch-copy-restore] [--jobs 4]
+#                      [--accept-dump SNAPSHOT --accept-dump-reason TEXT]
 #   cluster.sh restore --namespace NS --finish
 #       Only for a run whose database is the copy's Postgres pod. Loads a dump of production's
 #       dispatch database (agent-infra's dump Job writes one prefix of the bucket per snapshot)
@@ -360,7 +361,10 @@
 #       is analyzed; where a step after it fails, restore --finish repeats what follows the load alone
 #       (loadgen restore -finish in the runner, the extension, the record and the size check). Each
 #       step's copy-meta.json, which its meta.json holds as copy, carries both versions in postgres
-#       beside select version(). Its log is <run>/logs/restore.log. A restore that fails leaves
+#       beside select version(). --accept-dump SNAPSHOT --accept-dump-reason TEXT takes the dump
+#       whose manifest gives that snapshot_time, and no other, however old it is; state.json keeps
+#       both, the copy after it takes the same source by them, and the report prints the age and the
+#       reason as an accepted exception. Its log is <run>/logs/restore.log. A restore that fails leaves
 #       state.json's restore unfinished, which copy refuses.
 #       --dump-stage-gib N (required, no default; 500 for production's dump) is the restore Job's
 #       own claim on the run's --storage-class, an ephemeral volume of its pod mounted at /stage:
@@ -3905,8 +3909,9 @@ restore_load() {
     die "restore: rendering manifests/restore.yaml failed, so nothing was changed"
   note "restore: stopping Dispatch and the listener, and making database dispatch empty"
   stop_copy
-  # shellcheck disable=SC2016 # $t, $b and $c are jq's variables
-  state_set '.restore = {started_at: $t} + (if $c != "" then {claim: $c} else {bucket: $b} end)' --arg t "$(utc_now)" --arg b "$bucket" --arg c "$claim"
+  # shellcheck disable=SC2016 # $t, $b, $c, $a and $r are jq's variables
+  state_set '.restore = {started_at: $t} + (if $c != "" then {claim: $c} else {bucket: $b} end) + (if $a == "" then {} else {accept: {snapshot: $a, reason: $r}} end)' \
+    --arg t "$(utc_now)" --arg b "$bucket" --arg c "$claim" --arg a "${OPT[accept-dump]:-}" --arg r "${OPT[accept-dump-reason]:-}"
   psql_write postgres 'drop database if exists dispatch with (force)' >/dev/null ||
     die "restore: dropping database dispatch failed"
   psql_write postgres 'create database dispatch owner dispatch' >/dev/null ||
@@ -3932,8 +3937,8 @@ restore_load() {
 f=$(umask 077; mktemp /work/dsn.XXXXXX) || exit 1
 trap '\''rm -f "$f"'\'' EXIT
 cat >"$f" || exit 1
-/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -jobs "$3" -stage "$4"' sh \
-    "$RESTORE_DUMP_MOUNT" "$prefix" "$jobs" "$RESTORE_STAGE_MOUNT" >"$log" 2>&1 \
+/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -jobs "$3" -stage "$4" ${5:+-accept-dump "$5" -accept-dump-reason "$6"}' sh \
+    "$RESTORE_DUMP_MOUNT" "$prefix" "$jobs" "$RESTORE_STAGE_MOUNT" "${OPT[accept-dump]:-}" "${OPT[accept-dump-reason]:-}" >"$log" 2>&1 \
     <<<"host=postgres.$NS.svc port=5432 user=dispatch password='$(state .secrets.pg_password)' dbname=dispatch sslmode=disable" ||
     rc=$?
   restore_delete
@@ -3964,7 +3969,7 @@ restore_finish() {
   size=$(psql_at dispatch "select pg_database_size('dispatch')") || die "restore: reading database dispatch's size failed"
   gib=$(awk -v b="$size" 'BEGIN { printf "%.1f", b / 1073741824 }')
   # shellcheck disable=SC2016 # $r, $t and $z are jq variables
-  state_set '.restore = (.restore | {bucket, claim} | with_entries(select(.value != null))) + {dump_prefix: ($r | fromjson | .dump_prefix), snapshot: ($r | fromjson | .snapshot_time),
+  state_set '.restore = (.restore | {bucket, claim, accept} | with_entries(select(.value != null))) + {dump_prefix: ($r | fromjson | .dump_prefix), snapshot: ($r | fromjson | .snapshot_time),
       build_started_at: ($r | fromjson | .build_started_at), dump_server_version: ($r | fromjson | .dump_server_version),
       copy_server_version: ($r | fromjson | .copy_server_version), restored_at: $t, size_bytes: ($z | tonumber),
       stages: ($r | fromjson | .stages // [])}' \
@@ -4108,6 +4113,7 @@ copy_run() {
   [ -z "${7:-}" ] || write_targets=" -write-targets-from $7 -write-targets-to $8"
   [ -z "$snapshot" ] || source_flags+=" -recovery-point $snapshot"
   [ -z "$build_start" ] || source_flags+=" -build-start $build_start"
+  source_flags+=$(state '.restore.accept // empty | " -accept-dump \(.snapshot) -accept-dump-reason \(.reason | @sh)"') || die "copy: reading state.json's accepted dump failed"
   copy_load_state
   ensure_daemons
   put_loadgen
@@ -7165,6 +7171,13 @@ dump_place_check() {
   valid bucket "$bucket" || die "$cmd: --dump-bucket '$bucket' is not a bucket name"
 }
 
+accept_dump_check() {
+  local cmd=$1 at=${OPT[accept-dump]:-} why=${OPT[accept-dump-reason]:-}
+  [ -n "$at$why" ] || return 0
+  valid rfc3339 "$at" || die "$cmd: --accept-dump '$at' is not an RFC3339 time: the snapshot_time of the dump's manifest.json"
+  [[ -n $why && $why != *$'\n'* && $why != *$'\r'* ]] || die "$cmd: --accept-dump needs --accept-dump-reason: one line that says why this run takes a dump that old"
+}
+
 dump_stage_check() {
   local cmd=$1 stage=$2
   [ -n "$stage" ] || die "$cmd: --dump-stage-gib N is required: the GiB of the restore Job's own claim the dump's parts are copied onto, checked and loaded from (500 for production's dump)"
@@ -7211,11 +7224,11 @@ claims_fit() {
 }
 
 cmd_restore() {
-  parse "namespace run dump-bucket dump-claim dump-prefix restore-service-account jobs dump-stage-gib" "finish" "$@"
+  parse "namespace run dump-bucket dump-claim dump-prefix restore-service-account jobs dump-stage-gib accept-dump accept-dump-reason" "finish" "$@"
   positional 0 "no positional arguments"
   if [ -n "${OPT[finish]:-}" ]; then
-    [ -z "${OPT[dump-bucket]:-}${OPT[dump-claim]:-}${OPT[dump-prefix]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}${OPT[dump-stage-gib]:-}" ] ||
-      die "restore: --finish loads nothing, so it takes no --dump-bucket, --dump-claim, --dump-prefix, --restore-service-account, --jobs or --dump-stage-gib"
+    [ -z "${OPT[dump-bucket]:-}${OPT[dump-claim]:-}${OPT[dump-prefix]:-}${OPT[restore-service-account]:-}${OPT[jobs]:-}${OPT[dump-stage-gib]:-}${OPT[accept-dump]:-}${OPT[accept-dump-reason]:-}" ] ||
+      die "restore: --finish loads nothing, so it takes no --dump-bucket, --dump-claim, --dump-prefix, --restore-service-account, --jobs, --dump-stage-gib or --accept-dump"
     use_run
     require_own_issuer
     restore_finish
@@ -7229,6 +7242,7 @@ cmd_restore() {
   valid pod "$sa" || die "restore: --restore-service-account '$sa' is not a ServiceAccount name"
   [[ $jobs =~ ^[1-9][0-9]?$ ]] || die "restore: --jobs '$jobs' is not a whole number from 1 to 99: pg_restore's parallel jobs"
   dump_stage_check restore "$stage"
+  accept_dump_check restore
   use_run
   require_own_issuer
   [ "$(state '.database // "incluster"')" = incluster ] ||
@@ -9084,7 +9098,7 @@ reuse_check_complete() {
 
 cmd_tenfold() {
   local args=("$@")
-  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs dump-stage-gib multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name title-check-accept index-allowance take-over snapshot-class snapshot-ends snapshot-ends-reason from-snapshot dump-claim $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed snapshot hold-before-window" "$@"
+  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix restore-service-account jobs dump-stage-gib multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name title-check-accept index-allowance take-over snapshot-class snapshot-ends snapshot-ends-reason from-snapshot dump-claim accept-dump accept-dump-reason $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed snapshot hold-before-window" "$@"
   positional 0 "no positional arguments"
   [ -z "${OPT[snapshot]:-}" ] || OPT[snapshot-class]=${OPT[snapshot-class]:-$SNAPSHOT_CLASS_DEFAULT}
   [ -n "${OPT[snapshot-class]:-}" ] || [ -z "${OPT[snapshot-ends]:-}${OPT[snapshot-ends-reason]:-}" ] ||
@@ -9148,6 +9162,7 @@ cmd_tenfold() {
           valid pod "$sa" || die "tenfold: --restore-service-account '$sa' is not a ServiceAccount name"
           [[ $jobs =~ ^[1-9][0-9]?$ ]] || die "tenfold: --jobs '$jobs' is not a whole number from 1 to 99: pg_restore's parallel jobs"
           dump_stage_check tenfold "${OPT[dump-stage-gib]:-}"
+          accept_dump_check tenfold
           if [ -z "${OPT[pg-volume]:-}" ]; then
             OPT[source-size-gib]=${OPT[source-size-gib]:-$SOURCE_SIZE_GIB_DEFAULT}
             OPT[claim-multiple]=${OPT[claim-multiple]:-$TENFOLD_CLAIM_MULTIPLE}

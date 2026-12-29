@@ -59,16 +59,19 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		"their families says in its reason: the build's commit lacks <name> (<link>): <summary>. Any other answer of git, or a run with no "+
 		"server commit, refuses the run, naming the change and git's words or judge-input.json's run.server_commit_unread (default: none)")
 	repo := fs.String("repo", "", "the git repository holding the -named-changes commits and the run's Dispatch commit (with -named-changes; default: the one the current directory is in)")
+	acceptCopyAgeFlags(fs)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-floors tenfold] [-named-changes <file> [-repo <dir>]]")
-		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> [-instance <name>] -from <t> -to <t> [-floors tenfold] [-named-changes <file> [-repo <dir>]]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-floors tenfold] [-accept-copy-age <copy id> -accept-copy-age-reason <text>] [-named-changes <file> [-repo <dir>]]")
+		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> [-instance <name>] -from <t> -to <t> [-floors tenfold] [-accept-copy-age <copy id> -accept-copy-age-reason <text>] [-named-changes <file> [-repo <dir>]]")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads the run's series, the database's CPU (the pod's "+podCPUFileName+", else "+cloudsqlCPUFileName+") and the probe report")
-		_, _ = fmt.Fprintln(fs.Output(), "from the step and writes report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each")
+		_, _ = fmt.Fprintln(fs.Output(), "from the step and writes report.json and REPORT.md; exits 0 with no fail and none unmeasured, 1 naming each fail, 2 naming each")
 		_, _ = fmt.Fprintln(fs.Output(), "unmeasured, 3 for an input it could not read or write and 4 for a flag it refused, having judged nothing.")
 		_, _ = fmt.Fprintln(fs.Output(), "With -job it first reads the Job's files from its log (Cloud Logging), and for a step with no")
 		_, _ = fmt.Fprintln(fs.Output(), podCPUFileName+" the Cloud SQL instance's CPU (Cloud Monitoring).")
 		_, _ = fmt.Fprintln(fs.Output(), "With -named-changes it asks git whether the run's Dispatch build holds each named change, names each in the")
 		_, _ = fmt.Fprintln(fs.Output(), "report's header and says on each line of a lacked change's routes and families that the build lacks it.")
+		_, _ = fmt.Fprintln(fs.Output(), "A dump taken with loadgen restore -accept-dump, and a copy -accept-copy-age names, are accepted exceptions: over")
+		_, _ = fmt.Fprintln(fs.Output(), "its limit, the line of that age reads "+string(measureAcceptedException)+" with its value and the reason, neither a pass nor a fail.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -82,12 +85,15 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	case *floors != "" && *floors != floorsTenfold:
 		return usage(fmt.Errorf("-floors %q is not %s", *floors, floorsTenfold))
 	}
+	acceptCopyAge, err := acceptedCopyAgeOf(fs)
+	if err != nil {
+		return usage(err)
+	}
 	if *out == "" {
 		*out = *step
 	}
 	var changes []namedChange
 	if *namedChanges != "" {
-		var err error
 		if changes, err = readNamedChanges(*namedChanges); err != nil {
 			return err
 		}
@@ -126,7 +132,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	if err != nil {
 		return err
 	}
-	in.Floors = *floors
+	in.Floors, in.AcceptCopyAge = *floors, acceptCopyAge
 	if in.NamedChanges, err = namedChangesHeld(ctx, *repo, run2, changes); err != nil {
 		return err
 	}
@@ -162,9 +168,16 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	}
 	code, named := reportExit(measures)
 	logger := newLogger("judge")
+	passed := "every gated measure passed"
+	for _, m := range measures {
+		if m.Gated && m.State == measureAcceptedException {
+			logger.Printf("ACCEPTED EXCEPTION %s: %g %s", m.ID, *m.Value, m.Unit)
+			passed = "every gated measure but the accepted exceptions passed"
+		}
+	}
 	switch code {
 	case exitAllPass:
-		logger.Printf("every gated measure passed; wrote %s", filepath.Join(*out, reportFile))
+		logger.Printf("%s; wrote %s", passed, filepath.Join(*out, reportFile))
 		return nil
 	case exitFailed:
 		for _, id := range named {

@@ -142,6 +142,7 @@ go_library(
         "accept.go",
         "accesslog.go",
         "accesslog_issuelist.go",
+        "age_exception.go",
         "api.go",
         "attribution_pass.go",
         "background.go",
@@ -528,6 +529,7 @@ go_test(
     srcs = [
         "accesslog_issuelist_test.go",
         "accesslog_test.go",
+        "age_exception_test.go",
         "api_transport_test.go",
         "background_inventory_test.go",
         "background_judge_test.go",
