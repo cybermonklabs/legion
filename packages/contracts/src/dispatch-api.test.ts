@@ -229,23 +229,27 @@ describe("parseAsOfAbsent", () => {
   });
 });
 
-test("only a true status authority mark survives the issue event decoder", () => {
+test("the issue event decoder preserves both status authority values", () => {
   const status = { status: "todo" };
-  expect(IssueEventPayloadSchema.parse({ ...status, status_rights: true })).toEqual({
-    ...status,
-    status_rights: true,
-  });
+  for (const status_rights of [true, false]) {
+    expect(IssueEventPayloadSchema.parse({ ...status, status_rights })).toEqual({
+      ...status,
+      status_rights,
+    });
+  }
   expect(IssueEventPayloadSchema.parse(status)).toEqual(status);
   expect(IssueEventPayloadSchema.parse({ ...status, status_rights: "true" }).status_rights).toBe(
     undefined
   );
 });
 
-test("only controller survives the status role event decoder", () => {
-  expect(IssueEventPayloadSchema.parse({ status: "todo", status_role: "controller" })).toEqual({
-    status: "todo",
-    status_role: "controller",
-  });
+test("the status role event decoder preserves each known permission", () => {
+  for (const status_role of ["controller", "managing_parent", "person"] as const) {
+    expect(IssueEventPayloadSchema.parse({ status: "backlog", status_role })).toEqual({
+      status: "backlog",
+      status_role,
+    });
+  }
   expect(
     IssueEventPayloadSchema.parse({ status: "todo", status_role: "architect" }).status_role
   ).toBe(undefined);
