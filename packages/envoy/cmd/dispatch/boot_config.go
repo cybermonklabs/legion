@@ -87,6 +87,9 @@ type bootConfig struct {
 	CIReconcileInterval           time.Duration
 	CIReconcileAtStart            bool
 	CIReconcilePassDeadline       clock.Deadline
+	DBSampleInterval              time.Duration
+	DBSizeInterval                time.Duration
+	DBSizeRetry                   time.Duration
 	IntakeTakeDeadline            clock.Deadline
 	RedeliveryInterval            time.Duration
 	DeliveryReconcileInterval     time.Duration

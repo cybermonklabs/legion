@@ -303,6 +303,7 @@ type testServerOptions struct {
 	dispatchChecks               cievents.DispatchChecks
 	githubRate                   *githubrate.Counter
 	stagedCI                     bool
+	routeRequests                *routeRequests
 }
 
 var applyTestServerHooks = func(*DepsInput, testServerOptions, *safedeletehooks.Switches) {}
@@ -615,7 +616,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if notices != nil {
 		registered.Notices = notices.hub
 	}
-	served := register(routeCounting{mux}, lifetime, registered)
+	served := register(routeCounting{mux, options.routeRequests}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
