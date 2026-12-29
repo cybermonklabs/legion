@@ -14,12 +14,25 @@ import (
 // Lookups is a read-only view bound to the authenticated person by the caller.
 // Read resolves references with that person's visibility and returns the canonical
 // issue, project or ask record, or the ask_followers list keyed by canonical ask ID.
-// SessionID is bound by the caller, never taken from the plan's arguments.
+// Words resolves a text or send row the same way. SessionID is bound by the caller,
+// never taken from the plan's arguments.
 type Lookups struct {
 	Person    Holder
 	SessionID string
 	Read      func(ctx context.Context, kind, reference string) (json.RawMessage, error)
 	Document  func(ctx context.Context, issue, artifact string) (canonicalIssue, artifactID string, err error)
+	Words     func(ctx context.Context, tool string, args map[string]any) (Words, error)
+}
+
+// Words is what a text or send row changes as the person sees it: the record it acts on, the
+// issue that holds it, what the person reads before and after, and the one call that writes it.
+type Words struct {
+	Item   string
+	Issue  string
+	Fields []string
+	Before any
+	After  any
+	Call   Call
 }
 
 // Call describes a request; Translate never sends it. A nil Body means no body.
@@ -27,6 +40,17 @@ type Call struct {
 	Method string
 	Path   string
 	Body   json.RawMessage
+}
+
+func wordsOf(ctx context.Context, lookups Lookups, tool string, args map[string]any) (Words, error) {
+	if lookups.Person.Kind != "user" || !hasText(lookups.Person.ID) || lookups.Words == nil {
+		return Words{}, refusal("a plan lookup needs an authenticated person")
+	}
+	return lookups.Words(ctx, tool, args)
+}
+
+func posts(class goingtools.WriteClass) bool {
+	return class == goingtools.Text || class == goingtools.Send
 }
 
 // Translate prepares a field-class call. The runner must substitute the keys of
@@ -43,6 +67,13 @@ func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
 			return nil, err
 		}
 		return []Call{call}, nil
+	}
+	if posts(tool.Class) {
+		words, err := wordsOf(ctx, lookups, row.Tool, args)
+		if err != nil {
+			return nil, err
+		}
+		return []Call{words.Call}, nil
 	}
 	change, err := prepareFieldChange(ctx, lookups, row, tool, args, false)
 	if err != nil {
@@ -90,6 +121,16 @@ func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
 			return err
 		}
 		if row.Item != artifact || row.Issue != issue {
+			return refusal("the target does not exist or is not available to this person")
+		}
+		return nil
+	}
+	if posts(tool.Class) {
+		words, err := wordsOf(ctx, lookups, row.Tool, args)
+		if err != nil {
+			return err
+		}
+		if row.Item != words.Item || row.Issue != words.Issue {
 			return refusal("the target does not exist or is not available to this person")
 		}
 		return nil

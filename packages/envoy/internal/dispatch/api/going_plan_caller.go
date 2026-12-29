@@ -215,7 +215,16 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return denied("the approved row no longer translates to one route")
 	}
 	mutation := &goingRouteMutation{item: row.Item, fields: row.Fields, session: backend.lookups.SessionID, made: slices.Collect(maps.Values(created))}
-	if row.Class == goingtools.Link {
+	if goingPost(row.Class) {
+		var to struct{ Session string }
+		if err := json.Unmarshal(row.Arguments, &to); err != nil {
+			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+		mutation.post = row.Tool
+		if to.Session != "" {
+			mutation.target = "session:" + to.Session
+		}
+	} else if row.Class == goingtools.Link {
 		var shown struct{ Following bool }
 		if err := json.Unmarshal(before.Before, &shown); err != nil {
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)

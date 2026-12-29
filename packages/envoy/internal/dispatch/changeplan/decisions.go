@@ -62,21 +62,21 @@ var operations = []operation{
 
 type intent struct {
 	create                         bool
-	fields                         map[string]bool
+	fields, actions                map[string]bool
 	this, children, described, all bool
 	relies, beyond                 bool
 	perhapsDescribed, mixed        bool
 	strongly                       map[string]bool
 }
 
-func (i intent) changes() bool { return i.create || len(i.fields) != 0 }
+func (i intent) changes() bool { return i.create || len(i.fields) != 0 || len(i.actions) != 0 }
 
 func (p *planner) intent() (intent, error) {
 	questions := map[string]agentloop.Question{
 		"this":      noul("Does `request` point at the open page's issue without its key, with words such as this, it, here or this issue?"),
 		"children":  noul("Does `request` ask to change or move the sub-issues or children that an issue has already, as a group, without naming each of them by key? Answer no when it only asks to put issues under another one."),
 		"described": noul("Does `request` ask to change existing issues that it describes by label, status, priority, assignee, kind or subject and not by key, such as every open bug, the login issues, or the P3s in the backlog? Answer yes also when it names other issues by key beside them."),
-		"beyond":    noul("Does `request` ask, beside or instead of changes to the fields of issues, to post a comment or a message, to write or edit a spec or another text, to delete something, or to run something?"),
+		"beyond":    noul("Does `request` ask, beside or instead of changes to the fields of issues, comments on issues and messages to agents, to ask a person (not an agent) a question, to write or edit a spec or another document, to delete something, or to run something?"),
 		"relies":    noul("Must someone read an issue's spec, description or comments to learn which value or which parts `request` asks for, because the request does not state them?"),
 		"mixed":     noul("Does `request` ask for one change to some of the existing issues it describes and a different change to others, such as closing one kind and setting the priority of another kind? Answer no when every issue it describes gets the same change or the same changes."),
 	}
@@ -89,6 +89,10 @@ func (p *planner) intent() (intent, error) {
 			questions["op:"+operation.id] = noul("%s", operation.question)
 		}
 	}
+	for _, action := range actions {
+		questions["op:"+action.id] = noul("%s", action.question)
+	}
+	questions["comment_described"] = noul("Does `request` ask to comment on existing issues that it describes by label, status, priority, assignee, kind or subject and not by key, such as every open bug or the login issues?")
 	for _, key := range p.unknown {
 		questions["key:"+key] = noul("Does `request` use `%s` as the key of an issue that it asks about, and not as the name of a standard, a product, a version or another thing?", key)
 	}
@@ -102,7 +106,7 @@ func (p *planner) intent() (intent, error) {
 		}
 	}
 	asked := intent{
-		create: found.yes("op:create") || p.filed, fields: map[string]bool{}, this: found.yes("this"),
+		create: found.yes("op:create") || p.filed, fields: map[string]bool{}, actions: map[string]bool{}, this: found.yes("this"),
 		children: found.yes("children"), described: found.yes("described"),
 		relies: found["relies"].Noul > sure, beyond: found["beyond"].Noul > sure,
 		perhapsDescribed: found["described"].Noul > perhaps, mixed: found.yes("mixed"), strongly: map[string]bool{},
@@ -121,6 +125,21 @@ func (p *planner) intent() (intent, error) {
 			asked.fields[said] = true
 		}
 	}
+	for _, action := range actions {
+		if found.yes("op:" + action.id) {
+			asked.actions[action.id] = true
+		}
+	}
+	if len(asked.actions) != 0 {
+		if err := p.contrast(asked); err != nil {
+			return intent{}, err
+		}
+	}
+	if asked.actions["comment"] && len(asked.fields) == 0 {
+		p.act = "comment on"
+		asked.described = found.yes("comment_described")
+		asked.perhapsDescribed = found["comment_described"].Noul > perhaps
+	}
 	p.releaseDoubted = asked.fields["release"] && !found.yes("op:release") && found.yes("op:label_add")
 	if newSaid.MatchString(p.said) && found["op:create"].Noul > perhaps {
 		asked.create = true
@@ -132,6 +151,35 @@ func (p *planner) intent() (intent, error) {
 		delete(asked.fields, "parent")
 	}
 	return asked, nil
+}
+
+func (p *planner) contrast(asked intent) error {
+	questions := map[string]agentloop.Question{}
+	for _, operation := range operations[1:] {
+		if asked.fields[operation.id] {
+			questions["only:"+operation.id] = noul("%s Answer no when `request` says this only as what a comment or a message is to say, and does not ask for the change itself.", operation.question)
+		}
+	}
+	if asked.actions["comment"] && (asked.actions["send"] || asked.create || len(asked.fields) != 0) {
+		questions["only:comment"] = noul("Beside its other changes, does `request` also ask to post a comment on an issue for everyone who reads it, as words of their own, such as: comment that the fix ships friday, or tell the planner and comment on it too? Answer no when the words only describe a new issue to create, a change to make, or a message to an agent.")
+	}
+	if len(questions) == 0 {
+		return nil
+	}
+	found, err := p.decide(map[string]any{}, questions)
+	if err != nil {
+		return err
+	}
+	for _, operation := range operations[1:] {
+		if _, asks := questions["only:"+operation.id]; asks && !found.yes("only:"+operation.id) {
+			delete(asked.fields, operation.id)
+		}
+	}
+	_, weighed := questions["only:comment"]
+	if weighed && !found.yes("only:comment") && (asked.actions["send"] || asked.create || len(asked.fields) != 0) {
+		delete(asked.actions, "comment")
+	}
+	return nil
 }
 
 func (p *planner) target(asked intent) error {
@@ -146,7 +194,7 @@ func (p *planner) target(asked intent) error {
 	if asked.this {
 		add(p.request.Issue)
 	}
-	if len(asked.fields) == 0 {
+	if len(asked.fields) == 0 && !asked.actions["comment"] {
 		return nil
 	}
 	if asked.perhapsDescribed && len(p.targets) != 0 {
@@ -220,10 +268,10 @@ func (p *planner) target(asked intent) error {
 
 func (p *planner) settleTargets() (others bool, err error) {
 	questions := map[string]agentloop.Question{
-		"others": noul("Does `request` ask to change further existing issues, beside those in `issues` and their sub-issues, which it describes in words and not by key, such as every open bug, the triage issues or the login bugs? Words such as this, it or here mean the open page's issue."),
+		"others": noul("Does `request` ask to %s further existing issues, beside those in `issues` and their sub-issues, which it describes in words and not by key, such as every open bug, the triage issues or the login bugs? Words such as this, it or here mean the open page's issue.", p.act),
 	}
 	for _, key := range p.targets {
-		questions[key] = noul("Does `request` ask to change issue `issues.%s` itself? Answer no when it only names it as the parent, the place or the blocker of the issues it asks to change.", key)
+		questions[key] = noul("Does `request` ask to %s issue `issues.%s` itself? Answer no when it only names it as the parent, the place or the blocker of the issues it asks to change.", p.act, key)
 	}
 	found, err := p.decide(map[string]any{"issues": p.shown(p.targets)}, questions)
 	if err != nil {
@@ -283,7 +331,7 @@ func (p *planner) filter() (Filter, string, error) {
 	}
 	questions := map[string]agentloop.Question{
 		"status":  choice(statuses, "Which issues does `request` pick by the status they have now, before the change it asks for? Do not answer with the status they are to get."),
-		"project": choice(projects, "In which project are the existing issues that `request` asks to change?"),
+		"project": choice(projects, "In which project are the existing issues that `request` asks to %s?", p.act),
 		"priority": choice(with(priorityOptions(), anyone, "It does not pick them by the priority they have now."),
 			"Which issues does `request` pick by the priority they have now, before the change it asks for? Do not answer with the priority they are to get."),
 		"assignee": choice(with(p.personOptions("The issues that nobody is assigned to now."), anyone, "It does not pick them by who is assigned to them now."),
@@ -334,7 +382,7 @@ func (p *planner) keepMatching(candidates []Issue, add func(string)) error {
 		questions := make(map[string]agentloop.Question, len(batch))
 		for _, issue := range batch {
 			listed[issue.Key] = issue
-			questions[issue.Key] = noul("Is issue `issues.%s` one of the issues that `request` describes and asks to change? Compare its labels, title, status, priority and assignee as they are now with the description. Every status but done is open. A label can name the kind or the subject.", issue.Key)
+			questions[issue.Key] = noul("Is issue `issues.%s` one of the issues that `request` describes and asks to %s? Compare its labels, title, status, priority and assignee as they are now with the description. Every status but done is open. A label can name the kind or the subject.", issue.Key, p.act)
 		}
 		found, err := p.decide(map[string]any{"issues": listed}, questions)
 		if err != nil {

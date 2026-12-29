@@ -4,6 +4,7 @@ go_library(
     name = "changeplan",
     srcs = [
         "decisions.go",
+        "operations.go",
         "planner.go",
         "words.go",
         "writer.go",
@@ -24,6 +25,7 @@ go_test(
     name = "changeplan_test",
     srcs = [
         "faults_test.go",
+        "operations_test.go",
         "planner_test.go",
         "requests_test.go",
         "turns_test.go",
