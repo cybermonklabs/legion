@@ -738,6 +738,7 @@ harness_test(
         "//packages/claude-envoy:codex/package.json",
         "//packages/claude-envoy:package.json",
         "//packages/contracts:package.json",
+        "//packages/dispatch-client:package.json",
         "//packages/envoy-client:package.json",
         "//packages/pi-envoy:package.json",
         "//packages/pi-legion:package.json",
@@ -817,6 +818,8 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/workflows/worker-image.yaml",
     "//packages/claude-envoy:.changie.yaml",
     "//packages/claude-envoy:package.json",
+    "//packages/pi-envoy:.changie.yaml",
+    "//packages/pi-envoy:package.json",
     "//plugins/pi-cipher:.changie.yaml",
     "//plugins/pi-cipher:package.json",
 ]
@@ -838,6 +841,8 @@ _RELEASE_WORKFLOW_DATA = [
                  ".github/scripts/release-dispatch-host-manifest.sh"] if case == "DispatchHostManifestTest" else []),
         tags = ["block-network"],
         tools = [
+            "bun",
+            "bun_checkout",
             "git",
             "jq",
             "pyyaml",

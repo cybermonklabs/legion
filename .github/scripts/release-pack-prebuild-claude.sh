@@ -6,6 +6,17 @@ package_dir=${2:?package directory}
 staging=${3:?staging directory}
 previous=${4:?previous version}
 
+stamp() {
+  local target=$1; shift
+  (
+    tmp=$(mktemp "${target}.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    jq "$@" "$target" > "$tmp"
+    chmod --reference="$target" "$tmp"
+    mv "$tmp" "$target"
+  )
+}
+
 # The pack-decision stamps version and repository.url in the main
 # package.json.  Stamp the remaining manifests the publisher touches.
 url=$("$isolated/.github/scripts/repo-paths.sh" repository_url)
@@ -13,21 +24,18 @@ for host in "$isolated/$package_dir/.claude-plugin/plugin.json" \
             "$isolated/$package_dir/.omp-plugin/plugin.json" \
             "$isolated/$package_dir/codex/.codex-plugin/plugin.json"; do
   [ -f "$host" ] || continue
-  jq --arg v "$previous" '.version = $v' "$host" > "$host.tmp"
-  mv "$host.tmp" "$host"
+  stamp "$host" --arg v "$previous" '.version = $v'
 done
 codex_manifest="$isolated/$package_dir/codex/package.json"
 if [ -f "$codex_manifest" ]; then
-  jq --arg v "$previous" --arg u "$url" '.version = $v | .repository.url = $u' \
-    "$codex_manifest" > "$codex_manifest.tmp"
-  mv "$codex_manifest.tmp" "$codex_manifest"
+  stamp "$codex_manifest" --arg v "$previous" --arg u "$url" \
+    '.version = $v | .repository.url = $u'
 fi
 
 contract=$(bash "$isolated/scripts/daemon-contract.sh")
 manifest="$isolated/$package_dir/package.json"
-jq --argjson contract "$contract" '.legion.daemonApiVersion = $contract' \
-  "$manifest" > "$manifest.tmp"
-mv "$manifest.tmp" "$manifest"
+stamp "$manifest" --argjson contract "$contract" \
+  '.legion.daemonApiVersion = $contract'
 
 build_out="$staging/build"
 (cd "$isolated/$package_dir" && bun scripts/build.ts --out "$build_out")

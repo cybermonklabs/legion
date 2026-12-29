@@ -2400,7 +2400,7 @@ esac
                     prebuild.write_text(
                         '#!/usr/bin/env bash\n'
                         'set -euo pipefail\n'
-                        'cp "$1/$2/out.js" "$1/$2/out.js"\n')
+                        '# no-op: content unchanged\n')
                     (prev_pkg / "package.json").write_text(manifest)
                     (prev_pkg / "out.js").write_text("module.exports = 1;\n")
                 elif case == "changed":

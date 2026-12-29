@@ -6,6 +6,17 @@ package_dir=${2:?package directory}
 staging=${3:?staging directory}
 previous=${4:?previous version}
 
+stamp() {
+  local target=$1; shift
+  (
+    tmp=$(mktemp "${target}.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    jq "$@" "$target" > "$tmp"
+    chmod --reference="$target" "$tmp"
+    mv "$tmp" "$target"
+  )
+}
+
 # package_dir is the codex subdirectory (e.g. packages/claude-envoy/codex).
 # The build scripts and host manifests live in the claude-envoy parent.
 claude_dir="$isolated/$(dirname "$package_dir")"
@@ -20,20 +31,17 @@ for host in "$claude_dir/.claude-plugin/plugin.json" \
             "$claude_dir/.omp-plugin/plugin.json" \
             "$codex_dir/.codex-plugin/plugin.json"; do
   [ -f "$host" ] || continue
-  jq --arg v "$previous" '.version = $v' "$host" > "$host.tmp"
-  mv "$host.tmp" "$host"
+  stamp "$host" --arg v "$previous" '.version = $v'
 done
 claude_manifest="$claude_dir/package.json"
 if [ -f "$claude_manifest" ]; then
-  jq --arg v "$previous" --arg u "$url" '.version = $v | .repository.url = $u' \
-    "$claude_manifest" > "$claude_manifest.tmp"
-  mv "$claude_manifest.tmp" "$claude_manifest"
+  stamp "$claude_manifest" --arg v "$previous" --arg u "$url" \
+    '.version = $v | .repository.url = $u'
 fi
 
 contract=$(bash "$isolated/scripts/daemon-contract.sh")
-jq --argjson contract "$contract" '.legion.daemonApiVersion = $contract' \
-  "$claude_manifest" > "$claude_manifest.tmp"
-mv "$claude_manifest.tmp" "$claude_manifest"
+stamp "$claude_manifest" --argjson contract "$contract" \
+  '.legion.daemonApiVersion = $contract'
 
 build_out="$staging/claude-build"
 (cd "$claude_dir" && bun scripts/build.ts --out "$build_out")

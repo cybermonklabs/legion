@@ -185,7 +185,8 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
     try:
         if pre_build:
             result = subprocess.run(
-                ["bash", str(work / pre_build), str(pkg_dir), str(staging)],
+                ["bash", str(work / pre_build), str(work),
+                 str(pkg_dir.relative_to(work)), str(staging), "0.0.1"],
                 capture_output=True, text=True, cwd=str(work), timeout=180)
             if result.returncode != 0:
                 raise RuntimeError(f"pre-build failed for {pkg_dir}: {result.stderr}")
