@@ -366,6 +366,7 @@ The daemon reads three arms for each root and lists them in `architectStalls`; i
 The daemon reads the three arms on every admission pass, and its sweep of each minute runs while the slow-before-gate arm holds for a root whose architect has not been told in that run, so the architect hears within a minute of the arm holding, whether or not a controller is registered.
 Each tree root of `GET /legion/v1/state` carries `architectStalls`, the arms that hold for its architect at that read (`took-nothing`, `claim-unreachable`, `slow-before-gate`).
 The daemon reads them by the same rules on every pass, and the plain `legion state` prints them, with each arm's words, on the line of each root an arm holds for.
+Before rolling back to a release without the `design-gate-overdue` notice, take the step in rolling back the release that reminds architects of an overdue design gate.
 While the project is paused the daemon reads no arm, and after a pause each arm counts its time from no earlier than the end of the latest pause ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 With or without a pause, the first arm counts no time in which the architect's launch waits in the wake pacing; the third counts such time only while no turn of the architect has confirmed its entry's task, and after a pause none before the architect's agent is up again.
 
@@ -564,7 +565,7 @@ To roll this release back, re-pin the earlier image: the release before this cha
 The rollback image speaks contract 287, the contract of cybermonklabs/legion#4432, the release whose daemon publishes its state changes as events and whose Dispatch takes them in place of a minute poll.
 `legion version --contracts` of that image prints its entries.
 It loses the end of the waits on an accepted parent's request: a release at contract 287 writes `in_progress` over the parent's accepted status and ends nothing there, so such a wait can outlive the parent's acceptance.
-#4432 adds the store migration `20261126163320_state_events` and no `legion.yaml` key, so a rollback to contract 287 takes no step for it.
+#4432 adds the store migration `20261126163320_state_events` and no `legion.yaml` key, so a rollback to contract 287 takes no step for it, and a rollback below it takes the steps of its own section, rolling out and rolling back the release that publishes the daemon's state events.
 Every image at contract 287 comes after cybermonklabs/legion#5332, the release at contract 286 whose state fixtures are the daemon's composition over a seeded database and whose plugin state schema drops two keys no daemon serves, which this release carries too.
 #5332 adds no store migration and no `legion.yaml` key, so a rollback to contract 286 or below takes no step for it.
 Every image at contract 286 comes after cybermonklabs/legion#5646, the release at contract 285 in which an issue pod holds one clone of the default branch and its own branches, with no feed, which this release carries too.
@@ -579,12 +580,15 @@ The rollback image carries cybermonklabs/legion#5487 too, the release in which t
 A rollback to an image that carries #5487 keeps that migration and those keys; a rollback to an image before it, the #5488 image and every image below contract 283 among them, takes no step for the migration, which carries no way back either, and takes both keys out of `legion.yaml` before that image is pinned, as the keys below say.
 Every image at contract 283 comes after cybermonklabs/legion#4065, the release at contract 282 whose controller acts on agents and whose daemon tells a held role of a merge hold, which this release carries too.
 #4065 adds the store migrations `20261115060739_claim_suspended_by_controller`, `20261115121838_drop_controller_wakes_for_nothing` and `20261126110259_merge_holds_changed` and the `legion.yaml` key `runtime.kubernetes.pod.controller_service_account`.
-A rollback to contract 282 keeps those migrations and that key.
+A rollback to contract 282 keeps those migrations and that key; a rollback below it takes the steps of rolling back the release whose controller acts on agents and whose daemon tells a held role of a merge hold, in the order below.
 Every image at contract 282 comes after cybermonklabs/legion#4592, the release at contract 281 that holds a parent's start while a child of it is open, which this release carries too.
 #4592 adds the gate-basis and parent-wait migrations and no `legion.yaml` key.
 A rollback to contract 281 keeps those migrations.
+A rollback below it also takes the steps in rolling back the release that holds a parent's start while a child of it is open.
+Drain the waits as that section directs while the daemon still runs.
+Run its statements after this release's own block restores `phases.entry_verbatim` and before the earlier image is pinned.
 #5285 adds the store migrations `20261125023041_idle_release_declines_told_pod` and `20261125023100_pod_replacements` and no `legion.yaml` key.
-A rollback to contract 280 keeps those migrations.
+A rollback to contract 280 keeps those migrations; a rollback below it takes the steps for those two in rolling back the release that keeps no saved workspace.
 #5505 adds the store migration `20261125223008_claim_held_for` and no `legion.yaml` key.
 A rollback to contract 279 keeps `claims.held_for` and the supervise outbox key `decided`.
 A rollback below contract 279 leaves that column in place, and the way back in the header of `20261125223008_claim_held_for.up.sql` takes the outbox key off.
@@ -592,7 +596,7 @@ Every image at contract 279 comes after cybermonklabs/legion#5566, the release a
 #5566 adds the store migration `20261125163328_message_wake_pacing` and no `legion.yaml` key, so a rollback to it takes none of its steps; a rollback below it runs the way back in that migration's header first, with every daemon of the database stopped.
 Every image at contract 278 comes after cybermonklabs/legion#5463, the release at contract 277 whose check report names its check, and after cybermonklabs/legion#5571, the release whose issue pod reserves 2 CPU and 8Gi by default, which merged after #5463 at that contract, and this release carries both.
 #5571 adds no store migration and no `legion.yaml` key.
-#5463 adds no store migration and no `legion.yaml` key, so a rollback to it takes none of its steps.
+#5463 adds no store migration and no `legion.yaml` key, so a rollback to it takes none of its steps; a rollback below it runs the kept-look reset of rolling back the release whose check report names its check first, with this release's daemon stopped.
 Every image at contract 277 comes after cybermonklabs/legion#4580, the release at contract 276 that tells each role's process the git identity of every role of its issue (the paragraph above that opens **The identities of an issue's roles in each role's process**), which this release carries too.
 #4580 adds no store migration and no `legion.yaml` key, so a rollback to it takes none of its steps; a rollback below it takes the one step its paragraph names, the delete of `<state_dir>/bin/jj` under `runtime: tmux`, before the earlier image's panes start.
 Every image at contract 276 comes after cybermonklabs/legion#4392, the release at contract 275 in which a Legion daemon on Kubernetes writes to Dispatch as itself under `dispatch_token_broker`, which this release carries too.
@@ -638,7 +642,7 @@ A rollback below contract 213 takes `capabilities.decided.repository-cache-room`
 A rollback to contract 287 needs none of the steps of the release that lets the owning architect's status stand, since that image carries that release, contract 205, which decodes the set-backs this one queues.
 A rollback below contract 205 takes them after the steps here, before its earlier image is pinned.
 That image runs the same Oh My Pi, so the session store's leases and the busy code are as they were, and the rollback asks nothing of the pods for them.
-The release at contract 287 keeps the project pause, which contract 178 added.
+The release at contract 287 keeps the project pause, which contract 178 added, so a rollback to it takes none of the steps of rolling back the project pause.
 A rollback below contract 178 takes them after the steps here.
 Every image at contract 219 comes after cybermonklabs/legion#4550, which added `runtime.kubernetes.sandbox.microvm.keep_volume` and left the contract at 178, so only a rollback below contract 219 can meet an image without it.
 A rollback below contract 219 to an image before cybermonklabs/legion#4550 also takes the steps of the kept volume's **Rolling back** ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)), the first of which takes the key out of `legion.yaml`, since that image refuses it at load.
