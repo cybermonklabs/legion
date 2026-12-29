@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -53,6 +54,7 @@ type pathStand struct {
 	cluster                  *oidctest.Issuer
 	key                      *oidctest.Key
 	brokers                  []*brokerProcess
+	contexts                 sync.Map
 }
 
 func nativeBuild(times string) cmdtest.Command {
@@ -271,7 +273,31 @@ func (p pathSession) tokenFor(t *testing.T, broker *brokerProcess, form url.Valu
 	if status != http.StatusOK || token == "" {
 		t.Fatalf("the token request of %s = %d with an access token %t, want 200 with one", p.name, status, token != "")
 	}
+	stated, err := json.Marshal(answer["authority"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var authority native.TokenAnswer
+	if err := json.Unmarshal(stated, &authority); err != nil {
+		t.Fatalf("the token request of %s is answered an authority that cannot be read: %v", p.name, err)
+	}
+	p.keepContext(t, authority)
 	return token, path, problem
+}
+
+func (p pathSession) keepContext(t *testing.T, authority native.TokenAnswer) {
+	t.Helper()
+	contextID, err := authority.ContextID(p.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.contexts.Store(p.name, contextID)
+}
+
+func (p pathSession) contextID() string {
+	contextID, _ := p.contexts.Load(p.name)
+	text, _ := contextID.(string)
+	return text
 }
 
 func (p pathSession) signIn(token string) (*nats.Conn, error) {
@@ -314,13 +340,17 @@ func (p pathSession) refused(t *testing.T, token, when string) {
 	p.requireRefused(t, testwait.Receive(t, "the hub's answer to "+p.name, p.signInMeanwhile(token)), when)
 }
 
-func pathOf(conn *nats.Conn, session string) (string, error) {
-	grant, err := natsgrant.Session(session)
+func (p pathSession) pathOf(conn *nats.Conn) (string, error) {
+	grant, err := natsgrant.Session(p.name)
+	if err != nil {
+		return "", err
+	}
+	heartbeatAnswers, err := native.SessionServiceReplyPrefix(p.name, p.contextID())
 	if err != nil {
 		return "", err
 	}
 	for _, probe := range []struct{ path, subject string }{
-		{"native", "test.native." + session + ".mail"},
+		{"native", heartbeatAnswers + ".>"},
 		{"legacy", strings.TrimSuffix(grant.Subscribe[0], ".>")},
 	} {
 		sub, err := conn.SubscribeSync(probe.subject)
@@ -375,7 +405,7 @@ func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
 		return false
 	})
 	t.Cleanup(conn.Close)
-	if got, err := pathOf(conn, p.name); err != nil || got != want {
+	if got, err := p.pathOf(conn); err != nil || got != want {
 		t.Fatalf("%s has the rights of the path %q (%v), want %q", p.name, got, err, want)
 	}
 	return conn
@@ -435,7 +465,7 @@ func TestTwoAuthProcessesKeepOnePathForASessionWhateverTheirSettingsSay(t *testi
 				continue
 			}
 			admitted++
-			if got, err := pathOf(a.conn, p.name); err != nil || got != a.told || got != stored[p.name] {
+			if got, err := p.pathOf(a.conn); err != nil || got != a.told || got != stored[p.name] {
 				t.Errorf("%s was told %s and has the rights of %q (%v), and %s is stored; want the same path three times", p.name, a.told, got, err, stored[p.name])
 			}
 			a.conn.Close()
@@ -489,17 +519,26 @@ func (p pathSession) program(t *testing.T, client *cipherclient.Client, options 
 		t.Fatal(err)
 	}
 	t.Cleanup(conn.Close)
+	token, err := client.Token(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := token.Authority()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.keepContext(t, authority)
 	go keeper.Keep(t.Context(), conn)
 	return conn
 }
 
-func awaitBackOn(t *testing.T, conn *nats.Conn, session, want string) {
+func (p pathSession) awaitBackOn(t *testing.T, conn *nats.Conn, want string) {
 	t.Helper()
-	testwait.Until(t, "the program of "+session+" to come back on "+want, func() (string, bool) {
+	testwait.Until(t, "the program of "+p.name+" to come back on "+want, func() (string, bool) {
 		if !conn.IsConnected() {
 			return "not connected: " + fmt.Sprint(conn.LastError()), false
 		}
-		got, err := pathOf(conn, session)
+		got, err := p.pathOf(conn)
 		return fmt.Sprintf("%q (%v)", got, err), err == nil && got == want
 	})
 }
@@ -512,12 +551,12 @@ func TestAMovedSessionsProgramComesBackOnItsNewPathByItself(t *testing.T) {
 	client := p.client(t, s.brokers[1])
 	conn := p.program(t, client)
 
-	if got, err := pathOf(conn, p.name); err != nil || got != "legacy" {
+	if got, err := p.pathOf(conn); err != nil || got != "legacy" {
 		t.Fatalf("before its move the program has the rights of %q (%v), want legacy", got, err)
 	}
 	asked := time.Now()
 	s.moved(t, p.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
-	awaitBackOn(t, conn, p.name, "native")
+	p.awaitBackOn(t, conn, "native")
 	if took := time.Since(asked); took > time.Minute {
 		t.Errorf("the program was back on its new path %s after the move was asked for, want one minute at most", took)
 	}
