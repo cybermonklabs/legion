@@ -42,6 +42,7 @@ func (r *Runtime) LeakCheck() LeakCheckReader { return r.launchers.leakCheck }
 type launchers struct {
 	mu       sync.Mutex
 	sessions map[claim.Token]*launcherSession
+	opened   uint64
 
 	leakCheckSetting leakguard.Setting
 	leakCheck        LeakCheckReader
@@ -66,6 +67,7 @@ type launcherSession struct {
 	readsWorkspace   bool
 	credentialWait   bool
 	agentPrograms    []string
+	sequence         uint64
 
 	mu                 sync.Mutex
 	conn               net.Conn
@@ -90,6 +92,8 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
 		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait, agentPrograms: hello.AgentPrograms}
 	d.mu.Lock()
+	d.opened++
+	s.sequence = d.opened
 	old := d.sessions[token]
 	d.sessions[token] = s
 	d.mu.Unlock()
@@ -155,6 +159,10 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 			s.owner.memoryKilled(s, value)
 		case shimwire.LauncherVolumeReport:
 			s.owner.volumeReported(s, value)
+		case shimwire.AgentSecretsEnrollmentResult:
+			s.deliver(value.ID, value)
+		case shimwire.AgentSecretsTokenResult:
+			s.deliver(value.ID, value)
 		case shimwire.LauncherStartTask:
 			go s.startTask(serving, value)
 		case shimwire.LauncherTurnEnded:

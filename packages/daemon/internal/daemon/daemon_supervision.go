@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -45,6 +46,7 @@ type supervision struct {
 	alerts                  *fleetalert.Writer
 	refreshGate             supervise.RefreshAdmitter
 	planRole                planRoleReader
+	agentRuns               *taskway.Registry
 	recorder                agenthistory.Recorder
 	restoreRegistry         func(context.Context)
 	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
@@ -108,6 +110,21 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 		return "", fmt.Errorf("advertise_host %s: the worker stream listener's address %s: %w", advertiseHost, bound, err)
 	}
 	return "tcp://" + net.JoinHostPort(advertiseHost, port), nil
+}
+
+// agentRunsOf holds the runs the launcher speaks to, and nothing while the deployment names no such
+// role or its runtime cannot run one. It says once for each reason that the roles keep the old way.
+func agentRunsOf(cfg config.Config, rt runtime.Runtime, log *slog.Logger) *taskway.Registry {
+	if len(cfg.ACPRoles) == 0 {
+		return nil
+	}
+	if _, ok := rt.(taskway.Launcher); !ok {
+		log.Warn("taskway: this runtime runs no agent program of its own, so every role of acp_roles takes its task the way it did",
+			"runtime", cfg.Runtime.Name, "roles", cfg.ACPRoles)
+		return nil
+	}
+	log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
+	return taskway.NewRegistry()
 }
 
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
@@ -175,6 +192,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	conns, specs := stagedSupervision(listener,
 		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		sup, log)
+	agentRuns := agentRunsOf(cfg, rt, log)
+	if agentRuns != nil {
+		conns = taskway.Conns(conns, agentRuns, rt.(taskway.Launcher))
+	}
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
 	gated.codexIssues = p.codexIssues
 	sup.deps = supervise.Deps{
@@ -278,6 +299,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	stopping, beginStop := context.WithCancel(background)
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
+	supervisionOf.agentRuns = agentRuns
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
 	supervisionOf.releaseStopped = releaseStopped

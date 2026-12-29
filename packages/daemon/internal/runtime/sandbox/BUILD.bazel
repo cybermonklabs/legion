@@ -24,6 +24,7 @@ go_library(
         "issueworkdisk.go",
         "launcher.go",
         "launcher_agent.go",
+        "launcher_agent_login.go",
         "launcher_auth.go",
         "leak_check.go",
         "manifest.go",
