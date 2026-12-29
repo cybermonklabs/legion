@@ -253,7 +253,13 @@ func (s *editServer) issue(t *testing.T, title string) string {
 	t.Helper()
 	seedExec(t, s.database, "the project of the edited documents",
 		`insert into projects (key, name, default_assignee) values ($1, 'Edits', 'alice') on conflict do nothing`, editProject)
-	return createProjectIssue(t, s.handler, editProject, title, "The issue of an edited document.")
+	response := dispatchRequest(t, s.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": editProject, "title": title, "spec": "The issue of an edited document.", "force": true,
+	}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
+	}
+	return decodeBody[model.Issue](t, response).Key
 }
 
 func (s *editServer) upload(t *testing.T, name, markdown string) editedDocument {
