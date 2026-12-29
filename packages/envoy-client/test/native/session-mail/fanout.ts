@@ -17,11 +17,13 @@ import { isSameEntry } from "./view";
 
 const bytes = new TextEncoder();
 
-/** @internal The row after fan-out has read `entry`. A list that rests on another one than the row names shows a loss. */
+/** @internal The row after fan-out has read `entry`. A list that rests on another one than the row names shows a loss, unless the
+ * row's number belongs to another log. */
 function nextRow(row: FanoutRow | undefined, entry: StoredList, now: number): FanoutRow {
   const isBroken =
     row !== undefined &&
     now - row.writtenAt < RETAIN_MS &&
+    row.list.log_id === entry.list.log_id &&
     row.write_id !== entry.write_id &&
     row.write_id !== entry.write_before;
   return { ...structuredClone(entry), isGapDue: isBroken || row?.isGapDue === true };
@@ -63,13 +65,15 @@ export class Fanout {
   /** @internal Reads the log from fan-out's place to the end: a list goes into the session's row, and a message is copied by the
    * list that stands there, unless the mailbox holds it already. A log that was set back under its own identity is read again only
    * above the place, so fan-out goes on by a list that the log has lost until a later one comes. In a log of a new identity it
-   * takes each session's list wherever it stands, and copies only what came after the restore. */
+   * takes each session's list wherever it stands, and copies what came after the restore and what it had not read before. */
   read(): void {
     const { log, fanout, settings } = this.ledger.state;
     if (settings.isFanoutHeld) return;
     const now = this.ledger.clock.now();
-    const isNew = fanout.place.log_id !== log.id;
-    const from = isNew ? (log.recovery?.through ?? 0n) : fanout.place.log_seq;
+    const { log_id, log_seq } = fanout.place;
+    const isNew = log_id !== log.id;
+    const through = log.recovery?.through ?? 0n;
+    const from = isNew && through < log_seq ? through : log_seq;
     for (const read of log.entries) {
       const row = fanout.rows.get(read.session);
       if (read.kind === "list" && row !== undefined && isSameEntry(row, read.entry))
@@ -82,7 +86,10 @@ export class Fanout {
         if (message.log_seq > from && this.#copyOf(read.session, message.id) === undefined)
           this.copy(read.session, message);
       } else if (isNew)
-        fanout.rows.set(read.session, { ...structuredClone(read.entry), isGapDue: false });
+        fanout.rows.set(read.session, {
+          ...structuredClone(read.entry),
+          isGapDue: row?.isGapDue === true,
+        });
       else if (read.entry.log_seq > from)
         fanout.rows.set(read.session, nextRow(row, read.entry, now));
     }

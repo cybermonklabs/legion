@@ -130,9 +130,9 @@ export class Lists {
     )
       return { answer: { code: "list_too_large" } };
     const { current } = view;
+    if (view.isLacking) return { answer: TRY_AGAIN };
     const basis = listBasis(view, change);
     if (basis.isNone && !change.whole) return { answer: { status: "no_list" } };
-    if (view.isLacking) return { answer: TRY_AGAIN };
     if (
       !basis.isNone &&
       current !== undefined &&

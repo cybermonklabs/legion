@@ -1,6 +1,7 @@
 import { bench, Program, SESSION } from "./bench";
 import {
   askService,
+  checked,
   choose,
   gaps,
   inherit,
@@ -21,15 +22,16 @@ import {
   text,
   type Watch,
 } from "./service-order-events";
+import { OwedMail, type Place } from "./service-order-mail";
 import type { Moment, StoredList } from "./types";
 
-type Place = { log_id: string; log_seq: bigint };
 const NOTHING: ServiceAnswer = { gives: false, absent: false };
 
 /**
  * One random order of calls, losses and waits against the service alone, judged by what was seen from outside. A list never goes in
  * at or below a number that fan-out has read, and no list that a heartbeat confirmed is lost without a gap or an answer that no list
- * is there. A loss that fan-out's row alone shows is owed before fan-out's first copy by the later list, and not sooner.
+ * is there. A loss that fan-out's row alone shows is owed before fan-out's first copy by the later list, and not sooner. A message
+ * that was stored for the session has a copy, or a gap covers it.
  */
 class Order {
   readonly bench = bench();
@@ -37,6 +39,7 @@ class Order {
   readonly checkpoints = new Map<number, { moment: Moment; read: Place; row?: StoredList }>();
   moment = this.bench.service.moment();
   watches: Watch[] = [];
+  readonly owed = new OwedMail();
   read: Place = { log_id: "log-1", log_seq: 0n };
   row?: StoredList;
   held = false;
@@ -217,7 +220,15 @@ class Order {
       event.kind === "restore" && event.stores.includes("mailboxes")
         ? this.checkpoints.get(event.checkpoint)?.moment.mailboxes.last
         : before.mailboxes.last;
+    const now = this.bench.clock.now();
+    if (event.kind === "stored-message") this.owed.stored(after, this, now);
+    this.owed.settle(after, this, before, now);
     this.readLog(copiedTo ?? 0n);
+    if (answer.gives && this.owed.lost !== undefined)
+      findings.push({
+        check: "message-loss",
+        detail: `message ${this.owed.lost} has no copy, and no gap covers it`,
+      });
     return { findings, invalid: false };
   }
   ending(id: number): ServiceOrderEvent[] {
@@ -256,14 +267,7 @@ export async function reduceServiceOrder(
 }
 /** @internal Throws on the first order that breaks a statement, with its seed and its shortest form. */
 export async function searchServiceOrders(options: ServiceOrderOptions): Promise<void> {
-  const { seed, count, steps, mode } = options;
-  if (
-    ![seed, count, steps].every(Number.isSafeInteger) ||
-    seed < 0 ||
-    seed > 0xffff_ffff ||
-    Math.min(count, steps) < 1
-  )
-    throw new RangeError("seed must be uint32; count and steps must be positive safe integers");
+  const { seed, count, steps, mode } = checked(options);
   for (let offset = 0; offset < count; offset += 1) {
     const current = (seed + offset) >>> 0;
     const pick = random(current);

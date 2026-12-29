@@ -39,6 +39,25 @@ test.each(ORDERS)("$name", async ({ events }) => {
   expect(await replayServiceOrder(events, "public")).toEqual({ findings: [], invalid: false });
 });
 
+test("a message that fan-out had not read before a new identity of the log has its copy", async () => {
+  const events: ServiceOrderEvent[] = [
+    { kind: "list", program: 0 },
+    { kind: "list", program: 0 },
+    { kind: "fanout-held" },
+    { kind: "stored-message", id: 10 },
+    { kind: "pass-time", ms: 60_000 },
+    { kind: "stored-message", id: 11 },
+    { kind: "checkpoint", id: 12 },
+    { kind: "restore", checkpoint: 12, stores: ["log"], fresh: ["log"], id: 13 },
+    { kind: "fanout-reads" },
+    { kind: "mail", program: 0 },
+  ];
+  expect(await replayServiceOrder(events, "fanout-events")).toEqual({
+    findings: [],
+    invalid: false,
+  });
+});
+
 test("a branch lost after confirmation is reported before its first copied message is read", async () => {
   const events: ServiceOrderEvent[] = [
     { kind: "list", program: 0 },
