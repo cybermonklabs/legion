@@ -19,10 +19,12 @@ export function DocumentTabs({
 }): ReactNode {
   if (documents.length < 2) return null;
   return (
+    // biome-ignore lint/plugin/native-control: the document tabs stay plain buttons, each in the Tab order; the design TabList moves focus by arrow keys and draws a rule under the row
     <div aria-label={REQUEST_DOCUMENTS_LABEL} className="mb-2 flex flex-wrap gap-2" role="tablist">
       {documents.map((document) => {
         const selected = document.artifact_id === shown;
         return (
+          // biome-ignore lint/plugin/native-control: one of the plain document tabs above; the design Tab stands only in its TabList and draws without the card's corner
           <button
             aria-selected={selected}
             className={`ds-control inline-flex h-7 items-center rounded-md border-b-2 px-2 text-sm max-md:h-9 ${
@@ -56,6 +58,7 @@ export function VersionControl({
   if (versions.length === 0) return null;
   return (
     <span className="ds-press mb-2 inline-flex max-w-56 min-w-0">
+      {/* biome-ignore lint/plugin/native-control: a native select, which its tests read as an HTMLSelectElement; the design Select opens a popup list, which changes how a version is chosen */}
       <select
         aria-label={`Version ${shown}`}
         className={`ds-control h-7 w-full min-w-0 truncate rounded-md border px-2 text-sm max-md:h-9 ${borderDefault}`}

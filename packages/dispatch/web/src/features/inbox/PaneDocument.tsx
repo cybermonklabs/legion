@@ -113,6 +113,7 @@ export function PaneFrame({
   scroller,
   sectionBar,
 }: {
+  // biome-ignore lint/plugin/free-element-prop: carries main's after content (DocumentPane's after, AskThreadFrame's after) into the pane; typing it belongs to those main props
   after?: ReactNode;
   card?: boolean;
   children: ReactNode;
@@ -359,6 +360,7 @@ export function DocumentPane({
 }: {
   after?: ReactNode;
   anchoredThread: ProofDocumentProps["anchoredThread"];
+  // biome-ignore lint/plugin/free-element-prop: the caller wraps the document this pane draws in its card, whose head it reads from the document (at); a typed place would make PaneDocument build the ask card
   around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
   aroundScrolls?: boolean;
   artifactId: string;

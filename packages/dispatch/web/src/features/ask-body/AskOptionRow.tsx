@@ -140,6 +140,7 @@ export function AskChoiceRow({
       <input
         {...heldChoice(held, onChange)}
         aria-keyshortcuts={hotkey}
+        // biome-ignore lint/plugin/literal-style: main's 2 px drop of the option mark, which keeps it on the first line of the option's text
         className={`mt-0.5 size-4 shrink-0 ${bare && !multiple ? `appearance-none rounded-full border-[1.5px] ${BARE_TONES[palette].ring} checked:appearance-auto checked:border-0` : ""}`}
         checked={checked}
         data-ask-option={other ? undefined : ""}

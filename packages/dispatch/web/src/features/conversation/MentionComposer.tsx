@@ -65,7 +65,7 @@ import {
   DraftUploadStatus,
   uploadErrorMessage,
 } from "../artifacts/ArtifactUpload";
-import { ReplySent, useInHeldFoot, useReplySent } from "../ask-body/held-foot";
+import { useInHeldFoot, useReplySent } from "../ask-body/held-foot";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
@@ -2020,8 +2020,8 @@ function ComposerControls({
         pills={pills}
         pillsHold={pillsHold}
         sendBusy={controls.sendBusy}
-        sent={controls.replySent ? <ReplySent className={tones.foot} /> : null}
         sendMark={controls.sendMark}
+        sentTone={controls.replySent ? tones.foot : undefined}
         submitReason={submitReason}
         title={title}
       >

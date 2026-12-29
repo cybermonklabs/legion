@@ -116,6 +116,7 @@ export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuPro
       size={size}
     >
       {(close) => (
+        // biome-ignore lint/plugin/native-control: main's More menu markup; this change only renames its key handler to the shared walkMenuItems
         <div
           aria-label="More"
           className="flex w-full flex-col"

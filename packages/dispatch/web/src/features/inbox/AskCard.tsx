@@ -57,11 +57,15 @@ export interface AskCardProps {
   variant?: "compact" | "full";
   frame?: AskFrame;
   head?: AskCardHead;
+  // biome-ignore lint/plugin/free-element-prop: the accepted card's approvalState place (15ef9fcf, preview d49eae81), which holds the ApprovalLines the Inbox draws
   approvalState?: ReactNode;
   approvalAwaits?: boolean;
+  // biome-ignore lint/plugin/free-element-prop: the accepted card's documentPanel place (15ef9fcf, preview d49eae81), which holds the document the Inbox's PaneDocument draws
   documentPanel?: ReactNode;
   documentLoading?: boolean;
+  // biome-ignore lint/plugin/free-element-prop: the approval pane's documents place (plan t-approval-pane): the tabs, version and document the Inbox draws below the conversation
   documents?: ReactNode;
+  // biome-ignore lint/plugin/free-element-prop: the approval pane's foot (plan t-approval-pane): Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: { held: boolean; note: () => string }) => ReactNode;
   changesRefusal?: string | null;
   getAskThread?: (id: string) => Promise<AskRead>;

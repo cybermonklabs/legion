@@ -151,9 +151,11 @@ export function SplitButton({
     >
       {action === undefined ? null : (
         <>
+          {/* biome-ignore lint/plugin/native-control: main's action half of the split control, now drawn only when there is an action; the design Button takes no className, so it cannot draw this half unchanged */}
           <button
             aria-describedby={actionReasonId}
             aria-disabled={cannotPress ? true : undefined}
+            // biome-ignore lint/plugin/literal-style: main's page look of this half, kept as is; the card look is the shared dsControlBox
             className={`${look === "card" ? `${dsControlBox} rounded-r-none` : `${HALF} rounded-l-[7px] pr-3.5 pl-4 text-sm`} font-semibold ${actionLook}`}
             data-ask-action=""
             onClick={(event) => {
@@ -194,8 +196,10 @@ export function SplitButton({
           look === "card"
             ? action === undefined
               ? refusableLook("card-secondary", tooltips)
-              : `${dsControlBox} rounded-l-none px-2.5 ${chevronLook}`
-            : `${HALF} flex items-center rounded-r-[7px] px-2.5 ${chevronLook}`
+              : // biome-ignore lint/plugin/literal-style: main's 10 px chevron inset (px-2.5, the page look below), so the card's chevron half is as wide as main's
+                `${dsControlBox} rounded-l-none px-2.5 ${chevronLook}`
+            : // biome-ignore lint/plugin/literal-style: main's page look of the chevron half, kept as is
+              `${HALF} flex items-center rounded-r-[7px] px-2.5 ${chevronLook}`
         }
         data-ask-menu-button=""
         onClick={() => onMenuOpenChange(!menuOpen)}
@@ -268,6 +272,7 @@ export function SplitButton({
                       aria-disabled={item.refused !== undefined}
                       aria-keyshortcuts={key.named}
                       aria-label={item.label}
+                      // biome-ignore lint/plugin/literal-style: main's menu item inset (px-2.5), kept as is; the card look changes only the item's height
                       className={`group flex ${look === "card" ? "ds-control h-7 max-md:h-9 touch-floor:h-[44px]" : "min-h-11 sm:min-h-9"} w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
                       data-ask-menu-item={item.id}
                       key={item.id}

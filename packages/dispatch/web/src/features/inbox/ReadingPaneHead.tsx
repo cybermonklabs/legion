@@ -5,18 +5,23 @@ import { approvalPillClassName } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { gateStepLabel } from "../issue/gated-steps";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { type RequestDocument, RequestDocumentList } from "./ApprovalRequestReview";
 import { askIssueKey } from "./ask-name";
 import { gateLineState, gateLineWords } from "./RowMarks";
 
 export function ApprovalLines({
-  after,
   afterDocument,
+  documents,
   gate,
 }: {
-  after?: ReactNode;
   afterDocument?: string | undefined;
+  documents?: readonly RequestDocument[] | undefined;
   gate: readonly ApprovalGateLine[] | undefined;
 }): ReactNode {
+  const after =
+    documents === undefined || documents.length === 0 ? null : (
+      <RequestDocumentList documents={documents} />
+    );
   if (gate === undefined || gate.length === 0) {
     return looseRow(after, "flex w-full min-w-0");
   }

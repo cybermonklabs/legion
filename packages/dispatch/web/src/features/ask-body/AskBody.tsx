@@ -171,7 +171,7 @@ function AskByline({
     );
   return (
     <div
-      className={`@container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-[8px] text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] touch-floor:[--byline-box:44px] ${author.id === "" ? "grid-cols-1" : "grid-cols-[20px_minmax(0,1fr)]"} ${tooltips ? textSecondaryOnSurface : pageQuietText}`}
+      className={`@container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-2 text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] touch-floor:[--byline-box:44px] ${author.id === "" ? "grid-cols-1" : "grid-cols-[20px_minmax(0,1fr)]"} ${tooltips ? textSecondaryOnSurface : pageQuietText}`}
       data-ask-byline=""
       data-quote-skip=""
     >
@@ -232,10 +232,14 @@ export interface AskBodyProps {
   answerFirst?: boolean;
   artifactSlug?: string;
   ask: OwnedAsk;
+  // biome-ignore lint/plugin/free-element-prop: the accepted card's approvalState place (15ef9fcf, preview d49eae81), which holds the ApprovalLines the Inbox draws
   approvalState?: ReactNode;
   approvalAwaits?: boolean;
+  // biome-ignore lint/plugin/free-element-prop: the accepted card's documentPanel place (15ef9fcf, preview d49eae81), which holds the document the Inbox's PaneDocument draws
   documentPanel?: ReactNode;
+  // biome-ignore lint/plugin/free-element-prop: the approval pane's documents place (plan t-approval-pane): the tabs, version and document the Inbox draws below the conversation
   documents?: ReactNode;
+  // biome-ignore lint/plugin/free-element-prop: the approval pane's foot (plan t-approval-pane): Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: { held: boolean; note: () => string }) => ReactNode;
   holdsFoot?: boolean;
   framed?: boolean;
@@ -578,6 +582,7 @@ export function AskBody({
           routeStatus={threadQuery.data?.route_status ?? null}
         />
         {approvalFoot !== undefined || menu.openDecline === undefined ? null : (
+          // biome-ignore lint/plugin/native-control: Decline carries an icon below 768 px and its word above it; the design Button takes no className and only a string child, so it cannot draw this control unchanged
           <button
             aria-label={ASK_MENU_WORDS.decline}
             className={`${dsGhostControl} ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
@@ -597,6 +602,7 @@ export function AskBody({
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {approvalFoot !== undefined && reasonRequired ? (
             <>
+              {/* biome-ignore lint/plugin/native-control: Cancel takes the card's secondary look (refusableLook card-secondary) beside Send request for changes; the design Button takes no className, so it cannot draw this look unchanged */}
               <button
                 aria-disabled={refusing || undefined}
                 className={refusableLook("card-secondary", tooltips)}

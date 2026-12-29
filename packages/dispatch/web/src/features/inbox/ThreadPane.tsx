@@ -4,8 +4,6 @@ import type { ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
-import { inlineWarningText } from "../../theme/classes";
-import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { unreadWrites } from "../threads/thread-layout";
 import { ASK_CARD_FRAME, AskCard, type AskCardHead } from "./AskCard";
@@ -55,21 +53,11 @@ function ThreadBodyContent({
       data-inbox-pane-fallback={fallback ? "" : undefined}
     >
       <ThreadBody
+        approvalLines={body !== "ask"}
         askHead={askHead}
-        lead={
-          <>
-            {body === "ask" ? null : (
-              <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
-            )}
-            {textChanged ? (
-              <p className={`mt-2 text-xs font-medium ${inlineWarningText}`}>
-                {CHANGED_TEXT_SENTENCE}
-              </p>
-            ) : null}
-          </>
-        }
         openAtFirstUnread
         quote={quote}
+        textChanged={textChanged}
         thread={thread}
         turnActions={turnActions}
       />
@@ -142,6 +130,7 @@ function ThreadDocumentBody({
   turnActions,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
+  // biome-ignore lint/plugin/free-element-prop: PaneDocument hands the drawn document to this callback, which wraps it in the card with a head read from the document (at); a typed place would make PaneDocument build the ask card
   around: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
   askHead?: AskCardHead;
   artifactId: string;

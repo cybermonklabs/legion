@@ -10,6 +10,7 @@ export interface SectionBar {
 }
 
 export interface PaneScroll {
+  // biome-ignore lint/plugin/free-element-prop: hands PaneFrame's after, main's trailing content of the pane, to the card column below the card
   readonly after?: ReactNode;
   readonly content?: RefObject<HTMLDivElement | null>;
   readonly scroller?: RefObject<HTMLElement | null>;

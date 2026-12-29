@@ -32,6 +32,7 @@ import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import {
   badgePrimary,
+  inlineWarningText,
   quoteAccentBorder,
   quoteBodyText,
   textMutedOnCanvas,
@@ -63,6 +64,7 @@ import { HeldUntilNear } from "../conversation/held-until-near";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
+import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
@@ -878,21 +880,23 @@ function AgentThreadBody({
 function noReturn(): void {}
 
 export interface ThreadBodyProps {
+  approvalLines?: boolean;
   askFrame?: AskFrame;
   askHead?: AskCardHead;
-  lead?: ReactNode;
   openAtFirstUnread?: boolean;
   quote?: boolean;
+  textChanged?: boolean;
   thread: MyReplyRow;
   turnActions?: TurnActions;
 }
 
 export function ThreadBody({
+  approvalLines = false,
   askFrame,
   askHead,
-  lead,
   openAtFirstUnread = false,
   quote = false,
+  textChanged = false,
   thread,
   turnActions,
 }: ThreadBodyProps): ReactNode {
@@ -908,6 +912,14 @@ export function ThreadBody({
   const framed = useContext(FramedThread);
   const frameHead = useContext(ThreadFrameHead);
   const pane = usePaneScroll();
+  const lead = (
+    <>
+      {approvalLines ? <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} /> : null}
+      {textChanged ? (
+        <p className={`mt-2 text-xs font-medium ${inlineWarningText}`}>{CHANGED_TEXT_SENTENCE}</p>
+      ) : null}
+    </>
+  );
   const body = (): ReactNode => {
     if (row.kind === "agent") {
       return (

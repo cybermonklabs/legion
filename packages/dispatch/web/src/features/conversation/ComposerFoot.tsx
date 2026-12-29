@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
 
 import { RefusableButton } from "../../components/RefusableButton";
+import { ReplySent } from "../ask-body/held-foot";
 import { useMediaQuery } from "../shell/useDialog";
 import { DraftPills } from "./draft-pills";
 
@@ -17,7 +18,7 @@ export function ComposerFoot(props: {
   readonly pillsHold: ComponentProps<typeof DraftPills>["holdOn"];
   readonly sendBusy: string | undefined;
   readonly sendMark: ComponentProps<typeof RefusableButton>["wordsMark"];
-  readonly sent?: ReactNode;
+  readonly sentTone?: string;
   readonly submitReason: string | undefined;
   readonly title: string;
 }): ReactNode {
@@ -41,7 +42,7 @@ function renderComposerFoot(
     pillsHold,
     sendBusy,
     sendMark,
-    sent,
+    sentTone,
     submitReason,
     title,
   }: ComponentProps<typeof ComposerFoot>,
@@ -62,7 +63,7 @@ function renderComposerFoot(
       >
         {title}
       </RefusableButton>
-      {sent}
+      {sentTone === undefined ? null : <ReplySent className={sentTone} />}
       {hint}
       {pillsBeforeSend ? null : draftPills}
     </>

@@ -1648,12 +1648,12 @@ html[data-issue-page-drawn]
   .dispatch-doc
   :is([data-block-id], [data-proof-block-type]):not(h1, h2, h3, h4, h5, h6) {
   font-size: 0.875rem;
-  line-height: 1.25rem;
+  line-height: 20px;
 }
 
 [data-ask-documents] section[aria-label^="Document version"] > h2 {
   font-size: 0.875rem;
-  line-height: 1.25rem;
+  line-height: 20px;
 }
 
 [data-ask-documents] .proof-typed-block-ask {

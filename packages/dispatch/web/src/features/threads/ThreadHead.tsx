@@ -218,6 +218,7 @@ export function ThreadHead({
         </span>
       </div>
       <span
+        // biome-ignore lint/plugin/literal-style: the thread head's lasting notes keep main's page-menu layer (pageMenu, z-30); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
         className={`absolute top-full right-0 left-0 z-30 min-w-0 rounded-md border p-2 empty:hidden ${pageHairBorder} ${pagePaperBg}`}
         data-ask-head-refusal=""
         ref={setRefusalHost}

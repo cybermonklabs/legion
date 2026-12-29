@@ -23,6 +23,7 @@ import {
 export interface AskBlockCardProps {
   ask: Ask | undefined;
   detached?: boolean;
+  // biome-ignore lint/plugin/free-element-prop: a render callback, so AskBlockCard's chunk does not carry AskCard; ProofDocument, which draws the card, supplies it (96968adc2d7, route budgets)
   hostedCard?: (ask: Ask) => ReactNode;
   host: AskBlockHost;
   inBody: boolean;

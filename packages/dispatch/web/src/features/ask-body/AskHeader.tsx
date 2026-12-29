@@ -580,6 +580,7 @@ function RecordAskHeader({
       {children}
       <div className={`mt-2 flex items-start gap-x-1.5 text-xs ${lineTone}`} data-ask-record-row="">
         <span
+          // biome-ignore lint/plugin/literal-style: main's 6 px gap after the state label, kept as is so the record line reads as it does on main
           className={`min-w-0 [&>[data-ask-state-label]]:mr-1.5 ${framed ? "[&>[data-ask-record-dot]:first-child]:hidden" : ""}`}
           {...firstScreen}
         >

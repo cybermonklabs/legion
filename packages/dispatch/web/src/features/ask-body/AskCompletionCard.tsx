@@ -250,20 +250,21 @@ export function OrphanedAnchorNotice({
 
 function AskRecordContext({
   approvalState,
+  artifactSlug,
   ask,
   documentLink,
   framed,
   inBlock,
-  notice,
   palette,
   place,
 }: {
+  // biome-ignore lint/plugin/free-element-prop: the accepted card's approvalState place (15ef9fcf, preview d49eae81), which holds the ApprovalLines the Inbox draws
   approvalState: ReactNode;
+  artifactSlug?: string | undefined;
   ask: Ask;
   documentLink: boolean;
   framed: boolean;
   inBlock: boolean;
-  notice?: ReactNode;
   palette: AskPalette;
   place: "answered" | "resolved";
 }): ReactNode {
@@ -274,7 +275,7 @@ function AskRecordContext({
       {framed ? (
         <div className="mt-2 empty:hidden" data-ask-about="">
           <AskAnchorHeader ask={ask} inBlock={inBlock} palette={palette} tone="surface" />
-          {notice}
+          <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
           {inBlock ? null : (
             <p className="mt-1 empty:hidden">
               <AskBlockLink ask={ask} />
@@ -316,10 +317,12 @@ function AnsweredAsk({
 }: {
   agentNames: AgentNames;
   answers: AskAnswerWithTrees[];
+  // biome-ignore lint/plugin/free-element-prop: the accepted card's approvalState place (15ef9fcf, preview d49eae81), which holds the ApprovalLines the Inbox draws
   approvalState?: ReactNode;
   artifactSlug: string | undefined;
   ask: AskWithTrees;
   documentLink: boolean;
+  // biome-ignore lint/plugin/free-element-prop: the accepted card's documentPanel place (15ef9fcf, preview d49eae81), which holds the document the Inbox's PaneDocument draws
   documentPanel?: ReactNode;
   edits: AskEditWithTrees[];
   frame: AskFrame;
@@ -355,7 +358,8 @@ function AnsweredAsk({
       className={
         framed
           ? `text-sm ${tones.ink}`
-          : `relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.answered}`
+          : // biome-ignore lint/plugin/literal-style: main's answered record outside the card frame, kept as is; the framed card takes the card's own corner
+            `relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.answered}`
       }
       data-ask-record={ask.id}
       data-testid={`ask-${ask.id}`}
@@ -409,9 +413,7 @@ function AnsweredAsk({
           )}
           <AskRecordContext
             {...{ approvalState, ask, documentLink, framed, inBlock, palette }}
-            notice={
-              <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
-            }
+            artifactSlug={artifactSlug}
             place="answered"
           />
           <AskEditHistory
@@ -484,9 +486,11 @@ function ResolvedAsk({
   renderText,
 }: {
   agentNames: AgentNames;
+  // biome-ignore lint/plugin/free-element-prop: the accepted card's approvalState place (15ef9fcf, preview d49eae81), which holds the ApprovalLines the Inbox draws
   approvalState?: ReactNode;
   ask: AskWithTrees & { resolution: AskResolution };
   documentLink: boolean;
+  // biome-ignore lint/plugin/free-element-prop: the accepted card's documentPanel place (15ef9fcf, preview d49eae81), which holds the document the Inbox's PaneDocument draws
   documentPanel?: ReactNode;
   edits: AskEditWithTrees[];
   frame: AskFrame;
@@ -507,7 +511,8 @@ function ResolvedAsk({
       className={
         framed
           ? `text-sm ${tones.ink}`
-          : `relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.resolved}`
+          : // biome-ignore lint/plugin/literal-style: main's resolved record outside the card frame, kept as is; the framed card takes the card's own corner
+            `relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.resolved}`
       }
       data-ask-record={ask.id}
       data-testid={`ask-${ask.id}`}
@@ -586,10 +591,12 @@ export type AskFrame = "card" | "block" | "inset";
 interface AskCompletionCardProps {
   agentNames?: AgentNames;
   answers?: AskAnswerWithTrees[];
+  // biome-ignore lint/plugin/free-element-prop: the accepted card's approvalState place (15ef9fcf, preview d49eae81), which holds the ApprovalLines the Inbox draws
   approvalState?: ReactNode;
   artifactSlug: string | undefined;
   ask: AskWithTrees;
   documentLink?: boolean;
+  // biome-ignore lint/plugin/free-element-prop: the accepted card's documentPanel place (15ef9fcf, preview d49eae81), which holds the document the Inbox's PaneDocument draws
   documentPanel?: ReactNode;
   edits: AskEditWithTrees[];
   frame?: AskFrame;

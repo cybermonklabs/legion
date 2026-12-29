@@ -63,7 +63,7 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
   what: "your approval",
 } as const);
 
-interface RequestDocument {
+export interface RequestDocument {
   readonly artifact?: Artifact;
   readonly document: AskApprovalDocument;
   readonly state: "pending" | "failed" | "approved" | "awaiting";
@@ -216,6 +216,7 @@ export function RequestDocumentList({
 
 export function HeldApprove(): ReactNode {
   return (
+    // biome-ignore lint/plugin/native-control: the held twin of the foot's live Approve below, with its look, word and data hook; the design Button takes no className, so it cannot draw that look
     <button
       aria-disabled={true}
       className={`${dsControlBox} font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}

@@ -239,6 +239,7 @@ export function IssueUnit({
   return (
     <Link
       aria-label={fullName}
+      // biome-ignore lint/plugin/literal-style: the issue link's 4 px corner, which only its focus ring shows; rounded-md would round the ring around the key and title to 6 px
       className={`ds-control flex ${dsHeight} min-w-0 items-center rounded-sm text-sm hover:underline ${className}`}
       data-issue-unit={issueKey}
       title={tooltips ? fullName : undefined}
@@ -286,6 +287,7 @@ function HeadAssign({
   if (!unassigned && !write.pending && !write.failed) return null;
   return (
     <span className="relative inline-flex shrink-0">
+      {/* biome-ignore lint/plugin/native-control: the head's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch); the design Button draws a 12 px inset and takes no className, so it cannot draw it unchanged */}
       <button
         aria-label={write.pending ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
         className={dsGhostControl}
@@ -298,6 +300,7 @@ function HeadAssign({
       </button>
       {!write.failed ? null : (
         <span
+          // biome-ignore lint/plugin/literal-style: the head's lasting notes keep main's page-menu layer (pageMenu, z-30); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
           className={`absolute top-full right-0 z-30 min-w-64 rounded-md border p-2 ${pageHairBorder} ${pagePaperBg}`}
         >
           <QueryError
@@ -403,6 +406,7 @@ export function AskMoreMenu({
           event.stopPropagation();
       }}
     >
+      {/* biome-ignore lint/plugin/native-control: the head's More trigger, a ghost control (dsGhostControl) that narrows below 14 rem of head and is held at 44 px on a coarse pointer by styles.css; the design IconButton takes no className, so it cannot do either */}
       <button
         aria-controls={panelId}
         aria-expanded={open}
@@ -420,6 +424,7 @@ export function AskMoreMenu({
       >
         <MoreIcon />
       </button>
+      {/* biome-ignore lint/plugin/native-control: the head's More menu on main's page menu (pageMenu), walked by main's walkMenuItems; the design Menu is a Base UI popup with its own focus and layer, so it cannot hold these rows unchanged */}
       <span
         aria-label={name}
         className={`${pageMenu} right-0 gap-1 text-sm ${pageInkText}`}
@@ -437,6 +442,7 @@ export function AskMoreMenu({
           </span>
         )}
         {onSkipToAnswer === undefined ? null : (
+          // biome-ignore lint/plugin/native-control: a row of the More menu above, drawn as its Open page link is; the design MenuItem stands only in the design Menu
           <button
             className="rounded-md px-2 py-1 text-left hover:underline"
             onClick={() => {
@@ -450,6 +456,7 @@ export function AskMoreMenu({
           </button>
         )}
         {onNextChange === undefined ? null : (
+          // biome-ignore lint/plugin/native-control: a row of the More menu above, drawn as its Open page link is; the design MenuItem stands only in the design Menu
           <button
             className="rounded-md px-2 py-1 text-left hover:underline"
             onClick={() => {
@@ -473,6 +480,7 @@ export function AskMoreMenu({
           </WorkspaceLink>
         )}
         {reviews === undefined ? null : (
+          // biome-ignore lint/plugin/native-control: a row of the More menu above, drawn as its Open page link is; the design MenuItem stands only in the design Menu
           <button
             aria-haspopup="dialog"
             className="rounded-md px-2 py-1 text-left hover:underline"
@@ -530,6 +538,7 @@ export function AskMoreMenu({
         )}
       </span>
       <span
+        // biome-ignore lint/plugin/literal-style: the head's lasting notes keep main's page-menu layer (pageMenu, z-30); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
         className={`absolute top-full right-0 z-30 mt-1 rounded-md border px-2 py-1 text-xs whitespace-nowrap empty:hidden ${pageHairBorder} ${pagePaperBg}`}
         data-ask-copy-status=""
         ref={setStatusHost}
@@ -726,6 +735,7 @@ export function AskFrameHead({
               />
             ) : documentOwner === undefined ? null : (
               <Link
+                // biome-ignore lint/plugin/literal-style: the document link's 4 px corner, as the issue link's above, which only its focus ring shows
                 className={`ds-control flex ${dsHeight} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline ${pageInkText}`}
                 {...{ elementtiming: head.issue?.elementTiming }}
                 to={buildProjectPath({
@@ -810,6 +820,7 @@ export function AskFrameHead({
                     />
                   </RefusalHost.Provider>
                 ) : (
+                  // biome-ignore lint/plugin/native-control: the held stand-in for SnoozeControl's own ghost control until the snooze state reads, icon below 768 px and word above it; the design Button takes only a string child and no className
                   <button aria-disabled="true" className={dsGhostControl} type="button">
                     <ClockIcon className="hidden max-md:block @max-[26rem]/askhead:block" />
                     <span className="max-md:sr-only @max-[26rem]/askhead:sr-only">Snooze</span>
@@ -851,6 +862,7 @@ export function AskFrameHead({
         {reads}
       </div>
       <span
+        // biome-ignore lint/plugin/literal-style: the head's lasting notes keep main's page-menu layer (pageMenu, z-30); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
         className={`absolute top-full right-0 left-0 z-30 min-w-0 rounded-md border p-2 empty:hidden ${pageHairBorder} ${pagePaperBg}`}
         data-ask-head-refusal=""
         ref={setRefusalHost}
