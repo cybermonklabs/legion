@@ -1019,6 +1019,36 @@ describe("a subagent's transcript in the workspace", () => {
     await waitFor(() => expect(childOf(PLANNER)).toBeNull());
   });
 
+  test("a reply that arrives while a subagent is open stays unread, and is marked read on the way back", async () => {
+    threads[PLANNER] = [exchange(PLANNER, "2026-09-27T21:20:28Z")];
+    wideColumns();
+    const putAgentState = mockDispatch({ [PLANNER]: { unread_replies: 1 } });
+    answerChild();
+    const { queryClient } = renderShell(`/agents/${PLANNER}/live`);
+    await screen.findByTestId("agent-conversation");
+    await waitFor(() =>
+      expect(readMarks(putAgentState)).toEqual([[PLANNER, "2026-09-27T21:20:28Z"]])
+    );
+    tell(openSocket(), PLANNER);
+    const child = await openChild(PLANNER);
+    await within(child).findByText("The relay passes pages through.");
+
+    threads[PLANNER] = [exchange(PLANNER, "2026-09-27T21:31:00Z")];
+    await act(async () => {
+      queryClient.setQueryData<UserAgentStates>(userAgentStateQuery().queryKey, {
+        [PLANNER]: { unread_replies: 1 },
+      });
+      await queryClient.invalidateQueries({ queryKey: ["agents"] });
+    });
+    await settleAll();
+    expect(readMarks(putAgentState)).not.toContainEqual([PLANNER, "2026-09-27T21:31:00Z"]);
+
+    await userEvent.click(within(child).getByRole("button", { name: /^Back to/u }));
+    await waitFor(() =>
+      expect(readMarks(putAgentState)).toContainEqual([PLANNER, "2026-09-27T21:31:00Z"])
+    );
+  });
+
   test("with a subagent open in each of two views, both stay open across a visit to another page and the browser's Back, and the way back in the one opened last leaves the other open", async () => {
     areaWidth = 2_000;
     wideColumns();

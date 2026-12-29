@@ -484,25 +484,55 @@ describe("a subagent's transcript", () => {
     expect(bar).not.toHaveTextContent(/running|1m/u);
   });
 
-  test("a subagent that ended and left the session's list stays in the list open at that moment, and opens from it", async () => {
-    const helper: AgentStreamSubagent = {
-      agent: "task",
-      id: "Helper",
-      state: "running",
-      title: "Read the notes",
-      transcriptCursor: CURSOR,
-    };
+  test("a subagent that ended and left the session's list stays in the list open at that moment, opens from it, and says that it left", async () => {
     const view = openLiveView(() => page([CHILD_PROMPT, CHILD_ANSWER]));
-    view.frame(subagents(1, scout({ state: "completed" }), helper));
+    view.frame(subagents(1, scout({ endedAt: 2_000, startedAt: 1_000, state: "completed" })));
     await userEvent.click(await screen.findByRole("button", { name: /subagent/u }));
     const list = await screen.findByRole("dialog", { name: "Subagents" });
     await within(list).findByRole("button", { name: /Map the relay/u });
 
-    view.frame(subagents(2, helper));
-    await waitFor(() => expect(within(list).getAllByTestId("agent-subagent")).toHaveLength(2));
+    view.frame(subagents(2));
+    await waitFor(() => expect(within(list).getAllByTestId("agent-subagent")).toHaveLength(1));
+    expect(within(list).getByTestId("agent-subagent")).not.toHaveTextContent("No transcript");
     await userEvent.click(within(list).getByRole("button", { name: /Map the relay/u }));
     const child = await screen.findByRole("region", { name: /Transcript of Map the relay/u });
     await within(child).findByText("The relay passes pages through.");
+    const bar = within(child).getByTestId("agent-subagent-bar");
+    expect(bar).toHaveTextContent("Map the relay");
+    expect(bar).toHaveTextContent("task · done 1s · No longer in the session's list");
+    await userEvent.click(within(child).getByRole("button", { name: /^Back to/u }));
+    await waitFor(() => expect(transcript()).toBeNull());
+  });
+
+  test("an unanswered question in a subagent's record is drawn without the words about the message box", async () => {
+    const asked: AgentStreamFrame = {
+      kind: "message",
+      message: {
+        at: 2_500,
+        id: "a-ask",
+        parts: [
+          {
+            argsText: JSON.stringify({
+              html: "<form><fieldset><legend>Which relay should I read first?</legend><label><input name='relay' type='radio' value='a'>The first</label></fieldset></form>",
+            }),
+            toolCallId: "c-ask",
+            toolName: "ask",
+            type: "tool-call",
+          },
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 1,
+      v: 1,
+    };
+    const view = openLiveView(() => page([CHILD_PROMPT, CHILD_ANSWER, asked]));
+    view.frame(subagents(1, scout()));
+    const child = await openFromPill(/Map the relay/u);
+    const question = await within(child).findByTestId("agent-native-question");
+    expect(question).toHaveTextContent("Which relay should I read first?");
+    expect(question).not.toHaveTextContent(/message box/u);
+    expect(question).toHaveTextContent(/only where the session runs/u);
   });
 
   test("a subagent opened again from the list on its own entry, after a reload, closes the list", async () => {

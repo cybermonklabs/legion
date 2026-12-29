@@ -62,7 +62,7 @@ import { useLiveViews } from "./live-views";
 import { useColumnWidth } from "./reasoning-body";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import { SubagentTranscript } from "./SubagentTranscript";
-import { SubagentOpener, sendsTranscripts, useOpenedSubagent } from "./subagent-opener";
+import { SubagentOpener, useOpenedSubagent } from "./subagent-opener";
 import {
   HIDDEN_WITH_KEYBOARD,
   KEYBOARD_VIEW_CLASSES,
@@ -273,7 +273,6 @@ export function AgentConversationPage({
     mode === "btw" || listed === undefined || listed.length === 0 ? undefined : listed;
 
   const stored = useQuery(agentMessagesQuery(sessionId));
-  useMarkRepliesRead(sessionId, front ? stored.data : undefined);
   const viewer = useQuery(whoAmIQuery()).data;
   const sessionSwitch = useSessionSwitch(sessionId, stored.data);
   const [ownSendCount, setOwnSendCount] = useState(0);
@@ -433,6 +432,7 @@ export function AgentConversationPage({
   });
   const { child } = opened;
   const threadFront = front && child === null;
+  useMarkRepliesRead(sessionId, threadFront ? stored.data : undefined);
   useFootInset(footerRef, threadFront, "page");
   useKeyboardOverlay(viewRef, front);
 
@@ -657,7 +657,7 @@ export function AgentConversationPage({
       ref={viewRef}
     >
       {top}
-      <SubagentOpener.Provider value={sendsTranscripts(subagents) ? opened.open : null}>
+      <SubagentOpener.Provider value={opened.open}>
         <div className="flex min-h-0 flex-1 gap-4" ref={setPanes}>
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
             <div
