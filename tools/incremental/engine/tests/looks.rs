@@ -486,3 +486,117 @@ fn a_look_without_a_run_keeps_the_digests_of_the_files_of_a_directory() {
     scratch.write(&member(5), "edited");
     assert_eq!(look(&scratch), (false, 1), "the edited file alone is read");
 }
+
+/// A cache that links its objects into several places moves the time of a change of every file it links, and of the outputs
+/// that are those files. A file that nobody may write and that has more than one link is kept by its other times; each other
+/// file is read again.
+#[test]
+fn a_file_that_nobody_may_write_with_more_than_one_link_is_kept_where_its_change_time_moved() {
+    let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
+    for (what, mode, is_kept) in [
+        ("another link", 0o444, true),
+        ("another link, and somebody may write it", 0o644, false),
+        ("one link alone", 0o444, false),
+        ("another link, and another write time", 0o444, false),
+        ("another link, and another file", 0o444, false),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write("in", "1");
+        let set = |mode: u32| fs::set_permissions(scratch.path("in"), fs::Permissions::from_mode(mode)).unwrap();
+        let set_modified = |at: SystemTime| {
+            set(0o644);
+            fs::File::options().append(true).open(scratch.path("in")).unwrap().set_modified(at).unwrap();
+            set(mode);
+        };
+        let mut plugin =
+            Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, vec![Asked::Alone(file("in"))]));
+        scratch.drive(&mut plugin);
+        let mut look = |scratch: &Scratch| {
+            files_read();
+            let mut engine = scratch.engine(&mut plugin);
+            let holds = matches!(status(&mut engine, &[]).unwrap()["u"], Now::Holds(_));
+            engine.keep_digests();
+            (holds, files_read().into_iter().filter(|path| *path == scratch.path("in")).count())
+        };
+        let old = SystemTime::now() - Duration::from_secs(60);
+        set_modified(old);
+        sleep(Duration::from_millis(100));
+        assert_eq!(look(&scratch), (true, 1), "{what}: the first look reads it");
+        match what {
+            // The mode once more: the time of a change moves, and the file keeps its one link.
+            "one link alone" => set(mode),
+            "another link, and another file" => {
+                // Made before the old one goes, so that it can't have the old one's inode number again.
+                scratch.write("in.new", "1");
+                let new = fs::File::options().append(true).open(scratch.path("in.new")).unwrap();
+                new.set_modified(old).unwrap();
+                fs::set_permissions(scratch.path("in.new"), fs::Permissions::from_mode(mode)).unwrap();
+                fs::rename(scratch.path("in.new"), scratch.path("in")).unwrap();
+                fs::hard_link(scratch.path("in"), scratch.path("other")).unwrap();
+            }
+            _ => fs::hard_link(scratch.path("in"), scratch.path("other")).unwrap(),
+        }
+        if what == "another link, and another write time" {
+            set_modified(old + Duration::from_secs(1));
+        }
+        sleep(Duration::from_millis(100));
+        assert_eq!(look(&scratch), (true, usize::from(!is_kept)), "{what}");
+    }
+}
+
+fn copy_all(from: &std::path::Path, to: &std::path::Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            copy_all(&entry.path(), &to.join(entry.file_name()));
+        } else {
+            fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+/// A copy whose files are links to the files of the original (`cp -al`) holds, in its copy of the store, the stamps of the
+/// original under the original's paths. Each of its files is found by its device and inode, and the first look reads none.
+/// An edit in place that sets the times back and leaves the right to write is read and found.
+#[test]
+fn a_copy_whose_files_are_links_to_the_original_reads_none_of_them() {
+    let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let output = scratch.path("out/a.txt");
+    let set = |path: &std::path::Path, mode: u32| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    let run = |name: &str| {
+        scratch.write("out/a.txt", "made of 1");
+        set(&output, 0o444);
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "tree", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    let mut look = |at: &Scratch| {
+        files_read();
+        let mut engine = at.engine(&mut plugin);
+        let holds = matches!(status(&mut engine, &[]).unwrap()["u"], Now::Holds(_));
+        engine.keep_digests();
+        (holds, files_read().into_iter().filter(|path| path.starts_with(at.path("out"))).count())
+    };
+    let old = SystemTime::now() - Duration::from_secs(60);
+    set(&output, 0o644);
+    fs::File::options().append(true).open(&output).unwrap().set_modified(old).unwrap();
+    set(&output, 0o444);
+    sleep(Duration::from_millis(100));
+    assert_eq!(look(&scratch), (true, 1), "the original's first look reads it");
+    let copy = Scratch::new();
+    copy.write("in", "1");
+    fs::create_dir_all(copy.path("out")).unwrap();
+    fs::hard_link(&output, copy.path("out/a.txt")).unwrap();
+    copy_all(&scratch.store_dir(), &copy.store_dir());
+    sleep(Duration::from_millis(100));
+    assert_eq!(look(&copy), (true, 0), "found by its device and inode");
+    let edited = copy.path("out/a.txt");
+    set(&edited, 0o644);
+    fs::write(&edited, "made of 2").unwrap();
+    fs::File::options().append(true).open(&edited).unwrap().set_modified(old).unwrap();
+    sleep(Duration::from_millis(100));
+    assert_eq!(look(&copy), (false, 1), "an edit in place with its times set back");
+}

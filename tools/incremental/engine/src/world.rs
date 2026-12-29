@@ -43,6 +43,9 @@ const TICK: Duration = Duration::from_millis(50);
 pub struct World {
     places: Places,
     seen: RefCell<Stamps>,
+    /// The path in [`World::seen`] of each device and inode, so that a file seen under another path, of which this one is a
+    /// link, is found too: a copy whose files are links (`cp -al`).
+    seen_files: RefCell<HashMap<(u64, u64), PathBuf>>,
     accepted: Vec<String>,
     /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
     given: Option<Vec<String>>,
@@ -126,6 +129,14 @@ impl Stamp {
     fn since(&self, time: SystemTime) -> bool {
         let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         self.changed >= (since.as_secs().cast_signed(), i64::from(since.subsec_nanos()))
+    }
+
+    /// Whether a file whose stamp is now `now`, with `links` links, has the content that it had with this stamp: the stamp is
+    /// the same, or only the time of a change moved, of a file that nobody may write and that has more than one link. A link
+    /// that is made to it elsewhere moves that time: a cache that links its objects into several places. Named limit: who
+    /// gives the file the right to write, edits it, sets its times back and takes the right away again hides the edit.
+    pub(crate) fn holds(&self, now: &Self, links: u64) -> bool {
+        self == now || (links > 1 && now.mode & 0o222 == 0 && Self { changed: now.changed, ..*self } == *now)
     }
 }
 
@@ -322,6 +333,7 @@ impl World {
         Self {
             places: Places::new(root.into()),
             seen: RefCell::default(),
+            seen_files: RefCell::default(),
             accepted: Vec::new(),
             given: None,
             command: Vec::new(),
@@ -541,6 +553,7 @@ impl World {
 
     /// Takes what an earlier engine saw.
     pub fn remember(&self, stamps: Stamps) {
+        self.seen_files.borrow_mut().extend(stamps.iter().map(|(path, (stamp, _))| (stamp.file, path.clone())));
         self.seen.borrow_mut().extend(stamps);
     }
 
@@ -789,8 +802,8 @@ impl World {
             return Ok(kind(there.file_type()).to_owned());
         }
         let stamp = Stamp::of(&there);
-        if let Some((_, content)) = self.seen.borrow().get(path).filter(|(seen, _)| *seen == stamp) {
-            return Ok(content.clone());
+        if let Some(content) = self.seen_content(path, &stamp, there.nlink()) {
+            return Ok(content);
         }
         let content = content(path, &mut |object| object.digest())?;
         let is_made_up = || path.canonicalize().is_ok_and(|path| is_made_up(&path));
@@ -798,9 +811,19 @@ impl World {
         // within a tick of it can change again and keep its stamp.
         if stamp == Stamp::of(&fs::metadata(path)?) && !stamp.since(looked - TICK) && !is_made_up() {
             self.seen.borrow_mut().insert(path.to_owned(), (stamp, content.clone()));
+            self.seen_files.borrow_mut().insert(stamp.file, path.to_owned());
             self.learned.set(true);
         }
         Ok(content)
+    }
+
+    /// What was seen of the file at `path`, now with `stamp` and `links` links, where it still holds ([`Stamp::holds`]): under
+    /// this path, or else under another path that is a link to the same device and inode.
+    fn seen_content(&self, path: &Path, stamp: &Stamp, links: u64) -> Option<String> {
+        let seen = self.seen.borrow();
+        let holds = |(then, _): &&(Stamp, String)| then.holds(stamp, links);
+        let other = || self.seen_files.borrow().get(&stamp.file).and_then(|other| seen.get(other)).filter(holds);
+        seen.get(path).filter(holds).or_else(other).map(|(_, content)| content.clone())
     }
 
     /// The digest of one object of a directory: a file's as for a question about that file alone, from what was seen of it
