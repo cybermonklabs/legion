@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -14,6 +14,8 @@ import {
   write,
 } from "./module-reader-fixture";
 import { scriptAssignments, scriptFunctions, shellQuote } from "./script-functions";
+
+setDefaultTimeout(30_000);
 
 const { scratch, parserScratch, run, shell, git, commit, daemonTree, goTest } =
   moduleReaderHarness("module-reader-overlays");

@@ -147,7 +147,7 @@ func mentionInboxThread(t *testing.T, page inbox.Page, thread string) displaymod
 		t.Fatalf("inbox.Read threads = %+v, want only %s", page.Threads, thread)
 	}
 	stored := page.Threads[0]
-	row, answered, err := scanMyReplyRow(stored.Row, testOrigins)
+	row, answered, err := scanMyReplyRow(t.Context(), stored.Row, testOrigins)
 	if err != nil {
 		t.Fatalf("read inbox.Read's row for %s: %v", thread, err)
 	}

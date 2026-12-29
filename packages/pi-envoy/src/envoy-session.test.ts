@@ -592,3 +592,46 @@ test("a worker claims its own reply address and waits for its own transcript wri
   }
   expect(directTarget).toBeUndefined();
 });
+
+test("a worker that closes its link as it settles a write still tells the parent that it wrote the message", async () => {
+  resetEnvoySessionsForTests();
+  const attached = Promise.withResolvers<SubagentTopicTarget>();
+  recordEnvoySession({
+    previousKey: undefined,
+    sessionFile: A.file,
+    sessionID: A.id,
+    topicRelay: {
+      subscribe: () => Promise.reject(new Error("unexpected topic subscription")),
+      unsubscribe: () => Promise.reject(new Error("unexpected topic unsubscription")),
+      attachDirect: attached.resolve,
+      directAddress: () => Promise.reject(new Error("unexpected address request")),
+      detachDirect: async () => undefined,
+    },
+    hostRoster: () => [],
+    owner: {},
+  });
+  try {
+    await onWorkerThread({ kind: "direct-start", transcript: scout.file, sessionID: scout.id });
+    const target = await settled("the worker's attachment", attached.promise);
+    const delivery = Promise.resolve(
+      target.deliver(
+        {
+          data: "{}",
+          subject: "notifications.agent.private-scout-address",
+          streamID: "epoch",
+          streamSeq: 1,
+        },
+        { skip: false, content: "card", envelope: { source: "agent" } }
+      )
+    ).then(
+      () => "written",
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
+    await onWorkerThread({ kind: "direct-received" });
+    await onWorkerThread({ kind: "direct-written-close" });
+    expect(await settled("the parent's delivery", delivery)).toBe("written");
+    expect(target.open()).toBe(false);
+  } finally {
+    await onWorkerThread({ kind: "direct-close" }).finally(resetEnvoySessionsForTests);
+  }
+});

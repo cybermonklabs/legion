@@ -12,6 +12,7 @@ import {
   hasPlan,
   hasSubagents,
   planCount,
+  planTally,
   runningWords,
   subagentCountWords,
   tellingState,
@@ -29,16 +30,17 @@ interface PillWords {
   readonly unit?: string | undefined;
 }
 
-function todoWords(plan: NonNullable<Activity["plan"]>): PillWords {
+function todoMark(plan: NonNullable<Activity["plan"]>): PillWords["mark"] {
   const { done, total } = planCount(plan);
-  const current = currentEntry(plan);
-  const begun = done > 0 || current?.status === "in_progress";
-  return {
-    count: `${done}/${total}`,
-    current: current?.content,
-    mark: done === total ? PLAN_LOOKS.completed.mark : begun ? "begun" : PLAN_LOOKS.pending.mark,
-    unit: "done",
-  };
+  if (total === 0) return PLAN_LOOKS.abandoned.mark;
+  if (done === total) return PLAN_LOOKS.completed.mark;
+  return done > 0 || currentEntry(plan)?.status === "in_progress"
+    ? "begun"
+    : PLAN_LOOKS.pending.mark;
+}
+
+function todoWords(plan: NonNullable<Activity["plan"]>): PillWords {
+  return { ...planTally(plan), current: currentEntry(plan)?.content, mark: todoMark(plan) };
 }
 
 function subagentWords(frame: NonNullable<Activity["subagents"]>): PillWords {
@@ -48,6 +50,20 @@ function subagentWords(frame: NonNullable<Activity["subagents"]>): PillWords {
     mark: state === "running" ? "turning" : SUBAGENT_LOOKS[state].mark,
     state: state === "failed" ? failedWords(frame) : runningWords(frame),
   };
+}
+
+const DRAWN_CHARS = 80;
+const graphemes = new Intl.Segmenter();
+
+function firstWords(text: string): string {
+  const characters = Array.from(graphemes.segment(text.trim()), ({ segment }) => segment);
+  if (characters.length <= DRAWN_CHARS) return characters.join("");
+  const head = characters.slice(0, DRAWN_CHARS + 1);
+  const space = head.map((character) => /\s/u.test(character)).lastIndexOf(true);
+  return `${head
+    .slice(0, space > DRAWN_CHARS / 2 ? space : DRAWN_CHARS)
+    .join("")
+    .trimEnd()}…`;
 }
 
 function PillMark({ mark }: Pick<PillWords, "mark">): ReactNode {
@@ -149,7 +165,7 @@ function ActivityPill<Frame>({
           {current === undefined ? null : (
             <span className="@max-3xl/pills:hidden">
               {DOT}
-              {current}
+              {firstWords(current)}
             </span>
           )}
         </TruncatedText>
@@ -164,6 +180,7 @@ function ActivityPill<Frame>({
         initialFocus={popup}
         ref={popup}
         side="top"
+        tabIndex={0}
       >
         {children}
       </PopoverPopup>
