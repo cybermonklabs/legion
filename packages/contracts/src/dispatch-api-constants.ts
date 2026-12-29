@@ -453,7 +453,9 @@ export const REFERENCE_TARGETS_MAX = 256;
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on `POST` and `PATCH` routes
- * and v2-bound `PUT` and `DELETE` routes, unless declared with `NoRequestKey`. A repeat with the
+ * and v2-bound `PUT` and `DELETE` routes, unless declared with `NoRequestKey`. Each `/api/v1`
+ * `DELETE` of a subscriber stores an unsubscribe request of its own, so a caller that repeats one
+ * uses `/api/v2` and a key. A repeat with the
  * same key and request, once the first has finished and subject to the read checks below, is
  * answered with the first's stored status and body and `IDEMPOTENCY_REPLAYED_HEADER`, and runs
  * nothing again; the same key with a different request is `422 IDEMPOTENCY_KEY_REUSED`; the same key while the
