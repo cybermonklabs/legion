@@ -25,12 +25,22 @@ import {
   streamRestored,
   twoRoutes,
 } from "./host-records-pi-handled";
+import {
+  piCorrectedWords,
+  piLateWhileDispatchIsAway,
+  piOtherModeAfterTheUpgrade,
+  piRetryWithItsOwnKey,
+  piSideQuestionWhileAway,
+} from "./host-records-pi-later-copies";
 import { receiptTime, reconnectLosses } from "./host-records-pi-receipt";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { waitingMail } from "./host-records-pi-startup";
 import { stopTellsTheTruth } from "./host-records-pi-stop";
 import { commandCut, legacyTakeover, newOldNew } from "./host-records-pi-upgrade";
-import { piRetriedInTheOtherMode } from "./host-records-retry-in-the-other-mode";
+import {
+  piRetriedInTheOtherMode,
+  piRetryKilledAtTheRow,
+} from "./host-records-retry-in-the-other-mode";
 import { roleMessage } from "./host-records-role";
 
 export type PiSchedule = Schedule & { readonly host: "pi" };
@@ -63,6 +73,36 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     placement: ["local"],
     run: piRetriedInTheOtherMode,
   },
+  {
+    case: "handled",
+    name: "retry-killed-at-the-row",
+    placement: ["local"],
+    run: piRetryKilledAtTheRow,
+  },
+  {
+    case: "handled",
+    name: "corrected-words",
+    placement: ["local"],
+    run: piCorrectedWords,
+  },
+  {
+    case: "handled",
+    name: "late-while-dispatch-is-away",
+    placement: ["local"],
+    run: piLateWhileDispatchIsAway,
+  },
+  {
+    case: "handled",
+    name: "retry-with-its-own-key",
+    placement: ["local"],
+    run: piRetryWithItsOwnKey,
+  },
+  {
+    case: "handled",
+    name: "side-question-while-away",
+    placement: ["local"],
+    run: piSideQuestionWhileAway,
+  },
   { case: "handled", name: "nats-restore", placement: ["local"], run: streamRestored },
   { case: "handled", name: "outage-line", placement: ["local"] },
   { case: "outage", name: "before-admission", placement: ["local"] },
@@ -82,6 +122,13 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     placement: ["local"],
     base: true,
     run: legacyTakeover,
+  },
+  {
+    case: "upgrade",
+    name: "other-mode-after-the-upgrade",
+    placement: ["local"],
+    base: true,
+    run: piOtherModeAfterTheUpgrade,
   },
   { case: "upgrade", name: "cut-command", placement: ["local"], base: true, run: commandCut },
   { case: "follows", name: "restart-backlog", placement: ["local", "pod"] },

@@ -38,11 +38,10 @@ import { Host, type Rig } from "./host-records-host";
 import { type CutSession, killedAtTheRow } from "./host-records-kill-at-the-row";
 import { type LineSession, lineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Model } from "./host-records-model";
+import { oldLauncherSaves } from "./host-records-old-launcher";
+import { olderBridge } from "./host-records-older-bridge";
 import type { Schedule, Selection } from "./host-records-options";
 import { outageLine } from "./host-records-outage-line";
-import { launcherReturn, launcherRollout } from "./host-records-launcher-rollout";
-import { keptVolume, longUnsaved } from "./host-records-kept-volume";
-import { oldLauncherSaves } from "./host-records-old-launcher";
 import { pastedCards } from "./host-records-pasted-cards";
 import {
   measureReceipts,
@@ -50,8 +49,15 @@ import {
   type ReceiptWorkload,
   readReceiptWorkload,
 } from "./host-records-receipt-workload";
+import { newWorkspace } from "./host-records-new-workspace";
 import type { Relay } from "./host-records-relay-wire";
 import { releasedPluginStop } from "./host-records-released-plugin-stop";
+import {
+  claudeCorrectedWords,
+  claudeLateWhileDispatchIsAway,
+  claudeOtherModeAfterTheUpgrade,
+  claudeRetryWithItsOwnKey,
+} from "./host-records-claude-later-copies";
 import { type RetrySession, retriedInTheOtherMode } from "./host-records-retry-in-the-other-mode";
 import { returnAndBack } from "./host-records-return";
 import { roleMessage } from "./host-records-role";
@@ -904,6 +910,20 @@ export class Scenarios {
       );
       return;
     }
+    const later = {
+      "corrected-words": claudeCorrectedWords,
+      "retry-with-its-own-key": claudeRetryWithItsOwnKey,
+      "late-while-dispatch-is-away": claudeLateWhileDispatchIsAway,
+      "other-mode-after-the-upgrade": claudeOtherModeAfterTheUpgrade,
+    }[schedule.name.replace(BY_BRIDGE, "")];
+    if (later !== undefined) {
+      await this.inOwnSessions(() => later(this, dir, !schedule.name.endsWith(BY_BRIDGE)));
+      return;
+    }
+    if (schedule.name === "new-workspace") {
+      await this.inOwnSessions(() => newWorkspace(this, dir));
+      return;
+    }
     if (schedule.name === "cut-off-turn") {
       await this.inOwnSessions(() => cutOffTurns(this, dir));
       return;
@@ -924,6 +944,10 @@ export class Scenarios {
           ? `${schedule.case}/${schedule.name} requires --base <40-hex commit> packed by host-records-stack.sh`
           : `${schedule.case}/${schedule.name} requires --base-image <image@sha256:digest>`
       );
+    }
+    if (schedule.name === "older-bridge") {
+      await this.inOwnSessions(() => olderBridge(this, dir));
+      return;
     }
     const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
     const cleared = local && schedule.name === "new-session";
@@ -1045,36 +1069,6 @@ export class Scenarios {
         case "new-session":
           if (host.placement === "pod") await this.follows(host, true);
           else await clearedSession(this, host);
-          break;
-        case "launcher-rollout":
-          await launcherRollout(this, host);
-          break;
-        case "launcher-return":
-          await launcherReturn(this, host);
-          break;
-        case "kept-volume":
-          await keptVolume(this, host, "ahead");
-          break;
-        case "kept-volume-rewritten":
-          await keptVolume(this, host, "rewritten");
-          break;
-        case "kept-volume-before-the-rewrite":
-          await keptVolume(this, host, "before-the-rewrite");
-          break;
-        case "kept-volume-unsaved-rewrite":
-          await keptVolume(this, host, "unsaved-rewrite");
-          break;
-        case "kept-volume-torn":
-          await keptVolume(this, host, "torn");
-          break;
-        case "kept-volume-torn-and-saved":
-          await keptVolume(this, host, "torn-and-saved");
-          break;
-        case "long-unsaved":
-          await longUnsaved(this, host);
-          break;
-        case "long-unsaved-slow":
-          await longUnsaved(this, host, 5 * 1024 * 1024);
           break;
         case "old-launcher-saves":
           await oldLauncherSaves(this, host);
