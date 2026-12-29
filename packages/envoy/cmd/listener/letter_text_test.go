@@ -74,6 +74,7 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 		at       time.Duration
 		taken    bool
 		again    bool
+		keepFor  time.Duration
 		reason   rolenotice.Reason
 		received bool
 	}{
@@ -89,6 +90,9 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 		{name: "its delivery mode cannot be read", holder: holder, payload: unreadable, cursor: unclaimed, at: time.Minute, reason: rolenotice.DeliveryMode},
 		{name: "its forward was not confirmed", cursor: claimed(""), at: past, reason: rolenotice.Expired, received: true},
 		{name: "its forward was not confirmed, and a session holds the role", holder: holder, cursor: claimed(""), at: past, reason: rolenotice.Expired, received: true},
+		{name: "no session holds the role after three hours, and the copy came from a former holder", cursor: unclaimed, at: 2*time.Hour + past, taken: true, keepFor: 3 * time.Hour, reason: rolenotice.Expired, received: true},
+		{name: "the holder does not take it in three hours", holder: holder, cursor: unclaimed, at: 2*time.Hour + past, keepFor: 3 * time.Hour, reason: rolenotice.Expired},
+		{name: "its forward was not confirmed in three hours", cursor: claimed(""), at: 2*time.Hour + past, keepFor: 3 * time.Hour, reason: rolenotice.Expired, received: true},
 		{name: "its key names another role's withdrawn forward", holder: holder, cursor: claimed("key_conflict"), at: time.Minute, reason: rolenotice.KeyConflict},
 		{name: "its key names another role's withdrawn forward, and a forward went out", holder: holder, cursor: claimed("key_conflict_unconfirmed"), at: time.Minute, reason: rolenotice.KeyConflict, received: true},
 		{name: "it is too large with its header", holder: holder, cursor: claimed("too_large"), at: time.Minute, reason: rolenotice.TooLarge},
@@ -102,7 +106,7 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 				item.DedupeKey = row.key(item.DedupeKey)
 			}
 			stored := bus.StoredMessage{Sequence: sequence, Time: time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC), MsgID: bus.KeptMsgID(item.DedupeKey, role),
-				Keep: bus.Keep{Origin: contracts.RoleTopicPrefix + role}}
+				Keep: bus.Keep{Origin: contracts.RoleTopicPrefix + role, For: row.keepFor}}
 			if row.taken {
 				stored.MsgID, stored.Keep.Origin = takenFrameMsgID(item.DedupeKey, role, taken), formSubject(t, "PRIV", former)
 				item.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, taken)
@@ -118,6 +122,9 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 			}
 			letter, msgID := keptRoleDeadLetter(role, stored, verdict.item, verdict.at, verdict.drop)
 			requireLetterText(t, letter, letterText{hides: []string{holder, former}, role: true, received: row.received, shorter: row.reason == rolenotice.TooLarge})
+			if row.keepFor != 0 && (!strings.Contains(letter.PayloadSummary, "its three hours ended") || !strings.Contains(letter.Payload, "he three hours ended")) {
+				t.Errorf("the letter of a message kept for three hours does not say that they ended:\n%s\n%s", letter.PayloadSummary, letter.Payload)
+			}
 			if want := "envoy.dead-letter.letter-text.7"; msgID != want || letter.DedupeKey != want || letter.EventID != id.Keyed(want) {
 				t.Errorf("the letter has message id %q, key %q and event id %q, want %q and its keyed id: a listener of another build sends the same letter", msgID, letter.DedupeKey, letter.EventID, want)
 			}

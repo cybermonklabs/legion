@@ -128,7 +128,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The kept walk ends it at once with the step that ends an expired copy, so a session sender gets a dead letter whose reason is `too_large`, Dispatch gets its expiry notice, and a copy with neither counts on `envoy_role_kept_expired_unaccounted_total`; where a holder may already have an earlier forward, the letter says so.
   The role lane, the relay's role copy, and the takeover and hand-over passes send the session the message names as its `source_session` one dead letter, unless the message is under a publisher's source (`endedOriginCopy`, `cmd/listener/origin_copy.go`).
   On the takeover and hand-over passes and on the relay the letter says that a session may have received the message.
-  On the role lane it says so for a repeat of a message whose earlier kept copy was handed over or had ended (`repeatTooLarge`).
+  On the role lane it says so only for a repeat that is too large to keep, of a message whose earlier kept copy was handed over or had ended (`errRepeatTooLarge`).
+  A repeat that is too large for a live holder gets no such sentence: the lane forwards it without a question to the stream, so the listener does not know of an earlier send.
   For a direct message it names the session that the sender addressed, read from the subject the message was first published on, and says that a session that replaced it may have the message too: a hand-over knows only the session it replaces, and not each session that a copy went to before.
   The relay's letter says so at a first delivery too: the delivery count starts at 1 again with each new consumer of the session, and at a restart that keeps the consumer and finds messages waiting for an acknowledgement, so it cannot show that the session received nothing.
   Its id is made of the message's event id and where the message was sent, so two listeners that end one message send one letter, and it quotes nothing of the message, since `source_session` is the publisher's own claim.
@@ -1968,11 +1969,13 @@ role points to `envoy_role_get`, which hides what its caller may not see and nam
 holder. Where a session may have received the message, the letter says so and asks the sender to say
 in a repeat that it may repeat an earlier one. That is where:
 
-- a forward was not confirmed, or the holder refused the message;
+- a forward was not confirmed;
+- the holder took the message and refused it (`recipient_refused`);
 - the copy was taken from the subject of a session that held the role before (`keptFrameMark`);
-- the copy was kept, or was too large to keep, for a repeat of a message whose earlier kept copy was
-  handed over or had ended (`keptAgainMark`, `repeatTooLarge`);
-- `endedOriginCopy` ends a message on a takeover or hand-over pass or on the relay.
+- the copy was kept for a repeat of a message whose earlier kept copy was handed over or had ended
+  (`keptAgainMark`).
+
+"A copy too large for its origin header", above, has the cases of `endedOriginCopy`.
 
 A receipt to a Legion daemon is no dead letter, and names the session that took the message.
 

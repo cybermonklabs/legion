@@ -100,8 +100,7 @@ func (e endedOriginCopy) sentTo() string {
 
 func (e endedOriginCopy) told() (addressed, received string) {
 	if e.role != "" {
-		var repeat repeatTooLarge
-		if e.path != originCopyLane || errors.As(e.refusal, &repeat) {
+		if e.path != originCopyLane || errors.Is(e.refusal, errRepeatTooLarge) {
 			received = rolenotice.FormerHolder
 		}
 		return e.sentTo(), received

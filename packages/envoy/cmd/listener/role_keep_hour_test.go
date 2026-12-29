@@ -48,7 +48,7 @@ const (
 	hourLettersStored   = `test_role_dead_letters{result="stored"}`
 	hourLettersRefused  = `test_role_dead_letters{result="refused"}`
 	hourUndecodable     = "test_role_kept_undecodable"
-	hourExpiryExplained = "Envoy found no session that holds the role after the hour ended."
+	hourExpiryExplained = "Envoy found no live session that holds the role after the hour ended."
 )
 
 type hourRig struct {
@@ -1300,7 +1300,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the sender's agent subject holds %d messages, want one dead letter: %+v", len(letters), letters)
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored, rig.now(), "does not take the delivery mode steer.")
-		for _, wrong := range []string{"found no session", "The hour ended before session", "its hour ended before"} {
+		for _, wrong := range []string{"found no live session", "The hour ended before", "its hour ended before"} {
 			if strings.Contains(letters[0].Payload, wrong) || strings.Contains(letters[0].PayloadSummary, wrong) {
 				t.Fatalf("the dead letter of a copy dropped for its delivery mode says %q:\n%s\n%s", wrong, letters[0].PayloadSummary, letters[0].Payload)
 			}
@@ -1346,7 +1346,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			t.Fatalf("the sender's agent subject holds %d messages, want one dead letter: %+v", len(letters), letters)
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored, rig.now(), "The message may have reached that session.")
-		for _, wrong := range []string{"found no session", "The hour ended before the session"} {
+		for _, wrong := range []string{"found no live session", "The hour ended before the session"} {
 			if strings.Contains(letters[0].Payload, wrong) || strings.Contains(letters[0].PayloadSummary, wrong) {
 				t.Fatalf("the dead letter of a copy whose forward was claimed says %q:\n%s\n%s", wrong, letters[0].PayloadSummary, letters[0].Payload)
 			}
@@ -1398,7 +1398,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		}
 		assertDeadLetterOf(t, letters[0], role, held, held.stored, rig.now(),
 			"does not take the delivery mode steer.", "The message may have reached that session.")
-		for _, wrong := range []string{"found no session", "The hour ended before", "its hour ended before"} {
+		for _, wrong := range []string{"found no live session", "The hour ended before", "its hour ended before"} {
 			if strings.Contains(letters[0].Payload, wrong) || strings.Contains(letters[0].PayloadSummary, wrong) {
 				t.Fatalf("the dead letter of a copy dropped inside its hour for its delivery mode says %q:\n%s\n%s", wrong, letters[0].PayloadSummary, letters[0].Payload)
 			}
@@ -1664,7 +1664,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 				t.Fatalf("line %d of the dead letter is %q, want %q", i+1, lines[i], want[i])
 			}
 		}
-		if want := "Envoy dropped your message to role " + role + ": Envoy found no session that holds the role after its hour ended."; letter.PayloadSummary != want {
+		if want := "Envoy dropped your message to role " + role + ": Envoy found no live session that holds the role after its hour ended."; letter.PayloadSummary != want {
 			t.Fatalf("the dead letter's summary is %q, want %q", letter.PayloadSummary, want)
 		}
 		return lines[2], letter

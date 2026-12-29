@@ -606,9 +606,7 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 
 const keptAgainMark = ":after:"
 
-type repeatTooLarge struct{ error }
-
-func (e repeatTooLarge) Unwrap() error { return e.error }
+var errRepeatTooLarge = errors.New("the stream already knew this message, and its copy was handed over or has ended")
 
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
 	item.HolderEpoch = nil
@@ -623,7 +621,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		}
 		switch {
 		case known && errors.Is(err, bus.ErrTooLarge):
-			err = repeatTooLarge{fmt.Errorf("the stream already knew this message, and its copy was handed over or has ended: %w", err)}
+			err = fmt.Errorf("%w: %w", errRepeatTooLarge, err)
 		case known:
 			err = fmt.Errorf("%w: %w", errStoredCopyUnread, err)
 		}
