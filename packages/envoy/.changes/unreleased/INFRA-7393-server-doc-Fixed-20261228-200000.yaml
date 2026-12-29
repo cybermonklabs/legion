@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
-  Most of the package comment of `cmd/dispatch`, which held text moved out of the server README, is
-  deleted, and so are the comments of `internal/dispatch/accesslog` that held such text.
+  The comments of `internal/dispatch/accesslog` that held text moved out of the server README are
+  deleted.
 time: 2026-12-28T20:00:00Z
 custom:
     Issue: INFRA-7393

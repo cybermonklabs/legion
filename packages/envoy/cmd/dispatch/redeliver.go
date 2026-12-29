@@ -131,11 +131,11 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		return 1
 	}
 	app, _, err := loadAppCredentials(env, dataDir)
-	if err != nil {
+	switch {
+	case err != nil:
 		fmt.Fprintf(out, "redeliver-webhooks: load app credentials: %v\n", err)
 		return 1
-	}
-	if app == nil || app.PEM == "" {
+	case app == nil || app.PEM == "":
 		fmt.Fprintln(out, "redeliver-webhooks: no GitHub App private key to sign with: set DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64")
 		return 1
 	}

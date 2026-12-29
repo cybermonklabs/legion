@@ -1,6 +1,143 @@
 // Command dispatch serves the Dispatch dashboard and API, signs people in through a Cognito
 // sign-in pool or with Google directly, and reads GitHub for the web app as the GitHub App.
 //
+// # Removed settings
+//
+// If a variable in removedSettings has a nonempty value, Dispatch refuses startup and names the
+// variable and its replacement.
+//
+// # Readiness, liveness and metrics
+//
+// `GET /healthz`, `GET /livez` and `GET /metrics` run before the application router. They do not
+// resolve the caller address or return `400 FORWARDED_FOR_INVALID`.
+//
+// GET /healthz is the readiness probe. It needs no credential.
+//
+// Postgres alone determines readiness. If it answers within store.HealthProbeTimeout, the response
+// is 200 and ok is true.
+//
+// The probe uses the dedicated health pool, not the shared pool.
+//
+// If Postgres does not answer within the probe deadline, the response is 503 with db and ok false.
+// Dispatch logs the reason.
+//
+// Use /livez for liveness. A liveness probe on /healthz would restart processes during a database
+// outage.
+//
+// No other field changes ok or the status. A deploy check that needs NATS, file storage or sign-in
+// must check nats, files or signin separately.
+//
+// nats reports whether the publisher is connected. With DISPATCH_NATS_DISABLED=1 it is null. An
+// outage reports false without changing readiness. The outbox waits for the bus.
+//
+// The NATS client pings at bus.silentCutPingInterval. It declares the connection lost when
+// the next tick would exceed bus.silentCutMaxPingsOut. A silent cut makes nats report false
+// in about two to three seconds at the defaults.
+//
+// If DISPATCH_FILE_STORE_BUCKET is set, files reports whether the bucket answers within files.HealthTimeout.
+// S3 uses HeadBucket. Cloud Storage reads the metadata of a reserved object and treats a
+// missing object as healthy. Otherwise files is null. A bucket outage affects file transfers but
+// does not make the server unready.
+//
+// signin and service_tokens report discovery of their respective issuers. Each is false before
+// discovery, and null if its issuer is not configured or the process does not run `api`.
+//
+// The process checks the database and file store in parallel. Each check has its own deadline:
+// store.HealthProbeTimeout or files.HealthTimeout. Both leave time for the three-second
+// Compose health check and auto-deployer probe, and the five-second default for an
+// Application Load Balancer with IP or instance targets.
+//
+// commit is the Legion commit stamped into the image with LEGION_COMMIT. It is null if the build
+// did not stamp a commit.
+//
+// fleet_commit is the commit of the latest server.started announcement that all live processes
+// serve one build. It is null before the first announcement or the process’s first read. Each
+// announcement's insert wakes every process's announcer, which reads it then.
+//
+// schema_version is the highest applied migration in schema_migrations. The same database probe
+// reads it. It is null when db is false.
+//
+// outbox_publisher is true while this process holds the publisher lease and its deadline has not
+// passed. It is false while on standby, after lease loss, when NATS is disabled, or where the
+// process does not run `worker`.
+//
+// One process publishes the outbox at a time. A healthy standby can report false without changing
+// readiness.
+//
+// GET /livez needs no credential.
+//
+// It returns 204 with no body and reads no dependency. It checks only whether the process answers.
+//
+// Use /livez for liveness or startup so an outage of Postgres, NATS or file storage does not
+// restart the process or add load on each probe.
+//
+// See the [Operating limits] reference for the health pool size, live window and other declared
+// operating limits.
+//
+// # GitHub read attempts in readiness
+//
+// github reports the latest attempt of each GitHub read that runs under a lease. It never changes
+// readiness. A GitHub outage does not stop Dispatch from serving its other work.
+//
+// Dispatch reads the App configuration from the DISPATCH_APP_* settings or app.json.
+// Without an App configuration, or where the process does not run `worker`, github is null.
+// Otherwise it lists webhook_redelivery, architecture_import, delivery_reconcile and ci_reconcile
+// in that order. Each entry has state, at and cause.
+//
+// state is succeeded for a recorded attempt that sent GitHub requests and noted no failure. It is
+// failed for a recorded failure, no_attempt if the record is empty, unknown before the first
+// successful read, and off if the process does not run the loop.
+//
+// All four loops are off without the App private key. Webhook redelivery and CI reconcile also
+// require NATS. CI reconcile is off when the CI lane serves the event-fed record.
+//
+// For succeeded or failed, at is the database time when the attempt finished recording, in RFC
+// 3339 UTC. Otherwise at is null.
+//
+// cause is the first failure. Dispatch replaces text that Postgres cannot store. It shortens the
+// text on a character boundary to fit CauseLimit. A shortened result ends with … (cut from <n>
+// bytes), where n is the byte count before truncation.
+//
+// cause is null except for a failed attempt. at and cause are null when their state does not
+// supply them.
+//
+// The health request reads a process-local copy of github_read_attempts, without database work or
+// waiting for GitHub. The copy loads at startup and refreshes after writes. A failed refresh keeps
+// the previous copy.
+//
+// A missing attempt table or failed refresh does not change db, ok or the HTTP status.
+//
+// During a rolling upgrade from a build that did not record attempts, an older process can run a
+// pass without updating its entry. Use at to tell when the entry was last recorded.
+//
+// A cause can include a GitHub request URL and identify a repository. The health endpoint does not
+// authenticate callers. Keep the HTTP port on a private network if that information is private.
+//
+// Delivery webhook intakes fetch pull requests, workflow runs and jobs but do not create a
+// separate attempt entry.
+//
+// Use delivery_reconcile to see whether an independent read of the same pull requests and runs
+// with the same App fails.
+//
+// One attempt covers one pass of the loop on the process that owns its lease. It covers one sweep,
+// one import of every enabled source or one delivery reconcile.
+//
+// The attempt starts in the background pass, not in the reusable read. The redeliver-webhooks
+// command, the architecture source Refresh action and dispatch architecture-sync do not record
+// attempts.
+//
+// When a pass finishes, it replaces the previous recorded attempt of that read.
+//
+// A pass interrupted by process shutdown records nothing. A pass that sends no GitHub request and
+// notes no failure also records nothing. Examples are a sweep before NATS connects or an import
+// without enabled sources.
+// This also includes delivery reconcile with no work in its head refresh or optional close step
+// and no settings. Any noted failure records failed. A sent request with no noted failure records succeeded.
+//
+// A separate context bounded by githubreads.recordTimeout writes the result.
+// A pass that meets its own deadline can still record its result.
+// A failed record write logs at ERROR and does not change the pass.
+//
 // # What counts as a GitHub read failure
 //
 // The GitHub client and the loop can each report a failure.
@@ -106,6 +243,286 @@
 //
 // A delivery workflow backfill does not fail its reconciliation pass. The GitHub client still
 // records its own request failures.
+//
+// # Prometheus metrics
+//
+// GET /metrics needs no credential.
+//
+// The endpoint returns the process’s metrics in Prometheus text format.
+//
+// envoy_dispatch_outbox_publish_failures_total{reason} counts one failure for each destination an
+// outbox attempt did not reach. denied is a connection publish permission refusal. refused is a
+// permanent NATS envelope or subject refusal. unanswered means NATS took a forward but the stream
+// did not acknowledge the copy. failed covers other failures.
+//
+// envoy_dispatch_outbox_role_forwards_held_total{holder_state} counts a role forward that waits
+// for its holder without sending. unresponsive means the holder is past the live window. undated
+// means the holder has no date. unresolved means the role claim or the holder’s session could not
+// be read.
+//
+// A role hold waits for a session. It does not count as a publish failure.
+//
+// A mention waits behind an earlier event of its owner that its recipient may take first, until
+// model.IntentMaxRetryAge at the latest. Each failed attempt to publish that earlier event logs
+// dispatch outbox: publish event at ERROR.
+//
+// envoy_dispatch_document_replacements_unguarded_total counts full-document replacements of
+// readable documents made without a version guard. Dispatch accepts them until every deployed
+// dispatch client sends a version token. Each logs kind=replacement, the artifact and document
+// at INFO, not the caller. Use the upload path and time to match the access log, which carries
+// the caller and User-Agent.
+//
+// envoy_dispatch_file_replacements_unguarded_total counts the same unguarded replacements of files
+// and pictures, including dashboard uploads. It logs the artifact and file at INFO without the
+// caller.
+//
+// envoy_dispatch_document_repairs_total separately counts full-document uploads that repair a
+// document outside the Proof schema. Such a document has no version token to supply. Each repair
+// logs kind=repair, the artifact and document at INFO, not the caller. Repairs do not increase
+// envoy_dispatch_document_replacements_unguarded_total.
+//
+// Both document counters start at zero when the process starts. A scrape window that includes a
+// restart therefore counts each process's first replacement and first repair.
+//
+// envoy_dispatch_auth_duration_seconds{credential} is a histogram of the time each request, and
+// each socket upgrade, spent deciding who it comes from: every resolution of its credential (a
+// broker-issued token's introspection and its DPoP proof's spend among them) and the limited-token
+// and scope gates, never its handler's work between them. It is observed once per request on the
+// API route table, on the /auth routes that resolve a caller (GET /auth/whoami, POST
+// /auth/logout), on the RUM forward (POST /api/v2/rum/forward) and on the GitHub proxy
+// (/api/github/rest/) as its access-log line is written, and once per socket upgrade as the
+// upgrade's resolution returns. It observes no socket's check of its caller each second, and no
+// request whose route resolves no caller and runs no access gate (/healthz, /livez, /readyz,
+// /metrics, /auth/start, /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET /api/v1)
+// (api/auth_series.go). credential is cookie, iap, header, personal_token, broker_token,
+// shared_token, service_token or none (a request that presented no credential its route reads),
+// and the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.
+//
+// envoy_dispatch_search_record_failures_total counts failed search record writes without changing
+// the search response. A warning names the record ID and source, not the search text, caller or
+// client.
+//
+// envoy_dispatch_priorities_request_duration_seconds{api, form, code} is a histogram of the
+// server's time for each priorities read, from the route taking the request to the end of its
+// answer's last write, or to its handler's return where it wrote nothing. api is v1 or v2, the
+// version whose route served the read. form is summary or full, the read the handler chose before
+// it read: summary for GET /api/v1/priorities?summary=true and for GET /api/v2/priorities with
+// limit=0 and no include=fault_issues, full for every other. code is the status class of the
+// answer: 4xx for a request its client closed, 5xx for a handler that panicked. A read that fails
+// is timed under the form it tried. A request whose handler noted no form, which is every other
+// route and a priorities read refused before it chose one, adds nothing. Its bounds are
+// metrics.LimitBuckets, from 5 ms to 60 s, with 300 ms among them.
+//
+// envoy_dispatch_caller_database_seconds_total{caller_kind} counts the requests' db_ms charged by
+// caller kind: person, session, token or address. It has no series for an individual caller.
+// Caller share of database time, below, says which caller a request's time is charged to and
+// describes the per-minute caller-share log.
+//
+// dispatch_db_pool_in_use_conns, dispatch_db_pool_open_conns and dispatch_db_pool_max_conns report
+// each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
+// A scrape opens no pool.
+//
+// envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
+// role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
+// logs "dispatch: a result write named its role" at INFO with the issue, the session and held.
+//
+// envoy_dispatch_csp_reports_total{directive, format} counts reports accepted by POST
+// /api/csp-reports. The directive is lowercased and restricted to CSP Level 3 names or other;
+// format is csp-report or reports+json. The labels are bounded even though anyone reaching the
+// route can submit reports.
+//
+// envoy_dispatch_csp_reports_refused_total{reason} counts requests whose reports were all refused.
+// reason is too_large, not_a_report, content_type or rate.
+//
+// envoy_dispatch_question_blocks_cache_entries and envoy_dispatch_question_blocks_cache_bytes,
+// with no label, are the process's cache of parsed question blocks: the document versions it holds
+// and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
+//
+// envoy_dispatch_broker_token_live_peak and envoy_dispatch_broker_token_cache_capacity, with no
+// label, are the broker token check's: the most distinct tokens whose introspection answers were
+// live at once since the process started, counted whether or not its answer cache had room for
+// them (ciphertoken.Verifier.LivePeak), and the answers that cache holds at most
+// (ciphertoken.CacheCapacity, 44,000). The capacity must stay at least twice the peak. A Dispatch
+// with no DISPATCH_AGENT_SECRETS_URL takes no broker token and writes no sample of either.
+//
+// Three series count the process's calls to GitHub. Every GitHub client counts on the process's
+// one githubrate.Counter. The process sets its recorder once when it creates the metrics registry,
+// before it builds any GitHub client or starts any loop that calls GitHub, so the series hold
+// every call from the process's start (api.RegisterGitHubCalls).
+//
+// envoy_dispatch_github_requests_total{installation, resource, caller, status_class} counts each
+// call. installation is the installation id of the token the call carried, app-<id> for a call an
+// App's JWT signs (the signing App's numeric id, or its client ID when the numeric id is unset),
+// or none. resource is the budget GitHub's X-RateLimit-Resource named (core, graphql, search or
+// any other), or none where the answer named none or there was no answer. caller is the caller
+// kind the rate reading's own counts use. status_class is 2xx, 3xx, 4xx, 5xx, or error for a call
+// that got no answer.
+//
+// envoy_dispatch_github_request_seconds{resource, caller} is the seconds from each call to its
+// answer's headers or its error, in buckets up to 20 s, githubapp.RequestTimeout, the client's own
+// bound on a call.
+//
+// envoy_dispatch_github_graphql_points_total{installation, caller} is the GraphQL points the calls
+// with an installation's token cost, as the reading's graphql_points_own counts them
+// (runRateReading in ratereading.go). It can include points another holder spent, since GitHub's
+// used count covers the whole installation.
+//
+// An answer of 304 Not Modified and a call to GET /rate_limit cost nothing and are in none of the
+// three series. No label holds a repository, a path or a token.
+//
+// The github_api_rate_limit_used, remaining, limit, reset_timestamp_seconds, utilization_ratio
+// and observed_timestamp_seconds gauges describe one upstream response: the highest used/limit
+// fraction seen for that exact reset. Each gauge name starts with github_api_rate_limit_.
+// latest_response_timestamp_seconds advances on a valid response even when the peak stays put.
+// The labels are installation (numeric), resource, source="response", and window_slot, and no
+// app: the budget is the installation's, whichever App's token paid it. Slots are
+// local to this process. Pair them with the reset value and the scrape target, never with a slot
+// from another process. Each reset stays for five minutes after it ends. window_overflow is 1
+// by installation, resource and source when a reset did not fit; the observed peak is then only
+// a lower bound. A 304 or GET /rate_limit does not update a slot. A GitHub idle reply (used zero)
+// cannot open a slot. An unrecognized installation, unknown resource, or incomplete set of rate
+// headers supplies no budget measurement.
+//
+// last_refusal_timestamp_seconds records only actual upstream refusals, by installation, app,
+// resource, source and class, independent of the window slots, and refusals_total counts them
+// under the same labels from the process's start, served at 0 for every class from a source's
+// first observed answer, so its first refusal counts in increase(). A refusal in a source's first
+// answer, or before the first scrape, still opens its series above 0, so a check that reads zero
+// refusals also reads the github_quota_refusal lines or last_refusal_timestamp_seconds, which no
+// refusal-free source holds. inspection_gaps_total counts, under the same labels but class, the
+// answers whose body the refusal rule needed and could not read whole. The installation label is
+// unknown for a credential the process cannot name, and is app-<id> for a call signed with the
+// App's JSON Web Token, which no installation's budget pays for and no window slot holds; app is
+// the App that minted the token or signed the call, where the process knows it; an unknown
+// resource is labelled unknown.
+// The class follows the refusal rule (githubrate.ReadAnswer). A 429 is a refusal. A 403 is one
+// unless its body's message is "Resource not accessible by integration" or "Must have admin
+// rights", whatever its headers say. A GraphQL HTTP 200 is one when its errors name a rate limit,
+// by type RATE_LIMITED or by a documented rate message. The class is primary for
+// X-RateLimit-Remaining 0, else secondary for any Retry-After, else the limit the body's
+// documented message names, else unclassified, which a reader counts as unknown. A successful
+// reply or an existing hold is not a refusal.
+// Each refusal also writes a github_quota_refusal record without request or response contents.
+// github_quota_inspection_gap records response identity and time when the body cannot be read
+// whole; the refusal is then classed by its headers alone. The first answer of each source in each
+// clock hour writes github_quota_seen, so a reader can tell an hour with no refusal from an hour
+// the process never saw the credential.
+// A new process has no refusal timestamp until it sees one, not a zero series.
+//
+// envoy_dispatch_github_rate_publications_total{result} counts each github_rate message the
+// process publishes (githubRatePass in githubrate_events.go): result stored (the notification
+// stream took it), duplicate (the stream held a message under its id already) or failed (no stream
+// confirmed a copy; the message's seq is then a gap a reader sees).
+//
+// envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
+// request a route's line is written for (accesslog.Observer): from the route taking the request to
+// the end of its reply's last write, or, for a response that streams (an upgrade's 101, an event
+// stream, an attachment), to its first byte. method is a method the router mounts, HEAD beside GET,
+// or other for any other; route is the mounted pattern the request's line names, or unmatched or
+// refused; code is the status class, 1xx to 5xx (a status of 600 or more is 5xx), where a request
+// its client closed (the line's 499) is 4xx and one whose handler panicked is 5xx. Those two read
+// the request as its handler left it, so they reach a reply, and a response that streams keeps the
+// class it was observed under at its first byte. The buckets are metrics.LimitBuckets: 26 bounds
+// from 0.005 s to 60 s, among them each response-time limit Dispatch is judged by (0.3, 0.5, 1, 2
+// and 2.5 s), so the count at or below a limit is exact. A series appears at its first request.
+// The probes, /metrics and the web app's pages and files write no request line, so they and a
+// scrape are not timed.
+//
+// The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can
+// read them.
+//
+// None of the deployment configurations in this repository scrapes Dispatch's /metrics endpoint.
+//
+// # Connection budget
+//
+// DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES (connection_budget.go) check a role
+// entry's connection ceiling before the process opens any connection. The budget is the most
+// connections that the processes of one role entry may hold together. The processes value is the
+// most of those processes that hold connections at one time: while a release rolls, the new
+// replicas, the surge pods and the old pods still in their grace period, and with the migrate step
+// the migrate process beside them.
+//
+// The server multiplies the processes by store.ConnectionsFor, the connection demand of this
+// process's roles (DISPATCH_ROLES) at its configured pool sizes: every pool those roles open plus
+// their listener and fixed connections, store.HNSWFreezeConnections and
+// store.HealthRetirementConnections among them (see the [Operating limits] reference for their
+// values). store.ConnectionsPerProcess is that demand for `all` at the default sizes. It refuses to
+// start when the product is above the budget, and names the budget, the processes, the connections
+// of one process, the product and how to fix it. It checks the configured worst case, not the
+// connections open now, because the worst case is what reaches the database's max_connections
+// while a release rolls.
+//
+// At or below the budget it starts and logs one INFO line, msg="dispatch: connection budget", with
+// budget, processes, connections_per_process and connections (the product). The two settings are
+// set together: either one alone, or a value that is not a positive integer, refuses startup and
+// names the setting. With neither set, nothing is checked and the server logs
+// msg="dispatch: no connection budget is set" once.
+//
+// Under envoy-infra's gcp:Dispatch, the component's connectionBudget input sets both settings for
+// each Deployment, counting the processes from that Deployment's replica count and update rule
+// (packages/envoy/infra/docs/gcp-dispatch-inputs.md, "Connection budget"). The dispatch_db_pool_*
+// series (Prometheus metrics, above) show the pools' use.
+//
+// # Default statement timeout
+//
+// Every session of the server's database role starts with a 30-second statement_timeout
+// (store.RoleStatementTimeout). Migration 20261224031500_role_statement_timeout sets this default
+// for the role the server runs as, in the database it runs in (alter role … in database … set). It
+// reaches every session of that role in that database, in every process, that starts after the
+// migration. A statement that runs or waits past it ends with SQLSTATE 57014 and fails its caller.
+//
+// The boot that applies the migration keeps serving on the connections it opened before, with no
+// bound, until pgx closes them at the end of their lifetime. To undo the default, run the .down.sql
+// beside the migration by hand, as the same role in the same database. A rollback of the image
+// alone leaves the setting. A copy of a database keeps none of its role settings, so storetest
+// gives each database it makes the same default, and each test that takes its store there runs
+// under it.
+//
+// The operator passes envoy-dispatch census --store and envoy-dispatch delivery-audit run their
+// read-only transactions with set local statement_timeout = 0. With a store present, the census
+// closes its graph-store snapshot before reading the decisions census in a separate snapshot.
+// dispatch-seed runs its bulk vacuum (analyze) with statement_timeout off, on a dedicated
+// connection that closes after it. The command's context still cancels the vacuum, and pooled
+// connections keep their own timeouts.
+//
+// # Migration statement timeouts
+//
+// A transactional migration runs under the runner's five-minute bound
+// (pgmigrate.MigrationStatementTimeout) unless it declares a bound of its own, on a line of its own
+// before its first statement. The first line below is the form and the second is an example:
+//
+//	-- pgmigrate:statement-timeout <Go duration>
+//	-- pgmigrate:statement-timeout 20m
+//
+// pgmigrate.Migration.StatementTimeout holds the declared bound. pgmigrate.Exec sets it
+// transaction-local, after the migration's first lock, for the migration's own statements only. It
+// restores the runner's five-minute bound before the runner's statements that follow, including its
+// insert of the version.
+//
+// The loader refuses the whole set, and names the file and the line, for any of these: a comment
+// that reads as a declaration but is not alone on its line with one Go duration; a duration that is
+// not a whole number of milliseconds from 1 ms to 2147483647 ms (500us would be 0, which turns the
+// bound off); a second declaration.
+// A migration can also set SET LOCAL statement_timeout in its SQL, where lint and review see it.
+//
+// A non-transactional migration's concurrent index drop uses the migration's declared bound, else
+// pgmigrate.IndexBuildStatementTimeout, twice pgmigrate.IndexBuildLockTimeout (ten minutes).
+// buildStatementTimeout in internal/pgmigrate/nontransactional.go selects this bound. It is set
+// session-local beside lock_timeout and restored on return. A drop that outlasts it fails with
+// SQLSTATE 57014, prefixed with the migration's file name. A concurrent index build, and the drop
+// of a build's leftover before it, run with statement_timeout and transaction_timeout at 0
+// (indexBuildSettings in internal/pgmigrate/lock.go): a bound that ends a build before it commits
+// leaves the index INVALID, so the role's default does not end it, and the loader and the runner
+// refuse a build migration that declares a bound, naming it, before anything of it runs.
+// lock_timeout still bounds each of the build's waits.
+//
+// Nothing stops a build or drop at the Deployment's 600-second progress deadline: the deploy's
+// apply reports a roll whose build or drop runs past it as failed, but a drop continues until its
+// statement_timeout, and a build until it ends. Where that is longer than what is left of the app
+// container's 30-minute startup probe (dispatchAppStartupPeriodSeconds ×
+// dispatchAppStartupFailures in infra/gcp/dispatch_kube.go), the probe may end the container
+// first. The backend then runs the statement on, since pgx closes the connection and sends no
+// cancel.
 //
 // # Statements with bounds of their own
 //

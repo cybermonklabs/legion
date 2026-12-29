@@ -818,14 +818,6 @@ the whole installation, so a rise can include points another server or program s
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
 
-The `github_api_rate_limit_*` series show the budgets of GitHub's installations as one process saw them:
-
-- A `window_slot` is local to its process, so never join two processes by a slot.
-- An absent refusal series is no zero, and a refusal before the first scrape opens `github_api_rate_limit_refusals_total` above 0.
-  A check for zero refusals must therefore also read `github_api_rate_limit_last_refusal_timestamp_seconds` or the `github_quota_refusal` log lines.
-- The first answer to a credential in each clock hour logs `github_quota_seen`.
-  Without that line the process did not use the credential in that hour, so the hour says nothing about refusals.
-
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
 each request and each socket upgrade spends resolving its credential and in the limited-token and
