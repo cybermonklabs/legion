@@ -291,23 +291,24 @@ func limitParagraph(text string) func(*crdt.Transaction) {
 	}
 }
 
+func commitWithNoPage(t *testing.T, service *Service, id, text string) {
+	t.Helper()
+	if err := service.srv.Apply(withOwnerVerified(context.Background()), id, func(_ *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		transact(limitParagraph(text))
+	}); err != nil {
+		t.Fatalf("commit to document %s: %v", id, err)
+	}
+}
+
 func TestTheLimitClosesNoDocumentInUse(t *testing.T) {
 	t.Parallel()
-	commitWithNoPage := func(t *testing.T, service *Service, id string) {
-		t.Helper()
-		if err := service.srv.Apply(withOwnerVerified(context.Background()), id, func(_ *crdt.Doc, transact func(func(*crdt.Transaction))) {
-			transact(limitParagraph("Held."))
-		}); err != nil {
-			t.Fatalf("commit to document %s: %v", id, err)
-		}
-	}
 	for _, use := range []struct {
 		name string
 		// hold starts a use of the document and answers what ends it.
 		hold func(t *testing.T, service *Service, id string) (release func())
 	}{
 		{"a save of it is due", func(t *testing.T, service *Service, id string) func() {
-			commitWithNoPage(t, service, id)
+			commitWithNoPage(t, service, id, "Held.")
 			waitForLandedAppends(t, service, id)
 			return func() {}
 		}},
@@ -323,7 +324,7 @@ func TestTheLimitClosesNoDocumentInUse(t *testing.T) {
 					<-resume
 				}
 			}
-			commitWithNoPage(t, service, id)
+			commitWithNoPage(t, service, id, "Held.")
 			testwait.Receive(t, "the document's save to start", saving)
 			return func() { close(resume) }
 		}},
@@ -331,7 +332,7 @@ func TestTheLimitClosesNoDocumentInUse(t *testing.T) {
 			if err := service.HoldRoomPersistenceUntilFlush(id, time.Hour); err != nil {
 				t.Fatal(err)
 			}
-			commitWithNoPage(t, service, id)
+			commitWithNoPage(t, service, id, "Held.")
 			if !service.hasDurableAppend(id) {
 				t.Fatal("the commit is stored already, so unstored text is not what is tested")
 			}
@@ -509,7 +510,13 @@ func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 	runRoomSync(t, newRoomSync(there))
 	id := createDocuments(t, database, 1)[0]
 	admitSocket(t, hereServer.URL, id, "a page of the first process")
-	opened := chargeOf(here, id)
+	live, opened := here.srv.GetDoc(id), chargeOf(here, id)
+	requireSameDocument := func(when string) {
+		t.Helper()
+		if here.srv.GetDoc(id) != live {
+			t.Fatalf("%s: the first process closed the document, so its charge did not fall by the fold; want it open throughout", when)
+		}
+	}
 
 	writer := connectBrowser(t, thereServer.URL, id, "bob")
 	const typed = 400
@@ -534,6 +541,7 @@ func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 		charge := chargeOf(here, id)
 		return charge, charge < raised
 	})
+	requireSameDocument("after the fold")
 	if charge := chargeOf(here, id); charge < roomCharge(folded) {
 		t.Errorf("the first process charges %d after the fold, below the %d of the folded rows", charge, roomCharge(folded))
 	}
@@ -559,9 +567,7 @@ func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 		charge := chargeOf(here, id)
 		return charge, charge < raised
 	})
-	if here.srv.GetDoc(id) == nil {
-		t.Error("the document closed in the first process, want it open throughout")
-	}
+	requireSameDocument("after the fold it did not hear")
 }
 
 func TestUpdatesThatWaitForAMissingEditAreChargedOnce(t *testing.T) {

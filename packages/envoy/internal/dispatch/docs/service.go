@@ -700,6 +700,7 @@ func New(deps Deps) *Service {
 	service.srv = newRoomServer(srv)
 	service.srv.beforeClose = service.removeLocalAwareness
 	service.srv.afterClose = func(room string) { service.hooks.countRoomClose(room) }
+	service.srv.afterUse = service.closeOverLimit
 	if err := srv.AttachRelay(service.awarenessRelay); err != nil {
 		panic(fmt.Sprintf("dispatch: attach the document awareness relay: %v", err))
 	}
@@ -1718,6 +1719,16 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	}
 	if s.stopping.Load() {
 		report.Skipped = "service stopping"
+		return report
+	}
+	// Nothing else counts an identity repair that no row holds yet as a use of its document.
+	held := s.holdForAdmission(artifactID)
+	defer func() {
+		s.releaseAdmission(artifactID, held)
+		s.closeOverLimit()
+	}()
+	if err := s.awaitRoomRetirement(ctx, artifactID); err != nil {
+		report.Err = fmt.Errorf("wait for the document to close: %w", err)
 		return report
 	}
 

@@ -303,6 +303,7 @@ func (s *Service) finishUpdateClass(room string, state *roomState, class *queued
 	}
 	s.countsFellLocked(room, state)
 	s.unlockState(room, state)
+	s.closeOverLimit()
 }
 
 func (s *Service) hasPendingUpdates(room string) bool {
@@ -491,6 +492,8 @@ type roomSlot struct {
 type residentLoad struct {
 	bytes  int64
 	charge int64
+	// uncapped is what charge would be if the limit did not cap it.
+	uncapped int64
 	// taken only rises, so a charge read anew can add what the document took during the read.
 	taken int64
 	ended bool
@@ -502,6 +505,27 @@ func (slots *roomSlots) chargeLocked(held *int64, charge int64) {
 	charge = min(charge, slots.limit)
 	slots.charged += charge - *held
 	*held = charge
+}
+
+func (slots *roomSlots) chargeLoadLocked(load *residentLoad, charge int64) {
+	load.uncapped = charge
+	slots.chargeLocked(&load.charge, charge)
+}
+
+// overLocked also answers true for one document larger than the limit, which the sum cannot show:
+// its charge is capped at the limit.
+func (slots *roomSlots) overLocked() bool {
+	if slots.charged != slots.limit {
+		return slots.charged > slots.limit
+	}
+	for _, slot := range slots.rooms {
+		for _, load := range slot.loads {
+			if load.uncapped > slots.limit {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Service) countLoadedBytes(load *residentLoad, n int64) {
@@ -526,7 +550,7 @@ func (s *Service) countTakenBytes(load *residentLoad, n int64) {
 	load.bytes += n
 	s.residentBytes.Add(n)
 	load.taken += n * roomHeapPerStoredByte
-	s.roomSlots.chargeLocked(&load.charge, load.charge+n*roomHeapPerStoredByte)
+	s.roomSlots.chargeLoadLocked(load, load.uncapped+n*roomHeapPerStoredByte)
 	s.closeOverLimitLocked()
 }
 
@@ -578,7 +602,7 @@ func (s *Service) roomLoaded(room string, stored int64) *residentLoad {
 	load := &residentLoad{}
 	slot := s.roomSlots.rooms[room]
 	s.roomSlots.chargeLocked(&slot.reserved, 0)
-	s.roomSlots.chargeLocked(&load.charge, roomCharge(stored))
+	s.roomSlots.chargeLoadLocked(load, roomCharge(stored))
 	slot.loads = append(slot.loads, load)
 	s.roomSlots.setLocked(room, slot)
 	s.residentRooms.Add(1)

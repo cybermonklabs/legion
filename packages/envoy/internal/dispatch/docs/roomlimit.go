@@ -83,11 +83,19 @@ func (s *Service) awaitRoomRetirement(ctx context.Context, room string) error {
 	return s.awaitRetirement(ctx, room, retiring)
 }
 
-// closeOverLimitLocked starts closing unused documents when what was just counted, which nothing
-// refuses, took the sum past the limit. The caller holds roomSlots.mu.
+// closeOverLimit follows the end of a use of a document. The check made when the document passed
+// the limit found it in use and left it open.
+func (s *Service) closeOverLimit() {
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	s.closeOverLimitLocked()
+}
+
+// closeOverLimitLocked starts closing unused documents while the open ones are past the limit.
+// Nothing refuses an edit, a write or a save that takes them there. The caller holds roomSlots.mu.
 func (s *Service) closeOverLimitLocked() {
 	slots := &s.roomSlots
-	if slots.charged <= slots.limit || slots.closing || !s.admit(&s.evictions) {
+	if !slots.overLocked() || slots.closing || !s.admit(&s.evictions) {
 		return
 	}
 	slots.closing = true
@@ -106,7 +114,7 @@ func (s *Service) closeOverLimitLocked() {
 func (s *Service) overRoomLimit() bool {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
-	return s.roomSlots.charged > s.roomSlots.limit
+	return s.roomSlots.overLocked()
 }
 
 // closeUnusedRoom closes one open document that nothing uses, and answers whether it did. The
@@ -211,7 +219,7 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 	if load.ended {
 		return
 	}
-	s.roomSlots.chargeLocked(&load.charge, min(load.charge, charge+load.taken-taken))
+	s.roomSlots.chargeLoadLocked(load, min(load.uncapped, charge+load.taken-taken))
 }
 
 // takenByRoom reads, at one moment, what load was charged for updates and how many of their bytes
