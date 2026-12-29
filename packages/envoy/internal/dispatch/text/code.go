@@ -21,7 +21,8 @@ type container struct {
 	nest     int
 	quotes   int
 	last     childKind
-	content  int
+	id       int
+	list     int
 }
 
 type childKind uint8
@@ -59,7 +60,7 @@ func codeRanges(body string) []CodeRange {
 }
 
 func readCodeRanges(text string, tail LinkTail) []CodeRange {
-	blocks, breaks, quoted, _ := codeBlocks(text)
+	blocks, breaks, quoted := codeBlocks(text)
 	html := newHTMLReader(text, quoted)
 	if len(blocks) == 0 {
 		return appendCodeSpans(nil, &html, 0, len(text), breaks, tail)
@@ -78,7 +79,7 @@ func readCodeRanges(text string, tail LinkTail) []CodeRange {
 
 func CodeBlockLines(body string) (code, opens []bool) {
 	unmarked, _ := WithoutLeadingMark(body)
-	blocks, _, _, _ := codeBlocks(unmarked)
+	blocks, _, _ := codeBlocks(unmarked)
 	blocks = slices.DeleteFunc(blocks, func(block CodeRange) bool { return !block.Block })
 	lines := strings.Count(unmarked, "\n") + 1
 	code, opens = make([]bool, 0, lines), make([]bool, 0, lines)
@@ -93,32 +94,6 @@ func CodeBlockLines(body string) (code, opens []bool) {
 		}
 		start += end + 1
 	}
-}
-
-// Fence is one fenced code block, the lines text[Start:End]. Info is what its opening line says after the marker. Body is the lines
-// between its fences, each with the markers of the containers that hold the block. Open tells a block that no fence closes: it ends
-// where its container does, or the text. Where the opening line also opens a container that goes on after the block, such as a list
-// item, that container's content starts at Marker on that line and goes on at Next. Else both are 0.
-type Fence struct {
-	Start, End   int
-	Marker, Next int
-	Info, Body   string
-	Open         bool
-}
-
-// Fences reports the fenced code blocks of text in their order.
-func Fences(text string) []Fence {
-	unmarked, mark := WithoutLeadingMark(text)
-	_, _, _, fences := codeBlocks(unmarked)
-	for index := range fences {
-		fences[index].Start += mark
-		fences[index].End += mark
-		if fences[index].Marker > 0 {
-			fences[index].Marker += mark
-			fences[index].Next += mark
-		}
-	}
-	return fences
 }
 
 const ByteOrderMark = "\ufeff"
@@ -168,6 +143,7 @@ func InCode(ranges []CodeRange, offset int) bool {
 
 type blockReader struct {
 	stack          []container
+	containers     int
 	last           childKind
 	paragraph      bool
 	table          ParagraphTable
@@ -180,15 +156,18 @@ type blockReader struct {
 	}
 }
 
-func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedLine, fences []Fence) {
+func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedLine) {
+	from, unclosed := frontMatterEnd(body)
+	return readBlocks(body, from, unclosed, nil)
+}
+
+func readBlocks(body string, from int, unclosed bool, trace *blockTrace) (blocks []CodeRange, breaks []int, quoted []quotedLine) {
 	var reader blockReader
 	leaf := noLeaf
 	start, last := 0, 0
 	var fenceChar byte
-	fenceWidth, content := 0, 0
-	info, ended := "", false
+	fenceWidth := 0
 	var html HTMLBlockKind
-	from, unclosed := frontMatterEnd(body)
 	if from > 0 {
 		breaks = append(breaks, from)
 	}
@@ -197,26 +176,28 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 		end, next := lineBounds(body, at)
 		reader.before, reader.row = reader.row, readRow(body, at, end)
 		line := lineCursor{body: body, end: end, at: at}
-		matched, sameList := reader.match(&line)
+		matched, sameList := reader.match(&line, trace)
 		open := matched == len(reader.stack)
 		width, indent, column := line.indent()
 
 		switch leaf {
 		case fencedLeaf:
 			if open {
-				if width <= 3 && closesFence(body, indent, end, fenceChar, fenceWidth) {
+				closes := width <= 3 && closesFence(body, indent, end, fenceChar, fenceWidth)
+				trace.fenced(at, line.at, next, body[line.at:next], closes)
+				if closes {
 					blocks = append(blocks, CodeRange{Start: start, End: next, Block: true})
-					fences = append(fences, Fence{Start: start, End: next, Info: info, Body: body[content:at]})
-					leaf, ended = noLeaf, true
+					leaf = noLeaf
 				}
 				at = next
 				continue
 			}
+			trace.endFence()
 			blocks = append(blocks, CodeRange{Start: start, End: at, Block: true})
-			fences = append(fences, Fence{Start: start, End: at, Info: info, Body: body[content:at], Open: true})
-			leaf, ended = noLeaf, true
+			leaf = noLeaf
 		case htmlLeaf:
 			if open {
+				trace.keep(at, line.at, next, &reader, leaf)
 				if ClosesHTMLBlock(html, body[line.at:end]) {
 					blocks = append(blocks, CodeRange{Start: start, End: next})
 					leaf = noLeaf
@@ -229,11 +210,13 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 		case indentedLeaf:
 			if open {
 				if indent >= end {
+					trace.keep(at, line.at, next, &reader, leaf)
 					reader.code.since = max(reader.code.since, reader.row)
 					at = next
 					continue
 				}
 				if width >= 4 {
+					trace.keep(at, line.at, next, &reader, leaf)
 					reader.code.since = blankRow
 					last, at = next, next
 					continue
@@ -243,15 +226,10 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 			leaf = noLeaf
 		}
 
-		if ended && indent < end {
-			ended = false
-			if fence := &fences[len(fences)-1]; matched > 0 && reader.stack[matched-1].content > fence.Start {
-				fence.Marker, fence.Next = reader.stack[matched-1].content, indent
-				if width > 3 {
-					fence.Next = line.at
-				}
-			}
-		}
+		trace.begin(tracedLine{
+			start: at, next: next, words: indent, marks: line.at, width: width,
+			interrupts: open && reader.paragraph && !sameList, first: matched > 0 && reader.stack[matched-1].empty,
+		})
 
 		depth := matched
 		around := 0
@@ -262,9 +240,6 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 		thematic := false
 		alone := false
 		for indent < end && width <= 3 {
-			if depth > matched {
-				reader.stack[depth-1].content = indent
-			}
 			if continues && open && depth == matched && isSetextUnderline(body, indent, end) {
 				heading, ends := reader.table.Underlined(body[indent:end])
 				if heading {
@@ -284,6 +259,7 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 				reader.open(depth, quoteChild, container{quote: true, nest: around})
 				depth++
 				line.takeQuoteMarker(indent, column)
+				trace.open(&reader, indent+1, line.at, 0)
 				continues = false
 				width, indent, column = line.indent()
 				continue
@@ -306,6 +282,7 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 				line.moveTo(past)
 				continues = false
 				width, indent, column = line.indent()
+				trace.open(&reader, past, indent, 0)
 				continue
 			}
 			if _, _, ok := ParseDirectiveOpen(body[indent:end], nil); ok {
@@ -315,6 +292,7 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 				alone = true
 				reader.open(depth, otherChild, container{colons: ColonRun(body[indent:end]), offset: width, nest: around + 1})
 				depth++
+				trace.open(&reader, end, end, 0)
 				line.moveTo(end)
 				width, indent, _ = line.indent()
 				break
@@ -324,9 +302,9 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 			if !ok || held || !sibling && !marker.interrupts && reader.refusesList(matched, depth, open) {
 				break
 			}
-			nest := around + 2
+			nest, list := around+2, 0
 			if sibling {
-				nest = reader.stack[depth].nest
+				nest, list = reader.stack[depth].nest, reader.stack[depth].list
 			} else if nest > maxBlockNesting {
 				break
 			}
@@ -338,13 +316,14 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 				spacing = 1
 			}
 			reader.open(depth, listChild, container{
-				offset: line.column - outer + spacing, listType: body[marker.end-1], empty: marker.empty, nest: nest,
+				offset: line.column - outer + spacing, listType: body[marker.end-1], empty: marker.empty, nest: nest, list: list,
 			})
 			reader.emptyThenBlank = false
 			depth++
 			if !marker.empty {
 				line.skip(spacing)
 			}
+			trace.open(&reader, marker.end, line.at, spacing-1)
 			continues = false
 			width, indent, column = line.indent()
 		}
@@ -365,7 +344,7 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 			switch {
 			case ok:
 				leaf, start, fenceChar, fenceWidth = fencedLeaf, at, char, run
-				info, content = strings.Trim(body[indent+run:end], " \t"), next
+				trace.fence(strings.Trim(body[indent+run:end], " \t"))
 			case isATXHeading(body, indent, end):
 				ends, heading = true, true
 			case html != NoHTMLBlock:
@@ -414,6 +393,7 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 			reader.table.Read(row, !lazy, open)
 		}
 		reader.paragraph = prose
+		trace.finish(prose, &reader, leaf)
 		at = next
 	}
 
@@ -421,12 +401,12 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 	case htmlLeaf:
 		blocks = append(blocks, CodeRange{Start: start, End: len(body)})
 	case fencedLeaf:
+		trace.endFence()
 		blocks = append(blocks, CodeRange{Start: start, End: len(body), Block: true})
-		fences = append(fences, Fence{Start: start, End: len(body), Info: info, Body: body[content:], Open: true})
 	case indentedLeaf:
 		blocks = append(blocks, CodeRange{Start: start, End: last, Block: true})
 	}
-	return blocks, breaks, quoted, fences
+	return blocks, breaks, quoted
 }
 
 // FrontMatterEnd is where the text after body's front matter starts, and 0 for a body that opens with
@@ -484,11 +464,22 @@ func (r *blockReader) hold(depth int, child childKind) {
 func (r *blockReader) open(depth int, child childKind, opened container) {
 	r.stack = r.stack[:depth]
 	r.hold(depth, child)
-	opened.quotes = r.quotesWithin(depth)
+	r.containers++
+	opened.id, opened.quotes = r.containers, r.quotesWithin(depth)
+	if opened.list == 0 {
+		opened.list = opened.id
+	}
 	if opened.quote {
 		opened.quotes++
 	}
 	r.stack = append(r.stack, opened)
+}
+
+func (r *blockReader) innermost() int {
+	if len(r.stack) == 0 {
+		return 0
+	}
+	return r.stack[len(r.stack)-1].id
 }
 
 func (r *blockReader) quotesWithin(depth int) int {
@@ -511,7 +502,7 @@ func (r *blockReader) refusesList(matched, depth int, open bool) bool {
 	return r.code.since == blankRow || depth == matched && r.code.since == quoteRow
 }
 
-func (r *blockReader) match(line *lineCursor) (matched int, sameList bool) {
+func (r *blockReader) match(line *lineCursor, trace *blockTrace) (matched int, sameList bool) {
 	for matched < len(r.stack) {
 		open := &r.stack[matched]
 		width, at, column := line.indent()
@@ -565,6 +556,7 @@ func (r *blockReader) match(line *lineCursor) (matched int, sameList bool) {
 				return matched, true
 			}
 			line.skip(min(width, open.offset))
+			trace.indented(open.id, line.at)
 		}
 		matched++
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -54,7 +54,7 @@ func goingKeepLinkWords(ctx context.Context, q queryer, run string, caller model
 }
 
 func goingStoredAnswer(text string, results *goingRunResults, items *goingAnswerItems) (string, error) {
-	dropped := chips.DropCodeBlocks(text, results.drawnFence)
+	dropped := dispatchtext.DropFences(text, results.drawnFence)
 	if results.err != nil {
 		return "", results.err
 	}
@@ -131,14 +131,12 @@ func (r *goingRunResults) loadBlocks() bool {
 
 const goingDrawFence = "draw"
 
-var quoteMarks = regexp.MustCompile(`(?m)^(?:[ \t]*>)+`)
-
 func (r *goingRunResults) drawnFence(info, body string) bool {
 	if words := strings.Fields(info); len(words) > 0 && strings.EqualFold(words[0], goingDrawFence) {
 		return true
 	}
 	var written any
-	if json.Unmarshal([]byte(quoteMarks.ReplaceAllString(body, "")), &written) != nil || !r.loadBlocks() {
+	if json.Unmarshal([]byte(body), &written) != nil || !r.loadBlocks() {
 		return false
 	}
 	return slices.ContainsFunc(r.blocks, func(block any) bool { return reflect.DeepEqual(block, written) })

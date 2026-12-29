@@ -1,9 +1,9 @@
 kind: Fixed
 body: |-
-  A finished answer of an agent run keeps the text after a `draw` block that a list item or a quote leaves open. Dispatch takes
-  each `draw` block out of the answer that it stores. It read one with no closing fence to the end of the answer, and the sentences
-  after the list went with it. It now ends the block where the page's own parser does, at the end of the list item. A `draw` block
-  that opens on the line of a list marker, or inside a quote, goes out of the answer too.
+  Stored agent answers remove drawn code blocks in one reading of the original text. Text after an open block in a list or quote
+  stays outside code, and nondrawn fences and indented commands keep their meaning. Nested list and quote markers, byte order marks,
+  and leading thematic breaks are preserved. Quote markers are removed from JSON bodies only when they belong to the block's
+  containers, so literal greater-than text cannot make an undrawn block match.
 time: 2026-12-29T00:10:00Z
 custom:
   Issue: INFRA-7366

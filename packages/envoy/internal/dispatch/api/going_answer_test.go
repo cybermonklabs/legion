@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -546,10 +547,60 @@ func TestAStoredAnswerLeavesOutTheJSONOfABlockTheRunDrew(t *testing.T) {
 		{"on lines of its own", "Open work:\n\n```json\n{\"kind\": \"chart\",\n \"title\": \"By status\"}\n```\n\nAsk Ana first.", "Open work:\n\n\nAsk Ana first."},
 		{"in a quote", "Open work:\n\n> ```json\n> {\"kind\": \"chart\",\n>  \"title\": \"By status\"}\n> ```\n\nAsk Ana first.", "Open work:\n\n\nAsk Ana first."},
 		{"other JSON", "Send:\n\n> ```json\n> {\"kind\": \"table\"}\n> ```\n", "Send:\n\n> ```json\n> {\"kind\": \"table\"}\n> ```\n"},
+		{"an unquoted greater-than is not a container", "Send:\n\n```json\n> {\"kind\":\"chart\",\"title\":\"By status\"}\n```\n\nAsk Ana first.", "Send:\n\n```json\n> {\"kind\":\"chart\",\"title\":\"By status\"}\n```\n\nAsk Ana first."},
+		{"a greater-than inside a quoted body is not a second container", "Send:\n\n> ```json\n> > {\"kind\":\"chart\",\"title\":\"By status\"}\n> ```\n\nAsk Ana first.", "Send:\n\n> ```json\n> > {\"kind\":\"chart\",\"title\":\"By status\"}\n> ```\n\nAsk Ana first."},
+		{"invalid JSON", "Send:\n\n```json\n{\"kind\":\"chart\",\n```\n\nAsk Ana first.", "Send:\n\n```json\n{\"kind\":\"chart\",\n```\n\nAsk Ana first."},
 	} {
 		got, err := goingStoredAnswer(c.answer, &goingRunResults{drawn: true, blocks: []any{block}}, &goingAnswerItems{})
 		if err != nil || got != c.want {
 			t.Errorf("%s: goingStoredAnswer(%q) = %q, %v, want %q", c.name, c.answer, got, err, c.want)
 		}
+	}
+	for _, c := range []struct {
+		name, answer string
+		code         string
+		notDrawn     bool
+		rules        int
+	}{
+		{"nested list and quote markers", "> 10. > ```json\n>     > {\"kind\":\"chart\",\"title\":\"By status\"}\n>     > ```\n>     > Ask Ana first.", "", false, 0},
+		{"an open JSON fence ends with its quote", "> ```json\n> {\"kind\":\"chart\",\"title\":\"By status\"}\nAsk Ana first.", "", false, 0},
+		{"an open JSON fence ends with its list", "10. ```json\n    {\"kind\":\"chart\",\"title\":\"By status\"}\nAsk Ana first.", "", false, 0},
+		{"a byte order mark before a removed list head", "\ufeff- > ```json\n  > {\"kind\":\"chart\",\"title\":\"By status\"}\n  > ```\n  > Ask Ana first.", "", false, 0},
+		{"JSON between thematic breaks", "---\n\n```json\n{\"kind\":\"chart\",\"title\":\"By status\"}\n```\n\n---\n\nAsk Ana first.", "", false, 2},
+		{"a command remains after a removed list head", "-   ```json\n    {\"kind\":\"chart\",\"title\":\"By status\"}\n    ```\n\n        make test\n\n    Ask Ana first.", "make test", false, 0},
+		{"an unrelated SQL fence remains", "```json\n{\"kind\":\"chart\",\"title\":\"By status\"}\n```\n~~~sql\nselect 1;\n~~~\nAsk Ana first.", "select 1;", false, 0},
+		{"valid JSON that was not drawn remains", "```json\n{\"kind\":\"chart\",\"title\":\"By status\"}\n```\nAsk Ana first.", "{\"kind\":\"chart\",\"title\":\"By status\"}", true, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			blocks := []any{block}
+			if c.notDrawn {
+				blocks = nil
+			}
+			got, err := goingStoredAnswer(c.answer, &goingRunResults{read: true, drawn: true, blocks: blocks}, &goingAnswerItems{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(got, "\"kind\":\"chart\"") != c.notDrawn {
+				t.Errorf("drawn JSON kept: %t, want %t, in %q", strings.Contains(got, "\"kind\":\"chart\""), c.notDrawn, got)
+			}
+			ranges := dispatchtext.CodeRanges(got)
+			if at := strings.Index(got, "Ask Ana first."); at < 0 || dispatchtext.InCode(ranges, at) {
+				t.Errorf("later prose was lost or became code: %q", got)
+			}
+			if c.code != "" {
+				if at := strings.Index(got, c.code); at < 0 || !dispatchtext.InCode(ranges, at) {
+					t.Errorf("nondrawn code %q was lost or became prose: %q", c.code, got)
+				}
+			}
+			if c.notDrawn && got != c.answer {
+				t.Errorf("changed an answer with no drawn block: got %q, want %q", got, c.answer)
+			}
+			if strings.HasPrefix(c.answer, dispatchtext.ByteOrderMark) && !strings.HasPrefix(got, dispatchtext.ByteOrderMark) {
+				t.Errorf("lost the byte order mark: %q", got)
+			}
+			if c.rules > 0 && (strings.Count(got, "---") != c.rules || dispatchtext.FrontMatterEnd(got) != 0) {
+				t.Errorf("want %d thematic breaks and no front matter: %q", c.rules, got)
+			}
+		})
 	}
 }

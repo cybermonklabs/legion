@@ -22,28 +22,19 @@ func TestCodeBlockLinesReadsTheFenceCases(t *testing.T) {
 	}
 }
 
-func TestFencesReadsTheFenceCases(t *testing.T) {
+func TestDropFencesReadsTheFenceCases(t *testing.T) {
 	t.Parallel()
 	for _, c := range fencecases.Read(t, "testdata/cases/fences.json") {
-		start := 0
-		for _, line := range c.Lines[:c.Line] {
-			start += len(line) + 1
+		got := DropFences(c.Text, func(string, string) bool { return false })
+		if got != c.Text {
+			t.Errorf("%s: DropFences changed a rejected fence case: got %q, want %q", c.Name, got, c.Text)
 		}
-		reads := ""
-		for _, fence := range Fences(c.Text) {
-			body := fence.Start + strings.Index(c.Text[fence.Start:fence.End], "\n") + 1
-			switch end := start + len(c.Lines[c.Line]); {
-			case end < fence.Start || start >= fence.End:
-			case start < body:
-				reads = "opens"
-			case start < body+len(fence.Body):
-				reads = "code"
-			case !fence.Open:
-				reads = "closes"
+		if c.Fenced {
+			got = DropFences(c.Text, func(string, string) bool { return true })
+			line := c.Lines[c.Line]
+			if strings.Count(got, line) >= strings.Count(c.Text, line) {
+				t.Errorf("%s: DropFences kept fenced line %d (%q): %q", c.Name, c.Line, line, got)
 			}
-		}
-		if c.Fenced != (reads != "") || c.Fenced && reads != c.Reads {
-			t.Errorf("%s: Fences(%q) reads line %d (%q) as %q, want %q, fenced %t", c.Name, c.Text, c.Line, c.Lines[c.Line], reads, c.Reads, c.Fenced)
 		}
 	}
 }
