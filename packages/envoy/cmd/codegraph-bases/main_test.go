@@ -16,7 +16,7 @@ func TestTestCommandsRefuseProductionBeforeOperating(t *testing.T) {
 	commands := [][]string{
 		{"guard", "--test"},
 		{"publish", "--test", "--list", "source-list.json"},
-		{"publish", "--test", "--engine-store", "/example", "--generation", generation},
+		{"publish", "--test", "--engine-store", "/example", "--generation", generation, "--engine-row", "engine-row.json"},
 		{"publish", "--test", "--withdraw", generation},
 		{"fetch", "--test", "--repo", "github.com/example/widget", "--engine", strings.Repeat("a", 64), "--generation", generation, "--store", t.TempDir()},
 	}
@@ -60,6 +60,33 @@ func TestTestCommandsRefuseProductionBeforeOperating(t *testing.T) {
 				t.Fatalf("got %d marker reads and %d other calls, wanted %d marker reads only", got, operations.Load(), expected)
 			}
 		})
+	}
+}
+
+func TestEngineRowOnlyAllowedForTestSeeds(t *testing.T) {
+	const generation = "00000000-0000-4000-8000-000000000001"
+	var operations atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		operations.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--engine-store", "/example", "--generation", generation}, "--test is required"},
+		{[]string{"--test", "--list", "sources.json"}, "choose one of"},
+		{[]string{"--test", "--withdraw", generation}, "choose one of"},
+	} {
+		command := append([]string{"publish", "--engine-row", "engine-row.json"}, tc.args...)
+		if err := run(t.Context(), command, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v returned %v, expected %q", command, err, tc.want)
+		}
+	}
+	if got := operations.Load(); got != 0 {
+		t.Fatalf("refused commands made %d Storage requests", got)
 	}
 }
 

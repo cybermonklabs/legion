@@ -40,6 +40,7 @@ func main() {
 type commandOptions struct {
 	buckets, store, checkout, repo, engine, generation string
 	image, envFile, list, engineStore, withdraw        string
+	engineRow                                          string
 	testBuckets, productionBuckets                     string
 	print, test                                        bool
 	watch                                              time.Duration
@@ -65,6 +66,7 @@ func parse(command string, args []string, diag io.Writer) (commandOptions, error
 	case "publish":
 		flags.StringVar(&o.generation, "generation", "", "sealed generation UUID")
 		flags.StringVar(&o.engineStore, "engine-store", "", "sealed generation's engine directory")
+		flags.StringVar(&o.engineRow, "engine-row", "", "JSON engine hash, archive release and settings for the sealed generation")
 		flags.StringVar(&o.withdraw, "withdraw", "", "generation UUID to withdraw")
 		flags.StringVar(&o.list, "list", "", "source list JSON file")
 	default:
@@ -191,8 +193,8 @@ func (o commandOptions) validate(command string) error {
 	}
 	if command == "publish" {
 		switch {
-		case o.list != "" && o.generation == "" && o.withdraw == "" && o.engineStore == "":
-		case o.withdraw != "" && o.generation == "" && o.list == "" && o.engineStore == "" && codegraphbases.ValidGeneration(o.withdraw):
+		case o.list != "" && o.generation == "" && o.withdraw == "" && o.engineStore == "" && o.engineRow == "":
+		case o.withdraw != "" && o.generation == "" && o.list == "" && o.engineStore == "" && o.engineRow == "" && codegraphbases.ValidGeneration(o.withdraw):
 		case o.generation != "" && o.engineStore != "" && o.list == "" && o.withdraw == "" && codegraphbases.ValidGeneration(o.generation):
 		default:
 			return errors.New("choose one of --list, --withdraw, or --engine-store with --generation")

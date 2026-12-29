@@ -135,6 +135,95 @@ printf 'gc\n' >> "$LIFECYCLE_GC_CALLED"
 	lifecycleExists(t, installed, false)
 }
 
+func TestStoreGCResumesInterruptedGenerationDeletion(t *testing.T) {
+	root := t.TempDir()
+	engine, retired := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	repoDir := filepath.Join(root, retired, lifecycleRepo)
+	partialBase := filepath.Join(repoDir, "bases", lifecycleGeneration)
+	detachedBase := filepath.Join(repoDir, "bases", ".deleting-"+lifecycleOtherGeneration)
+	detachedStage := filepath.Join(repoDir, "staging", ".deleting-"+lifecycleGeneration)
+	unrecognized := filepath.Join(repoDir, "bases", "unrecognized")
+	for _, dir := range []string{partialBase, detachedBase, detachedStage, unrecognized} {
+		lifecycleWrite(t, filepath.Join(dir, "codegraph.db"), "remaining bytes")
+	}
+	c := Consumer{Root: root}
+	if err := c.GC(t.Context(), engine); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{partialBase, detachedBase, detachedStage} {
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("interrupted deletion left %s: %v", dir, err)
+		}
+	}
+	lifecycleExists(t, unrecognized, true)
+}
+
+func TestStoreGCDetachesGenerationBeforeRemovingItsFiles(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a privileged process can remove the protected fixture file")
+	}
+	root := t.TempDir()
+	engine, retired := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	bases := filepath.Join(root, retired, lifecycleRepo, "bases")
+	base := filepath.Join(bases, lifecycleGeneration)
+	lifecycleWrite(t, filepath.Join(base, "lease"), "")
+	lifecycleWrite(t, filepath.Join(base, "protected", "witness"), "cannot unlink")
+	protected := filepath.Join(base, "protected")
+	if err := os.Chmod(protected, 0500); err != nil {
+		t.Fatal(err)
+	}
+	var detached string
+	t.Cleanup(func() {
+		_ = os.Chmod(protected, 0700)
+		if detached != "" {
+			_ = os.Chmod(filepath.Join(detached, "protected"), 0700)
+		}
+	})
+
+	c := Consumer{Root: root}
+	if err := c.GC(t.Context(), engine); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("collector returned %v, want permission failure removing the file", err)
+	}
+	lifecycleExists(t, base, false)
+	matches, err := filepath.Glob(filepath.Join(bases, ".deleting-*"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("want one detached generation, got %v (%v)", matches, err)
+	}
+	detached = matches[0]
+	lifecycleExists(t, filepath.Join(detached, "protected", "witness"), true)
+	if err := os.Chmod(filepath.Join(detached, "protected"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.GC(t.Context(), engine); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleExists(t, detached, false)
+}
+
+func TestInspectUsageCountsOnlyCompleteGenerationDirectories(t *testing.T) {
+	root := t.TempDir()
+	engine, retired := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	currentRepo := filepath.Join(root, engine, lifecycleRepo)
+	retiredRepo := filepath.Join(root, retired, lifecycleRepo)
+	lifecycleWrite(t, filepath.Join(currentRepo, "bases", lifecycleGeneration, "codegraph.db"), "base bytes")
+	lifecycleWrite(t, filepath.Join(currentRepo, "bases", lifecycleGeneration, "lease"), "")
+	lifecycleWrite(t, filepath.Join(currentRepo, "staging", lifecycleOtherGeneration, "raw-size"), "5")
+	lifecycleWrite(t, filepath.Join(currentRepo, "staging", lifecycleOtherGeneration, "staging.lock"), "")
+	lifecycleWrite(t, filepath.Join(retiredRepo, "bases", lifecycleGeneration, "lease"), "")
+	lifecycleWrite(t, filepath.Join(retiredRepo, "bases", lifecycleOtherGeneration, "codegraph.db"), "unusable legacy base")
+	lifecycleWrite(t, filepath.Join(retiredRepo, "bases", ".deleting-"+lifecycleGeneration, "codegraph.db"), "detached")
+	lifecycleWrite(t, filepath.Join(retiredRepo, "staging", lifecycleOtherGeneration, "staging.lock"), "")
+	lifecycleWrite(t, filepath.Join(retiredRepo, "staging", "unrecognized", "raw-size"), "500")
+
+	usage, err := inspectUsage(root, lifecycleRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage.count != 2 || usage.total != 15 || usage.largest != 10 || usage.recovery != nil {
+		t.Fatalf("usage = %+v, want only the complete base and reservation", usage)
+	}
+}
+
 func TestStoreGCSerializesPasses(t *testing.T) {
 	root := t.TempDir()
 	engine := strings.Repeat("a", 64)

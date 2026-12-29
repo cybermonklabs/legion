@@ -29,6 +29,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/codegraphbases/lag",
+        "@com_github_google_uuid//:uuid",
         "@com_github_klauspost_compress//zstd",
         "@com_google_cloud_go_compute_metadata//:metadata",
         "@com_google_cloud_go_storage//:storage",
@@ -45,11 +46,13 @@ go_test(
     size = "small",
     srcs = [
         "download_test.go",
+        "fixture_test.go",
         "gate_test.go",
         "lifecycle_test.go",
         "marks_test.go",
         "model_test.go",
         "objects_test.go",
+        "prepare_contract_test.go",
         "prepare_integration_test.go",
         "prepare_test.go",
         "publish_test.go",

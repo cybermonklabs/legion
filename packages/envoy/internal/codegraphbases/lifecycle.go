@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 )
 
@@ -213,6 +214,8 @@ func (c Consumer) gcRepoLocked(ctx context.Context, engineHash, repo string) err
 	return errors.Join(failures...)
 }
 
+const deletingGenerationPrefix = ".deleting-"
+
 func collectGenerations(dir string, staging bool) error {
 	if ok, err := storeDirectory(dir); !ok || err != nil {
 		return err
@@ -223,6 +226,12 @@ func collectGenerations(dir string, staging bool) error {
 	}
 	var failures []error
 	for _, id := range ids {
+		if id, detached := strings.CutPrefix(id, deletingGenerationPrefix); detached && ValidGeneration(id) {
+			if err := finishGenerationDeletion(filepath.Join(dir, deletingGenerationPrefix+id)); err != nil {
+				failures = append(failures, err)
+			}
+			continue
+		}
 		if !ValidGeneration(id) {
 			continue
 		}
@@ -237,13 +246,15 @@ func collectGenerations(dir string, staging bool) error {
 func collectGeneration(dir string, staging bool) error {
 	if !staging {
 		lease, err := tryGenerationLock(filepath.Join(dir, "lease"))
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.EWOULDBLOCK) {
+		switch {
+		case errors.Is(err, unix.EWOULDBLOCK):
 			return nil
-		}
-		if err != nil {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
 			return err
+		default:
+			defer unix.Close(lease)
 		}
-		defer unix.Close(lease)
 	}
 	stageLock, err := tryGenerationLock(filepath.Join(dir, "staging.lock"))
 	switch {
@@ -255,7 +266,34 @@ func collectGeneration(dir string, staging bool) error {
 	default:
 		defer unix.Close(stageLock)
 	}
-	return os.RemoveAll(dir)
+	return detachGenerationForDeletion(dir)
+}
+
+func detachGenerationForDeletion(dir string) error {
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return err
+	}
+	detached := filepath.Join(filepath.Dir(dir), deletingGenerationPrefix+id.String())
+	err = os.Rename(dir, detached)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return finishGenerationDeletion(detached)
+}
+
+func finishGenerationDeletion(detached string) error {
+	parent := filepath.Dir(detached)
+	if err := syncDirectory(parent); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(detached); err != nil {
+		return err
+	}
+	return syncDirectory(parent)
 }
 
 func tryGenerationLock(filename string) (int, error) {

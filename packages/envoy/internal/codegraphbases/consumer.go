@@ -54,11 +54,12 @@ func (p BucketPair) Regions() []string {
 
 // Consumer is a local store and the regional buckets it downloads from.
 type Consumer struct {
-	Objects   Store
-	Root      string
-	Buckets   BucketPair
-	CodeGraph string
-	Log       io.Writer
+	Objects         Store
+	Root            string
+	Buckets         BucketPair
+	CodeGraph       string
+	Log             io.Writer
+	installBoundary func(staging, base string, renamed bool)
 }
 
 // EngineID identifies the engine selected by the installed CLI and its environment.

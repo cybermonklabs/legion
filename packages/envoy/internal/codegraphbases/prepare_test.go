@@ -52,7 +52,8 @@ func TestRepoReservationCountsOtherEnginesAndWaitsOnRecovery(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(base, "codegraph.db"), make([]byte, 100), 0400); err != nil {
 		t.Fatal(err)
 	}
-	stageB, err := reserve(filepath.Join(root, current, repo), genB, 100, false)
+	lifecycleWrite(t, filepath.Join(base, "lease"), "")
+	stageB, err := reserve(filepath.Join(root, current, repo), genB, 10, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +62,7 @@ func TestRepoReservationCountsOtherEnginesAndWaitsOnRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if used.fits(80) {
+	if used.fits(10) {
 		t.Fatal("third slot was admitted while another engine already owned a base")
 	}
 	stageC, err := reserve(filepath.Join(root, current, repo), genC, 80, true)

@@ -18,7 +18,18 @@ func (o commandOptions) publish(ctx context.Context, consumer codegraphbases.Con
 		return consumer.WithdrawFixture(ctx, o.repo, o.engine, o.withdraw)
 	}
 	if o.list == "" {
-		result, err := consumer.PublishFixture(ctx, o.repo, o.engineStore, o.generation)
+		var row *codegraphbases.Engine
+		if o.engineRow != "" {
+			body, err := os.ReadFile(o.engineRow)
+			if err != nil {
+				return err
+			}
+			row = new(codegraphbases.Engine)
+			if err := json.Unmarshal(body, row); err != nil {
+				return fmt.Errorf("read engine row: %w", err)
+			}
+		}
+		result, err := consumer.PublishFixture(ctx, o.repo, o.engineStore, o.generation, row)
 		return errors.Join(err, json.NewEncoder(out).Encode(result))
 	}
 	body, err := os.ReadFile(o.list)

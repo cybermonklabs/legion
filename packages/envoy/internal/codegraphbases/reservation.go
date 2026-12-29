@@ -56,14 +56,14 @@ func reserve(repoDir, generation string, size int64, recovery bool) (reservation
 
 func (r reservation) close() {
 	if r.file == nil {
-		_ = os.RemoveAll(r.dir)
+		_ = detachGenerationForDeletion(r.dir)
 		return
 	}
 	defer r.file.Close()
 	held, holdErr := r.file.Stat()
 	current, pathErr := os.Stat(filepath.Join(r.dir, "staging.lock"))
 	if holdErr == nil && pathErr == nil && os.SameFile(held, current) {
-		_ = os.RemoveAll(r.dir)
+		_ = detachGenerationForDeletion(r.dir)
 	}
 }
 
@@ -103,15 +103,35 @@ func inspectUsage(root, repo string) (storeUsage, error) {
 		if !ValidEngineHash(engine) {
 			continue
 		}
-		repoDir := filepath.Join(root, engine, repo)
+		repoDir, err := storeRepoDir(filepath.Join(root, engine), repo)
+		if err != nil {
+			return storeUsage{}, err
+		}
+		if repoDir == "" {
+			continue
+		}
 		bases, err := listDirs(filepath.Join(repoDir, "bases"))
 		if err != nil {
 			return storeUsage{}, err
 		}
 		for _, id := range bases {
-			info, err := os.Stat(filepath.Join(repoDir, "bases", id, "codegraph.db"))
+			if !ValidGeneration(id) {
+				continue
+			}
+			dir := filepath.Join(repoDir, "bases", id)
+			lease, err := storeRegularFile(filepath.Join(dir, "lease"))
 			if err != nil {
 				return storeUsage{}, err
+			}
+			if lease == nil {
+				continue
+			}
+			info, err := storeRegularFile(filepath.Join(dir, "codegraph.db"))
+			if err != nil {
+				return storeUsage{}, err
+			}
+			if info == nil {
+				continue
 			}
 			result.add(info.Size())
 		}
@@ -120,8 +140,21 @@ func inspectUsage(root, repo string) (storeUsage, error) {
 			return storeUsage{}, err
 		}
 		for _, id := range stages {
+			if !ValidGeneration(id) {
+				continue
+			}
 			dir := filepath.Join(repoDir, "staging", id)
+			lock, err := storeRegularFile(filepath.Join(dir, "staging.lock"))
+			if err != nil {
+				return storeUsage{}, err
+			}
+			if lock == nil {
+				continue
+			}
 			raw, err := os.ReadFile(filepath.Join(dir, "raw-size"))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
 			if err != nil {
 				return storeUsage{}, err
 			}
@@ -138,6 +171,17 @@ func inspectUsage(root, repo string) (storeUsage, error) {
 		}
 	}
 	return result, nil
+}
+
+func storeRegularFile(path string) (fs.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, err
+	}
+	return info, nil
 }
 
 func hasFreeSpace(path string, rawSize int64) (bool, error) {
@@ -235,7 +279,7 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo, engine string, 
 	if err := c.register(checkout, repo, engine, best.id); err != nil {
 		return Prepared{}, false, err
 	}
-	if err := install(repoDir, best.entry, stage.dir); err != nil {
+	if err := install(repoDir, best.entry, stage.dir, c.installBoundary); err != nil {
 		return Prepared{}, false, err
 	}
 	if err := c.advanceNewest(repo, engine, best); err != nil {
@@ -295,7 +339,7 @@ func baseReadLease(ctx context.Context, base string) (*os.File, error) {
 	return file, nil
 }
 
-func install(repoDir string, entry Entry, staging string) error {
+func install(repoDir string, entry Entry, staging string, boundary func(staging, base string, renamed bool)) error {
 	if err := writeSelection(staging, entry); err != nil {
 		return err
 	}
@@ -303,8 +347,15 @@ func install(repoDir string, entry Entry, staging string) error {
 	if err := os.MkdirAll(bases, 0700); err != nil {
 		return err
 	}
-	if err := os.Rename(staging, filepath.Join(bases, entry.Generation)); err != nil {
+	base := filepath.Join(bases, entry.Generation)
+	if boundary != nil {
+		boundary(staging, base, false)
+	}
+	if err := os.Rename(staging, base); err != nil {
 		return err
+	}
+	if boundary != nil {
+		boundary(staging, base, true)
 	}
 	return errors.Join(syncDirectory(repoDir), syncDirectory(bases), syncDirectory(filepath.Dir(staging)))
 }
@@ -369,7 +420,7 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo, engine string, e
 	if err != nil {
 		return Prepared{}, err
 	}
-	if err := install(repoDir, entry, stage.dir); err != nil {
+	if err := install(repoDir, entry, stage.dir, nil); err != nil {
 		return Prepared{}, err
 	}
 	return Prepared{Generation: entry.Generation, Store: store, DownloadedBytes: count}, nil

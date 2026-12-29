@@ -24,6 +24,11 @@ go_binary(
 go_test(
     name = "codegraph-bases_test",
     size = "small",
-    srcs = ["main_test.go"],
+    srcs = [
+        "fixture_test.go",
+        "main_test.go",
+    ],
+    data = glob(["testdata/**"]),
     embed = [":codegraph-bases_lib"],
+    deps = ["//packages/envoy/internal/codegraphbases"],
 )

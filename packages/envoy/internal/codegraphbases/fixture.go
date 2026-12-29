@@ -2,9 +2,9 @@ package codegraphbases
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 
@@ -21,7 +21,7 @@ type FixturePublication struct {
 }
 
 // PublishFixture publishes a sealed generation to already authorized test buckets.
-func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generation string) (FixturePublication, error) {
+func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generation string, row *Engine) (FixturePublication, error) {
 	if !ValidGeneration(generation) || (repo != "" && !ValidRepo(repo)) {
 		return FixturePublication{}, errors.New("invalid test generation or repository")
 	}
@@ -51,30 +51,37 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	if err != nil {
 		return FixturePublication{}, err
 	}
-	var identity struct {
-		CLI      string            `json:"cli"`
-		Settings map[string]string `json:"settings"`
+	if row != nil && row.Hash != hash {
+		return FixturePublication{}, fmt.Errorf("engine row hash %q does not match sealed generation engine %s", row.Hash, hash)
 	}
-	if err := json.Unmarshal(manifest.Engine, &identity); err != nil {
-		return FixturePublication{}, err
-	}
-	if identity.Settings == nil {
-		identity.Settings = map[string]string{}
-	}
-	engine := Engine{Hash: hash, Release: identity.CLI, Settings: identity.Settings}
+	var engine Engine
 	for _, region := range c.Buckets.Regions() {
-		index, _, err := c.Objects.ReadIndex(ctx, c.Buckets[region], repo, engine.Hash)
+		index, _, err := c.Objects.ReadIndex(ctx, c.Buckets[region], repo, hash)
 		if errors.Is(err, storage.ErrObjectNotExist) {
 			continue
 		}
 		if err != nil {
 			return FixturePublication{}, err
 		}
+		if engine.Hash == "" {
+			engine = index.Engine
+		} else if engine.Release != index.Engine.Release || !maps.Equal(engine.Settings, index.Engine.Settings) {
+			return FixturePublication{}, errors.New("regional indexes disagree on the fixture engine row")
+		}
 		for _, earlier := range index.Entries {
 			if earlier.RunSequence >= entry.RunSequence {
 				entry.RunSequence = earlier.RunSequence + 1
 			}
 		}
+	}
+	if engine.Hash == "" && row != nil {
+		engine = *row
+	}
+	if engine.Hash == "" {
+		return FixturePublication{}, errors.New("the first fixture publication requires --engine-row")
+	}
+	if engine.Release == "" || engine.Settings == nil {
+		return FixturePublication{}, errors.New("fixture engine row requires a release and settings object")
 	}
 	publication := FixturePublication{Generation: generation, Engine: hash, Repo: repo, Buckets: make(map[string]string, len(c.Buckets))}
 	archive, err := PrepareGeneration(ctx, dir)
