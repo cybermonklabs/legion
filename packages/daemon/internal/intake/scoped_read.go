@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -135,6 +136,14 @@ func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, in
 	if info == nil || info.Name == "" || info.Stream == "" || info.Config.FilterSubject == "" || len(info.Config.FilterSubjects) != 0 {
 		return 0, errors.New("a scoped last-message read needs a named consumer with one FilterSubject")
 	}
+	return p.lastStoredOnFilters(ctx, js, info, false)
+}
+
+func (p *scopedReads) lastStoredOnFilters(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, confirmEmpty bool) (uint64, error) {
+	if info == nil || info.Name == "" || info.Stream == "" ||
+		(info.Config.FilterSubject != "") == (len(info.Config.FilterSubjects) != 0) {
+		return 0, errors.New("a last-message read needs a named consumer with filters")
+	}
 	ctx, cancel := context.WithTimeout(ctx, scopedProbeReadBound)
 	defer cancel()
 	name := consumernames.LogicalOf(info.Name) + "-probe"
@@ -147,9 +156,14 @@ func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, in
 	}
 	answer, err := leaderProbe(ctx, js, info, name+"-leader", jetstream.DeliverLastPolicy, 0)
 	if err != nil {
-		return 0, fmt.Errorf("read the last message on %s with the stream leader: %w", info.Config.FilterSubject, err)
+		return 0, fmt.Errorf("read the last message for %s with the stream leader: %w", info.Name, err)
 	}
 	if answer.NumPending == 0 {
+		if confirmEmpty {
+			if err := confirmScopedEmpty(ctx, js, info, name+"-empty", 0); err != nil {
+				return 0, err
+			}
+		}
 		return 0, nil
 	}
 	return answer.Delivered.Stream + 1, nil
@@ -161,7 +175,11 @@ func confirmScopedEmpty(ctx context.Context, js jetstream.JetStream, info *jetst
 		return fmt.Errorf("confirm empty read probe %s with the stream leader: %w", name, err)
 	}
 	if answer.NumPending != 0 {
-		return fmt.Errorf("the stream leader did not confirm that %s has no messages after %d", info.Config.FilterSubject, after)
+		filter := info.Config.FilterSubject
+		if filter == "" {
+			filter = info.Name
+		}
+		return fmt.Errorf("the stream leader did not confirm that %s has no messages after %d", filter, after)
 	}
 	return nil
 }
@@ -174,7 +192,8 @@ func leaderProbe(ctx context.Context, js jetstream.JetStream, info *jetstream.Co
 	conn := js.Conn()
 	inbox := conn.NewInbox()
 	cfg := directConfig{ConsumerConfig: jetstream.ConsumerConfig{
-		Name: name, Description: inbox, FilterSubject: info.Config.FilterSubject, DeliverSubject: inbox,
+		Name: name, Description: inbox, FilterSubject: info.Config.FilterSubject,
+		FilterSubjects: info.Config.FilterSubjects, DeliverSubject: inbox,
 		DeliverPolicy: policy, OptStartSeq: start,
 		AckPolicy: jetstream.AckNonePolicy, HeadersOnly: true, Replicas: 1, MemoryStorage: true,
 		InactiveThreshold: 100 * time.Millisecond,
@@ -187,7 +206,10 @@ func leaderProbe(ctx context.Context, js jetstream.JetStream, info *jetstream.Co
 	if err != nil {
 		return nil, err
 	}
-	subject := "$JS.API.CONSUMER.CREATE." + info.Stream + "." + name + "." + cfg.FilterSubject
+	subject := "$JS.API.CONSUMER.CREATE." + info.Stream + "." + name
+	if cfg.FilterSubject != "" {
+		subject += "." + cfg.FilterSubject
+	}
 	for {
 		reply, err := conn.RequestWithContext(ctx, subject, body)
 		if err != nil {
@@ -212,9 +234,11 @@ func leaderProbe(ctx context.Context, js jetstream.JetStream, info *jetstream.Co
 				continue
 			}
 		}
-		if answer.Name != name || answer.Config.Description != inbox || answer.Config.FilterSubject != cfg.FilterSubject ||
-			answer.Config.DeliverPolicy != policy || answer.Delivered.Consumer != 0 {
-			return nil, fmt.Errorf("the stream leader's answer is not the probe %s this call made on %s", name, cfg.FilterSubject)
+		if answer.Stream != info.Stream || answer.Name != name || answer.Config.Description != inbox ||
+			answer.Config.DeliverSubject != inbox || answer.Config.FilterSubject != cfg.FilterSubject ||
+			!slices.Equal(answer.Config.FilterSubjects, cfg.FilterSubjects) || answer.Config.DeliverPolicy != policy ||
+			answer.Config.OptStartSeq != start || answer.Delivered.Consumer != 0 {
+			return nil, fmt.Errorf("the stream leader's answer is not the probe %s this call made", name)
 		}
 		return &answer.ConsumerInfo, nil
 	}

@@ -21,20 +21,21 @@ import (
 func TestAMergerWhoseUnreadMergeTaskWasDroppedBeforeItCompletedIsRefusedForHoldingNoTask(t *testing.T) {
 	t.Parallel()
 	h, _, merger := mergerHoldingItsUnreadMergeTask(t)
+	setIssueColumns(t, h, statusRoot, "merger_completion_owed = true")
 	dropTheMergeTaskAtTheNextSend(t, h, merger)
+	before := mergerRetryStateOf(t, h, merger)
+	if !before.issue.MergerCompletionOwed {
+		t.Fatal("dropping the unread prompt cleared the retained merger completion")
+	}
 
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}),
 		http.StatusConflict, "HANDOFF_NO_RUN")
-	for _, want := range []string{"this claim holds no task at all, and LEGION-208 is on generation 1 in verifying", "nothing was recorded"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the refusal = %q, want it to say %q", message, want)
-		}
+	if !strings.Contains(message, "does not serve an imported launch") {
+		t.Fatalf("the refusal = %q, want it to say the claim serves no imported launch", message)
 	}
-	if stored := readIssue(t, h, statusRoot); stored == nil || !stored.MergerCompletionOwed {
-		t.Fatalf("the record of %s after the refusal = %+v, want it still to owe the merger's completion", statusRoot, stored)
-	}
-	if got := recordedCompletions(t, h, claim.RoleMerger); got != 0 {
-		t.Fatalf("the refused completion was recorded as processed %d times, want none", got)
+	assertNoStagedHandoff(t, h, statusRoot)
+	if after := mergerRetryStateOf(t, h, merger); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused completion changed the merger's record from %+v to %+v", before, after)
 	}
 }
 
@@ -181,7 +182,8 @@ func apiMergerCompletionsOf(t *testing.T, h *harness, key string) []string {
 	t.Helper()
 	var keys []string
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, "select event_id from processed_events where source = 'api' and event_id like $1 order by event_id",
+		rows, err := tx.Query(ctx, `select event_id from processed_events
+			where source = 'api' and (event_id like $1 or event_id like 'run-report:%') order by event_id`,
 			"handoff:"+key+":%:"+string(claim.RoleMerger)+":%")
 		if err != nil {
 			return err

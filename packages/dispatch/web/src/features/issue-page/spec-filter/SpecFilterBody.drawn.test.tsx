@@ -857,8 +857,19 @@ test("the focus on a decision draws the person's whole answer, character for cha
     const cell = view.container.querySelector<HTMLElement>("[data-spec-cell]");
     expect(document.activeElement).toBe(cell);
     expect(view.container.querySelector("[data-spec-whole-answer]")?.textContent).toBe(stored);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(cell?.querySelector("[data-spec-whole]") ?? null);
+    expect(
+      view.container.querySelector("[data-spec-whole-answer]")?.textContent,
+      "f to the cell's link closed the answer being read"
+    ).toBe(stored);
     act(() => rowOf(view, "spec#b-r1").focus());
     expect(view.container.querySelector("[data-spec-whole-answer]")).toBeNull();
+    act(() => cell?.querySelector<HTMLElement>("[data-spec-whole]")?.focus());
+    expect(
+      view.container.querySelector("[data-spec-whole-answer]"),
+      "the focus on a link of a closed cell opened the answer"
+    ).toBeNull();
   } finally {
     view.unmount();
     read.mockRestore();
@@ -1502,6 +1513,47 @@ test("from a decision's cell, j and ArrowDown move to the statement after its ru
       await user.keyboard(key);
       expect(document.activeElement).toBe(rowOf(view, `spec#b-${to}`));
     }
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
+test("in a decision's cell, f reaches the link in its words, Escape gives the cell back, and one on the cell keeps it", async () => {
+  const user = userEvent.setup();
+  const linked = "Follow [the guide](https://example.com/guide).";
+  const tree = displayTree(linked);
+  if (tree === undefined) throw new Error("the engine read no tree of the decision's words");
+  const { read, view } = drawBody(
+    issueTree([statement("r1"), decisionNode("d1", { text: linked, tree })]),
+    [
+      decision({
+        block_id: "d1",
+        kind: "agent",
+        links: [shaped(statementRef("r1"))],
+        text: linked,
+        text_tree: tree,
+      }),
+    ]
+  );
+  try {
+    const link = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>(
+        '[data-spec-cell] a[href="https://example.com/guide"]'
+      );
+      if (found === null) throw new Error("the decision's cell draws no link in its words");
+      return found;
+    });
+    act(() => rowOf(view, "spec#b-r1").focus());
+    await user.keyboard("w");
+    const cell = view.container.querySelector<HTMLElement>("[data-spec-cell]");
+    expect(document.activeElement).toBe(cell);
+    await user.keyboard("f");
+    expect(document.activeElement, "f did not reach the link in the decision's words").toBe(link);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement, "Escape did not give the cell back").toBe(cell);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement, "Escape on the cell itself moved the focus").toBe(cell);
   } finally {
     view.unmount();
     read.mockRestore();
