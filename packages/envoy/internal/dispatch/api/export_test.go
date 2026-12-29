@@ -23,7 +23,7 @@ func GoingToolsLeftOut() []string {
 func RouteDescription(route Route) string { return route.route.Description }
 
 // CallerAuth is the auth the route indexes print for a caller rule.
-func CallerAuth(rule Caller) string { return rule.auth() }
+func CallerAuth(rule Caller) string { return callerRuleAuth(rule) }
 
 // GoingBoundWrites is each tool whose /api/v1 rows of the going table bind a route of routes,
 // sorted, by the "<method> <pattern>" of that route at /api/v1, and each tool whose row names no
@@ -80,28 +80,6 @@ func EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, hooked [
 // TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends's walk.
 func ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, hooked []Route) {
 	aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composedRoutes(hooked, nil))
-}
-
-// V2RouteTour is TestV2RouteTour's walk.
-func V2RouteTour(t *testing.T, hooked []Route) {
-	v2RouteTour(t, composedRoutes(hooked, nil))
-}
-
-// V2RouteTourRefusalsAreListedOnTheirOperations is
-// TestV2RouteTourRefusalsAreListedOnTheirOperations's walk.
-func V2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, hooked []Route) {
-	v2RouteTourRefusalsAreListedOnTheirOperations(t, composedRoutes(hooked, nil))
-}
-
-// V2Refusals is TestV2Refusals' walk.
-func V2Refusals(t *testing.T, hooked []Route) {
-	v2Refusals(t, composedRoutes(hooked, nil))
-}
-
-// EveryResolvingIDRouteAnswersTheNotFoundItNames is
-// TestEveryResolvingIDRouteAnswersTheNotFoundItNames's walk.
-func EveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, hooked []Route) {
-	everyResolvingIDRouteAnswersTheNotFoundItNames(t, composedRoutes(hooked, nil))
 }
 
 // EveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken is

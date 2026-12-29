@@ -324,8 +324,8 @@ func TestTheHelloSaysTheShimCountsModels(t *testing.T) {
 	p := daemon.accept(t)
 
 	frame := p.next(t)
-	if hello, ok := frame.(shimwire.Hello2); !ok || hello.BootToken != bootToken || !hello.ModelTotals {
-		t.Fatalf("the shim's first frame is %#v, want a hello2 with its boot token and modelTotals", frame)
+	if hello, ok := frame.(shimwire.Hello2); !ok || hello.BootToken != bootToken || !hello.ModelTotals || !hello.TurnEnds {
+		t.Fatalf("the shim's first frame is %#v, want a hello2 with its boot token, modelTotals and turnEnds", frame)
 	}
 }
 
@@ -424,7 +424,7 @@ func TestAChunkedAgentEndEndsTheTurnForTheDedupe(t *testing.T) {
 	p.send(t, shimwire.Prompt{ID: "r2", DeliveryID: "d1", Message: "hold"})
 	p.expect(t, ack("r2"))
 	p.expect(t, shimwire.AgentStart{DeliveryID: "d1"})
-	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, shimwire.AgentEnd{TurnEnd: 2})
 }
 
 func TestADeliverySentAgainDuringAChunkedAgentEndIsAnsweredBeforeTheEnd(t *testing.T) {

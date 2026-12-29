@@ -109,6 +109,147 @@ const actor = {
 describe("DispatchClient", () => {
   const issue = (key: string) => ({ key, title: key, status: "todo" }) as unknown as IssueSummary;
 
+  test("returns Dispatch's full receipt for a bound plan role report", async () => {
+    const run = "00000000-0000-4000-8000-000000000001";
+    const input = {
+      launch: 2,
+      binding_id: "00000000-0000-4000-8000-000000000002",
+      summary: "Checked the integration.",
+      verdict: "pass" as const,
+      commit: "c".repeat(40),
+    };
+    const receipt = {
+      id: "00000000-0000-4000-8000-000000000003",
+      issue: "DSP-1",
+      run,
+      launch: 2,
+      session: "ses_checker",
+      summary: "Checked the integration.",
+      verdict: "pass",
+      commit: "c".repeat(40),
+      body: "",
+      status: "accepted" as const,
+      write_recipients: { known: true, items: [], event_ids: [42] },
+    };
+    const mismatched = [
+      { ...receipt, issue: "DSP-2" },
+      { ...receipt, run: "00000000-0000-4000-8000-000000000004" },
+      { ...receipt, launch: 3 },
+      { ...receipt, status: "applied" },
+      { ...receipt, status: "returned" },
+    ];
+    const { fetchImpl, requests } = fakeFetch([
+      ...mismatched.map((answer) => jsonResponse(answer)),
+      jsonResponse(receipt),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    const key = "bound-report-attempt";
+    const report = () => client.reportWorkflowRun("DSP-1", run, input, undefined, key);
+
+    for (const _answer of mismatched) {
+      await expect(report()).rejects.toThrow(
+        "Dispatch did not return a receipt for this task report."
+      );
+    }
+    const answer = await report();
+    expect(requests).toHaveLength(6);
+    const sent = requests.at(-1);
+    expect(sent?.url).toBe(`http://dispatch.test/api/v2/issues/DSP-1/runs/${run}/reports`);
+    expect(sent?.init.method).toBe("PUT");
+    expect(keysOf(requests)).toEqual(Array.from({ length: 6 }, () => key));
+    expect(sent && requestBody(sent)).toEqual(input);
+    expect(answer).toEqual(receipt);
+  });
+
+  test("only an authenticated exact report read can show a later disposition", async () => {
+    const run = "00000000-0000-4000-8000-000000000abc";
+    const id = "00000000-0000-4000-8000-000000000def";
+    const binding_id = "00000000-0000-4000-8000-000000000002";
+    const history = {
+      id,
+      issue: "DSP-1",
+      run,
+      launch: 2,
+      session: "ses_checker",
+      summary: "Checked the integration.",
+      body: "",
+      status: "historical",
+    };
+    const returned = { ...history, status: "returned", reason: "Check the new head." };
+    const { fetchImpl, requests } = fakeFetch([
+      jsonResponse(history),
+      jsonResponse(returned),
+      jsonResponse(history),
+      jsonResponse({ ...history, id: "00000000-0000-4000-8000-000000000003" }),
+    ]);
+    const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+    await expect(
+      client.reportWorkflowRun(
+        "DSP-1",
+        run.toUpperCase(),
+        { launch: 2, binding_id, summary: history.summary },
+        undefined,
+        "bound-report-attempt"
+      )
+    ).resolves.toEqual(history);
+    const read = () =>
+      client.readWorkflowRunReportReceipt("DSP-1", run.toUpperCase(), {
+        launch: 2,
+        binding_id,
+        receiptId: id.toUpperCase(),
+      });
+    await expect(read()).resolves.toEqual(returned);
+    await expect(read()).resolves.toEqual(history);
+    await expect(read()).rejects.toThrow("Dispatch did not return a receipt for this task report.");
+    expect(
+      requests.slice(1).map(({ url, init }) => ({
+        url,
+        method: init.method,
+        authorization: new Headers(init.headers).get("Authorization"),
+        key: new Headers(init.headers).get("Idempotency-Key"),
+        body: init.body,
+      }))
+    ).toEqual(
+      Array.from({ length: 3 }, () => ({
+        url: `http://dispatch.test/api/v2/issues/DSP-1/runs/${run}/reports/${id}`,
+        method: "GET",
+        authorization: "Bearer secret",
+        key: null,
+        body: undefined,
+      }))
+    );
+  });
+
+  test.each(["NO_ROUTE", "NOT_FOUND"])(
+    "a report refuses a %s plural route without falling back",
+    async (code) => {
+      const run = "00000000-0000-4000-8000-000000000001";
+      const path = `/api/v2/issues/DSP-1/runs/${run}/reports`;
+      const { fetchImpl, requests } = fakeFetch([
+        jsonResponse({ code, error: `no route for PUT ${path}` }, 404),
+      ]);
+      const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+        retryNoRoute: false,
+      });
+      await expect(
+        client.reportWorkflowRun(
+          "DSP-1",
+          run,
+          { launch: 2, binding_id: "00000000-0000-4000-8000-000000000002", summary: "Checked." },
+          undefined,
+          "bound-report-attempt"
+        )
+      ).rejects.toThrow("Dispatch did not confirm its durable report capability.");
+      expect(requests.map(({ url, init }) => [init.method, new URL(url).pathname])).toEqual([
+        ["PUT", path],
+      ]);
+    }
+  );
+
   test("asks for a page of the issue listing with the filters and the updated_since boundary", async () => {
     const { fetchImpl, requests } = fakeFetch([
       jsonResponse({ issues: [], total: 0, limit: 5, offset: 10 }),
@@ -2618,30 +2759,34 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   });
 
-  test("a write refused on every attempt asks five times under its key, then ends with the refusal", async () => {
-    const { fetchImpl, requests } = fakeFetch([
-      refusal(429, "EDIT_QUEUE_FULL"),
-      refusal(429, "EDIT_QUEUE_FULL", "soon"),
-      refusal(429, "EDIT_QUEUE_FULL"),
-      refusal(429, "EDIT_QUEUE_FULL", "soon"),
-      refusal(429, "EDIT_QUEUE_FULL"),
-    ]);
-    const { state, writeRetry } = fakeClock();
-    const client = retryClient(fetchImpl, writeRetry);
+  test.each([
+    ["OVERLOADED", [1_000, 2_000, 4_000, 8_000]],
+    ["EDIT_QUEUE_FULL", [1_000, 2_000, 4_000, 8_000, 8_000, 8_000, 8_000, 8_000]],
+  ] as const)(
+    "a write refused %s on every attempt with no Retry-After it can read waits %j under one key, then ends with the refusal",
+    async (code, waits) => {
+      const { fetchImpl, requests } = fakeFetch(
+        Array.from({ length: waits.length + 1 }, (_, attempt) =>
+          refusal(429, code, attempt % 2 === 0 ? undefined : "soon")
+        )
+      );
+      const { state, writeRetry } = fakeClock();
+      const client = retryClient(fetchImpl, writeRetry);
 
-    await expect(
-      client.docEdit("artifact-1", { ops: [{ op: "delete", find: "same" }], actor })
-    ).rejects.toMatchObject({
-      name: "DispatchServiceError",
-      code: "EDIT_QUEUE_FULL",
-      status: 429,
-    });
-    const keys = keysOf(requests);
-    expect(keys).toHaveLength(5);
-    expect(keys[0]).toBeString();
-    expect(new Set(keys).size).toBe(1);
-    expect(state.waits).toEqual([1_000, 2_000, 4_000, 8_000]);
-  });
+      await expect(
+        client.docEdit("artifact-1", { ops: [{ op: "delete", find: "same" }], actor })
+      ).rejects.toMatchObject({
+        name: "DispatchServiceError",
+        code,
+        status: 429,
+      });
+      const keys = keysOf(requests);
+      expect(keys).toHaveLength(waits.length + 1);
+      expect(keys[0]).toBeString();
+      expect(new Set(keys).size).toBe(1);
+      expect(state.waits).toEqual([...waits]);
+    }
+  );
 
   test("repeats a write cut off for silence under the key its first attempt carried", async () => {
     const { fetchImpl, requests, probes } = keyedDispatch([

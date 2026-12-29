@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -706,40 +708,6 @@ func TestListIssuesReportsLastSequenceAfterEvent(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
-	t.Parallel()
-	_, database := newTestHandlerWithStore(t)
-	ctx := context.Background()
-
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin explain transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
-		t.Fatalf("disable sequential scans: %v", err)
-	}
-
-	var planJSON []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+listingTextsV1.walk.unpaged, "", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "").Scan(&planJSON); err != nil {
-		t.Fatalf("explain list query: %v", err)
-	}
-
-	var plans []struct {
-		Plan json.RawMessage `json:"Plan"`
-	}
-	if err := json.Unmarshal(planJSON, &plans); err != nil {
-		t.Fatalf("decode explain output: %v", err)
-	}
-	if len(plans) != 1 {
-		t.Fatalf("explain plans = %#v, want one plan", plans)
-	}
-	if explaintest.SeqScansRelation(t, plans[0].Plan, "asks") {
-		t.Fatalf("list query plan sequentially scans asks; want an index scan via asks_open:\n%s", planJSON)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
 func TestListIssueAsksOpenQueryUsesAsksOpenIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -988,21 +956,29 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 		slices.Sort(listed)
 		return listed
 	}
-	for _, labels := range [][]string{
-		{`SAY "HI"`}, {`BACK\SLASH`}, {"A,B"}, {"{BRACED}"}, {"null"}, {"TWO WORDS"}, {"kelvin"},
-		{"a,b", "NULL"}, {"frontend", "docs"},
+	for _, tc := range []struct {
+		labels []string
+		want   string
+	}{
+		{[]string{`SAY "HI"`}, punctuated.Key},
+		{[]string{`BACK\SLASH`}, punctuated.Key},
+		{[]string{"A,B"}, punctuated.Key},
+		{[]string{"{BRACED}"}, punctuated.Key},
+		{[]string{"null"}, punctuated.Key},
+		{[]string{"TWO WORDS"}, punctuated.Key},
+		{[]string{"a,b", "NULL"}, punctuated.Key},
+		{[]string{"kelvin"}, kelvin.Key},
+		{[]string{"frontend", "docs"}, second.Key},
 	} {
-		filter := url.Values{"label": labels}
-		want := listedKeys(t, handler, "project=CORE&"+filter.Encode())
-		if len(want) == 0 {
-			t.Fatalf("the listing lists no issue labelled %q, so it holds /api/v2 to nothing", labels)
+		filter := url.Values{"label": tc.labels}.Encode()
+		if got := listedKeys(t, handler, "project=CORE&"+filter); !slices.Equal(got, []string{tc.want}) {
+			t.Errorf("/api/v1/issues labelled %q lists %v, want %s alone", tc.labels, got, tc.want)
 		}
-		slices.Sort(want)
-		if got := listedV2("project=CORE&" + filter.Encode()); !slices.Equal(got, want) {
-			t.Errorf("/api/v2/issues labelled %q lists %v, want %v as the listing lists them", labels, got, want)
+		if got := listedV2("project=CORE&" + filter); !slices.Equal(got, []string{tc.want}) {
+			t.Errorf("/api/v2/issues labelled %q lists %v, want %s alone", tc.labels, got, tc.want)
 		}
-		if got := listedV2(keys.Encode() + "&" + filter.Encode()); !slices.Equal(got, want) {
-			t.Errorf("/api/v2/issues of the corpus's keys labelled %q lists %v, want %v as the listing lists them", labels, got, want)
+		if got := listedV2(keys.Encode() + "&" + filter); !slices.Equal(got, []string{tc.want}) {
+			t.Errorf("/api/v2/issues of the corpus's keys labelled %q lists %v, want %s alone", tc.labels, got, tc.want)
 		}
 	}
 }

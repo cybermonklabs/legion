@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The text read of a document by its id (`GET /api/v1/artifacts/{id}/text`) gives one answer for
+  a document nobody holds and for one its caller may not see, whether or not some project is
+  private: 404 `ARTIFACT_TEXT_NOT_FOUND`, with the sentence that says the edits saved in this
+  browser are kept. While a project was private, a caller who could not see it read only
+  "document not found".
+time: 2026-12-27T02:50:00Z
+custom:
+    Issue: INFRA-7423
