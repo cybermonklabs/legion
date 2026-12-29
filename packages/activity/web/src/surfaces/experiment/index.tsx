@@ -13,7 +13,7 @@ import {
   experimentSchema,
   type MergeKind,
 } from "../../../../server/surfaces/experiment/contract";
-import { type Selection, selectionParams } from "../../../../shared/contract";
+import { experimentScopeOf, type Selection, selectionParams } from "../../../../shared/contract";
 import { hours, type TimeParts } from "../../../../shared/timeline";
 import { isStaleGeneration, readActivity, readActivityResponse, untilWarm } from "../../api";
 import { CoverageNotice, receiptTime as clock, LoadError, useNow } from "../../receipt";
@@ -901,10 +901,7 @@ function ExperimentChooser({
                 type="button"
                 className={secondaryButtonCompact}
                 onClick={() =>
-                  setSelection({
-                    scope: { kind: "experiments", ids: [experiment.id] },
-                    window: answered,
-                  })
+                  setSelection({ scope: experimentScopeOf([experiment.id]), window: answered })
                 }
               >
                 {experiment.id}
@@ -951,7 +948,7 @@ function ExperimentChooser({
 }
 
 function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfaceProps) {
-  const chosen = selection.scope.kind === "experiments";
+  const chosen = selection.scope.kind === "experiments" || selection.scope.kind === "label";
   const query = useQuery({
     queryKey: ["experiment", selection],
     queryFn: chosen

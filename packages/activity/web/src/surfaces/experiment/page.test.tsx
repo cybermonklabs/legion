@@ -1167,6 +1167,59 @@ test("the page loads an experiment for a fixed window inside one hour", async ()
   }
 });
 
+test("a label selection loads the item by its label, and choosing a label from the list selects it", async () => {
+  const window = { from: "2026-12-21T19:09:00.000Z", to: "2026-12-22T01:09:00.000Z" };
+  const answer = fixture();
+  answer.receipt.window = window;
+  const list = {
+    items: [
+      { id: "ACME/experiment:exp-a", sessions: 2, sessionsReason: null },
+      { id: "exp-b", sessions: 1, sessionsReason: null },
+    ],
+    total: 2,
+    limit: 50,
+    offset: 0,
+    window,
+    generation: "test-generation",
+  };
+  const asked: URL[] = [];
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: string | URL | Request) => {
+        const url = new URL(String(input), location.href);
+        asked.push(url);
+        return Response.json(url.pathname.endsWith("/list") ? list : answer);
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
+  try {
+    const labelled = showSurface({
+      scope: { kind: "label", project: "ACME", label: "experiment:exp-a" },
+      window,
+    });
+    await waitFor(() =>
+      expect(within(labelled.container).queryByRole("region", { name: "Summary" })).not.toBeNull()
+    );
+    labelled.unmount();
+    const chosen: Selection[] = [];
+    const chooser = showSurface({ scope: { kind: "all" }, window }, (next) => chosen.push(next));
+    await waitFor(() => expect(chooser.container.querySelectorAll("li button")).toHaveLength(2));
+    for (const button of chooser.container.querySelectorAll("li button")) fireEvent.click(button);
+    chooser.unmount();
+    expect(asked.map((url) => [url.pathname, url.searchParams.getAll("experiment")])).toEqual([
+      ["/api/experiment", ["ACME/experiment:exp-a"]],
+      ["/api/experiment/list", []],
+    ]);
+    expect(chosen).toEqual([
+      { scope: { kind: "label", project: "ACME", label: "experiment:exp-a" }, window },
+      { scope: { kind: "experiments", ids: ["exp-b"] }, window },
+    ]);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
 test("a reason that ends its own sentence is not given a second full stop", () => {
   const coverage = "Merge coverage for this repository and period is not verified.";
   const experiment = fixture({ mergesUnknown: true });

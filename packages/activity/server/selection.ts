@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import {
+  experimentLabelKey,
   type Receipt,
   type Scope,
   type Selection,
@@ -456,8 +457,9 @@ export function scopeFilter(
       bindings: { roots: JSON.stringify(scope.roots) },
     };
   }
-  // An issue-only read must not widen an experiment selection to all issues.
-  if (scope.kind === "experiments") return { sql: "0", bindings: {} };
+  // An issue-only read must not widen an experiment selection to all issues. A label's issues are
+  // not in the read model; its sessions are its experiment membership rows.
+  if (scope.kind === "experiments" || scope.kind === "label") return { sql: "0", bindings: {} };
   return { sql: "1", bindings: {} };
 }
 
@@ -510,11 +512,12 @@ export function windowedExperimentMembers(db: Database, generation: string, memb
 }
 
 /** Defines `scoped_experiment_members`: the rows of `experiment_memberships` for the selected
- * experiments whose sessions belong to them in the window, with their `from_at` and `to_at`. */
+ * experiments, or the selected label's rows (`experimentLabelKey`), whose sessions belong to them in
+ * the window, with their `from_at` and `to_at`. */
 export function experimentScopeSql(
   db: Database,
   generation: string,
-  scope: Extract<Scope, { kind: "experiments" }>,
+  scope: Extract<Scope, { kind: "experiments" | "label" }>,
   from: number,
   to: number
 ): { members: string; bindings: Bindings } {
@@ -524,7 +527,13 @@ export function experimentScopeSql(
       generation,
       "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))"
     )})`,
-    bindings: { experiments: JSON.stringify(scope.ids), from, to },
+    bindings: {
+      experiments: JSON.stringify(
+        scope.kind === "label" ? [experimentLabelKey(scope.project, scope.label)] : scope.ids
+      ),
+      from,
+      to,
+    },
   };
 }
 
@@ -606,7 +615,7 @@ function resolveSelection(
     END
     ORDER BY source, host
   `)
-    .all(scope.kind === "experiments" ? 1 : 0);
+    .all(scope.kind === "experiments" || scope.kind === "label" ? 1 : 0);
   const coverage = stageMarksNotesIn(model.db, scope, rows).map((row) => coverageAt(row, to));
   const clipped = from !== requestedFrom || to !== requestedTo;
   const available = { from: iso(from), to: iso(to) };
@@ -629,7 +638,9 @@ function resolveSelection(
             ? scope.project
             : scope.kind === "experiments"
               ? `Experiments: ${scope.ids.join(" + ")}`
-              : "All projects",
+              : scope.kind === "label"
+                ? experimentLabelKey(scope.project, scope.label)
+                : "All projects",
       generation: generation.id,
       publishedAt: iso(generation.publishedAt),
       refreshError: generation.refreshError,

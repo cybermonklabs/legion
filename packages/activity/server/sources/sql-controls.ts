@@ -6,7 +6,11 @@ import {
   skillPriorCallsQuery,
   workflowSkillSessionsQuery,
 } from "../surfaces/timeline/skills";
-import { experimentMembershipQuery } from "./experiments";
+import {
+  experimentMembershipQuery,
+  labelMembershipQuery,
+  readLabelMemberships,
+} from "./experiments";
 import { createSources } from "./index";
 import { queries } from "./queries";
 import {
@@ -28,6 +32,7 @@ import {
   s,
   sqlCut,
 } from "./sql-workload";
+import { createReader } from "./store";
 import { storeAnswer } from "./store.fixture";
 
 const time = (offset: number) => `fromUnixTimestamp64Milli(${at + offset}, 'UTC')`;
@@ -422,6 +427,7 @@ if (import.meta.main) {
     experimentMembershipQuery({ ...sqlCut, previous: null }, undefined).sql,
     experimentMembershipQuery({ ...sqlCut, previous: null }, { host: legacyHost, root: legacyRoot })
       .sql,
+    labelMembershipQuery({ ...sqlCut, previous: null }).sql,
   ]);
   const recording = recordSql((sql, params) => {
     assert(names.has(sql), "The synthetic recorder accepts only emitted Activity source SQL");
@@ -783,6 +789,110 @@ if (import.meta.main) {
   }
   console.log(
     "claim-period control: a root claim row's two claims, one still open, an unnamed kind, and a row with claims and no kind, from ClickHouse"
+  );
+
+  // Two labels whose launches share one repository folder. Each label keeps only its own issues'
+  // ties. A session of the same folder on an unlabelled issue, an issue whose newest snapshot
+  // dropped the label, a label added after the observation and a label that breaks the ID rule
+  // give no row. The working-folder rule, run on the same rows, mixes the two labels.
+  const shared = "/workspaces/acme/shared";
+  const tie = (issue: string, session: string, foundBy: string) =>
+    `('${issue}','${h}','${session}',${time(10)},${time(5000)},'${foundBy}','worker','',0,1)`;
+  const snapshot = (issue: string, event: number, written: number, labels: string[]) =>
+    `('${issue}','ACME',${event},'issue.updated','','user',${time(written)},${time(written)},${json({ title: issue, status: "todo", labels })})`;
+  const labelRelations = {
+    "events.issue_sessions": `values('issue_key String, host String, session_id String, started_at DateTime64(3), ended_at Nullable(DateTime64(3)), found_by String, worker_role String, role String, is_deleted UInt8, version UInt64',
+      ${tie("ACME-1", "a-root", "cwd")}, ${tie("ACME-1", "a-sub", "parent")}, ${tie("ACME-1", "a-twice", "cwd")},
+      ${tie("ACME-7", "a-twice", "title")}, ${tie("ACME-2", "b-root", "cwd")}, ${tie("ACME-3", "unlabelled", "cwd")},
+      ${tie("ACME-4", "dropped", "cwd")}, ${tie("ACME-5", "late-label", "cwd")}, ${tie("ACME-6", "bad-label", "cwd")})`,
+    "transcripts.sessions": `values('host String, session_id String, batch Int32, title Nullable(String), cwd Nullable(String), path Nullable(String), role Nullable(String), started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3))',
+      ${[
+        ["a-root", "ACME-1"],
+        ["a-sub", "ACME-1"],
+        ["a-twice", "ACME-1"],
+        ["b-root", "ACME-2"],
+        ["unlabelled", "ACME-3"],
+        ["dropped", "ACME-4"],
+        ["late-label", "ACME-5"],
+        ["bad-label", "ACME-6"],
+      ]
+        .map(
+          ([session = "", issue = ""]) =>
+            `('${h}','${session}',1,'Worker · ${issue}','${shared}/${issue.toLowerCase()}',NULL,NULL,${time(10)},${time(5000)})`
+        )
+        .join(", ")})`,
+    "events.dispatch_events_public": `values('issue_key String, project String, event_id UInt64, type String, actor_id String, actor_kind String, issued_at DateTime64(3), written_at DateTime64(3), payload String',
+      ${snapshot("ACME-1", 1, -10, ["experiment:exp-a", "type:proof"])}, ${snapshot("ACME-7", 2, -10, ["experiment:exp-a"])},
+      ${snapshot("ACME-2", 3, -10, ["experiment:exp-b"])}, ${snapshot("ACME-3", 4, -10, ["type:proof"])},
+      ${snapshot("ACME-4", 5, -10, ["experiment:exp-a"])}, ${snapshot("ACME-4", 6, 20, [])},
+      ${snapshot("ACME-5", 7, -10, [])}, ('ACME-5','ACME',8,'issue.updated','','user',${time(20)},${time(130_500)},${json({ title: "ACME-5", labels: ["experiment:exp-a"] })}),
+      ${snapshot("ACME-6", 9, -10, ["experiment:EXP-A"])})`,
+  };
+  const labelStore = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const form = await request.formData();
+      const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+      assert(names.has(sql), "The label control accepts only emitted Activity source SQL");
+      form.delete("query");
+      const params = Array.from(form, ([key, value]): [string, string] => [
+        key.slice("param_".length),
+        String(value),
+      ]);
+      return storeAnswer(readClickHouse(tq, fixtureQuery(sql, params, labelRelations)));
+    },
+  });
+  try {
+    const labelRows = await Array.fromAsync(
+      readLabelMemberships(
+        createReader({ TRANSCRIPT_STORE_URL: labelStore.url.href }),
+        { ...sqlCut, previous: null },
+        AbortSignal.timeout(60_000)
+      )
+    );
+    assert.deepEqual(
+      labelRows.map(({ experimentId, sessionId, title, evidence }) => [
+        experimentId,
+        sessionId,
+        title,
+        evidence,
+      ]),
+      [
+        ["ACME/experiment:exp-a", "a-root", "Worker · ACME-1", "issue_label"],
+        ["ACME/experiment:exp-a", "a-sub", "Worker · ACME-1", "issue_label"],
+        ["ACME/experiment:exp-a", "a-twice", "Worker · ACME-1", "issue_label"],
+        ["ACME/experiment:exp-b", "b-root", "Worker · ACME-2", "issue_label"],
+      ]
+    );
+    // The control: the deleted working-folder rule cannot tell the two labels apart.
+    const folderRows = readClickHouse(
+      tq,
+      fixtureQuery(
+        `SELECT DISTINCT session_id FROM transcripts.sessions
+         WHERE startsWith(cwd, '${shared}/') ORDER BY session_id`,
+        [],
+        labelRelations
+      )
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).session_id);
+    assert.deepEqual(folderRows, [
+      "a-root",
+      "a-sub",
+      "a-twice",
+      "b-root",
+      "bad-label",
+      "dropped",
+      "late-label",
+      "unlabelled",
+    ]);
+  } finally {
+    await labelStore.stop(true);
+  }
+  console.log(
+    "label control: two labels in one repository folder, an unlabelled tie, a dropped, a late and an invalid label, from ClickHouse"
   );
   const { modernOnly, configured, afterCut } = await runSqlWorkload(recording.read);
   console.log(

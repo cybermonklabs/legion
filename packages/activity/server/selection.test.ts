@@ -337,6 +337,69 @@ test("experiment scope selects the members whose sessions belong in the window",
   }
 });
 
+// Two labels whose launches share one repository: the launcher's rows and every title name it.
+// Fails if a label scope selects by the repository, by its project alone, or by the experiment ID.
+test("each of two labels that share one repository selects only its own sessions", async () => {
+  const { writer, close } = await fixture();
+  try {
+    writer.db.run(`INSERT INTO experiment_memberships
+      (experiment_id, host, session_id, title, started_at, ended_at, evidence) VALUES
+      ('ACME/experiment:exp-a', 'box', 'a-root', 'acme/shared', 10, 50, '["issue_label"]'),
+      ('ACME/experiment:exp-a', 'box', 'a-sub', 'acme/shared', 20, 60, '["issue_label"]'),
+      ('ACME/experiment:exp-b', 'box', 'b-root', 'acme/shared', 10, 50, '["issue_label"]'),
+      ('OTHER/experiment:exp-a', 'box', 'other-project', 'acme/shared', 10, 50, '["issue_label"]'),
+      ('exp-a', 'box', 'launched-a', 'acme/shared', 10, 50, '["experiment_path"]'),
+      ('acme/shared', 'box', 'folder-only', 'acme/shared', 10, 50, '["experiment_path"]')`);
+    writer.db.run(`INSERT INTO session_spans VALUES ('box', 'a-root', 10, 50), ('box', 'a-sub', 20, 60),
+      ('box', 'b-root', 10, 50), ('box', 'other-project', 10, 50), ('box', 'launched-a', 10, 50),
+      ('box', 'folder-only', 10, 50)`);
+    writer.db.run(`INSERT INTO coverage VALUES
+      ('experiment membership', 'box', NULL, 'complete', NULL, 100),
+      ('memberships', NULL, NULL, 'complete', NULL, 100)`);
+    const read = (label: string) =>
+      withSelection(
+        writer,
+        { ...selection, scope: { kind: "label", project: "ACME", label } },
+        ({ receipt, from, to, scoped, bindings }) => {
+          if (receipt.scope.kind !== "label") throw new Error("The receipt lost the label scope.");
+          const { members, bindings: memberBindings } = experimentScopeSql(
+            writer.db,
+            receipt.generation,
+            receipt.scope,
+            from,
+            to
+          );
+          return {
+            label: receipt.label,
+            coverage: receipt.coverage.map(({ source }) => source),
+            sessions: writer.db
+              .query(`WITH ${members} SELECT experiment_id, session_id FROM scoped_experiment_members
+                ORDER BY session_id`)
+              .all(memberBindings),
+            issues: writer.db.query(`WITH ${scoped} SELECT issue_key FROM scoped`).all(bindings),
+          };
+        }
+      );
+    expect(read("experiment:exp-a")).toEqual({
+      label: "ACME/experiment:exp-a",
+      coverage: ["experiment membership", "read model"],
+      sessions: [
+        { experiment_id: "ACME/experiment:exp-a", session_id: "a-root" },
+        { experiment_id: "ACME/experiment:exp-a", session_id: "a-sub" },
+      ],
+      issues: [],
+    });
+    expect(read("experiment:exp-b")).toEqual({
+      label: "ACME/experiment:exp-b",
+      coverage: ["experiment membership", "read model"],
+      sessions: [{ experiment_id: "ACME/experiment:exp-b", session_id: "b-root" }],
+      issues: [],
+    });
+  } finally {
+    close();
+  }
+});
+
 test("issue scope SQL does not widen an experiment scope to all issues", async () => {
   const { reader, close } = await fixture();
   try {

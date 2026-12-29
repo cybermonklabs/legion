@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { latestVisibleSessions } from "./queries";
+import { experimentIdRule } from "../../shared/experiment-label";
+import { latestVisibleSessions, memberRows } from "./queries";
 import type { Params, StoreReader } from "./store";
 import type { ReadCut, SessionKey } from "./types";
 
@@ -9,7 +10,7 @@ export interface ExperimentMembership extends SessionKey {
   role: string | null;
   startedAt: number;
   endedAt: number | null;
-  evidence: "experiment_path" | "trial_folder";
+  evidence: "experiment_path" | "trial_folder" | "issue_label";
 }
 
 export interface LegacyExperimentConfig {
@@ -105,7 +106,7 @@ const membership = z.object({
   role: z.string().nullable(),
   startedAt: integer,
   endedAt: integer.nullable(),
-  evidence: z.enum(["experiment_path", "trial_folder"]),
+  evidence: z.enum(["experiment_path", "trial_folder", "issue_label"]),
 });
 
 function decodeMembership(raw: unknown): ExperimentMembership {
@@ -122,5 +123,66 @@ export function readExperimentMemberships(
   signal: AbortSignal
 ): AsyncIterable<ExperimentMembership> {
   const { sql, params } = experimentMembershipQuery(cut, legacy);
+  return store(sql, params, decodeMembership, signal);
+}
+
+const observed = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
+const experimentLabel = `^experiment:${experimentIdRule.source.slice(1)}`;
+
+/**
+ * The sessions of each project's experiment labels: the ties (the rows `memberships` keeps) of the
+ * issues whose newest Dispatch snapshot before the observation carries `experiment:<id>`, picked as
+ * the issues read picks a snapshot. A row's experiment is the label's key, `<KEY>/experiment:<id>`
+ * (`experimentLabelKey`), so no experiment ID can name it. A session tied to two issues of one
+ * label is one row with the span of both ties. A label whose ID breaks the experiment ID rule names
+ * no experiment and gives no row.
+ */
+export function labelMembershipQuery(cut: ReadCut) {
+  const { from, to, observedAt = to } = cut;
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from >= to) {
+    throw new RangeError("Use a nonempty source window with integer UTC milliseconds.");
+  }
+  if (!Number.isSafeInteger(observedAt))
+    throw new RangeError("Use an integer source observation time.");
+  const sql = `WITH ties AS (
+    SELECT issue_key, host, session_id, started_at, ended_at,
+      coalesce(nullIf(toString(worker_role), ''), nullIf(role, '')) AS role
+    ${memberRows}
+  ), labelled AS (
+    SELECT issue_key, project, label FROM (
+      SELECT issue_key, argMax(toString(project), tuple(issued_at, event_id, written_at)) AS project,
+        argMax(arrayFilter(l -> match(l, '${experimentLabel}'), JSONExtract(payload, 'labels', 'Array(String)')),
+          tuple(issued_at, event_id, written_at)) AS labels
+      FROM events.dispatch_events_public
+      WHERE issue_key IN (SELECT issue_key FROM ties)
+        AND type IN ('issue.created', 'issue.updated', 'issue.closed')
+        AND written_at < ${observed} AND issued_at < ${upper}
+      GROUP BY issue_key
+    ) ARRAY JOIN labels AS label
+  ), members AS (
+    SELECT concat(l.project, '/', l.label) AS experiment_id, t.host AS host, t.session_id AS session_id,
+      t.role AS role, t.started_at AS started_at, t.ended_at AS ended_at
+    FROM ties AS t INNER JOIN labelled AS l ON t.issue_key = l.issue_key
+  ), metadata AS (
+    SELECT host, session_id, title FROM transcripts.sessions_latest
+    WHERE (host, session_id) IN (SELECT host, session_id FROM members)
+  )
+  SELECT m.experiment_id AS experimentId, toString(m.host) AS host, m.session_id AS sessionId,
+    nullIf(any(ifNull(s.title, '')), '') AS title, min(m.role) AS role,
+    toUnixTimestamp64Milli(min(m.started_at)) AS startedAt,
+    if(countIf(isNull(m.ended_at)) > 0, NULL, toUnixTimestamp64Milli(max(assumeNotNull(m.ended_at)))) AS endedAt,
+    'issue_label' AS evidence
+  FROM members AS m LEFT JOIN metadata AS s ON (m.host, m.session_id) = (s.host, s.session_id)
+  GROUP BY m.experiment_id, m.host, m.session_id
+  ORDER BY experimentId, host, sessionId`;
+  return { sql, params: { from, to, observedAt, issueKeys: [] } satisfies Params };
+}
+
+export function readLabelMemberships(
+  store: StoreReader,
+  cut: ReadCut,
+  signal: AbortSignal
+): AsyncIterable<ExperimentMembership> {
+  const { sql, params } = labelMembershipQuery(cut);
   return store(sql, params, decodeMembership, signal);
 }

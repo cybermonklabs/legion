@@ -14,7 +14,8 @@ const memberBounds = `((started_at < ${upper} AND (ended_at IS NULL OR ended_at 
     OR (host, session_id) IN ${activeSessions})`;
 const canonicalIssue = "match(issue_key, '^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0-9]*$')";
 const liveMembers = `FROM events.issue_sessions FINAL WHERE is_deleted = 0 AND ${memberBounds} AND ${issueFilter}`;
-const memberRows = `${liveMembers} AND ${canonicalIssue} AND host != ''`;
+/** The `FROM … WHERE` clause of the window's live issue ties: the rows `memberships` keeps. */
+export const memberRows = `${liveMembers} AND ${canonicalIssue} AND host != ''`;
 const memberPairs = `(SELECT host, session_id ${memberRows})`;
 // A run of consecutive member keys, named by its first and last key. A part of any size is then a
 // short request, and the store skips by its sort key in every table that has this filter.

@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 import {
   type ExperimentMembership,
   experimentMembershipQuery,
+  labelMembershipQuery,
   parseLegacyExperimentConfig,
   readExperimentMemberships,
+  readLabelMemberships,
 } from "./experiments";
 import { createReader } from "./store";
 import { storeAnswer } from "./store.fixture";
@@ -124,6 +126,53 @@ test("rejects a reversed event window or a fractional observation", () => {
   expect(() => experimentMembershipQuery({ ...cut, observedAt: 0.5 }, undefined)).toThrow(
     RangeError
   );
+});
+
+test("streams a label's membership rows and binds only the window, the observation and every issue", async () => {
+  const labelRow: ExperimentMembership = {
+    experimentId: "ACME/experiment:exp-a",
+    host: "box-1",
+    sessionId: "tied-session",
+    title: "Worker · ACME-1",
+    role: "worker",
+    startedAt: cut.from,
+    endedAt: null,
+    evidence: "issue_label",
+  };
+  const requests: FormData[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      requests.push(await request.formData());
+      return storeAnswer(JSON.stringify({ ...labelRow, startedAt: String(labelRow.startedAt) }));
+    },
+  });
+  try {
+    const store = createReader({ TRANSCRIPT_STORE_URL: server.url.href });
+    expect(
+      await Array.fromAsync(readLabelMemberships(store, cut, AbortSignal.timeout(5_000)))
+    ).toEqual([labelRow]);
+  } finally {
+    await server.stop(true);
+  }
+  const form = requests[0];
+  if (form === undefined) throw new Error("No label query reached the store.");
+  expect([...form.keys()].filter((key) => key.startsWith("param_")).sort()).toEqual([
+    "param_from",
+    "param_issueKeys",
+    "param_observedAt",
+    "param_to",
+  ]);
+  expect(form.get("param_from")).toBe(String(cut.from));
+  expect(form.get("param_to")).toBe(String(cut.to));
+  expect(form.get("param_observedAt")).toBe(String(cut.observedAt));
+  expect(form.get("param_issueKeys")).toBe("[]");
+});
+
+test("rejects a reversed window or a fractional observation for the label read", () => {
+  expect(() => labelMembershipQuery({ ...cut, from: cut.to })).toThrow(RangeError);
+  expect(() => labelMembershipQuery({ ...cut, observedAt: 0.5 })).toThrow(RangeError);
 });
 
 test("reads both legacy values or neither and rejects incomplete or invalid configuration", () => {

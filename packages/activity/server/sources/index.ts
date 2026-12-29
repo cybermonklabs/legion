@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { issueKeySchema, projectKeySchema } from "../../shared/contract";
-import { parseLegacyExperimentConfig, readExperimentMemberships } from "./experiments";
+import {
+  parseLegacyExperimentConfig,
+  readExperimentMemberships,
+  readLabelMemberships,
+} from "./experiments";
 import { queries } from "./queries";
 import {
   createReader,
@@ -556,8 +560,9 @@ export function createSources(
           `Activity dropped ${dropped} membership rows it could not read; the first failed at ${firstField}.`
         );
     },
-    experiments(cut, signal) {
-      return readExperimentMemberships(read, cut, legacy, signal);
+    async *experiments(cut, signal) {
+      yield* readExperimentMemberships(read, cut, legacy, signal);
+      yield* readLabelMemberships(read, cut, signal);
     },
     async *markers(cut, signal) {
       const decode = decoder("marker", marker);
