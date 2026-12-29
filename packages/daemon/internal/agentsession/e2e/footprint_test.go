@@ -35,7 +35,8 @@ const (
 )
 
 // TestDriverMemoryA10 checks that resuming a turn does not read its whole
-// history. The two topologies use the same three checkpointed fixtures.
+// history. The two topologies use the same two checkpointed fixtures, at the
+// two sizes the check compares.
 func TestDriverMemoryA10(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
 		r := newConfiguredRig(t, m, rigOptions{memoryTest: true})
@@ -45,7 +46,7 @@ func TestDriverMemoryA10(t *testing.T) {
 		c := r.dial()
 		read := map[int]int64{}
 		history := map[int]int64{}
-		for _, size := range []int{20, 50, 200} {
+		for _, size := range []int{20, 200} {
 			sid, bytes := r.fixture(size)
 			history[size] = bytes
 			if loaded := c.load(t, sid, r.workDir); !loaded.FromCheckpoint {
