@@ -363,9 +363,10 @@ func runtimeResultsWarmRecord(t *testing.T) {
 	h := startMergeBotRuntime(t, "print", scenario)
 	records := mergebotstore.New(h.database.Pool)
 	head, lower := h.pulls[0].Head, h.pulls[1].Head
+	const planned = "dispatch: merge window: computed the check-run plan"
 	planAt := func(output, head string) map[string]string {
 		var last map[string]string
-		for _, line := range groupCancelLines(output, "dispatch: merge window: computed the check-run plan") {
+		for _, line := range groupCancelLines(output, planned) {
 			if line["head"] == head {
 				last = line
 			}
@@ -382,30 +383,32 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		default:
 		}
 	}
-	var before int64
-	testwait.Until(t, "the running process to warm the passing answer and hold #2 by #1 and #3", func() (withOutput[string], bool) {
-		alive()
-		var err error
-		before, err = records.LatestJudgement(t.Context(), runtimeRepo)
-		plan := planAt(h.process.Output.String(), lower)
-		var completed bool
-		if err == nil {
-			err = h.database.Pool.QueryRow(t.Context(), `select completed <> '' from merge_window_passes where repo=$1`, runtimeRepo).Scan(&completed)
-		}
-		return readWith(fmt.Sprintf("judgement=%d completed=%t plan=%v error=%v", before, completed, plan, err), h.process.Output),
-			err == nil && before > 0 && completed && plan["conclusion"] == "failure" && plan["title"] == "Held by #1, #3"
-	})
-	h.assert("warm-record-starts-held", check, nil, before > 0, fmt.Sprintf("judgement=%d lower=%v", before, planAt(h.process.Output.String(), lower)))
-
-	windowPasses := func() int {
+	windowPasses := func(output string) int {
 		count := 0
-		for _, line := range groupCancelLines(h.process.Output.String(), "dispatch duty: leased pass ran") {
+		for _, line := range groupCancelLines(output, "dispatch duty: leased pass ran") {
 			if line["lease"] == "merge-window" {
 				count++
 			}
 		}
 		return count
 	}
+	var before int64
+	testwait.Until(t, "the pass that warms the passing answer and holds #2 by #1 and #3 to end", func() (withOutput[string], bool) {
+		alive()
+		var err error
+		before, err = records.LatestJudgement(t.Context(), runtimeRepo)
+		var completed bool
+		if err == nil {
+			err = h.database.Pool.QueryRow(t.Context(), `select completed <> '' from merge_window_passes where repo=$1`, runtimeRepo).Scan(&completed)
+		}
+		output := h.process.Output.String()
+		plan := planAt(output, lower)
+		ended := windowPasses(output[max(strings.LastIndex(output, planned), 0):]) > 0
+		return readWith(fmt.Sprintf("judgement=%d completed=%t ended=%t plan=%v error=%v", before, completed, ended, plan, err), h.process.Output),
+			err == nil && before > 0 && completed && ended && plan["conclusion"] == "failure" && plan["title"] == "Held by #1, #3"
+	})
+	h.assert("warm-record-starts-held", check, nil, before > 0, fmt.Sprintf("judgement=%d lower=%v", before, planAt(h.process.Output.String(), lower)))
+
 	wake := func() {
 		t.Helper()
 		if _, err := h.database.Pool.Exec(t.Context(), `select pg_notify('dispatch_merge_window', '')`); err != nil {
@@ -434,22 +437,22 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		})
 		return marker
 	}
-	passes := windowPasses()
+	passes := windowPasses(h.process.Output.String())
 	steps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String(), head)
 	wake()
 	testwait.Until(t, "the learned record dependencies to reach a completed judging pass", func() (withOutput[string], bool) {
 		alive()
-		count := windowPasses()
+		count := windowPasses(h.process.Output.String())
 		readSteps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String(), head)
 		return readWith(fmt.Sprintf("passes=%d steps=%d", count, readSteps), h.process.Output), count > passes && readSteps >= steps+2
 	})
 	judged := len(passLines())
 	before = botRecordsPasses("the pass that learned the record dependencies", judged)
-	passes = windowPasses()
+	passes = windowPasses(h.process.Output.String())
 	wake()
 	testwait.Until(t, "a quiet window pass to reuse the warmed answer", func() (withOutput[string], bool) {
 		alive()
-		count := windowPasses()
+		count := windowPasses(h.process.Output.String())
 		return readWith(fmt.Sprintf("passes=%d", count), h.process.Output), count > passes
 	})
 	quietLines := len(passLines())
