@@ -714,7 +714,7 @@ func tradeThePilotsNameThrough(t *testing.T, f *signInFixture, machine, fleet st
 // binding is live and names the pilot, so the hold it took is written here as a release before
 // this one left it. The pilot's binding is still live, so a pass must not read the binding as
 // that hold's registration and make the machine's hold permanent: the hold the registration took
-// is the one it names (migration 0076).
+// is the one it names (migration 0077).
 func TestAPassLeavesTheHoldAnotherPrincipalTookFromTheBindingsName(t *testing.T) {
 	t.Parallel()
 	f := pilotFixture(t)
@@ -744,7 +744,7 @@ func TestAPassLeavesTheHoldAnotherPrincipalTookFromTheBindingsName(t *testing.T)
 }
 
 // TestARegistrationNamesTheHolderOfAHoldAnEarlierBuildTook takes the holder off the pilot's
-// binding and gives its hold an expiry, as a build from before migration 0076 registered it and
+// binding and gives its hold an expiry, as a build from before migration 0077 registered it and
 // an older pass left it. No pass gives that hold back its lack of an expiry, since the row names
 // no holder. The pilot's own broker registers the same generation and key again, an exact retry,
 // which names the holder and holds the name with no expiry; the pass of a replica that starts
@@ -757,7 +757,7 @@ func TestARegistrationNamesTheHolderOfAHoldAnEarlierBuildTook(t *testing.T) {
 	pilot := google.Principal(signInMachine)
 	earlier, err := f.pool.Exec(t.Context(), `update oauth_actor_bindings set holder = null where session = $1`, pilotSession)
 	if err != nil || earlier.RowsAffected() != 1 {
-		t.Fatalf("take the holder off the binding, as a build before migration 0076 wrote it: %d rows, %v", earlier.RowsAffected(), err)
+		t.Fatalf("take the holder off the binding, as a build before migration 0077 wrote it: %d rows, %v", earlier.RowsAffected(), err)
 	}
 	aged, err := f.pool.Exec(t.Context(), `update oauth_session_bindings set expires_at = now() + interval '90 days' where session = $1`, pilotSession)
 	if err != nil || aged.RowsAffected() != 1 {
@@ -1100,7 +1100,7 @@ func TestAnotherAccountsFixedTradeTakesNoNameALiveBindingHolds(t *testing.T) {
 }
 
 // TestThePilotTakesItsOwnLegacyNameAfterItsPassLeavesTheHold takes the holder off the pilot's
-// binding, as a release before migration 0076 wrote it, and lapses its hold. The pilot's own
+// binding, as a release before migration 0077 wrote it, and lapses its hold. The pilot's own
 // broker leaves the hold in its pass, since the binding names no holder, and its trade with the
 // registered key still takes the name with no expiry: the hold names the pilot's own account, and
 // a claim of the account a hold already names keeps it, where no other identity may take it.
@@ -1122,4 +1122,33 @@ func TestThePilotTakesItsOwnLegacyNameAfterItsPassLeavesTheHold(t *testing.T) {
 	status, body := f.exchange(t, form, key)
 	accessTokenOf(t, status, body)
 	pilotHasFixedHold(t, f, "after the legacy pilot's valid bootstrap")
+}
+
+// TestARetryThroughAReplicaOfAnotherPilotAccountKeepsTheFirstAccountsName registers the pilot and
+// then retries that registration — the same registrar, actor, generation, key and grant — through
+// a replica whose settings name another pilot account, as a rollout that moves the name runs. A
+// registration records the holder from the settings of the broker that runs it, so this retry is
+// the one path that could re-point a live binding's holder and hold the name for the other
+// account. It is refused, and the binding and its hold both still name the first account: a
+// setting that moves the name takes effect only after the pilot's binding ends.
+func TestARetryThroughAReplicaOfAnotherPilotAccountKeepsTheFirstAccountsName(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	key := newKey(t)
+	registerPilot(t, f, key, 1)
+	changed := f.reconfigured(t, func(pilot *exchange.ActorPilot, _ *oauth.ExchangeConfig) {
+		pilot.Account, pilot.Subject = secondMachine, "110"+secondMachine
+	})
+	if _, err := changed.provider.RegisterActorBinding(t.Context(), registrar, pilotBinding(t, key, 1)); !errors.Is(err, oauthstore.ErrSessionHeld) {
+		t.Fatalf("the retry through a replica of another pilot account = %v; want ErrSessionHeld", err)
+	}
+	var holder, principal string
+	if err := f.pool.QueryRow(t.Context(), `select coalesce(actor.holder, ''), hold.principal from oauth_actor_bindings actor
+		join oauth_session_bindings hold on hold.session = actor.session
+		where actor.session = $1 and actor.ended_at is null`, pilotSession).Scan(&holder, &principal); err != nil {
+		t.Fatalf("read the binding and its hold after the retry: %v", err)
+	}
+	if want := google.Principal(signInMachine); holder != want || principal != want {
+		t.Fatalf("after the retry the binding names %q and the name is held by %q; want %s in both", holder, principal, want)
+	}
 }

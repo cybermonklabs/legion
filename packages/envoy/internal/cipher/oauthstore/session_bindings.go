@@ -233,7 +233,7 @@ func (s *Store) BindExchangeSession(ctx context.Context, claim ExchangeClaim) (S
 
 // registeredFor answers the live actor binding of session that does not name principal: named is
 // true where there is one, and holder the principal it names, "" for a binding that names none
-// (migration 0076). While such a binding is live no claim takes the name, whatever the hold's
+// (migration 0077). While such a binding is live no claim takes the name, whatever the hold's
 // expiry says, since a registration took the name for its own holder and a binding that names
 // none cannot say the name is the claimant's. A claim of the principal the hold already names
 // keeps it, and the registrar's own registration again (RegisterActorBinding) names the holder,

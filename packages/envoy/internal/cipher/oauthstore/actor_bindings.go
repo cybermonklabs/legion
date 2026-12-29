@@ -40,9 +40,12 @@ func readActorBinding(row pgx.Row) (ActorBinding, error) {
 // first takes the name's hold lock (lockSessionHold), so a pane's registration of the name that
 // holds the lock commits first, and one that waits for it reads this binding and its hold.
 //
-// It also names holder on the row, on a retry too, so a reservation pass can tell the hold this
-// registration took from one another principal took after it (ReserveSessions). A row an earlier
-// build registered names no holder until a registration names one.
+// It also names holder on the row where the row names none, so a reservation pass can tell the
+// hold this registration took from one another principal took after it (ReserveSessions). A row
+// an earlier build registered names no holder until a registration names one. It never re-points
+// a holder another registration recorded: a registration of the same grant through a replica
+// configured for another account would otherwise take the name for that account, so instead the
+// claim below refuses it and the name moves only after the binding ends.
 func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder string) (ActorBinding, string, error) {
 	ctx, err := s.BeginTX(ctx)
 	if err != nil {
@@ -71,7 +74,7 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder
 		stored.Thumbprint != b.Thumbprint || stored.Person != b.Person || stored.ProjectScope != b.ProjectScope || !slices.Equal(stored.Projects, b.Projects) {
 		return ActorBinding{}, "", ErrActorBindingUnavailable
 	}
-	if _, err := db.Exec(ctx, `update oauth_actor_bindings set holder = $2 where id = $1 and holder is distinct from $2`,
+	if _, err := db.Exec(ctx, `update oauth_actor_bindings set holder = $2 where id = $1 and holder is null`,
 		stored.ID, holder); err != nil {
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: name the holder of the session name: %w", err)
 	}
