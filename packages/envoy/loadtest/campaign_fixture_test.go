@@ -1744,10 +1744,11 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-sql-proxy-image", "registry.example.com/cloud-sql-proxy:" + testSQLProxyVersion + "-alpine" + testDigest, "-sql-proxy-service-account", "example-proxy",
 		"-sql-proxy-admin-address", "192.0.2.8", "-sql-proxy-version", testSQLProxyVersion,
 		"-poll", "10m", "-hub-growth", file("hub-growth.json", testHubStreams(testHubGrowth)), "-after-hour-collection", "5m", "-after-hour-restart", "3m",
-		"-degraded-causes", testDegradedCauses(t, root, map[string]int64{searchClassBusy: 5, searchClassEmbedderUnavailable: 2}),
+		"-dry-run-alone", filepath.Join(root, "dry-run-alone.json"), "-dry-run-shared", filepath.Join(root, "dry-run-shared.json"),
 		"-dry-run-steps", file("dry-run-prepare.json", map[string]any{"steps": testDryRunSteps}),
 		"-schedule", file(testScheduleName, testSchedule(46)), "-schedule-full-count", testScheduleFullCount,
 		"-catalog-snapshots", pairDir}
+	testDegradedCauses(t, root, map[string]int64{searchClassBusy: 5, searchClassEmbedderUnavailable: 2})
 	tc.start = append(tc.start, "-recall-command", command)
 	for _, input := range recallInputs {
 		tc.start = append(tc.start, "-recall-input", input)
@@ -1776,7 +1777,7 @@ func testDryRunProof(t *testing.T, dir string, v *campaignRecallVersion) string 
 }
 
 func testDryRunStart(start []string) []string {
-	return append(dropFlags(start, "-hub-growth", "-recall-dry-run", "-degraded-causes", "-dry-run-steps",
+	return append(dropFlags(start, "-hub-growth", "-recall-dry-run", "-dry-run-steps", "-dry-run-alone", "-dry-run-shared",
 		"-sql-proxy-image", "-sql-proxy-service-account", "-sql-proxy-admin-address", "-sql-proxy-version"), "-dry-run")
 }
 
@@ -1818,7 +1819,53 @@ func testDegradedCauses(t *testing.T, dir string, counts map[string]int64) strin
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, half := range []string{"alone", "shared"} {
+		runDir := filepath.Join(dir, "dry-run-"+half)
+		if err := os.MkdirAll(runDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		lines := []measure{}
+		for _, id := range []string{measureDBCPUP95, measureDBCPUMax, "family.search.read.p95", "family.search.read.p99", "family.search.read.5xx_rate",
+			"route." + testDegradedRoute + ".p95", "route." + testDegradedRoute + ".p99", "route." + testDegradedRoute + ".5xx_rate",
+			measureVoidDiskWriteLimit, measureVoidSearchColdGraph, measureVoidGraphNotWalkable, measureVoidVectors,
+			"void.embed.query.p50", "void.embed.query.p95", "void.embed.query.p99", "void.dispatch.server.cpu_p95", measureVoidServerMetrics, fmt.Sprintf(measureVoidRequestLinesFormat, testDegradedRoute)} {
+			m := measure{ID: id, State: measurePass, Gated: !strings.HasPrefix(id, "void."), Value: new(0.0)}
+			if strings.HasSuffix(id, ".p99") && strings.HasPrefix(id, "route.") {
+				m.Basis = &measureBasis{Total: testDegradedAnswers, AtOrBelow: testDegradedAnswers}
+			}
+			lines = append(lines, m)
+		}
+		for _, class := range searchClasses {
+			lines = append(lines, measure{ID: "route." + testDegradedRoute + ".degraded." + class, State: measurePass, Value: new(float64(counts[class]))})
+		}
+		for _, cause := range sortedKeys(counts) {
+			if !slices.Contains(searchClasses, cause) {
+				lines = append(lines, measure{ID: "route." + testDegradedRoute + ".degraded." + cause, State: measurePass, Value: new(float64(counts[cause]))})
+			}
+		}
+		if err := writeIndentedJSON(filepath.Join(runDir, reportFile), report{Measures: lines}); err != nil {
+			t.Fatal(err)
+		}
+		name, c := "ep-32-cache", shapeAlone
+		if half == "shared" {
+			name, c = "seed-shared", shapeShared
+		}
+		sum := shapesSummary{Shapes: []shapeResult{{Name: name, Case: c, Runs: []shapeRun{{Dir: runDir, Counted: true}}}}}
+		if err := writeIndentedJSON(filepath.Join(dir, "dry-run-"+half+".json"), sum); err != nil {
+			t.Fatal(err)
+		}
+		testDryRunFinalListing(t, filepath.Join(dir, "dry-run-"+half+".json"))
+	}
 	return path
+}
+
+func testDryRunFinalListing(t *testing.T, shapes string) {
+	t.Helper()
+	if err := writeIndentedJSON(filepath.Join(filepath.Dir(shapes), "instances-after.json"), map[string]any{
+		"listed_at": "2026-12-21T12:00:00Z", "last_instance_step_at": "2026-12-21T11:00:00Z",
+		"completed": true, "campaign_instances": []any{}, "names": []string{}, "instances": []any{}}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func testSearchRouteLines(route string, answers int64, degraded map[string]float64) []measure {

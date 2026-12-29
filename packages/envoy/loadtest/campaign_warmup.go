@@ -10,65 +10,113 @@ import (
 	"time"
 )
 
-// cloudsqlDataCacheStep is the step that Cloud Monitoring's data_cache/bytes_used moves in, 15 GiB: between
-// two steps the metric reads the same size, however much the cache grows.
-const cloudsqlDataCacheStep = 15 << 30
-
 const (
-	dataCacheGrowth     = 0.01
-	dataCacheGrowthOver = 10 * time.Minute
-
 	campaignMeasuredStep  = "shape"
 	campaignMeasuredPath  = "/work/steps/" + campaignMeasuredStep
 	campaignWarmupEndFile = campaignMeasuredPath + "/warmup-done"
-
-	warmupSettled = "settled"
-	warmupLimit   = "limit"
-	warmupByHand  = "by_hand"
+	campaignMaxWarmup     = 2 * time.Hour
+	warmupSettled         = "settled"
+	warmupLimit           = "limit"
+	warmupByHand          = "by_hand"
 )
 
-var errDataCacheLate = errors.New("the newest point that Cloud Monitoring holds is older than " + monitoringWait.String())
-
-type dataCacheReading struct {
-	At         time.Time `json:"at"`
-	SizeBytes  float64   `json:"size_bytes"`
-	StepBytes  float64   `json:"step_bytes"`
-	SinceStepS float64   `json:"since_step_s"`
+type warmupMinute struct {
+	At          time.Time `json:"at"`
+	ReadOpsPerS float64   `json:"read_ops_per_s"`
+	CPU         float64   `json:"cpu"`
 }
 
-func readDataCachePoints(points []cloudsqlPoint, at time.Time) (dataCacheReading, error) {
-	if len(points) == 0 {
-		return dataCacheReading{}, errors.New("no point of it is in Cloud Monitoring")
+type warmupReading struct {
+	At              time.Time            `json:"at"`
+	ReadMean        float64              `json:"read_mean"`
+	ReadPeak        float64              `json:"read_peak"`
+	CPUMean         float64              `json:"cpu_mean"`
+	CPUPreviousMean float64              `json:"cpu_previous_mean"`
+	Minutes         []warmupMinute       `json:"minutes"`
+	ReadMinutes     []cloudsqlGaugePoint `json:"read_minutes"`
+}
+
+func (r warmupReading) settled() bool {
+	return r.ReadMean < 0.05*r.ReadPeak && math.Abs(r.CPUMean-r.CPUPreviousMean) <= 0.05
+}
+
+func (r warmupReading) text() string {
+	return fmt.Sprintf("at %s: last 10 minutes' mean disk reads %.3f/s, highest minute %.3f/s; mean CPU %.2f%%, preceding 10 minutes %.2f%%", stampUTC(r.At), r.ReadMean, r.ReadPeak, 100*r.CPUMean, 100*r.CPUPreviousMean)
+}
+
+func readWarmupPoints(reads, cpu []cloudsqlPoint, started, at time.Time, minimum time.Duration) (*warmupReading, error) {
+	base := started.Truncate(time.Minute)
+	if base.Before(started) {
+		base = base.Add(time.Minute)
 	}
-	last, newest, step := points[0], points[len(points)-1], float64(cloudsqlDataCacheStep)
-	if at.Sub(newest.At) > monitoringWait {
-		return dataCacheReading{}, fmt.Errorf("%w: %s, read at %s", errDataCacheLate, stampUTC(newest.At), stampUTC(at))
-	}
-	for _, p := range points[1:] {
-		if p.Value != last.Value {
-			step = min(step, math.Abs(p.Value-last.Value))
-			last = p
+	byRead, byCPU := map[time.Time]float64{}, map[time.Time]float64{}
+	for _, p := range reads {
+		if !p.At.After(at) {
+			byRead[p.At] = p.Value / cloudsqlAlignment.Seconds()
 		}
 	}
-	return dataCacheReading{At: newest.At, SizeBytes: last.Value, StepBytes: step, SinceStepS: newest.At.Sub(last.At).Seconds()}, nil
-}
-
-func (r dataCacheReading) settlesS() float64 {
-	return r.StepBytes * dataCacheGrowthOver.Seconds() / (dataCacheGrowth * r.SizeBytes)
-}
-
-func (r dataCacheReading) settled() bool { return r.SinceStepS >= r.settlesS() }
-
-func (r dataCacheReading) text() string {
-	return fmt.Sprintf("%.1f GiB, no step for %.0f min (a cache of that size settles after %.1f min)", r.SizeBytes/(1<<30), r.SinceStepS/60, r.settlesS()/60)
+	for _, p := range cpu {
+		if !p.At.After(at) {
+			byCPU[p.At] = p.Value
+		}
+	}
+	var last *warmupReading
+	var missing []string
+	peak := 0.0
+	var readMinutes []cloudsqlGaugePoint
+	for end := base.Add(time.Minute); !end.After(at); end = end.Add(time.Minute) {
+		value, read := byRead[end]
+		if !read {
+			missing = append(missing, stampUTC(end))
+			continue
+		}
+		peak = max(peak, value)
+		readMinutes = append(readMinutes, cloudsqlGaugePoint{At: end, Value: value})
+		if end.Before(started.Add(max(minimum, 30*time.Minute))) {
+			continue
+		}
+		if len(missing) > 0 {
+			continue
+		}
+		r := &warmupReading{At: end, ReadPeak: peak}
+		complete := true
+		for n := 19; n >= 0; n-- {
+			minute := end.Add(-time.Duration(n) * time.Minute)
+			read, haveRead := byRead[minute]
+			cpu, haveCPU := byCPU[minute]
+			if !haveRead || !haveCPU {
+				complete = false
+				break
+			}
+			r.Minutes = append(r.Minutes, warmupMinute{At: minute, ReadOpsPerS: read, CPU: cpu})
+			if n < 10 {
+				r.ReadMean += read / 10
+				r.CPUMean += cpu / 10
+			} else {
+				r.CPUPreviousMean += cpu / 10
+			}
+		}
+		if !complete {
+			continue
+		}
+		last = r
+		last.ReadMinutes = readMinutes
+		if r.settled() {
+			return r, nil
+		}
+	}
+	if last != nil {
+		return last, nil
+	}
+	return nil, fmt.Errorf("Cloud Monitoring has no complete warm-up reading by %s; disk-read minutes missing: %s; both CPU ten-minute windows must also be complete", stampUTC(at), strings.Join(missing, ", "))
 }
 
 type campaignWarmup struct {
-	SettledAt *time.Time        `json:"settled_at,omitempty"`
-	EndedAt   *time.Time        `json:"ended_at,omitempty"`
-	EndedBy   string            `json:"ended_by,omitempty"`
-	Reading   *dataCacheReading `json:"reading,omitempty"`
-	Unread    string            `json:"unread,omitempty"`
+	SettledAt *time.Time     `json:"settled_at,omitempty"`
+	EndedAt   *time.Time     `json:"ended_at,omitempty"`
+	EndedBy   string         `json:"ended_by,omitempty"`
+	Reading   *warmupReading `json:"reading,omitempty"`
+	Unread    string         `json:"unread,omitempty"`
 }
 
 func (w *campaignWarmup) end(at time.Time, by string) {
@@ -85,17 +133,17 @@ func (w *campaignWarmup) end(at time.Time, by string) {
 
 func (w *campaignWarmup) text() string {
 	how := map[string]string{warmupSettled: ", settled", warmupLimit: " at its limit, not settled", warmupByHand: ", by a file that no campaign touched"}
-	size := "no campaign read its size"
-	switch {
-	case w.Reading != nil:
-		size = w.Reading.text()
-	case w.Unread != "":
-		size = "its size is unread: " + w.Unread
+	reading := "no campaign read its disk reads and CPU"
+	if w.Reading != nil {
+		reading = w.Reading.text()
 	}
-	return "its warm-up ended " + stampUTC(*w.EndedAt) + how[w.EndedBy] + ": " + size
+	if w.Unread != "" {
+		reading += "; unread: " + w.Unread
+	}
+	return "its warm-up ended " + stampUTC(*w.EndedAt) + how[w.EndedBy] + ": " + reading
 }
 
-func dataCacheWarmupOf(kept *campaignWarmup, replay warmupRecord) *campaignWarmup {
+func warmupOf(kept *campaignWarmup, replay warmupRecord) *campaignWarmup {
 	if kept == nil {
 		kept = &campaignWarmup{}
 	}
@@ -105,17 +153,22 @@ func dataCacheWarmupOf(kept *campaignWarmup, replay warmupRecord) *campaignWarmu
 	return kept
 }
 
-func (r shapeRun) dataCacheText() string {
-	w := r.Record.DataCacheWarmup
-	switch {
-	case !r.Instance.DataCacheEnabled:
-		return "no"
-	case w == nil || w.EndedAt == nil:
-		return "yes"
-	case w.EndedBy == warmupLimit:
-		return "yes; **" + w.text() + "**"
+func (r shapeRun) warmupText() string {
+	w := r.Record.Warmup
+	if w == nil || w.EndedAt == nil {
+		return "absent"
 	}
-	return "yes; " + w.text()
+	if w.EndedBy == warmupLimit {
+		return "**" + w.text() + "**"
+	}
+	return w.text()
+}
+
+func (r shapeRun) dataCacheText() string {
+	if r.Instance.DataCacheEnabled {
+		return "yes"
+	}
+	return "no"
 }
 
 type campaignWarmupLook struct {
@@ -128,17 +181,17 @@ type campaignWarmupLook struct {
 }
 
 func (c *campaign) followWarmup(ctx context.Context, j *campaignJob) (unrecorded bool, err error) {
-	shape, err := c.shapeOf(j.Shape)
-	if err != nil || shape.DataCacheGB == 0 || (j.Warmup != nil && j.Warmup.EndedAt != nil) {
-		return false, err
+	if j.Warmup != nil && j.Warmup.EndedAt != nil {
+		return false, nil
 	}
 	look, err := c.kube.Warmup(ctx, j.Name)
-	switch {
-	case err != nil || look.StartedAt.IsZero():
+	if err != nil || look.StartedAt.IsZero() {
 		return false, err
-	case !look.EndedAt.IsZero() && !c.now().Before(look.EndedAt):
+	}
+	if !look.EndedAt.IsZero() && !c.now().Before(look.EndedAt) {
 		return c.recordWarmup(ctx, j, look)
-	case look.Step != campaignMeasuredStep:
+	}
+	if look.Step != campaignMeasuredStep {
 		return false, nil
 	}
 	return false, c.settleWarmup(ctx, j, look)
@@ -149,74 +202,68 @@ func (c *campaign) settleWarmup(ctx context.Context, j *campaignJob, look campai
 	if look.EndFile || now.Before(look.StartedAt.Add(time.Duration(c.st.Config.Warmup))) {
 		return nil
 	}
+	if j.Warmup != nil && j.Warmup.SettledAt != nil {
+		return c.kube.EndWarmup(ctx, j.Name)
+	}
+	r, err := c.readWarmup(ctx, look, now)
 	if j.Warmup == nil {
-		r, err := c.readDataCache(ctx, look, now)
-		if err != nil {
-			if !c.dataCacheUnread(j, err) {
-				return nil
-			}
-			return fmt.Errorf("%w: the run %s (%s) warms up on the data cache of %s, whose size (%s) has had no reading for %s; the last answer: %v. "+
-				"See that the instance runs and that this pod's Google identity may read the metric, then take the campaign up with -resume; until then the warm-up goes on, to its limit at most",
-				errCampaignWaits, j.Name, j.what(), look.Instance, cloudsqlDataCacheUsedMetric, monitoringWait, err)
-		}
-		delete(c.cacheUnread, j.Name)
-		if !r.settled() {
-			return nil
-		}
-		j.Warmup = &campaignWarmup{SettledAt: &now, Reading: &r}
-		c.say("the run %s (%s) ends its warm-up, since the data cache of %s settled: %s, read at %s", j.Name, j.what(), look.Instance, r.text(), stampUTC(r.At))
-		if err := c.save(); err != nil {
-			return err
-		}
+		j.Warmup = &campaignWarmup{}
+	}
+	if err != nil {
+		j.Warmup.Unread = strings.Join(strings.Fields(err.Error()), " ")
+		return nil
+	}
+	j.Warmup.Reading, j.Warmup.Unread = r, ""
+	if !r.settled() {
+		return nil
+	}
+	j.Warmup.SettledAt = &r.At
+	c.say("the run %s (%s) ends its warm-up: %s", j.Name, j.what(), r.text())
+	if err := c.save(); err != nil {
+		return err
 	}
 	return c.kube.EndWarmup(ctx, j.Name)
 }
 
 func (c *campaign) recordWarmup(ctx context.Context, j *campaignJob, look campaignWarmupLook) (unrecorded bool, err error) {
-	w := j.Warmup
-	if w == nil {
-		w = &campaignWarmup{}
-		r, err := c.readDataCache(ctx, look, look.EndedAt)
-		switch {
-		case err == nil:
-			w.Reading = &r
-		case !c.dataCacheUnread(j, err):
-			return true, nil
-		default:
-			w.Unread = strings.Join(strings.Fields(err.Error()), " ")
+	if j.Warmup == nil {
+		j.Warmup = &campaignWarmup{}
+	}
+	if j.Warmup.Reading == nil {
+		r, err := c.readWarmup(ctx, look, look.EndedAt)
+		if err == nil {
+			j.Warmup.Reading = r
+		} else {
+			j.Warmup.Unread = strings.Join(strings.Fields(err.Error()), " ")
 		}
 	}
-	w.end(look.EndedAt, look.EndedBy)
-	j.Warmup = w
-	c.say("the run %s (%s) has a data cache: %s", j.Name, j.what(), w.text())
+	j.Warmup.end(look.EndedAt, look.EndedBy)
+	c.say("the run %s (%s): %s", j.Name, j.what(), j.Warmup.text())
 	return false, c.save()
 }
 
-func (c *campaign) readDataCache(ctx context.Context, look campaignWarmupLook, at time.Time) (dataCacheReading, error) {
-	project := c.st.Config.Project
+func (c *campaign) readWarmup(ctx context.Context, look campaignWarmupLook, at time.Time) (*warmupReading, error) {
 	tokens, err := c.tokens(ctx)
 	if err != nil {
-		return dataCacheReading{}, err
+		return nil, err
 	}
-	at = at.Truncate(time.Minute)
-	points, err := readCloudSQLSeries(ctx, shortClient, c.monitoring, tokens, project, cloudsqlDataCacheUsedMetric, campaignAlignMax,
-		cloudsqlDatabaseID(project, look.Instance), look.StartedAt.Truncate(time.Minute), at)
+	project := c.st.Config.Project
+	from, to := look.StartedAt.Truncate(time.Minute), at.Truncate(time.Minute)
+	read := func(metric, aligner string) ([]cloudsqlPoint, error) {
+		return readCloudSQLSeries(ctx, shortClient, c.monitoring, tokens, project, metric, aligner, cloudsqlDatabaseID(project, look.Instance), from, to)
+	}
+	reads, err := read(cloudsqlDiskReadOpsMetric, cloudsqlAlignSum)
 	if err != nil {
-		return dataCacheReading{}, err
+		return nil, err
 	}
-	return readDataCachePoints(points, at)
-}
-
-func (c *campaign) dataCacheUnread(j *campaignJob, err error) bool {
-	since, failing := c.cacheUnread[j.Name]
-	if !failing {
-		if since = c.now(); c.cacheUnread == nil {
-			c.cacheUnread = map[string]time.Time{}
-		}
-		c.cacheUnread[j.Name] = since
-		c.say("the run %s's data cache has no reading at %s, and each look reads it again: %v", j.Name, stampUTC(since), err)
+	cpu, err := read(cloudsqlCPUMetric, cloudsqlAlignMean)
+	if err != nil {
+		return nil, err
 	}
-	return errors.Is(err, errDataCacheLate) || c.now().Sub(since) >= monitoringWait
+	if limit := look.StartedAt.Add(campaignMaxWarmup); limit.Before(to) {
+		to = limit
+	}
+	return readWarmupPoints(reads, cpu, look.StartedAt, to, time.Duration(c.st.Config.Warmup))
 }
 
 const campaignWarmupScript = `printf 'step %s\n' "$(cat /work/steps/current 2>/dev/null)"
@@ -226,8 +273,7 @@ echo instance
 cat ` + campaignMeasuredPath + "/" + shapeInstanceFile + ` 2>/dev/null
 true`
 
-// Warmup reads the warm-up of run name's measured step in its runner: none where the runner is gone or the
-// step has not come.
+// Warmup reads the measured step's warm-up from its runner.
 func (k kubeCampaignCluster) Warmup(ctx context.Context, name string) (campaignWarmupLook, error) {
 	pod, err := k.runner(ctx, name)
 	if errors.Is(err, errCampaignNoRunner) {
@@ -242,7 +288,7 @@ func (k kubeCampaignCluster) Warmup(ctx context.Context, name string) (campaignW
 	}
 	look, err := parseWarmupLook(out)
 	if err != nil {
-		return campaignWarmupLook{}, fmt.Errorf("the run %s's warm-up, read in its runner %s: %w", name, pod, err)
+		return campaignWarmupLook{}, fmt.Errorf("the run %s's warm-up, read in runner %s: %w", name, pod, err)
 	}
 	return look, nil
 }
@@ -283,8 +329,7 @@ func parseWarmupLook(out string) (campaignWarmupLook, error) {
 	return look, nil
 }
 
-// EndWarmup touches the file that ends the warm-up of run name's measured step, but not one that is there:
-// loadgen run and neighbour-drive each count the window's opening from the file's own time.
+// EndWarmup preserves the end file's time, which both drivers use for their window.
 func (k kubeCampaignCluster) EndWarmup(ctx context.Context, name string) error {
 	pod, err := k.runner(ctx, name)
 	if err != nil {
