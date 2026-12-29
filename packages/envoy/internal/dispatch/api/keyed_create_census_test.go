@@ -105,9 +105,6 @@ func createProofCensus(t *testing.T, routes []apiRoute, fixtures []createProofFi
 func createProofNonCreates() map[string]string {
 	return map[string]string{
 		"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report": "completes the existing removal request with its report; it returns 204 and creates no new request",
-		"PUT /api/v2/projects/{key}/legion/daemon":                               "replaces the existing project's daemon URL setting",
-		"DELETE /api/v2/projects/{key}/legion/daemon":                            "removes the existing project's daemon URL setting",
-		"PUT /api/v2/settings/delivery":                                          "replaces the deployment's delivery settings singleton",
 		"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement":           "ends the existing ask wait with its received or superseded disposition, or ends an existing task wait; it creates no new wait",
 
 		"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":                "keepDecision sets facts of an existing decision; decision_keeps is its state projection",

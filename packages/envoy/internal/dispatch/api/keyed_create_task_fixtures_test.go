@@ -107,7 +107,7 @@ func taskCreateProofFixtures() []createProofFixture {
 			Route: "PUT /api/v2/issues/{key}/workflow/waits/{id}", Variant: "task-launch-wait", Status: http.StatusOK,
 			Primary:         []string{"workflow_task_waits"},
 			Source:          "workflow_tasks_test.go: taskWorkflowRig; workflow_task_waits.go: writeTaskWorkflowWait; workflowstore.DeclareTaskWait",
-			NaturalIdentity: "the caller supplies a wait UUID for the exact current attempt and launch",
+			NaturalIdentity: "the project's daemon supplies a wait UUID for the exact current attempt and launch",
 			Setup: func(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
 				issue := tour.issue(t)
 				rig := taskWorkflowRig{routeTour: tour, issue: issue, daemon: outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As}
@@ -116,9 +116,9 @@ func taskCreateProofFixtures() []createProofFixture {
 				attempt := rig.take(t, "work", team)
 				worker := rig.worker(t, "session-"+uuid.NewString())
 				binding := rig.confirm(t, attempt, team, worker)
-				return tour, tourRequest{Path: map[string]string{"key": issue.Key, "id": uuid.NewString()}, As: worker,
+				return tour, tourRequest{Path: map[string]string{"key": issue.Key, "id": uuid.NewString()}, As: rig.daemon,
 					Body: map[string]any{"task_wait": report.TaskWaitDeclaration{
-						TaskWaitProof: report.TaskWaitProof{Task: "work", Attempt: attempt, Launch: 1, Session: worker.Token, TeamRun: team, BindingID: binding},
+						TaskWaitProof: report.TaskWaitProof{Task: "default/work", Attempt: attempt, Launch: 1, Session: worker.Token, TeamRun: team, BindingID: binding},
 						WaitingOn:     "The dependent build", WakeAt: time.Now().UTC().Add(time.Hour),
 					}}}
 			},
@@ -142,7 +142,7 @@ func taskCreateProofFixtures() []createProofFixture {
 					body := createProofObject(t, request.Body)
 					kind, payload = "workflow.wait.declared", map[string]any{"wait_id": request.Path["id"], "ask_id": body["ask_id"], "ask_revision": body["ask_revision"]}
 				} else if f.Variant == "task-launch-wait" {
-					payload["task"] = "work"
+					payload["task"] = "default/work"
 				}
 				return []createProofExpectedEvent{createProofEventFields(kind, "issue:"+request.Path["key"], payload)}
 			}
