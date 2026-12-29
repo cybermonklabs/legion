@@ -642,6 +642,7 @@ that is a subject's reach, and what every listener user of the fleet can still d
 The grant reads each of the listener's other buckets by key too, a direct get on the key's own subject, and on every bucket it refuses a get by revision, a direct get on the stream's bare subject.
 So the listener reads back the one write it must stamp, the lease's acquiring write, by key, and counts it as its own only at the revision it wrote;
 another revision there means a newer write landed first.
+A grant that allows the bucket and refuses the machine's lease key gives no delivery without a lease: the listener tries the key again and stays not ready.
 A listener whose grant refuses `envoy_listener` does not exit: it logs one ERROR, `listener lease unavailable: the NATS user lacks the grant for KV bucket envoy_listener; delivering without a lease`, and delivers as the machine's one deliverer, receiving from the durable only while no other subscriber holds it push-bound and waiting for as long as one does.
 It delivers without a lease until it restarts: the open closes the lease's connection and does not try the bucket again (`openDeliveryLease`), so a grant fixed meanwhile reaches it only at its next start.
 `/healthz` says so in `lease`: `"lease":"unavailable: missing NATS grant for KV bucket envoy_listener"`.

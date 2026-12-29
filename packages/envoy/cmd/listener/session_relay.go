@@ -269,6 +269,7 @@ type sessionRelays struct {
 	stopped           map[string]*relayRun
 	listed            map[string]*jetstream.ConsumerInfo
 	listedAt          uint64
+	listAsked         time.Time
 	gain              *bindEvidence
 	gaining           bool
 	registering       map[string]struct{}
@@ -603,6 +604,7 @@ type relayRun struct {
 	answered          atomic.Bool
 	listed            *jetstream.ConsumerInfo
 	listedAt          uint64
+	listAsked         time.Time
 	gain              *bindEvidence
 	outstanding       map[string]*relayFrame
 	unanswered        []*relayFrame
@@ -1080,7 +1082,7 @@ func (m *sessionRelays) loop() {
 					events[entry.SessionID] = relayNotice{}
 				}
 			}
-			m.listedAt = m.delivery.mark()
+			m.listedAt, m.listAsked = m.delivery.mark(), m.clk().Now()
 			var complete bool
 			m.listed, complete = m.listConsumers()
 			m.eventsMu.Lock()
@@ -1362,7 +1364,7 @@ func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revi
 	}
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
-	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, gain: m.gain, startID: m.runStarts}
+	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, listAsked: m.listAsked, gain: m.gain, startID: m.runStarts}
 	m.framesMu.Lock()
 	run.receiptBinding = m.receiptBinding
 	m.framesMu.Unlock()
@@ -1593,7 +1595,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	listed := run.listed
 	run.listed = nil
-	if listed != nil && !m.mayMeetOwnRequest(run) {
+	if listed != nil && !run.listAsked.Before(run.requestLeft) {
 		run.attemptedAt.Store(run.listedAt)
 		unlock := m.delivery.locks.lock(sessionID)
 		run.relock(m.clk().Now())

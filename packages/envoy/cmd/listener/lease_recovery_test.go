@@ -194,6 +194,26 @@ func TestLeaseServiceSinceStartsAgainOverAnUnreleasedRecordOlderThanTwoTTL(t *te
 	}
 }
 
+// A holder that died between the write that took the record and the one that stamps it leaves the
+// service start of the holder before it, however long ago that one served. The next holder starts
+// it again, so an outage before the unstamped take keeps the role claims' grace.
+func TestLeaseServiceSinceStartsAgainOverARecordThatWasNeverStamped(t *testing.T) {
+	t.Parallel()
+	kv := leaseBucket(t)
+	clock := newFakeLeaseClock()
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	putLease(t, kv, fmt.Sprintf(`{"holder":"pod-died","boot":"0011223344556677","service_since":%q,"released":false}`, old.Format(time.RFC3339Nano)))
+
+	b := testLease(kv, "pod-b", productionLeaseConfig(), clock.now)
+	b.step()
+	clock.advance(leaseTTL)
+	b.step()
+	record, _ := readLease(t, kv)
+	if !b.Holding() || record.AcquiredAt.IsZero() || !record.ServiceSince.Equal(record.AcquiredAt) {
+		t.Fatalf("holding %t with service_since %v and acquired_at %v, want held with the service started at the acquiring write, not at %v", b.Holding(), record.ServiceSince, record.AcquiredAt, old)
+	}
+}
+
 // A take-over of a record that expired recently keeps its service_since: the machine kept
 // serving across it.
 func TestLeaseServiceSinceIsKeptOverARecentlyExpiredRecord(t *testing.T) {
@@ -201,7 +221,7 @@ func TestLeaseServiceSinceIsKeptOverARecentlyExpiredRecord(t *testing.T) {
 	kv := leaseBucket(t)
 	clock := newFakeLeaseClock()
 	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	putLease(t, kv, fmt.Sprintf(`{"holder":"pod-old","boot":"0011223344556677","service_since":%q,"released":false}`, old.Format(time.RFC3339Nano)))
+	putLease(t, kv, fmt.Sprintf(`{"holder":"pod-old","boot":"0011223344556677","acquired_at":%[1]q,"service_since":%[1]q,"released":false}`, old.Format(time.RFC3339Nano)))
 
 	b := testLease(kv, "pod-b", productionLeaseConfig(), clock.now)
 	b.step()

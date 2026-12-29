@@ -1082,6 +1082,9 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 		claim.rev = previous.Revision()
 		claim.replaced = leaseSighting{id: record.id(), rev: claim.rev, at: previous.Created()}
 	}
+	if record.AcquiredAt.IsZero() {
+		record.ServiceSince = time.Time{}
+	}
 	record.StaleBinding = record.bound()
 	record.Unsettled = record.Unsettled || record.StaleBinding || how == leaseTakenExpired
 	record.Subscribed, record.Released, record.AcquiredAt = false, false, time.Time{}
