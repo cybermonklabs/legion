@@ -114,6 +114,15 @@ type storedJudgement struct {
 	identified     bool
 	in             identityIn
 	out            identityOut
+	unidentified   bool
+	outdated       bool
+}
+
+// keepsIssue answers whether a pull request with its head in its own repository keeps its
+// issue while a repository id is unknown. The batch reads that with the verdict, so a later
+// recording of the id cannot give an older verdict the standing of one that knew both ids.
+func (j storedJudgement) keepsIssue() bool {
+	return j.identified && j.out.answer == identitySame && !j.out.fork && j.unidentified
 }
 
 type followedHead struct {
@@ -122,6 +131,7 @@ type followedHead struct {
 	complete         bool
 	stored           storedHead
 	source           attributionSource
+	ids              string
 }
 
 type ownerRow struct {
@@ -220,9 +230,11 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 		var pickedRank, pickedN, passedRank, passedN *int
 		var headIssue *string
 		var headComplete *bool
+		var headIDs string
 		if err := rows.Scan(&j.repo, &j.number, &j.url, &j.issue, &j.readAt, &j.unread, &j.headRepo, &j.cited,
 			&pickedKey, &pickedSource, &pickedRank, &pickedN, &passedKey, &passedRank, &passedN,
-			&headRepo, &headIssue, &headState, &headRef, &headComplete, &j.owner.repo, &j.owner.issue, &j.heldID); err != nil {
+			&headRepo, &headIssue, &headState, &headRef, &headComplete, &headIDs, &j.owner.repo, &j.owner.issue,
+			&j.heldID, &j.unidentified); err != nil {
 			return nil, fmt.Errorf("judge stored pull requests: %w", err)
 		}
 		if pickedKey != nil {
@@ -232,7 +244,7 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 			j.passed = &attributionCandidate{key: *passedKey, rank: *passedRank, n: *passedN}
 		}
 		if headRepo != nil {
-			j.head = &followedHead{repo: *headRepo, state: *headState, ref: *headRef, issue: headIssue, complete: *headComplete}
+			j.head = &followedHead{repo: *headRepo, state: *headState, ref: *headRef, issue: headIssue, complete: *headComplete, ids: headIDs}
 		}
 		identity := identities[pullRequestKey{j.repo, j.number}]
 		j.identified, j.in, j.out = identity.identified, identity.in, identity.out
@@ -277,7 +289,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	heads := map[pullRequestKey]followedHead{}
 	if len(headRepos) > 0 {
 		rows, err := tx.Query(ctx, `
-			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete, h.attribution_source,
+			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete, h.attribution_source, `+headRowIDs+`,
 				coalesce(nullif(h.head_repo, ''), nullif(h.read_via, ''), ''), coalesce(h.read_via, ''), coalesce(h.head_repo_id, 0),
 				coalesce(h.head_repository_refused_id, 0)
 			from pull_request_heads h
@@ -290,7 +302,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 		for rows.Next() {
 			var k pullRequestKey
 			var head followedHead
-			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete, &head.source,
+			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete, &head.source, &head.ids,
 				&head.stored.name, &head.stored.readVia, &head.stored.id, &head.stored.refusedID); err != nil {
 				rows.Close()
 				return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
@@ -353,6 +365,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 				j.locked = false
 				continue
 			}
+			j.outdated = !sameText(j.head.issue, head.issue) || j.head.ids != head.ids
 			j.head.issue, j.head.state, j.head.complete = head.issue, head.state, head.complete
 			lockedHead := head.stored
 			if head.issue != nil {
@@ -472,10 +485,10 @@ func (j storedJudgement) wants() (storedWrite, *string) {
 			return writeFollow, j.owner.issue
 		}
 	case j.head == nil:
-		if !sameText(j.issue, to) {
+		if !sameText(j.issue, to) && !j.keepsIssue() {
 			return writeMoveUnheaded, nil
 		}
-	case j.isOwner() && j.head.state == "merged" && j.out.answer != identityUnknown && !sameText(j.head.issue, to):
+	case j.isOwner() && j.head.state == "merged" && !j.outdated && j.out.answer != identityUnknown && !sameText(j.head.issue, to) && !j.keepsIssue():
 		return writeMoveHead, nil
 	case (j.head.complete || j.head.state == "merged") && !sameText(j.issue, j.head.issue):
 		return writeFollow, j.head.issue
