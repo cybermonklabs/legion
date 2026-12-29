@@ -510,6 +510,8 @@ func targetedMessage(payload any) bool {
 	case map[string]any:
 		_, targeted := message["target"].(string)
 		return targeted
+	case model.UndecodedEventPayload:
+		return model.StoredPayloadString(message, "target") != ""
 	default:
 		return false
 	}

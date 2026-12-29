@@ -80,6 +80,36 @@ func DecodeEventPayload(kind string, raw []byte) (any, error) {
 	return payload, nil
 }
 
+// StoredPayloadString reads a string member by its exact JSON name, including after a decode fails.
+func StoredPayloadString(payload any, key string) string {
+	if values, ok := payload.(map[string]any); ok {
+		value, _ := values[key].(string)
+		return value
+	}
+	fields, object := payload.(map[string]json.RawMessage)
+	if !object {
+		var raw json.RawMessage
+		switch stored := payload.(type) {
+		case interface{ StoredJSON() json.RawMessage }:
+			raw = stored.StoredJSON()
+		case json.RawMessage:
+			raw = stored
+		default:
+			var err error
+			raw, err = json.Marshal(payload)
+			if err != nil {
+				return ""
+			}
+		}
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return ""
+		}
+	}
+	var value string
+	_ = json.Unmarshal(fields[key], &value)
+	return value
+}
+
 type storedEventPayload struct {
 	raw   json.RawMessage
 	value any

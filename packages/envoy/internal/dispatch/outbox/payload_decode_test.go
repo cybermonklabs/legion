@@ -325,7 +325,7 @@ func TestUndecodedTargetedMessageFrameStaysQuiet(t *testing.T) {
 func TestControllerSourceWithholdingReadsExactStoredMember(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		raw     string
+		raw      string
 		withhold bool
 	}{
 		{`{"event_type":"controller.feed"}`, true},

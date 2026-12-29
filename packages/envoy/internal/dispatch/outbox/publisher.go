@@ -1661,20 +1661,13 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 		d.addRole(role, "controller feed", role)
 		return d, nil
 	}
+	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
+	if _, collecting := look.(*wanted); !collecting {
+		for _, subject := range ownerSubjects(event, item.item) {
+			d.add(subject, "publish owner topic", subject)
+		}
+	}
 	if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded {
-		if event.Type == model.RoleUndeliveredEventType {
-			var source struct {
-				EventType string `json:"event_type"`
-			}
-			if json.Unmarshal(event.Payload.(model.UndecodedEventPayload), &source) == nil && source.EventType == model.ControllerFeedEventType {
-				return d, nil
-			}
-		}
-		if _, collecting := look.(*wanted); !collecting {
-			for _, subject := range ownerSubjects(event, item.item) {
-				d.add(subject, "publish owner topic", subject)
-			}
-		}
 		return d, nil
 	}
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
@@ -1686,12 +1679,6 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	d.intentTargets = intentTargetsOf(eventIntents)
 	if len(eventIntents) > 0 && !targeted {
 		d.commentID = payloadString(event.Payload, "id")
-	}
-	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
-	if _, collecting := look.(*wanted); !collecting {
-		for _, subject := range ownerSubjects(event, item.item) {
-			d.add(subject, "publish owner topic", subject)
-		}
 	}
 	routing := item.routing
 	// Add one destination per pending attempt-1 delivery intent of this event that is not
@@ -2312,14 +2299,9 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	if event.Type == model.ControllerFeedEventType {
 		return nil
 	}
-	if event.Type == model.RoleUndeliveredEventType {
-		sourceType := payloadString(event.Payload, "event_type")
-		if payload, ok := event.Payload.(model.RoleUndeliveredEventPayload); ok {
-			sourceType = payload.EventType
-		}
-		if sourceType == model.ControllerFeedEventType {
-			return nil
-		}
+	if event.Type == model.RoleUndeliveredEventType &&
+		model.StoredPayloadString(event.Payload, "event_type") == model.ControllerFeedEventType {
+		return nil
 	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
 		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
@@ -2380,13 +2362,14 @@ func topicPayload(payload any) (any, error) {
 // (decidePostIntentCopy).
 func envelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
 	carried := event
+	if record != nil {
+		carried.IssueKey, carried.Project = &record.key, record.project
+	}
+	summary := payloadSummary(carried, slug)
 	var err error
 	carried.Payload, err = topicPayload(event.Payload)
 	if err != nil {
 		return contracts.Envelope{}, fmt.Errorf("encode the topic event payload: %w", err)
-	}
-	if record != nil {
-		carried.IssueKey, carried.Project = &record.key, record.project
 	}
 	payload, err := json.Marshal(struct {
 		model.Event
@@ -2421,7 +2404,7 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 		Topic:          topic,
 		DedupeKey:      eventID,
 		IssuedAt:       event.CreatedAt.UnixMilli(),
-		PayloadSummary: payloadSummary(carried, slug),
+		PayloadSummary: summary,
 		Payload:        string(payload),
 		TraceID:        eventID,
 	}
@@ -2478,7 +2461,9 @@ func payloadSummary(event model.Event, slug string) string {
 		return contracts.DispatchPayloadSummary(event.Project, event.Type, first)
 	}
 	detail := ""
+	_, undecoded := event.Payload.(model.UndecodedEventPayload)
 	switch {
+	case undecoded:
 	case event.Type == "ask.answered":
 		// The answer, not the question: it is the first thing the asker should read.
 		detail = text.HeadRunes(askAnswerText(event.Payload), 120)
