@@ -159,8 +159,10 @@ func TestARawReportWithoutAWholeAnswerIsAnError(t *testing.T) {
 		client, _ := reportServer(t, func(http.ResponseWriter, *http.Request) { <-release })
 		t.Cleanup(func() { close(release) })
 		client.timeout = 50 * time.Millisecond
-		if got, err := client.SubmitRunReportBody(context.Background(), "ACME-7", reportRun, "key-1", []byte("{}")); err == nil {
-			t.Fatalf("got the answer %+v from a Dispatch that never answered, want an error", got)
+		patient, end := context.WithTimeout(context.Background(), 10*time.Second)
+		defer end()
+		if got, err := client.SubmitRunReportBody(patient, "ACME-7", reportRun, "key-1", []byte("{}")); err == nil || patient.Err() != nil {
+			t.Fatalf("got the answer %+v and the error %v from a Dispatch that never answered, want an error by the client's own limit of %s", got, err, client.timeout)
 		}
 	})
 }
