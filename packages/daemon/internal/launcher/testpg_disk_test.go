@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -187,15 +188,28 @@ func requirePGDiskBy(ctx context.Context, t *testing.T, script string) []string 
 	if len(missing) > 0 {
 		skipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
 	}
-	check := exec.CommandContext(ctx, script, "check")
-	check.WaitDelay = time.Second
-	check.Env = mergeEnv(os.Environ(), env)
-	if out, err := check.CombinedOutput(); err != nil {
+	var said strings.Builder
+	// A refused start runs no child, so an attempt that gVisor refuses writes nothing: the attempts
+	// share this buffer. procgroup.Configure gives the check its own process group, which the case's
+	// deadline kills whole, and that group start is itself what gVisor can refuse here.
+	check, err := procgroup.StartFresh(func() *exec.Cmd {
+		check := exec.CommandContext(ctx, script, "check")
+		procgroup.Configure(check)
+		check.Env = mergeEnv(os.Environ(), env)
+		check.Stdout, check.Stderr = &said, &said
+		return check
+	}, func(check *exec.Cmd) error { return check.Start() }, func(err error) {
+		t.Logf("%s check: %v", testPGProgram, err)
+	})
+	if err == nil {
+		err = check.Wait()
+	}
+	if err != nil {
 		if ctx.Err() != nil {
-			t.Fatalf("%s check did not finish within the case's deadline: %v: %s", testPGProgram, err, out)
+			t.Fatalf("%s check did not finish within the case's deadline: %v: %s", testPGProgram, err, said.String())
 		}
 		skipOutsideCI(t, "TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector and pg_textsearch: %s check: %v: %s",
-			testPGProgram, err, strings.Join(strings.Fields(string(out)), " "))
+			testPGProgram, err, strings.Join(strings.Fields(said.String()), " "))
 	}
 	return env
 }

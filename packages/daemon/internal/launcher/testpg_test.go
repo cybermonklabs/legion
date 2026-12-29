@@ -288,8 +288,11 @@ func TestTheGuardHoldsATestDatabaseChildWhileItRunsAndForgetsItOnceItsWaitHasRea
 
 const (
 	scriptPGClosed = `psql: error: connection to server at "127.0.0.1", port 5433 failed: server closed the connection unexpectedly`
-	scriptPGFATAL  = "2026-01-01 00:00:00 UTC [42] FATAL:  setsid() failed: Operation not permitted"
-	scriptPGCtl    = "pg_ctl: could not start server due to setsid() failure: Operation not permitted"
+	// What psql prints when the server closes the connection: the line the script matches and the
+	// two lines that follow it, which must reach the step's own destination with it.
+	scriptPGClosedWhole = scriptPGClosed + "\n\tThis probably means the server terminated abnormally\n\tbefore or while processing the request."
+	scriptPGFATAL       = "2026-01-01 00:00:00 UTC [42] FATAL:  setsid() failed: Operation not permitted"
+	scriptPGCtl         = "pg_ctl: could not start server due to setsid() failure: Operation not permitted"
 )
 
 type scriptPGFixture struct {
@@ -439,9 +442,9 @@ func TestTheTestDatabaseScriptRetriesOnlyAConnectionClosedBeforeItsStatement(t *
 		name, diagnostic            string
 		failures, code, exit, tries int
 	}{
-		{"closed_once", scriptPGClosed, 1, 2, 0, 2},
-		{"closed_twice", scriptPGClosed, 2, 2, 0, 3},
-		{"closed_every_time", scriptPGClosed, 4, 2, 2, 3},
+		{"closed_once", scriptPGClosedWhole, 1, 2, 0, 2},
+		{"closed_twice", scriptPGClosedWhole, 2, 2, 0, 3},
+		{"closed_every_time", scriptPGClosedWhole, 4, 2, 2, 3},
 		{"exit_one", scriptPGClosed, 1, 1, 1, 1},
 		{"socket_missing", "psql: error: connection to server on socket failed: No such file or directory", 1, 2, 2, 1},
 		{"refused", "psql: error: connection to server on socket failed: Connection refused", 1, 2, 2, 1},
@@ -470,30 +473,32 @@ func TestTheTestDatabaseScriptRetriesOnlyAConnectionClosedBeforeItsStatement(t *
 func TestTheTestDatabaseScriptFinishesEnsureAfterTheTemplateGrantConnectionCloses(t *testing.T) {
 	t.Parallel()
 	r := newScriptPGFixture(t)
-	out, code := r.run(t, false, "ensure", "TARGET=grant", "DIAGNOSTIC="+scriptPGClosed, "STATUS=2", "FAILURES=1")
+	out, code := r.run(t, false, "ensure", "TARGET=grant", "DIAGNOSTIC="+scriptPGClosedWhole, "STATUS=2", "FAILURES=1")
 	log := r.serverLog(t)
 	if code != 0 || !strings.Contains(out, "serving "+TestPGDSN) {
 		t.Errorf("ensure exit %d:\n%s\nserver log:\n%s", code, out, log)
 	}
 	r.attempts(t, "grant", 2)
 	assertScriptPGRetries(t, log, "trying a fresh connection", 1)
-	if !strings.Contains(log, scriptPGClosed) || strings.Contains(out, scriptPGClosed) {
-		t.Errorf("the grant's stderr must reach the server log alone:\n%s\nserver log:\n%s", out, log)
+	if got := strings.Count(log, scriptPGClosedWhole+"\n"); got != 1 || strings.Contains(out, scriptPGClosed) {
+		t.Errorf("the grant's whole stderr must reach the server log alone, once for its one refused attempt; the log held %d copies of it:\n%s\nserver log:\n%s", got, out, log)
 	}
 }
 
 func TestTheTestDatabaseScriptChecksServingAgainBeforeStarting(t *testing.T) {
 	t.Parallel()
 	r := newScriptPGFixture(t)
-	out, code := r.run(t, false, "ensure", "TARGET=serving", "DIAGNOSTIC="+scriptPGClosed, "STATUS=2", "FAILURES=1")
+	out, code := r.run(t, false, "ensure", "TARGET=serving", "DIAGNOSTIC="+scriptPGClosedWhole, "STATUS=2", "FAILURES=1")
 	if code != 0 || !strings.Contains(out, "a server already serves") {
 		t.Errorf("ensure exit %d:\n%s", code, out)
 	}
 	r.attempts(t, "serving", 2)
 	r.attempts(t, "ready", 0)
 	r.attempts(t, "start", 0)
-	if strings.Contains(out, scriptPGClosed) {
-		t.Errorf("serving's caller sent stderr to /dev/null:\n%s", out)
+	for _, line := range strings.Split(scriptPGClosedWhole, "\n") {
+		if strings.Contains(out, line) {
+			t.Errorf("serving's caller sent stderr to /dev/null, so no line of the diagnostic reaches the output; %q did:\n%s", line, out)
+		}
 	}
 }
 

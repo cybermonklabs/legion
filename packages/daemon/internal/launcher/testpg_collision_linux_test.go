@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
@@ -213,7 +214,14 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 			return fmt.Sprintf("; the kill failed: %v", err)
 		}
 		killed.ran = true
-		killed.tree, killed.scan = pgProcessTree(stage.Process.Pid)
+		// The scan runs beside the reap: /proc under this sandbox can take longer than the cleanup
+		// bound, and a list that is not in by the deadline is incomplete evidence, not a wait.
+		listed := make(chan pgListing, 1)
+		killed.listed = listed
+		go func() {
+			tree, err := pgProcessTree(stage.Process.Pid)
+			listed <- pgListing{tree: tree, err: err}
+		}()
 		return ""
 	}
 	var decoded <-chan struct{}
@@ -240,7 +248,8 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 			select {
 			case err = <-ended:
 			case <-time.After(time.Until(cleanupAt)):
-				t.Errorf("the stage, PID %d, was not reaped within the case's %s cleanup bound%s: %v\n%s", stage.Process.Pid, pgCollisionCleanupBound, failed, killed.tree, stageLog)
+				killed.collect(cleanupAt)
+				t.Errorf("the stage, PID %d, was not reaped within the case's %s cleanup bound%s; it had started:\n%s%s", stage.Process.Pid, pgCollisionCleanupBound, failed, pgProcList(pgProcsOf(killed.started, killed.tree), errors.Join(killed.census, killed.scan)), stageLog)
 				return
 			}
 			t.Errorf("the stage had not stopped its server and ended %s after the case began%s; it ended so: %v\n%s", pgCollisionBound, failed, err, stageLog)
@@ -271,7 +280,10 @@ func TestAPodProcessThatGVisorRefusesASessionOrAGroupIsStartedAgainFromAFreshOne
 		return reply
 	}
 	ready := read(t, "starting the server, planting the role's groups and wrapping its PID numbers")
-	t.Logf("the role's namespace holds process groups %v; the stage %s", ready.Planted, ready.Wrapped)
+	// The namespace's processes all end with its leader, so a list taken after the kill races their
+	// end; this one, taken while they run, says what the confirmation must find gone.
+	killed.started, killed.census = pgProcessTree(stage.Process.Pid)
+	t.Logf("the role's namespace holds process groups %v; the stage %s, and leads %d processes", ready.Planted, ready.Wrapped, len(killed.started))
 	free := func(pid, after int) bool { return pid > after && !slices.Contains(ready.Planted, pid) }
 
 	grantTargets := ready.Planted[:pgCollisionTrials]
@@ -626,7 +638,7 @@ func pgCollisionStage() {
 
 func pgCollisionGrant(plan pgCollisionPlan, env []string, targets []int, trial int) (pgCollisionReply, error) {
 	reset := resetRun(pgDiskUnder, pgDiskSize)
-	vars, mark, err := pgCollisionWrap(plan, targets, trial, "grant usage on schema pg_toast to legion_test")
+	vars, _, mark, err := pgCollisionWrap(plan, targets, trial, "grant usage on schema pg_toast to legion_test")
 	if err != nil {
 		return pgCollisionReply{}, err
 	}
@@ -651,46 +663,64 @@ func pgCollisionGrant(plan pgCollisionPlan, env []string, targets []int, trial i
 	return pgCollisionMarked(plan, mark, reply)
 }
 
-// pgCollisionConnect connects as the rig's own psql does, through runPGDiskPSQL. That helper runs its
-// program in the stage's own environment, so env(1) hands the wrapper its parameters.
+// pgCollisionConnect connects as the disk rig's own clients do, through pgDiskRig.psql, whose
+// psqlPath is the trial's wrapper: the rig runs one program with the stage's own environment, so
+// the wrapper, not env(1), carries the gate's parameters.
 func pgCollisionConnect(plan pgCollisionPlan, dsn string, target, trial int) (pgCollisionReply, error) {
 	const sql = "select pg_backend_pid()"
-	vars, mark, err := pgCollisionWrap(plan, []int{target}, trial, sql)
+	_, wrapper, mark, err := pgCollisionWrap(plan, []int{target}, trial, sql)
 	if err != nil {
 		return pgCollisionReply{}, err
 	}
-	args := append(vars, testPGLogVariable+"="+testPGLog(plan.RolesDir), filepath.Join(plan.Gates, "psql"), "-X", "-w", "-tAq", "-c", sql, dsn)
-	var stdout, stderr strings.Builder
-	err = runPGDiskPSQL(context.Background(), "env", &stdout, &stderr, args...)
-	reply := pgCollisionReply{Stderr: stderr.String()}
+	rig := &pgDiskRig{log: &lockedBuffer{}, psqlPath: wrapper}
+	out, err := rig.psql(sql, dsn)
+	reply := pgCollisionReply{Stderr: rig.log.String()}
 	if exited := (*exec.ExitError)(nil); errors.As(err, &exited) {
 		reply.Exit = exited.ExitCode()
-		reply.Started = fmt.Sprintf("%v: %s%s", err, stdout.String(), reply.Stderr)
+		reply.Started = err.Error()
 	} else if err != nil {
 		return reply, err
-	} else if reply.Backend, err = strconv.Atoi(strings.TrimSpace(stdout.String())); err != nil {
-		return reply, fmt.Errorf("read the backend PID from %q: %w", stdout.String(), err)
+	} else if reply.Backend, err = strconv.Atoi(out); err != nil {
+		return reply, fmt.Errorf("read the backend PID from %q: %w", out, err)
 	}
 	return pgCollisionMarked(plan, mark, reply)
 }
 
 // pgCollisionWrap writes the psql wrapper that positions the stage's next PID at the first target
-// above its own, once per trial, and returns its parameters and the trial's mark file.
-func pgCollisionWrap(plan pgCollisionPlan, targets []int, trial int, sql string) ([]string, string, error) {
-	if err := testexec.WriteFile(filepath.Join(plan.Gates, "psql"), []byte(pgCollisionPSQL), 0o755); err != nil {
-		return nil, "", err
+// above its own, once per trial, and returns its parameters, the program that carries them to it
+// and the trial's mark file.
+func pgCollisionWrap(plan pgCollisionPlan, targets []int, trial int, sql string) (vars []string, wrapper, mark string, err error) {
+	gate := filepath.Join(plan.Gates, "psql")
+	if err := testexec.WriteFile(gate, []byte(pgCollisionPSQL), 0o755); err != nil {
+		return nil, "", "", err
 	}
-	mark := filepath.Join(plan.Gates, fmt.Sprintf("client-%d", trial))
+	mark = filepath.Join(plan.Gates, fmt.Sprintf("client-%d", trial))
 	pids := make([]string, 0, len(targets))
 	for _, target := range targets {
 		pids = append(pids, strconv.Itoa(target))
 	}
-	return []string{
+	vars = []string{
 		"PG_COLLISION_PSQL=" + plan.PSQL,
 		"PG_COLLISION_SQL=" + sql,
 		"PG_COLLISION_PIDS=" + strings.Join(pids, " "),
 		"PG_COLLISION_MARK=" + mark,
-	}, mark, nil
+	}
+	var script strings.Builder
+	script.WriteString("#!/bin/sh\n")
+	for _, pair := range append(slices.Clone(vars), testPGLogVariable+"="+testPGLog(plan.RolesDir)) {
+		name, value, _ := strings.Cut(pair, "=")
+		fmt.Fprintf(&script, "export %s=%s\n", name, pgCollisionQuoted(value))
+	}
+	fmt.Fprintf(&script, "exec %s \"$@\"\n", pgCollisionQuoted(gate))
+	wrapper = filepath.Join(plan.Gates, fmt.Sprintf("psql-%d", trial))
+	if err := testexec.WriteFile(wrapper, []byte(script.String()), 0o755); err != nil {
+		return nil, "", "", err
+	}
+	return vars, wrapper, mark, nil
+}
+
+func pgCollisionQuoted(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
 func pgCollisionMarked(plan pgCollisionPlan, mark string, reply pgCollisionReply) (pgCollisionReply, error) {
@@ -841,27 +871,52 @@ func pgCollisionHolder() {
 }
 
 type pgProc struct {
-	pid         int
-	comm, start string
+	pid              int
+	comm, start, mnt string
 }
 
-func (p pgProc) String() string { return strconv.Itoa(p.pid) + " " + p.comm }
+func (p pgProc) String() string { return strconv.Itoa(p.pid) + " " + p.comm + " " + p.mnt }
 
-func pgReadProc(pid int) (proc pgProc, parent int, state string, ok bool) {
+// pgProcessGone tells a read of a process that has ended from one that failed for another reason:
+// a process that is gone is no process left, while any other failure is evidence the case lacks.
+func pgProcessGone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ESRCH)
+}
+
+func pgReadProc(pid int) (proc pgProc, parent int, state string, ok bool, err error) {
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
-		return proc, 0, "", false
+		if pgProcessGone(err) {
+			return proc, 0, "", false, nil
+		}
+		return proc, 0, "", false, err
 	}
 	open, closing := bytes.IndexByte(stat, '('), bytes.LastIndexByte(stat, ')')
 	if open < 0 || closing < open {
-		return proc, 0, "", false
+		return proc, 0, "", false, fmt.Errorf("/proc/%d/stat holds %q, which names no command in parentheses", pid, stat)
 	}
 	fields := strings.Fields(string(stat[closing+1:]))
 	if len(fields) < 20 {
-		return proc, 0, "", false
+		return proc, 0, "", false, fmt.Errorf("/proc/%d/stat holds %d fields after its command, want 20 or more", pid, len(fields))
 	}
 	parent, _ = strconv.Atoi(fields[1])
-	return pgProc{pid: pid, comm: string(stat[open+1 : closing]), start: fields[19]}, parent, fields[0], true
+	return pgProc{pid: pid, comm: string(stat[open+1 : closing]), start: fields[19]}, parent, fields[0], true, nil
+}
+
+func pgReadMnt(pid int) (string, error) {
+	mnt, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/mnt", pid))
+	if err == nil {
+		return mnt, nil
+	}
+	if pgProcessGone(err) {
+		return "gone", nil
+	}
+	// A process that has ended keeps its /proc entry until it is reaped, and this sandbox refuses
+	// its namespace links from then on: that is a process that has gone, not a read it refused.
+	if _, _, state, ok, ended := pgReadProc(pid); ended == nil && (!ok || state == "Z" || state == "X") {
+		return "ended", nil
+	}
+	return "unread", err
 }
 
 func requireRoleNamespacesBy(ctx context.Context, t *testing.T) {
@@ -883,13 +938,17 @@ func pgProcessTree(root int) ([]pgProc, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list /proc: %w", err)
 	}
-	procs, children := map[int]pgProc{}, map[int][]int{}
+	procs, children, unread := map[int]pgProc{}, map[int][]int{}, []string{}
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil {
 			continue
 		}
-		if proc, parent, _, ok := pgReadProc(pid); ok {
+		proc, parent, _, ok, err := pgReadProc(pid)
+		if err != nil {
+			unread = append(unread, err.Error())
+		}
+		if ok {
 			procs[pid] = proc
 			children[parent] = append(children[parent], pid)
 		}
@@ -897,9 +956,15 @@ func pgProcessTree(root int) ([]pgProc, error) {
 	var tree []pgProc
 	for next := []int{root}; len(next) > 0; next = next[1:] {
 		if proc, ok := procs[next[0]]; ok {
+			if proc.mnt, err = pgReadMnt(proc.pid); err != nil {
+				unread = append(unread, err.Error())
+			}
 			tree = append(tree, proc)
 		}
 		next = append(next, children[next[0]]...)
+	}
+	if len(unread) > 0 {
+		return tree, fmt.Errorf("%d entries of /proc could not be read, so a process it started may be missing from the list: %s", len(unread), strings.Join(unread, "; "))
 	}
 	return tree, nil
 }
@@ -907,14 +972,24 @@ func pgProcessTree(root int) ([]pgProc, error) {
 func pgRunning(procs []pgProc, mnt string) ([]pgProc, error) {
 	seen := map[int]bool{}
 	var left []pgProc
+	var unread []string
 	for _, proc := range procs {
-		if now, _, state, ok := pgReadProc(proc.pid); ok && now.start == proc.start && state != "Z" && state != "X" {
+		now, _, state, ok, err := pgReadProc(proc.pid)
+		if err != nil {
+			unread = append(unread, err.Error())
+		}
+		if ok && now.start == proc.start && state != "Z" && state != "X" {
+			now.mnt = proc.mnt
 			seen[proc.pid] = true
 			left = append(left, now)
 		}
 	}
-	if own, _ := os.Readlink("/proc/self/ns/mnt"); mnt == "" || mnt == own {
-		return left, nil
+	own, err := os.Readlink("/proc/self/ns/mnt")
+	if err != nil && !pgProcessGone(err) {
+		unread = append(unread, err.Error())
+	}
+	if mnt == "" || mnt == own {
+		return left, pgUnread(unread)
 	}
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -925,22 +1000,115 @@ func pgRunning(procs []pgProc, mnt string) ([]pgProc, error) {
 		if err != nil || seen[pid] {
 			continue
 		}
-		if ns, err := os.Readlink(filepath.Join("/proc", entry.Name(), "ns", "mnt")); err != nil || ns != mnt {
+		ns, err := pgReadMnt(pid)
+		if err != nil {
+			unread = append(unread, err.Error())
 			continue
 		}
-		if now, _, state, ok := pgReadProc(pid); ok && state != "Z" && state != "X" {
+		if ns != mnt {
+			continue
+		}
+		now, _, state, ok, err := pgReadProc(pid)
+		if err != nil {
+			unread = append(unread, err.Error())
+		}
+		if ok && state != "Z" && state != "X" {
+			now.mnt = ns
 			left = append(left, now)
 		}
 	}
-	return left, nil
+	return left, pgUnread(unread)
+}
+
+func pgUnread(unread []string) error {
+	if len(unread) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%d entries of /proc could not be read, so one of them may still be a process of the stage: %s", len(unread), strings.Join(unread, "; "))
+}
+
+// pgRunningBefore lists what still runs, within the deadline: a scan that the deadline passes is
+// evidence the case lacks, and no scan starts after it.
+func pgRunningBefore(procs []pgProc, mnt string, deadline time.Time) ([]pgProc, error) {
+	if !time.Now().Before(deadline) {
+		return nil, fmt.Errorf("the cleanup deadline passed before a list of the processes that still ran could start")
+	}
+	type listing struct {
+		left []pgProc
+		err  error
+	}
+	done := make(chan listing, 1)
+	go func() {
+		left, err := pgRunning(procs, mnt)
+		done <- listing{left, err}
+	}()
+	select {
+	case got := <-done:
+		return got.left, got.err
+	case <-time.After(time.Until(deadline)):
+		return nil, fmt.Errorf("a list of the processes that still ran did not finish by the cleanup deadline")
+	}
+}
+
+type pgListing struct {
+	tree []pgProc
+	err  error
 }
 
 type pgKill struct {
-	ran    bool
-	tree   []pgProc
-	scan   error
-	mnt    string
-	unread string
+	ran     bool
+	listed  chan pgListing
+	started []pgProc
+	census  error
+	tree    []pgProc
+	scan    error
+	mnt     string
+	unread  string
+}
+
+func pgProcList(procs []pgProc, incomplete error) string {
+	var listed strings.Builder
+	for _, proc := range procs {
+		fmt.Fprintf(&listed, "\tlisted process %d comm=%s mnt=%s\n", proc.pid, proc.comm, proc.mnt)
+	}
+	if incomplete != nil {
+		fmt.Fprintf(&listed, "\tthe list is incomplete: %v\n", incomplete)
+	}
+	return listed.String()
+}
+
+func pgProcsOf(lists ...[]pgProc) []pgProc {
+	seen := map[string]bool{}
+	var all []pgProc
+	for _, list := range lists {
+		for _, proc := range list {
+			key := strconv.Itoa(proc.pid) + " " + proc.start
+			if !seen[key] {
+				seen[key] = true
+				all = append(all, proc)
+			}
+		}
+	}
+	return all
+}
+
+func (k *pgKill) collect(deadline time.Time) {
+	if k.listed == nil {
+		return
+	}
+	defer func() { k.listed = nil }()
+	select {
+	case listing := <-k.listed:
+		k.tree, k.scan = listing.tree, listing.err
+	default:
+		// A list that is in takes the deadline's place, which a single select would decide by coin.
+		select {
+		case listing := <-k.listed:
+			k.tree, k.scan = listing.tree, listing.err
+		case <-time.After(time.Until(deadline)):
+			k.scan = fmt.Errorf("the list of the processes it had started did not finish by the cleanup deadline")
+		}
+	}
 }
 
 func (k *pgKill) confirmBefore(t *testing.T, what string, deadline time.Time) {
@@ -948,17 +1116,21 @@ func (k *pgKill) confirmBefore(t *testing.T, what string, deadline time.Time) {
 	if !k.ran {
 		return
 	}
-	t.Logf("%s outlived the case's deadline, so the case killed it, then listed the processes it had started that were still there: %v", what, k.tree)
-	if k.scan != nil {
-		t.Errorf("%s: the list of its processes is incomplete: %v", what, k.scan)
+	k.collect(deadline)
+	started := pgProcsOf(k.started, k.tree)
+	t.Logf("%s outlived the case's deadline, so the case killed it; its own mount namespace is %s, and it had started:\n%s", what, k.mnt, pgProcList(started, nil))
+	for _, incomplete := range []error{k.census, k.scan} {
+		if incomplete != nil {
+			t.Errorf("%s: the list of its processes is incomplete: %v", what, incomplete)
+		}
 	}
 	if k.mnt == "" {
 		t.Errorf("%s: %s, so no process of its that left the list can be found", what, k.unread)
 	}
-	left, err := pgRunning(k.tree, k.mnt)
+	left, err := pgRunningBefore(started, k.mnt, deadline)
 	for (len(left) > 0 || err != nil) && time.Now().Before(deadline) {
 		time.Sleep(min(50*time.Millisecond, time.Until(deadline)))
-		left, err = pgRunning(k.tree, k.mnt)
+		left, err = pgRunningBefore(started, k.mnt, deadline)
 	}
 	if err != nil {
 		t.Errorf("%s: whether its processes still ran at the cleanup deadline is unknown: %v", what, err)

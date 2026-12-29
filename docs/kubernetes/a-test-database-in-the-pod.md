@@ -97,7 +97,7 @@ Then:
   `select gid, database from pg_prepared_xacts` lists it, and `rollback prepared '<gid>'`, run as the DSN's login connected to that database, removes it.
 
 - `ensure` is idempotent and cheap when the server is up:
-  it returns after one successful connection through the DSN itself (`psql … select 1`, with a connect timeout, and up to three attempts when the server closes the initial connection, below), and otherwise initialises and starts under `flock -o`.
+  it returns after one successful connection through the DSN itself (`psql … -c "select has_parameter_privilege('deadlock_timeout', 'SET')"`, which must answer `t`, with a connect timeout, and up to three attempts when the server closes the initial connection, below), and otherwise initialises and starts under `flock -o`.
   The `-o` closes the lock's descriptor in the child, without which the server inherits it and every later `ensure` waits on a lock the server holds for the pod's life.
   That connection is a connection: a suite that has taken every slot the server allows (the script's `max_connections`) makes each tick's `ensure` fail and log, and spend a slot trying, until the suite gives them back.
 

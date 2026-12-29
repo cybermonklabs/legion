@@ -168,7 +168,7 @@ func StartFresh(build func() *exec.Cmd, start func(*exec.Cmd) error, retrying fu
 			return cmd, err
 		}
 		if try == FreshTries {
-			return cmd, fmt.Errorf("%w: %s; refused on attempt %d of %d, each from a fresh child, so it does not follow the child's number", err, GroupRefusal, try, FreshTries)
+			return cmd, fmt.Errorf("%w: %s; refused on attempt %d of %d, each from a fresh child", err, GroupRefusal, try, FreshTries)
 		}
 		retrying(fmt.Errorf("%w: %s; refused on attempt %d of %d; starting a fresh child", err, GroupRefusal, try, FreshTries))
 	}
