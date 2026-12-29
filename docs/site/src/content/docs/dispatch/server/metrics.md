@@ -64,6 +64,7 @@ While the [legacy readers](/legion/dispatch/server/ci-intake/) answer, the CI-he
 `envoy_dispatch_ci_oldest_unread_head_seconds` is `0` when that pass owed no heads.
 When it owed only heads with no event time, the age is absent and `envoy_dispatch_ci_unread_undated_heads` gives their count.
 When no sufficiently recent pass read the heads, both gauges are absent; that does not mean the backlog is empty.
+`envoy_dispatch_ci_oldest_unread_head_seconds` also needs a successful read of the CI receipts from the last 3 minutes, in both modes, because that read tells the sampler whether the legacy readers answer.
 
 `envoy_dispatch_outbox_oldest_unsent_seconds` is the age of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included, and `0` when it owes none.
 A delivery and an expired copy can outlast their event and count from their own record, so a Retry starts at 0.

@@ -15,8 +15,8 @@ import (
 	"github.com/google/go-github/v93/github"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
@@ -37,7 +37,7 @@ func (r *backfillRig) recordGap() {
 	now := time.Now().UTC()
 	r.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
 		select stream_epoch, 2, 9, $1, $2 from ci_event_positions where durable = $3 and worker = 0`,
-		now.Add(-90*time.Minute), now.Add(-30*time.Minute), bus.DispatchCICopiesPosition)
+		now.Add(-90*time.Minute), now.Add(-30*time.Minute), envoybustest.DispatchCICopiesPosition)
 }
 
 type heldStatus struct {

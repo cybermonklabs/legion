@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -98,20 +99,23 @@ func (state *startupState) registerBeforeLoops() bool {
 }
 
 func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
-	embedderIdentity := ""
-	if state.embedder != nil {
-		embedderIdentity = state.embedder.Identity()
-	}
 	return joinRegistry(state.ctx, state.database, processes.Instance{
 		Commit:             buildCommit,
 		DashboardBuild:     state.release.DashboardBuild,
 		SigningKeys:        state.signingKey.Fingerprints(),
 		SchemaVersion:      pmdoc.SchemaVersion(),
 		SchemaCreatable:    pmdoc.SchemaCreatable(),
-		EmbedderIdentity:   embedderIdentity,
+		EmbedderIdentity:   state.embedderIdentity(),
 		FileStore:          state.fileStore != nil,
 		MergeableReadSince: state.mergeableReadSince,
 	}, state.release.DashboardAssets, state.gate)
+}
+
+func (state *startupState) embedderIdentity() string {
+	if state.embedder == nil {
+		return ""
+	}
+	return state.embedder.Identity()
 }
 
 func (state *startupState) prepareServer() {
@@ -182,6 +186,13 @@ func (state *startupState) prepareServer() {
 	waitPush := state.startPush()
 	sharesStopped := runner.startTrackedJob(jobCallerShares, func() { shares.Run(ctx) })
 	waitShares := func() { waitForJob(sharesStopped) }
+	var keepWarmStopped <-chan struct{}
+	if state.keepWarm != nil {
+		keepWarmStopped = runner.startTrackedJob(jobEmbedderKeepWarm, func() {
+			embed.KeepWarm(ctx, clock.Real(), boot.Embedder.KeepWarmInterval, state.keepWarm, slog.Default())
+		})
+	}
+	waitKeepWarm := func() { waitForJob(keepWarmStopped) }
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
@@ -201,6 +212,7 @@ func (state *startupState) prepareServer() {
 	state.waitCounts = waitCounts
 	state.waitPush = waitPush
 	state.waitShares = waitShares
+	state.waitKeepWarm = waitKeepWarm
 	state.exitAfterIntakes = exitAfterIntakes
 }
 
@@ -215,6 +227,7 @@ func (state *startupState) serve() {
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
 	waitShares, waitCancel := state.waitShares, state.waitCancel
+	waitKeepWarm := state.waitKeepWarm
 	outboxStopped := state.outboxStopped
 	sweeper := state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
@@ -251,6 +264,7 @@ func (state *startupState) serve() {
 				waitFill()
 				waitCounts()
 				waitShares()
+				waitKeepWarm()
 				waitCancel()
 				state.waitMergeReads()
 				state.waitPush()
@@ -267,6 +281,12 @@ func (state *startupState) serve() {
 	registerPoolMetrics(met, database.Pool, registration)
 	ciInstance.set(registration.ID)
 	state.startEmbeddingQueue()
+	runner.startJob(jobSearchCoverageReport, func() {
+		embedqueue.RunReport(ctx, embedqueue.ReportDeps{
+			Store: database, Leases: leases.jobs[jobSearchCoverageReport], Identity: state.embedderIdentity(),
+			Window: boot.SearchCoverageWindow, Interval: cmp.Or(boot.LeaseInterval, embedqueue.ReportInterval),
+		})
+	})
 	runner.startJob(jobRegistryPrune, func() {
 		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
 	})
@@ -308,6 +328,7 @@ func (state *startupState) serve() {
 		waitFill()
 		waitCounts()
 		waitShares()
+		waitKeepWarm()
 		waitCancel()
 		state.waitMergeReads()
 		state.waitPush()
