@@ -343,6 +343,10 @@ describe("Codex dispatch tool subcommand classification", () => {
         "tryExec's call of that exec, bounded in time; its only callers are the three fixed-argv lookups below",
       "../envoy-client/src/dispatch-proxy.ts: started = Bun.spawn([...run.command], {":
         "dispatch proxy's caller-named command, which the tool refuses (`proxy.process`)",
+      "../envoy-client/src/dispatch-launcher-cli.ts: const gitChild = execFile(":
+        'gitLsRemote, called from checkCommitPushed; the only caller is runReportCommand for implementer role; the repository argument is validated by isValidRepoPath (/^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$/, no . or .. segments) and prefixed with "https://github.com/"; argv is the fixed ["ls-remote", "--heads", "--", url]; execFile runs without shell',
+      "../envoy-client/src/dispatch-launcher-cli.ts: const ghChild = execFile(":
+        'ghQueryPull, called from checkCommitPushed; the only caller is runReportCommand for implementer role; the repository argument is validated by isValidRepoPath and feeds into a fixed API path "repos/{validated}/pulls/{int}"; argv is the fixed ["api", path, "--jq", "{merged: .merged, head_sha: .head.sha}"]; GH_HOST is pinned to "github.com"; execFile runs without shell',
     }
     const reviewedExecCalls = [
       'const remoteList = await tryExec(exec, "jj", ["git", "remote", "list"], cwd, REMOTE_LOOKUP_MS);',
@@ -371,7 +375,12 @@ describe("Codex dispatch tool subcommand classification", () => {
     expect(sites.sort()).toEqual(Object.keys(reviewedSites).sort())
     expect(execCalls.sort()).toEqual([...reviewedExecCalls].sort())
     expect(watchedSpawns).toEqual(reviewedWatchedSpawns)
-    expect(childProcessImporters).toEqual(["../envoy-client/src/dispatch-cwd.ts"])
+    expect(childProcessImporters.sort()).toEqual(
+      [
+        "../envoy-client/src/dispatch-cwd.ts",
+        "../envoy-client/src/dispatch-launcher-cli.ts",
+      ].sort(),
+    )
 
     const steeringFlag =
       /^--(?:cwd|chdir|dir|directory|working-directory|workdir|env|environment|shell|command|program|exec)(?:-|$)/

@@ -407,7 +407,7 @@ export function isReportCommand(argv: readonly string[]): boolean {
 
 const GIT_LS_REMOTE_TIMEOUT_MS = 15_000;
 const GH_API_TIMEOUT_MS = 15_000;
-const FULL_SHA_RE = /^[0-9a-f]{40}$/;
+const FULL_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 function isValidRepoPath(repo: string): boolean {
   if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) return false;
@@ -430,7 +430,7 @@ function isPullRequestBody(value: unknown): value is { repository: string; numbe
 
 function gitLsRemote(repository: string): Promise<{ ok: true; stdout: string } | { ok: false }> {
   return new Promise((resolve) => {
-    const child = execFile(
+    const gitChild = execFile(
       "git",
       ["ls-remote", "--heads", "--", repository],
       {
@@ -440,8 +440,12 @@ function gitLsRemote(repository: string): Promise<{ ok: true; stdout: string } |
           PATH: process.env.PATH,
           HOME: process.env.HOME,
           GIT_TERMINAL_PROMPT: "0",
-          GIT_ASKPASS: "/bin/true",
           GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10",
+          ...(process.env.GH_TOKEN !== undefined && { GH_TOKEN: process.env.GH_TOKEN }),
+          ...(process.env.GITHUB_TOKEN !== undefined && { GITHUB_TOKEN: process.env.GITHUB_TOKEN }),
+          ...(process.env.XDG_CONFIG_HOME !== undefined && {
+            XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+          }),
         },
       },
       (error, stdout) => {
@@ -452,7 +456,7 @@ function gitLsRemote(repository: string): Promise<{ ok: true; stdout: string } |
         }
       }
     );
-    child.stdin?.end();
+    gitChild.stdin?.end();
   });
 }
 
@@ -461,7 +465,7 @@ function ghQueryPull(
   number: number
 ): Promise<PullRequestMeta | "not_found" | "error"> {
   return new Promise((resolve) => {
-    const child = execFile(
+    const ghChild = execFile(
       "gh",
       [
         "api",
@@ -477,6 +481,17 @@ function ghQueryPull(
           HOME: process.env.HOME,
           GH_NO_UPDATE_NOTIFIER: "1",
           GH_PROMPT_DISABLED: "1",
+          GH_HOST: "github.com",
+          ...(process.env.GH_TOKEN !== undefined && { GH_TOKEN: process.env.GH_TOKEN }),
+          ...(process.env.GITHUB_TOKEN !== undefined && {
+            GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+          }),
+          ...(process.env.GH_CONFIG_DIR !== undefined && {
+            GH_CONFIG_DIR: process.env.GH_CONFIG_DIR,
+          }),
+          ...(process.env.XDG_CONFIG_HOME !== undefined && {
+            XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+          }),
         },
       },
       (error, stdout, stderr) => {
@@ -506,7 +521,7 @@ function ghQueryPull(
         }
       }
     );
-    child.stdin?.end();
+    ghChild.stdin?.end();
   });
 }
 

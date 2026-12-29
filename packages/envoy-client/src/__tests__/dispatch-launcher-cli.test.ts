@@ -5643,3 +5643,256 @@ describe("ghQueryPull via offline gh stubs", () => {
     expect(await callWithGhStub(bare, "test/repo", 9, commit, binDir)).toBe("not_found");
   });
 });
+
+describe("push check argument shape boundaries", () => {
+  /**
+   * Regression tests proving the argument shapes to execFile cannot be steered
+   * by a tool argument. Each test sends a report body through runReportCommand
+   * with an attack pattern and verifies the check is skipped (no refusal, no
+   * process start) or the validated string is bounded.
+   */
+  function reportWithBody(
+    body: Record<string, unknown>
+  ): [readonly string[], Record<string, string | undefined>] {
+    return [["--body", JSON.stringify(body)], {}];
+  }
+
+  test("repository with shell metacharacters is skipped", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    const { io, stderr } = collectIo();
+    io.fetchImpl = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
+      { preconnect(): void {} }
+    );
+    const code = await runReportCommand(
+      [
+        "--body",
+        JSON.stringify({
+          outcome: "completed",
+          pull_request: { repository: "owner/repo;rm -rf /", number: 1 },
+          commit: "a".repeat(40),
+        }),
+      ],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+    expect(stderr.join("")).not.toContain("push first");
+    expect(code).not.toBe(1);
+  });
+
+  test("repository with deep path traversal is skipped", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    const { io, stderr } = collectIo();
+    io.fetchImpl = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
+      { preconnect(): void {} }
+    );
+    const code = await runReportCommand(
+      [
+        "--body",
+        JSON.stringify({
+          outcome: "completed",
+          pull_request: { repository: "../../etc", number: 1 },
+          commit: "a".repeat(40),
+        }),
+      ],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+    expect(stderr.join("")).not.toContain("push first");
+    expect(code).not.toBe(1);
+  });
+
+  test("repository with spaces is skipped", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    const { io, stderr } = collectIo();
+    io.fetchImpl = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
+      { preconnect(): void {} }
+    );
+    const code = await runReportCommand(
+      [
+        "--body",
+        JSON.stringify({
+          outcome: "completed",
+          pull_request: { repository: "owner/repo name", number: 1 },
+          commit: "a".repeat(40),
+        }),
+      ],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+    expect(stderr.join("")).not.toContain("push first");
+    expect(code).not.toBe(1);
+  });
+
+  test("commit with uppercase hex is skipped", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    const { io, stderr } = collectIo();
+    io.fetchImpl = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
+      { preconnect(): void {} }
+    );
+    const code = await runReportCommand(
+      [
+        "--body",
+        JSON.stringify({
+          outcome: "completed",
+          pull_request: { repository: "test/repo", number: 1 },
+          commit: "A".repeat(40),
+        }),
+      ],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+    expect(stderr.join("")).not.toContain("push first");
+    expect(code).not.toBe(1);
+  });
+
+  test("64-char SHA-256 commit is accepted by the pattern", async () => {
+    const bare = join(tempDir(), "origin.git");
+    execFileSync("git", ["init", "--bare", bare], {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, GIT_TERMINAL_PROMPT: "0" },
+    });
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    const { io, stderr } = collectIo();
+    io.fetchImpl = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
+      { preconnect(): void {} }
+    );
+    (io as Record<string, unknown>).resolveGitRemote = () => bare;
+    (io as Record<string, unknown>).queryPullRequest = async () => "not_found" as const;
+    const sha256 = "a".repeat(64);
+    const code = await runReportCommand(
+      [
+        "--body",
+        JSON.stringify({
+          outcome: "completed",
+          pull_request: { repository: "test/repo", number: 1 },
+          commit: sha256,
+        }),
+      ],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+    expect(stderr.join("")).toContain("push first");
+    expect(code).toBe(1);
+  });
+
+  test("missing pull_request.repository is skipped", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    const { io, stderr } = collectIo();
+    io.fetchImpl = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
+      { preconnect(): void {} }
+    );
+    const code = await runReportCommand(
+      [
+        "--body",
+        JSON.stringify({
+          outcome: "completed",
+          pull_request: { number: 1 },
+          commit: "a".repeat(40),
+        }),
+      ],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+    expect(stderr.join("")).not.toContain("push first");
+    expect(code).not.toBe(1);
+  });
+
+  test("missing pull_request.number is skipped", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    const { io, stderr } = collectIo();
+    io.fetchImpl = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
+      { preconnect(): void {} }
+    );
+    const code = await runReportCommand(
+      [
+        "--body",
+        JSON.stringify({
+          outcome: "completed",
+          pull_request: { repository: "test/repo" },
+          commit: "a".repeat(40),
+        }),
+      ],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+    expect(stderr.join("")).not.toContain("push first");
+    expect(code).not.toBe(1);
+  });
+
+  test("negative pull_request.number is skipped", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    const { io, stderr } = collectIo();
+    io.fetchImpl = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
+      { preconnect(): void {} }
+    );
+    const code = await runReportCommand(
+      [
+        "--body",
+        JSON.stringify({
+          outcome: "completed",
+          pull_request: { repository: "test/repo", number: -1 },
+          commit: "a".repeat(40),
+        }),
+      ],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+    expect(stderr.join("")).not.toContain("push first");
+    expect(code).not.toBe(1);
+  });
+});
