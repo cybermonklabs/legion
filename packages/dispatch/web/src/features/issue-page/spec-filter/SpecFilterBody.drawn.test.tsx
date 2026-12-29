@@ -857,8 +857,19 @@ test("the focus on a decision draws the person's whole answer, character for cha
     const cell = view.container.querySelector<HTMLElement>("[data-spec-cell]");
     expect(document.activeElement).toBe(cell);
     expect(view.container.querySelector("[data-spec-whole-answer]")?.textContent).toBe(stored);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(cell?.querySelector("[data-spec-whole]") ?? null);
+    expect(
+      view.container.querySelector("[data-spec-whole-answer]")?.textContent,
+      "f to the cell's link closed the answer being read"
+    ).toBe(stored);
     act(() => rowOf(view, "spec#b-r1").focus());
     expect(view.container.querySelector("[data-spec-whole-answer]")).toBeNull();
+    act(() => cell?.querySelector<HTMLElement>("[data-spec-whole]")?.focus());
+    expect(
+      view.container.querySelector("[data-spec-whole-answer]"),
+      "the focus on a link of a closed cell opened the answer"
+    ).toBeNull();
   } finally {
     view.unmount();
     read.mockRestore();

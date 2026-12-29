@@ -49,7 +49,7 @@ import { DecisionActions } from "./DecisionActions";
 import { useDocumentStage } from "./document-stage";
 import { chipName } from "./first-line";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
-import { bringOnScreen } from "./identity-block";
+import { bringOnScreen, partToPlace } from "./identity-block";
 import { isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { NodeFacts } from "./NodeFacts";
@@ -375,8 +375,9 @@ export function useRowOnScreen(
     const place = () => {
       if (!placing.current) return;
       if (pressed.current) return;
-      bringOnScreen(element);
-      belowWhatStays(element, below);
+      const part = partToPlace(element);
+      bringOnScreen(part);
+      belowWhatStays(part, below);
     };
     place();
     if (typeof ResizeObserver === "undefined") return;

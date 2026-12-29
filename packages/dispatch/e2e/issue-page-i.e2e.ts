@@ -5022,6 +5022,89 @@ test("f reaches the Mermaid source line of a decision's cell in the Spec view", 
   );
 });
 
+// SLOW(>=2s): two loads, each drawing a diagram in the middle of eighty paragraphs.
+test("a row or a cell taller than the screen keeps the Mermaid source line in hand on screen when the source opens", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "MST", name: "A tall row's source line" });
+      const paragraphs = (where: string) =>
+        Array.from({ length: 40 }, (_unused, at) => `Paragraph ${at + 1} ${where} the diagram.`);
+      const words = [
+        ...paragraphs("above"),
+        "```mermaid\ngraph TD\n  Start --> Finish\n```",
+        ...paragraphs("below"),
+      ].join("\n\n");
+      const issue = await createIssue({
+        project: "MST",
+        spec: [
+          ":::requirement{#r-flow}",
+          "The flow has two steps.",
+          ":::",
+          "",
+          "## Decisions",
+          "",
+          `:::decision{#d-flow shaped="${specBlockRef("MST-1", "r-flow")}"}`,
+          "### Two steps",
+          "",
+          words,
+          ":::",
+          "",
+        ].join("\n"),
+        title: "A diagram in the middle of a long text",
+      });
+      expect(issue.key, "the decision shapes a statement of another issue").toBe("MST-1");
+      const comment = await createComment(issue.key, { body: words });
+      return { comment: comment.id, key: issue.key };
+    },
+    async (page, seeded) => {
+      for (const { item, open, presses, view, what } of [
+        {
+          item: nodeRow(page, seeded.comment).first(),
+          open: () => page.keyboard.press("Enter"),
+          presses: ["f"],
+          view: "conversation",
+          what: "the comment's row",
+        },
+        {
+          item: page.locator("[data-spec-cell]"),
+          open: async (line: Locator) => {
+            await line.hover();
+            await page.mouse.wheel(0, 20);
+            await nextFrames(page);
+            await line.evaluate((summary) => summary.parentElement?.setAttribute("open", ""));
+          },
+          presses: ["f", "f"],
+          view: "spec",
+          what: "the decision's cell",
+        },
+      ] as const) {
+        await gotoIssue(page, presetPath(seeded.key, view));
+        const line = item.locator("summary", { hasText: "Mermaid source" });
+        await expect(line, `${what} draws no diagram`).toBeVisible();
+        await item.focus();
+        await expect(item).toBeFocused();
+        for (const key of presses) await page.keyboard.press(key);
+        await expect(line, `f does not reach the source line of ${what}`).toBeFocused();
+        await expect(line, `f leaves the source line of ${what} off screen`).toBeInViewport();
+        expect(
+          (await item.boundingBox())?.height ?? 0,
+          `${what} is no taller than the window, so it proves nothing`
+        ).toBeGreaterThan(DESKTOP.height);
+        await open(line);
+        await expect(item.locator("pre", { hasText: "Start --> Finish" })).toBeVisible();
+        await nextFrames(page);
+        await expect(
+          line,
+          `opening the source scrolls ${what} away from its line`
+        ).toBeInViewport();
+      }
+    }
+  );
+});
+
 // SLOW(>=2s): a view chord is held across a parent-link removal delivered by the live feed.
 test("a held Conversation chord yields after the reader moves to a parent link that a live update removes @webkit", async ({
   browser,

@@ -20,19 +20,32 @@ export const FOOT_BOX_TEST_ID = "issue-composer";
 
 export const CLEARANCE = 8;
 
+function roomOnScreen(): { clear: number; floor: number } {
+  const published = getComputedStyle(document.documentElement);
+  const height = (property: string) => {
+    const value = Number.parseFloat(published.getPropertyValue(property));
+    return Number.isFinite(value) ? value : 0;
+  };
+  return {
+    clear: height(IDENTITY_HEIGHT_PROPERTY),
+    floor: window.innerHeight - height(FOOT_HEIGHT_PROPERTY),
+  };
+}
+
+export function partToPlace(item: HTMLElement): HTMLElement {
+  const { clear, floor } = roomOnScreen();
+  if (item.getBoundingClientRect().height <= floor - clear) return item;
+  const held = document.activeElement;
+  return held instanceof HTMLElement && item.contains(held) ? held : item;
+}
+
 export function bringOnScreen(element: HTMLElement): void {
   if (element.closest(`aside[${DETAILS_ATTRIBUTE}]`) !== null) {
     // that box, and moves no box the page's place-keeping watches.
     element.scrollIntoView({ block: "nearest" });
     return;
   }
-  const published = getComputedStyle(document.documentElement);
-  const height = (property: string) => {
-    const value = Number.parseFloat(published.getPropertyValue(property));
-    return Number.isFinite(value) ? value : 0;
-  };
-  const clear = height(IDENTITY_HEIGHT_PROPERTY);
-  const floor = window.innerHeight - height(FOOT_HEIGHT_PROPERTY);
+  const { clear, floor } = roomOnScreen();
   const box = element.getBoundingClientRect();
   if (box.top >= clear && box.bottom <= floor) return;
   moveTheBox(

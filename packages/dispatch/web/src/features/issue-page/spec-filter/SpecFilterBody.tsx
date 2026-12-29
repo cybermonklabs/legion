@@ -60,7 +60,7 @@ import { useDocumentStage } from "../document-stage";
 import { useSetFocusedNode } from "../focused-node";
 import { type BriefCounts, ChecksNumber, IssueThreeThings } from "../IssueThreeThings";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
-import { CLEARANCE } from "../identity-block";
+import { CLEARANCE, partToPlace } from "../identity-block";
 import { presetPath } from "../issue-address";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
@@ -667,7 +667,7 @@ function useOnScreenUnderHeads(
     const element = item.current;
     if (!focused || element === null) return;
     const place = () => {
-      if (placing.current && !pressed.current) clearOfHeads(element);
+      if (placing.current && !pressed.current) clearOfHeads(partToPlace(element));
     };
     place();
     if (typeof ResizeObserver === "undefined") return;
@@ -861,8 +861,8 @@ function Group({
             decision={run.decision}
             focused={openCell !== undefined && openCell === run.statements[0]?.node.id}
             known={known}
-            onFocus={(cell, itself) =>
-              onCellFocus(cell, run.decision, itself ? run.statements[0]?.node.id : undefined)
+            onFocus={(cell, opens) =>
+              onCellFocus(cell, run.decision, opens ? run.statements[0]?.node.id : undefined)
             }
             statements={run.statements}
           />
@@ -909,7 +909,7 @@ function DecisionCell({
   decision: SpecDecision | undefined;
   focused: boolean;
   known: boolean;
-  onFocus: (cell: HTMLElement, itself: boolean) => void;
+  onFocus: (cell: HTMLElement, opens: boolean) => void;
   statements: readonly SpecStatement[];
 }): ReactNode {
   const words = useRef<HTMLDivElement | null>(null);
@@ -934,7 +934,7 @@ function DecisionCell({
       }}
       onFocus={(event) => {
         setHoldsFocus(true);
-        onFocus(event.currentTarget, event.target === event.currentTarget);
+        onFocus(event.currentTarget, focused || event.target === event.currentTarget);
       }}
       onPointerDown={press}
       role="treeitem"
