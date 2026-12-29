@@ -145,7 +145,7 @@ export function resolveOutboundDelivery(outbound: DeliveryPlan, input: OutboundD
     (mode) =>
       unsupported &&
       mode !== outboundMode &&
-      unsupportedOptions.every((option) => option.capabilities.includes(mode))
+      targetOptions.every((option) => option.capabilities.includes(mode))
   );
   return {
     outboundMode,

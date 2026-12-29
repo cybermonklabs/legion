@@ -3303,11 +3303,7 @@ test("a change of the delivery targets' rows draws no text of a comment or its r
     stub.lists.agents = [agent("s1", "Planner", ["btw", "steer"])];
     await act(() => queryClient.invalidateQueries({ queryKey: ["agent-states"] }));
     await waitFor(() => expect(screen.queryAllByText(unsupported)).toHaveLength(0));
-    expect(
-      screen
-        .getAllByRole("button", { name: "Use BTW instead" })
-        .map((b) => b.hasAttribute("aria-disabled"))
-    ).toEqual([false, false]);
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(2);
     expect(bodies, "the message's text and its reply's are not drawn again").not.toHaveBeenCalled();
   } finally {
     view.unmount();
