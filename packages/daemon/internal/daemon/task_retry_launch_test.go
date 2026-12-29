@@ -764,4 +764,36 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 		t.Logf("the phase start row %d that passed the stop fence before the stop mark %d, against the %s next launch %d, said %q",
 			early, stopped.StoppedStartRow, successor.State, next.Launch, r.rowSaid(early))
 	})
+
+	t.Run("a phase start of another agent ends no claim that stands between the bindings of its next launch", func(t *testing.T) {
+		t.Parallel()
+		const held, other = "key:implementer", "key:stale"
+		r := newTaskRetryRigOf(t, func(c *supervise.Claim) { c.SessionAgent = held })
+		stopped := r.stop("the operator's stop ends its session and keeps its task")
+		between := r.queueStartOf(record.SuperviseRequest{Op: "start", Tree: r.issue, Role: claim.RoleImplementer, Claim: r.token,
+			Generation: 1, Phase: phase.Implementing, Agent: other})
+		heldBind, releaseBind := r.front.hold(taskRetryLaunchBind(r.took.Launch + 1))
+		r.retry("the retry")
+		testwait.Receive(t, fmt.Sprintf("the reconcile of %s to bind launch %d after the retry", r.issue, r.took.Launch+1), heldBind)
+		waiting := r.claim(r.token)
+		if waiting.Pending != nil && waiting.Pending.TaskLaunch != nil {
+			t.Fatalf("the premise does not stand: the worker already holds the delivery %+v between the bindings, so no delivery-free window is under test. %s",
+				waiting.Pending, r.say("between the bindings"))
+		}
+		r.rows.release(between)
+		if !testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return r.rowRan(between) }) {
+			t.Fatalf("the phase start row %d of agent %s did not run between the bindings once released. %s", between, other, r.say("after its release"))
+		}
+		releaseBind()
+		next, successor := r.awaitNext("the retry")
+		if lost := testwait.Holds(taskRetryHold, testwait.Poll, func() bool { return !r.keeps(next, successor) }); lost {
+			t.Fatalf("the phase start row %d of agent %s, run between the bindings of launch %d while the stop mark %d had lifted, took that launch away "+
+				"from its %s worker of agent %s: the runtime was asked %v against its process, and the row said %q. %s; want launch %d started and left "+
+				"with its process, its generation %d, its delivery %s and one runtime launch", between, other, next.Launch, stopped.StoppedStartRow,
+				successor.State, held, taskRetryStopsOf(r, successor.Locator.Incarnation), r.rowSaid(between), r.say("after the queued start ran"),
+				next.Launch, successor.Generation, next.BindingID)
+		}
+		t.Logf("the phase start row %d run between the bindings of launch %d, against the %s worker, said %q",
+			between, next.Launch, successor.State, r.rowSaid(between))
+	})
 }
