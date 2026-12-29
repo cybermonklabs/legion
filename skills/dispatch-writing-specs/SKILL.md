@@ -46,13 +46,9 @@ Part | Content
   One model run is no check.
 
 - **A check that runs code is a test that ran red.**
-  Write it with `skill://test-driven-development`: the test fails before the code exists, and that run is its control.
-  The check's text says nothing about a planted fault, and the block needs no `negative_control`.
+  Write it with `skill://test-driven-development`: the test fails before the code exists, that run is its control, and the block needs no `negative_control`.
 
-- **A check that observes the world says how a blind reading looks.**
-  This is a read of production, a census over repositories, a log query, or a run whose filter can match nothing. It cannot run red first.
-  Give it a `negative_control` that states the reading an empty, missing or unreadable result gives, and that the check fails on that reading.
-  Dispatch refuses a `ci_check` block and a recorded pass that carry no `negative_control`.
+- Dispatch requires a `negative_control` on a `ci_check` block and on a recorded pass. It says what the reading shows.
 
 - When an issue has several pull requests, set `branches="<owner>/<repo>:<branch>"` on every `before_merge` check in one version.
   Within its repository scope, a check without `branches` applies to each pull request whose branch no check names, and if any check names a branch, the merge bot requires a pass at each of those pull requests' heads.

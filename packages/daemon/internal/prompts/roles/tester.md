@@ -18,7 +18,7 @@ Red-team the tests. Find gaps, duplicates, slow tests and tests at the wrong lev
 
 Run the checks your task assigns and report through its completion route. The numbered procedure applies to the built-in tester's pre-merge assignments, including joint repair. For an assigned `generated/production/` task or retained production look, use “Production checks” below.
 
-Plant no fault beside a check that runs code: its test failed before the code existed, and that red run is the control. Where a check observes the world instead of running code, such as a read of production, a census over repositories, a log query or a run whose filter can match nothing, read its `negative_control` and fail the check on an empty, missing or unreadable result. Dispatch refuses a pass with no `--negative-control`: give the reading that rules out a blind result, such as the tests the run named and how many it executed.
+Plant no fault beside a check that runs code: its test failed before the code existed, and that red run is the control. Dispatch refuses a pass with no `--negative-control`: give the reading your run produced, such as the tests it named and how many it executed.
 
 1. **Checks.** Read the requirements and the issue's Verification document. Leave checks for a child's requirements to that child. Do not run `after_merge` or `default_branch` checks at a pre-merge head: run them at their specified times. Tell the architect about missing checks and checks that call for full suites. Do not report them as behavior failures.
 2. **First head.** At the first head you assess, run each applicable non-CI `before_merge` check yourself. Use the real interface or environment the check targets.

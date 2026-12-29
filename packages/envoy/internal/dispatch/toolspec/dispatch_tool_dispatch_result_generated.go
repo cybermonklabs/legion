@@ -21,7 +21,7 @@ var tool_dispatch_result = dispatchToolEntry{
 			{Name: "surface", Kind: ToolFieldString, Description: "Where a person reaches the change."},
 			{Name: "run", Kind: ToolFieldString, Description: "The command that proved it."},
 			{Name: "observed", Kind: ToolFieldString, Description: "What the command printed. For a project, the command keeps up to 2000 characters. It marks any cut between the start and end. It replaces NUL characters with U+FFFD."},
-			{Name: "negative_control", Kind: ToolFieldString, Description: "Required with issue for every pass from a run, whatever the check's when. A fail can omit it. Omit it with project, and with carried_from, which copies the source pass's control. For a check that runs code, give the run of its test that failed before the code existed, or the tests this run named and how many it executed. For a check that observes the world, give the reading an empty, missing or unreadable result produces and say that the check fails on it."},
+			{Name: "negative_control", Kind: ToolFieldString, Description: "Required with issue for every pass from a run, whatever the check's when. A fail can omit it. Omit it with project, and with carried_from, which copies the source pass's control. Say what the reading shows: the run of a test that failed before the code existed, or the tests this run named and how many it executed."},
 			{Name: "failed", Kind: ToolFieldNumber, Description: "Number of failed cases. Defaults to zero.", Min: new(float64(0))},
 			{Name: "skipped", Kind: ToolFieldNumber, Description: "Number of skipped cases. Defaults to zero.", Min: new(float64(0))},
 			{Name: "excluded", Kind: ToolFieldNumber, Description: "Number of excluded cases. Defaults to zero.", Min: new(float64(0))},

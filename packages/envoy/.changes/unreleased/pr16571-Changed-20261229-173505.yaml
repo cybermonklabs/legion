@@ -1,10 +1,8 @@
 kind: Changed
 body: |-
-    The dispatch_result tool tells a caller what to put in negative_control: for a
-    check that runs code, the run of its test that failed before the code existed,
-    or the tests this run named and how many it executed; for a check that observes
-    the world, the reading an empty, missing or unreadable result produces. Dispatch
-    still requires the field for a pass.
+    The dispatch_result tool asks negative_control for what the reading shows: the
+    run of a test that failed before the code existed, or the tests this run named
+    and how many it executed. Dispatch still requires the field for a pass.
 time: 2026-12-29T17:35:05Z
 custom:
     Issue: pr16571

@@ -1,11 +1,9 @@
 kind: Changed
 body: |-
     A check that runs code is a test that failed before the code existed, and that
-    red run is its control, so the architect writes no planted fault into the
-    Verification document and the implementer, tester and reviewer plant none beside
-    the check. Only a check that observes the world instead of running code, such as
-    a read of production, a census over repositories or a log query, states how a
-    blind or empty reading looks and carries a negative control.
+    red run is its control. The architect writes no planted fault into the
+    Verification document, and the implementer, tester and reviewer plant none
+    beside the check.
 time: 2026-12-29T17:35:05Z
 custom:
     Issue: pr16571
