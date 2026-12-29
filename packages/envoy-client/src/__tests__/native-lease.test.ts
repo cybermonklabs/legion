@@ -953,8 +953,27 @@ describe("the host's request", () => {
     desk.take(notAllowed(desk.lease)).silent();
     if (open !== undefined) desk.answer(open);
     desk.lease = giveUp(desk.lease, "hand_back");
-    expect(desk.run().since()).toEqual(["claim soft", "claim soft", "release 1", "read"]);
+    expect(desk.run().since()).toEqual(["claim soft", "claim soft", "hand_back 1", "read"]);
     expect(desk.told).toEqual(["held", "not-allowed"]);
+  });
+
+  test("a hand-back after the refusal counts for the release that goes again, also once the host wants the role", () => {
+    const desk = new Desk().start();
+    desk.take(notAllowed(desk.lease)).silent("release").run();
+    desk.lease = want(giveUp(desk.lease, "hand_back"), desk.now);
+    expect(desk.repeat().since().at(-1)).toBe("hand_back 1");
+  });
+
+  test("the older of two claims that lose to one session says no second lost after a claim by force", () => {
+    const desk = new Desk().someone("s2").silent("claim").start();
+    desk.lease = want(desk.lease, desk.now);
+    for (const isForced of [false, true]) {
+      const { open } = desk.run().lease;
+      if (open === undefined) throw new Error("no claim is open");
+      if (isForced) desk.lease = take(desk.lease, 1n);
+      desk.answer(open);
+    }
+    expect(desk.told).toEqual(["lost s2"]);
   });
 
   test("a page that refuses a role after its release tells the host nothing", () => {
@@ -1004,13 +1023,11 @@ describe("the host's request", () => {
     looking.lease = heartbeat(looking.lease, looking.now);
     looking.run().lease = giveUp(looking.lease, "hand_back");
     looking.take(readAnswered(looking.lease, { result: "not_allowed" }, looking.now, least));
-    for (const { lease, now, told } of [claimed, looking]) {
-      expect(nextCall(lease, now, false).call).toEqual({
-        verb: "release",
-        epoch: 1n,
-        mode: "release",
-      });
-      expect(told).toEqual(["held"]);
-    }
+    const calls = [claimed, looking].map(({ lease, now }) => nextCall(lease, now, false).call);
+    expect(calls).toEqual([
+      { verb: "release", epoch: 1n, mode: "release" },
+      { verb: "release", epoch: 1n, mode: "hand_back" },
+    ]);
+    expect([claimed.told, looking.told]).toEqual([["held"], ["held"]]);
   });
 });

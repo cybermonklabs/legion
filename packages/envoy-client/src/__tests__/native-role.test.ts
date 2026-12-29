@@ -600,6 +600,28 @@ describe("answers that end a hold", () => {
     expect(rig.answer("read", mine(8n)).since()).toEqual(["release 8"]);
   });
 
+  test("A1: so does one that the host hands back after the refusal, with a receipt still owed", () => {
+    const rig = new Rig()
+      .holds(1)
+      .word("m1", "handled")
+      .answer("receipt", { result: "claim_again" });
+    rig.answer("claim", { result: "refused", reason: "not_allowed" });
+    rig.on({ kind: "let-go", mode: "hand_back" }).since();
+    expect(rig.answer("read", mine(8n)).since()).toEqual(["hand_back 8"]);
+  });
+
+  test("A1: a look that is not allowed keeps the hand-back, also for the release that goes again", () => {
+    const rig = new Rig().holds().on({ kind: "who", ask: 1 });
+    rig.on({ kind: "let-go", mode: "hand_back" }).since();
+    rig.answer("read", { result: "not_allowed" }).on({ kind: "want" });
+    expect(
+      rig
+        .wait(6 * SECOND)
+        .since()
+        .filter((text) => /^(release|hand_back)/.test(text))
+    ).toEqual(["hand_back 7", "hand_back 7"]);
+  });
+
   test("a claim that waits for a named pause does not go once a page said not_allowed", () => {
     const rig = new Rig().holds().on({ kind: "rights" }).answer("claim", NO_ANSWER);
     rig.since();

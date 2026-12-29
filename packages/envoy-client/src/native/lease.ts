@@ -56,6 +56,7 @@ export interface Lease {
   readonly previous: string | undefined;
   readonly wasHeld: boolean;
   readonly isRefused: boolean;
+  readonly isBarred: boolean;
   readonly epoch: bigint | undefined;
   readonly over: bigint | undefined;
   readonly standing: "held" | "kept" | "lost";
@@ -88,6 +89,7 @@ export function newLease(me: Lease["me"]): Lease {
     previous: undefined,
     wasHeld: false,
     isRefused: false,
+    isBarred: false,
     epoch: undefined,
     over: undefined,
     standing: "held",
@@ -118,7 +120,8 @@ export function want(lease: Lease, now: number, previous?: string): Lease {
 }
 
 export function take(lease: Lease, seen: bigint | undefined): Lease {
-  return { ...wished(lease, { seen }), said: undefined };
+  const said = lease.said?.kind === "lost" ? lease.said : undefined;
+  return { ...wished(lease, { seen }), said };
 }
 
 function wished(lease: Lease, force?: Wish["force"]): Lease {
@@ -132,6 +135,7 @@ export function giveUp(lease: Lease, mode: RoleReleaseMode): Lease {
   return {
     ...lease,
     host: { kind: "none", goesBy: mode },
+    isBarred: false,
     ...(lease.standing === "lost" ? { over: lease.epoch } : { standing: "held" }),
     leaving: lease.epoch === undefined ? undefined : mode,
     lastRelease: lease.lastRelease && { ...lease.lastRelease, mode },
@@ -196,7 +200,8 @@ export function nextCall(
 }
 
 function release(lease: Lease, epoch: bigint): LeaseCall {
-  return { verb: "release", epoch, mode: lease.isRefused ? "release" : wordOn(lease, epoch) };
+  const isFreed = lease.isBarred && lease.host.kind === "wish";
+  return { verb: "release", epoch, mode: isFreed ? "release" : wordOn(lease, epoch) };
 }
 
 function wordOn(
@@ -281,6 +286,7 @@ export function claimAnswered(
       host: granted(lease.host),
       wasHeld: true,
       isRefused: false,
+      isBarred: false,
       claim: due === undefined ? undefined : lease.claim,
       readDue: false,
       standing: "held",
@@ -290,7 +296,7 @@ export function claimAnswered(
     if (lease.host.kind === "none") return turnsUp(held, epoch, lease.host.goesBy);
     return change({ ...held, epoch }, { kind: "held" }, mail);
   }
-  if (answer.reason === "not_allowed") return deny(lease, true);
+  if (answer.reason === "not_allowed") return notAllowed(lease);
   return heldByOther(lease, answer.holder, now, random);
 }
 
@@ -414,7 +420,14 @@ export function superseded(before: Lease, now: number): LeaseChange {
 }
 
 export function notAllowed(lease: Lease): LeaseChange {
-  return deny(lease, true);
+  const { host, lastRelease } = lease;
+  const freed: Lease = {
+    ...lease,
+    host: host.kind === "none" ? NO_WISH : host,
+    isBarred: true,
+    lastRelease: lastRelease && { ...lastRelease, mode: "release" },
+  };
+  return deny(freed, true);
 }
 
 export function concluded(lease: Lease, now: number): LeaseChange {
@@ -458,6 +471,7 @@ export function rightsChanged(before: Lease, now: number): Lease {
     ...before,
     open: undefined,
     isRefused: false,
+    isBarred: false,
     rightsAt: now,
     readDue:
       before.readDue || open?.verb === "read" || (open?.verb === "claim" && (isBlind || !isWanted)),
