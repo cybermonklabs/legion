@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import stat
@@ -63,13 +64,15 @@ def exact_labels(value):
 
 def prepare(args):
     args.output.mkdir(parents=True, exist_ok=True)
+    base_input = {"base_sha": args.base_sha} if args.base_sha else {}
     write_json(args.output / "inputs.json", {
         "workflow_sha": args.workflow_sha, "tested_sha": args.tested_sha,
         "labels": args.labels, "request_id": args.request_id, "evidence": args.evidence,
+        **base_input,
     })
     if args.evidence not in {"target-exit", "go-cases"}:
         raise ValueError("evidence must be target-exit or go-cases")
-    for name, sha in (("workflow_sha", args.workflow_sha), ("tested_sha", args.tested_sha)):
+    for name, sha in (("workflow_sha", args.workflow_sha), ("tested_sha", args.tested_sha), *base_input.items()):
         if not SHA.fullmatch(sha):
             raise ValueError(f"{name} must be a full 40-character lowercase commit SHA")
     actual = git(args.workflow_checkout, "rev-parse", "HEAD")
@@ -85,6 +88,7 @@ def prepare(args):
         "requires_bazel_log_size": True,
         "requires_bazel_invocation": True,
         "requires_bazel_step_outcome": True,
+        **base_input,
     })
     (args.output / "labels.txt").write_text("".join(label + "\n" for label in labels))
 
@@ -140,11 +144,41 @@ def cache(args):
     ))
 
 
+def base_snapshots(output):
+    return output.with_name("test-target-change-base")
+
+
+def stage_base(args):
+    request = request_at(args.output)
+    check_checkout(args.tested_checkout, args.output, request)
+    base = request.get("base_sha")
+    if not base:
+        return
+    head = request["tested_sha"]
+    if git(args.tested_checkout, "rev-parse", "--is-shallow-repository") == "true":
+        git(args.tested_checkout, "-c", "protocol.version=2", "fetch",
+            "--no-tags", "--unshallow", "--filter=blob:none", "origin", head)
+    if base == head or git(args.tested_checkout, "--no-replace-objects", "merge-base", base, head) != base:
+        raise ValueError(f"base_sha {base} must be a strict ancestor of tested_sha {head}")
+    stager = Path(__file__).resolve().parents[2] / "bazel" / "stage-change-base.py"
+    stage = runpy.run_path(str(stager))["stage"]
+    stage(args.tested_checkout, base, base_snapshots(args.output), True, None)
+
+
 def prepare_bazel_test(args, request):
     check_checkout(args.tested_checkout, args.output, request)
+    bazel_config = ["--config=ci"]
+    if base := request.get("base_sha"):
+        snapshots = base_snapshots(args.output)
+        if not snapshots.is_dir():
+            raise ValueError(f"no staged snapshots for base_sha {base}")
+        bazel_config.extend([
+            f"--repo_env=LEGION_BASE_SHA={base}",
+            f"--repo_env=LEGION_BASE_SNAPSHOTS={snapshots}",
+        ])
     for label in request["labels"]:
         query = subprocess.run(
-            ["bazel", "query", "--config=ci", "--lockfile_mode=error", "--output=label_kind", label],
+            ["bazel", "query", *bazel_config, "--lockfile_mode=error", "--output=label_kind", label],
             cwd=args.tested_checkout, text=True, capture_output=True,
         )
         with (args.output / "bazel.log").open("a") as log:
@@ -159,7 +193,7 @@ def prepare_bazel_test(args, request):
     if request["evidence"] == "go-cases":
         selected = "set(" + " ".join(request["labels"]) + ")"
         query = subprocess.run(
-            ["bazel", "query", "--config=ci", "--lockfile_mode=error", "--output=streamed_jsonproto",
+            ["bazel", "query", *bazel_config, "--lockfile_mode=error", "--output=streamed_jsonproto",
              "--noproto:rule_inputs_and_outputs", "--noproto:locations", "--proto:output_rule_attrs=data,tags,importpath",
              f"{selected} + labels(data, {selected})"],
             cwd=args.tested_checkout, text=True, capture_output=True,
@@ -178,7 +212,7 @@ def prepare_bazel_test(args, request):
             ' if a.data.label == target.label and a.data.name == target.label.name]})'
         )
         provider_command = [
-            "bazel", "cquery", "--config=ci", "--lockfile_mode=error", "--output=starlark",
+            "bazel", "cquery", *bazel_config, "--lockfile_mode=error", "--output=starlark",
             f"--starlark:expr={expression}", "set(" + " ".join(natives) + ")",
         ]
         write_json(args.output / "go-producers-cquery-command.json", provider_command)
@@ -190,14 +224,14 @@ def prepare_bazel_test(args, request):
             raise ValueError(f"Go producer provider query failed: {provider.stderr}")
         write_json(args.output / "go-producers.json", go_producers(args.output, request["labels"]))
     info = subprocess.check_output(
-        ["bazel", "info", "--config=ci", "bazel-testlogs", "execution_root"],
+        ["bazel", "info", *bazel_config, "bazel-testlogs", "execution_root"],
         cwd=args.tested_checkout, text=True,
     )
     paths = dict(line.split(": ", 1) for line in info.splitlines())
     if not paths.get("bazel-testlogs") or not paths.get("execution_root"):
         raise ValueError("Bazel info omitted the testlogs path or execution root")
     (args.output / "testlogs-path").write_text(paths["bazel-testlogs"] + "\n")
-    return Path(paths["execution_root"]).resolve()
+    return Path(paths["execution_root"]).resolve(), bazel_config
 
 
 def run(args):
@@ -211,14 +245,14 @@ def run(args):
     ):
         (args.output / name).unlink(missing_ok=True)
     try:
-        execution_root = prepare_bazel_test(args, request)
+        execution_root, bazel_config = prepare_bazel_test(args, request)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         (args.output / "bazel-prerequisite-error").write_text(f"{error}\n")
         raise
     with TemporaryDirectory(prefix="exact-target-spawns-") as temporary:
         spawn_log = Path(temporary) / "spawns.zst"
         command = [
-            "bazel", "test", "--config=ci", "--nocache_test_results",
+            "bazel", "test", *bazel_config, "--nocache_test_results",
             f"--build_metadata=COMMIT_SHA={request['tested_sha']}",
             f"--build_metadata=WORKFLOW_COMMIT_SHA={request['workflow_sha']}",
             "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion",
@@ -1443,10 +1477,11 @@ def main():
     prepare_parser.add_argument("--workflow-checkout", type=Path, required=True)
     prepare_parser.add_argument("--workflow-sha", required=True)
     prepare_parser.add_argument("--tested-sha", required=True)
+    prepare_parser.add_argument("--base-sha", default="")
     prepare_parser.add_argument("--labels", required=True)
     prepare_parser.add_argument("--request-id", default="")
     prepare_parser.add_argument("--evidence", default="target-exit")
-    for name in ("check", "run", "collect"):
+    for name in ("check", "stage-base", "run", "collect"):
         command = commands.add_parser(name)
         command.add_argument("--tested-checkout", type=Path, required=True)
     outcome = commands.choices["collect"].add_mutually_exclusive_group()
@@ -1457,7 +1492,7 @@ def main():
         command.add_argument("--output", type=lambda value: Path(value).resolve(), required=True)
     args = parser.parse_args()
     try:
-        {"prepare": prepare, "check": check, "cache": cache, "run": run, "collect": collect}[args.command](args)
+        {"prepare": prepare, "check": check, "cache": cache, "stage-base": stage_base, "run": run, "collect": collect}[args.command](args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"test-target: {error}", file=sys.stderr)
         return 1
