@@ -3,8 +3,8 @@
 // destination, a Keeper ensemble of three and the store's replicas.
 //
 // Build migrates the source and the destination's first replica, as a fresh store is migrated,
-// and stops them: the backup stores' build action (stores.bzl) runs it once for each build of the
-// migrations and archives the data directories it leaves, and the test starts each server again
+// and stops them: the backup stores' build action (stores.bzl) runs it, again whenever the action's
+// inputs change, and archives the data directories it leaves, and the test starts each server again
 // from them rather than run both migrations on every run.
 package eventstoretest
 

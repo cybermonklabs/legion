@@ -1,4 +1,4 @@
-"""The stores eventstore's backup test starts from, migrated once for each build of the migrations."""
+"""The stores eventstore's backup test starts from, migrated in a build action, not in each run of the test."""
 
 def _stores_server(_os, _inputs_size):
     return {"cpu": 2, "memory": 4000}
