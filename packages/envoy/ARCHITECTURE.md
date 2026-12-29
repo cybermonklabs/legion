@@ -636,9 +636,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The search items worker takes its lease for one transaction (`duty.TryTransactionLease`), so none of its writes lands late.
 
 - Dispatch parks an event that the merge window cannot apply only after the delivery's other work has its final answer.
-  A delivery that hands back its message parks nothing, so another try can finish without leaving premature repair debt.
+  A handback required by that other work is decided before any park is attempted.
   Parking uses a bounded context with the delivery's identity and lease fence, since the intake context can end before settlement.
-  A failed park hands the message back below the delivery limit; at the limit it logs the failure and ends the message.
+  A refused lease fence hands the message back at any delivery count; other park failures hand it back below the limit and are logged before the message ends at the limit.
   An event already recorded as applied ends as `ack`; a malformed event or one finally parked ends as `give_up`, even when both acknowledge the message to NATS.
   If a committed park's answer is lost, a later delivery can end as `ack` while the repair debt remains.
 

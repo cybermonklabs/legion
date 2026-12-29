@@ -1149,7 +1149,7 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 			t.Fatalf("store PT's %s snapshot row: %v", visibility, err)
 		}
 	}
-	if rows := store.Query(t, telemetrytest.Admin, "SELECT groupUniqArray((event_id, is_snapshot, visibility)) FROM (SELECT * FROM events.project_visibility WHERE project_key = 'PT' ORDER BY written_at)"); rows != "[(9601,0,'public'),(9601,1,'public'),(9601,1,'private')]" {
+	if rows := store.Query(t, telemetrytest.Admin, "SELECT groupArray((event_id, is_snapshot, visibility)) FROM (SELECT event_id, is_snapshot, visibility FROM events.project_visibility WHERE project_key = 'PT' GROUP BY event_id, is_snapshot, visibility ORDER BY min(written_at))"); rows != "[(9601,0,'public'),(9601,1,'public'),(9601,1,'private')]" {
 		t.Fatalf("events.project_visibility holds PT's rows %s, want its stream row, then a public and a private snapshot row at 9601", rows)
 	}
 	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
