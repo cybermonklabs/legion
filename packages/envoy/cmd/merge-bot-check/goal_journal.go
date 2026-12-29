@@ -258,7 +258,7 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 			}
 			return
 		}
-		failed, err := goalCIFailure(e, verdict, r.BuildStep)
+		failed, err := goalCIFailure(e, verdict, r.BuildStep, *r.Actions)
 		if err != nil {
 			out.unread("landed commit %s evidence: %v", land.Commit, err)
 			return
@@ -288,6 +288,12 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 	for _, j := range land.Evidence.Jobs {
 		class := cievidence.Conclusion(j.Conclusion).Class()
 		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == verdict {
+			continue
+		}
+		if r.Actions != nil && r.Actions.ReportJob != "" && j.Name == r.Actions.ReportJob &&
+			reportJobsNamed(land.Evidence.Jobs, r.Actions.ReportJob) == 1 {
+			// The report job publishes the run's results and runs no test of the group, so it owes
+			// no failed-target file.
 			continue
 		}
 		file := land.Evidence.FailedTargets[strconv.FormatInt(j.ID, 10)]

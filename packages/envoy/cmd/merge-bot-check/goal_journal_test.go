@@ -123,6 +123,16 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 		{"a job that timed out", goalFailedTest, func(t *testing.T, r *goalRecord) {
 			r.Landed[0].Evidence.Jobs[0].Conclusion = "timed_out"
 		}, fixtureCase{"timed out", 3, "landed commit landed-c evidence job test-x86_64 (2) has no complete failed-target file"}},
+		// The report job publishes a run's results and runs no test of the group, so it owes no
+		// failed-target file; a second job of that name is no report job and owes one.
+		{"a failed report job beside the failed test", goalFailedTest, func(t *testing.T, r *goalRecord) {
+			r.Landed[0].Evidence.Jobs = append(r.Landed[0].Evidence.Jobs, job{ID: 77, Name: "report", Status: "completed", Conclusion: "failure"})
+		}, fixtureCase{"failed report", 1, "landed commit landed-c, the last merge of staging " + staging + " (#1, #2, #3), added failed target //tests:new"}},
+		{"two failed jobs named report beside the failed test", goalFailedTest, func(t *testing.T, r *goalRecord) {
+			r.Landed[0].Evidence.Jobs = append(r.Landed[0].Evidence.Jobs,
+				job{ID: 77, Name: "report", Status: "completed", Conclusion: "failure"},
+				job{ID: 78, Name: "report", Status: "completed", Conclusion: "failure"})
+		}, fixtureCase{"two reports", 3, `run 201 has a missing or duplicate job name "report"`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

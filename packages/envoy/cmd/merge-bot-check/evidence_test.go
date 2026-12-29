@@ -534,6 +534,8 @@ func TestGoalReadsTheSingleJobBesideOtherJobs(t *testing.T) {
 		{name: "a passed single job beside a failed report job", jobs: listing(passedCI, report("failure")), clean: true},
 		{name: "a passed single job beside the failed exempt job", jobs: listing(passedCI, exemptFailed)},
 		{name: "a passed single job beside a cancelled report job", jobs: listing(passedCI, report("failure")), ended: "cancelled", clean: true},
+		{name: "a passed single job beside a cancelled report job in a failed run", jobs: listing(passedCI, report("cancelled")), clean: true},
+		{name: "a passed single job beside a timed-out report job in a failed run", jobs: listing(passedCI, report("timed_out")), clean: true},
 		{name: "a passed single job beside a timed-out report job", jobs: listing(passedCI, report("failure")), ended: "timed_out", clean: true},
 		{name: "a passed single job beside a passed job", jobs: listing(passedCI, report("failure")), ended: "success", clean: true},
 		{name: "a passed single job beside the failed exempt job in a passed run", jobs: listing(passedCI, exemptFailed), run: "success", clean: true},

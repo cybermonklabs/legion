@@ -676,15 +676,17 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo, workflow, name s
 
 // goalCIFailure reports whether the single job named single of the one-job run e failed its test
 // work. The run's conclusion must be the job's, or, for a passed job, the exact conclusion of
-// another completed job of the run, which explains it.
-func goalCIFailure(e runEvidence, single, buildStep string) (bool, error) {
+// another completed job of the run, which explains it, or a run that did not pass in the report
+// job alone, whose conclusion GitHub takes from that job whatever it reads there.
+func goalCIFailure(e runEvidence, single, buildStep string, actions mergebot.StagingConfig) (bool, error) {
 	j := singleJobOf(e.Jobs, single)
 	if j.ID <= 0 || j.Status != "completed" || j.Conclusion == "" {
 		return false, fmt.Errorf("job %s is not completed with a readable ID and conclusion", j.Name)
 	}
-	explained := cievidence.Conclusion(j.Conclusion).Class() == cievidence.ClassPass && slices.ContainsFunc(e.Jobs, func(other job) bool {
-		return other.Name != j.Name && other.ID > 0 && other.Status == "completed" && other.Conclusion == e.Run.Conclusion
-	})
+	explained := cievidence.Conclusion(j.Conclusion).Class() == cievidence.ClassPass && (reportOnlyFailure(e.Jobs, actions) ||
+		slices.ContainsFunc(e.Jobs, func(other job) bool {
+			return other.Name != j.Name && other.ID > 0 && other.Status == "completed" && other.Conclusion == e.Run.Conclusion
+		}))
 	if e.Run.Conclusion != j.Conclusion && !explained {
 		return false, fmt.Errorf("job %s concluded %s but its run concluded %q", j.Name, j.Conclusion, e.Run.Conclusion)
 	}
@@ -787,7 +789,7 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64, action
 	}
 	e.FailedTargets = map[string]*mergebot.FailedTargetsFile{}
 	if single {
-		failed, err := goalCIFailure(e, verdict, actions.BuildStep)
+		failed, err := goalCIFailure(e, verdict, actions.BuildStep, actions)
 		if err != nil {
 			return e, fmt.Errorf("evidence run %d: %w", run, err)
 		}
