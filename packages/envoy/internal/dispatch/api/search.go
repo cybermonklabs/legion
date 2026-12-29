@@ -2018,6 +2018,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
+	outcome := func(err error) string { return searchOutcome(ctx, searchFailed(ctx, searchEndedAt(err, bound))) }
 	identity := s.deps.Embedder.Identity()
 	var statement, shape string
 	var queue *meaningQueue
@@ -2070,7 +2071,12 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
-		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
+		countStarted := boundClock.Now()
+		read, err = countBM25(ctx, tx, parameters, read)
+		if parameters.bm25Count() != "" {
+			searchTraceOf(ctx).recordPart(searchStepCount, boundClock.Now().Sub(countStarted), outcome(err))
+		}
+		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 	}
@@ -2087,7 +2093,10 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		searchTraceOf(ctx).noteVectorSet(identity)
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)
 		if queue != nil {
-			if err := queue.join(ctx, tx, vector); err != nil {
+			joined := boundClock.Now()
+			err := queue.join(ctx, tx, vector)
+			queue.recordRounds(searchTraceOf(ctx), joined, outcome(err))
+			if err != nil {
 				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 			}
 		}
@@ -2115,12 +2124,15 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 	}
+	pageStarted := boundClock.Now()
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
+		searchTraceOf(ctx).recordPart(searchStepPage, boundClock.Now().Sub(pageStarted), outcome(err))
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
 	rows.Close()
+	searchTraceOf(ctx).recordPart(searchStepPage, boundClock.Now().Sub(pageStarted), outcome(err))
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
