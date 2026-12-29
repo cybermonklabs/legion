@@ -1140,7 +1140,8 @@ func (c *Consumers) checkTaskDispatchPosition(ctx context.Context) {
 		}
 	} else {
 		tail := stream.CachedInfo().State.LastSeq
-		for _, lane := range c.lanes {
+		for i := range c.lanes {
+			lane := &c.lanes[i]
 			if !lane.dispatch {
 				continue
 			}

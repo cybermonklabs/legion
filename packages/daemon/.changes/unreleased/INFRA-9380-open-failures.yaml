@@ -4,6 +4,7 @@ body: |-
   The daemon deletes the event's open failure before it acknowledges it, also for an issue event that its issue worker has settled, and reads the open failures at every start.
   A root held until the daemon has read Dispatch's events is not released by a read that found the consumer idle before the hold began.
   When the store keeps refusing to delete an open failure, the daemon gives the event up at the usual limit.
+  A check of the Dispatch consumer's position no longer reads a consumer that a change of the rank's projects is replacing.
 time: 2026-12-28T08:30:00Z
 custom:
   Issue: INFRA-9380
