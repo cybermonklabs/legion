@@ -657,8 +657,10 @@ type BlockReadBack struct {
 	Block *Node
 }
 
-func ReadBackBlock(block *Node) BlockReadBack {
-	doc, back, err := readBlockAlone(block)
+func ReadBackBlock(block *Node) BlockReadBack { return readBackAlone(block, false) }
+
+func readBackAlone(block *Node, rawTitles bool) BlockReadBack {
+	doc, back, err := readBlockAlone(block, rawTitles)
 	if err != nil {
 		return BlockReadBack{Read: err, Shape: err}
 	}
@@ -672,13 +674,13 @@ func ReadBackBlock(block *Node) BlockReadBack {
 	return read
 }
 
-func readBlockAlone(block *Node) (alone, back *Node, err error) {
+func readBlockAlone(block *Node, rawTitles bool) (alone, back *Node, err error) {
 	alone = readAlone(block)
-	markdown, err := renderSpanless(alone)
+	r, err := renderBeside(alone, 0, rawTitles)
 	if err != nil {
 		return alone, nil, err
 	}
-	if back, err = ParseRendering(markdown); err != nil {
+	if back, err = ParseRendering(r.b.String()); err != nil {
 		return alone, nil, renderedNesting(block, err)
 	}
 	return alone, back, nil

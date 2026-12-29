@@ -264,6 +264,7 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	if err != nil {
 		return WrittenText{}, err
 	}
+	logRawTitles(ledger.logger(), artifactID, stored.Tree, stored.Markdown)
 	ledger.WroteVersion(artifactID, version)
 	if err := RecordTaskProgress(ctx, tx, artifactID, stored.Tree); err != nil {
 		return WrittenText{}, err
