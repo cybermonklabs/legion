@@ -12,8 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -348,7 +346,7 @@ func eventMoment(t *testing.T, database *store.Store, id int64) time.Time {
 	return at
 }
 
-func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
+func TestEventLogAnswersEachReaderWhatItMaySeeOnEveryPage(t *testing.T) {
 	t.Parallel()
 	rig, readers := newEventLogRig(t, testServerOptions{})
 	private := rig.issue(t, privateTestProject, "A hidden issue", nil)
@@ -365,6 +363,16 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 			from unnest($4::text[]) with ordinality as written(kind, n) order by n
 		`, record.owner, record.named, index, []string{model.StepRecordedEventType, model.PlanRecordedEventType, "seeded"})
 	}
+	const directSession = "ses_event_log_other_person"
+	seedExec(t, rig.database, "the direct conversation's session owner",
+		`insert into session_owners (session_id, login) values ($1, 'bob@example.com')`, directSession)
+	direct := seedConversationMessage(t, rig.database, model.Actor{Kind: "user", ID: "bob@example.com"},
+		"A direct conversation with another person's session.", "session:"+directSession)
+	seedExec(t, rig.database, "the direct conversation's event", `
+		insert into events (seq, type, actor, payload, notify)
+		select 1000, 'message.created', author, jsonb_build_object('id', id, 'target', target, 'body', body), false
+		from messages where id = $1
+	`, direct)
 	createProjectDocument(t, rig.handler, brokerTestProject, "Later notes", "# Later notes\n")
 	settleServed(t, rig.served)
 	head := eventHead(t, rig.database)
@@ -372,37 +380,38 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	awaitDatabasePast(t, rig.database, cut.Time())
 	rig.issue(t, brokerTestProject, "An issue after the cut", nil)
 	settleServed(t, rig.served)
+	rows, err := rig.database.Pool.Query(t.Context(), `select id from events where id <= $1 order by id`, head)
+	if err != nil {
+		t.Fatalf("list the events of the log: %v", err)
+	}
+	logged, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("list the events of the log: %v", err)
+	}
 
-	encode := func(events []model.Event, err error) string {
+	read := func(events []model.Event, err error) []model.Event {
 		t.Helper()
 		if err != nil {
 			t.Fatalf("read the event log: %v", err)
 		}
+		return events
+	}
+	encode := func(events []model.Event) string {
+		t.Helper()
 		encoded, err := json.Marshal(events)
 		if err != nil {
 			t.Fatalf("encode the event log: %v", err)
 		}
 		return string(encoded)
 	}
-	joined := func(ctx context.Context, who model.Actor, prefix, condition string, arguments ...any) string {
-		t.Helper()
-		return encode(rig.served.readEventRows(ctx, who, prefix+eventSelect+`
-			where e.id > $1 and e.id <= $2`+condition+`
-			order by e.id asc limit $3
-		`, arguments...))
-	}
-	joinedLog := func(ctx context.Context, who model.Actor, after, through int64, limit int) string {
-		t.Helper()
-		prefix, visible, arguments, err := eventLogRecordVisibility(ctx, who, []any{after, through, limit})
-		if err != nil {
-			t.Fatalf("read what the reader may see: %v", err)
+	pageOf := func(whole []model.Event, after, through int64, limit int) []model.Event {
+		page := []model.Event{}
+		for _, event := range whole {
+			if event.ID > after && event.ID <= through && len(page) < limit {
+				page = append(page, event)
+			}
 		}
-		if visible != "" {
-			visible = ` and (e.type not in ` + workflowRecordTypesSQL + ` or ` + access.ProjectClause(`(case when e.issue_key is null then
-				(select project_key from issues where key = e.payload->>'issue')
-				else i.project_key end)`, `(select arg from record_visibility)`) + `)`
-		}
-		return joined(ctx, who, prefix, visible, arguments...)
+		return page
 	}
 	pages := func(check func(after, through int64, limit int)) {
 		for _, after := range []int64{0, first - 1, first, first + 7, head - 1, head, head + 1} {
@@ -413,39 +422,81 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 			}
 		}
 	}
+	answered := func(what string, request *http.Request) []string {
+		t.Helper()
+		response := rig.serve(request)
+		requireTaken(t, what, response, http.StatusOK)
+		var events []string
+		for _, event := range decodeBody[[]json.RawMessage](t, response) {
+			events = append(events, string(event))
+		}
+		return events
+	}
 
-	seen := map[string]int{"the server": 14, "the private project's owner": 12, "a member outside the private project": 6, "a token cut to one project": 6}
+	seen := map[string]struct{ records, direct int }{
+		"the server":                           {14, 1},
+		"the private project's owner":          {12, 1},
+		"a member outside the private project": {6, 1},
+		"a token cut to one project":           {6, 0},
+	}
 	for _, reader := range readers {
+		want := seen[reader.name]
+		whole := read(rig.served.readEventsAfterID(reader.ctx, reader.who, 0, head, maxEventReplay))
+		if hidden := 2*len(records) - want.records + 1 - want.direct; len(whole) != len(logged)-hidden {
+			t.Errorf("%s reads %d of the %d events in the log, want every event but the %d it may not see", reader.name, len(whole), len(logged), hidden)
+		}
 		pages(func(after, through int64, limit int) {
-			got := encode(rig.served.readEventsAfterID(reader.ctx, reader.who, after, through, limit))
-			if want := joinedLog(reader.ctx, reader.who, after, through, limit); got != want {
-				t.Errorf("%s after %d through %d limit %d reads %s, want %s", reader.name, after, through, limit, got, want)
+			got := encode(read(rig.served.readEventsAfterID(reader.ctx, reader.who, after, through, limit)))
+			if page := encode(pageOf(whole, after, through, limit)); got != page {
+				t.Errorf("%s after %d through %d limit %d reads %s, want %s", reader.name, after, through, limit, got, page)
 			}
 		})
-		answers := map[string]string{"now": encode(rig.served.readEventsAfterID(reader.ctx, reader.who, 0, head, maxEventReplay))}
+		answers := map[string]string{"now": encode(whole)}
 		if reader.request != nil {
-			target := withAsOf(t, "/api/v1/events/log?after=0", cut)
-			response := rig.serve(reader.request(target))
-			requireTaken(t, reader.name+" reads the log at the cut", response, http.StatusOK)
-			answers["at the cut"] = strings.TrimSpace(response.Body.String())
-			if want := joinedLog(asof.WithCut(reader.ctx, cut), reader.who, 0, head, maxEventReplay); answers["at the cut"] != want {
-				t.Errorf("%s at the cut is answered %s, want %s", reader.name, answers["at the cut"], want)
+			var standing []string
+			for _, event := range answered(reader.name+" reads the log", reader.request("/api/v1/events/log?after=0")) {
+				var row eventLogRow
+				if err := json.Unmarshal([]byte(event), &row); err != nil {
+					t.Fatalf("decode event %s: %v", event, err)
+				}
+				if row.ID <= head {
+					standing = append(standing, event)
+				}
+			}
+			past := answered(reader.name+" reads the log at the cut", reader.request(withAsOf(t, "/api/v1/events/log?after=0", cut)))
+			answers["at the cut"] = "[" + strings.Join(past, ",") + "]"
+			if then := "[" + strings.Join(standing, ",") + "]"; answers["at the cut"] != then {
+				t.Errorf("%s at the cut is answered %s, want the events it reads now up to the cut, %s", reader.name, answers["at the cut"], then)
 			}
 		}
 		for when, answer := range answers {
 			held := strings.Count(answer, `"type":"`+model.StepRecordedEventType+`"`) + strings.Count(answer, `"type":"`+model.PlanRecordedEventType+`"`)
-			if held != seen[reader.name] {
-				t.Errorf("%s %s reads %d of the %d records in the log, want %d", reader.name, when, held, 2*len(records), seen[reader.name])
+			if held != want.records {
+				t.Errorf("%s %s reads %d of the %d records in the log, want %d", reader.name, when, held, 2*len(records), want.records)
+			}
+			if held := strings.Count(answer, `"type":"message.created"`); held != want.direct {
+				t.Errorf("%s %s reads %d direct conversation events, want %d", reader.name, when, held, want.direct)
 			}
 		}
+	}
+
+	relayed := read(rig.served.readEventsAfterIDOnLog(t.Context(), model.Actor{}, 0, time.Time{}, head, maxEventReplay))
+	ids := make([]int64, len(relayed))
+	for index, event := range relayed {
+		ids[index] = event.ID
+	}
+	if fmt.Sprint(ids) != fmt.Sprint(logged) {
+		t.Errorf("the relay reads the events %v, want every event in the log, %v", ids, logged)
 	}
 	pages(func(after, through int64, limit int) {
 		at := eventMoment(t, rig.database, after)
 		for _, afterAt := range []time.Time{at, at.Add(time.Second)} {
-			got := encode(rig.served.readEventsAfterIDOnLog(t.Context(), model.Actor{}, after, afterAt, through, limit))
-			want := joined(t.Context(), model.Actor{}, "", `
-				and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`, after, through, limit, afterAt)
-			if got != want {
+			page := []model.Event{}
+			if after == 0 || !at.IsZero() && afterAt.Equal(at) {
+				page = pageOf(relayed, after, through, limit)
+			}
+			got := encode(read(rig.served.readEventsAfterIDOnLog(t.Context(), model.Actor{}, after, afterAt, through, limit)))
+			if want := encode(page); got != want {
 				t.Errorf("the relay after %d of %s through %d limit %d reads %s, want %s", after, afterAt, through, limit, got, want)
 			}
 		}
