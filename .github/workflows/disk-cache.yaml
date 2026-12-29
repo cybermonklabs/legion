@@ -25,7 +25,7 @@ name: Bazel disk cache
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'scratch/disk-cache-ab']
   workflow_dispatch:
     inputs:
       restore:
@@ -54,7 +54,7 @@ jobs:
       BAZEL_REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
       BAZEL_DISK_CACHE: /tmp/legion-bazel/disk-cache
       BAZEL_DISK_CACHE_BYTES: '25000000000'
-      BAZEL_DISK_CACHE_TARGETS: ${{ inputs.targets || '//...' }}
+      BAZEL_DISK_CACHE_TARGETS: ${{ inputs.targets || '//packages/envoy/internal/dispatch/...' }}
     steps:
       - name: Free disk space
         run: |
