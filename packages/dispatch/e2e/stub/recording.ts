@@ -331,7 +331,8 @@ export function readAloneFromItsBatch(
   for (const { entry, held, readsOnly } of batchedReads(har, asked.origin)) {
     if (!held.includes(read)) continue;
     const page = readsOnly ? wholeReadsPage(entry, held) : undefined;
-    const member = page?.items.find((item) => item.read === read);
+    const inOrder = page?.items.every((item, index) => item.read === held[index]);
+    const member = inOrder ? page?.items[held.indexOf(read)] : undefined;
     if (member?.status !== 200 || !("body" in member)) return undefined;
     answers.set(JSON.stringify(member.body), entry);
   }

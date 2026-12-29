@@ -938,6 +938,10 @@ describe("every committed recording answers what the generated contract declares
       ...entry,
       response: { ...entry.response, status: 500 },
     });
+    const answering = (entry: HarEntry, items: unknown[]): HarEntry => ({
+      ...entry,
+      response: { ...entry.response, content: { text: JSON.stringify({ items }) } },
+    });
     const alone = (path: string, entries: HarEntry[], method = "GET", origin = recordedOrigin) =>
       readAloneFromItsBatch({ log: { entries } }, method, `${origin}${path}`);
     const open = { body: { id: "a", state: "open" }, read: ask, status: 200 };
@@ -953,7 +957,14 @@ describe("every committed recording answers what the generated contract declares
     const unread = [paged(batch(gone), "limit=1"), batch(gone, gone), failed(batch(gone))];
     expect(alone(ask, [batch(open), ...unread])?.body).toBe(JSON.stringify(open.body));
     const settled = { ...open, body: { id: "a", state: "answered" } };
+    const [both, last] = [`${ask}\n${other}`, "/api/v1/asks/c"];
+    const crossed = answering(batch(open, { ...gone, read: both }, { ...gone, read: last }), [
+      open,
+      lost,
+      { ...gone, read: `${other}\n${last}` },
+    ]);
     const refused: [string, ReplayedAnswer | undefined][] = [
+      ["members that match the names asked only when joined", alone(ask, [crossed])],
       ["two batches that answer it differently", alone(ask, [batch(open), batch(settled)])],
       ["a member the server refused", alone(other, [batch(open, gone)])],
       ["a member the server answered, then refused", alone(ask, [batch(open), batch(lost)])],
