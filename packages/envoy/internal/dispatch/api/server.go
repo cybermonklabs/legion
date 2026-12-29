@@ -3272,10 +3272,17 @@ func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 // stores nothing, and loses no tree by it: such an event carries a text its own write already
 // stored.
 func (s *server) publish(ctx context.Context, committed ...model.Event) {
+	s.publishUnnamed(ctx, committed...)
+	events.ObserveCommitted(ctx, committed...)
+}
+
+// publishUnnamed is publish for events that the write's answer does not name: write_recipients
+// lists neither their ids nor whom they reach. A reply publishes so the receipt of the attempt it
+// answers, since its answer names whom the reply itself reaches.
+func (s *server) publishUnnamed(ctx context.Context, committed ...model.Event) {
 	for _, event := range committed {
 		s.deps.Events.Publish(event)
 	}
-	events.ObserveCommitted(ctx, committed...)
 	s.storeEventDisplayTrees(ctx, committed)
 }
 

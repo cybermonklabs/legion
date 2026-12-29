@@ -194,14 +194,16 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 }
 
 type testServerOptions struct {
-	testHooks              bool
-	servedOrigins          []string
-	formerOrigins          []string
-	pushPublicKey          string
-	pushEndpointOrigins    []string
-	store                  *store.Store
-	telemetry              *telemetry.Reader
-	settle                 time.Duration
+	testHooks           bool
+	servedOrigins       []string
+	formerOrigins       []string
+	pushPublicKey       string
+	pushEndpointOrigins []string
+	store               *store.Store
+	telemetry           *telemetry.Reader
+	settle              time.Duration
+	// recipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
+	recipientsAtCommit     bool
 	documentClock          clock.Clock
 	identity               identity.Identity
 	identityCache          *identity.Cache
@@ -394,6 +396,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
 	broker := events.NewBroker()
+	if options.recipientsAtCommit {
+		broker.RecordRecipients()
+	}
 	documentPersistence := docsTestPersistence(options.docsTestOptions, database)
 	brokerTokens := identityTestBrokerTokens(options.identityTestOptions, database)
 	origins := text.ServerOrigins(testServerURL, options.servedOrigins, options.formerOrigins)
@@ -772,7 +777,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	rows, err := database.Pool.Query(ctx, `
 		select tablename from pg_tables
 		where schemaname = 'public'
-		  and tablename not in ('duty_holds', 'duty_lease_generations')
+		  and tablename not in ('duty_holds', 'duty_lease_generations', 'event_recipients_catch_up')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
@@ -825,7 +830,9 @@ func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read public table names: %v", err)
 	}
-	tables = slices.DeleteFunc(tables, func(table string) bool { return table == "duty_holds" || table == "duty_lease_generations" })
+	tables = slices.DeleteFunc(tables, func(table string) bool {
+		return table == "duty_holds" || table == "duty_lease_generations" || table == "event_recipients_catch_up"
+	})
 	slices.Sort(tables)
 	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, tables) {
 		t.Fatalf("fingerprinted tables = %q, want %q", got, tables)

@@ -8,8 +8,9 @@ sessions they were owed to (sjawhar/legion#2366):
   addressed to: one row per (comment, target). Its output, `comments.csv`, is the input of
   `tq receipts` (example-org/deployment `transcript-store/`).
 - `trace.sql` shows everything Dispatch recorded about one comment's delivery. Its
-  `transaction_events` rows give each event's `published_destinations`, the subjects the outbox
-  sent it to, and `refused_destinations`, the subjects it could not send to, each with its reason.
+  `transaction_events` rows give each event's `published_destinations`, the destinations recorded as
+  reached when the outbox published it, and `refused_destinations`, the subjects it could not send
+  to, each with its reason.
 
 Neither script writes. Each run below is one read-only transaction anyway, so a mistake cannot
 write. `envoy-dispatch delivery-audit` runs the scripts this binary embeds; psql runs the files
@@ -91,22 +92,28 @@ are the union of two sets:
   project. A role topic names `role:<key>`, the key of the claim the listener reads it by: the bare
   role for `notifications.role.<token>`, for a Legion role under any project and for any role
   under `_`, and `<project>.<role>` for any other role under a project. A copy can be sent and not be
-  there: a mention, and a fallback copy.
+  there: a mention, a fallback copy that an older build held back, and a copy to a role whose subject
+  is longer than 2,696 bytes.
   `trace.sql` shows invalid direct addresses rejected during destination selection and permanent NATS failures recorded on the event in `refused_destinations`.
   `comments.csv` still lists these targets as owed and not addressed; use `trace.sql` to see the recorded reason.
   Where a fallback copy that an older build held back has an invalid address, that build settled its row without sending, and logged the refusal without changing the event's `refused_destinations`.
 
 "At the time" means when the outbox published the event: its `published_at`, or its `created_at`
-while it is unpublished. The outbox reads the route and the followers at that moment. The route and
-the claim are each read from the latest `issue.*` event at or before that moment whose payload
-carries them. `issue.created` and `issue.updated` carry both. `issue.claimed` and `issue.released`
-carry only the claim. The `issues` row is used only when no such event exists.
+while it is unpublished. Both scripts rebuild the route and the claim as they stood at that moment,
+and `comments.sql` the followers too. The route and the claim are each read from the latest
+`issue.*` event at or before that moment whose payload carries them. `issue.created` and
+`issue.updated` carry both. `issue.claimed` and `issue.released` carry only the claim. The `issues`
+row is used only when no such event exists.
+
+An event with a mark (`event_recipients_written`) goes to the static recipients that its write
+recorded at the commit. So they can differ from what the scripts rebuild where the route, the claim
+or a follower changed between the write and the publish.
 
 A target is one row however many reasons it has. For example, when a comment mentions the session
 that claims its issue, that session has one row with `owed_reasons` `claimant;mention`. A role
 mention and a session target are different rows, also when the role resolved to that session.
 
-A target's subject is the subject the outbox's `addRoute` uses for it: `session:<id>` is
+A target's subject is the subject the outbox uses for it: `session:<id>` is
 `notifications.agent.<id>`, and `role:<token>` is `notifications.role.<token>`. A delivery a
 release records on `notifications.agent.<project>.<id>`, or on Dispatch's form,
 `notifications.dispatch.agent.<project>.<id>`, addresses the same `session:<id>` target.

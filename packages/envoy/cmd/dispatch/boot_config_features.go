@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -161,6 +163,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
 		}
 	}
+	boot.RecipientsAtCommit, err = settingOn(env, "DISPATCH_RECIPIENTS_AT_COMMIT")
+	problems.invalid("DISPATCH_RECIPIENTS_AT_COMMIT", err)
 	boot.ParentStatusRuleProjects, err = parentStatusRuleProjects(env)
 	problems.invalid("DISPATCH_PARENT_STATUS_RULE_PROJECTS", err)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
@@ -255,6 +259,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			}
 		}
 	}
+	collectRoleDelivery(env, &boot, problems)
 	collectResultsGitHub(env, &boot, problems)
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
 	// leave a deployment that meant to refuse issue creation taking it.
@@ -419,6 +424,33 @@ func strictOnOffSetting(env settingValues, name string) (bool, error) {
 	default:
 		return false, fmt.Errorf("%s=%q (expected on, off or unset)", name, value)
 	}
+}
+
+func collectRoleDelivery(env settingValues, boot *bootConfig, problems *settingProblems) {
+	boot.RoleDelivery = cmp.Or(env.get(roleDeliverySetting), roleDeliveryListener)
+	switch boot.RoleDelivery {
+	case roleDeliveryListener:
+		return
+	case roleDeliveryService:
+	default:
+		problems.invalid(roleDeliverySetting, fmt.Errorf("%s=%q (expected %s, %s or unset)", roleDeliverySetting, boot.RoleDelivery, roleDeliveryListener, roleDeliveryService))
+		return
+	}
+	if boot.NATSDisabled {
+		problems.invalid(roleDeliverySetting, fmt.Errorf("%s=%s requires NATS; unset DISPATCH_NATS_DISABLED", roleDeliverySetting, roleDeliveryService))
+		return
+	}
+	machineID := strings.TrimSpace(env.get(machineIDSetting))
+	if machineID == "" {
+		problems.add(machineIDSetting, "required", fmt.Errorf("%s is required at %s=%s: Dispatch asks the role service under that id", machineIDSetting, roleDeliverySetting, roleDeliveryService))
+		return
+	}
+	caller, err := dispatchenvoy.NewRoleCaller(machineID)
+	if err != nil {
+		problems.invalid(machineIDSetting, fmt.Errorf("%s is no id that the role service takes: %w", machineIDSetting, err))
+		return
+	}
+	boot.RoleCaller = caller
 }
 
 // rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.
