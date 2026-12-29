@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -132,7 +133,8 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	nameQuery := searchBM25NameQuery(p)
 	few, ranked := searchBM25TitleTests(nameQuery)
 	allKindMissing := missing.Has(searchBM25Index)
-	var scans, named, scored, conditions []string
+	var scans, named, scored, conditions, sharedBodies []string
+	shared := depths.pass > 0 && kinds == 0 && !searchBM25ReadsKindIndex(path, missing)
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
@@ -149,12 +151,19 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 				condition, body = searchBM25ConditionFirst(kind, anyWord, conditionFilters, searchParam(p.must), body, depths)
 				conditions = append(conditions, condition)
 			}
-			scans = append(scans, body)
+			if shared {
+				sharedBodies = append(sharedBodies, body)
+			} else {
+				scans = append(scans, body)
+			}
 		}
 		if titles && searchBM25Named(kind) {
 			named = append(named, kind)
 			scans = append(scans, searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked))
 		}
+	}
+	if shared {
+		scans = append(scans, searchBM25SharedScan(anyWord, filters+" and (s.kind <> 'comment' or not "+searchBM25StatusComment(viewer)+")", sharedBodies, depths))
 	}
 	if len(named) > 0 {
 		scans = append(scans, searchBM25FewTitlesScan(named, anyWord, unkinded, nameQuery, few))
@@ -174,6 +183,11 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
                              select %[1]s, bm25_text_bm25query_score(c.name, to_bm25query(%[2]s, %[3]s)), cs.score
                               where c.name <> '' and to_tsvector('english', c.name) @@ plainto_tsquery('english', %[2]s)`,
 				store.QuoteLiteral(searchListTitle), nameQuery, store.QuoteLiteral(searchBM25NameIndex))
+		}
+		if shared {
+			title += `
+                             union all
+                             select '` + searchBM25FallbackList + `', 0::float8, null::float8 where c.kind = ''`
 		}
 		lists = append(lists, fmt.Sprintf(`select v.list, c.kind, c.id, c.written_at, v.first, v.second
           from (select kind, id, any_value(written_at) as written_at, any_value(name) as name, bool_or(body) as body,
@@ -243,6 +257,27 @@ func (p searchBM25Path) String() string {
 
 const searchBM25WideShare = 0.08
 
+const searchBM25PassRows = 32000
+
+const searchBM25PassCap = 67000
+
+const searchBM25FallbackList = "wide-fallback"
+
+type searchBM25PassLimits struct{ rows, cap int }
+
+func (l searchBM25PassLimits) limit(share float64) int {
+	if l.rows == 0 {
+		l.rows = searchBM25PassRows
+	}
+	if l.cap == 0 {
+		l.cap = searchBM25PassCap
+	}
+	if share <= 0 || math.IsNaN(share) {
+		return 0
+	}
+	return int(min(math.Ceil(float64(l.rows)/min(share, 1)), float64(l.cap)))
+}
+
 const searchBM25ProjectShares = `select coalesce(sum(m.frequency), 0)::float8
   from pg_class c
   join pg_namespace n on n.oid = c.relnamespace
@@ -258,7 +293,7 @@ const searchBM25ConditionCutoff = contracts.SearchKindDepth
 const searchBM25ConditionCandidateLimit = 100000
 
 type searchBM25Depths struct {
-	rescore, cutoff, candidates int
+	rescore, cutoff, candidates, pass int
 }
 
 var searchBM25ProductionDepths = searchBM25Depths{
@@ -293,6 +328,54 @@ func searchBM25BodyScan(kind, anyWord, filters string, path searchBM25Path, miss
 
 func searchBM25ReadsKindIndex(path searchBM25Path, missing store.SearchIndexSet) bool {
 	return path == searchBM25Narrow || missing.Has(searchBM25Index)
+}
+
+func searchBM25SharedScan(anyWord, filters string, bodies []string, depths searchBM25Depths) string {
+	var arrays, served, fallbacks []string
+	for _, kind := range searchIndexedKinds {
+		quoted := store.QuoteLiteral(kind)
+		arrays = append(arrays, "array_agg(p.item) filter (where p.kind = "+quoted+") as "+kind+"_items",
+			"array_agg(p.score) filter (where p.kind = "+quoted+") as "+kind+"_scores")
+		served = append(served, "("+quoted+", pass."+kind+"_items, pass."+kind+"_scores)")
+	}
+	short := fmt.Sprintf("(kept.n < %[1]d and pass.n = %[2]d) or (kept.n = %[1]d and %[3]s)", contracts.SearchKindDepth+1, depths.pass, searchBM25SharedTie("kept.scores"))
+	kept := searchBM25RescoredScan(`select s.kind, s.id, s.written_at, s.ctid as item, s.name, true as body, k.score, s.text
+   from unnest(kept.items[:100], kept.scores[:100]) k(item, score)
+   join search_items s on s.ctid = k.item
+  where not fallback.needed`, depths.rescore)
+	for i, kind := range searchIndexedKinds {
+		fallbacks = append(fallbacks, "(select today_arm.* from "+bodies[i]+" today_arm where served.kind = "+
+			store.QuoteLiteral(kind)+" and fallback.needed)")
+	}
+	return fmt.Sprintf(`(select row_of_kind.*
+   from (select count(*) as n, %[1]s
+           from (select s.kind, s.ctid as item, bm25_get_current_score() as score
+                   from search_items s
+                  order by (s.text || '') <@> to_bm25query($1, '%[2]s')
+                  limit %[3]d) p) pass
+  cross join lateral (values %[4]s) served(kind, items, scores)
+  cross join lateral (
+    select count(*) as n, array_agg(t.item) as items, array_agg(t.score) as scores
+      from (select s.ctid as item, u.score
+              from unnest(served.items, served.scores) with ordinality u(item, score, pos)
+              join search_items s on s.ctid = u.item
+             where %[5]s%[6]s
+             order by u.pos limit %[7]d) t) kept
+  cross join lateral (select %[10]s as needed offset 0) fallback
+  cross join lateral (
+    %[8]s
+    union all
+    %[9]s
+    union all
+    (select ''::text, ''::text, 'epoch'::timestamptz, null::tid, ''::text, false, 0::float8
+      where fallback.needed)) row_of_kind)`,
+		strings.Join(arrays, ", "), searchBM25Index, depths.pass, strings.Join(served, ", "),
+		anyWord, filters, contracts.SearchKindDepth+1, kept, strings.Join(fallbacks, "\n    union all\n    "), short)
+}
+
+func searchBM25SharedTie(scores string) string {
+	return fmt.Sprintf(`abs(%[1]s[100]::float8 - %[1]s[101]::float8) <=
+       (length(to_tsvector('pg_catalog.english', $1)) + 9) * 2.384185791015625e-07 * abs(%[1]s[100]::float8)`, scores)
 }
 
 func searchBM25ConditionFirst(kind, anyWord, filters, must, ordered string, depths searchBM25Depths) (condition, scan string) {
@@ -881,6 +964,7 @@ type searchBM25Read struct {
 	deadline          time.Time
 	matched           *int64
 	broadened         bool
+	fallback          bool
 	path              string
 }
 
@@ -989,6 +1073,9 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters searchParameters, eng
 		return searchBM25Read{path: read.path}, true, err
 	}
 	answered.path = read.path
+	if answered.fallback {
+		answered.path = searchBM25FallbackList
+	}
 	return answered, true, nil
 }
 
@@ -997,11 +1084,15 @@ func (p searchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine s
 		read, names = p.builtinRead()
 		return searchBuiltinPath, read, names, nil
 	}
-	ranked, err := searchBM25PathFor(ctx, tx, p, engine)
+	ranked, limit, err := searchBM25PathFor(ctx, tx, p, engine)
 	if err != nil {
 		return "", "", false, err
 	}
-	read, names = p.bm25Read(ranked)
+	if limit > 0 && p.kinds.candidateKinds() == 0 {
+		read, names = p.bm25SharedRead(limit)
+	} else {
+		read, names = p.bm25Read(ranked)
+	}
 	return ranked.String(), read, names, nil
 }
 
@@ -1019,6 +1110,17 @@ func (p searchParameters) bm25Read(path searchBM25Path) (read string, names bool
 	return read, statements.bm25ReadNames[path]
 }
 
+func (p searchParameters) bm25SharedRead(limit int) (string, bool) {
+	statements := p.statements()
+	read := statements.bm25SharedRead[p.projectScope()]
+	if limit != searchBM25PassRows {
+		base, chosen := strconv.Itoa(searchBM25PassRows), strconv.Itoa(limit)
+		read = strings.NewReplacer("limit "+base+") p) pass", "limit "+chosen+") p) pass",
+			"pass.n = "+base, "pass.n = "+chosen).Replace(read)
+	}
+	return read, statements.bm25ReadNames[searchBM25Wide]
+}
+
 func (p searchParameters) bm25Count() string {
 	statements := p.statements()
 	switch several, until := p.projectScope() == searchSeveralProjects, p.until != nil; {
@@ -1032,28 +1134,28 @@ func (p searchParameters) bm25Count() string {
 	return statements.bm25Count
 }
 
-func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine) (searchBM25Path, error) {
+func searchBM25PathFor(ctx context.Context, tx pgx.Tx, parameters searchParameters, engine searchEngine) (searchBM25Path, int, error) {
 	switch {
 	case parameters.missingIndexes.Has(searchBM25Index) || parameters.filtered() || engine.conditions != "":
-		return searchBM25Narrow, nil
+		return searchBM25Narrow, 0, nil
 	case parameters.projectScope() == searchOneProject && parameters.project == "":
 		if parameters.viewer.Restricted {
-			return searchBM25Narrow, nil
+			return searchBM25Narrow, 0, nil
 		}
-		return searchBM25Wide, nil
+		return searchBM25Wide, parameters.bm25PassLimits.limit(1), nil
 	}
 	projects := parameters.readableProjects()
 	if len(projects) == 0 {
-		return searchBM25Narrow, nil
+		return searchBM25Narrow, 0, nil
 	}
 	var share float64
 	if err := tx.QueryRow(ctx, searchBM25ProjectShares, projects).Scan(&share); err != nil {
-		return 0, fmt.Errorf("read the share of search_items the search's projects hold: %w", err)
+		return 0, 0, fmt.Errorf("read the share of search_items the search's projects hold: %w", err)
 	}
 	if share >= searchBM25WideShare {
-		return searchBM25Wide, nil
+		return searchBM25Wide, parameters.bm25PassLimits.limit(share), nil
 	}
-	return searchBM25Narrow, nil
+	return searchBM25Narrow, 0, nil
 }
 
 func scanBM25Read(rows pgx.Rows, engine searchEngine) (searchBM25Read, error) {
@@ -1064,6 +1166,10 @@ func scanBM25Read(rows pgx.Rows, engine searchEngine) (searchBM25Read, error) {
 		var written time.Time
 		if err := rows.Scan(&list, &kind, &id, &written); err != nil {
 			return searchBM25Read{}, err
+		}
+		if list == searchBM25FallbackList {
+			read.fallback = true
+			continue
 		}
 		read.lists, read.kinds, read.ids = append(read.lists, list), append(read.kinds, kind), append(read.ids, id)
 		read.written = append(read.written, written)
