@@ -26,6 +26,7 @@
 package journal
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -331,7 +332,8 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 			s.Messages[id] = m
 		}
 		if message != "" {
-			s.Messages[message] = entry{Turn: begun.ID, Deferred: s.Messages[message].Deferred, At: now}
+			m := s.Messages[message]
+			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Since: cmp.Or(m.Since, now), At: now}
 		}
 		return nil
 	})
@@ -364,6 +366,17 @@ func (j *Journal) Read(turn, message string) error {
 	})
 }
 
+// WaitsSince gives the start of the turn that was open, or that was started for the message, when the
+// launcher first recorded a message that has no proof yet. No earlier part of the conversation can
+// show that message. It returns false for a message with a proof and for one that the journal does not
+// know.
+func (j *Journal) WaitsSince(message string) (time.Time, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	m := j.state.Messages[message]
+	return m.Since, !m.Since.IsZero()
+}
+
 // Busy records that the launcher answers busy for the message, and gives the ID of the open turn for
 // that answer. With no open turn it returns ErrNotOpen, and the launcher can start one.
 func (j *Journal) Busy(message string) (string, error) {
@@ -375,7 +388,7 @@ func (j *Journal) Busy(message string) (string, error) {
 		open = s.Open.ID
 		s.Open.Busy = with(s.Open.Busy, message)
 		if m := s.Messages[message]; m.Proof == "" {
-			m.Deferred, m.At = true, now
+			m.Deferred, m.Since, m.At = true, cmp.Or(m.Since, s.Open.Started), now
 			s.Messages[message] = m
 		}
 		return nil

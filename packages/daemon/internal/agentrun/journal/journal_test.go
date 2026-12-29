@@ -708,6 +708,36 @@ func TestEndsAreAllThatTheJournalKeeps(t *testing.T) {
 	}
 }
 
+func TestAMessageWaitsSinceTheTurnThatItCameIn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	want := func(when, message string, since time.Time) {
+		t.Helper()
+		r.reopen()
+		if got, waits := r.WaitsSince(message); !got.Equal(since) || waits == since.IsZero() {
+			t.Errorf("%s: %s waits since %v (%v), want %v", when, message, got, waits, since)
+		}
+	}
+	want("before the first turn", "message-2", time.Time{})
+	first := r.begin("message-1")
+	r.at = start.Add(time.Minute)
+	r.busy("message-2")
+	want("during the first turn", "message-1", start)
+	want("during the first turn", "message-2", start)
+	r.must(r.Shown(first, "message-1"))
+	want("with its proof", "message-1", time.Time{})
+	r.end(first, launcherwire.EndReasonCompleted)
+	r.at = start.Add(2 * time.Minute)
+	second := r.begin("message-3")
+	r.busy("message-2")
+	want("after a second busy", "message-2", start)
+	want("in its own turn", "message-3", r.at)
+	r.end(second, launcherwire.EndReasonCompleted)
+	r.at = start.Add(3 * time.Minute)
+	r.end(r.begin("message-2"), launcherwire.EndReasonInterrupted)
+	want("after a turn of its own that did not show it", "message-2", start)
+}
+
 func TestTheLimitKeepsTheNewestEndOfTheConversation(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
