@@ -347,7 +347,7 @@ func (p *planner) words(asked intent) error {
 			if len(p.changes) == 0 && len(picked) == 0 {
 				return ask("%s. Which one do you mean?", p.missing(a))
 			}
-			if err := p.leftOut(p.missing(a)); err != nil {
+			if err := p.leftOutNothingFound(p.missing(a)); err != nil {
 				return err
 			}
 		}
@@ -897,7 +897,10 @@ func (p *planner) settle(asked intent, picked []chosen, found answers, bodies ma
 	var lines []string
 	for n, line := range slices.Concat(p.gone, p.shutLines(), p.unplanned(asked)) {
 		name := "L" + strconv.Itoa(n+1)
-		left[name], lines = line, append(lines, name)
+		left[name] = line
+		if !p.nothingFound[line] {
+			lines = append(lines, name)
+		}
 	}
 	items, named := map[string]any{}, map[string]string{}
 	for _, c := range picked {
@@ -1200,7 +1203,7 @@ func (p *planner) leaveOut(asked intent) error {
 		if len(p.changes) == 0 {
 			return ask("%s. Which one do you mean?", p.missing(&a))
 		}
-		if err := p.leftOut(p.missing(&a)); err != nil {
+		if err := p.leftOutNothingFound(p.missing(&a)); err != nil {
 			return err
 		}
 	}

@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A command bar comment is planned even when the same request asks for a message the bar finds no agent for."
+time: 2026-12-29T21:37:17Z
+custom:
+  Issue: INFRA-1588

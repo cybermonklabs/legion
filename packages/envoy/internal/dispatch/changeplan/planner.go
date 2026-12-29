@@ -224,6 +224,9 @@ type planner struct {
 	describedOnly    bool
 	searched         bool
 	gone             []string
+	// nothingFound holds the lines of gone that say the bar found nothing to comment on or no agent
+	// to message. They name nothing the plan would have done, so no words can report them.
+	nothingFound map[string]bool
 	// unasked holds the lines of gone that name something the bar was unsure the person asked for.
 	unasked      map[string]bool
 	agentsLeft   []string
@@ -335,6 +338,17 @@ func (p *planner) load(key string) (bool, error) {
 func (p *planner) leftOut(line string) error {
 	p.gone = append(p.gone, line)
 	return p.source.Note(p.ctx, "Left out: "+line)
+}
+
+// leftOutNothingFound says that the bar found nothing to comment on, or no agent to message. The
+// person reads the line like any other, and no comment or message is held back for speaking of it:
+// the line names nothing that the plan would have done, so no words can report it as done.
+func (p *planner) leftOutNothingFound(line string) error {
+	if p.nothingFound == nil {
+		p.nothingFound = map[string]bool{}
+	}
+	p.nothingFound[line] = true
+	return p.leftOut(line)
 }
 
 func (p *planner) decide(state map[string]any, questions map[string]agentloop.Question) (answers, error) {

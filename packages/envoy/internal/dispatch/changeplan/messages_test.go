@@ -859,6 +859,22 @@ func TestManyAgentsPastTheQuestionLimitAreStillOneBroadcastRow(t *testing.T) {
 	}
 }
 
+// A line that says the bar found nothing to comment on, or no agent to message, names nothing the
+// plan would have done, so a comment beside it is not held back for speaking of it.
+func TestACommentStaysBesideALineThatFoundNoAgent(t *testing.T) {
+	t.Parallel()
+	var notes []string
+	source := scripted{issues: board(demo("DEMO-3", nil)), agents: map[string][]Agent{"": {}}, notes: &notes,
+		yes:    yesTo("op:comment", "only:comment", "pick:comment:DEMO-3", "op:send"),
+		scores: map[string]float64{"gone:comment:DEMO-3:L1": 1},
+		bodies: `{"items":[{"id":"comment:DEMO-3","body":"The back-links ship friday."}]}`}
+	want := []string{`dispatch_comment {"body":"The back-links ship friday.","issue":"DEMO-3"}`}
+	got := calls(t, source, Request{Words: "comment on DEMO-3 that the back-links ship friday and tell bob about it", Project: "DEMO"})
+	if !slices.Equal(got, want) {
+		t.Errorf("plan = %q; want %q; notes = %q", got, want, notes)
+	}
+}
+
 // A request that names a role reaches the agent that holds it. An agent that only works on the
 // issue is not that one, so the bar says it found no such agent instead of messaging another; a
 // deployment that calls its on-call agent something else is read by the judgment, not by the word.
