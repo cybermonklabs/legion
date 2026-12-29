@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+  The NATS auth service admits the role service: a `BROKER_NATS_SERVICES` entry of the new kind
+  `role-service` (`role-service/-/*=<account>`), asked for by the CONNECT user `role-service`
+  (`natscred.RoleService`), is answered with `natsgrant.RoleService`. It takes every role send in its
+  queue, hands one to a listener on `envoy.roles.v1.pass.send` and answers its caller; it holds no
+  JetStream call and no notification topic. Its login ends 600 seconds after the sign-in at the latest
+  (`natsgrant.MailLoginLife`), where other services get up to 900. A broker older than this release refuses to start on such
+  an entry. So the broker takes this release before the deployment lists one, and the deployment takes
+  the entry out before the broker goes back.
+  A session's token also gives it its own role send subject and reply prefix,
+  `envoy.roles.v1.send.session.<id>.<context id>` and `_INBOX_envoy.session.<id>.<context id>.roles.>`,
+  where the context id hashes the scope, read-only state, projects, owner and binding of the token, and
+  the person, service or approved sign-in behind it. A session whose id holds a character outside
+  `-/_=A-Za-z0-9` keeps the grant that it had.
+  A `dispatch` entry also gets its own, under its machine id:
+  `envoy.roles.v1.send.dispatch.<machine id>` and `_INBOX_envoy.dispatch.<machine id>.roles.>`. A
+  machine id that holds a dot keeps the grant that it had. Two accounts may still have an entry with
+  one machine id, and each sends as that Dispatch. `native.RoleServiceDispatchScope` is the authority
+  that it states with each send, and the role service needs no setting for it.
+  A `daemon` entry keeps the grant that it had.
+  A `listener` or `webhook-listener` entry of scope `*` also takes the hand-overs, in the queue
+  `envoy-role-pass` alone, and answers them. No other identity gets either, and no static user that
+  Envoy itself makes gets any of these subjects.
+time: 2026-12-27T16:52:00Z
+custom:
+  Issue: INFRA-9913
