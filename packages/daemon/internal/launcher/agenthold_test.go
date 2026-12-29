@@ -86,7 +86,10 @@ func TestAgentHoldHelper(t *testing.T) {
 		defer done()
 		_, _ = process.End(end), process.Close()
 	}()
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return awaitPath(started, nil, time.Now().Add(time.Second)) }) {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	}) {
 		t.Fatal("role-init's stand-in never said which process it is")
 	}
 	raw, err := os.ReadFile(started)
