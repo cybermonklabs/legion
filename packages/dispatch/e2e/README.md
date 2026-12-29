@@ -140,7 +140,7 @@ cd packages/dispatch
 DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=chromium --project=iphone going-plan-card going-plan-turns going-plan-kept going-plan-follow going-plan-stop
 ```
 
-`//packages/dispatch:e2e_going_agent` runs the plan card's first turn so in CI, `//packages/dispatch:e2e_going_plan_turns` runs its later turns, `//packages/dispatch:e2e_going_plan_kept` its kept plans, `//packages/dispatch:e2e_going_plan_follow` the follow-up under a long result, and `//packages/dispatch:e2e_going_plan_stop` the stop while the changes land.
+`//packages/dispatch:e2e_going_plan_card` runs the plan card's first turn so in CI, `//packages/dispatch:e2e_going_plan_turns` runs its later turns, `//packages/dispatch:e2e_going_plan_kept` its kept plans, `//packages/dispatch:e2e_going_plan_follow` the follow-up under a long result, and `//packages/dispatch:e2e_going_plan_stop` the stop while the changes land.
 
 `CODEX_BROWSER_HOST_FRAMES`, the absolute path of the evidence a run of `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` wrote with `CODEX_KIND_FRAME_EVIDENCE` (`packages/claude-envoy/README.md`, "Codex conversation frames"), runs the row of `e2e/agent-codex-kinds.e2e.ts` on that host's own frames instead of the committed ones.
 The row publishes the evidence's `live` frames one at a time, then answers the reloaded view's replay with its `replay.frames`, each as the host sent it.
