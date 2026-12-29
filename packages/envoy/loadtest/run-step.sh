@@ -14,12 +14,11 @@
 # step measures: one write of each kind of the step's --event-mix, each with a marker, and one read
 # with each identity (a person's header, the shared token, a personal token from tokens.json, which
 # `stack.sh seed --corpus dispatch-seed` mints). A write or a read not answered 2xx, or a marked
-# write with no row in public.loadtest_event_commits, refuses the step before its window opens
-# (README.md, "The probe").
+# write with no row in public.loadtest_event_commits, refuses the step before its window opens.
 #
 # --schedule varies the load over the window: each factor multiplies --events and --requests for its
 # duration, and the window is the schedule's total (a --duration given must equal it). Both flags go
-# to `loadgen run` as -schedule and -recovery-ref-p99 (README.md, "Load schedule and recovery").
+# to `loadgen run` as -schedule and -recovery-ref-p99.
 #
 #   run-step.sh <name> --replay [--rate F] [--reads RHO] [--read-mix M] [--uploads U]
 #     [--rng-seed N] [--from D --to D] [--roster N] [--keys-file FILE] [--warmup D]
@@ -46,8 +45,7 @@
 # Every flag takes a value but --replay and --heap-samples, which take none. --heap-samples passes
 # -heap-samples to `loadgen run`: the sampler then reads Dispatch's heap profile every 15 s inside
 # the window. It is off by default, since Dispatch writes that profile itself, so the read is
-# charged to the CPU the step measures (README.md, "Why the harness reads no heap profile in the
-# window"); without it the heap columns of the tables show -.
+# charged to the CPU the step measures; without it the heap columns of the tables show -.
 #
 # A --replay step replays the LINUX bundle (README.md, The replay) instead: stack.sh setup
 # (incremental; with --dispatch-commit, envoy-dispatch from that commit, a rev that names no commit
@@ -75,7 +73,7 @@
 # non-zero naming why, and so does this script; it still renders TABLES.md, where the row carries
 # the mark.
 #
-# A step that never opens its window leaves a record of that (README.md, "Run one step"): every
+# A step that never opens its window leaves a record of that: every
 # exit of this script before the window, whatever refuses it (a flag, the lock another run holds, a
 # step directory that already holds a step, the CPU checks, the build, the migration check, the
 # quiet-box gate, the reset, the GOMAXPROCS refusal, `loadgen run` ending before the window, a
@@ -85,7 +83,7 @@
 # its window leaves none. Only a call with no step name, or with a name that is not one, writes no
 # record.
 #
-# The quiet-box gate (common.sh wait_for_quiet_box; README.md, "A quiet box before each step"):
+# The quiet-box gate (common.sh wait_for_quiet_box):
 # after the lock and the stack, while Dispatch is stopped, the step reads how busy the box is with
 # `loadgen box-busy`, the measure of meta.json's box_busy_before. Above LOADTEST_MAX_BUSY_BEFORE
 # (default 0.10) it waits for the box to go quiet, reading it every 30 s until its pauses add up to
@@ -97,8 +95,7 @@
 # (box_busy_gate_max) and the wait (box_busy_gate_wait_s).
 #
 # A step whose generator sent more than a tenth over its schedule in a second of the window, or
-# recorded nothing scheduled of a kind it was to send, is set aside (README.md, "The set-aside
-# rule"): neither a pass nor a failure. This script says so first in its closing lines, and
+# recorded nothing scheduled of a kind it was to send, is set aside: neither a pass nor a failure. This script says so first in its closing lines, and
 # TABLES.md says so before its first table; it exits 0 for it, as for a step that ran, so a series
 # goes on to its next step.
 #
@@ -115,7 +112,7 @@
 #
 # LOADTEST_STATS_SNAPSHOT=1 snapshots the dispatch database's write counters around the load. It
 # is for dispatch://INFRA-7548's check c-heap-only, and job/issue-list-run.sh's heap-only mode sets
-# it (README.md, "The issue list's checks in a Job"); no other caller does. After the reset and the
+# it; no other caller does. After the reset and the
 # probe, the step runs `vacuum (analyze)` on the database and writes stats-before.json; after
 # `loadgen run`, once Dispatch has stopped, so that every backend has reported its counters, it
 # writes stats-after.json; both in the step directory (stats_snapshot, below). Where the stack's

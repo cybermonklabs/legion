@@ -35,7 +35,7 @@ For each entry, fetch its source URL to `raw.json`, then run from the repository
 packages/envoy/scripts/scrub-github-fixture raw.json > scrubbed.json
 ```
 
-The scrub runs the corpus generator's scan on each body it would write, so it needs Go, or a built generator that `WEBHOOK_CORPUS` names (`packages/envoy/scripts/README.md`).
+The scrub runs the corpus generator's scan on each body it would write, so it needs Go, or a built generator that `WEBHOOK_CORPUS` names.
 
 The raw SHA256 is of the downloaded body, before parsing or scrubbing.
 The committed SHA256 is of the complete scrubbed file, including its final newline.
@@ -54,7 +54,6 @@ Compare `raw.json` and `scrubbed.json` with that entry's raw and committed hashe
 - An id value also maps where it stands as a whole number in a string: a URL's path or query, an `org-<digits>@` user, and a workflow job's `GitHub Actions <n>` runner name whose number is that job's `runner_id`.
   A recognized URL id form whose number is in no id field takes the next `1000000 + <n>`.
   Issue, pull request, milestone and attempt numbers in their URLs, avatar versions, ports, diff hunk headers, the SPDX version of a license URL and SHA references stay.
-  `scripts/README.md`, "scrub-github-fixture", gives the forms and the refusals.
 - Every other JSON value stays as published, including every non-id value in a field a consumer reads.
   jq writes two-space indentation, the input key order and a final newline.
   The command refuses a body it cannot scrub whole rather than accepting a partial redaction.

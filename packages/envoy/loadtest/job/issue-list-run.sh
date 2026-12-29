@@ -445,7 +445,7 @@
 #                           groups' warm-ups
 #   ISSUE_LIST_KIND_WRITES  heap-only alone: each kind's writes in the kinds phase, default 200
 #   LOADTEST_MAX_BUSY_BEFORE  default 1: the Job's node is shared, so the quiet-box gate would read
-#                           the node's other pods (loadtest/README.md, "A quiet box before each step");
+#                           the node's other pods;
 #                           the step still records box_busy_before in meta.json
 #
 # The submitter renders the Job with yq (render reads the environment below and the mode's row of

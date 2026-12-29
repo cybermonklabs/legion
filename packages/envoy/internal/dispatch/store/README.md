@@ -82,6 +82,18 @@ In the same release as the code that depends on a migration, only add: a table, 
 The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new check and `SET NOT NULL` take, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
 In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate.
 
+- Add a `NOT NULL` column with a default and have the release that ships it write the column on every insert.
+  A constant default does not rewrite the table.
+  A later release can remove the default once every running build supplies the column.
+
+- To rename a column, add the new column, backfill it and write both columns in the expanding release.
+  The previous build writes only the old column during the roll, so read that one until a second backfill, which must also overwrite the rows where the two columns differ, and run again after a rollback to a build that writes only the old column; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
+
+- To make a nullable column `NOT NULL` or add a check, first release code that writes only values that the narrower shape allows.
+  Fill the stored rows and apply the narrowing in a later release.
+
+- Drop an index the release before reads no earlier than the release after the one that stops reading it, in the store, in a process whose roles include `worker` once it serves, rather than in a migration ([Retired indexes](#retired-indexes)).
+
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
 With the migrate step on, or with `roles` on `gcp:Dispatch`, `Recreate` does not stop every old pod first: scale every Deployment that runs `envoy-dispatch` to zero.
@@ -108,6 +120,123 @@ If the pin is older, move it in the same pull request.
 For a table that no release ever used, the waiver names a release that has already shipped.
 The author of the removal also runs `dispatch_twobuild_previous_test` against the newest release, and names the result on the pull request.
 Neither test uses every table and column, so a pass does not prove that no use is left.
+
+An upgrade of the ICU library that the database server links can change the fold that `issue_folds` stores.
+After a restore into a server with another ICU version, or where `pg_collation_actual_version` of `und-x-icu` differs from its recorded `collversion`, fold the rows again; a difference between the two stays after it:
+
+```sql
+begin;
+lock table issues in share mode;
+update issue_folds f set key_folded = issue_fold(i.key), title_folded = issue_fold(i.title)
+from issues i
+where i.key = f.key and (f.key_folded, f.title_folded) is distinct from (issue_fold(i.key), issue_fold(i.title));
+commit;
+```
+
+Without the lock, a rename that commits while the update waits for its row can leave the old title's fold there.
+The lock holds back every write of `issues`, event appends included, for the update's time, and while the lock itself waits behind an open write; a fill of 164,710 issues took about a second.
+
+## Retired indexes
+
+Once no statement of a release reads an index, a later release can retire it, unless it is unique, backs a constraint or is on a partitioned table: the store drops it in the background, not a migration.
+The release that stops reading it ships first and keeps the index valid and maintained, since a process of the build before it may still serve beside it and read it.
+The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and one of its processes whose roles include `worker` drops the index after it serves (`api.RunIndexRetirement`, `store.RetireIndexes`).
+Do not queue a concurrent drop behind an index build of the same table: the drop holds an older snapshot while waiting for the build's table lock, and the build can wait for that snapshot, forming a deadlock.
+A build that starts after the retirement's last check for a running build can still meet the drop, so do not rebuild a retired index while a process that retires it runs.
+`pg_stat_progress_create_index` lists a build only once it holds the table's lock, so an empty answer does not show that no build waits.
+
+<a name="index-retirement-evidence-scope"></a>
+Use this scope for steps 2 and 3 below and step 1 of [Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes).
+Count every container that runs a build before the applicable release, including containers a controller template or rollback target can start.
+Exclude a container only with positive evidence that it cannot read the index.
+Tie that evidence to its image digest and the command and arguments it runs.
+If the pod sets `command`, use that command with the pod's `args`, if any. Ignore the image's entrypoint and default arguments.
+If the pod sets only `args`, use the image's entrypoint with those arguments.
+If the pod sets neither, use the image's entrypoint and default arguments.
+
+The evidence must show one of these:
+
+- The command cannot run a Dispatch database reader.
+  For example, verify a probe-only script or confirm that the binary's source at that build has no Dispatch store or database dependency.
+  Include every program it starts, even from the same image.
+  Check any script or command text it gets from a mounted file, an environment variable, or a download.
+  For a past pod, check the contents it actually used. For a future pod, check what its template or rollback target would supply.
+  If any of this is unknown, the command does not justify an exclusion.
+- The pod cannot reach the Dispatch database.
+
+A database proxy container, a data source name (DSN) or database variable, or a mounted database secret or credential file is a reason to include a pod.
+Their absence does not prove that the pod lacks access. A process can obtain credentials at runtime, for example through workload identity and Secret Manager.
+Keep unresolved cases in scope. Unknown or contradictory state stops the release.
+
+Retire `embeddings_cosine` only after the release that stops its readers has replaced every earlier process.
+
+The release that drops it deploys in this order:
+
+1. The release before it, in which a search at a past time stops reading the graph and which keeps the graph, is the build of every serving process.
+
+2. Prove that every process of a build before that release has ended.
+   Bind each container's evidence to its pod's unique identifier (UID) and the container's image digest.
+
+   - In the node logs, find the start of every attempt, from the first start through the pod's termination.
+     For each start, match the runtime's exit record and the kubelet's record of the container's death.
+     All three records must name the same runtime container ID.
+     The last death in the available log does not prove there was no later attempt.
+     If the attempt history is incomplete, use one of the audit records below instead.
+   - In the cluster audit log, find the kubelet status manager's final, successful delete of the same ordinary pod.
+     Match the authenticated identity of the node that ran it (`system:node:<node>`), grace period `0`, and the pod UID as the delete precondition.
+     This proves that every attempt of every container in the pod ended.
+     Exclude mirror pods: the kubelet can delete a mirror with the same fields while its static pod still runs.
+     Use the pod's create record or its owner reference to a ReplicaSet or Job to show that it was an ordinary pod.
+     A complete create record for an ordinary pod has no `kubernetes.io/config.mirror` annotation.
+   - In the Compute Engine audit log, find the final entry of the virtual machine deletion operation (`operation.last=true`).
+     It must report no error and identify by instance ID the virtual machine that ran the pod.
+     A deletion that only began proves nothing. A completed deletion covers every attempt on that instance.
+   - Find the final Compute Engine audit entry (`operation.last=true`) for deletion of the entire managed instance group (`instanceGroupManagers.delete` or `regionInstanceGroupManagers.delete`). It must report no error.
+     Prove that the pod's virtual machine was still a group member at deletion. The complete audit history from group creation through deletion must show no `instanceGroupManagers.abandonInstances` or `regionInstanceGroupManagers.abandonInstances` request naming that instance.
+     Alternatively, match the instance ID, not the name, in a membership read at deletion. It must show the instance present without pending removal (`currentAction` is neither `ABANDONING` nor `DELETING`).
+     Unless the deletion request set `noGracefulShutdown=true`, check each virtual machine's effective graceful shutdown setting at deletion using the template it actually ran, not the group's current template. If enabled or unknown, require that machine's own completed deletion or another listed record.
+     A named-instance deletion request, a resize request, or a Google Kubernetes Engine `DeleteNodePool` request does not count.
+
+   Abandonment leaves a virtual machine running. Abandonment, named-instance deletion, and resize can report `DONE` when work is only scheduled. An abandonment requested before a pod starts can therefore remove its machine later.
+   `DeleteNodePool` logs the request, not the later group deletion's completion. Members can run older templates with different graceful shutdown settings.
+   A member can keep running during graceful shutdown, and Compute Engine does not specify whether group completion waits for it. Completed group deletion deletes every machine still in the group. Once all these checks pass, it proves that every container attempt on those machines has ended.
+
+   A pod delete by any other identity, including a person, the pod garbage collector or a controller, is a deletion request for this check, not proof.
+   A pod that turned not ready, an endpoint removed, a deletion requested, a registry row expired or pruned, zero scans of the index and time elapsed are none of them that proof: a process whose registry heartbeat fails can go on serving (`processes.Registration`), and an idle one scans nothing.
+   Do not use a stored pod phase of `Succeeded` in another client's response as proof: it shows what the API server held, not who set the phase or when the containers exited, and a privileged writer can set the phase without runtime evidence.
+   Unknown or contradictory state stops the release.
+
+3. While the release rolls out, no controller template or rollback target names a build before the reader release.
+
+### Retire the narrow Inbox indexes
+
+**`user_threads_unread` and `user_threads_dismissed` are retired.**
+The migrations that created them, [`0095`](migrations/0095_user_threads.up.sql) and [`20261105093503`](migrations/20261105093503_user_threads_dismissed.up.sql), stay unchanged.
+The store lists both names in [`retiredIndexes`](retired_indexes.go) and drops them concurrently in the background once it serves.
+The Mark all read and filtered restore plan tests require the covering indexes.
+
+Deploy the retiring release in this order:
+
+1. On the primary, confirm that `user_threads_unread_covering` and `user_threads_dismissed_covering` are valid, ready and live in `pg_index`.
+   Check that `pg_get_indexdef` returns the exact definitions below. They are the `replacementDefinition` values in [`retired_indexes.go`](retired_indexes.go) with the index names filled in.
+
+   ```text
+   CREATE INDEX user_threads_unread_covering ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE unread
+   CREATE INDEX user_threads_dismissed_covering ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE (dismissed_at IS NOT NULL)
+   ```
+
+   Use the [shared scope and process-exit evidence](#index-retirement-evidence-scope) to confirm that every process whose build lacks `c964b742` has stopped.
+   `legion-envoy` 40.53.0 is the first release that includes that commit.
+   No controller template or rollback target may name one of those builds.
+
+2. Roll out the retiring release and let the store drop the narrow indexes.
+
+3. On the primary, check that both narrow indexes are absent and both covering indexes still have the expected definitions and are valid, ready and live.
+
+A physical streaming replica replays the primary's write-ahead log in order.
+It replays each covering index build before the corresponding narrow index drop, so no separate replica step is needed.
+
+A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
 
 ## Repacking search_items after a bm25 index build
 

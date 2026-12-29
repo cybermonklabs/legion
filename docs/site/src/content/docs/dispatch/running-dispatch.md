@@ -245,7 +245,7 @@ To move from one address to another, such as from a tailnet address to a load ba
 
 3. Serve the load balancer's address alone.
    Move the tailnet address from `DISPATCH_SERVED_ORIGINS` to `DISPATCH_FORMER_ORIGINS`.
-   On `gcp:Dispatch`, unset the tailnet inputs and list the tailnet name in `formerOrigins` (`packages/envoy/infra/README.md`, "Moving from the tailnet address to a load balancer's address").
+   On `gcp:Dispatch`, unset the tailnet inputs and list the tailnet name in `formerOrigins`.
 
 A server closes its listener when its stop signal arrives, and then has 30 seconds to answer the requests it holds and stop.
 So a connection that a load balancer opens after the signal is refused.
@@ -1650,8 +1650,7 @@ ran. An edited text a
 database ran before this check is not detected: the first start records its own file. To see
 what a start would do, without changing the database, run
 `DATABASE_URL='<your database URL>' envoy-dispatch versions` with the image you mean to roll
-out, where the server would run. On the Kubernetes component
-(`packages/envoy/infra/README.md`, "The pods"), it runs in a one-off pod of that image under the
+out, where the server would run. On the Kubernetes component, it runs in a one-off pod of that image under the
 app's account, with the app's Cloud SQL Auth Proxy sidecar and its `DATABASE_URL`; the README
 gives the commands.
 

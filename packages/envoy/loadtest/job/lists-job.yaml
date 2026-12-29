@@ -2,14 +2,12 @@
 # lists-run.sh, fetched from the repository at the harness commit, clones that commit, builds
 # Dispatch and its seed command at the Dispatch commit, seeds the ten-times corpus with the list
 # seed, fronts the listener to 22,890 sessions, runs the INFRA-7293 route mix for a 5-minute warm-up
-# and 30 minutes behind the probe, and judges each route from Dispatch's access log
-# (packages/envoy/loadtest/README.md, "The lists run in a Job"). It is agent-infra's catalog
+# and 30 minutes behind the probe, and judges each route from Dispatch's access log. It is agent-infra's catalog
 # template build-warm with every EDIT line edited.
 #
 # Placeholders the submitter fills before the dry run and the create, envsubst-style, each by its
 # name alone (envsubst '${OMP_SESSION_ID} ${OMP_SESSION_TITLE} ${LISTS_HARNESS_COMMIT}
-# ${LISTS_DISPATCH_COMMIT} ${LISTS_RUN} ${LISTS_IMAGE} ${LISTS_BUCKET}', or the bash lines the
-# README gives, since the script below holds $-words of its own). The repository is public, so the
+# ${LISTS_DISPATCH_COMMIT} ${LISTS_RUN} ${LISTS_IMAGE} ${LISTS_BUCKET}', since the script below holds $-words of its own). The repository is public, so the
 # deployment's image and bucket are named at render, never here:
 #   ${OMP_SESSION_ID}        the submitting session's 36-character id, so a failed or OOM-killed pod
 #                            reports to it (SKILL.md, "Name your session")
@@ -50,7 +48,7 @@ spec:
   ttlSecondsAfterFinished: 86400 # [measured] the admission maximum; the Job object then deletes itself
   # [placeholder] 6 h. Estimated: cmd/dispatch-seed --scale 1 about 80 min
   # (cmd/dispatch/README.md, "A large test database"); loadgen seed 14 to 27 min and seed-refs
-  # about 23 min on 2 vCPU (loadtest/README.md, "The seed"); the list seed, seed-finish's vacuum,
+  # about 23 min on 2 vCPU; the list seed, seed-finish's vacuum,
   # the builds and the reset's copy of the template; the step's 5 min warm-up, 30 min window, grace
   # and tables: about 3.3 h, which the Spot class's 4 h for a pod that cannot resume leaves too
   # little room for, so the run is on the on-demand class (references/sizing.md, "Which class").
@@ -142,7 +140,7 @@ spec:
           capabilities: {drop: [ALL]}
           seccompProfile: {type: RuntimeDefault}
         resources:
-          # cpu: [placeholder] request = limit (timed run). The README's 8-CPU-quota Job (INFRA-592,
+          # cpu: [placeholder] request = limit (timed run). 8-CPU-quota Job (INFRA-592,
           # "The pod's CPU quota") peaked at 3.3 to 3.4 cores of the server side and 1.4 to 1.5 of
           # loadgen; this run sends 297.4 requests and 20.6 writes a second against its 1x's 60 and
           # 4, and the plan's pod figures put the ten-times /api/v1 agents list alone at about 150 ms
