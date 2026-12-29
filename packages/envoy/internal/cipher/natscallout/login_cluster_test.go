@@ -207,11 +207,6 @@ func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 			ticker := time.NewTicker(20 * time.Millisecond)
 			defer ticker.Stop()
 			for turn := worker; ; turn++ {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-				}
 				h.signInsHeld.RLock()
 				err := h.signIn(turn % len(h.cluster.Servers))
 				h.signInsHeld.RUnlock()
@@ -221,6 +216,11 @@ func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 					mu.Unlock()
 				} else {
 					admitted.Add(1)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
 				}
 			}
 		})
