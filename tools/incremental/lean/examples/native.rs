@@ -119,7 +119,7 @@ fn ours(
         };
         let name = match left.remove(ready) {
             Ok(node) => {
-                let compiled = compile(&project, &graph, node, &[]).map_err(|error| error.to_string())?;
+                let compiled = compile(&project, &graph, node, false).map_err(|error| error.to_string())?;
                 if let Some(why) = compiled.failed {
                     return Err(format!("{} failed: {why}", graph.nodes[node].name));
                 }

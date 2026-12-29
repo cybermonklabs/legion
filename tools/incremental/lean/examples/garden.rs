@@ -164,7 +164,7 @@ fn compile_all(
                     };
                     now.running += 1;
                     drop(now);
-                    let compiled = compile(project, graph, at, &[]).map_err(|error| error.to_string());
+                    let compiled = compile(project, graph, at, false).map_err(|error| error.to_string());
                     let failed = !matches!(&compiled, Ok(Compiled { failed: None, .. }));
                     let mut now = state.lock().expect("no thread panics");
                     now.running -= 1;
@@ -281,7 +281,7 @@ fn garden() -> Result<bool, String> {
     // One compile alone, for the CPU of a `lean` call and of this process around it.
     let first = order[0];
     let (self_before, children_before) = cpu();
-    let alone = compile(&project, &graph, first, &[]).map_err(|error| error.to_string());
+    let alone = compile(&project, &graph, first, false).map_err(|error| error.to_string());
     let (self_after, children_after) = cpu();
     let took = alone.as_ref().map_or(0, |compiled| compiled.took_ms);
     println!(

@@ -32,11 +32,11 @@ pub struct Compiled {
     /// Why it failed: Lean's errors, joined by `; `, as `LeanPlug/Compile.lean` joins them.
     pub failed: Option<String>,
     /// Its files by part (`olean`, `ilean`, `c`, `olean.server`, `olean.private`, `ir.sig`, `ir`, `qcontrib`, `log`), each
-    /// as the engine names it.
+    /// as the engine names it. With the full record of the compile (`qtrace`) its key record (`qkeys`) is one too.
     pub outputs: BTreeMap<String, Output>,
     /// What its read record says that it used besides its imports, its source and its own directory.
     pub asked: Vec<Asked>,
-    /// The bytes of its key record, which is no output: its file goes with the compile's directory.
+    /// The bytes of its key record, whose file goes with the compile's directory where it is no output.
     pub keys: Option<Vec<u8>>,
     /// What may be missing from what it says that it used, each a sentence.
     pub missing: Vec<String>,
@@ -60,10 +60,10 @@ const READ_RECORD: u64 = 10;
 /// The width of the lines of a setup file (`Lean.Json.pretty`).
 const WIDTH: usize = 80;
 
-/// Compiles the module at `node` of `graph`, whose imports are compiled. `more` are flags for `lean` that Lake gives only
-/// in a check, such as `--qtrace=…`. When it returns, the files are in their places and the clock of their file system has
-/// moved past them.
-pub fn compile(project: &Project, graph: &Graph, node: usize, more: &[&str]) -> Result<Compiled> {
+/// Compiles the module at `node` of `graph`, whose imports are compiled. With `is_full`, `lean` also writes the full record of
+/// what it asked, with the answers, which is for a check alone ([`crate::check`]). When it returns, the files are in their
+/// places and the clock of their file system has moved past them.
+pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> Result<Compiled> {
     let start = Instant::now();
     let me = graph.nodes.get(node).ok_or_else(|| Error::new(format!("there is no module {node}")))?;
     let Some(at) = me.module else {
@@ -102,7 +102,9 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, more: &[&str]) -> 
     let mut args: Vec<String> = lib.lean_args.clone();
     args.push(format!("--reads={}", reads.display()));
     args.push(format!("--qcontrib={}", staged(&files.part("qcontrib")).display()));
-    args.extend(more.iter().map(|flag| (*flag).to_owned()));
+    if is_full {
+        args.push(format!("--qtrace={}", staged(&files.part("qtrace")).display()));
+    }
     args.push(format!("--qkeys={}", staged(&files.qkeys).display()));
     args.push(format!("--qtimes={}", staged(&files.qtimes).display()));
     args.push(format!("--qtrace-identity={identity}"));
@@ -147,6 +149,9 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, more: &[&str]) -> 
     }
     std::fs::write(staged(&files.part("log")), log.text()).map_err(|error| on(&stage.dir, error))?;
     parts.push("log");
+    if is_full {
+        parts.extend(["qkeys", "qtrace"].into_iter().filter(|part| staged(&files.part(part)).exists()));
+    }
     let mut outputs = BTreeMap::new();
     for part in &parts {
         outputs.insert((*part).to_owned(), output_of(project, lib, part, &files.part(part))?);
@@ -679,6 +684,12 @@ impl Walk<'_> {
         }
         seen
     }
+}
+
+/// The text of a setup file for the module at `node` that names what its compile would load of the project today, without
+/// native code, or why it can not be compiled.
+pub fn setup_of(project: &Project, graph: &Graph, node: usize) -> std::result::Result<String, String> {
+    Setup::of(project, graph, node).map(|setup| setup.text())
 }
 
 /// The setup of a compile (`Lake.mkModuleSetup`, `Lean.ModuleSetup`), without what no library that is compiled here has:

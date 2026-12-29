@@ -9,6 +9,7 @@ use incremental::say::line;
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use incremental::{Error, On, Result};
+use leanplug::check::{Before, Modules};
 use leanplug::graph::Graph;
 use leanplug::plug::{Compiler, Lake, Lean};
 use leanplug::project::Project;
@@ -18,7 +19,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 const USAGE: &str = "\
-usage: leanplug run --store <dir> [--root <dir>] [--cache <dir>] [--jobs <n>] [--from-runs] [--taken <dir>] [<module>...]
+usage: leanplug run --store <dir> [--root <dir>] [--cache <dir>] [--jobs <n>] [--check] [--from-runs]
+                    [--taken <dir>] [<module>...]
 
 Builds these modules of the Lake project in the root, or those of its default targets, with all that they import, and says of
 each what became of it.
@@ -26,18 +28,24 @@ each what became of it.
 --store      where the results are kept
 --cache      where it keeps what saves time in the next run: `cache` in the store where it is not given
 --jobs       how many modules compile at once
+--check      a check: each compile also writes down every answer that it got, and at the end those of every module that has a
+             result are compared with the answers of now, so that a change is found that the decision did not see
 --from-runs  compares each module with the records of its own last compile alone, whatever later runs found: a check
 --taken      a test: takes the files of each module that has to compile from the build of the same project in this directory
 
-The program `lakeside` has to be in the directory of this one, or at the path that LAKESIDE names.
+The program `lakeside` has to be in the directory of this one, or at the path that LAKESIDE names. With --check so has the
+program `answers`, or at the path that ANSWERS names.
 
-Exit status 0: every module has a result. 1: one has none. 2: it could not do its work.";
+Exit status 0: every module has a result. 1: one has none. 2: it could not do its work. With --check also 3: an answer is
+another one than a module's result rests on, whatever else is so. 4: every module has a result, and one was not checked, or not
+all of it.";
 
 struct Options {
     store: PathBuf,
     root: PathBuf,
     cache: PathBuf,
     jobs: usize,
+    is_check: bool,
     is_from_runs: bool,
     taken: Option<PathBuf>,
     modules: Vec<String>,
@@ -50,7 +58,7 @@ fn options(mut given: impl Iterator<Item = String>) -> Result<Options> {
     }
     let (mut store, mut root, mut cache, mut taken) = (None, PathBuf::from("."), None, None);
     let mut jobs = std::thread::available_parallelism().map_or(1, usize::from);
-    let (mut is_from_runs, mut modules) = (false, Vec::new());
+    let (mut is_check, mut is_from_runs, mut modules) = (false, false, Vec::new());
     while let Some(option) = given.next() {
         let mut value = || given.next().ok_or_else(|| usage(format!("{option} needs a value")));
         match option.as_str() {
@@ -58,26 +66,35 @@ fn options(mut given: impl Iterator<Item = String>) -> Result<Options> {
             "--root" => root = value()?.into(),
             "--cache" => cache = Some(PathBuf::from(value()?)),
             "--jobs" => jobs = value()?.parse().map_err(|_| usage("--jobs needs a number".to_owned()))?,
+            "--check" => is_check = true,
             "--from-runs" => is_from_runs = true,
             "--taken" => taken = Some(PathBuf::from(value()?)),
             module if !module.starts_with('-') => modules.push(module.to_owned()),
             _ => return Err(usage(format!("{option} is no option"))),
         }
     }
+    if is_check && taken.is_some() {
+        return Err(usage("--taken compiles nothing, so --check would have nothing to compare".to_owned()));
+    }
     let store = store.ok_or_else(|| usage("--store is missing".to_owned()))?;
     let cache = cache.unwrap_or_else(|| store.join("cache"));
-    Ok(Options { store, root, cache, jobs, is_from_runs, taken, modules })
+    Ok(Options { store, root, cache, jobs, is_check, is_from_runs, taken, modules })
 }
 
-fn lakeside() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("LAKESIDE") {
+/// A program beside this one, or at the path that a variable names.
+fn beside(name: &str, variable: &str) -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os(variable) {
         return Ok(path.into());
     }
     let here = std::env::current_exe().on("the path of this program")?;
-    Ok(here.with_file_name("lakeside"))
+    Ok(here.with_file_name(name))
 }
 
-fn run(options: Options) -> Result<bool> {
+fn run(options: Options) -> Result<u8> {
+    let answers = options.is_check.then(|| beside("answers", "ANSWERS")).transpose()?;
+    if let Some(program) = answers.as_ref().filter(|program| !program.is_file()) {
+        return Err(Error::new(format!("--check needs the program {}, which is not there", program.display())));
+    }
     let open = profile::Span::new(profile::Class::Open);
     let root = options.root.canonicalize().on(options.root.display())?;
     let store = Store::open(&options.store)?;
@@ -88,7 +105,7 @@ fn run(options: Options) -> Result<bool> {
     let _lock = world.lock()?;
     drop(open);
     let start = profile::Span::new(profile::Class::Start);
-    let project = Project::load(&lakeside()?, &root, &options.cache)?;
+    let project = Project::load(&beside("lakeside", "LAKESIDE")?, &root, &options.cache)?;
     for other in &project.others {
         eprintln!("leanplug: `lake build` makes {other} too, and this program does not");
     }
@@ -96,11 +113,12 @@ fn run(options: Options) -> Result<bool> {
     project.end_lakeside();
     let compiler: Box<dyn Compiler> = match options.taken {
         Some(from) => Box::new(Taken { from }),
-        None => Box::new(Lean),
+        None => Box::new(Lean { is_full: options.is_check }),
     };
     let mut plugin = Lake::new(project, graph, compiler, options.jobs)?;
     let gone = store.units().filter(|unit| !plugin.has(unit)).cloned().collect();
     drop(start);
+    let before = options.is_check.then(|| Before::of(&store));
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
     if options.is_from_runs {
         engine.compare_with_runs();
@@ -112,6 +130,7 @@ fn run(options: Options) -> Result<bool> {
     profile::note("answers_from_layers", counts.kept as u64);
     profile::note("questions_to_the_plug_in", counts.asked as u64);
     profile::note("paths_looked_at", engine.paths_looked_at() as u64);
+    let modules = before.map(|before| Modules::of(&engine, &ends, &before));
     drop(engine);
     for (unit, end) in &ends {
         println!("{}", line(unit, end, ""));
@@ -130,7 +149,18 @@ fn run(options: Options) -> Result<bool> {
     if let Some(first) = doubtful.first() {
         eprintln!("leanplug: the records of {} modules do not say all, such as that of {first}", doubtful.len());
     }
-    Ok(ends.values().all(End::is_good))
+    let is_built = ends.values().all(End::is_good);
+    let report = match (modules, answers) {
+        (Some(modules), Some(program)) => modules.check(&plugin, &program, &options.cache, options.jobs)?,
+        _ => return Ok(u8::from(!is_built)),
+    };
+    println!("{report}");
+    Ok(match (report.has_faults(), is_built, report.is_whole()) {
+        (true, _, _) => 3,
+        (_, false, _) => 1,
+        (_, _, false) => 4,
+        _ => 0,
+    })
 }
 
 fn main() -> ExitCode {
@@ -140,8 +170,7 @@ fn main() -> ExitCode {
         profile::write(began);
     }
     match done {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
+        Ok(status) => ExitCode::from(status),
         Err(error) => {
             eprintln!("leanplug: {error}");
             ExitCode::from(2)

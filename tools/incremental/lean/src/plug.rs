@@ -52,11 +52,14 @@ pub trait Compiler: Send + Sync {
 }
 
 /// The compiler of the project's toolchain.
-pub struct Lean;
+pub struct Lean {
+    /// Whether each compile also writes its full record, which is then one of its outputs ([`crate::check`]).
+    pub is_full: bool,
+}
 
 impl Compiler for Lean {
     fn compile(&self, project: &Project, graph: &Graph, node: usize) -> Result<Compiled> {
-        crate::compile::compile(project, graph, node, &[])
+        crate::compile::compile(project, graph, node, self.is_full)
     }
 }
 
@@ -532,6 +535,16 @@ impl Lake {
     /// The modules that the project's own targets name.
     pub fn targets(&self) -> &[String] {
         &self.shared.project.targets
+    }
+
+    /// The project.
+    pub fn project(&self) -> &Project {
+        &self.shared.project
+    }
+
+    /// Its modules.
+    pub fn graph(&self) -> &Graph {
+        &self.shared.graph
     }
 
     fn known(&self, question: &Question) -> Given {

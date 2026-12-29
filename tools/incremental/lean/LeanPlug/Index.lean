@@ -6,8 +6,8 @@ import Lean.Elab.Term
 
 Lake keeps one index over all records: what each of them gives under each question (`Lake.Usage.Memo.index`). It puts one
 view of one record there at a time, under a lock (`Memo.indexItems`), which for a project of thousands of modules is most
-of what a build waits for before its first answer. `Memo.addViews` leaves the same index, from many threads:
-`programs/indexcheck.lean` compares the two.
+of what `leanplug run --check` waits for before its first answer. `Memo.addViews` leaves the same index, from many threads.
+With its argument `plain`, `programs/answers.lean` leaves the index to Lake: it has to give the same replies.
 
 A persistent map chooses the entry of its root by the last five bits of a key's hash. So it has 32 parts that share
 nothing, and each part can grow in a thread of its own.
