@@ -401,21 +401,34 @@ type retractResultStateInput struct {
 }
 
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
-	_, viewer, ok := s.ActingViewer(w, r)
+	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	query := core.V2Query[issueListV2Query](r)
+	if core.IssueListContinuationRefused(w, r, query.IssueFiltersV2) {
+		return
+	}
 	projects := make([]string, 0, len(query.Project))
 	for _, project := range query.Project {
 		projects = append(projects, strings.TrimSpace(project))
 	}
-	s.AnswerIssueListV2(w, r, viewer, projects, query.Ref, query.IssueFiltersV2)
+	viewer, err := s.ViewerAt(r.Context(), caller)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.AnswerIssueListV2(w, r, viewer, projects, query.Ref, query.IssueFiltersV2, core.RequestKeyLogin(caller, human))
 }
 
 func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
-	_, viewer, ok := s.ActingViewer(w, r)
+	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
+		return
+	}
+	viewer, err := s.ViewerAt(r.Context(), caller)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")
@@ -423,7 +436,11 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 		return
 	}
-	s.AnswerIssueListV2(w, r, viewer, []string{key}, nil, core.V2Query[projectIssuesV2Query](r).IssueFiltersV2)
+	filters := core.V2Query[projectIssuesV2Query](r).IssueFiltersV2
+	if core.IssueListContinuationRefused(w, r, filters) {
+		return
+	}
+	s.AnswerIssueListV2(w, r, viewer, []string{key}, nil, filters, core.RequestKeyLogin(caller, human))
 }
 
 func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {

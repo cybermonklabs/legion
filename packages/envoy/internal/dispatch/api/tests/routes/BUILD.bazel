@@ -53,6 +53,7 @@ go_test(
         "person_nodes_replaced_test.go",
         "private_project_document_owner_kind_test.go",
         "read_class_drive_hooks_test.go",
+        "read_class_drive_rig_test.go",
         "read_class_drive_seed_test.go",
         "read_class_drive_test.go",
         "read_only_token_mounted_test.go",

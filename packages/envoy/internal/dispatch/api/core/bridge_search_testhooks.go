@@ -634,8 +634,6 @@ type ServerSearchStateFieldsForTest struct {
 	SearchFallbackBudget   time.Duration
 }
 
-const ServiceLoginPrefixForTest = ServiceLoginPrefix
-
 const SuggestionOtherProjectCountForTest = suggestionOtherProjectCount
 
 var WindowItemUUIDForTest = windowItemUUID

@@ -32,7 +32,7 @@ func (s *server) getRequestKeyReceived(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	read, length, ok := s.Receiving.Received(requestKeyLogin(actor, human), key)
+	read, length, ok := s.Receiving.Received(core.RequestKeyLogin(actor, human), key)
 	if !ok {
 		core.WriteError(w, r, apicode.KeyNotReceiving, "this Dispatch process is reading no body of yours under that key")
 		return

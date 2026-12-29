@@ -592,8 +592,6 @@ func RelaySettleIntentStateForTest(v *relaySettle) *string { return &v.intentSta
 
 type RelayedAttemptForTest = relayedAttempt
 
-const RequestKeyAgentTokenForTest = requestKeyAgentToken
-
 type ResolvedMentionFieldsForTest struct {
 	Delivery         string
 	ResolveError     string
@@ -966,6 +964,8 @@ var WithAPIVersionForTest = withAPIVersion
 var WithDecodedV2ForTest = withDecodedV2
 
 var WithMountedRouteForTest = withMountedRoute
+
+var WithSweepCutoffForTest = withSweepCutoff
 
 var WriteNodeStateForTest = writeNodeState
 

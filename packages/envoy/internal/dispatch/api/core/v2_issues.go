@@ -28,11 +28,19 @@ var (
 )
 
 func IssueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return ListRefusals(append(EnvoyListenerRefusals(
+	return ListRefusals(slices.Concat(EnvoyListenerRefusals(
 		PriorityInvalidRefusal, LabelsInvalidRefusal, ActingSessionMismatchRefusal,
 		apicode.Refusal{Condition: apicode.AdvancesFilterInvalid, Code: apicode.InvalidAdvances},
 		apicode.Refusal{Condition: apicode.ClosedWindowInverted, Code: apicode.InvalidClosedWindow},
-	), more...)...)
+	), continuationRefusals, more)...)
+}
+
+var continuationRefusals = []apicode.Refusal{
+	{Condition: apicode.OffsetBesideContinuation, Code: apicode.PageTokenOffset},
+	{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
+	{Condition: apicode.ContinuationExpired, Code: apicode.PageTokenExpired},
+	{Condition: apicode.ContinuationOfAnotherCaller, Code: apicode.PageTokenCaller},
+	{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
 }
 
 var IssuePinnedAuthority = AuthorityRuleForAPI{
@@ -117,13 +125,36 @@ const IssueListTotalText = " total counting every readable issue the filters mat
 	"route does not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 " +
 	"QUERY_KEY_UNKNOWN, and a read-only token that carries a cut with 403 " + contracts.DispatchAsOfTokenNotServed + "."
 
+const IssueListContinuationText = " continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and " +
+	`answers Link: <...>; rel="next" where rows stay after the page; a first page without it, or one that holds ` +
+	`the whole list, keeps nothing and sends no rel="next". Each later page sent with the link's page_token reads ` +
+	"the next part of that kept list, each issue, with the members include= names, as it stands now, and answers " +
+	`Link: <...>; rel="next" while rows stay after it; a later page may send another limit. ` +
+	`Follow the rel="next" link as it is and read no part of page_token. ` +
+	"An offset beside continuation=true or page_token, whatever its value, is 400 PAGE_TOKEN_OFFSET; a page_token " +
+	"that does not decode, names no continuation, names another route or project path, or names a place outside " +
+	"its list is 400 PAGE_TOKEN_INVALID; a token another filter set, moved or include made is 400 PAGE_TOKEN_FILTERS; " +
+	"a token another caller made is 400 PAGE_TOKEN_CALLER; and a token whose list expired 15 minutes after its " +
+	"first page, was first read with access to a project the caller may not read now, or holds an issue the caller " +
+	"may no longer read is 410 PAGE_TOKEN_EXPIRED, after which the reader starts again from the first page. " +
+	"While a changed_after read has changed_complete false, its answer carries " +
+	`Link: <...>; rel="next" with changed_after set to changed_through; continuation=true or page_token beside ` +
+	"changed_after is 400 INVALID_QUERY. A continued list keeps the order its first page's sort names; a later " +
+	"page that sends another sort is 400 PAGE_TOKEN_FILTERS."
+
 var (
 	V2IssueList  = ListBoundsForAPI{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit}
 	V2IssueTimes = []string{"updated_at", "closed_at"}
 )
 
+type issueContinuationV2 struct {
+	Continuation bool    `query:"continuation"`
+	PageToken    *string `query:"page_token"`
+}
+
 type IssueFiltersV2 struct {
 	PageQuery `dispatch:"private"`
+	issueContinuationV2
 	issuelist.BoardFilters
 	Sort         QuerySort  `query:"sort" enum:"status,rank" default:"status"`
 	Status       []string   `query:"status"`
@@ -146,7 +177,25 @@ type IssueFiltersV2 struct {
 	Include      []string   `query:"include,comma" enum:"billing_owner_email,steps" renders:"steps"`
 }
 
-func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects []string, ref *string, filters IssueFiltersV2) {
+func (s *Server) issueListLoginV2(w http.ResponseWriter, r *http.Request, filters IssueFiltersV2) (login string, ok bool) {
+	if !filters.Pinned && !filters.Unread {
+		return "", true
+	}
+	actor, ok := s.ActingPersonWithCredential(w, r)
+	return actor.ID, ok
+}
+
+func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects []string, ref *string, filters IssueFiltersV2, owner string) {
+	if filters.PageToken != nil {
+		if _, ok := s.issueListLoginV2(w, r, filters); !ok {
+			return
+		}
+		if advances, noAdvances, anyAdvances, err := ParseAdvancesFilter(filters.Advances); err == nil {
+			accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
+		}
+		s.answerLaterIssueListV2(w, r, viewer, filters, owner)
+		return
+	}
 	steps := slices.Contains(filters.Include, "steps")
 	var refKeys []string
 	if ref != nil && !steps {
@@ -155,7 +204,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		refKeys, ref = named, nil
+		refKeys, ref = slices.DeleteFunc(named, func(key string) bool { return !ViewerReads(viewer, LegionProjectOf(key)) }), nil
 	} else if ref != nil {
 		if err := validateIssueRef(*ref); err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -168,13 +217,9 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		WriteError(w, r, apicode.InvalidQuery, "q must be at most 200 characters")
 		return
 	}
-	login := ""
-	if filters.Pinned || filters.Unread {
-		actor, ok := s.ActingPersonWithCredential(w, r)
-		if !ok {
-			return
-		}
-		login = actor.ID
+	login, ok := s.issueListLoginV2(w, r, filters)
+	if !ok {
+		return
 	}
 	if err := checkV2KeyBound(filters.Key); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -275,6 +320,14 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) })
 		noProjectSeen = len(projects) == 0
 	}
+	if filters.Continuation {
+		if noAdvances && anyAdvances && !filters.Own {
+			advances, noAdvances, anyAdvances = []string{}, false, false
+		}
+		if unsetPriority && namesEveryPriorityLevel(priorities) {
+			priorities, unsetPriority = []int16{}, false
+		}
+	}
 	common := []any{
 		projects, statuses, parent,
 		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open,
@@ -286,39 +339,48 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		viewerArg,
 		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed,
 	}
-	if filterSet.hasFilter() {
-		read := v2IssueListRead{
-			filters: filterSet, order: order, common: common,
-			anchor: anchor, keys: keySet, ref: ref, projects: projects, viewer: viewerArg,
-			moved: filters.Moved, pinned: filters.Pinned, login: login,
-			routeStatus: routeStatus, page: filters.PageQuery, noProjectSeen: noProjectSeen,
-			known: claimRoster, billingOwner: billingOwner,
-		}
-		if filterSet.ChangedAfter {
-			s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
-			return
-		}
-		read.steps = steps
-		s.answerFilteredIssueListV2(w, r, read)
-		return
-	}
-
-	if !steps && len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
-		projects = slices.Clone(viewer.Sees)
-		common[0] = projects
-	}
-
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
 	namesPriority := len(priorities) > 0 || unsetPriority
 	boardIndex := board && !filters.OpenAsks && !order.rank()
 	index := (!board || boardIndex) && !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
 		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
 	plainPage := !filters.Pinned && routeStatus == ""
+	read := v2IssueListRead{
+		filters: filterSet, order: order, common: common,
+		anchor: anchor, keys: keySet, ref: ref, projects: projects, statuses: statuses, viewer: viewerArg,
+		moved: filters.Moved, pinned: filters.Pinned, login: login,
+		routeStatus: routeStatus, page: filters.PageQuery, noProjectSeen: noProjectSeen,
+		known: claimRoster, steps: steps, billingOwner: billingOwner,
+	}
+	switch {
+	case filterSet.ChangedAfter:
+		s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
+		return
+	case filters.Continuation:
+		read.continued = v2IssueListTextKey{filters: filterSet, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true}
+		if filterSet.hasFilter() {
+			read.continued.terms = v2IssueFilterTerms{Priority: namesPriority, Advances: namesAdvances}
+		} else {
+			read.continued.filters.ProjectScan = len(projects) == 1
+			read.continued.index = index && !board
+			read.continued.stored = namesPriority || namesAdvances
+			read.continued.drops = namesPriority && s.PrioritySideDrops(r.Context(), priorities, unsetPriority)
+		}
+		s.answerContinuedIssueListV2(w, r, read, newIssueContinuationRow(r, owner, viewer.Sees))
+		return
+	case filterSet.hasFilter():
+		s.answerFilteredIssueListV2(w, r, read)
+		return
+	}
 	stored := plainPage && (namesAdvances || namesPriority)
-	drops := stored && namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
+	drops := stored && namesPriority && s.PrioritySideDrops(r.Context(), priorities, unsetPriority)
+	if !steps && len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
+		projects = slices.Clone(viewer.Sees)
+		common[0] = projects
+	}
 	walkCounted := index && (q != "" || filters.Roots)
 	counted := plainPage && parent == "" && (walkCounted || !index && q == "") && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
-	read := v2PlainRead{
+	plain := v2PlainRead{
 		texts: v2IssueListTextKey{
 			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index, board: index && board,
 			stored: stored, drops: drops, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
@@ -327,8 +389,8 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.PageQuery,
 		listed: claimRoster, steps: steps, billingOwner: billingOwner,
 	}
-	if read.texts.board {
-		read.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}
+	if plain.texts.board {
+		plain.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}
 	}
 	if !filters.Pinned && routeStatus != "" {
 		var roster RouteRoster
@@ -338,20 +400,20 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		} else {
 			roster, rosterErr = s.ReadListingRoster(r.Context(), routeStatus)
 		}
-		read.fetched, read.fetchErr = &roster, rosterErr
+		plain.fetched, plain.fetchErr = &roster, rosterErr
 		if ListingRosterJudges(roster, rosterErr, routeStatus) {
 			argument, err := RouteStatusArgumentOf(roster, routeStatus)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			read.texts.routed, read.listed, read.roster = true, &roster, argument
+			plain.texts.routed, plain.listed, plain.roster = true, &roster, argument
 			if order.rank() {
-				read.routeStatus = ""
+				plain.routeStatus = ""
 			}
 		}
 	}
-	s.answerPlainIssueListV2(w, r, read)
+	s.answerPlainIssueListV2(w, r, plain)
 }
 
 func MissingResultV2(id string) error {

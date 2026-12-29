@@ -29,26 +29,6 @@ type cutChainReader struct {
 	sees               func(apitest.StoredIssueMeta) bool
 }
 
-type cutChainRead struct {
-	query    string
-	levels   []int16
-	none     bool
-	advances string
-	own      bool
-}
-
-func (read cutChainRead) keeps(issues map[string]apitest.StoredIssueMeta, stated map[string][]string, key string, sees func(apitest.StoredIssueMeta) bool) bool {
-	if read.advances == "" {
-		priority, _ := apitest.OracleReadablePriority(issues, key, sees)
-		if priority == nil {
-			return read.none
-		}
-		return slices.Contains(read.levels, *priority)
-	}
-	own, inherited := apitest.OracleReadableAdvances(issues, stated, key, sees)
-	return apitest.OracleMatchesAdvances(read.advances, read.own, own, inherited)
-}
-
 type cutChainAnswer struct {
 	priority, source, advances, originates string
 }
@@ -170,20 +150,20 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 		}
 	}
 
-	reads := []cutChainRead{}
+	reads := []apitest.CutChainRead{}
 	for level := range int16(4) {
-		reads = append(reads, cutChainRead{query: "priority=" + strconv.Itoa(int(level)), levels: []int16{level}})
+		reads = append(reads, apitest.CutChainRead{Query: "priority=" + strconv.Itoa(int(level)), Levels: []int16{level}})
 	}
 	reads = append(reads,
-		cutChainRead{query: "priority=none", none: true},
-		cutChainRead{query: "priority=0&priority=1&priority=2&priority=3", levels: []int16{0, 1, 2, 3}},
-		cutChainRead{query: "priority=0&priority=1&priority=2&priority=3&priority=none", levels: []int16{0, 1, 2, 3}, none: true},
-		cutChainRead{query: "advances=none", advances: "none"},
+		apitest.CutChainRead{Query: "priority=none", None: true},
+		apitest.CutChainRead{Query: "priority=0&priority=1&priority=2&priority=3", Levels: []int16{0, 1, 2, 3}},
+		apitest.CutChainRead{Query: "priority=0&priority=1&priority=2&priority=3&priority=none", Levels: []int16{0, 1, 2, 3}, None: true},
+		apitest.CutChainRead{Query: "advances=none", Advances: "none"},
 	)
 	for _, id := range []string{apitest.CutChainA, apitest.CutChainB} {
 		reads = append(reads,
-			cutChainRead{query: "advances=" + id, advances: id},
-			cutChainRead{query: "advances=" + id + "&own=true", advances: id, own: true},
+			apitest.CutChainRead{Query: "advances=" + id, Advances: id},
+			apitest.CutChainRead{Query: "advances=" + id + "&own=true", Advances: id, Own: true},
 		)
 	}
 	routes := []struct {
@@ -214,10 +194,10 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 			for _, reader := range readers {
 				for _, route := range routes {
 					for _, read := range reads {
-						target := route.path + "?" + read.query + phase.query
+						target := route.path + "?" + read.Query + phase.query
 						want := []string{}
 						for _, key := range slices.Sorted(maps.Keys(issues)) {
-							if m := issues[key]; reader.sees(m) && route.keep(m) && read.keeps(issues, stated, key, reader.sees) {
+							if m := issues[key]; reader.sees(m) && route.keep(m) && read.Keeps(issues, stated, key, reader.sees) {
 								want = append(want, key)
 							}
 						}
@@ -225,7 +205,7 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 							t.Fatalf("%s as %s answers no issue by the oracle, so it proves nothing", target, reader.name)
 						}
 						sides := []core.PrioritySideForTest{core.PrioritySideOfStatisticsForTest}
-						if phase.stored && read.advances == "" {
+						if phase.stored && read.Advances == "" {
 							sides = []core.PrioritySideForTest{core.PrioritySideKeepForTest, core.PrioritySideDropForTest}
 						}
 						for _, side := range sides {
@@ -282,11 +262,11 @@ func TestAStoredPriorityReadTestsTheSmallerSideOfTheStoredRows(t *testing.T) {
 	apitest.SeedExec(t, database, "WIDE's padding at level 2", `update issues set priority = 2 where project_key = 'WIDE' and number > 4`)
 	apitest.SeedExec(t, database, "the planner's statistics of issue_resolved", `analyze issue_resolved`)
 
-	reads := []cutChainRead{
-		{query: "priority=0&priority=1&priority=2&priority=3", levels: []int16{0, 1, 2, 3}},
-		{query: "priority=none", none: true},
-		{query: "priority=0", levels: []int16{0}},
-		{query: "priority=0&priority=1&priority=2&priority=3&priority=none", levels: []int16{0, 1, 2, 3}, none: true},
+	reads := []apitest.CutChainRead{
+		{Query: "priority=0&priority=1&priority=2&priority=3", Levels: []int16{0, 1, 2, 3}},
+		{Query: "priority=none", None: true},
+		{Query: "priority=0", Levels: []int16{0}},
+		{Query: "priority=0&priority=1&priority=2&priority=3&priority=none", Levels: []int16{0, 1, 2, 3}, None: true},
 	}
 	decided := map[bool]bool{}
 	wants := make([]bool, len(reads))
@@ -294,16 +274,16 @@ func TestAStoredPriorityReadTestsTheSmallerSideOfTheStoredRows(t *testing.T) {
 		var kept, rows int
 		if err := database.Pool.QueryRow(ctx, `
 			select count(*) filter (where priority = any($1) or ($2 and priority is null)), count(*) from issue_resolved`,
-			read.levels, read.none).Scan(&kept, &rows); err != nil {
-			t.Fatalf("count the rows %s keeps: %v", read.query, err)
+			read.Levels, read.None).Scan(&kept, &rows); err != nil {
+			t.Fatalf("count the rows %s keeps: %v", read.Query, err)
 		}
 		share := float64(kept) / float64(rows)
-		if read.none && len(read.levels) == core.PriorityLevelsForTest {
+		if read.None && len(read.Levels) == core.PriorityLevelsForTest {
 			wants[index] = true
 			continue
 		}
 		if share > 0.4 && share < 0.6 {
-			t.Fatalf("%s keeps %d of %d rows, too near half for its side to be decided", read.query, kept, rows)
+			t.Fatalf("%s keeps %d of %d rows, too near half for its side to be decided", read.Query, kept, rows)
 		}
 		wants[index] = share > 0.5
 		decided[wants[index]] = true
@@ -315,7 +295,7 @@ func TestAStoredPriorityReadTestsTheSmallerSideOfTheStoredRows(t *testing.T) {
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Tracer: trace, Identity: apitest.HeaderIdentity(database)})
 	names := testserver.V2TextNames()
 	for index, read := range reads {
-		readCutChainKeys(t, handler, trace, names, apitest.CutChainWholeReader, "/api/v2/issues?"+read.query, true, wants[index])
+		readCutChainKeys(t, handler, trace, names, apitest.CutChainWholeReader, "/api/v2/issues?"+read.Query, true, wants[index])
 	}
 }
 

@@ -59,6 +59,8 @@ var IssueChildrenStatementForTest = issueChildrenStatement
 
 const IssueCommentCountStatementForTest = issueCommentCountStatement
 
+const IssueContinuationSweepLimitForTest = issueContinuationSweepLimit
+
 const IssueFactAdvanceForTest = issueFactAdvance
 
 const IssueFactAdvanceRevisionForTest = issueFactAdvanceRevision
@@ -371,6 +373,8 @@ var ServerLoadIssueWithProgressForTest = (*server).LoadIssueWithProgress
 
 func ServerPriorityPageOffForTest(v *server) *bool { return &v.PriorityPageOff }
 
+var ServerPrioritySideDropsForTest = (*server).PrioritySideDrops
+
 func ServerPutNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
 	return v.putNewIssueSettings
 }
@@ -427,6 +431,8 @@ var StatusChangeRunNamedCommentForTest = (*statusChangeRun).namedComment
 func StatusChangeRunResumedForTest(v *statusChangeRun) *core.StatusChangeRecovery { return v.resumed }
 
 type StoredVersionAnswerForTest = storedVersionAnswer
+
+var SweepIssueContinuationsForTest = sweepIssueContinuations
 
 const TestEventArtifactRemovedForTest = testEventArtifactRemoved
 

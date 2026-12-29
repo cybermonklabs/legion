@@ -128,8 +128,6 @@ var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
 
 var RequestKeyExpiredForTest = requestKeyExpired
 
-var RequestKeyLoginForTest = requestKeyLogin
-
 type RequestKeyReceivedForTest = requestKeyReceived
 
 var RouteIndexEntriesForTest = routeIndexEntries

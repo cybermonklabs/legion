@@ -113,6 +113,12 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 // row's drive names, and the refresh's claim of the connection and the rotated pair it writes
 // (refreshClaim, refreshedPair), so a refresh that wrote nothing fails the row.
 //
+// A row whose drive names a plain read, each continued issue list, is sent once more with each
+// pair, without continuation=true, after its own pairs, each read-only request in a window that is
+// judged as no row's: it must hold no write a read may not make, the continuation's inserts among
+// them (readMayWrite), its credential check and the statement its plain drive names, and its answer
+// must equal its writer's.
+//
 // The rows are dealt, in the table's order, to two worlds (driveWorlds says why two), each a
 // seeded store, a server and a tracer of its own (newDriveWorld). The worlds run at once, beside
 // each other inside the test's own -parallel slot, and each sends its rows one after another, so
@@ -159,7 +165,7 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 						})
 					}
 					tail := world.Tracer.Window(t, "after the world's last row", apitest.DriveCalibrationWindow, func() {})
-					apitest.RequireReadsWrites(t, "after the world's last row", apitest.NonOracleStatements(tail))
+					apitest.RequireReadsWrites(t, "", "after the world's last row", apitest.NonOracleStatements(tail))
 					writes := make([]string, 0, len(tally.Writes))
 					for _, write := range slices.Sorted(maps.Keys(tally.Writes)) {
 						writes = append(writes, fmt.Sprintf("%s ×%d", write, tally.Writes[write]))

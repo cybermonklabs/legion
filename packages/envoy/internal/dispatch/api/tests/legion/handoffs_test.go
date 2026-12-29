@@ -501,7 +501,7 @@ func TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit(t *testing.T) {
 	repeated.Header.Set("Content-Type", "application/json")
 	repeated.SetPathValue("key", issue.Key)
 	repeated.SetPathValue("phase", "implement")
-	apitest.HoldKeyInFlight(t, database, api.RequestKeyAgentTokenForTest, "held", target, testserver.RequestDigestOf(t, repeated, "/api/v1/issues/{key}/handoffs/{phase}"))
+	apitest.HoldKeyInFlight(t, database, core.RequestKeyAgentTokenForTest, "held", target, testserver.RequestDigestOf(t, repeated, "/api/v1/issues/{key}/handoffs/{phase}"))
 
 	for _, early := range []struct {
 		name     string

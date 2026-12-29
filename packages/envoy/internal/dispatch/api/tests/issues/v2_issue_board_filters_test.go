@@ -58,7 +58,8 @@ func loadBoardIssues(t *testing.T, issues map[string]apitest.StoredIssueMeta, qu
 // issuelistseed.AccessTree with the board's asks and read marks (issuelistseed.WriteBoard), one
 // claiming session the listener lists and one issue a person claims: as PB's member and as the
 // outsider PB is hidden from, every page joined is exactly the oracle's issues of the projects the
-// reader may read, with the oracle's count as total. A row whose parent the reader may not read
+// reader may read, with the oracle's count as total, and the first page with continuation=true keeps
+// the same keys in the same order. A row whose parent the reader may not read
 // reads as a root, so roots=true answers PA's issues under PB's for the outsider and not for the
 // member; the outsider's PB route answers 404 under each filter. The member's marks read every
 // issue it marks, where the outsider's leave half of them unread, so unread=true answers each
@@ -181,6 +182,9 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 						if total != len(want) || !maps.Equal(got, want) {
 							t.Errorf("%s reads %s as %s: %d items (total %d), want the oracle's %d\nextra %v\nmissing %v", login, read.target, read.name,
 								len(got), total, len(want), keysOnlyIn(got, want), keysOnlyIn(want, got))
+						}
+						if paged, continued := v2ItemKeys(items), continuedKeys(t, database, send, read.target+"&continuation=true&limit=50"); !slices.Equal(paged, continued) {
+							t.Errorf("%s reads %s as %s with continuation=true: %d keys, want the %d of the same list paged by offset, in its order", login, read.target, read.name, len(continued), len(paged))
 						}
 						if read.name == "every project" {
 							kept.Lock()
