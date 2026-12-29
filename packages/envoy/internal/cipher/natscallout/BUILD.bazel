@@ -19,11 +19,129 @@ POSTGRES = [
 
 # keep
 CLUSTER = [
+    "TestLoginSizeLongestListSignsIn",
     "TestTheBarrierIsAStream",
     "TestTheHeldOperatorGetsTheFullList",
     "TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort",
     "TestThePrepareOperatorReadsEveryProtectedStream",
     "TestTheReleasedOperatorReadsAndBacksUp",
+]
+
+# keep
+REPLICAS = [
+    "TestARefusalForNoCredentialDoesNotBlockTheNextDelivery",
+    "TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup",
+    "TestAReplicaRedialsAtOnceWhenItsAdmittedConnectionDrops",
+    "TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup",
+    "TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive",
+    "TestAnOverflowRefusalDoesNotBlockTheNextDelivery",
+    "TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires",
+    "TestOneStoppedReplicaDelaysNoConnection",
+    "TestQueuedConnectionsAreReadmittedAfterAHubRestart",
+]
+
+# keep
+DROPS = [
+    "TestABudgetSpentWaitingForASlotNamesTheWait",
+    "TestAClosingReplicaAnswersTheRequestsItHolds",
+    "TestAClosingReplicaCountsWhatNatsDroppedSinceItsLastTick",
+    "TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt",
+    "TestARefusalForAPathIsAnsweredWhileTheLogCannotBeWritten",
+    "TestARefusalForAPathIsLoggedWithItsSessionOnceAMinute",
+    "TestARefusalIsAnsweredWhileTheLogCannotBeWritten",
+    "TestARefusalStuckOnTheLogHoldsNoDecisionSlot",
+    "TestARequestDroppedPastThePendingLimitIsCounted",
+    "TestARequestPastBothBoundsIsDroppedCountedAndLoggedOnceAMinute",
+    "TestARequestPastTheWaitingBoundIsRefusedAtOnce",
+    "TestARequestTheHubHasGivenUpOnIsDroppedWhateverTheBrokersClockReads",
+    "TestASessionIsDueALineOnceAMinute",
+    "TestAStalledLogHoldsOneWriteAndCountsTheRest",
+    "TestAStalledScrapeHoldsNoneOfTheDeployedSlots",
+    "TestAWaitingRequestIsRefusedWhenItsBudgetIsSpent",
+    "TestCloseEndsTheHeartbeatBeforeItReturns",
+    "TestCloseWaitsForTheRequestItWasDeliveringWhenItUnsubscribed",
+    "TestLinesThatTheLogDoesNotTakeAreBounded",
+    "TestLivezIsLiveWithNoService",
+    "TestTheBudgetCountsTheTimeARequestWaitsForASlot",
+    "TestTheDropMetricMovesWhileTheLogIsStalled",
+    "TestTheLivenessHandlerFailsWhileTheCalloutLoopIsStalled",
+    "TestTheMemoryOfRefusedSessionsIsBounded",
+    "TestTheServiceRefusesAVerifierThatUsesTheDecisionBudget",
+]
+
+# keep
+LEVEL_FOLLOW = [
+    "TestLoginLevelFollowAHubWithoutALevel",
+    "TestLoginLevelFollowARaiseAndALowering",
+    "TestLoginLevelFollowNamesEachKind",
+    "TestLoginLevelFollowNamesWhomItAdmitted",
+    "TestLoginLevelFollowShowsTheTag",
+    "TestLoginLevelHubGivesAnOlderServiceNothingBesideTheOthersOnOneServer",
+]
+
+# keep
+LEVEL_MOVES = ["TestLoginLevelHubChangesALevel"]
+
+# keep
+LEVEL_GOLDENS = [
+    "//packages/envoy/infra/core:testdata/authorization-login-level-0.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-1.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-none.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-none-queued.golden",
+]
+
+# keep
+LOGIN = [
+    "TestALargeRequestIsDroppedBesideASignIn",
+    "TestLoginLevelLoopAnswersARequestThatWaitsWhileItReadsTheRefusal",
+    "TestLoginLevelLoopAnswersAtLevelZeroOnAHubWithoutALevel",
+    "TestLoginLevelLoopAnswersWhatALeftQueueHolds",
+    "TestLoginLevelLoopAnswersWhatIsOnItsWayToALeftQueue",
+    "TestLoginLevelLoopAsksARefusingHubOncePerConnection",
+    "TestLoginLevelLoopCallsSilenceNoRefusal",
+    "TestLoginLevelLoopClosesAConnectionThatComesAfterItsShutdown",
+    "TestLoginLevelLoopCountsARefusedKeyBeforeTheLoopReadsIt",
+    "TestLoginLevelLoopDropsTheAnswerOfALostConnection",
+    "TestLoginLevelLoopEndsItsRoundTripWithTheConnection",
+    "TestLoginLevelLoopEveryOrderOfEvents",
+    "TestLoginLevelLoopFindsTheOneLevelTheHubAccepts",
+    "TestLoginLevelLoopFollowsAQueueTakenFromARunningServer",
+    "TestLoginLevelLoopGoesOnWhileTheLogIsStalled",
+    "TestLoginLevelLoopIsReadyOnlyForTheConnectionThatItWaitedOn",
+    "TestLoginLevelLoopKeepsItsQueueOnOneConnection",
+    "TestLoginLevelLoopKeepsTheDropsOfALeftQueue",
+    "TestLoginLevelLoopLeavesAQueueWhileItsConnectionIsLost",
+    "TestLoginLevelLoopNamesTheLevelsUnderItsSettings",
+    "TestLoginLevelLoopReadsAConnectionThatItsCallbacksAndNATSBothCallUp",
+    "TestLoginLevelLoopReadsARefusalAsItArrives",
+    "TestLoginLevelLoopReadsARefusalBeforeTheRoundTripEnds",
+    "TestLoginLevelLoopReadsARefusedKeyDuringTheNextTry",
+    "TestLoginLevelLoopReadsTheHubsRefusals",
+    "TestLoginLevelLoopReportsAConnectionThatCannotBeSetUp",
+    "TestLoginLevelLoopReportsARefusalBeforeItLeavesItsQueues",
+    "TestLoginLevelLoopReportsARefusalOfALostConnection",
+    "TestLoginLevelLoopShowsNoLevelBeforeItsStart",
+    "TestLoginLevelLoopStartsBesideASilentHub",
+    "TestLoginLevelLoopTakesALateConnectForSilence",
+    "TestLoginLevelLoopWaitsForItsConnection",
+    "TestLoginLevelLoopWaitsTenSecondsForTheFirstAnswer",
+    "TestLoginLevelRecordIssued",
+    "TestLoginLevelRecordLabel",
+    "TestLoginLevelRecordOffersALevelWithItsSettings",
+    "TestLoginSizeCountsASessionsNativeGrant",
+    "TestLoginSizeCountsOnlyWhatTheDeploymentAdmits",
+    "TestLoginSizeLeavesTheMoveToolOut",
+    "TestLoginSizeLimitIsFourFifthsOfTheLongestToken",
+    "TestLoginSizeLongestAcceptedListIsTheLongestThatFits",
+    "TestLoginSizeMeasuresADaemonHeldToItsProjects",
+    "TestLoginSizeMeasuresTheLongestAccountName",
+    "TestLoginSizeNamesTheClient",
+    "TestLoginSizeOfEachAnswerIsWhatTheServiceSends",
+    "TestLoginSizeOverTheLongestTokenHasNoNumber",
+    "TestLoginSizeRefusesAKindItDoesNotKnow",
+    "TestLoginSizeReturnsAnotherFailureToSignAsItself",
+    "TestLoginSizeNeedsNoLabelKey",
+    "TestLoginSizeStartsWithAShortListAndNoHub",
 ]
 
 go_library(
@@ -37,10 +155,14 @@ go_library(
         "holdview.go",
         "hubclock.go",
         "labels.go",
+        "level.go",
+        "level_hub.go",
+        "login.go",
         "metrics.go",
         "placement.go",
         "report.go",
         "scope.go",
+        "size.go",
         "stored_path.go",
         "tokens.go",
     ],
@@ -64,6 +186,7 @@ go_library(
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
+        "//packages/envoy/natslevel",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -96,8 +219,13 @@ go_test(
         "issuers_test.go",
         "jsread_test.go",
         "labels_test.go",
+        "level_grants_test.go",
+        "level_hub_test.go",
+        "level_test.go",
         "liveness_test.go",
+        "login_cluster_test.go",
         "login_end_test.go",
+        "login_test.go",
         "move_rows_test.go",
         "open_test.go",
         "operator_held_test.go",
@@ -116,10 +244,13 @@ go_test(
         "redial_test.go",
         "refusal_log_test.go",
         "report_test.go",
+        "request_size_test.go",
         "room_grant_test.go",
         "scrape_test.go",
         "session_move_test.go",
         "session_path_test.go",
+        "size_cluster_test.go",
+        "size_test.go",
         "stepdown_test.go",
         "storm_test.go",
         "stream_owners_test.go",
@@ -127,7 +258,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER),
+        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]),
@@ -135,15 +266,20 @@ go_test(
     race = "on",  # keep
     tags = ["resources:memory:1800"],  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/natslevel",
         "@com_github_nats_io_jwt_v2//:jwt",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ] + select({
         "@rules_go//go/platform:aix": [
-            "//packages/envoy/clock/clocktest",
+            "//packages/envoy/clock",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -167,7 +303,6 @@ go_test(
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
-            "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
@@ -183,12 +318,12 @@ go_test(
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
-            "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:android": [
-            "//packages/envoy/clock/clocktest",
+            "//packages/envoy/clock",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -212,7 +347,6 @@ go_test(
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
-            "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
@@ -228,12 +362,12 @@ go_test(
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
-            "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:darwin": [
-            "//packages/envoy/clock/clocktest",
+            "//packages/envoy/clock",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -257,7 +391,6 @@ go_test(
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
-            "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
@@ -273,12 +406,12 @@ go_test(
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
-            "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:dragonfly": [
-            "//packages/envoy/clock/clocktest",
+            "//packages/envoy/clock",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -302,7 +435,6 @@ go_test(
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
-            "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
@@ -318,12 +450,12 @@ go_test(
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
-            "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:freebsd": [
-            "//packages/envoy/clock/clocktest",
+            "//packages/envoy/clock",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -347,7 +479,6 @@ go_test(
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
-            "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
@@ -363,12 +494,12 @@ go_test(
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
-            "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:illumos": [
-            "//packages/envoy/clock/clocktest",
+            "//packages/envoy/clock",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -392,7 +523,6 @@ go_test(
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
-            "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
@@ -408,12 +538,12 @@ go_test(
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
-            "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:ios": [
-            "//packages/envoy/clock/clocktest",
+            "//packages/envoy/clock",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -437,7 +567,6 @@ go_test(
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
-            "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
@@ -453,12 +582,12 @@ go_test(
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
-            "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:linux": [
-            "//packages/envoy/clock/clocktest",
+            "//packages/envoy/clock",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -482,7 +611,6 @@ go_test(
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
-            "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
@@ -498,12 +626,12 @@ go_test(
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
-            "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:netbsd": [
-            "//packages/envoy/clock/clocktest",
+            "//packages/envoy/clock",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -527,7 +655,6 @@ go_test(
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
-            "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
@@ -543,12 +670,12 @@ go_test(
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
-            "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:openbsd": [
-            "//packages/envoy/clock/clocktest",
+            "//packages/envoy/clock",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -572,7 +699,6 @@ go_test(
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
-            "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
@@ -588,12 +714,12 @@ go_test(
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
-            "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:solaris": [
-            "//packages/envoy/clock/clocktest",
+            "//packages/envoy/clock",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -617,7 +743,6 @@ go_test(
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/logtest",
-            "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
             "//packages/envoy/internal/testwait",
@@ -633,7 +758,6 @@ go_test(
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
-            "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
         ],
@@ -656,6 +780,22 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "natscallout_login_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(LOGIN),
+        "-test.parallel=4",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy:docker/Dockerfile",
+    ],
+    race = "on",
+)
+
+# keep
+go_test_part(
     name = "natscallout_cluster_test",
     size = "small",
     of = "natscallout_test",
@@ -664,6 +804,60 @@ go_test_part(
         anchored(CLUSTER),
         "-test.parallel=%d" % len(CLUSTER),
     ],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_replicas_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(REPLICAS),
+        "-test.parallel=4",
+    ],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_drops_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(DROPS),
+        "-test.parallel=4",
+    ],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_level_follow_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(LEVEL_FOLLOW),
+        "-test.parallel=%d" % len(LEVEL_FOLLOW),
+    ],
+    data = LEVEL_GOLDENS,
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_level_moves_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(LEVEL_MOVES),
+        "-test.parallel=4",
+    ],
+    data = LEVEL_GOLDENS,
     race = "on",
 )
 
