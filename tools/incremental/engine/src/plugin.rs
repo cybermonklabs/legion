@@ -114,7 +114,8 @@ impl Names {
     }
 
     pub(crate) fn ran(&self, ran: Ran<Named>) -> Result<Ran> {
-        let parts = ran.parts.into_iter().map(|part| Ok(Part { files: part.files, asked: self.asked(part.asked)? }));
+        let parts = ran.parts.into_iter();
+        let parts = parts.map(|part| Ok(Part { files: part.files, asked: self.asked(part.asked)?, start: part.start }));
         Ok(Ran {
             unit: ran.unit,
             ended: ran.ended,
@@ -527,6 +528,11 @@ pub fn watched(
     events: &mut VecDeque<Event>,
     mut ran: Ran,
 ) -> Event {
+    // Of a part of the start only those files go out that its program used for nothing else.
+    for part in ran.parts.iter_mut().filter(|part| part.start) {
+        let files: Vec<PathBuf> = part.files.iter().map(|path| root.join(path)).collect();
+        part.files = process.at_start(&ran.unit, &files);
+    }
     // A unit for which no process did anything, such as one that only says which units there are. Its record says that
     // the plug-in vouches. Where a process marked it, what was seen counts, whatever the plug-in says.
     if matches!(ran.observed_by, Some(Observer::PlugIn | Observer::User)) && !process.is_marked(&ran.unit) {
