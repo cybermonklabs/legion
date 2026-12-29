@@ -1372,3 +1372,73 @@ describe("a part of a type the view does not know", () => {
     }
   });
 });
+
+describe("what a tool call carries beside its arguments", () => {
+  const call = (fields: Record<string, unknown>) => ({
+    kind: "message",
+    message: {
+      at: 10,
+      id: "a10",
+      parts: [{ argsText: "{}", toolCallId: "c1", toolName: "bash", type: "tool-call", ...fields }],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 1,
+    v: 1,
+  });
+  const result = (fields: Record<string, unknown>) => ({
+    kind: "tool-result",
+    result: { at: 20, isError: false, output: "", toolCallId: "c1", toolName: "bash", ...fields },
+    seq: 2,
+    v: 1,
+  });
+  const toolOf = (frames: unknown[]) => {
+    const content = toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames))[0]?.content;
+    const part = Array.isArray(content) ? content[0] : undefined;
+    return typeof part === "object" && part !== null && "tool" in part ? part.tool : undefined;
+  };
+
+  test("is read only when the call names a kind, and keeps a view only when it is of that kind", () => {
+    expect(toolOf([call({ view: { command: "ls", kind: "execute" } })])).toBeUndefined();
+    expect(
+      toolOf([call({ kind: "execute", startedAt: 5, view: { kind: "read", path: "notes.md" } })])
+    ).toEqual({ kind: "execute", startedAt: 5, status: "in_progress" });
+    expect(
+      toolOf([
+        call({ kind: "execute", view: { command: "ls", kind: "execute" } }),
+        result({ view: { kind: "edit", diff: { files: [] } } }),
+      ])
+    ).toEqual({ call: { command: "ls", kind: "execute" }, kind: "execute", status: "completed" });
+  });
+
+  test("takes the result's own end status, else failed or completed from its error flag", () => {
+    expect(toolOf([call({ kind: "execute" }), result({ status: "incomplete" })])).toEqual({
+      kind: "execute",
+      status: "incomplete",
+    });
+    expect(toolOf([call({ kind: "execute" }), result({ isError: true })])).toEqual({
+      kind: "execute",
+      status: "failed",
+    });
+    expect(
+      toolOf([call({ kind: "execute", status: "pending" }), result({ status: "running" })])
+    ).toEqual({ kind: "execute", status: "completed" });
+    expect(toolOf([call({ kind: "execute", status: "pending" })])).toEqual({
+      kind: "execute",
+      status: "pending",
+    });
+  });
+
+  test("drops a broken field alone", () => {
+    expect(
+      toolOf([
+        call({ kind: "execute", startedAt: "soon", status: "busy", view: { kind: "execute" } }),
+        result({
+          endedAt: Number.NaN,
+          status: "completed",
+          view: { exitCode: 2, kind: "execute" },
+        }),
+      ])
+    ).toEqual({ kind: "execute", result: { exitCode: 2, kind: "execute" }, status: "completed" });
+  });
+});
