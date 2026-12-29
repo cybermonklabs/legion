@@ -146,7 +146,8 @@ parsed event under `dispatch` as a block, but for a `subscription.removed` or fo
 one plain sentence, and for a `node.changed`, which is plain text with one block per requirement or check the write changed.
 A block is at most four lines: who did what to the node (accepted, edited, rejected, withdrew, restored, moved, or made it a
 proposal again) and its address and parent, its words (with the read that gives them whole when the event cut them), for a
-rejection the read that shows the reason standing under the node, and the command that answers.
+rejection the read that shows the reason standing under the node, and the command that answers: for a rejection, a new
+proposal under the reason.
 An agent's own `node.changed` is quiet and reaches no session.
 The block's `owner` is the issue key, else `PROJECT / slug` from a
 document topic, else the artifact id; an event with none of those, as a direct message, has no

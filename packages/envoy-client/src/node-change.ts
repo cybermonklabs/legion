@@ -29,14 +29,21 @@ function nodeAct(actor: string, node: ChangedNodeFields, whose: string, address:
   return `${actor} ${ACT_VERBS[act] ?? act} ${whose} ${kind} ${address}${under}.`;
 }
 
+function proposeAgain(issue: string, kind: string | undefined, under: string): string {
+  return kind === "check"
+    ? `dispatch check --issue ${issue} --serves ... --under ${under} --text ... --negative-control ...`
+    : `dispatch requirement --issue ${issue} --under ${under} --text ...`;
+}
+
 function nodeAnswer(issue: string, node: ChangedNodeFields, address: string): string {
-  if (node.act === "rejected" || node.act === "withdrawn") {
-    const under = node.under ?? "";
-    return node.kind === "check"
-      ? `Answer: dispatch check --issue ${issue} --under ${under} --serves ... --text ... --negative-control ...`
-      : `Answer: dispatch requirement --issue ${issue} --under ${under} --text ...`;
+  switch (node.act) {
+    case "rejected":
+      return `Answer under the reason: ${proposeAgain(issue, node.kind, "<the reason's address>")}`;
+    case "withdrawn":
+      return `Answer: ${proposeAgain(issue, node.kind, node.under ?? "")}`;
+    default:
+      return `Answer: ${commandLine("dispatch_comment", { issue, body: "...", under: address })}`;
   }
-  return `Answer: ${commandLine("dispatch_comment", { issue, body: "...", under: address })}`;
 }
 
 export function nodeChangeLines(
@@ -51,7 +58,8 @@ export function nodeChangeLines(
   const words = `Words: ${JSON.stringify(node.text ?? "")}${node.text_cut === true ? ` (cut; the whole: ${read})` : ""}`;
   const lines = [`On ${issue}, ${nodeAct(actor, node, yours ? "your" : "the", address)}`, words];
   if (node.act === "rejected") {
-    lines.push(`The reason, if there is one, stands under the node: ${read}`);
+    const tree = commandLine("dispatch_read", { issue, view: "conversation" });
+    lines.push(`The reason, if there is one, stands under the node: ${tree}`);
   }
   lines.push(nodeAnswer(issue, node, address));
   return lines;

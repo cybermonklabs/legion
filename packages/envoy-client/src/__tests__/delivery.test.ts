@@ -1246,12 +1246,22 @@ describe("renderInbound dispatch events", () => {
       );
     });
 
-    test("a person's reject says where the reason stands and how to propose again", () => {
+    test("a person's reject says where the reason stands and to propose again under it", () => {
       expect(read(node({ act: "rejected", state_after: "gone" })).content).toBe(
         [
           `On DSP-1, alice rejected your requirement ${requirement} under ${message}.`,
           `Words: "Writes keep their order."`,
-          `The reason, if there is one, stands under the node: dispatch read --ref ${requirement}`,
+          "The reason, if there is one, stands under the node: dispatch read --issue DSP-1 --view conversation",
+          "Answer under the reason: dispatch requirement --issue DSP-1 --under <the reason's address> --text ...",
+        ].join("\n")
+      );
+    });
+
+    test("a person's withdrawal of her own node answers under its parent", () => {
+      expect(read(node({ act: "withdrawn", state_after: "gone", author: person })).content).toBe(
+        [
+          `On DSP-1, alice withdrew the requirement ${requirement} under ${message}.`,
+          `Words: "Writes keep their order."`,
           `Answer: dispatch requirement --issue DSP-1 --under ${message} --text ...`,
         ].join("\n")
       );
@@ -1273,8 +1283,8 @@ describe("renderInbound dispatch events", () => {
         [
           `On DSP-1, alice rejected your check ${check} under ${requirement}.`,
           `Words: "Writes keep their order."`,
-          `The reason, if there is one, stands under the node: dispatch read --ref ${check}`,
-          `Answer: dispatch check --issue DSP-1 --under ${requirement} --serves ... --text ... --negative-control ...`,
+          "The reason, if there is one, stands under the node: dispatch read --issue DSP-1 --view conversation",
+          "Answer under the reason: dispatch check --issue DSP-1 --serves ... --under <the reason's address> --text ... --negative-control ...",
           "",
           `On DSP-1, alice edited the requirement ${requirement} under ${message}.`,
           `Words: "Writes keep" (cut; the whole: dispatch read --ref ${requirement})`,
