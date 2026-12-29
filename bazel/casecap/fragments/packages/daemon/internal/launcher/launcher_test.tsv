@@ -92,7 +92,6 @@
 ["TestAProcessReapedBetweenTheOpenAndTheReadOfItsStatIsGone"]	300
 ["TestAProcessStandingInARootIsNoHoldOnIt"]	300
 ["TestAProcessThatStartsAfterTheSweepBeganStillProtectsItsEntry"]	300
-["TestAProgramCopiedIntoARolesConfigHomeWhileTheProcessForksRuns"]	300
 ["TestAReadingAByteAboveTheLowMarkIsNoRecoveryAndOneAtItIs"]	300
 ["TestAReadingAByteUnderTheOneBeforeItIsADecrease"]	300
 ["TestAReadingBelowTheHighMarkSweepsNothing"]	300
@@ -248,7 +247,6 @@
 ["TestClaudeKeeperRefusesASessionIDThatIsNoUUID"]	300
 ["TestControllerClassifierMarksNoAgent"]	300
 ["TestControllerDrainPIDOneHelper"]	300
-["TestControllerDrainRunningHeldPIDOneHelper"]	300
 ["TestControllerPodGuardStartsAtItsPresentSettingsInEitherForm"]	300
 ["TestControllerPodMemoryGuardEndsAGrowerBeforeTheSleepingForksOfAParentThatRunItsProgram"]	300
 ["TestControllerPodMemoryGuardEndsAGrowerReadOnceAtTheBandsLastReadingBeforeAnOlderLargerSleeper"]	300
@@ -355,10 +353,8 @@
 ["TestOnlyANameGoGivesABuildTreeIsAnEntryOfTMPDIR"]	300
 ["TestOnlyTheMountsAPathReachesAreCarried"]	300
 ["TestOnlyTheSingleRoleShimIsToldToReapOrphans"]	300
-["TestPGDiskACheckAfterAResetCutAtItsRenameDeletesTheOldClusterAndServesAnEmptyOne"]	300
 ["TestPGDiskACheckThatCannotReadTheDiskLogsAndEnsures"]	300
 ["TestPGDiskAResetCutByItsBoundLeavesNoProcessAndTheNextCheckServesAnEmptyCluster"]	300
-["TestPGDiskAResetCutDuringItsInitdbLeavesNoClusterAndTheNextCheckServesAnEmptyOne"]	300
 ["TestPGDiskAResetMovesNothingAProcessStillHolds"]	300
 ["TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace"]	300
 ["TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace"]	300
@@ -366,10 +362,7 @@
 ["TestPGDiskAResetWhoseListIsCutByItsTimeLimitStillResetsAndSaysTheListFailed"]	300
 ["TestPGDiskAtOrOverTheFloorChangesNothing"]	300
 ["TestPGDiskTheLoopChecksTheDiskAtOnceAndAtEveryTick"]	300
-["TestPGDiskTheResetLineLeavesOutNoDatabaseLargerThanOneItNames"]	300
-["TestPGDiskTheResetLineNamesTheTwentyLargestDatabasesAndCountsTheRest"]	300
 ["TestPGDiskTheResetLineReplacesANewlineInADatabaseName"]	300
-["TestPGDiskUnderTheFloorResetsAServerThatAnswersAndNamesWhatItHeld"]	300
 ["TestPGDiskUnderTheFloorResetsAServerThatDoesNotAnswer"]	300
 ["TestPIDOneLauncherCleansDetachedDescendants"]	300
 ["TestPIDOneLauncherReapsOrphansWhileRoleStaysResident"]	300
@@ -429,7 +422,6 @@
 ["TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTheGrace"]	300
 ["TestTheContainersStopEndsEveryRoleWithinOneStopGrace"]	300
 ["TestTheContainersStopWhileAListingRunsPastTheBudgetEndsTheSweepAndRunInsideTheGrace"]	300
-["TestTheControllerPodsDrainLeavesARunningHeldChildToFinish"]	300
 ["TestTheControllerPodsDrainLeavesTheGuardsChildrenToTheirWaits"]	300
 ["TestTheControllersLauncherInAMicroVMRunsTheGuestWatch"]	300
 ["TestTheControllersLauncherServesTheMetadataEndpoint"]	300
