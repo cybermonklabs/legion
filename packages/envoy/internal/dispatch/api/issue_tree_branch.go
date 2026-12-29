@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -66,7 +67,8 @@ func (c treeCursor) matchesBranch(branch string) bool {
 
 func parseIssueTreeQuery(query issueTreeQuery, who model.Actor, projectScope string) (treeQuery, error) {
 	asked := treeQuery{branch: query.Branch, kind: query.Kind, view: query.View}
-	identity, err := json.Marshal(refs.VisibilityArg(who))
+	credential, _ := graphstore.ActingCredentialBytes(who)
+	identity, err := json.Marshal(credential)
 	if err != nil {
 		return treeQuery{}, err
 	}
@@ -169,6 +171,13 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
+	if err := s.refuseMissingIssueOnPool(r.Context(), key); errors.Is(err, pgx.ErrNoRows) {
+		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "issue not found"))
+		return
+	} else if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if asked.kind == "issue" {
 		s.writeIssueChildBranch(w, r, who, key, query)
 		return

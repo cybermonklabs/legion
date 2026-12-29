@@ -17,6 +17,8 @@ import (
 
 var wholeUUID = regexp.MustCompile(`([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
+const everyProjectsHolder = "holder-of-every-project@example.com"
+
 func TestEveryV1ReadGoesByTheGrantsOfItsSnapshot(t *testing.T) {
 	t.Parallel()
 	loseAProjectBeforeTheSnapshot(t, false, hiddenAncestorsProject)
@@ -174,9 +176,15 @@ func TestIssueListsStartAgainWithTheGrantsOfTheirSnapshot(t *testing.T) {
 			t.Errorf("%s answers %s and a total of %d, want %s alone with the priority 1 it inherits", path, jsonOf(rows), total, child.Key)
 		}
 	}
-	for _, path := range []string{"/api/v1/issues?project=PUB", "/api/v1/issues"} {
+	for _, path := range []string{"/api/v1/issues?project=PUB", "/api/v1/issues", "/api/v1/issues?priority=1"} {
 		rows := decodeBody[[]displaymodel.IssueSummary](t, afterTheLoss(path))
 		requireChild(path, rows, len(rows))
+		paged := path + "&limit=20"
+		if !strings.Contains(path, "?") {
+			paged = path + "?limit=20"
+		}
+		listed := decodeBody[displaymodel.IssueSummaryPage](t, afterTheLoss(paged))
+		requireChild(paged, listed.Issues, listed.Total)
 	}
 	for _, path := range []string{
 		"/api/v2/issues", "/api/v2/issues?project=PUB", "/api/v2/issues?roots=true", "/api/v2/issues?priority=1", "/api/v2/issues?advances=none",

@@ -31,6 +31,8 @@ var (
 
 var notAuthorRefusal = apicode.Refusal{Condition: apicode.NotTheAuthor, Code: apicode.NotAuthor}
 
+var recoveryUnreadableRefusal = apicode.Refusal{Condition: apicode.RecoveryOfALaterBuild, Code: apicode.RecoveryUnreadable}
+
 var (
 	commentInvalidRefusal     = apicode.Refusal{Condition: apicode.CommentInvalid, Code: apicode.InvalidComment}
 	bodyDecisionBlockRefusal  = apicode.Refusal{Condition: apicode.BodyHoldsDecisionBlock, Code: apicode.DecisionBlockInBody}
@@ -229,24 +231,17 @@ func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id str
 
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requireCommentV2(w, r, id) {
+	if _, err := uuid.Parse(id); err != nil {
+		s.writeHandlerError(w, r, commentNotFoundV2(id))
 		return
 	}
-	who, trees := s.requestReader(r), wantsDisplayTrees(r)
-	var read commentRead
-	var blocks *displaymodel.ItemBlocks
-	var err error
-	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
-		read, blocks, err = s.readCommentThreadWithBlocks(r.Context(), who, id, trees)
-	} else {
-		read, err = s.readCommentThread(r.Context(), who, id, trees)
-	}
+	includeBlocks := slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks")
+	read, blocks, err := s.readCommentThread(r.Context(), s.requestReader(r), id, commentThreadOptions{
+		trees: wantsDisplayTrees(r), v2: true, includeBlocks: includeBlocks,
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	if blocks != nil {
-		s.withItemBlockTrees(r, blocks)
 	}
 	WriteJSON(w, http.StatusOK, commentReadV2{shapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
 }
@@ -530,7 +525,7 @@ func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	s.writeComment(w, r, issueOwner(key), v2Body[commentInput](r))
+	s.validateAndWriteComment(w, r, issueOwner(key), v2Body[commentInput](r))
 }
 
 func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
@@ -649,9 +644,7 @@ func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 		s.writeHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false
 	}
-	read, err := scanMessageDelivery(s.deps.Store.Pool.QueryRow(r.Context(), `
-		select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2
-	`, messageID, attempt))
+	read, err := loadMessageDeliveryAttempt(r.Context(), s.deps.Store.Pool, messageID, attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false

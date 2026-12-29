@@ -51,6 +51,7 @@ const (
 	searchMeaningWeight    = 0.4
 	searchOwnKeyLead       = 1.0
 	searchAuthorMax        = 320
+	searchHitRankChars     = 65536
 	searchEmbedTimeout     = 3 * time.Second
 	searchEmbedWaitReserve = 1700 * time.Millisecond
 	searchMeaningFloor     = 0.25
@@ -370,7 +371,7 @@ func searchSnippetLaterals(texts string, seen int) string {
       from unnest(r.covers) with ordinality as covered(block_id, ord)
       cross join lateral (
         select case r.kind
-          when 'document' then (select x.text from document_block_texts x
+          when 'document' then (select x.text from document_block_history x
                                  where x.artifact_id = r.artifact_id and x.block_id = covered.block_id
                                  order by x.version desc limit 1)
           when 'comment' then (select x.text from comment_block_texts x
@@ -384,10 +385,10 @@ func searchSnippetLaterals(texts string, seen int) string {
         end as text
       ) block
      where %[2]s
-     order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
+     order by ts_rank_cd(to_tsvector('english', search_text(left(coalesce(block.text, ''), %[6]d))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
-`, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars)
+`, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars, searchHitRankChars)
 }
 
 func searchPresentPageAndTail(seen int) string {

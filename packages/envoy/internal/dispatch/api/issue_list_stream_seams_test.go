@@ -2,18 +2,25 @@ package api
 
 import (
 	"context"
+	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 func setIssueStreamBlockSize(served *server, blockSize int) bool {
-	served.issueStreamBlockSize, served.issueStreamBlockCap = blockSize, blockSize
-	return true
+	return setIssueStreamBlocks(served, blockSize, blockSize) && setIssueStreamRun(served, blockSize)
 }
 
 func setIssueStreamBlocks(served *server, first, largest int) bool {
 	served.issueStreamBlockSize, served.issueStreamBlockCap = first, largest
+	return true
+}
+
+func setIssueStreamRun(served *server, keys int) bool {
+	served.issueStreamRun = keys
 	return true
 }
 
@@ -27,12 +34,35 @@ func setIssueStreamStatementTimeout(served *server, timeout time.Duration) bool 
 	return true
 }
 
-func setIssueStreamBuffered(served *server, buffered bool) bool {
-	served.issueStreamBuffered = buffered
-	return true
-}
-
 func setIssueStreamBeforeFetch(served *server, hook func(ctx context.Context, fetch int, tx pgx.Tx) error) bool {
 	served.issueStreamBeforeFetch = hook
 	return true
+}
+
+func readIssuesByKey(ctx context.Context, tx pgx.Tx, keys []string, moved bool) ([]displaymodel.IssueSummary, error) {
+	issues := []displaymodel.IssueSummary{}
+	if len(keys) == 0 {
+		return issues, nil
+	}
+	batch := &pgx.Batch{}
+	queueIssuesByKey(batch, keys, moved, &issues)
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, err
+	}
+	return issues, nil
+}
+
+func hideIssueKeys(t *testing.T, ctx context.Context, served *server, issues []displaymodel.IssueSummary) {
+	t.Helper()
+	if !viewerHidesRows(ctx) {
+		return
+	}
+	ctx, read, err := served.openIssueListRead(ctx, func(*pgx.Batch) {})
+	if err != nil {
+		t.Fatalf("open the read that hides the keys of a list's rows: %v", err)
+	}
+	defer read.Rollback(ctx)
+	if err := (issueKeySight{}).hide(ctx, read, issues, true); err != nil {
+		t.Fatalf("hide the keys of a list's rows: %v", err)
+	}
 }
