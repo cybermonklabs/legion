@@ -353,6 +353,70 @@ func TestAFailedRoleFileReadKeepsTheLastGoodCopy(t *testing.T) {
 	}
 }
 
+func TestA404WithAnUnknownMessageIsNoFileEachLaunchReadsAgain(t *testing.T) {
+	t.Parallel()
+	const path = "/repos/acme/widgets/contents/.legion/roles/implementer.md"
+	const before, after = "Rules before the push.\n", "Rules after the push.\n"
+	github := newRoleFileGitHub(t, map[string]string{path + "@" + mainHead: before, path + "@" + movedHead: after})
+	files, logs, waits := recordingRoleFiles(github)
+	widgets := ghrepo.MustParse("acme/widgets")
+	ctx := context.Background()
+	if role, err := files.read(ctx, widgets, "main", claim.RoleImplementer); err != nil || role.Text != before {
+		t.Fatalf("read before the push = %q, %v; want %q", role.Text, err, before)
+	}
+	github.moveBranch("main", movedHead)
+	github.answerFiles(http.StatusNotFound)
+	for range 2 {
+		if role, err := files.read(ctx, widgets, "main", claim.RoleImplementer); err != nil || role.Text != "" {
+			t.Fatalf("ambiguous missing-file response gave %q, %v; want no repository override", role.Text, err)
+		}
+	}
+	warning := roleFileLine{role: claim.RoleImplementer, commit: movedHead}
+	assertRoleFileLines(t, roleLogLines(logs, "WARN"), warning, warning)
+	github.answerFiles(http.StatusOK)
+	if role, err := files.read(ctx, widgets, "main", claim.RoleImplementer); err != nil || role.Text != after {
+		t.Fatalf("read after GitHub recovers = %q, %v; want %q", role.Text, err, after)
+	}
+	var refs []string
+	for _, read := range github.contentsReads() {
+		refs = append(refs, read.ref)
+	}
+	if !slices.Equal(refs, []string{mainHead, movedHead, movedHead, movedHead}) {
+		t.Fatalf("launches read the role file at %q; want one read per launch at the current head", refs)
+	}
+	if len(*waits) != 0 {
+		t.Fatalf("launches waited %v; want no wait for an ambiguous 404", *waits)
+	}
+}
+
+func TestALaunchAsksAgainForAFileGitHubAnswered404ForAtAPushedCommit(t *testing.T) {
+	t.Parallel()
+	const path = "/repos/acme/widgets/contents/.legion/roles/implementer.md"
+	const before, after = "Rules before the push.\n", "Rules after the push.\n"
+	github := newRoleFileGitHub(t, map[string]string{path + "@" + mainHead: before, path + "@" + movedHead: after})
+	files, _, waits := recordingRoleFiles(github)
+	widgets := ghrepo.MustParse("acme/widgets")
+	ctx := context.Background()
+	if role, err := files.read(ctx, widgets, "main", claim.RoleImplementer); err != nil || role.Text != before {
+		t.Fatalf("read before the push = %q, %v; want %q", role.Text, err, before)
+	}
+	github.moveBranch("main", movedHead)
+	github.serveLater(movedHead, 1)
+	if role, err := files.read(ctx, widgets, "main", claim.RoleImplementer); err != nil || role.Text != after {
+		t.Fatalf("read at the first launch after the push = %q, %v; want %q", role.Text, err, after)
+	}
+	var refs []string
+	for _, read := range github.contentsReads() {
+		refs = append(refs, read.ref)
+	}
+	if heads := github.branchReads(); !slices.Equal(heads, []string{"main", "main"}) || !slices.Equal(refs, []string{mainHead, movedHead, movedHead}) {
+		t.Fatalf("launches read branch heads %q and role files at %q; want main once per launch and one file retry at %s", heads, refs, movedHead)
+	}
+	if len(*waits) != 1 || (*waits)[0] < time.Second || (*waits)[0] > 10*time.Second {
+		t.Fatalf("launch waited %v before retrying; want one wait from 1s through 10s", *waits)
+	}
+}
+
 func TestNoSuchCommitForTheFileAtAHeadReadsCommitIsAFailedRead(t *testing.T) {
 	t.Parallel()
 	const path = "/repos/acme/widgets/contents/.legion/roles/tester.md"
