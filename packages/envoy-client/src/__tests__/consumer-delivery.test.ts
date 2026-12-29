@@ -3571,6 +3571,269 @@ describe("gaps", () => {
     expect(freshGaps).toHaveLength(0);
   });
 
+  test("retell after restore: sync rejection retries on next registration", () => {
+    const persisted: ConsumerDeliverySnapshot[] = [];
+    const gaps: ConsumerGapNotice[] = [];
+    const logs: string[] = [];
+    let shouldThrow = true;
+
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: (notice) => {
+          gaps.push(notice);
+          if (shouldThrow) throw new Error("display failed");
+        },
+        log: (msg) => {
+          logs.push(msg);
+        },
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: (snapshot) => {
+        persisted.push(snapshot);
+        return true;
+      },
+      now: () => T0,
+    });
+
+    delivery.restore({
+      resume: { stream_id: STREAM, seq: 150 },
+      gap_floor: 150,
+      gap_pending: true,
+      follows: {},
+    });
+
+    // First attempt: sync rejection.
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: false,
+      consumer_start: 151,
+    });
+
+    expect(gaps).toHaveLength(1);
+    expect(logs).toHaveLength(1);
+    expect(persisted.at(-1)!.gap_pending).toBe(true);
+
+    // Second attempt: now succeeds.
+    shouldThrow = false;
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: false,
+      consumer_start: 151,
+    });
+
+    expect(gaps).toHaveLength(2);
+    expect(persisted.at(-1)!.gap_pending).toBeUndefined();
+  });
+
+  test("retell after restore: async rejection retries on next registration", async () => {
+    const persisted: ConsumerDeliverySnapshot[] = [];
+    const gaps: ConsumerGapNotice[] = [];
+    const logs: string[] = [];
+    const resolvers: Array<Deferred<void>> = [];
+    let asyncGap = true;
+
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: (notice) => {
+          gaps.push(notice);
+          if (asyncGap) {
+            const r = deferred();
+            resolvers.push(r);
+            return r.promise;
+          }
+        },
+        log: (msg) => {
+          logs.push(msg);
+        },
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: (snapshot) => {
+        persisted.push(snapshot);
+        return true;
+      },
+      now: () => T0,
+    });
+
+    delivery.restore({
+      resume: { stream_id: STREAM, seq: 150 },
+      gap_floor: 150,
+      gap_pending: true,
+      follows: {},
+    });
+
+    // First attempt: pending, then rejected.
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: false,
+      consumer_start: 151,
+    });
+
+    expect(gaps).toHaveLength(1);
+    resolvers[0]!.reject(new Error("display failed"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(logs.some((m) => m.includes("async gap display failed"))).toBe(true);
+    expect(persisted.at(-1)!.gap_pending).toBe(true);
+
+    // After async rejection, gapRestored is restored to true for retry.
+    // Second attempt: succeeds synchronously.
+    asyncGap = false;
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: false,
+      consumer_start: 151,
+    });
+
+    expect(gaps).toHaveLength(2);
+    expect(persisted.at(-1)!.gap_pending).toBeUndefined();
+  });
+
+  test("retell after restore: no concurrent display while async is pending", async () => {
+    const gaps: ConsumerGapNotice[] = [];
+    const resolvers: Array<Deferred<void>> = [];
+
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: (notice) => {
+          gaps.push(notice);
+          const r = deferred();
+          resolvers.push(r);
+          return r.promise;
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: () => true,
+      now: () => T0,
+    });
+
+    delivery.restore({
+      resume: { stream_id: STREAM, seq: 150 },
+      gap_floor: 150,
+      gap_pending: true,
+      follows: {},
+    });
+
+    // First attempt: pending.
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: false,
+      consumer_start: 151,
+    });
+
+    expect(gaps).toHaveLength(1);
+
+    // Second registration while first is still pending — no concurrent display.
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: false,
+      consumer_start: 151,
+    });
+
+    expect(gaps).toHaveLength(1);
+  });
+
+  test("keyed gap without durableGap uses floor tracking", () => {
+    const gaps: ConsumerGapNotice[] = [];
+    const persisted: ConsumerDeliverySnapshot[] = [];
+
+    const delivery = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: (notice) => {
+          gaps.push(notice);
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: (snapshot) => {
+        persisted.push(snapshot);
+        return true;
+      },
+      now: () => T0,
+    });
+
+    delivery.restore({ resume: { stream_id: STREAM, seq: 100 }, follows: {} });
+    delivery.registration();
+    delivery.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: true,
+      consumer_start: 151,
+      gap_key: { stream_id: STREAM, sequence: 101 },
+    });
+
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]!.kind).toBe("retention_gap");
+    expect(persisted.at(-1)!.gap_floor).toBe(150);
+    expect(persisted.at(-1)!.gap_pending).toBeUndefined();
+
+    // After gapDisplayed, no retell.
+    delivery.gapDisplayed();
+    const snap = persisted.at(-1)!;
+    expect(snap.gap_pending).toBeUndefined();
+
+    const freshGaps: ConsumerGapNotice[] = [];
+    const fresh = createConsumerDelivery({
+      sessionID: SESSION,
+      host: {
+        deliver: () => undefined,
+        gap: (notice) => {
+          freshGaps.push(notice);
+        },
+        log: () => undefined,
+      },
+      publish: () => undefined,
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: () => true,
+      now: () => T0,
+    });
+
+    fresh.restore(snap);
+    fresh.registration();
+    fresh.answered({
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: true,
+      consumer_start: 151,
+      gap_key: { stream_id: STREAM, sequence: 101 },
+    });
+
+    // No retell because gap was consumed via gapDisplayed.
+    expect(freshGaps).toHaveLength(0);
+  });
+
   test("rising floor after host ack starts a new gap_pending cycle", async () => {
     const resolvers: Array<Deferred<void>> = [];
 

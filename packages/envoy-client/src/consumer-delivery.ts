@@ -823,24 +823,38 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
                 persist();
               }
             },
-            undefined
+            () => {
+              if (gapGeneration === epoch) {
+                gapRestored = true;
+              }
+            }
           );
           if (retell === "accepted") {
             gapPending = false;
+            gapRestored = false;
             persist();
+          } else if (retell === "pending") {
+            gapRestored = false;
           }
-          gapRestored = false;
         }
         gapTold = true;
       } else {
         pendingFloor = undefined;
         if (gapRestored && gapPending) {
-          const retell = tellGap("retention_gap");
+          const retell = tellGap(
+            "retention_gap",
+            undefined,
+            () => {
+              gapRestored = true;
+            }
+          );
           if (retell === "accepted") {
             gapPending = false;
+            gapRestored = false;
+          } else if (retell === "pending") {
+            gapRestored = false;
           }
         }
-        gapRestored = false;
       }
       persist();
     },

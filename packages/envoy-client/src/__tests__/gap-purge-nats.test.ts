@@ -15,7 +15,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type JetStreamManager, jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { connect, type NatsConnection } from "@nats-io/transport-node";
-import { natsServer, useNatsServerDirectory } from "../../test/nats-server";
+import {
+  NATS_START_HOOK_MS,
+  NATS_STOP_HOOK_MS,
+  natsHookDeadline,
+  natsServer,
+  useNatsServerDirectory,
+} from "../../test/nats-server";
 import type { ConsumerDeliverySnapshot, ConsumerGapNotice } from "../consumer-delivery";
 import { createConsumerDelivery, deliverSubject } from "../consumer-delivery";
 
@@ -31,7 +37,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("retention gap after real JetStr
   let jsm: JetStreamManager;
 
   beforeAll(async () => {
-    await server.start(performance.now() + 4_000);
+    await server.start(natsHookDeadline(NATS_START_HOOK_MS));
     nc = await connect({ servers: [server.url], name: "gap-purge-test" });
     jsm = await jetstreamManager(nc);
     await jsm.streams.add({
@@ -44,7 +50,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("retention gap after real JetStr
 
   afterAll(async () => {
     await nc?.drain().catch(() => undefined);
-    await server.stop(performance.now() + 4_000);
+    await server.stop(natsHookDeadline(NATS_STOP_HOOK_MS));
   });
 
   test("purge sets first_seq above resume — gap told, restart retells until gapDisplayed", async () => {
