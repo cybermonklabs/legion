@@ -424,7 +424,7 @@ func TestClosedIssueTakesOnlyCommentMarksUnderWithCommentMarks(t *testing.T) {
 		if anchored, err = service.MarkQuote(ctx, artifactID, comment, "before", nil); err != nil {
 			return err
 		}
-		record := MarkRecord{Kind: "comment", By: ActorRef(actor), CreatedAt: time.Now().UTC().Format(time.RFC3339), Text: "About this."}
+		record := MarkRecord{Kind: "comment", By: MarkAuthorOf(actor), CreatedAt: time.Now().UTC().Format(time.RFC3339), Text: "About this."}
 		if err := service.ProjectMark(ctx, artifactID, comment.ID, record, actor); err != nil {
 			return err
 		}

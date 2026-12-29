@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -105,7 +104,7 @@ func TestAnOpenDocumentNamesNoAgentWhoWroteBesideIt(t *testing.T) {
 }
 
 // TestARecordOfAnEarlierBuildLosesItsAgentAtTheNextWriteOfTheComment starts from a record that names the agent, as an
-// earlier build stored it, because documents hold such records for as long as nobody writes on their comments.
+// earlier build stored it, because a document holds such a record until Dispatch stores the record again.
 func TestARecordOfAnEarlierBuildLosesItsAgentAtTheNextWriteOfTheComment(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -144,9 +143,11 @@ func TestARecordOfAnEarlierBuildLosesItsAgentAtTheNextWriteOfTheComment(t *testi
 		createdID(t, sessionRequest(t, handler, http.MethodPost, comments, map[string]any{
 			"body": "Any " + write.word + " will do.", "reply_to": id, "actor": sessionActor(),
 		}))
-		storeMarkRecord(t, database, deps.Docs, issue.PrimaryArtifactID, id, docs.MarkRecord{
-			Kind: "comment", By: agent, CreatedAt: "2026-12-01T00:00:00Z", Text: "Which " + write.word + "?",
-			Replies: []docs.MarkReply{{By: agent, Text: "Any " + write.word + " will do.", At: "2026-12-01T00:01:00Z"}},
+		writeLiveDocument(t, database, deps.Docs, func(ctx context.Context) error {
+			return deps.Docs.ProjectMark(ctx, issue.PrimaryArtifactID, id, docs.MarkRecord{
+				Kind: "comment", By: agent, CreatedAt: "2026-12-01T00:00:00Z", Text: "Which " + write.word + "?",
+				Replies: []docs.MarkReply{{By: agent, Text: "Any " + write.word + " will do.", At: "2026-12-01T00:01:00Z"}},
+			}, model.Actor{Kind: "user", ID: "alice"})
 		})
 		if named := writers(id); !slices.Equal(named, []string{agent, agent}) {
 			t.Fatalf("before %s, the earlier build's record is by %q, want the agent in both places", write.name, named)
@@ -155,23 +156,5 @@ func TestARecordOfAnEarlierBuildLosesItsAgentAtTheNextWriteOfTheComment(t *testi
 		if named := writers(id); !slices.Equal(named, write.want) {
 			t.Errorf("after %s, the record is by %q, want %q", write.name, named, write.want)
 		}
-	}
-}
-
-func storeMarkRecord(t *testing.T, database *store.Store, documents docs.API, artifactID, markID string, record docs.MarkRecord) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the record's transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := documents.Join(ctx, tx)
-	defer ledger.Discard()
-	if err := documents.ProjectMark(joined, artifactID, markID, record, model.Actor{Kind: "user", ID: "alice"}); err != nil {
-		t.Fatalf("store the record of %s: %v", markID, err)
-	}
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit the record of %s: %v", markID, err)
 	}
 }

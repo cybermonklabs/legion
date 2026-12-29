@@ -101,18 +101,27 @@ func TestMarkAnchorVerifiesBrowserMark(t *testing.T) {
 
 func writeBrowserMark(t testing.TB, database *store.Store, documentService *docs.Service, artifactID string, mark docs.MarkSpec, quote string) {
 	t.Helper()
-	tx, err := database.Pool.Begin(context.Background())
+	writeLiveDocument(t, database, documentService, func(ctx context.Context) error {
+		_, err := documentService.MarkQuote(ctx, artifactID, mark, quote, nil)
+		return err
+	})
+}
+
+func writeLiveDocument(t testing.TB, database *store.Store, documents docs.API, write func(ctx context.Context) error) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin browser mark: %v", err)
+		t.Fatalf("begin the document's write: %v", err)
 	}
-	defer tx.Rollback(context.Background())
-	ctx, ledger := documentService.Join(context.Background(), tx)
+	defer tx.Rollback(ctx)
+	joined, ledger := documents.Join(ctx, tx)
 	defer ledger.Discard()
-	if _, err := documentService.MarkQuote(ctx, artifactID, mark, quote, nil); err != nil {
-		t.Fatalf("write browser mark: %v", err)
+	if err := write(joined); err != nil {
+		t.Fatalf("write to the document: %v", err)
 	}
-	if err := ledger.Commit(context.Background()); err != nil {
-		t.Fatalf("commit browser mark: %v", err)
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit the document's write: %v", err)
 	}
 }
 
