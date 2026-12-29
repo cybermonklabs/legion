@@ -5,10 +5,12 @@ create table nats_cuts (
 	kind text not null,
 	record text not null,
 	cause text not null,
+	session text collate "C",
 	found_at timestamptz,
 	finished_at timestamptz
 );
 create index nats_cuts_open on nats_cuts (number) where finished_at is null;
+create index nats_cuts_open_paths on nats_cuts (session, number) where finished_at is null and session is not null;
 create index nats_cuts_swept on nats_cuts (finished_at) where finished_at is not null and kind in ('token', 'path');
 
 create table nats_cut_looks (

@@ -569,9 +569,6 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 		return Decision{}, refuse(labelServiceNotListed, reason)
 	}
-	if entry.Kind == config.NATSConnectionCut {
-		return decideConnectionCut(ctx, deps, *entry, caller)
-	}
 	ended, unread := serviceEnded(ctx, deps, caller)
 	if ended {
 		return Decision{}, refuse(labelServiceEnded, "service ended: the operator has ended this pod, or the tokens of this account up to this one")
@@ -588,6 +585,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	labels, err := deps.labels(records...)
 	if err != nil {
 		return Decision{}, err
+	}
+	if entry.Kind == config.NATSConnectionCut {
+		return decideConnectionCut(ctx, deps, *entry, caller, labels)
 	}
 	if unread != nil {
 		return Decision{}, refuse(labelLoginDatabase, "whether the operator has ended this pod or this account cannot be read").because(unread)
@@ -616,14 +616,9 @@ func serviceEnded(ctx context.Context, deps Deps, caller identity.Caller) (ended
 
 const connectionCutHeldReason = "connection_cut_held: the login that ends connections is refused while the NATS writer hold is held"
 
-// decideConnectionCut admits the login also while the hold row cannot be read: it can only list and end
-// connections, and an ended session must not stay because a record is damaged. Its connection carries no
-// label of its pod, since a cut of that pod would then end the connection that makes it.
-func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSService, caller identity.Caller) (Decision, error) {
-	labels, err := deps.labels(record{"service", caller.Account.Address})
-	if err != nil {
-		return Decision{}, err
-	}
+// decideConnectionCut admits the login also while the hold row or the ended pods cannot be read: it can
+// only list and end connections, and an ended session must not stay because a record is damaged.
+func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSService, caller identity.Caller, labels []string) (Decision, error) {
 	if phase, err := deps.Hold.phase(ctx); err == nil && phase == natsgrant.OperatorPhaseHeld {
 		return Decision{}, refuse(labelConnectionCutHeld, connectionCutHeldReason)
 	}

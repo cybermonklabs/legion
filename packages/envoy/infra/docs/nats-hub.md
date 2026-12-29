@@ -699,7 +699,8 @@ request shows the `link` of the change that it repeats, never the present one.
 
 **Give a session's path a new link** when the record of its move is lost and a new record is to be
 written. From then on each older request for the session is late, also one whose `transfer` nobody knows
-any more. A signed-in session notices nothing, and its token stays good.
+any more. The session's token stays good. Where the cut is on, a connection that is signed in ends within
+10 seconds, and the session signs in again with the same token. Elsewhere it notices nothing.
 
 1. Read `path` and `link` with `GET /v1/nats/sessions/{session}/path`. A session whose `path` is `none`
    has no link, and each request to move it is refused with `no_path`.
@@ -815,7 +816,7 @@ the login's database (`connection_label_key`), so a label tells an outsider noth
 stack to stack. An operator that signs in before the broker has read that key carries no label.
 
 The `path` label is made from the path's `link`. So after a new link a connection from before carries the
-old label until its login ends, 10 minutes at most. Find the connections of a session after a move by the
+old label until it ends: within 10 seconds where the cut is on, and else with its login, 10 minutes at most. Find the connections of a session after a move by the
 session's name, `session/<session>` as `authorized_user` in the hub's list, and not by that label.
 
 ## The hub's listener
