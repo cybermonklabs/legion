@@ -271,8 +271,6 @@ def _test_service_env(name, tags, services, images, cacheable, env, env_inherit,
         env, env_inherit = given.env, given.env_inherit
     elif not services and external:
         env_inherit = external_job_env_inherit(env_inherit, env)
-    if external and "PATH" not in env and "PATH" not in env_inherit:
-        env_inherit = list(env_inherit) + ["PATH"]
     return env, env_inherit
 
 CONFIGURED_TAGS = ["basebuild", "e2e", "memory", "multiprocess", "natslive", "serverchange", "smoke", "twobuild"]

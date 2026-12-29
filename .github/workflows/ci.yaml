@@ -52,6 +52,7 @@ jobs:
         working-directory: .
         run: |
           df -h /
+          df -i / || true
           # No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.
           # /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.
           sudo rm -rf -- \
@@ -79,8 +80,12 @@ jobs:
             echo '::warning::Could not reserve disk space for CI reports.'
           fi
           df -h /
+          df -i / || true
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env: &checkout-stall
+          GIT_HTTP_LOW_SPEED_LIMIT: '1048576'
+          GIT_HTTP_LOW_SPEED_TIME: '120'
         with:
           ref: ${{ github.event.pull_request.base.sha || github.event.after }}
           # The full worktree needs the head's blobs before it can run CI.
@@ -90,6 +95,7 @@ jobs:
       - name: Check out the pull request merge commit
         if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env: *checkout-stall
         with:
           path: source
           # The full worktree needs the head's blobs before it can run CI.
@@ -290,11 +296,12 @@ jobs:
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
 
       - name: Check test inventory against the comparison base
+        id: inventory
         timeout-minutes: 6
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
-            echo 'Full selection checks the test inventory.'
+            echo 'Main cache checks the test inventory on pushes to main.'
             exit 0
           fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
@@ -342,6 +349,10 @@ jobs:
           )
 
       - name: Select affected targets with bazel-diff
+        id: affected
+        if: >-
+          success() || (!cancelled() && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
@@ -374,12 +385,18 @@ jobs:
           else
             git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
             bazel_bin=${BAZEL:-$(command -v bazel)}
+            fine_grained_repos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph
+            base_module=$(git show "$LEGION_BASE_SHA:MODULE.bazel")
+            head_module=$(git show "$TESTED_SHA:MODULE.bazel")
+            if [[ "$base_module" == *'name = "legion_release_modules"'* && "$head_module" == *'name = "legion_release_modules"'* ]]; then
+              fine_grained_repos+=,@legion_release_modules
+            fi
             bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
               --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
-              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
+              "--fineGrainedHashExternalRepos=$fine_grained_repos" \
               --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
             bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
-              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
+              "--fineGrainedHashExternalRepos=$fine_grained_repos" \
               --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
               --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
             bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
@@ -447,7 +464,9 @@ jobs:
       - wait: free-disk
 
       - name: Report free space before build
-        run: df -h /
+        run: |
+          df -h /
+          df -i / || true
 
       - name: Build and test
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
@@ -465,6 +484,7 @@ jobs:
             bazel() { command "${BAZEL:-bazel}" "$@"; }
           fi
           bazel_flags=(--config=ci --remote_download_minimal
+            --flaky_test_attempts=1
             --package_path=%workspace%
             --nobuild_runfile_links
             --skip_incompatible_explicit_targets
@@ -511,20 +531,17 @@ jobs:
           keep_going=1
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
+            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); fi
             if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
             keep_going=0
-            # The Go workspace guard is a medium test, which the small tests' size filter leaves out.
-            if grep -qxE '(@{0,2}//bazel/go:check_go_work_sum|//\.\.\.)' "$selected"; then
-              phases=(test-build test guard build)
-            fi
           fi
           result=0
           for phase in "${phases[@]}"; do
             status=0
             if [[ $phase == test-build ]]; then
-              ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" --build_tests_only --test_tag_filters=-manual \
+              ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" "--keep_going=$keep_going" --build_tests_only --test_tag_filters=-manual \
                 --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 --build_event_json_file="$BEP_DIR/test-build.json" || status=$?
               # bazel test repeats this build's events, except a failure that does not come back.
@@ -536,12 +553,6 @@ jobs:
                 --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 --build_event_json_file="$BEP_DIR/build.json" \
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
-            elif [[ $phase == guard ]]; then
-              # The deadline inventory reads only a command that starts with bazel.
-              export ci_bazel_phase=guard
-              bazel test "${bazel_flags[@]}" //bazel/go:check_go_work_sum --build_tests_only --test_tag_filters=-manual \
-                --test_timeout=60,300,900,4200 --build_event_json_file="$BEP_DIR/go-work-sum-bep.json" || status=$?
-              unset ci_bazel_phase
             else
               # Tests that start together share this runner's four processors, so fewer jobs than a build.
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
@@ -551,18 +562,21 @@ jobs:
               # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
               # the complete selection above.
               if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} ]]; then status=0; fi
-              # Saved now, because a build that fills the disk leaves a later step no room to write it.
-              recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
-              if [[ ${phases[-1]} == build && -f "$recorder" ]]; then
-                bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}" ||
-                  echo '::warning::The record of the tests could not be saved before the build.'
-              fi
+            fi
+            # Saved now, because a build that fills the disk leaves a later step no room to write it.
+            recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+            if [[ $phase == test && ${phases[-1]} == build && -f "$recorder" ]]; then
+              bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}" ||
+                echo '::warning::The record of the tests could not be saved before the build.'
             fi
             if [[ $result == 0 ]]; then result=$status; fi
             # The tests need what the build made. The build does not need the tests.
             if [[ $phase == build && $status != 0 ]]; then break; fi
             # No command starts after an interruption or the deadline. ci-build-and-test.sh reads the same codes.
             case $status in 8 | 12[4-9] | 1[3-9]? | 2??) break ;; esac
+            if [[ $phase == test-build && $status != 0 ]]; then
+              echo "::error::The first build of the small tests failed (exit $status). CI will try the selected tests in the remaining time." >&2
+            fi
           done
           if [[ $result == 0 && -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             python3 -I - "$selected" "$BEP_DIR/bep.json" <<'PY'
@@ -570,23 +584,91 @@ jobs:
           import sys
           from pathlib import Path
 
-          expected = set(Path(sys.argv[1]).read_text().splitlines())
-          passed = set()
-          last = False
+          def require(ok, reason):
+              if not ok:
+                  sys.exit(f'::error::{reason}')
+
+          def key(identity):
+              return json.dumps(identity, sort_keys=True)
+
+          def test_children(kind, identity, event, children):
+              label = identity['label']
+              if kind == 'targetConfigured':
+                  require(event['configured'].get('testSize') and len(children) == 1 and 'targetCompleted' in children[0],
+                          f'{label}: expected one configured test')
+                  config = children[0]['targetCompleted'].get('configuration', {}).get('id')
+                  require(isinstance(config, str) and config, f'{label}: missing configuration')
+                  announced.add(key({'configuration': {'id': config}}))
+                  return [{'targetCompleted': {'label': label, 'configuration': {'id': config}}}]
+              if kind == 'targetCompleted':
+                  count = sum('testResult' in child for child in children)
+                  require(event['completed'].get('success') is True and count, f'{label}: no successful test build')
+                  shards[label] = count
+                  return [{'testSummary': identity}] + [
+                      {'testResult': dict(identity, run=1, shard=shard, attempt=1)} for shard in range(1, count + 1)]
+              if kind == 'testResult':
+                  status = event['testResult'].get('status')
+                  require(status == 'PASSED', f'{label}: shard {identity["shard"]} reported {status}')
+              else:
+                  summary = event['testSummary']
+                  status = summary.get('overallStatus')
+                  require(status == 'PASSED' and not summary.get('failed'), f'{label}: non-passing summary ({status})')
+                  counts = [summary.get(name) for name in ('runCount', 'attemptCount', 'totalRunCount')]
+                  count = summary.get('shardCount', 0)
+                  require(all(type(value) is int for value in [count, *counts]) and count >= 0
+                          and counts == [1, 1, shards[label]] and (count or 1) == shards[label],
+                          f'{label}: expected one pass per shard, got runs, attempts, total {counts} for {count} shards')
+              return []
+
+          payloads = {'targetConfigured': 'configured', 'targetCompleted': 'completed',
+                      'testResult': 'testResult', 'testSummary': 'testSummary'}
+          labels = Path(sys.argv[1]).read_text().splitlines()
+          pending = {key({'targetConfigured': {'label': label}}) for label in labels}
+          require(pending and len(pending) == len(labels), 'Empty or duplicate package selection.')
+          announced = set()
+          seen = set()
+          shards = {}
+          started = finished = last = False
           with open(sys.argv[2]) as events:
               for line in events:
                   event = json.loads(line)
+                  (kind, identity), = event['id'].items()
+                  require(not last and 'aborted' not in event, 'Aborted or concatenated Bazel test event file.')
                   last = event.get('lastMessage') is True
-                  if 'testSummary' in event:
-                      label = event['id']['testSummary']['label']
-                      status = event['testSummary']['overallStatus']
-                      if status not in ('PASSED', 'FLAKY'):
-                          sys.exit(f'::error::{label} reported {status}')
-                      passed.add(label)
-          if not last:
-              sys.exit('::error::Incomplete Bazel test event file.')
-          if not expected or expected != passed:
-              sys.exit(f'::error::Missing test results: {sorted(expected - passed)}; unexpected: {sorted(passed - expected)}')
+                  if kind == 'started':
+                      require(not started and event['started']['command'] == 'test', 'Expected one Bazel test command.')
+                      started = True
+                  require(started or kind in ('progress', 'fetch'), 'Missing Bazel test start.')
+                  if kind == 'buildFinished':
+                      exit_code = event['finished']['exitCode']
+                      require(not finished and event['finished'].get('overallSuccess') is True
+                              and exit_code.get('name') == 'SUCCESS' and exit_code.get('code', 0) == 0,
+                              'Expected one successful Bazel finish.')
+                      finished = True
+                  current = key(event['id'])
+                  if kind == 'configuration':
+                      require('configuration' in event and current not in seen, 'Invalid or duplicate configuration.')
+                  seen.add(current)
+                  announced.update(map(key, event.get('children', [])))
+                  children = [child for child in event.get('children', [])
+                              if 'targetCompleted' in child or 'testResult' in child or 'testSummary' in child]
+                  if kind not in payloads:
+                      require(not children and not event.keys() & payloads.values(), f'Unexpected test evidence in {kind}')
+                      if not started:
+                          require(isinstance(identity, dict) and isinstance(event.get(kind), dict)
+                                  and event.keys() <= {'id', 'children', 'lastMessage', kind},
+                                  f'Malformed Bazel {kind} event before test start.')
+                      continue
+
+                  require(not finished and current in pending, f'Unexpected or duplicate test event: {current}')
+                  pending.remove(current)
+                  require(event.keys() & payloads.values() == {payloads[kind]}, f'Wrong payload for {current}')
+                  expected = sorted(map(key, test_children(kind, identity, event, children)))
+                  require(sorted(map(key, children)) == expected, f'{identity["label"]}: wrong children of {kind}')
+                  pending.update(expected)
+          require(finished and last, 'Incomplete Bazel test event file.')
+          require(not pending, f'Missing test events: {sorted(pending)}')
+          require(announced <= seen, f'Missing announced events: {sorted(announced - seen)}')
           PY
           fi
           exit "$result"
@@ -598,10 +680,11 @@ jobs:
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
           # Bazel can outlive the step above, and the clean-up below can make it report false failures.
           # So the record of a stopped command counts only the events that are in its file now.
-          for events in test-build bep build; do
+          for events in test-build bep go-work-sum-bep build; do
             stat -c %s "$RUNNER_TEMP/bazel-bep/$events.json" 2> /dev/null > "$RUNNER_TEMP/ci-build-and-test/$events.size" || true
           done
           df -B1 /
+          df -i / || true
 
       - name: Stop isolated test Docker
         if: >-

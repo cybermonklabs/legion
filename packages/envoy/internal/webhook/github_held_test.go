@@ -139,7 +139,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	})
 	t.Run("a held write that a record past its bounds refuses", func(t *testing.T) {
 		logged := captureLog(t)
-		refused := fmt.Errorf("publish: %w: head example-org.example-repo.pr9.%s's record would be 395334 bytes, past its 393216-byte bound", bus.ErrTooLarge, heldSHA)
+		refused := fmt.Errorf("%w: %w: head example-org.example-repo.pr9.%s's record would be 395334 bytes, past its 393216-byte bound", contracts.ErrCIRecordBound, bus.ErrTooLarge, heldSHA)
 		recorder := &mockRecorder{heldRecords: held, heldErr: refused}
 		publisher := &mockPublisher{}
 		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
@@ -287,7 +287,7 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 		wantCopyAttempt bool
 	}{
 		{"written", nil, nil, http.StatusOK, true},
-		{"one record over bounds", bus.ErrTooLarge, nil, http.StatusOK, true},
+		{"one record over bounds", fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge), nil, http.StatusOK, true},
 		{"copy unavailable", nil, fmt.Errorf("copy unavailable"), http.StatusServiceUnavailable, true},
 		{"store unavailable", fmt.Errorf("store unavailable"), nil, http.StatusServiceUnavailable, false},
 	} {
