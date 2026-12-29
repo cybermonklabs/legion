@@ -32,6 +32,9 @@ const (
 	// runBoundsLeaksEnv makes SIGUSR2 mark the goroutines alive at its first signal, and at each
 	// later one report what goleak finds beyond them (runBoundsLeakLine).
 	runBoundsLeaksEnv = "DISPATCH_RUN_BOUNDS_TEST_GOLEAK"
+	// runBoundsHoldEnv, set to 1, starts a goroutine that never ends for each run the server
+	// queues: the negative control of c21's goroutine bound.
+	runBoundsHoldEnv = "DISPATCH_RUN_BOUNDS_TEST_HOLD_GOROUTINE"
 )
 
 func init() {
@@ -40,9 +43,10 @@ func init() {
 	}
 	path, file := os.Getenv(runBoundsDelayPathEnv), os.Getenv(runBoundsDelayFileEnv)
 	keep, _ := strconv.Atoi(os.Getenv(runBoundsKeepEnv))
-	if (path != "" && file != "") || keep > 0 {
+	hold := os.Getenv(runBoundsHoldEnv) == "1"
+	if (path != "" && file != "") || keep > 0 || hold {
 		wrapServedForTest = func(next http.Handler) http.Handler {
-			return runBoundsHooks(next, path, file, keep)
+			return runBoundsHooks(next, path, file, keep, hold)
 		}
 	}
 	if os.Getenv(runBoundsLeaksEnv) == "1" {
@@ -55,7 +59,10 @@ var runBoundsKept struct {
 	runs [][]byte
 }
 
-func runBoundsHooks(next http.Handler, delayPath, delayFile string, keep int) http.Handler {
+// runBoundsHeld is never closed: each goroutine runBoundsHoldEnv starts waits on it for good.
+var runBoundsHeld = make(chan struct{})
+
+func runBoundsHooks(next http.Handler, delayPath, delayFile string, keep int, hold bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if delayPath != "" && r.Method == http.MethodGet && r.URL.Path == delayPath {
 			if raw, err := os.ReadFile(delayFile); err == nil {
@@ -64,13 +71,16 @@ func runBoundsHooks(next http.Handler, delayPath, delayFile string, keep int) ht
 				}
 			}
 		}
-		if keep <= 0 || r.Method != http.MethodPost || r.URL.Path != "/api/v2/going-runs" {
+		if (keep <= 0 && !hold) || r.Method != http.MethodPost || r.URL.Path != "/api/v2/going-runs" {
 			next.ServeHTTP(w, r)
 			return
 		}
 		status := &statusWriter{ResponseWriter: w}
 		next.ServeHTTP(status, r)
-		if status.status == http.StatusCreated {
+		if status.status == http.StatusCreated && hold {
+			go func() { <-runBoundsHeld }()
+		}
+		if status.status == http.StatusCreated && keep > 0 {
 			kept := make([]byte, keep)
 			for i := range kept {
 				kept[i] = byte(i)

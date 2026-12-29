@@ -27,7 +27,12 @@ const (
 
 // soakControlEnv, set to a number of bytes, runs c21's negative control: the server keeps that
 // many bytes for each run it queues (runBoundsKeepEnv), and the heap assertion is to fail.
-const soakControlEnv = "RUN_BOUNDS_TEST_KEEP_PER_RUN"
+// soakHoldEnv, set to 1, runs the control of its goroutine bound: the server starts a goroutine
+// that never ends for each run it queues (runBoundsHoldEnv), and goleak is to find them.
+const (
+	soakControlEnv = "RUN_BOUNDS_TEST_KEEP_PER_RUN"
+	soakHoldEnv    = "RUN_BOUNDS_TEST_HOLD_GOROUTINE"
+)
 
 // TestBackgroundRunsHoldNoMemory: finished runs and waiting plans stay within the heap and
 // goroutine bounds (check c21, in its form of version 85). The server's planner plans 1,000 Deep
@@ -45,6 +50,10 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 		}
 		env = append(env, runBoundsKeepEnv+"="+keep)
 		t.Logf("c21 negative control: the server keeps %s bytes for each run it queues", keep)
+	}
+	if os.Getenv(soakHoldEnv) == "1" {
+		env = append(env, runBoundsHoldEnv+"=1")
+		t.Log("c21 negative control: the server starts a goroutine that never ends for each run it queues")
 	}
 	s := startRunServer(t, runSeed{issues: 300, targets: 8, spec: 8 << 10, comments: 60, roster: 15}, env...)
 	ctx := testwait.Context(t)
@@ -87,5 +96,8 @@ func TestBackgroundRunsHoldNoMemory(t *testing.T) { //nolint:paralleltest // it 
 	}
 	if leaked != "none" {
 		t.Errorf("goleak found goroutines the server did not run before the soak (%d then, %d now): %.4000s", startGoroutines, endGoroutines, leaked)
+	}
+	if endGoroutines > startGoroutines {
+		t.Errorf("the server runs %d goroutines after the soak, want at most the %d it ran before it", endGoroutines, startGoroutines)
 	}
 }
