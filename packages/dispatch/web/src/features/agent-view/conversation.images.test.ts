@@ -1,0 +1,180 @@
+import { describe, expect, test } from "bun:test";
+import type { AgentStreamFrame } from "@legion/contracts";
+import type { AgentStreamImage } from "@legion/contracts/agent-stream";
+
+import {
+  AGENT_IMAGES_PART,
+  applyFrames,
+  EMPTY_CONVERSATION,
+  mergeHistory,
+  mergeReplay,
+  type ToolThreadPart,
+  toThreadMessages,
+} from "./conversation";
+
+const A = "dispatch://agent/s1/artifact/a-png@v1";
+const B = "dispatch://agent/s1/artifact/b-png@v2";
+const TWO_PICTURES = `Look at ![a.png](${A}) and ![b.png](${B})`;
+
+function picture(cursor: string): AgentStreamImage {
+  return { bytes: 68, cursor, mimeType: "image/png" };
+}
+
+function userTurn(
+  texts: readonly string[],
+  images?: readonly AgentStreamImage[],
+  imagesOmitted?: number
+): Extract<AgentStreamFrame, { kind: "message" }> {
+  return {
+    kind: "message",
+    message: {
+      at: 10,
+      id: "u10",
+      ...(images === undefined ? {} : { images }),
+      ...(imagesOmitted === undefined ? {} : { imagesOmitted }),
+      parts: texts.map((text) => ({ text, type: "text" as const })),
+      role: "user",
+      streaming: false,
+    },
+    seq: 2,
+    v: 1,
+  };
+}
+
+const toolCall: AgentStreamFrame = {
+  kind: "message",
+  message: {
+    at: 20,
+    id: "a20",
+    parts: [
+      { argsText: '{"path":"shot.png"}', toolCallId: "call-1", toolName: "read", type: "tool-call" },
+    ],
+    role: "assistant",
+    streaming: false,
+  },
+  seq: 3,
+  v: 1,
+};
+
+function toolResult(
+  output: string,
+  images: readonly AgentStreamImage[]
+): Extract<AgentStreamFrame, { kind: "tool-result" }> {
+  return {
+    kind: "tool-result",
+    result: { at: 21, images, isError: false, output, toolCallId: "call-1", toolName: "read" },
+    seq: 4,
+    v: 1,
+  };
+}
+
+function contentOf(frames: readonly AgentStreamFrame[], id: string) {
+  const message = toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames)).find(
+    (candidate) => candidate.id === id
+  );
+  if (message === undefined || typeof message.content === "string") {
+    throw new Error(`Expected message ${id} with parts`);
+  }
+  return message.content;
+}
+
+const text = (value: string) => ({ text: value, type: "text" as const });
+const picturePart = (images: readonly AgentStreamImage[], omitted?: number) => ({
+  data: { images, ...(omitted === undefined ? {} : { omitted }) },
+  name: AGENT_IMAGES_PART,
+  type: "data" as const,
+});
+
+describe("pictures a person sent through Dispatch", () => {
+  test("a person turn whose every picture Dispatch delivered draws them from its text alone", () => {
+    expect(
+      contentOf(
+        [userTurn([TWO_PICTURES, "[image]", "[image]"], [picture("p1"), picture("p2")])],
+        "u10"
+      )
+    ).toEqual([text(TWO_PICTURES)]);
+  });
+
+  test("a turn that names one picture twice, delivered once, draws it from its text alone", () => {
+    const twice = `![a.png](${A}) and again ![a.png](${A})`;
+    expect(contentOf([userTurn([twice, "[image]"], [picture("p1")])], "u10")).toEqual([
+      text(twice),
+    ]);
+  });
+
+  test("a card whose pictures Dispatch delivered draws them from its text alone", () => {
+    const card = `${TWO_PICTURES}\n\nPictures:\n- image 1: ${A} (a.png, image/png, 68 bytes)\n- image 2: ${B} (b.png, image/png, 68 bytes)`;
+    expect(
+      contentOf([userTurn([card, "[image]", "[image]"], [picture("p1"), picture("p2")])], "u10")
+    ).toEqual([text(card)]);
+  });
+
+  test("a turn whose delivered pictures are partly not shown says nothing of them", () => {
+    expect(
+      contentOf([userTurn([TWO_PICTURES, "[image]", "[image]"], [picture("p1")], 1)], "u10")
+    ).toEqual([text(TWO_PICTURES)]);
+  });
+
+  test("a turn that delivered fewer pictures than its text names still draws each listed one", () => {
+    expect(contentOf([userTurn([TWO_PICTURES, "[image]"], [picture("p1")])], "u10")).toEqual([
+      text(TWO_PICTURES),
+      picturePart([picture("p1")]),
+    ]);
+  });
+
+  test("a pasted picture with no Dispatch address is drawn", () => {
+    expect(
+      contentOf([userTurn(["Here is the screen.", "[image]"], [picture("p1")])], "u10")
+    ).toEqual([text("Here is the screen."), picturePart([picture("p1")])]);
+  });
+});
+
+describe("the [image] texts that give way to pictures", () => {
+  test("a message keeps an earlier [image] text and drops its last ones", () => {
+    expect(
+      contentOf([userTurn(["[image]", "Here is the screen.", "[image]"], [picture("p1")])], "u10")
+    ).toEqual([text("[image]"), text("Here is the screen."), picturePart([picture("p1")])]);
+  });
+
+  test("a tool result keeps an earlier [image] line and drops its last ones", () => {
+    const [call] = contentOf(
+      [toolCall, toolResult("[image]\nRead image file [image/png]\n[image]", [picture("t1")])],
+      "a20"
+    ) as ToolThreadPart[];
+    expect(call?.result).toBe("[image]\nRead image file [image/png]");
+    expect(call?.images).toEqual({ images: [picture("t1")] });
+  });
+});
+
+describe("a known row read again", () => {
+  const known = applyFrames(EMPTY_CONVERSATION, [
+    userTurn(["Here is the screen.", "[image]"], [picture("old")]),
+    toolCall,
+    toolResult("Read image file [image/png]\n[image]", [picture("old-t")]),
+  ]);
+  const again = [
+    userTurn(["Here is the screen.", "[image]"], [picture("new")]),
+    toolCall,
+    toolResult("Read image file [image/png]\n[image]", [picture("new-t")]),
+  ];
+
+  test("an earlier page gives a known message and tool result their new picture cursors", () => {
+    const merged = mergeHistory(known, again);
+    expect(merged.messages.find(({ id }) => id === "u10")?.images).toEqual([picture("new")]);
+    expect(merged.results["call-1"]?.images).toEqual([picture("new-t")]);
+  });
+
+  test("a replay at the same seq gives a known message and tool result their new picture cursors", () => {
+    const merged = mergeReplay(known, again);
+    expect(merged.messages.find(({ id }) => id === "u10")?.images).toEqual([picture("new")]);
+    expect(merged.results["call-1"]?.images).toEqual([picture("new-t")]);
+  });
+
+  test("a copy that lists no pictures, or the same ones, changes nothing", () => {
+    expect(mergeHistory(known, [userTurn(["Here is the screen.", "[image]"])])).toBe(known);
+    expect(mergeHistory(known, [userTurn(["Here is the screen.", "[image]"], [picture("old")])])).toBe(
+      known
+    );
+    expect(mergeReplay(known, [userTurn(["Here is the screen.", "[image]"])])).toBe(known);
+  });
+});
