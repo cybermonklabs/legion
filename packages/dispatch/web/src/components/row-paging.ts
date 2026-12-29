@@ -262,6 +262,7 @@ export function queryContinuation<Page, Param, Key extends QueryKey>(
       // The hook's observer can still point at the previous key during a child effect.
       const observer = new InfiniteQueryObserver(queryClient, options);
       const query = observer.getCurrentQuery();
+      const startedWith = query.state.data;
       let replaced = false;
       const unsubscribe = cache.subscribe((event) => {
         if (
@@ -269,18 +270,19 @@ export function queryContinuation<Page, Param, Key extends QueryKey>(
           event.type !== "updated" ||
           event.action.type !== "success" ||
           !event.action.manual ||
+          event.action.data === startedWith ||
           replaced
         ) {
           return;
         }
-        const next = event.action.data as InfiniteData<Page, Param>;
-        if (next.pages.length >= live.loaded && identity(next.pages[0]) === of) return;
         replaced = true;
         // TanStack reverts cancellation to the state saved by the manual write.
         void query.cancel({ revert: true });
       });
       try {
-        const result = await observer.fetchNextPage({ cancelRefetch: false });
+        const pending = observer.fetchNextPage({ cancelRefetch: false });
+        if (replaced) void query.cancel({ revert: true });
+        const result = await pending;
         if (replaced) return "skipped";
         if (result.isFetchNextPageError) return "failed";
         const held = query.state.data;

@@ -550,3 +550,55 @@ test("keys that share a TanStack cache entry use one paging identity", () => {
     client.clear();
   }
 });
+
+test("a live prepend stays in the cache while a pressed older page is retried", async () => {
+  type Page = { rows: string[]; next?: string };
+  const pending = Promise.withResolvers<Page>();
+  const requested: string[] = [];
+  const query = infiniteQueryOptions({
+    getNextPageParam: (page: Page) => page.next,
+    initialPageParam: "0",
+    queryFn: ({ pageParam }): Promise<Page> => {
+      requested.push(pageParam);
+      return requested.length === 1 ? pending.promise : Promise.resolve({ rows: ["older"] });
+    },
+    queryKey: ["rows", "live updates"] as const,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const client = new QueryClient();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  client.setQueryData(query.queryKey, {
+    pageParams: ["0"],
+    pages: [{ next: "50", rows: ["existing"] }],
+  });
+  const view = renderHook(
+    () => {
+      const result = useInfiniteQuery(query);
+      const after = queryContinuation(client, query, String, result, ONE_POPULATION);
+      return useRowWindow({ after, estimate: () => ROW_PX, keys: ["existing"] });
+    },
+    { wrapper }
+  );
+  try {
+    await act(async () => {
+      view.result.current.paging.press();
+      expect(requested).toEqual(["50"]);
+      client.setQueryData(query.queryKey, {
+        pageParams: ["0"],
+        pages: [{ next: "50", rows: ["live", "existing"] }],
+      });
+      pending.resolve({ rows: ["obsolete"] });
+      await afterFrameAndTasks();
+    });
+    await act(afterFrameAndTasks);
+    expect(requested).toEqual(["50", "50"]);
+    const cached = client.getQueryData(query.queryKey);
+    expect(cached?.pages.flatMap((page) => page.rows) ?? []).toEqual(["live", "existing", "older"]);
+    expect(cached?.pageParams ?? []).toEqual(["0", "50"]);
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
