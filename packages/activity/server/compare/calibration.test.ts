@@ -42,20 +42,42 @@ test("a failed held-out fold cannot hide in the pooled rate or contribute to its
   expect(cell?.multiplier).toBeNull();
 });
 
+test("each training multiplier excludes every pair of the held-out experiment", () => {
+  const [cell] = calibration.fitCalibration([
+    ...sample("a", [7, 8, 9]),
+    ...sample("b", Array(20).fill(2)),
+  ]);
+  expect(cell?.folds.find((fold) => fold.experiment === "a")?.multiplier).toBe(2);
+  expect(cell?.folds.find((fold) => fold.experiment === "a")?.false_alarm).toEqual({
+    events: 3,
+    total: 3,
+  });
+});
+
 test("an unmeasured fold or fewer than half the doubled shares blocks a verdict", () => {
   const records = [...sample("a", Array(20).fill(2), 2), ...sample("b", Array(20).fill(2), 2)];
   const [weak] = calibration.fitCalibration(records);
   expect(weak?.detection).toEqual({ events: 0, total: 40 });
   expect(weak?.multiplier).toBeNull();
-  const [missing] = calibration.fitCalibration([...records, ...sample("c", [null], null)]);
+  const [missing] = calibration.fitCalibration([
+    ...sample("a", Array(20).fill(2)),
+    ...sample("b", Array(20).fill(2)),
+    ...sample("c", [null], null),
+  ]);
   expect(missing?.folds.find((fold) => fold.experiment === "c")?.false_alarm).toBeNull();
   expect(missing?.multiplier).toBeNull();
 });
 
 test("within-window splits do not enter the observed-period fit", () => {
   expect(() =>
-    calibration.fitCalibration([{ ...score("a", 2, 4), compared: [0, 14_400_000] }])
+    calibration.fitCalibration([
+      { ...score("a", 2, 4), form: "two_selections", compared: [0, 14_400_000] },
+    ])
   ).toThrow(/nonoverlapping/);
+});
+
+test("an empty scan cannot produce a passing calibration", () => {
+  expect(() => calibration.fitCalibration([])).toThrow(/No observed period pairs/);
 });
 
 test("two distinct issues in each arm give the issue-clustered threshold", () => {

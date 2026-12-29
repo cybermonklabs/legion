@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { type ComparisonRequest, type Design, design, type MeasureResult } from "./method";
+import {
+  type ComparisonRequest,
+  type Design,
+  type MeasureResult,
+  design as shippedDesign,
+} from "./method";
 import {
   type ComparisonAnswer,
   type ItemNumbers,
@@ -7,7 +12,7 @@ import {
   type ItemSource,
   type ItemSources,
   type ReadItem,
-  readComparison,
+  readComparison as readWithDesign,
   type ToolTime,
   type WindowAnswer,
 } from "./read";
@@ -20,13 +25,19 @@ import {
 // null parts with their reasons, and its own sources;
 // a part's share and a tool class's share (its `work_ms`) divide by `total.open_ms`; a role's share
 // divides its `parts.work` by `total.parts.work`; a source not read through a window's end makes
-// the measures it feeds not verifiable, with its reason; the proof minimum blocks only the proof
-// rates, and each time-split measure needs its own hours minimum, which
-// `method.smallest_open_hours` shows.
+// the measures it feeds unknown, with its reason. The whole-window values and the spread over
+// four periods are displayed separately from the evidence used for a verdict.
 
 const hour = 3_600_000;
 const t0 = Date.parse("2026-12-27T00:00:00Z");
 const iso = (ms: number) => new Date(ms).toISOString();
+const design: Design = { ...shippedDesign, calibration: [] };
+const proofDetection = "Detection has not been measured for proof rates.";
+const noCalibration =
+  "False alarms and detection have not been measured for this measure, form and period length.";
+
+const readComparison = (readItem: ReadItem, request: ComparisonRequest, d = design) =>
+  readWithDesign(readItem, request, d);
 
 /**
  * A source as the item route sends it (API design, `sources`): read at `at` (null: never read), with the
@@ -199,12 +210,7 @@ const apiParts = [
   "cause_unknown",
 ];
 
-// The shipped design gives an hours minimum only to the share of waiting with two selections
-// (4,096 h, which a selection here holds only where a test gives it that much agent time), so a
-// test that expects a time-split verdict, or the reason of an unknown input to one, passes `met`
-// (except the tests of the shipped design itself): a minimum of 40 h for each time-split measure of
-// the item answer, the share of each of the 20 parts, of each tool class and of each role, which
-// each 4-hour selection's 40 h of agent time open meets exactly.
+// `met` sets a 40-hour minimum for each time share, which the usual four-hour fixture meets.
 const timeSplit = [
   ...apiParts.map((part) => `part_share:${part}`),
   "tool_share:bash",
@@ -223,6 +229,80 @@ const noMinimum: Record<string, number | null> = Object.fromEntries(
 );
 
 describe("readComparison", () => {
+  test("judges the paired issue shares and displays their held-out rates separately from the aggregate spread", async () => {
+    const calibrated: Design = {
+      ...design,
+      calibration: [
+        {
+          measure: "part_share:work",
+          form: "before_after",
+          hours: 4,
+          multiplier: 1.5,
+          false_alarm: { events: 1, total: 20 },
+          detection: { events: 15, total: 25 },
+          reason: null,
+        },
+        {
+          measure: "part_share:waiting",
+          form: "before_after",
+          hours: 4,
+          multiplier: 1.5,
+          false_alarm: { events: 1, total: 40 },
+          detection: { events: 12, total: 24 },
+          reason: null,
+        },
+      ],
+    };
+
+    const answer = await readComparison(
+      async (_ref, from, to) => {
+        if (to - from !== 4 * hour) return item(from, to);
+        const baseline = from === t0;
+        const contributions = (numerators: number[]) =>
+          numerators.map((numerator) => ({ numerator, denominator: 16 }));
+        return item(from, to, {
+          issues: {
+            "part_share:work": contributions(baseline ? [12, 14] : [0, 2]),
+            "part_share:waiting": contributions(baseline ? [0, 2] : [4, 6]),
+          },
+        });
+      },
+      beforeAfter,
+      calibrated
+    );
+
+    const standardError = Math.SQRT2 / 16;
+    const threshold = 1.5 * 4.302652729696 * standardError;
+    expect(find(answer, "part_share:work")).toMatchObject({
+      baseline: 0.8,
+      compared: 0.8,
+      difference: 0,
+      spread: expect.closeTo(0.04, 12),
+      issue_difference: -0.75,
+      issue_threshold: expect.closeTo(threshold, 12),
+      false_alarm_rate: 0.05,
+      false_alarm_rate_reason: null,
+      detection_rate: 0.6,
+      detection_rate_reason: null,
+      verdict: "real",
+      reason: null,
+    });
+    expect(find(answer, "part_share:waiting")).toMatchObject({
+      baseline: 0.2,
+      compared: 0.2,
+      difference: 0,
+      spread: expect.closeTo(0.04, 12),
+      issue_difference: 0.25,
+      issue_threshold: expect.closeTo(threshold, 12),
+      false_alarm_rate: 0.025,
+      false_alarm_rate_reason: null,
+      detection_rate: 0.5,
+      detection_rate_reason: null,
+      verdict: "too_small_to_tell",
+      reason: null,
+    });
+  });
+
   /**
    * The item route for two experiments whose answers differ: `exp-alpha-01` delivers 10 proofs in
    * each hour, every other experiment the proofs of `item`. Each read is logged in `calls`.
@@ -469,17 +549,21 @@ describe("readComparison", () => {
     const shares = answer.measures.filter((m) => !m.measure.startsWith("proofs_"));
     expect(shares).toHaveLength(24);
     for (const m of shares) {
-      // The reason names the measure and the form, and says in the framework's words (case 3)
-      // that the measure has no smallest agent time open.
       expect(m.verdict).toBe("not_verifiable");
-      expect(words(m.reason)).toContain(m.measure);
-      expect(m.reason).toContain("before and after");
-      expect(m.reason).toContain("no smallest agent time open");
+      expect(m.reason).toBe(
+        m.measure === "part_share:build_wait" ? "No build wait facts yet." : noCalibration
+      );
     }
-    // 20 / 32 h = 0.625 and 20 / $400 = 0.05 in both selections: the proof rates keep their
-    // verdicts.
-    expect(find(answer, "proofs_per_agent_hour").verdict).toBe("too_small_to_tell");
-    expect(find(answer, "proofs_per_dollar").verdict).toBe("too_small_to_tell");
+    expect(find(answer, "proofs_per_agent_hour")).toMatchObject({
+      baseline: 0.625,
+      verdict: "not_verifiable",
+      reason: proofDetection,
+    });
+    expect(find(answer, "proofs_per_dollar")).toMatchObject({
+      baseline: 0.05,
+      verdict: "not_verifiable",
+      reason: proofDetection,
+    });
   });
 
   for (const [form, changeAt] of [
@@ -597,7 +681,7 @@ describe("readComparison", () => {
         spread: 0,
         verdict: "not_verifiable",
       });
-      expect(rate.reason).toContain("The spread is 0");
+      expect(rate.reason).toBe(proofDetection);
     });
 
     for (const [first, second] of [
@@ -657,7 +741,8 @@ describe("readComparison", () => {
         compared: -20,
         compared_reason: null,
         spread: 2,
-        verdict: "too_small_to_tell",
+        verdict: "not_verifiable",
+        reason: proofDetection,
       });
     }
   });
@@ -789,11 +874,7 @@ describe("readComparison", () => {
     }
   });
 
-  test("a measure with no hours minimum gives that reason before an unknown agent time, which stays its value's reason", async () => {
-    // Case 3 for a time-split measure (framework and API design, "The comparison"): the measure
-    // has no smallest agent time open for the form, then a selection's agent time open is
-    // unknown. The shipped design has no minimum before and after; the item route gives
-    // the baseline's agent time as null, with its reason.
+  test("without an hours minimum, an unknown whole-window agent time gives its own reason", async () => {
     const unknown = "OPEN-UNKNOWN";
     const answer = await readComparison((_ref, from, to) => {
       const one = item(from, to);
@@ -806,8 +887,7 @@ describe("readComparison", () => {
     for (const name of ["part_share:work", "tool_share:bash"]) {
       const m = find(answer, name);
       expect(m.verdict).toBe("not_verifiable");
-      expect(m.reason).toContain("no smallest agent time open");
-      expect(m.reason).not.toContain(unknown);
+      expect(m.reason).toBe(unknown);
       expect(m.baseline).toBeNull();
       expect(m.baseline_reason).toContain(unknown);
     }
@@ -833,9 +913,9 @@ describe("readComparison", () => {
       "tool_share:bash": 40,
     });
     // 40 h open in each selection meets 30 h and 40 h. Work: 32 h of 40 h = 0.8 in both, periods
-    // 0.78 to 0.82; bash: 8 h of 40 h = 0.2 in both, periods 0.19 to 0.21: too small to tell.
-    expect(find(before, "part_share:work").verdict).toBe("too_small_to_tell");
-    expect(find(before, "tool_share:bash").verdict).toBe("too_small_to_tell");
+    // 0.78 to 0.82; bash: 8 h of 40 h = 0.2 in both, periods 0.19 to 0.21.
+    expect(find(before, "part_share:work")).toMatchObject({ baseline: 0.8, reason: noCalibration });
+    expect(find(before, "tool_share:bash")).toMatchObject({ baseline: 0.2, reason: noCalibration });
     const two = await readComparison(
       (_ref, from, to) => Promise.resolve(item(from, to)),
       { ...beforeAfter, changeAt: null },
@@ -855,7 +935,7 @@ describe("readComparison", () => {
   test("the shipped design: with two selections, smallest_open_hours gives 4096 for the share of waiting, and 1 ms under it is not verifiable", async () => {
     // Each 4-hour whole window holds `open` of agent time open; each 1-hour period keeps 10 h.
     // Waiting is 8 h in each whole (2.2, 2, 2 and 1.8 h by hour), so both shares are 8 / 4,096
-    // and the difference is 0, inside the periods' range 0.22 - 0.18: too small to tell.
+    // and the difference is 0. The period shares range from 0.18 to 0.22.
     const withOpen = (baselineOpen: number) => (_ref: string, from: number, to: number) => {
       const answer = item(from, to);
       if (to - from !== 4 * hour) return Promise.resolve(answer);
@@ -866,7 +946,12 @@ describe("readComparison", () => {
     const at = await readComparison(withOpen(4096 * hour), two);
     expect(at.method.smallest_open_hours["part_share:waiting"]).toBe(4096);
     expect(at.method.smallest_open_hours["part_share:work"]).toBeNull();
-    expect(find(at, "part_share:waiting").verdict).toBe("too_small_to_tell");
+    expect(find(at, "part_share:waiting")).toMatchObject({
+      baseline: 8 / 4096,
+      compared: 8 / 4096,
+      difference: 0,
+      reason: noCalibration,
+    });
     const under = find(await readComparison(withOpen(4096 * hour - 1), two), "part_share:waiting");
     expect(under.verdict).toBe("not_verifiable");
     expect(words(under.reason)).toEqual(
@@ -941,11 +1026,11 @@ describe("readComparison", () => {
       expect(alone.reason).toContain(short);
     });
 
-    test("a measure with no hours minimum gives that reason, not the short read", async () => {
+    test("a measure with no hours minimum gives the whole-window short-read reason", async () => {
       const work = find(await two(5000, 5000), "part_share:work");
       expect(work.verdict).toBe("not_verifiable");
-      expect(work.reason).toContain("no smallest agent time open");
-      expect(work.reason).not.toContain(short);
+      expect(work.reason).toBe(work.compared_reason);
+      expect(work.reason).toContain(short);
     });
   });
 
@@ -1079,13 +1164,15 @@ describe("readComparison", () => {
         costReason,
         costReason,
       ]);
-      // The control: read through its end, the same baseline of 40 gets a verdict.
-      for (const m of rates(await two(40, 40, false))) expect(m.verdict).not.toBe("not_verifiable");
+      for (const m of rates(await two(40, 40, false))) {
+        expect(m.baseline).not.toBeNull();
+        expect(m.baseline_reason).toBeNull();
+        expect(m.reason).toBe(proofDetection);
+      }
     });
 
     test("a known count, cost or agent time with a note from the item route is used, not read as a short read", async () => {
-      // The framework: a number is unknown when the route gives it as null. Before and after with
-      // every minimum met, so each measure that the note could block has a verdict.
+      // Every source covers the windows, and each number is known despite the note.
       const noted = await readComparison(
         (_ref, from, to) => {
           const one = item(from, to);
@@ -1106,8 +1193,12 @@ describe("readComparison", () => {
         "tool_share:bash",
       ]) {
         const m = find(noted, name);
-        expect(m.verdict).not.toBe("not_verifiable");
-        expect([m.baseline_reason, m.compared_reason, m.reason]).toEqual([null, null, null]);
+        expect(m.baseline).not.toBeNull();
+        expect([m.baseline_reason, m.compared_reason, m.reason]).toEqual([
+          null,
+          null,
+          name.startsWith("proofs_") ? proofDetection : noCalibration,
+        ]);
       }
       // A note beside a known number is no reason of it, so `proofs_reason` and `usd_reason` stay
       // null. The API keeps the agent time's note in `open_ms_unknown`, as the item route gives it,
@@ -1155,7 +1246,7 @@ describe("readComparison", () => {
         }
       );
     const fewer = (name: string, proofs: number) =>
-      `The ${name} selection has ${proofs} delivered proofs, fewer than 40, the smallest number for the two-selection form.`;
+      `The ${name} selection has ${proofs} delivered proofs, fewer than 40, the smallest number for the two-selection form. ${proofDetection}`;
     const starts = { baseline: t0, compared: t0 + 8 * hour };
     const shortRead = (short: "baseline" | "compared") =>
       `The model calls are read only through ${iso(starts[short] + 2 * hour)}: ${calls}.`;
@@ -1210,54 +1301,31 @@ describe("readComparison", () => {
           spread_reason: spreadReason(short),
           reason: shortRead(short),
         });
-        expect(find(answer, "proofs_per_agent_hour").verdict).not.toBe("not_verifiable");
+        expect(find(answer, "proofs_per_agent_hour")).toMatchObject({
+          baseline_reason: null,
+          compared_reason: null,
+          reason: proofDetection,
+        });
       }
     });
   });
 
-  test("the rule states the design's margin, and the minimum and the spread of the answer's form, in the framework's terms", async () => {
-    // The framework, "The comparison": a difference is real only when its absolute value is larger
-    // than the margin times the spread; the spread is the before selection's before and after, and
-    // the larger of the two selections' spreads with two selections; 4 periods; the proof minimum
-    // of the form, 20 before and after and 40 with two selections. Case 4 includes a number whose
-    // source "was read only to a time before the end of the window".
-    const rule = async (d: Design, changeAt: number | null) =>
-      (
-        await readComparison(
-          (_ref, from, to) => Promise.resolve(item(from, to)),
-          { ...beforeAfter, changeAt },
-          d
-        )
-      ).method.rule;
-    const before = await rule(design, beforeAfter.changeAt);
-    const two = await rule(design, null);
-    for (const text of [before, two]) {
-      expect(text).toContain("larger than");
-      expect(text).toContain("read only to a time before the end of the window");
+  test("the rule describes held-out evidence and where each form reads the spread", async () => {
+    const before = await readComparison(async (_ref, from, to) => item(from, to), beforeAfter);
+    const two = await readComparison(async (_ref, from, to) => item(from, to), {
+      ...beforeAfter,
+      changeAt: null,
+    });
+    for (const { method } of [before, two]) {
+      expect(method.periods).toBe(4);
+      expect(method.rule).toContain("issue-assigned shares");
+      expect(method.rule).toContain("5% false-alarm limit in every held-out experiment");
+      expect(method.rule).toContain("at least half of the doubled shares");
+      expect(method.rule).toContain("crosses the change");
     }
-    expect(before).toContain("before selection");
-    expect(two).toContain("larger of the two selections' spreads");
-    expect(words(before)).toEqual(expect.arrayContaining(["4", "20"]));
-    expect(words(before)).not.toContain("40");
-    expect(words(two)).toEqual(expect.arrayContaining(["4", "40"]));
-    expect(words(two)).not.toContain("20");
-    expect(before).toContain("fewer than 20");
-    expect(two).toContain("fewer than 40");
-    const other = {
-      ...design,
-      margin: 1.5,
-      smallestProofs: { before_after: 24, two_selections: 48 },
-    };
-    const otherBefore = await rule(other, beforeAfter.changeAt);
-    const otherTwo = await rule(other, null);
-    expect(otherBefore).toContain("fewer than 24");
-    expect(otherTwo).toContain("fewer than 48");
-    expect(words(otherBefore)).toContain("1.5");
-    expect(words(otherTwo)).toContain("1.5");
-    for (const shipped of ["20", "40"]) {
-      expect(words(otherBefore)).not.toContain(shipped);
-      expect(words(otherTwo)).not.toContain(shipped);
-    }
+    expect(before.method.rule).toContain("four equal periods of the before selection");
+    expect(two.method.rule).toContain("larger of the two within-selection ranges");
+    expect([before.method.smallest_proofs, two.method.smallest_proofs]).toEqual([20, 40]);
   });
 
   test("the item route's parts always hold the part work: a null work keeps the route's reason, in the whole and in a role", async () => {
@@ -1313,9 +1381,9 @@ describe("readComparison", () => {
     expect(answer.form).toBe("before_after");
     // The request's change time, 04:00Z.
     expect(answer.change_at).toBe("2026-12-27T04:00:00Z");
-    // 20 / 32 h = 0.625 both; periods 4/7.8, 5/8, 5/8, 6/8.2 vary: too small to tell.
+    // 20 / 32 h = 0.625 in both selections.
     expect(find(answer, "proofs_per_agent_hour").baseline).toBeCloseTo(0.625, 12);
-    expect(find(answer, "proofs_per_agent_hour").verdict).toBe("too_small_to_tell");
+    expect(find(answer, "proofs_per_agent_hour").reason).toBe(proofDetection);
   });
 
   test("a change time at a minute is shown at that minute", async () => {
@@ -1337,7 +1405,7 @@ describe("readComparison", () => {
     // implementer: 24 h of 32 h = 0.75 both; periods 5.8/7.8, 6/8, 6/8, 6.2/8.2 vary.
     const implementer = find(answer, "role_share:implementer");
     expect(implementer.baseline).toBeCloseTo(0.75, 12);
-    expect(implementer.verdict).toBe("too_small_to_tell");
+    expect(implementer.compared).toBeCloseTo(0.75, 12);
   });
 
   test("part and tool shares divide by the agent time open, and a null part is not verifiable", async () => {
@@ -1356,7 +1424,7 @@ describe("readComparison", () => {
     expect(buildWait.reason).toContain("No build wait facts yet.");
   });
 
-  test("a period whose tool list is not complete makes each tool share not verifiable", async () => {
+  test("an incomplete tool list in a before period leaves the tool shares' spread unknown", async () => {
     const reason = "1 of 8 sessions has no hour row in the window.";
     const answer = await readComparison(
       (_ref, from, to) => {
@@ -1372,9 +1440,10 @@ describe("readComparison", () => {
     );
     for (const name of ["tool_share:bash", "tool_share:edit"]) {
       expect(find(answer, name).verdict).toBe("not_verifiable");
-      expect(find(answer, name).reason).toContain(reason);
+      expect(find(answer, name).spread_reason).toContain(reason);
+      expect(find(answer, name).reason).toBe(noCalibration);
     }
-    expect(find(answer, "part_share:work").verdict).not.toBe("not_verifiable");
+    expect(find(answer, "part_share:work").spread).toBeCloseTo(0.04, 12);
     // The answer shows that period's reason; the other periods' lists are complete.
     expect(answer.selections[0]?.periods.map((p) => p.tools_unknown)).toEqual([
       null,
@@ -1406,9 +1475,7 @@ describe("readComparison", () => {
       };
     const tools = ["tool_share:bash", "tool_share:edit"];
 
-    test("before and after, the flag in an after period decides no verdict, and its reason is in no member of a tool share", async () => {
-      // Each tool share is the same as with no flag. Bash varies by period: 8 h of 40 h in both
-      // selections, too small to tell. Edit has the same share in every period, so case 5 decides.
+    test("before and after ignores an unknown after period in the tool-share spread", async () => {
       const plain = await readComparison(
         (_ref, from, to) => Promise.resolve(item(from, to)),
         beforeAfter,
@@ -1423,12 +1490,12 @@ describe("readComparison", () => {
           expect(m).toEqual(find(plain, name));
           expect(JSON.stringify(m)).not.toContain(reason);
         }
-        expect(find(answer, "tool_share:bash").verdict).toBe("too_small_to_tell");
-        expect(find(answer, "tool_share:edit").reason).toContain("same value");
+        expect(find(answer, "tool_share:bash").spread).toBeCloseTo(0.02, 12);
+        expect(find(answer, "tool_share:edit").spread).toBe(0);
       }
     });
 
-    test("with two selections, the flag in one period makes each tool share not verifiable with that reason", async () => {
+    test("with two selections, an unknown period gives the tool shares' spread reason", async () => {
       const two = { ...beforeAfter, changeAt: null };
       for (const flag of flags) {
         const reason = `COMPARED-PERIOD-${flag}`;
@@ -1438,9 +1505,9 @@ describe("readComparison", () => {
           expect(m.verdict).toBe("not_verifiable");
           expect([m.baseline_reason, m.compared_reason]).toEqual([null, null]);
           expect(m.spread_reason).toContain(reason);
-          expect(m.reason).toBe(m.spread_reason);
+          expect(m.reason).toBe(noCalibration);
         }
-        expect(find(answer, "part_share:work").verdict).not.toBe("not_verifiable");
+        expect(find(answer, "part_share:work").spread).toBeCloseTo(0.04, 12);
       }
     });
   });
@@ -1492,7 +1559,11 @@ describe("readComparison", () => {
     // The selection shows the item route's own number; its sources show the calls' age.
     expect(answer.selections[1]?.usd).toBe(400);
     expect(answer.selections[1]?.sources.calls).toEqual(behind);
-    expect(find(answer, "proofs_per_agent_hour").verdict).toBe("too_small_to_tell");
+    expect(find(answer, "proofs_per_agent_hour")).toMatchObject({
+      compared: 0.625,
+      compared_reason: null,
+      reason: proofDetection,
+    });
   });
 
   test("session records never read make the time measures not verifiable", async () => {
@@ -1515,7 +1586,11 @@ describe("readComparison", () => {
       expect(find(answer, name).reason).toContain("the session records were never read");
     }
     expect(answer.selections[0]?.work_ms).toBeCloseTo(32 * hour, 3);
-    expect(find(answer, "proofs_per_dollar").verdict).toBe("too_small_to_tell");
+    expect(find(answer, "proofs_per_dollar")).toMatchObject({
+      baseline: 0.05,
+      baseline_reason: null,
+      reason: proofDetection,
+    });
   });
 
   test("session records are checked at each window's end, not its start", async () => {
@@ -1546,11 +1621,7 @@ describe("readComparison", () => {
   });
 
   test("merge facts not read through a window's end make each proof rate not verifiable", async () => {
-    // Merge facts feed only the delivered proofs (API design: eligibility is per measure), so
-    // merge facts behind make the two proof rates not verifiable, and each time-split measure, whose
-    // hours minimum (40 h in `met`) each selection meets, keeps its verdict. Each selection holds 20
-    // proofs as read, so the short read decides at case 4, with a reason that
-    // names the source and its time (framework, "The verdict").
+    // Each selection holds 20 proofs as read. The short read affects the proof rates alone.
     const behind = source(t0 + 6 * hour, "the merge facts are behind");
     const answer = await readComparison(
       (_ref, from, to) => Promise.resolve(item(from, to, { sources: sources({ merges: behind }) })),
@@ -1566,10 +1637,16 @@ describe("readComparison", () => {
       expect(m.reason).toContain(behind.observed_at as string);
       expect(m.reason).toContain("the merge facts are behind");
     }
-    // Work: 32 h of 40 h = 0.8 in both selections, periods 0.78 to 0.82: too small to tell.
-    expect(find(answer, "part_share:work").verdict).toBe("too_small_to_tell");
-    expect(find(answer, "tool_share:bash").verdict).toBe("too_small_to_tell");
-    expect(find(answer, "role_share:implementer").verdict).toBe("too_small_to_tell");
+    for (const [name, compared] of [
+      ["part_share:work", 0.8],
+      ["tool_share:bash", 0.2],
+      ["role_share:implementer", 0.75],
+    ] as const)
+      expect(find(answer, name)).toMatchObject({
+        compared,
+        compared_reason: null,
+        reason: noCalibration,
+      });
     expect(answer.selections[1]?.proofs).toBe(20);
     expect(answer.selections[1]?.proofs_reason).toContain("the merge facts are behind");
   });
@@ -1581,7 +1658,11 @@ describe("readComparison", () => {
         Promise.resolve(item(from, to, { sources: sources({ calls: source(t0 + 8 * hour) }) })),
       beforeAfter
     );
-    expect(find(answer, "proofs_per_dollar").verdict).toBe("too_small_to_tell");
+    expect(find(answer, "proofs_per_dollar")).toMatchObject({
+      compared: 0.05,
+      compared_reason: null,
+      reason: proofDetection,
+    });
     expect(answer.selections[1]?.usd_reason).toBeNull();
     // Read through 07:59:59.999Z, 1 ms before the compared selection's end: the compared whole and
     // its last period are read short, and the proof rate per dollar is not verifiable (case 4).
@@ -1652,12 +1733,12 @@ describe("readComparison", () => {
       for (const name of ["tool_share:bash", "tool_share:edit"]) {
         const m = find(answer, name);
         expect(m.verdict).toBe("not_verifiable");
-        expectBoth(m.reason, "SESSIONS-BEHIND", "ROUTE-TOOL-REASON");
+        expectBoth(m.spread_reason, "SESSIONS-BEHIND", "ROUTE-TOOL-REASON");
       }
       const work = find(answer, "part_share:work");
       expect(work.verdict).toBe("not_verifiable");
-      expect(work.reason).toContain("SESSIONS-BEHIND");
-      expect(work.reason).not.toContain("ROUTE-TOOL-REASON");
+      expect(work.spread_reason).toContain("SESSIONS-BEHIND");
+      expect(work.spread_reason).not.toContain("ROUTE-TOOL-REASON");
     }
   });
 
@@ -1735,9 +1816,7 @@ describe("readComparison", () => {
   });
 
   test("unknown delivered proofs carry the item route's reason into each proof rate", async () => {
-    // An unknown proof count blocks only the two proof rates (API design: eligibility is per
-    // measure); each time-split measure, whose hours minimum (40 h in `met`) each selection meets,
-    // keeps its verdict.
+    // The time shares' inputs are independent of the proof count.
     const reason = "no merge facts in the store yet";
     const answer = await readComparison(
       (_ref, from, to) => Promise.resolve(item(from, to, { delivered: { proofs: null, reason } })),
@@ -1752,11 +1831,14 @@ describe("readComparison", () => {
       expect(words(m.reason)).toContain("baseline");
       expect(m.reason).toContain(reason);
     }
-    expect(find(answer, "part_share:work").verdict).toBe("too_small_to_tell");
-    expect(find(answer, "role_share:implementer").verdict).toBe("too_small_to_tell");
+    expect(find(answer, "part_share:work")).toMatchObject({ baseline: 0.8, reason: noCalibration });
+    expect(find(answer, "role_share:implementer")).toMatchObject({
+      baseline: 0.75,
+      reason: noCalibration,
+    });
   });
 
-  test("a period whose tool work is unknown makes each tool share not verifiable, and still shows each class's open time", async () => {
+  test("unknown tool work in a before period leaves the spread unknown and preserves the calls' open time", async () => {
     const reason = "session hours give no tool work by class";
     const answer = await readComparison(
       (_ref, from, to) => {
@@ -1776,9 +1858,10 @@ describe("readComparison", () => {
     );
     for (const name of ["tool_share:bash", "tool_share:edit"]) {
       expect(find(answer, name).verdict).toBe("not_verifiable");
-      expect(find(answer, name).reason).toContain(reason);
+      expect(find(answer, name).spread_reason).toContain(reason);
+      expect(find(answer, name).reason).toBe(noCalibration);
     }
-    expect(find(answer, "part_share:work").verdict).not.toBe("not_verifiable");
+    expect(find(answer, "part_share:work").spread).toBeCloseTo(0.04, 12);
     const periods = answer.selections[0]?.periods ?? [];
     expect(periods.map((p) => p.tools_work_unknown)).toEqual([null, reason, null, null]);
     // 01:00Z is hour 1 (f = 0): bash calls were open 4 h with 10 starts, and edit calls 3 h with 4
@@ -2109,7 +2192,7 @@ describe("readComparison", () => {
       });
     }
 
-    test("each source read short changes the reasons of the numbers it gives and no other, and the verdicts only of the measures that use them", async () => {
+    test("each short read changes the reasons only for numbers and measures that use its source", async () => {
       // The framework, "The verdict": the session records give the time, the model calls the cost,
       // and the merge facts the delivered proofs. The API design: a short read of the model cost
       // alone touches none of the agent time, the parts and the tools; each number stays as read.
@@ -2173,8 +2256,7 @@ describe("readComparison", () => {
         for (const m of answer.measures) {
           const same = find(fresh, m.measure);
           if (feed.uses(m.measure)) {
-            // The compared whole was read short (case 4). A null baseline value comes first in case
-            // 4 and still decides; a spread of 0 (case 5) comes after it.
+            // A missing baseline value takes precedence over a short read of the compared whole.
             expect([name, m.measure, m.verdict]).toEqual([name, m.measure, "not_verifiable"]);
             expect(m.compared_reason).toContain("BEHIND");
             if (same.baseline_reason !== null) expect(m.reason).toBe(same.reason);
@@ -2364,7 +2446,7 @@ describe("readComparison", () => {
       });
     }
 
-    test("a short read of the model calls alone sets only usd_reason, and only proofs_per_dollar loses its verdict", async () => {
+    test("a short read of the model calls alone affects only the cost and proofs per dollar", async () => {
       // API design, "The comparison": the agent time open,
       // the parts and the tool list come from the session records alone, so a short read of the
       // model calls touches none of them. Each window's numbers and reasons come from its own read.
@@ -2400,21 +2482,15 @@ describe("readComparison", () => {
       const perDollar = find(short, "proofs_per_dollar");
       expect(perDollar.verdict).toBe("not_verifiable");
       expect([perDollar.compared_reason, perDollar.reason]).toEqual([shortRead, shortRead]);
-      // Every other measure is as with every source read through: the time shares and the proof
-      // rate per agent hour keep their verdicts, and some time shares have one.
+      expect(find(fresh, "proofs_per_dollar").compared).toBe(0.05);
       const others = fresh.measures.filter((m) => m.measure !== "proofs_per_dollar");
-      expect(
-        others.some((m) => m.measure.includes("_share:") && m.verdict !== "not_verifiable")
-      ).toBe(true);
+      expect(find(fresh, "part_share:work").compared).toBe(0.8);
       expect(short.measures.filter((m) => m.measure !== "proofs_per_dollar")).toEqual(others);
     });
   });
 
   describe("each number of a measure comes with its own reason", () => {
-    test("a null part keeps its reason beside each null number when another reason decides", async () => {
-      // 16 delivered proofs in each selection, under 20, and the build wait null in every window
-      // with the item route's reason. Under the shipped design the build wait's share has no hours
-      // minimum, which decides its verdict.
+    test("a null part keeps the source's reason in each number and the verdict", async () => {
       const answer = await readComparison((_ref, from, to) => {
         const one = item(from, to);
         const proofs = (one.delivered.proofs ?? 0) - (to - from) / hour;
@@ -2422,7 +2498,7 @@ describe("readComparison", () => {
       }, beforeAfter);
       const m = find(answer, "part_share:build_wait");
       expect(m.verdict).toBe("not_verifiable");
-      expect(m.reason).not.toContain("No build wait facts yet.");
+      expect(m.reason).toBe("No build wait facts yet.");
       for (const reason of [m.baseline_reason, m.compared_reason, m.spread_reason])
         expect(reason).toContain("No build wait facts yet.");
       // The proof minimum decides each proof rate; its numbers are known, so beside them is no
@@ -2502,10 +2578,8 @@ describe("readComparison", () => {
         (_ref, from, to) => Promise.resolve(item(from, to, { sources: { ...sources(), extra } })),
         beforeAfter
       );
-      // Each source's observed_at is after every window's end, so each number is covered and each
-      // proof rate has its verdict.
-      expect(find(answer, "proofs_per_agent_hour").verdict).toBe("too_small_to_tell");
-      expect(find(answer, "proofs_per_dollar").verdict).toBe("too_small_to_tell");
+      expect(find(answer, "proofs_per_agent_hour").baseline).toBe(0.625);
+      expect(find(answer, "proofs_per_dollar").baseline).toBe(0.05);
       for (const w of windowsOf(answer)) expect(w.sources).toEqual({ ...sources(), extra });
     });
 
@@ -2600,7 +2674,13 @@ describe("readComparison", () => {
           "baseline_reason",
           "compared",
           "compared_reason",
+          "detection_rate",
+          "detection_rate_reason",
           "difference",
+          "false_alarm_rate",
+          "false_alarm_rate_reason",
+          "issue_difference",
+          "issue_threshold",
           "measure",
           "reason",
           "spread",
@@ -2611,8 +2691,7 @@ describe("readComparison", () => {
 
     test("a source's time of reading decides whether it covers a window, not its newest publication", async () => {
       // Each window's sources are read at the window's end exactly, with the newest publication an
-      // hour before it: each source covers its window (framework, "The verdict"), so no number has
-      // a reason, the source's note is no reason, and both proof rates have a verdict.
+      // hour before it. Each source covers its window, so no number has a reason.
       const atEnd = (to: number): ItemSource => ({
         observed_at: iso(to),
         version: "v-1",
@@ -2637,8 +2716,8 @@ describe("readComparison", () => {
           w.parts_reason,
           w.tools_reason,
         ]).toEqual([null, null, null, null, null, null]);
-      expect(find(answer, "proofs_per_agent_hour").verdict).toBe("too_small_to_tell");
-      expect(find(answer, "proofs_per_dollar").verdict).toBe("too_small_to_tell");
+      expect(find(answer, "proofs_per_agent_hour").baseline).toBe(0.625);
+      expect(find(answer, "proofs_per_dollar").baseline).toBe(0.05);
     });
 
     describe("a source read short gives its reason in the framework's words, with its note after a colon", () => {
@@ -2728,7 +2807,7 @@ describe("readComparison", () => {
       // holds 10 h of agent time open, all of it work, and $10 of model cost; the baseline's hours
       // deliver 9, 10, 10 and 11 proofs, the compared selection's 20 each. Each proof rate is 1
       // before and 2 after; its spread is 0.2 (0.9 to 1.1 over the baseline's periods, and 0 over
-      // the compared selection's) and its difference 1: real in both forms.
+      // the compared selection's) and its difference is 1.
       const start = Date.parse("2026-02-27T00:00:00Z");
       const beforeAfterAt = {
         baseline: { ref: "x", from: start, to: start + 4 * hour },
@@ -2763,7 +2842,7 @@ describe("readComparison", () => {
         };
       const impossible = "2026-02-30T12:00:00Z";
 
-      test("merge facts read at 2026-03-02T12:00Z cover the windows, and each proof rate is real", async () => {
+      test("merge facts read at 2026-03-02T12:00Z cover the windows and give both proof rates", async () => {
         // The control: the time a forgiving parser makes of 30 February 2026.
         for (const request of forms) {
           const answer = await readComparison(
@@ -2776,8 +2855,8 @@ describe("readComparison", () => {
               compared: 2,
               difference: 1,
               spread: 0.2,
-              verdict: "real",
-              reason: null,
+              verdict: "not_verifiable",
+              reason: proofDetection,
             });
         }
       });
@@ -2814,8 +2893,7 @@ describe("readComparison", () => {
             {
               baseline_reason: said,
               verdict: "not_verifiable",
-              reason:
-                "The baseline selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form.",
+              reason: `The baseline selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form. ${proofDetection}`,
             },
           ]);
       });
@@ -2872,7 +2950,7 @@ describe("readComparison", () => {
                 null,
               ]);
             for (const rate of rates)
-              expect([at, name, find(answer, rate).verdict]).toEqual([at, name, "real"]);
+              expect([at, name, find(answer, rate).compared]).toEqual([at, name, 2]);
           }
       });
 
@@ -3661,11 +3739,7 @@ describe("readComparison", () => {
     });
   });
 
-  describe("under the shipped design, a tool share with no hours minimum gives that reason before an unknown tool list or tool work", () => {
-    // Framework, case 3 before case 4; API design: the one reason is the first in the framework's
-    // order. The shipped design gives no tool share a minimum, and the item route sends each
-    // class's work_ms null with "session hours give no tool work by class" until the session hours
-    // carry it (API design, `tools`).
+  describe("an unknown whole-window tool list or tool work supplies the verdict reason", () => {
     const work = "session hours give no tool work by class";
     type Total = ItemNumbers["total"];
     const states: [string, (total: Total) => Total][] = [
@@ -3705,7 +3779,7 @@ describe("readComparison", () => {
               compared: null,
               compared_reason: why,
               verdict: "not_verifiable",
-              reason: `The measure ${name} has no smallest agent time open for the ${form} form in the design that this comparison applies.`,
+              reason: why,
             });
           }
         });
@@ -4737,23 +4811,15 @@ describe("readComparison", () => {
       expect([ms, await attempt(twoOf(ms))]).toEqual([ms, { reads: 10, error: null }]);
   });
 
-  test("the method gives the margin as a number beside the rule, and the rule states it", async () => {
-    // The API design: `method` has `margin` beside `rule`, and `margin` is 1 today. A margin is read
-    // as the decimal a person writes, two places too. The framework: a difference is real only
-    // when its absolute value is larger than the margin times the spread.
-    const cases: [Design, number, string][] = [
-      [design, 1, "larger than the spread"],
-      [{ ...design, margin: 1.5 }, 1.5, "larger than 1.5 times the spread"],
-      [{ ...design, margin: 1.25 }, 1.25, "larger than 1.25 times the spread"],
-    ];
-    for (const [d, margin, phrase] of cases) {
+  test("the method preserves the numeric margin field", async () => {
+    for (const margin of [1, 1.5, 1.25]) {
+      const d = { ...design, margin };
       const answer = await readComparison(
         (_ref, from, to) => Promise.resolve(item(from, to)),
         beforeAfter,
         d
       );
       expect(answer.method.margin).toBe(margin);
-      expect(answer.method.rule).toContain(phrase);
     }
   });
 
@@ -4870,7 +4936,7 @@ describe("readComparison", () => {
         const m = find(answer, name);
         expect(m.verdict).toBe("not_verifiable");
         expect(m.spread_reason).toContain("SESSIONS-READ-FAILED");
-        expect(m.reason).toContain("SESSIONS-READ-FAILED");
+        expect(m.reason).toBe(noCalibration);
       }
     });
 

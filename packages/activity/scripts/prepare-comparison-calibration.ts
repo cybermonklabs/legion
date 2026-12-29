@@ -56,6 +56,12 @@ if (header !== "population\tkind\tpath\tbytes\tsha256\tmtime_utc") {
   throw new Error("Unexpected study manifest fields.");
 }
 
+function recordedAt<T>(values: ArrayLike<T>, index: number): T {
+  const value = values[index];
+  if (value === undefined) throw new Error(`The study reader omitted input at index ${index}.`);
+  return value;
+}
+
 function measureOf(pool: Population, win: StudyWindow, name: string, hours: number): WindowMeasure {
   const index = pool.shares.findIndex((measure) => measure.name === name);
   if (pool.issueStatus !== "ok" || index < 0 || win.unknown[index]) {
@@ -70,19 +76,27 @@ function measureOf(pool: Population, win: StudyWindow, name: string, hours: numb
             : "At least one issue contribution has unknown tool work.",
     };
   }
-  const observed = Array.from(win.N[index], (numerator, i) => ({
+  const numerators = win.N[index];
+  const denominators = win.D[index];
+  if (numerators?.length !== win.G || denominators?.length !== win.G) {
+    throw new Error(`The study reader gave incomplete issue contributions for ${name}.`);
+  }
+  const observed = Array.from(numerators, (numerator, i) => ({
     numerator,
-    denominator: win.D[index][i],
+    denominator: recordedAt(denominators, i),
   }));
   const { c } = changeShare(
-    win.NH[index],
-    win.DH[index],
+    recordedAt(win.NH, index),
+    recordedAt(win.DH, index),
     win.G,
     hours,
     new Uint8Array(win.G).fill(1)
   ) as { c: Float64Array };
+  if (c.length !== win.G) {
+    throw new Error(`The study reader gave incomplete doubled contributions for ${name}.`);
+  }
   const doubled = observed.map(({ numerator, denominator }, i) => ({
-    numerator: numerator + c[i],
+    numerator: numerator + recordedAt(c, i),
     denominator,
   }));
   return { observed, doubled, reason: null };
@@ -102,6 +116,8 @@ for (const { name } of experiments) {
   const kinds = new Set<string>();
   for (const row of entries) {
     const [, kind, path, size, expectedHash] = row.split("\t");
+    if (!(kind && path && size && expectedHash))
+      throw new Error(`Incomplete manifest row for ${name}.`);
     const file = Bun.file(path);
     const contents = await file.arrayBuffer();
     const hash = new Bun.CryptoHasher("sha256").update(contents).digest("hex");
@@ -152,13 +168,17 @@ for (const { name } of experiments) {
           forms.push("before_after");
           adjacent++;
         }
-        for (let i = 0; i < wanted.length; i++) {
-          const unchanged = score(windows[a][i], windows[b][i], false);
-          const doubled = score(windows[a][i], windows[b][i], true);
+        const first = recordedAt(windows, a);
+        const second = recordedAt(windows, b);
+        for (const [i, measure] of wanted.entries()) {
+          const aMeasure = recordedAt(first, i);
+          const bMeasure = recordedAt(second, i);
+          const unchanged = score(aMeasure, bMeasure, false);
+          const doubled = score(aMeasure, bMeasure, true);
           for (const form of forms) {
             const row: ObservedPair = {
               experiment: name,
-              measure: wanted[i],
+              measure,
               form,
               baseline,
               compared,

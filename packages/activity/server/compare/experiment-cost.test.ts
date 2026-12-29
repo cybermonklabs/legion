@@ -173,7 +173,14 @@ for (const [stored, usd, rate, cause] of [
           reason: itemReasons[0]?.[0],
         });
       } else {
-        expect([measure?.baseline_reason, measure?.compared_reason]).toEqual([null, null]);
+        expect(measure).toMatchObject({
+          baseline_reason: null,
+          compared_reason: null,
+          difference: 0,
+          verdict: "not_verifiable",
+          reason: "Detection has not been measured for proof rates.",
+          detection_rate: null,
+        });
       }
     }
     expect(internalCostKeys(native)).toEqual([]);

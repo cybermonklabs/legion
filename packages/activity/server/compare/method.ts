@@ -3,9 +3,8 @@
  * "The comparison"). A selection is one experiment over a window of whole milliseconds in UTC.
  * Each selection comes with its numbers for the whole window and for each of its 4 periods, each
  * an exact quarter of the window, all read from the experiment item route, so every number here
- * equals that route's. This module computes no number the route gives; it divides them and judges
- * the differences under a design: the margin over the spread, and the smallest sample each kind of
- * measure needs.
+ * equals that route's. The module computes share and proof ratios, their four-period spreads and
+ * verdicts from the calibration of the compared issues.
  */
 
 import { canonicalCost, microDollars } from "../../shared/canonical-cost";
@@ -55,12 +54,13 @@ export type TimeSplitMeasure =
 
 export interface Design {
   calibration?: readonly Calibration[];
+  /** @internal Value supplied for the API's `method.margin` field during migration. */
   margin: number;
   /** The delivered proofs a selection needs for a verdict on a proof rate, by form. */
   smallestProofs: Record<Form, number>;
   /**
-   * For each form, the observed open session hours a selection needs for each time-split measure,
-   * keyed by measure name. A measure with no entry has no minimum and is not verifiable.
+   * For each form, the observed open session hours a selection needs for each time-split measure
+   * with a sample minimum.
    */
   smallestOpenHours: Record<Form, Partial<Record<TimeSplitMeasure, number>>>;
 }
@@ -75,14 +75,6 @@ export const design: Design = {
    * two selections).
    */
   smallestProofs: { before_after: 20, two_selections: 40 },
-  /**
-   * The calibration on production clock hours (plan, "A minimum for each kind of measure"; its
-   * figures are in the framework's section "The comparison") gives a measure its entry only where
-   * one margin lets it meet both targets: an unchanged share reads "real" at most 5% of the time,
-   * and a feasible change at least half the time. With margin 1 and 4 periods, only the share of
-   * waiting qualifies, with two selections, from 4,096 observed open hours in each. No measure
-   * qualifies before and after.
-   */
   smallestOpenHours: { before_after: {}, two_selections: { "part_share:waiting": 4096 } },
 };
 
@@ -201,13 +193,12 @@ export interface MeasureResult {
 
 /**
  * The method that a comparison applies, for its form (API design, "The comparison", `method`):
- * `margin` is the design's margin as a number; `smallest_proofs` is the proof minimum of the form;
- * `smallest_open_hours` has one key for each time-split measure of the comparison, its hours
- * minimum for the form, in observed open session hours, or null when it has none; and `rule` is
- * the verdict rule in words, each case in its order.
+ * `smallest_proofs` is the proof minimum of the form and `smallest_open_hours` gives the sample
+ * minima in open session hours. `rule` describes the calibrated verdict.
  */
 export interface Method {
   periods: number;
+  /** @deprecated The per-measure `issue_threshold` is the bound for the verdict. */
   margin: number;
   smallest_proofs: number;
   smallest_open_hours: Partial<Record<TimeSplitMeasure, number | null>>;
@@ -650,11 +641,9 @@ function proofReason(input: ComparisonInput, form: Form, d: Design): string | nu
 const hoursDown = (ms: Ratio) => Number((ms.n * 100n) / (ms.d * BigInt(hourMs))) / 100;
 
 /**
- * Case 3 for a time-split measure: the measure's smallest agent time open for the form
- * (with none, the measure is not verifiable), then each selection's agent time, as read; null if
- * both have enough. Unknown agent time, and an agent time that is not a finite number, give each of
- * their reasons (`reasonOf`). The hours shown are rounded down to 2 places (`hoursDown`), so a time
- * just under the smallest number never shows as that number.
+ * A time-split measure's minimum time open and each selection's agent time as read. An
+ * absent minimum or enough time in both selections gives no reason.
+ * The hours shown round down to two decimal places (`hoursDown`).
  */
 function hoursReason(
   input: ComparisonInput,
