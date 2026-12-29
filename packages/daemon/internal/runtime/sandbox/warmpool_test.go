@@ -87,7 +87,7 @@ func TestAnAdoptedPodsStartNamesTheOwnersItReceives(t *testing.T) {
 	if len(frames) == 0 || len(frames[len(frames)-1].Roles[string(spec.Role)].GH) == 0 {
 		t.Fatal("the adopted pod received no GitHub files for its tester slot")
 	}
-	if got, want := startedGitHubOwners(t, g, spec.Claim, spec.Role), []string{"acme", "sjawhar"}; !slices.Equal(got, want) {
+	if got, want := startedGitHubOwners(t, g, spec.Claim, spec.Role, "acme", "sjawhar"), []string{"acme", "sjawhar"}; !slices.Equal(got, want) {
 		t.Errorf("adopted pod start names %q, want %q", got, want)
 	}
 }

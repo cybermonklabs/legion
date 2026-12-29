@@ -654,6 +654,15 @@ func TestResolveListenerBrokerConfig(t *testing.T) {
 			},
 		},
 		{
+			name: "a broker at a spelling of localhost that Go sends to HTTP_PROXY",
+			env: map[string]string{
+				EnvBrokerURL:              "http://LOCALHOST:8443",
+				EnvBrokerAccountTokenFile: "/var/run/secrets/broker/token",
+				EnvPublicURL:              "https://listener.example",
+			},
+			wantMissing: []string{EnvBrokerURL, "HTTP_PROXY"},
+		},
+		{
 			name:        "proof origins alone name the broker",
 			env:         map[string]string{EnvProofOrigins: "https://listener.internal.example"},
 			wantMissing: []string{EnvBrokerURL, EnvProofOrigins},
