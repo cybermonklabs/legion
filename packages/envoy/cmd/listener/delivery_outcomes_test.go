@@ -3028,8 +3028,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			if err := rig.harness.client.JS().PurgeStream(bus.Stream, natsgo.Context(testwait.Context(t))); err != nil {
 				t.Fatalf("purge the stream of the framed message %d: %v", frame.seq, err)
 			}
-			observer := &presenceObserver{relays: rig.relays, logger: rig.harness.config.logger, present: map[uint64]struct{}{},
-				reads: streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client}}
+			observer := newPresenceObserver(rig.relays, streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client}, rig.harness.config.logger)
 			observer.cycle(testwait.Context(t))
 			requireCounts(t, rig.met, outcomeCounts{expirySeries(expiryStreamRemoved): 1, outcomeSeries(outcomeExpired): 1})
 		}},

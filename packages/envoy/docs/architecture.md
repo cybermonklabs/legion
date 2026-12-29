@@ -1166,12 +1166,13 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
 3. With `num_deleted` above 0, under either retention, the cycle selects the owed messages at or above the first sequence that the relay has not acknowledged and whose successful read is not cached since the first sequence or `num_deleted` last changed.
    A read of a message the relay acknowledged counts nothing (step 4), so such a message stays in the gauge of the oldest owed message, and in the awaiting gauge where no receipt of it was counted, but takes none of the cycle's reads, and acknowledged messages never hold back the read of an unacknowledged one behind them.
    Reads are shared across sessions by stream and sequence, at most 256 a cycle.
-   They go in the order of the sequences, start after the last one that the cycle before read, and wrap around to the oldest.
-   A read that gets no answer ends its cycle's reads, and the next cycle starts right after that message, so one that fails each time holds back no other.
-   So each owed message has its turn also where `num_deleted` changes before every cycle, as it can under interest retention.
+   They go in sweeps, in the order of the sequences: a sweep reaches to the highest sequence owed when it began, each cycle goes on where the one before it stopped, and what comes later waits for the next sweep.
+   So each owed message has its turn, also where new messages keep coming and `num_deleted` changes before every cycle, as it can under interest retention.
+   A read that gets no answer ends its cycle's reads and leaves that cycle without the final observation (step 4).
+   So a message whose last read got no answer is only ever the first of a cycle's reads, where it keeps no other from its proof, and its next read can come one cycle later than theirs.
    `bus.Client.ReadSequencePresence` collects those exact GETs before taking at most one final `STREAM.INFO {"deleted_details":true}` observation for ambiguous not-found candidates.
    Readable GETs are positive and need no detailed observation.
-   The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves the exact unresolved and unselected count.
+   The rest wait for a later cycle, and `envoy_session_delivery_presence_backlog` serves the exact unresolved and unselected count.
 
 4. An exact GET's not-found reply alone proves no removal: the server also returns it for unreadable storage.
    The final response must name the expected stream and nonempty metadata identity, come from its leader, and hold complete, arithmetically consistent deletion metadata.
