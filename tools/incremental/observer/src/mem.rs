@@ -72,7 +72,6 @@ pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, bool), i32> {
     Ok((clean(&base), follows, false))
 }
 
-
 pub fn absolute(tid: i32, dir: i32, path: &[u8]) -> Vec<u8> {
     if path.starts_with(b"/") {
         return clean(path);

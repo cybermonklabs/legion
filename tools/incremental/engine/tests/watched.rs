@@ -930,7 +930,8 @@ fn an_argument_of_the_plug_in_that_is_the_root_tells_each_unit_where_it_is() {
             scratch.write(&format!("{checkout}/data/plain.txt"), "the same\n");
         }
         let (first, second) = (scratch.path("a").canonicalize().unwrap(), scratch.path("b").canonicalize().unwrap());
-        let told = format!("other=told:{}", if says_where { first.display().to_string() } else { "nowhere".to_owned() });
+        let told =
+            format!("other=told:{}", if says_where { first.display().to_string() } else { "nowhere".to_owned() });
         let units = ["plain=read:data/plain.txt", &told];
         let store = scratch.store_dir();
         let said = in_checkout(&store, &first, &units, &[]);
