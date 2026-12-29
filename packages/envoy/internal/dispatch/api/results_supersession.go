@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -194,7 +195,7 @@ func readSupersessionPair(ctx context.Context, q queryer, id string, annotation 
 		if present.Supersedes == annotation.Supersedes && present.Reason == annotation.Reason &&
 			present.EarlierContext == annotation.EarlierContext && present.LaterContext == annotation.LaterContext &&
 			present.LegacyBranchesAttested == annotation.LegacyBranchesAttested &&
-			actorIdentity(present.Actor) == actorIdentity(annotation.Actor) {
+			apiform.IdentityOf(present.Actor) == apiform.IdentityOf(annotation.Actor) {
 			return later, nil
 		}
 		return displaymodel.CheckResult{}, errorf(apicode.ResultSupersessionConflict, "this result already has a supersession explanation")
@@ -331,7 +332,7 @@ func independentSupersessionActor(reviewer model.Actor, later displaymodel.Check
 	if !recorder.Proven && (!later.RecordedAt.IsZero() || reviewer.Kind != "user") {
 		return false
 	}
-	if actorIdentity(reviewer) == actorIdentity(recorder) ||
+	if apiform.IdentityOf(reviewer) == apiform.IdentityOf(recorder) ||
 		sameSupersessionSession(reviewer, recorder) || sameSupersessionSession(recorder, reviewer) {
 		return false
 	}

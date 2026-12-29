@@ -29,7 +29,7 @@ func preparedArtifactUpload(r *http.Request) *artifactUploadPreparation {
 type artifactUploadMedia struct {
 	requestType string
 	parameters  map[string]string
-	refusal     *apiError
+	refusal     *apicode.Refused
 }
 
 func artifactUploadMediaType(r *http.Request) artifactUploadMedia {

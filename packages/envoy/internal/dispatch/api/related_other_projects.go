@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,12 +26,12 @@ var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project",
          e.id as window_id,
          e.embedding <=> $1::vector as distance
     from embeddings e
-    join asks k on k.id = `+windowItemUUID+`
+    join `+askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor, askrows.Kind, askrows.State, askrows.AnswerText)+` k on k.id = `+windowItemUUID+`
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $3
-     and k.kind = 'question' and `+asks.NodeStateOf("k")+` = '`+asks.StateAnswered+`'
-     and btrim(coalesce(`+asks.NodeAnswerTextOf("k")+`, '')) <> ''
+     and k.kind = 'question' and k.state = '`+asks.StateAnswered+`'
+     and btrim(coalesce(k.answer_text, '')) <> ''
      and coalesce(i.project_key, a.project_key) is not null
      and coalesce(i.project_key, a.project_key) <> $2
      and `+searchPlanNeutral(access.ProjectClause("coalesce(i.project_key, a.project_key)", "$7"))+`

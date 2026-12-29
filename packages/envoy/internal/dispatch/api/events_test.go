@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -355,7 +356,7 @@ func TestAnsweredEventStoredWithNullSelectedServesEmptyLists(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "TEST", "Null selected events", "A spec")
 	ask := createChangeableAsk(t, handler, issue.Key)
 	first := answerAskForChange(t, handler, ask.ID, "alice", "Ship", nil)
-	firstAt := timestampValue(first.Answer.At)
+	firstAt := apiform.Timestamp(first.Answer.At)
 	answerAskForChange(t, handler, ask.ID, "alice", "Hold", &firstAt)
 
 	var changedID int64

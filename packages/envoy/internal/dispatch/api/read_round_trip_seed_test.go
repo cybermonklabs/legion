@@ -15,7 +15,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -175,7 +178,7 @@ func (s *roundTripSeed) secondPart(t *testing.T, handler http.Handler, database 
 		anchor := createThreadComment(t, handler, s.heavy, map[string]any{
 			"body": body("anchor fixture", 0), "anchor": map[string]any{"artifact": "spec", "quote": "Scale fixture."},
 		}, "bob").Anchor
-		if anchor == nil || anchorNamesNoBlock(anchor) {
+		if anchor == nil || anchor.NamesNoBlock() {
 			t.Fatalf("anchor fixture has no block: %+v", anchor)
 		}
 		for _, kind := range []string{"ask reply", "comment reply"} {
@@ -275,9 +278,9 @@ func (s *roundTripSeed) finish(t *testing.T, handler http.Handler, database *sto
 	return c
 }
 
-func requireRoundTripCorpusHolds(t *testing.T, handler http.Handler, c threadCorpus, n int, at func(path string) string) (askRead, commentRead) {
+func requireRoundTripCorpusHolds(t *testing.T, handler http.Handler, c threadCorpus, n int, at func(path string) string) (askroutes.AskRead, commentRead) {
 	t.Helper()
-	read := roundTripSeedRead[askRead](t, handler, at("/api/v1/asks/"+c.ask))
+	read := roundTripSeedRead[askroutes.AskRead](t, handler, at("/api/v1/asks/"+c.ask))
 	requireSeedCount(t, "long-ask replies", len(read.Replies), n)
 	requireSeedCount(t, "long-ask edits", len(read.Edits), n)
 	requireSeedCount(t, "long-ask answers", len(read.Answers), n)
@@ -345,7 +348,7 @@ func seedFailedRoundTripDeliveries(t *testing.T, database *store.Store) {
 
 func requireRoundTripListedAsksHold(t *testing.T, handler http.Handler, c threadCorpus, n int, at func(path string) string) {
 	t.Helper()
-	listed := roundTripSeedRead[[]issueAskRow](t, handler, at("/api/v1/issues/"+c.issue+"/asks?thread=1"))
+	listed := roundTripSeedRead[[]displaymodel.IssueAskRow](t, handler, at("/api/v1/issues/"+c.issue+"/asks?thread=1"))
 	requireSeedCount(t, "issue asks", len(listed), n)
 	for _, ask := range listed {
 		if ask.Thread == nil {
@@ -395,7 +398,7 @@ func requireAnchoredRoundTripAsk(t *testing.T, created *httptest.ResponseRecorde
 	t.Helper()
 	requireRoundTripSeedResponse(t, created, http.StatusCreated, "open an anchored ask")
 	ask := decodeBody[model.Ask](t, created)
-	if ask.Anchor == nil || anchorNamesNoBlock(ask.Anchor) {
+	if ask.Anchor == nil || ask.Anchor.NamesNoBlock() {
 		t.Fatalf("the anchored ask %s names no block: %+v", ask.ID, ask.Anchor)
 	}
 	return ask.ID
@@ -422,12 +425,12 @@ func seedRoundTripOmissionReplies(t *testing.T, database *store.Store, ids [3]st
 	requireSeedCount(t, "comment omission input events", int(tag.RowsAffected()), len(ids))
 }
 
-func requireRoundTripOmissionReplies(t *testing.T, thread string, replies []shapedComment, n int) {
+func requireRoundTripOmissionReplies(t *testing.T, thread string, replies []displaymodel.ShapedComment, n int) {
 	t.Helper()
 	var pinned, unpinned, emptied int
 	for _, reply := range replies {
 		if reply.Anchor != nil && !reply.Anchor.Orphaned {
-			if anchorNamesNoBlock(reply.Anchor) {
+			if reply.Anchor.NamesNoBlock() {
 				unpinned++
 			} else {
 				pinned++
@@ -475,10 +478,10 @@ func rewordRoundTripAsk(t *testing.T, handler http.Handler, askID, question stri
 
 func answerRoundTripAsk(t *testing.T, handler http.Handler, askID string, from, to int, text func(i int) string) {
 	t.Helper()
-	read := roundTripSeedRead[askRead](t, handler, "/api/v1/asks/"+askID)
+	read := roundTripSeedRead[askroutes.AskRead](t, handler, "/api/v1/asks/"+askID)
 	var previous *string
 	if read.Ask.Answer != nil {
-		previous = new(timestampValue(read.Ask.Answer.At))
+		previous = new(apiform.Timestamp(read.Ask.Answer.At))
 	}
 	for i := from; i < to; i++ {
 		answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
@@ -489,7 +492,7 @@ func answerRoundTripAsk(t *testing.T, handler http.Handler, askID string, from, 
 		if answer == nil {
 			t.Fatal("answer write returned no answer")
 		}
-		previous = new(timestampValue(answer.At))
+		previous = new(apiform.Timestamp(answer.At))
 	}
 }
 
@@ -505,7 +508,7 @@ func seedRoundTripBlockKinds(t *testing.T, handler http.Handler, issue, question
 		reply["reply_to"], reply["reply_to_block"] = root.ID, "b1"
 	}
 	createThreadComment(t, handler, issue, reply, "bob")
-	read := roundTripSeedRead[askRead](t, handler, "/api/v1/asks/"+ask.ID)
+	read := roundTripSeedRead[askroutes.AskRead](t, handler, "/api/v1/asks/"+ask.ID)
 	requireSeedCount(t, "block replies", len(read.Replies), 2)
 	for _, got := range read.Replies {
 		if got.ReplyBlock == nil {
@@ -614,15 +617,15 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	askID := openAskAs(t, seed, routed, "s1", "Routed question?")
 	unrecorded, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database), settle: time.Hour, envoyURL: listener.URL})
 	served.rosters.ttl = time.Hour
-	roundTripSeedRead[askRead](t, unrecorded, "/api/v1/asks/"+askID)
+	roundTripSeedRead[askroutes.AskRead](t, unrecorded, "/api/v1/asks/"+askID)
 	emptyRig := newReadWireRig(t, database, 2, testServerOptions{envoyURL: listener.URL})
 	emptyResponse, emptySent := emptyRig.request(t, "/api/v1/asks/"+askID, false)
 	if emptyResponse.Code != http.StatusOK {
 		t.Fatalf("read the routed ask without replies: %d %s", emptyResponse.Code, emptyResponse.Body.String())
 	}
-	emptyRead := decodeBody[askRead](t, emptyResponse)
+	emptyRead := decodeBody[askroutes.AskRead](t, emptyResponse)
 	if deref(emptyRead.RouteStatus) != "live" || deref(emptyRead.RouteHolder) != "s1" || len(emptyRead.Replies) != 0 {
-		t.Fatalf("routed ask without replies: reach=%+v replies=%+v", emptyRead.askReach, emptyRead.Replies)
+		t.Fatalf("routed ask without replies: reach=%+v replies=%+v", emptyRead.AskReach, emptyRead.Replies)
 	}
 	requireReadStages(t, measureRead(t, names, descriptions, emptySent),
 		slices.Concat(sightGateStages, roundTripRoutes[0].stages[:1], []readStage{{"routeRosterQuery"}}))
@@ -641,9 +644,9 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	}, "bob")
 	settledCommentDeliveries(t, database, comment.ID)
 	target := "/api/v1/asks/" + askID
-	warm := roundTripSeedRead[askRead](t, unrecorded, target)
+	warm := roundTripSeedRead[askroutes.AskRead](t, unrecorded, target)
 	if deref(warm.RouteStatus) != "live" || len(warm.Replies) != 1 || len(warm.Replies[0].Mentions) == 0 || len(warm.Replies[0].Deliveries) == 0 {
-		t.Fatalf("the routed ask needs a fresh live roster, a reply, a mention and a delivery: reach=%+v replies=%+v", warm.askReach, warm.Replies)
+		t.Fatalf("the routed ask needs a fresh live roster, a reply, a mention and a delivery: reach=%+v replies=%+v", warm.AskReach, warm.Replies)
 	}
 	unknown := dispatchRequest(t, noListener, http.MethodGet, target, nil, "alice")
 	requireRoundTripSeedResponse(t, unknown, http.StatusOK, "read the route without a configured listener")
@@ -723,7 +726,7 @@ func runDisplayTreeRow(t *testing.T, rig readWireRig, table *strings.Builder, ro
 			t.Errorf("%s answered rows with no tree: %.500s", label, body)
 		}
 		if row.pattern == singleAskRoute {
-			read := decodeBody[askRead](t, response)
+			read := decodeBody[askroutes.AskRead](t, response)
 			requireSeedCount(t, "replies with Dispatch-Trees", len(read.Replies), n)
 			if !bytes.Contains(response.Body.Bytes(), []byte(`"body_tree":`)) {
 				t.Error("Dispatch-Trees answer contains no reply tree")

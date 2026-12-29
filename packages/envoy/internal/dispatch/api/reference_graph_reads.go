@@ -22,7 +22,7 @@ type graphNodeRead struct {
 	Pin      *blockPinRead            `json:"pin,omitempty"`
 }
 
-func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnotes, prefixes graphPrefixes) {
+func (n *graphNodeRead) shape(reader *texttrees.Reader, footnotes graphFootnotes, prefixes graphPrefixes) {
 	n.Pin = nil
 	if pin := n.GraphNode.Pin; pin != nil {
 		n.Pin = &blockPinRead{BlockPin: *pin}
@@ -42,27 +42,27 @@ func graphTextMode(node model.GraphNode) pmdoc.DisplayMode {
 	return texttrees.ModeOfKind(kind)
 }
 
-func registerGraphText(reader *displayTreeReader, node model.GraphNode, blockID string, field *displaymodel.DisplayTree, markdown string, source blockTreeSource) {
+func registerGraphText(reader *texttrees.Reader, node model.GraphNode, blockID string, field *displaymodel.DisplayTree, markdown string, source blockTreeSource) {
 	source.piece = graphTextPiece(node, blockID)
 	registerBlockTree(reader, graphTextMode(node), field, markdown, source)
 }
 
 func graphTextPiece(node model.GraphNode, blockID string) bool {
 	_, ofDocument := graphDocumentBlock(node, blockID)
-	return ofDocument || node.Kind == "block" && node.Parent != nil && itemBodyBlock(refs.ItemKind(node.Parent.Kind))
+	return ofDocument || node.Kind == "block" && node.Parent != nil && refs.ItemBodyBlock(refs.ItemKind(node.Parent.Kind))
 }
 
-func shapeItemBlocks(blocks *displaymodel.ItemBlocks, reader *displayTreeReader) {
+func shapeItemBlocks(blocks *displaymodel.ItemBlocks, reader *texttrees.Reader) {
 	mode := graphTextMode(blocks.Item)
 	for index := range blocks.Blocks {
-		reader.textIn(mode, &blocks.Blocks[index].TextTree, pmdoc.PieceMarkdown(blocks.Blocks[index].Text))
+		reader.TextIn(mode, &blocks.Blocks[index].TextTree, pmdoc.PieceMarkdown(blocks.Blocks[index].Text))
 	}
 }
 
 func (s *server) withItemBlockTrees(r *http.Request, blocks *displaymodel.ItemBlocks) {
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapeItemBlocks(blocks, reader)
-	reader.resolve()
+	reader.Resolve()
 }
 
 type artifactReferencesRead struct {
@@ -71,9 +71,9 @@ type artifactReferencesRead struct {
 }
 
 func registerBacklinkExcerpts(rows []displaymodel.ReferencedByWithTree, trees bool) {
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
 		for index := range rows {
-			reader.textIn(texttrees.ModeOfKind(rows[index].Kind), &rows[index].ExcerptTree, rows[index].Excerpt)
+			reader.TextIn(texttrees.ModeOfKind(rows[index].Kind), &rows[index].ExcerptTree, rows[index].Excerpt)
 		}
 	})
 }
@@ -99,7 +99,7 @@ func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]blockTreeSou
 		return nil
 	}
 	reads := make([]graphEdgeRead, len(edges))
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
 		for index := range edges {
 			edge, read := &edges[index], &reads[index]
 			*read = graphEdgeRead{
@@ -144,14 +144,14 @@ type issueReferencesRead struct {
 
 func newIssueReferencesRead(references model.IssueReferences, trees bool) issueReferencesRead {
 	read := issueReferencesRead{Members: references.Members, Truncated: references.Truncated}
-	shapeBuilt(trees, func(reader *displayTreeReader) {
+	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
 		read.Links = referenceLinkReads(references.Links, reader)
 		read.LinkedFrom = referenceLinkReads(references.LinkedFrom, reader)
 	})
 	return read
 }
 
-func referenceLinkReads(rows []model.ReferenceLink, reader *displayTreeReader) []referenceLinkRead {
+func referenceLinkReads(rows []model.ReferenceLink, reader *texttrees.Reader) []referenceLinkRead {
 	if rows == nil {
 		return nil
 	}

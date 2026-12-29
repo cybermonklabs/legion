@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -83,9 +84,9 @@ func TestAWithdrawnAskWhoseBlockLeftWhileClosedIsRestoredAtTheReopen(t *testing.
 	}, settles)
 	resolution := retracted.Resolution
 	if retracted.State != "resolved" || resolution == nil || resolution.Kind != "retracted" ||
-		!(resolution.Actor.SameAs(docs.SettlementActor) || strings.HasPrefix(resolution.Reason, docs.SettlementRetractionReason)) {
+		!(resolution.Actor.SameAs(docs.SettlementActor) || strings.HasPrefix(resolution.Reason, asks.SettlementRetractionReason)) {
 		t.Fatalf("ask %s ends %s %+v, want retracted by the document's settlement (actor %+v or a reason opening %q)",
-			ask, retracted.State, resolution, docs.SettlementActor, docs.SettlementRetractionReason)
+			ask, retracted.State, resolution, docs.SettlementActor, asks.SettlementRetractionReason)
 	}
 	if lists := openAskListsHolding(t, handler, issue.Key, ask); len(lists) != 0 {
 		t.Fatalf("the retracted ask %s is still in %v, want it in no open-ask list", ask, lists)

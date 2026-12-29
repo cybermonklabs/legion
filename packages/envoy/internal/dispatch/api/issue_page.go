@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 type issuePage struct {
@@ -24,14 +25,14 @@ func parseIssuePage(query url.Values) (*issuePage, error) {
 		return nil, nil
 	}
 	page := &issuePage{limit: contracts.DefaultIssuePageLimit}
-	if limit, present, valid := parseQueryInt(query, "limit", 1, contracts.MaxIssuePageLimit); present {
+	if limit, present, valid := apiform.QueryInt(query, "limit", 1, contracts.MaxIssuePageLimit); present {
 		if !valid {
 			return nil, errorf(apicode.InvalidQuery,
 				"limit must be one integer from 1 to %d", contracts.MaxIssuePageLimit)
 		}
 		page.limit = limit
 	}
-	if offset, present, valid := parseQueryInt(query, "offset", 0, math.MaxInt); present {
+	if offset, present, valid := apiform.QueryInt(query, "offset", 0, math.MaxInt); present {
 		if !valid {
 			return nil, errorf(apicode.InvalidQuery, "offset must be one non-negative integer")
 		}

@@ -130,14 +130,28 @@ func (s *server) requireOpenOwnerStatus(ctx context.Context, tx pgx.Tx, owner ow
 func (s *server) lockOwnerForWrite(
 	ctx context.Context, tx pgx.Tx, owner owner, write closedWrite,
 ) (*string, error) {
-	status, open, err := ownerStatus(ctx, owner, lockedOwnerRead(tx), refusesDeleted)
+	_, status, err := holdOwnerForWrite(ctx, tx, owner, write)
+	return status, err
+}
+
+func holdOwnerForWrite(ctx context.Context, tx pgx.Tx, owner owner, write closedWrite) (store.OwnerLock, *string, error) {
+	lock, status, open, err := holdOwner(ctx, tx, owner, refusesDeleted)
 	if err != nil {
-		return nil, err
+		return store.OwnerLock{}, nil, err
 	}
 	if err := refuseClosed(open, write); err != nil {
-		return nil, err
+		return store.OwnerLock{}, nil, err
 	}
-	return status, nil
+	return lock, status, nil
+}
+
+func holdOwner(ctx context.Context, tx pgx.Tx, owner owner, deleted deletedDocument) (store.OwnerLock, *string, bool, error) {
+	var lock store.OwnerLock
+	status, open, err := ownerStatus(ctx, owner, func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) (err error) {
+		lock, err = store.HoldOwnerAndRead(ctx, tx, owner, sql, args, dest...)
+		return err
+	}, deleted)
+	return lock, status, open, err
 }
 
 func ownerInvalid() error {

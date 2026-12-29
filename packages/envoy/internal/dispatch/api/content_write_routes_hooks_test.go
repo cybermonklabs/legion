@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -100,7 +101,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		return func(t *testing.T) *httptest.ResponseRecorder {
 			t.Helper()
 			response := dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/asks/"+id+"/instructed-rewrites",
-				askRewriteInput{Instructions: tourContentWriteInstructions}, "alice")
+				askroutes.AskRewriteInput{Instructions: tourContentWriteInstructions}, "alice")
 			if response.Code != http.StatusAccepted {
 				return response
 			}

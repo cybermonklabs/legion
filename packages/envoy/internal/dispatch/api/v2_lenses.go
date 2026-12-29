@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) invokeLensV2(w http.ResponseWriter, r *http.Request) {
@@ -25,9 +26,9 @@ func (s *server) listLensKindsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	paged := pageOf(catalogue, query.pageQuery)
 	answer := lensKindsRead{newPage(readLensKinds(paged.Items, reader), paged.Total, pageQuery{Limit: paged.Limit, Offset: paged.Offset})}
-	reader.resolve()
+	reader.Resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }

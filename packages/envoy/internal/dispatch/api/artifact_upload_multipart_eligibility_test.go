@@ -17,6 +17,8 @@ import (
 	"testing"
 	"testing/iotest"
 	"testing/synctest"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 const artifactMultipartEligibilityChild = "DISPATCH_MULTIPART_ELIGIBILITY_CHILD"
@@ -120,12 +122,12 @@ func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType,
 		if err == nil {
 			return artifactMultipartEligibilityResult{}
 		}
-		var refusal *apiError
+		var refusal *apicode.Refused
 		if !errors.As(err, &refusal) {
 			t.Fatalf("multipart refusal has type %T: %v, want an API error", err, err)
 		}
-		code, status, _ := codePair(apiV1, refusal.code)
-		return artifactMultipartEligibilityResult{status: status, code: code, message: refusal.message}
+		code, status, _ := codePair(apiV1, refusal.Code)
+		return artifactMultipartEligibilityResult{status: status, code: code, message: refusal.Message}
 	}
 	want := classify(ordinaryErr)
 	want.established = established
