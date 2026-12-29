@@ -845,10 +845,14 @@ type waitingScopedOwner struct {
 
 const scopedOwnerCorrectedRepo = "acme/tools"
 
-// queueOwnerStart writes the workflow's start through a record store of its own,
-// which wakes no outbox lane of the rig's daemon, so only the outbox sweep finds
-// the row. At the 30 s default sweep the queued start waited up to 30 s.
-const scopedOwnerOutboxSweep = 250 * time.Millisecond
+// The rig's daemon sweeps its outbox only at boot, so no sweep can stand in for the
+// wake the daemon's own records give a row at commit. A queued start whose commit
+// wakes no lane stays unrun, and queueOwnerStart fails; at the default 30 s sweep
+// such a start only waited up to 30 s.
+const scopedOwnerOutboxSweep = time.Hour
+
+// scopedOwnerStartTaken bounds the wait for the daemon's lane to take a queued start.
+const scopedOwnerStartTaken = 10 * time.Second
 
 func (r *scopedCodexTaskRig) queueMissingOwnerStart(t *testing.T, c supervise.Claim) {
 	t.Helper()
@@ -859,7 +863,10 @@ func (r *scopedCodexTaskRig) queueMissingOwnerStart(t *testing.T, c supervise.Cl
 func (r *scopedCodexTaskRig) queueOwnerStart(t *testing.T, c supervise.Claim) {
 	t.Helper()
 	ctx := t.Context()
-	records := record.NewStore()
+	records := r.records
+	if records == nil {
+		t.Fatal("the rig's daemon handed over no workflow records")
+	}
 	cfg := r.daemon.cfg
 	engine := workflow.New(records, workflow.Config{Project: cfg.Project, Steps: cfg.Gates.Steps(),
 		Repositories: testRepositories}, quietLogger(), workflowtest.Core)
@@ -875,6 +882,25 @@ func (r *scopedCodexTaskRig) queueOwnerStart(t *testing.T, c supervise.Claim) {
 	}); err != nil {
 		t.Fatalf("queue the workflow's architect start: %v", err)
 	}
+	pool := r.daemon.storePool()
+	var queued int64
+	if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = $2 and payload->>'op' = 'start'
+		order by id desc limit 1`, c.Issue, string(record.OutboxKindSupervise)).Scan(&queued); err != nil {
+		t.Fatalf("read the queued architect start: %v", err)
+	}
+	testwait.WithinPolling(t, scopedOwnerStartTaken, 20*time.Millisecond,
+		"the daemon's lane to take the queued start, woken by the commit of its own records", func() bool {
+			var attempts int
+			var lease string
+			err := pool.QueryRow(ctx, `select attempts, lease_token from outbox where id = $1`, queued).Scan(&attempts, &lease)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return true
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			return attempts > 0 || lease != ""
+		})
 }
 
 func (r *scopedCodexTaskRig) missingOwnerStart(t *testing.T, c supervise.Claim) int64 {
@@ -1197,6 +1223,7 @@ type scopedCodexTaskRig struct {
 	logs              *syncBuffer
 	notices           *noticeListener
 	apply             func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	records           record.Store
 	supervisor        *supervisor
 }
 
@@ -1416,6 +1443,7 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 		r.supervisor = sup
 		r.apply = apply
 	}
+	o.workflowRecords = func(records record.Store) { r.records = records }
 	if waiting != nil {
 		o.outboxSweep = scopedOwnerOutboxSweep
 	}
