@@ -462,8 +462,6 @@ type repairResult struct {
 	lost      error
 }
 
-// repairFloor is an ack floor that a repair starts a session's consumer after, and the creation time
-// of the consumer it was read from, zero where it was read from none.
 type repairFloor struct {
 	seq     uint64
 	created time.Time

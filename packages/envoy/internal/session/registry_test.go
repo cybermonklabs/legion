@@ -124,8 +124,6 @@ func TestSessionEntryTmuxPlaceSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T)
 	}
 }
 
-// A listener of an earlier release reads an entry with the field as it reads every other, and keeps
-// the field when it writes that entry back (store.DecodeKeeping, store.EncodeKeeping).
 func TestTheConsumersCreationTimeSurvivesTheBucketAndIsAbsentWhereUnknown(t *testing.T) {
 	t.Parallel()
 	const sessionID, field = "ses_consumer_created", "consumer_created_at"
