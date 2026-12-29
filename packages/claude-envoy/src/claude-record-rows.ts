@@ -19,6 +19,7 @@ import {
   type QuotedMessage,
   quotedMessages,
 } from "../hooks/mod-protocol"
+import { type ClaudeConversation, claudeConversation } from "./claude-conversation"
 import { writtenRow } from "./claude-rows"
 import { type HostFileSteps, withHostFileLock } from "./host-file-records"
 import { type ByteLocation, holdsRows } from "./row-bytes"
@@ -38,6 +39,7 @@ export interface ParsedClaudeRecordRow {
   readonly noteAt?: number
   readonly isPost?: true
   readonly quotes?: readonly QuotedMessage[]
+  readonly isHeld?: true
 }
 
 export function parseClaudeRecordRow(
@@ -56,12 +58,13 @@ export function parseClaudeRecordRow(
     return undefined
   const uuid = value["uuid"]
   const written = writtenRow(value)
-  if (written === undefined || written.isHeld) return undefined
+  if (written === undefined) return undefined
   const isOwn = written.plugin === MOD_PLUGIN_NAME
   if (written.plugin !== undefined && !isOwn) return undefined
   const { attachment } = value
   const isQueued = object(attachment) && attachment["type"] === "queued_command"
-  const source = isQueued ? attachment["source_uuid"] : uuid
+  const noted = object(attachment) ? attachment["rowUuid"] : undefined
+  const source = isQueued ? attachment["source_uuid"] : (noted ?? uuid)
   const inputUuid = typeof source === "string" ? source : ""
   const postWords = personRowWords(written.text)
   const text = postWords ?? written.text
@@ -92,7 +95,18 @@ export function parseClaudeRecordRow(
     ...(isOwnNote ? { noteAt: at } : {}),
     ...(isPost ? { isPost } : {}),
     ...(quotes.length === 0 ? {} : { quotes }),
+    ...(written.isHeld ? { isHeld: true } : {}),
   }
+}
+
+function isAnswer(value: unknown, sessionId: string): boolean {
+  return (
+    object(value) &&
+    value["type"] === "assistant" &&
+    value["sessionId"] === sessionId &&
+    value["isSidechain"] !== true &&
+    value["agentId"] === undefined
+  )
 }
 
 export interface ClaudeRecordRow extends ParsedClaudeRecordRow {
@@ -110,6 +124,10 @@ interface ClaudeRecordSnapshot {
   readonly journal: JournalIdentity
   readonly fileId: string
   readonly rows: readonly ClaudeRecordRow[]
+  /** The rows that Claude Code keeps back for its next request. */
+  readonly held: readonly ClaudeRecordRow[]
+  /** Whether a resumed session still has the row. */
+  readonly holds: (row: ClaudeRecordRow) => boolean
 }
 export interface ClaudeRecordRows {
   read(): Promise<HostRead<ClaudeRecordSnapshot>>
@@ -133,6 +151,8 @@ interface Cached {
   readonly fileId: string
   readonly journal: JournalIdentity
   readonly rows: ClaudeRecordRow[]
+  readonly held: ReadonlyMap<string, ClaudeRecordRow>
+  readonly conversation: ClaudeConversation
   readonly complete: number
   readonly tail: Buffer
   readonly hash: Hash
@@ -356,6 +376,10 @@ export function createClaudeRecordRows(options: {
           previous.journal.incarnation === journal.incarnation
         const rows = incremental ? previous.rows : []
         const updates: ClaudeRecordRow[] = []
+        const held = new Map(incremental ? previous.held : [])
+        const conversation = incremental
+          ? previous.conversation
+          : claudeConversation(binding.sessionId)
         let complete = incremental ? previous.complete : 0
         let tail: Buffer
         if (unchanged && incremental) tail = previous.tail
@@ -376,10 +400,11 @@ export function createClaudeRecordRows(options: {
             } catch {
               parsed = undefined
             }
-            const row = parseClaudeRecordRow(parsed, binding.sessionId)
-            if (row !== undefined)
-              updates.push({
-                ...row,
+            if (object(parsed)) conversation.add(parsed)
+            const written = parseClaudeRecordRow(parsed, binding.sessionId)
+            if (written !== undefined) {
+              const row: ClaudeRecordRow = {
+                ...written,
                 reference: {
                   binding,
                   journal,
@@ -391,7 +416,13 @@ export function createClaudeRecordRows(options: {
                     digest: createHash("sha256").update(body).digest("hex"),
                   },
                 },
-              })
+              }
+              if (row.isHeld === true) held.set(row.inputUuid, row)
+              else {
+                held.delete(row.inputUuid)
+                updates.push(row)
+              }
+            } else if (held.size > 0 && isAnswer(parsed, binding.sessionId)) held.clear()
             from = end + 1
             complete = origin + from
           }
@@ -440,9 +471,29 @@ export function createClaudeRecordRows(options: {
             digest: hash.copy().digest("hex"),
           })
         for (const row of updates) rows.push(row)
-        cache = { stamp, fileId, journal, rows, complete, tail, hash, anchors }
+        cache = {
+          stamp,
+          fileId,
+          journal,
+          rows,
+          held,
+          conversation,
+          complete,
+          tail,
+          hash,
+          anchors,
+        }
         lastJournal = journal
-        return { kind: "found", value: { journal, fileId, rows } }
+        return {
+          kind: "found",
+          value: {
+            journal,
+            fileId,
+            rows,
+            held: [...held.values()],
+            holds: ({ uuid }) => conversation.holds(uuid),
+          },
+        }
       } finally {
         await file.close()
       }

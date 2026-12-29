@@ -142,6 +142,10 @@ interface HeldSleep {
   readonly wake: () => void
 }
 
+/** The mod's wait between two of its requests. */
+const ASK_AGAIN_MS = 250
+
+/** Holds every sleep until a test steps the clock, but for the waits between requests, which pass by themselves. */
 function createHeldHostClock() {
   let now = 0
   let released = false
@@ -152,7 +156,15 @@ function createHeldHostClock() {
       const { promise, resolve } = Promise.withResolvers<void>()
       const due = now + ms
       const later = held.findIndex((sleep) => sleep.due > due)
-      held.splice(later === -1 ? held.length : later, 0, { due, ms, wake: resolve })
+      const sleep: HeldSleep = { due, ms, wake: resolve }
+      held.splice(later === -1 ? held.length : later, 0, sleep)
+      if (ms <= ASK_AGAIN_MS) {
+        setTimeout(() => {
+          const at = held.indexOf(sleep)
+          if (at !== -1) held.splice(at, 1)
+          resolve()
+        }, ms)
+      }
       return promise
     },
     step: async (ms: number): Promise<void> => {

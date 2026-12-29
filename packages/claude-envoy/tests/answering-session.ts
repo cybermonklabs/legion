@@ -1,7 +1,7 @@
 import { afterEach, jest } from "bun:test"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import { legacyAgentSubject } from "@legion/contracts"
+import { IDEMPOTENCY_KEY_HEADER, legacyAgentSubject } from "@legion/contracts"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import type { DirectReplyStandIn } from "@legion/envoy-client/test/direct-reply-stand-in"
 import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
@@ -20,9 +20,11 @@ import { codexCardNotifier } from "../src/codex/codex-server"
 import { type CodexUserTurnOptions, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelNotification,
+  type ChannelNotificationOutcome,
   type ChannelNotifier,
   type ChannelSessionOptions,
   claudeNotifier,
+  type OpenHostRecords,
   startChannelSession,
   userTurnDispatchClient,
 } from "../src/envoy-channel-server"
@@ -93,6 +95,23 @@ const completionsIn = async (file: string): Promise<readonly string[]> =>
     .map((line) => JSON.parse(line))
     .filter(({ kind }) => kind === "completion")
     .map(({ payload }) => payload.outcome.kind)
+
+type Opening = ReturnType<OpenHostRecords>
+
+/** Dispatch does what each request to a path that ends in `path` asks, and its response stays on the way until `release`. */
+export function heldResponses(standIn: DirectReplyStandIn, path: string) {
+  const release = Promise.withResolvers<void>()
+  const keys: (string | null)[] = []
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const response = await standIn.fetchImpl(input, init)
+    if (new URL(input instanceof Request ? input.url : input).pathname.endsWith(path)) {
+      keys.push(new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER))
+      await release.promise
+    }
+    return response
+  }) as typeof fetch
+  return { keys, release: release.resolve, standIn: { ...standIn, fetchImpl } }
+}
 
 export function useAnsweringSessions() {
   const realFetch = globalThis.fetch
@@ -264,6 +283,7 @@ export function useAnsweringSessions() {
       runCommand = async () => "",
       ask = async () => ANSWER,
       nats = new FakeNats(),
+      givesBack = [],
       listener = {},
       managed = false,
       queueRefuses = () => false,
@@ -275,6 +295,8 @@ export function useAnsweringSessions() {
       readonly runCommand?: () => Promise<string>
       readonly ask?: () => Promise<string>
       readonly nats?: FakeNats
+      /** What the pane does with its first cards in place of showing them. */
+      readonly givesBack?: readonly (() => Promise<ChannelNotificationOutcome>)[]
       readonly listener?: Partial<
         Pick<ChannelSessionOptions, "client" | "handoffPid" | "scheduleRetry">
       >
@@ -309,7 +331,7 @@ export function useAnsweringSessions() {
     const answers: { [N in ModCallName]?: (args: ModCallArguments[N]) => Promise<unknown> } = {
       "model.fork": async () => {
         asked += 1
-        return { isAnswered: true, text: ANSWER }
+        return { isAnswered: true, text: await ask() }
       },
       "config.set": async ({ value }) => {
         ran += 1
@@ -367,6 +389,8 @@ export function useAnsweringSessions() {
       notification: async (notification) => {
         atBridge.push(notification)
         await turnEnd
+        const refusal = givesBack[atBridge.length - 1]
+        if (refusal !== undefined) return await refusal()
         await show("card", notification.content)
         return "taken"
       },
@@ -479,5 +503,46 @@ export function useAnsweringSessions() {
     }
   }
 
-  return { machineOf, machineWithoutRecords, pass, passThrough, passUntil, start }
+  async function machineThatOpens(host: Host, around: (open: () => Opening) => Opening) {
+    const machine = await machineOf(host)
+    const { hostRecords } = machine
+    if (hostRecords === undefined || !("open" in hostRecords)) {
+      throw new Error(`a ${host} session of this harness opens its own records`)
+    }
+    const { file, open } = hostRecords
+    const watched: OpenHostRecords = (request) => around(() => open(request))
+    return { ...machine, hostRecords: { file, open: watched } }
+  }
+
+  /** A machine whose store takes no record of the kind `held` until `release`. */
+  async function machineWithHeldSave(host: Host, held: "completion" | "owed") {
+    const order: string[] = []
+    const release = Promise.withResolvers<void>()
+    const machine = await machineThatOpens(host, async (open) => {
+      const opened = await open()
+      if (opened.kind !== "found") return opened
+      const { records, view } = opened.value
+      const append: DeliveryRecords["append"] = async (address, batch) => {
+        if (!batch.some(({ kind }) => kind === held)) return await records.append(address, batch)
+        order.push("the save began")
+        await release.promise
+        const saved = await records.append(address, batch)
+        order.push(saved.kind)
+        return saved
+      }
+      return { kind: "found", value: { records: { ...records, append }, view } }
+    })
+    return { machine, order, release: release.resolve }
+  }
+
+  return {
+    machineOf,
+    machineThatOpens,
+    machineWithHeldSave,
+    machineWithoutRecords,
+    pass,
+    passThrough,
+    passUntil,
+    start,
+  }
 }
