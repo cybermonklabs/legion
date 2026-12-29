@@ -1077,7 +1077,8 @@ impl<'a> Engine<'a> {
     }
 
     /// Whether this unit may have seen something else than what is there now at some path where one of these others makes
-    /// something, by the record that it was kept for or that its run made. What an answer of the plug-in rests on counts too.
+    /// something, by the record that it was kept for or that its run made. What an answer of the plug-in rests on counts too:
+    /// where that answer is no layer ([`Today::unlayered`]), it counts as another one if it rests on such a path at all.
     pub fn sees_another(&self, unit: &str, others: &BTreeSet<&str>) -> bool {
         if self.held.get(unit).is_some_and(|held| held.moved) {
             return true;
@@ -1112,6 +1113,13 @@ impl<'a> Engine<'a> {
                     return true;
                 }
                 next.extend(&layer.notes);
+            }
+            // Nobody kept what that answer was, and with which answer of the other.
+            if self.today.unlayered(asker, note.question).next().is_some() {
+                let mut rests = rests_on(&self.store, &self.today, &self.held)(unit, note.question).into_iter();
+                if rests.any(|one| ways.of(facts.questions.get(one)).is_some_and(is_theirs)) {
+                    return true;
+                }
             }
         }
         false

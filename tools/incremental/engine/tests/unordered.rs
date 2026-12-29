@@ -5,10 +5,13 @@
 mod common;
 
 use common::*;
-use incremental::drive::{Now, drive, status};
-use incremental::message::{Answer, Asked, Question, Ran, Seen, Side, Unit, Used};
+use incremental::drive::{End, Now, drive, status};
+use incremental::message::{Answer, Asked, Given, Question, Ran, Seen, Side, Unit, Used};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
+use std::thread::sleep;
+use std::time::Duration;
 
 /// `make` copies `in` to `made.txt`. `use` needs `first` alone, and its param is what `made.txt` holds, empty where it is
 /// not there: the plug-in reads it and says that its answer rests on that file, and the run of `use` asks nothing about it
@@ -135,6 +138,135 @@ fn a_reader_that_is_decided_before_the_writer_begins_runs_in_that_run() {
     assert_eq!(scratch.read("use.txt"), "used 2");
     let next = scratch.drive(&mut plugin);
     assert!(next.values().all(|end| *end == KEPT), "{next:?}");
+}
+
+fn made(scratch: &Scratch) -> String {
+    fs::read_to_string(scratch.path("made.txt")).unwrap_or_default()
+}
+
+/// `make` copies `in` to `made.txt`, but not where `is_slow` says so: then the answers of the test do it, while `make` runs.
+/// `use` and `late` say what `made.txt` holds, and their records say of it no more than their param, and where `asks` is
+/// false not even that.
+fn readers_by_an_answer<'a>(
+    scratch: &'a Scratch,
+    units: Vec<Unit>,
+    (asks, is_slow): (bool, &'a Cell<bool>),
+    answer: impl FnMut(Option<&str>, &Question) -> Given + 'a,
+) -> Closures<'a> {
+    let run = move |name: &str| match name {
+        "make" => {
+            if !is_slow.get() {
+                scratch.write("made.txt", &scratch.read("in"));
+            }
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "made.txt")
+        }
+        "use" | "late" => {
+            let (text, to) = (made(scratch), format!("{name}.txt"));
+            scratch.write(&to, &format!("used {text}"));
+            let asked = if asks { vec![got(own("param", ""), &text)] } else { Vec::new() };
+            with_path(done(name, asked), "text", &to)
+        }
+        "looks" => done(name, vec![got(own("other", ""), "the same")]),
+        _ => done(name, Vec::new()),
+    };
+    Closures::new(units, answer, run)
+}
+
+/// `use` was kept by an answer that `make` then made another one, and nothing in the store says on what that answer rests.
+/// Still it runs in this run, and the next one keeps all.
+fn runs_in_that_run(scratch: &Scratch, plugin: &mut Closures) {
+    let ends = scratch.drive(plugin);
+    assert_eq!(scratch.read("made.txt"), "2");
+    assert_eq!(scratch.read("use.txt"), "used 2", "`use` was kept on the old `made.txt`: {ends:?}");
+    assert!(matches!(ends["use"], End::Ran(..)), "{ends:?}");
+    let next = scratch.drive(plugin);
+    assert!(next.values().all(|end| *end == KEPT), "{next:?}");
+}
+
+/// `make` writes while the plug-in is asked for `use`. The param rests on `made.txt` and on a second answer: the plug-in reads
+/// the file, the engine asks for the second, and `make` writes meanwhile. So the param is that of the file before, and as
+/// something changed under it, the engine keeps no layer of it. For `looks`, which it decided before, while `make` ran
+/// already, it had looked at the file, and that look serves the decision about `use`.
+#[test]
+fn a_reader_whose_answer_was_found_while_the_writer_wrote_runs_in_that_run() {
+    let scratch = Scratch::new();
+    let (is_slow, writes) = (Cell::new(false), Cell::new(true));
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        // The runs before did not say on what these rest, so nothing orders the units after `make` from the start.
+        Question::Own(kind, _) if kind == "param" && !is_slow.get() => found(&made(&scratch)),
+        Question::Own(kind, _) if kind == "other" && !is_slow.get() => found("the same"),
+        Question::Own(kind, _) if kind == "param" => layer(&made(&scratch), &[file("made.txt"), own("second", "")]),
+        Question::Own(kind, _) if kind == "other" => layer("the same", &[file("made.txt")]),
+        Question::Own(..) => {
+            if writes.replace(false) {
+                scratch.write("made.txt", "2");
+                sleep(Duration::from_millis(60));
+            }
+            layer("the same", &[])
+        }
+        _ => yes(asked),
+    };
+    // `use` is decided after `looks`, and does not need it: then it would be decided again with it.
+    let mut units = vec![unit("make"), unit("first"), needs("looks", &["first"]), needs("beside", &["first"])];
+    units.push(needs("use", &["beside"]));
+    let mut plugin = readers_by_an_answer(&scratch, units, (true, &is_slow), answer);
+    // So the engine asks while `make` runs.
+    (plugin.takes, plugin.slowest) = (2, Some("make".to_owned()));
+    scratch.write("in", "1");
+    (0..2).for_each(|_| drop(scratch.drive(&mut plugin)));
+    runs_nothing(&scratch, &mut plugin);
+    scratch.write("in", "2");
+    is_slow.set(true);
+    plugin.asked_by_slowest = None;
+    runs_in_that_run(&scratch, &mut plugin);
+    let wrote = plugin.asked.borrow().iter().position(|(_, asked)| *asked == own("second", "")).unwrap();
+    assert!(plugin.asked_by_slowest.is_some_and(|ended| wrote < ended), "`make` had ended when it wrote");
+}
+
+/// `use` is kept by a layer, which is dropped later in the run: `late` asks for the same param after `make` wrote, and this
+/// time the plug-in does not say on what it rests.
+#[test]
+fn a_reader_whose_layer_went_after_the_writer_wrote_runs_in_that_run() {
+    let scratch = Scratch::new();
+    let (is_slow, says) = (Cell::new(false), Cell::new(true));
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(..) if says.get() => layer(&made(&scratch), &[file("made.txt")]),
+        Question::Own(..) => found(&made(&scratch)),
+        _ => yes(asked),
+    };
+    let units = vec![unit("first"), needs("use", &["first"]), needs("late", &["use"])];
+    let mut plugin = readers_by_an_answer(&scratch, units, (true, &is_slow), answer);
+    scratch.write("made.txt", "1");
+    scratch.drive(&mut plugin);
+    runs_nothing(&scratch, &mut plugin);
+    // Nothing says yet where `make` writes, so nothing orders `use` after it.
+    scratch.write("in", "2");
+    says.set(false);
+    plugin.units = vec![unit("first"), needs("use", &["first"]), needs("make", &["first"]), needs("late", &["make"])];
+    runs_in_that_run(&scratch, &mut plugin);
+}
+
+/// The answer to "may it be kept" rests on `made.txt`. It is never a layer.
+#[test]
+fn a_reader_that_may_be_kept_only_by_what_the_writer_writes_runs_in_that_run() {
+    let scratch = Scratch::new();
+    let is_slow = Cell::new(false);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::MayKeep(name) if name == "use" => layer(&made(&scratch), &[file("made.txt")]),
+        _ => yes(asked),
+    };
+    let units = vec![unit("first"), needs("use", &["first"]), needs("make", &["first"])];
+    let mut plugin = readers_by_an_answer(&scratch, units, (false, &is_slow), answer);
+    scratch.write("in", "1");
+    (0..2).for_each(|_| drop(scratch.drive(&mut plugin)));
+    runs_nothing(&scratch, &mut plugin);
+    scratch.write("in", "2");
+    runs_in_that_run(&scratch, &mut plugin);
+}
+
+fn runs_nothing(scratch: &Scratch, plugin: &mut Closures) {
+    let kept = scratch.drive(plugin);
+    assert!(kept.values().all(|end| *end == KEPT), "{kept:?}");
 }
 
 #[test]
