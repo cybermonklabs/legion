@@ -829,7 +829,9 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer issueWriter) er
 	if input.Launch == 0 || input.Launch > math.MaxInt64 {
 		return errorf(apicode.RunReportInput, "launch must be a positive integer")
 	}
+	stop = authTimeOf(ctx).span()
 	launch, err := readReportSubmissionLaunch(ctx, pool, target, int64(input.Launch))
+	stop()
 	if err != nil {
 		return err
 	}
