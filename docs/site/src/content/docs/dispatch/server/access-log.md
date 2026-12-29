@@ -29,8 +29,6 @@ A `499` on a write does not say whether it committed: the client can leave while
 The server logs at INFO and above, so the DEBUG line that replaces an error line when the client left never reaches the log.
 A handler that panics before it writes a status logs `500` with `"aborted":true`, but net/http closes the connection and sends none.
 
-`packages/dispatch/e2e/tools/reference/prof.py` matches `status`, `elapsed_ms`, `bytes` and `db_ms` side by side in the text form of the line, so no field may go between them.
-Go's text log handler quotes a value that holds `=`, as in `read_shape="exclude=artifacts"`.
 Each process draws its own random key for `search_key`, so that nobody can hash a guessed query to match it.
 So two equal values mean the same search only within one process.
 
