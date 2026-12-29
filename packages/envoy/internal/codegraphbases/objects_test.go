@@ -365,8 +365,8 @@ func TestReadIndexDistinguishesLostResponseFromAbsentObject(t *testing.T) {
 			}
 			_, _, err := store.ReadIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngineHash)
 			if !interrupted {
-				if !errors.Is(err, storage.ErrObjectNotExist) {
-					t.Errorf("missing index = %v, want object absence", err)
+				if !errors.Is(err, storage.ErrObjectNotExist) || errors.Is(err, ErrObjectIntegrity) {
+					t.Errorf("first-open 404 = %v, want object absence without an integrity error", err)
 				}
 				return
 			}
@@ -383,8 +383,8 @@ func TestReadIndexDistinguishesLostResponseFromAbsentObject(t *testing.T) {
 			default:
 				t.Fatal("fixture did not see the pinned range retry")
 			}
-			if err == nil || errors.Is(err, storage.ErrObjectNotExist) || !strings.Contains(err.Error(), "interrupted index version unavailable") {
-				t.Errorf("ReadIndex reported a lost response as an absent object: %v", err)
+			if !errors.Is(err, ErrObjectIntegrity) || errors.Is(err, storage.ErrObjectNotExist) || !strings.Contains(err.Error(), "interrupted index version unavailable") {
+				t.Errorf("interrupted pinned read = %v, want an integrity error without object absence", err)
 			}
 		})
 	}
