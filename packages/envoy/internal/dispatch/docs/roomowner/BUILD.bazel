@@ -16,7 +16,6 @@ go_test(
     name = "roomowner_test",
     size = "small",  # keep
     srcs = ["owners_test.go"],
-    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
     services = ["postgres_dispatch"],  # keep
     deps = [
         ":roomowner",
