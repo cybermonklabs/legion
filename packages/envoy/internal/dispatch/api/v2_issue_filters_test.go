@@ -4177,9 +4177,10 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		if at+1 < len(chainStarts) {
 			end = chainStarts[at+1]
 		}
-		chain := openChain()
-		chainSent[at] = chain.sent
 		chained.Go(func() {
+			// Each chain opens its own copy and server, so the copies open side by side.
+			chain := openChain()
+			chainSent[at] = chain.sent
 			for i := first; i < end; i++ {
 				t.Run(rows[i].name, func(t *testing.T) {
 					c := rowCopy(t, chain)
@@ -4207,6 +4208,10 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	// Each replay sent the requests and made the writes its row made, in the same order. A row that
 	// stopped at a failure made fewer, so its replays are not compared.
 	for at, first := range chainStarts {
+		if chainSent[at] == nil {
+			// The chain's copy or server did not open, which failed the test, and none of its rows ran.
+			continue
+		}
 		for j := range first {
 			if !completed[j] {
 				continue
