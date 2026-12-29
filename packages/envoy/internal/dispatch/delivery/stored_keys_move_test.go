@@ -639,10 +639,13 @@ var firstWrites = []struct {
 	{"its closing", closing, []recordingPart{deletedFormerHead}, []string{formerCommit}},
 }
 
-// commitsAnOutsiderReads runs steps on a pull request of the release before, whose commits no item holds yet, closes it,
-// and returns its first head, and which of its commits have a check or a job that an outsider to a project that claims the
-// pull request reads. A closed pull request keeps its former commits in its item alone.
-func commitsAnOutsiderReads(t *testing.T, steps ...func(m *everyMove)) (head string, read []string) {
+// commitsLost runs steps on a pull request of the release before, whose commits no item holds yet, closes it, and returns
+// its first head, and which of its commits its item lacks. The item holds a commit where a member of each project that
+// claims the pull request reads a check and a job of it, and an outsider to one of them does not. The rows of a commit that
+// it lacks are unread while a stored head names the commit, so the member does not read them either. Once none does, they
+// are those of no pull request, and the outsider reads them as well. A closed pull request keeps its former commits in its
+// item alone.
+func commitsLost(t *testing.T, steps ...func(m *everyMove)) (head string, lost []string) {
 	t.Helper()
 	m, database, _ := newKeyedPullRequest(t, false, movedToProject)
 	executing(`update projects set visibility = 'private', owner = 'alice' where key = 'NEXT'`)(m)
@@ -650,44 +653,42 @@ func commitsAnOutsiderReads(t *testing.T, steps ...func(m *everyMove)) (head str
 	settling(m)
 	emptyStoredKeys(t, m.ctx, m.pool)
 	head = readHead(t, m.ctx, m.pool, gadgetsRepo, keyedPullRequest).HeadSHA
-	// A stored commit that no record holds hides its rows too, and so does a commit that nothing names. So each commit is
-	// read as one of the default branch, which only the pull request that holds it can hide.
-	readUnrecordedCommits(t, m.ctx, m.pool, "ci_check_runs", "ci_workflow_jobs")
 	for _, step := range append(steps, closing, settling) {
 		step(m)
 	}
+	// With the words of the pull request read, a row of one of its commits is unread only where the item lacks the commit.
+	executing(`update pull_request_items set item_claims_unread = false, item_words_unread = false where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest)(m)
 	requests := storetest.Request(t, database).Pool
-	outsider := store.WithOwnerRules(store.WithViewer(m.ctx, store.Viewer{Person: "reader@example.com", Sees: []string{deliveryProject, "GDGT"}, Open: true}), "a stored delivery read", nil)
-	reads := func(commit string) bool {
+	reads := func(commit string, projects ...string) bool {
 		t.Helper()
-		executing(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			select distinct lower(repo), 'main', '', '{}'::text[], now() from ci_check_runs on conflict do nothing`)(m)
-		executing(`insert into branch_commits (repo, branch, sha, on_branch) select distinct lower(repo), 'main', $1, true from ci_check_runs on conflict do nothing`, commit)(m)
-		executing(`update ci_check_runs set head_sha = $1`, commit)(m)
-		executing(`update ci_workflow_jobs set head_sha = $1`, commit)(m)
+		reader := store.WithOwnerRules(store.WithViewer(m.ctx, store.Viewer{Person: "reader@example.com", Sees: projects, Open: true}), "a stored delivery read", nil)
 		var role string
 		var checks, jobs int
-		if err := requests.QueryRow(outsider, `select current_user::text, (select count(*) from ci_check_runs where head_sha = $1), (select count(*) from ci_workflow_jobs where head_sha = $1)`,
+		if err := requests.QueryRow(reader, `select current_user::text, (select count(*) from ci_check_runs where head_sha = $1), (select count(*) from ci_workflow_jobs where head_sha = $1)`,
 			commit).Scan(&role, &checks, &jobs); err != nil || role != store.RequestRole || (checks == 0) != (jobs == 0) {
 			t.Fatalf("read the rows of commit %s as %q: %d checks, %d jobs, %v; want both or neither, read as %q", commit, role, checks, jobs, err, store.RequestRole)
 		}
 		return checks != 0
 	}
-	if !reads("a commit of no pull request") {
-		t.Fatal("an outsider reads no row of a commit that no pull request names, so the reads show nothing")
+	lacks := func(commit string) bool {
+		t.Helper()
+		executing(`update ci_check_runs set head_sha = $1`, commit)(m)
+		executing(`update ci_workflow_jobs set head_sha = $1`, commit)(m)
+		return reads(commit, deliveryProject, "GDGT") || !reads(commit, deliveryProject, "GDGT", "NEXT")
 	}
-	// The write may have moved the head row to another repository, or ended it.
-	var pushed []string
-	if err := m.pool.QueryRow(m.ctx, `select coalesce(array_agg(head_sha order by head_sha), '{}') from pull_request_heads where number = $1 and head_sha <> $2`,
-		keyedPullRequest, head).Scan(&pushed); err != nil {
-		t.Fatal(err)
+	if !lacks("a commit of no pull request") {
+		t.Fatal("the rows of a commit that no pull request names read as those of a commit that the item holds, so a lost commit would not show")
 	}
-	for _, commit := range append([]string{head, formerCommit}, pushed...) {
-		if reads(commit) {
-			read = append(read, commit)
+	commits := []string{head, formerCommit}
+	if now := readHead(t, m.ctx, m.pool, gadgetsRepo, keyedPullRequest).HeadSHA; now != head {
+		commits = append(commits, now)
+	}
+	for _, commit := range commits {
+		if lacks(commit) {
+			lost = append(lost, commit)
 		}
 	}
-	return head, read
+	return head, lost
 }
 
 func TestNoCommitIsLostWhileTheFillRuns(t *testing.T) {
@@ -700,8 +701,8 @@ func TestNoCommitIsLostWhileTheFillRuns(t *testing.T) {
 		} {
 			t.Run(write.name+" "+order, func(t *testing.T) {
 				t.Parallel()
-				if _, read := commitsAnOutsiderReads(t, steps...); len(read) != 0 {
-					t.Errorf("an outsider to the hidden project reads the rows of the commits %v, want none", read)
+				if _, lost := commitsLost(t, steps...); len(lost) != 0 {
+					t.Errorf("the item of the pull request lacks its commits %v, want it to hold each", lost)
 				}
 			})
 		}
@@ -716,13 +717,13 @@ func TestNoCommitIsLostWhileTheFillRuns(t *testing.T) {
 					executing(strings.Replace(held, part.condition, "false and "+part.condition, 1))(m)
 				}
 			}
-			head, read := commitsAnOutsiderReads(t, without, write.run, settling, startFill, fillClaims)
+			head, lost := commitsLost(t, without, write.run, settling, startFill, fillClaims)
 			want := slices.Clone(write.lost)
 			if at := slices.Index(want, headItHad); at >= 0 {
 				want[at] = head
 			}
-			if !slices.Equal(read, want) {
-				t.Errorf("without what the write needs, an outsider reads the rows of the commits %v, want those of %v alone", read, want)
+			if !slices.Equal(lost, want) {
+				t.Errorf("without what the write needs, the item lacks the commits %v, want it to lack %v alone", lost, want)
 			}
 		})
 	}
