@@ -72,6 +72,7 @@ func (s *mixSetup) sessionIDs() []string {
 	for i := range ids {
 		ids[i] = sessionID(i)
 	}
+	copy(ids, s.opt.registeredRosterIDs)
 	if len(s.opt.rosterIDs) > 0 {
 		copy(ids[s.registered:], s.opt.rosterIDs)
 	}

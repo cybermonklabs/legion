@@ -175,7 +175,8 @@ func (p *mixTargetPool) refill(rows []mixTarget) int {
 
 func writable(t mixTarget, spec mixTargetSpec) bool {
 	return (!spec.writerUnproven || !t.proven) && (!spec.writerBound || t.session == "") &&
-		(t.person == "" || spec.caller == mixPersonKind)
+		(t.person == "" || spec.caller == mixPersonKind) &&
+		(spec.registeredWriters == nil || t.session == "" || spec.registeredWriters[t.session])
 }
 
 func (p *mixTargetPool) usable(t mixTarget, spec mixTargetSpec, person bool) bool {
@@ -399,7 +400,18 @@ func loadMixTargetPool(ctx context.Context, conn *pgx.Conn, s *mixSetup, e *mixE
 	form := mixReplicaFormOf(s, e, spec)
 	top := mixTargetTop(s, spread, spec.hole)
 	read := func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error) {
-		return readMixTargets(ctx, conn, spec.held, spec.needsProof, spec.decode, top, sources, form)
+		rows, err := readMixTargets(ctx, conn, spec.held, spec.needsProof, spec.decode, top, sources, form)
+		if err != nil || !rosterAuthorRoute(e.Method+" "+e.Route) || s.opt.registeredRosterIDs == nil {
+			return rows, err
+		}
+		registered := rosterRegisteredSet(s)
+		kept := rows[:0]
+		for _, t := range rows {
+			if t.session == "" || registered[t.session] {
+				kept = append(kept, t)
+			}
+		}
+		return kept, nil
 	}
 	rows, err := read(ctx, conn)
 	if err != nil || len(rows) == 0 {

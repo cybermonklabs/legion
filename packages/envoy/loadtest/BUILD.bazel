@@ -321,8 +321,10 @@ go_library(
         "routecensus.go",
         "routecost.go",
         "routes.go",
+        "roster_authors.go",
         "roster_sessions.go",
         "rosterfront.go",
+        "session_traffic.go",
         "run.go",
         "sample.go",
         "sample_filter.go",
@@ -762,6 +764,9 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
+# gazelle:exclude roster_authors_test.go
+# gazelle:exclude session_traffic_test.go
+# gazelle:exclude listed_read_failures_test.go
 # gazelle:exclude rosterfront_test.go
 # gazelle:exclude roster_sessions_test.go
 # gazelle:exclude roster_source_test.go
@@ -772,6 +777,9 @@ go_test(
     srcs = [
         "copy_source_test.go",
         "mix_fixture_test.go",
+        "listed_read_failures_test.go",
+        "roster_authors_test.go",
+        "session_traffic_test.go",
         "roster_sessions_test.go",
         "rosterfront_test.go",
         "roster_source_test.go",

@@ -74,3 +74,4 @@ func TestARunThatRegistersFewerSessionsIsJudgedOnWhatDispatchLists(t *testing.T)
 		}
 	}
 }
+

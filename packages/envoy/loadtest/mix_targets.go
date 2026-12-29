@@ -39,6 +39,7 @@ type mixTargetSpec struct {
 	writerUnproven bool
 	caller         string
 	writerBound    bool
+	registeredWriters map[string]bool
 }
 
 const (
@@ -387,6 +388,9 @@ func (d *mixDrawer) correlateTarget(r *rand.Rand, e *mixEntry, req *mixRequest) 
 	spec.writerUnproven = !person && req.credential != accesslog.KindBrokerToken
 	spec.caller = req.caller
 	spec.writerBound = req.credential == accesslog.KindBrokerToken
+	if rosterAuthorRoute(mount) {
+		spec.registeredWriters = rosterRegisteredSet(s)
+	}
 	drawn := func(t mixTarget, source string, remapped int) (*mixTarget, map[string]string, map[string]string, int, string) {
 		vals, srcs := map[string]string{}, map[string]string{}
 		if spec.hole != "" {

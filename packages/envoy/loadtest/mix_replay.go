@@ -45,6 +45,7 @@ type mixReplayOptions struct {
 	registered             float64
 	rosterSessionsPath     string
 	rosterIDs              []string
+	registeredRosterIDs    []string
 	hour                   string
 	changes                []string
 	only                   string
@@ -266,6 +267,7 @@ type mixSetup struct {
 	questionFallback []mixSourceRef
 	pin              int
 	credentials      mixCredentials
+	registeredRosterSet map[string]bool
 	edits            *mixEditWalks
 }
 
@@ -403,6 +405,8 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 			return nil, fmt.Errorf("-roster-sessions gives %d registered and %d added ids; the replay schedules %d registered and %d added: use the file made for this step's session multiples", rec.Registered, rec.Added, s.registered, s.sessions-s.registered)
 		}
 		s.opt.rosterIDs = rec.IDs
+		s.opt.registeredRosterIDs = rec.RegisteredIDs
+		s.registeredRosterSet = rosterRegisteredSet(s)
 	}
 	s.changes = changes
 	if in := o.schedule; in != nil {
