@@ -84,6 +84,7 @@ func TestADeleteOfAnInterestRecordCreatesNoConsumer(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
