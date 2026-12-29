@@ -33,18 +33,18 @@ const ROUTES = [
   ["an issue's dashboard", "/issues/CORE-1/dashboard"],
   ["an issue's conversation", "/issues/CORE-1/conversation"],
   ["a project document", "/projects/CORE/documents/design-language"],
-  ["the Tree tab", "/issues/CORE-1/tree"],
+  ["the conversation tree", "/issues/CORE-1/conversation?conversation=tree"],
 ] as const;
 
-test("below the compact width the margin is drawn on every route but the Tree tab, as before on the rest", () => {
+test("below the compact width the margin is drawn on every route but the conversation tree, as before on the rest", () => {
   for (const viewport of [390, 1024]) {
     expect(ROUTES.map(([name, path]) => [name, draws(viewport, path)])).toEqual(
-      ROUTES.map(([name]) => [name, name !== "the Tree tab"])
+      ROUTES.map(([name]) => [name, name !== "the conversation tree"])
     );
   }
 });
 
-test("at a desktop width the margin is drawn only on issue and document routes, and not on the Tree tab", () => {
+test("at a desktop width the margin is drawn only on issue and document routes, and not on the conversation tree", () => {
   const drawn: readonly string[] = [
     "an issue",
     "an issue's dashboard",

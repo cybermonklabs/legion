@@ -158,14 +158,14 @@ function Who({ actor }: { readonly actor: Actor }): ReactNode {
 function ByLine({ row }: { readonly row: Row }): ReactNode {
   if (row.by === undefined && row.at === null) return null;
   return (
-    <Field name={TREE_WORDS.fields.by}>
+    <span className="col-span-full py-1 text-xs text-page-muted" data-tree-field="by">
       {row.by === undefined ? null : <Who actor={row.by} />}
       {row.by !== undefined && row.at !== null ? " · " : null}
       {row.at === null ? null : <Timestamp at={row.at} />}
       {row.kind === "question" && row.children.every((child) => !child.endsWith("/answer")) ? (
         <span className="text-page-waiting-text"> · {TREE_WORDS.unanswered}</span>
       ) : null}
-    </Field>
+    </span>
   );
 }
 

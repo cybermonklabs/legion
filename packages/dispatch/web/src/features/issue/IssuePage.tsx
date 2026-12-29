@@ -42,6 +42,7 @@ import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { PlanTab } from "../plan/PlanTab";
 import {
   buildIssuePath,
+  conversationIsTree,
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
@@ -56,7 +57,7 @@ import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
-import { conversationIsTree, keptConversationSwitch } from "./conversation-switch";
+import { keptConversationSwitch } from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";

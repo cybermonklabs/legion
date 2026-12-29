@@ -1,0 +1,125 @@
+import { expect, test } from "bun:test";
+
+import { answerRowId, assembleTree, rowIdOf } from "./assemble";
+import {
+  createRequest,
+  drawnItems,
+  kindsTyped,
+  kindsUnder,
+  type Line,
+  readKindTag,
+  storedFrom,
+  underAddress,
+} from "./tree-lines";
+import { answered, IDS, KEY, READER, treeNode } from "./tree-fixtures";
+
+const POST = rowIdOf("comment", IDS.post);
+const Q1 = rowIdOf("ask", IDS.q1);
+const R1 = rowIdOf("requirement", IDS.r1);
+
+function smallTree() {
+  const post = treeNode({ author: [READER], id: IDS.post, kind: "comment", text: "A log in order." });
+  const ask = answered(treeNode({ id: IDS.q1, kind: "ask", text: "Which order?" }, post), {
+    selected: ["Write order"],
+  });
+  const requirement = treeNode(
+    { id: IDS.r1, kind: "requirement", state: "proposed", text: "Reads keep the order." },
+    ask
+  );
+  const open = treeNode({ id: IDS.q2, kind: "ask", text: "How many writers?" }, post);
+  return assembleTree([post, ask, requirement, open]);
+}
+
+function line(partial: Partial<Line> & Pick<Line, "key">): Line {
+  return { after: null, kind: "post", parent: null, text: "", ...partial };
+}
+
+test("each kind goes to its own create route, under the node it was written under", () => {
+  const under = `dispatch://${KEY}/comment/${IDS.post}`;
+  expect(createRequest(KEY, line({ key: "line:a", text: " A post. " }), under)).toEqual({
+    body: { body: "A post.", under },
+    method: "POST",
+    path: `/api/v2/issues/${KEY}/comments`,
+  });
+  expect(
+    createRequest(KEY, line({ key: "line:b", kind: "question", text: "Why?" }), under)
+  ).toMatchObject({ body: { question: "Why?", under }, path: `/api/v2/issues/${KEY}/asks` });
+  expect(
+    createRequest(KEY, line({ key: "line:c", kind: "requirement", text: "A rule." }), under)
+  ).toMatchObject({
+    body: { ops: [{ kind: "requirement", op: "create", text: "A rule.", under }] },
+    path: `/api/v2/issues/${KEY}/node-operations`,
+  });
+  const requirement = `dispatch://requirement/${IDS.r1}`;
+  expect(
+    createRequest(KEY, line({ key: "line:d", kind: "check", text: "A check." }), requirement)
+  ).toMatchObject({
+    body: { ops: [{ kind: "check", serves: [requirement], under: requirement }] },
+  });
+  expect(createRequest(KEY, line({ key: "line:e", kind: "check", text: "A check." }), under)).toBe(
+    undefined
+  );
+});
+
+test("the under address of a row names its node: the issue at the top, an item by its issue, a node by itself", () => {
+  const tree = smallTree();
+  expect(underAddress(KEY, null, tree)).toBe(`dispatch://${KEY}`);
+  expect(underAddress(KEY, POST, tree)).toBe(`dispatch://${KEY}/comment/${IDS.post}`);
+  expect(underAddress(KEY, answerRowId(Q1), tree)).toBe(`dispatch://${KEY}/ask/${IDS.q1}`);
+  expect(underAddress(KEY, R1, tree)).toBe(`dispatch://requirement/${IDS.r1}`);
+  expect(underAddress(KEY, "comment/not-in-the-tree", tree)).toBe(undefined);
+});
+
+test("a kind is offered only where its parent allows it", () => {
+  const tree = smallTree();
+  expect(kindsUnder(undefined)).toEqual(["post", "question"]);
+  expect(kindsUnder(tree.rows.get(POST))).toEqual(["post", "question", "requirement"]);
+  expect(kindsUnder(tree.rows.get(Q1))).toEqual(["post", "question", "requirement"]);
+  expect(kindsUnder(tree.rows.get(rowIdOf("ask", IDS.q2)))).toEqual([]);
+  expect(kindsUnder(tree.rows.get(R1))).toEqual(["post", "question", "check"]);
+});
+
+test("a kind tag sets the kind and leaves the words, and a kind the parent refuses is left as text", () => {
+  const here = ["post", "question", "requirement"] as const;
+  expect(readKindTag("#requirement Reads keep the order.", here)).toEqual({
+    kind: "requirement",
+    rest: "Reads keep the order.",
+  });
+  expect(readKindTag("#check Two writes.", here)).toBe(undefined);
+  expect(readKindTag("A #requirement inside.", here)).toBe(undefined);
+  expect(kindsTyped("#re", here)).toEqual(["requirement"]);
+  expect(kindsTyped("#", here)).toEqual(["question", "requirement"]);
+  expect(kindsTyped("#c", here)).toEqual([]);
+});
+
+test("a row's line is drawn where it was opened: at the end of its parent, after a sibling, or in its stored row's place", () => {
+  const tree = smallTree();
+  const atEnd = line({ key: "line:end", parent: POST });
+  const after = line({ after: "line:end", key: "line:after", parent: POST });
+  const top = line({ key: "line:top" });
+  expect(drawnItems(tree, [atEnd, after, top], new Set(), new Map()).map((item) => item.id)).toEqual(
+    [
+      POST,
+      Q1,
+      answerRowId(Q1),
+      R1,
+      rowIdOf("ask", IDS.q2),
+      "line:end",
+      "line:after",
+      "line:top",
+    ]
+  );
+  const editing = line({ key: "line:edit", stored: { id: IDS.post, kind: "comment" } });
+  const drawn = drawnItems(tree, [editing], new Set(), new Map([[POST, "line:edit"]]));
+  expect(drawn[0]).toEqual({ depth: 0, id: "line:edit", parent: null });
+  expect(drawn[1]).toMatchObject({ id: Q1, parent: "line:edit" });
+});
+
+test("a stored create is read from the write's answer", () => {
+  expect(storedFrom("post", { id: "c-1" })).toEqual({ id: "c-1", kind: "comment" });
+  expect(storedFrom("question", { id: "a-1" })).toEqual({ id: "a-1", kind: "ask" });
+  expect(
+    storedFrom("check", { nodes: [{ address: `dispatch://check/${IDS.c1}` }] })
+  ).toEqual({ id: IDS.c1, kind: "check" });
+  expect(storedFrom("requirement", { nodes: [] })).toBe(undefined);
+});

@@ -5,13 +5,14 @@ import {
   answerRowId,
   assembleTree,
   checksServingOnly,
+  hereOf,
   type KeptRow,
   keptRowOf,
   rowIdOf,
   treeMap,
   visibleRows,
 } from "./assemble";
-import { IDS, READER, sampleNodes, treeNode } from "./tree-fixtures";
+import { answered, IDS, KEY, READER, sampleNodes, treeNode } from "./tree-fixtures";
 
 const Q1 = rowIdOf("ask", IDS.q1);
 const ANSWER = answerRowId(Q1);
@@ -158,4 +159,97 @@ test("nothing is folded unless the reader folds it, and a folded row hides its w
   expect(shown).not.toContain(R1);
   expect(shown).not.toContain(C1);
   expect(shown).toContain(rowIdOf("comment", IDS.reply1));
+});
+
+const ISSUE_PARENT = { first_line: "", id: KEY, kind: "issue", supertag: "issue" } as const;
+
+function underTheIssue() {
+  const post = treeNode({
+    author: [READER],
+    id: IDS.post,
+    kind: "comment",
+    made_at: "2026-12-20T10:00:00Z",
+    parent: ISSUE_PARENT,
+    text: "A log in order.",
+  });
+  const ask = answered(
+    treeNode({
+      id: IDS.q1,
+      kind: "ask",
+      made_at: "2026-12-20T10:01:00Z",
+      parent: ISSUE_PARENT,
+      text: "Which order?",
+    }),
+    { at: "2026-12-20T10:02:00Z", selected: ["Write order"] }
+  );
+  const requirement = treeNode({
+    id: IDS.r1,
+    kind: "requirement",
+    made_at: "2026-12-20T10:03:00Z",
+    parent: ISSUE_PARENT,
+    state: "proposed",
+    text: "Reads keep the order.",
+  });
+  return [post, ask, requirement];
+}
+
+test("the issue as the read's parent is the top of the tree, and the place each write named puts it under its node", () => {
+  const nodes = underTheIssue();
+  expect(assembleTree(nodes).roots).toEqual([POST, Q1, R1]);
+  const placed = new Map<string, string | null>([
+    [Q1, POST],
+    [R1, Q1],
+  ]);
+  const tree = assembleTree(nodes, new Map(), placed);
+  expect(tree.roots).toEqual([POST]);
+  expect(tree.rows.get(Q1)).toMatchObject({ depth: 1, parent: POST });
+  expect(tree.rows.get(R1)).toMatchObject({ depth: 3, parent: ANSWER });
+});
+
+test("a write placed under a rejected row the read leaves out stands under the kept row", () => {
+  const nodes = underTheIssue();
+  const placed = new Map<string, string | null>([
+    [Q1, POST],
+    [R1, Q1],
+  ]);
+  const kept = keptGone(assembleTree(nodes, new Map(), placed), R1);
+  const reason = treeNode({
+    author: [READER],
+    id: IDS.reply1,
+    kind: "comment",
+    parent: ISSUE_PARENT,
+    text: "Too wide.",
+  });
+  const read = [...nodes.filter((node) => node.id !== IDS.r1), reason];
+  const tree = assembleTree(read, kept, new Map([...placed, [rowIdOf("comment", IDS.reply1), R1]]));
+  expect(tree.rows.get(R1)).toMatchObject({ kept: true, state: "gone" });
+  expect(tree.rows.get(rowIdOf("comment", IDS.reply1))).toMatchObject({ depth: 4, parent: R1 });
+});
+
+test("you are here: what waits on the reader in the branch they wrote in last, else what waits anywhere, newest first, else the newest", () => {
+  const nodes = underTheIssue();
+  const placed = new Map<string, string | null>([
+    [Q1, POST],
+    [R1, Q1],
+  ]);
+  const tree = assembleTree(nodes, new Map(), placed);
+  expect(hereOf(tree, READER.id, true)).toBe(R1);
+  expect(hereOf(tree, READER.id, false)).toBe(R1);
+  const other = treeNode({
+    id: IDS.q2,
+    kind: "ask",
+    made_at: "2026-12-20T10:05:00Z",
+    parent: ISSUE_PARENT,
+    text: "A question in another branch.",
+  });
+  const two = assembleTree([...nodes, other], new Map(), placed);
+  expect(hereOf(two, READER.id, true)).toBe(R1);
+  expect(hereOf(two, "someone-else", true)).toBe(rowIdOf("ask", IDS.q2));
+  const settled = assembleTree(
+    nodes.map((node) => (node.id === IDS.r1 ? { ...node, state: "settled" as const } : node)),
+    new Map(),
+    placed
+  );
+  expect(hereOf(settled, READER.id, true)).toBe(R1);
+  expect(hereOf(assembleTree([]), READER.id, true)).toBe(undefined);
 });

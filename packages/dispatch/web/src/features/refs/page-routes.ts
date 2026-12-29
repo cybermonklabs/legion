@@ -363,8 +363,16 @@ export function buildProjectPath(route: ProjectRoute): string {
   return addressPath(document, query);
 }
 
+export function conversationIsTree(search: string): boolean {
+  return new URLSearchParams(search).get("conversation") === "tree";
+}
+
+export function routeIsConversationTree(pathname: string, search = ""): boolean {
+  return parseIssuePath(pathname, search)?.kind === "conversation" && conversationIsTree(search);
+}
+
 export function routeHasMargin(pathname: string, search = ""): boolean {
-  if (unknownToShell(pathname)) return false;
+  if (unknownToShell(pathname) || routeIsConversationTree(pathname, search)) return false;
   return (
     parseIssuePath(pathname, search) !== undefined ||
     parseProjectPath(pathname, search)?.kind === "document"
