@@ -533,7 +533,7 @@ func (s *Postgres) AddParkedDecision(ctx context.Context, tx pgx.Tx, decision Pa
 // OweDecisionAgain keeps a decision that a catch-up told and nobody read. Where the same decision is
 // kept again already, it stays as it is, with the row that claims it or the start that holds it.
 func (s *Postgres) OweDecisionAgain(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error {
-	return keepDecision(ctx, tx, decision, false)
+	return keepDecision(ctx, tx, decision, true)
 }
 
 func keepDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision, anew bool) error {
