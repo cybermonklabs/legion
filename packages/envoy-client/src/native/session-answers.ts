@@ -19,7 +19,7 @@ import {
   type Turn,
   update,
 } from "./session-state";
-import { blocked, named, type Pace } from "./session-waits";
+import { answered, blocked, named, type Pace } from "./session-waits";
 
 function paceOf(turn: Turn, attempt: Attempt): Pace {
   return attempt.kind === "refuse"
@@ -44,8 +44,9 @@ function settle(
   canClear = true
 ): void {
   remove(turn, kind, call);
-  if (canClear && !turn.state.attempts.some((attempt) => attempt.kind === kind))
-    lane(turn, kind, {});
+  if (!canClear) return;
+  const isRepeated = turn.state.attempts.some((attempt) => attempt.kind === kind);
+  lane(turn, kind, isRepeated ? answered(turn.state.lanes[kind], turn.now) : {});
 }
 
 export function malformed(turn: Turn, call: number): void {

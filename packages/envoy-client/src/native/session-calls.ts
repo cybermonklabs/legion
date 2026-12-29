@@ -1,4 +1,4 @@
-import { endSent, retryList, startList } from "./follows";
+import { endSent, nextList, retryList, startList } from "./follows";
 import { handled, isSafe, place, readWanted, reread, standingPlace } from "./mailbox";
 import { forget, hostIsDone } from "./row";
 import { free, hasWaiting } from "./session-delivery";
@@ -13,7 +13,7 @@ import {
   update,
   waiting,
 } from "./session-state";
-import { canGo, type Pace, sent } from "./session-waits";
+import { canGo, idle, type Pace, sent } from "./session-waits";
 
 const END_AGAIN_MS = 250;
 
@@ -110,14 +110,37 @@ function receiptOf(state: Session) {
   return { spot: standingPlace(state.mailbox), handled: fresh, gaps: state.mailbox.savedGaps };
 }
 
+function hasReceipt(state: Session): boolean {
+  return state.mailbox.reading === "none"
+    ? state.mailbox.done.size > 0 || state.mailbox.savedGaps.length > 0
+    : receiptOf(state) !== undefined;
+}
+
 function owed(state: Session): boolean {
   return (
     state.refusals.pending.size > 0 ||
     state.attempts.some(({ kind }) => kind === "receipt") ||
-    (state.mailbox.reading === "none"
-      ? state.mailbox.done.size > 0 || state.mailbox.savedGaps.length > 0
-      : receiptOf(state) !== undefined)
+    hasReceipt(state)
   );
+}
+
+/** Lets the waits of calls rest that nothing asks for, whether or not a repeat still has no answer. */
+export function restLanes(turn: Turn): void {
+  const { follows, mailbox, gapDemand, lanes } = turn.state;
+  const wants = {
+    list: nextList(retryList(follows), Infinity) !== undefined,
+    mail:
+      follows.due !== undefined ||
+      readWanted(mailbox, { now: Infinity, isFree: true, gaps: gapDemand !== undefined }) !==
+        undefined,
+    receipt: hasReceipt(turn.state),
+  };
+  for (const kind of ["list", "mail", "receipt"] as const) {
+    if (wants[kind]) continue;
+    const pace = idle(lanes[kind], turn.now);
+    if (pace !== lanes[kind]) lane(turn, kind, pace);
+    later(turn, pace.wait?.until);
+  }
 }
 
 export function callReceipt(turn: Turn): void {

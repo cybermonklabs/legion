@@ -1,4 +1,4 @@
-import { ask, isDue, pause, recall, type Wait } from "./wait";
+import { ask, isDue, pause, recall, startAgain, type Wait } from "./wait";
 
 export interface Pace {
   readonly wait?: Wait;
@@ -30,6 +30,22 @@ export function regular(before: Pace, now: number): Pace {
 
 export function reconnect(before: Pace, now: number): Pace {
   return { ...before, ...(before.wait === undefined ? {} : { wait: recall(before.wait, now) }) };
+}
+
+/** After an answer that leaves a later try of the same call open: the next silence begins now. */
+export function answered({ wait }: Pace, now: number): Pace {
+  return wait === undefined ? {} : { wait: { ...startAgain(wait, now), tries: 0 } };
+}
+
+/** While nothing asks for the call: a running wait goes on, and a silence can begin only where it ends. */
+export function idle(before: Pace, now: number): Pace {
+  const { wait, blockedAt } = before;
+  if (wait === undefined || blockedAt !== undefined) return before;
+  if (isDue(wait, now)) return {};
+  const { until } = wait;
+  return wait.since === until
+    ? before
+    : { wait: { ...wait, since: until, missingSince: until, tries: 0 } };
 }
 
 export function canGo(before: Pace, now: number): boolean {
