@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -127,7 +128,9 @@ func TestCommentQueuedBehindAHeldEditAnchorsOnlyCommittedText(t *testing.T) {
 			"body": "on the edit", "anchor": map[string]any{"artifact": "spec", "quote": "after"}, "actor": sessionActor(),
 		})
 	}()
-	f.waitForLockWaiter(t)
+	if response, early := storetest.AwaitWriterInMemory(t, f.database, "the comment behind the held edit", comments); early {
+		t.Fatalf("the comment answered while the edit was held: status=%d body=%s", response.Code, response.Body.String())
+	}
 	closeTestGate(f.failure.release)
 	f.expectFailedResponse(t, responses)
 	comment := awaitResponse(t, comments)
