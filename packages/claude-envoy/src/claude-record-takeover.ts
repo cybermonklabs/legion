@@ -326,7 +326,6 @@ export async function takeOverClaudeRecords(options: {
         if (record.kind === "follow-change" && record.payload.operation === "replace") {
           return {
             ...record,
-            id: randomUUID(),
             payload: {
               ...record.payload,
               since: replay.consumer?.follows ?? {},
@@ -336,7 +335,7 @@ export async function takeOverClaudeRecords(options: {
             },
           }
         }
-        return { ...record, id: randomUUID() }
+        return record
       }),
     )
     if (replay.consumer !== undefined) {

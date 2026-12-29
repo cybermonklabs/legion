@@ -164,7 +164,7 @@ test("completed queued command uses rendered words and source UUID", () => {
     sessionMail: true,
     eventId: "retained-mail",
     sender: "sender",
-    words: "exact words",
+    words: JSON.stringify([null, "exact words"]),
   })
 })
 

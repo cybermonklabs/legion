@@ -607,7 +607,7 @@ test("restart after the row before completion does not hand over again", async (
     source: "agent",
     sessionMail: true,
     sender: "sender",
-    words: "recover",
+    words: JSON.stringify(["recover"]),
     eventId: "recover",
   }
   const prepared = await f.records.prepareCard(

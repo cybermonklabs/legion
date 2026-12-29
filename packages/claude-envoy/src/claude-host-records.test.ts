@@ -32,7 +32,7 @@ const identity: HandledIdentity = {
   source: "agent",
   eventId: "mail-a",
   sender: "sender",
-  words: "exact words",
+  words: JSON.stringify([null, "exact words"]),
 }
 const card = "envoy:\n  id: mail-a\n  from: sender\n  message: exact words"
 const user = (uuid: string, content: string, extra: object = {}) =>
