@@ -32,7 +32,7 @@ const (
 	// LockTimeout is the lock_timeout of the freeze's VACUUM: how long it waits behind another
 	// session's lock on a heap, such as a wraparound autovacuum's, before it logs lock_not_taken
 	// and leaves the heap to a later pass.
-	LockTimeout = 30 * time.Second
+	LockTimeout = 31 * time.Second
 )
 
 type Worker struct {
