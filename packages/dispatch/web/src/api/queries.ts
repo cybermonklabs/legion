@@ -16,7 +16,6 @@ import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 import {
   ApiError,
   api,
-  isFinalGitHubProxyError,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
@@ -581,8 +580,7 @@ const LIVE = {
 
 const GITHUB = {
   meta: { github: true },
-  refetchInterval: (query: { readonly state: { readonly error: unknown } }) =>
-    isFinalGitHubProxyError(query.state.error) ? false : 30_000,
+  refetchOnReconnect: false,
 } as const;
 
 interface DeliveryLiveBodies {

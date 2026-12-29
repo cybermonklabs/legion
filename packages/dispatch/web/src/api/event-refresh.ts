@@ -1,6 +1,7 @@
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
@@ -1885,10 +1886,68 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
   }
 }
 
+function pullRequestLinkMatch(
+  repo: string,
+  numbers: readonly number[],
+  head?: string
+): RefreshCheck {
+  const repository = repo.toLowerCase();
+  return (_data, { queryKey: [, url, cachedHead] }) => {
+    if (typeof url !== "string" || (head !== undefined && cachedHead !== head)) return false;
+    const address = parseGitHubAddress(url);
+    return (
+      address?.kind === "pull" &&
+      `${address.owner}/${address.name}`.toLowerCase() === repository &&
+      numbers.includes(address.number)
+    );
+  };
+}
+
+function pullRequestCardTargets(repo: string, number: number): RefreshTarget[] {
+  if (typeof repo !== "string" || !Number.isSafeInteger(number) || number < 1) return [];
+  const unfurlPath = `/repos/${repo.toLowerCase()}/issues/${number}`;
+  return [
+    { queryKey: ["github-link"], when: pullRequestLinkMatch(repo, [number]) },
+    {
+      queryKey: ["github"],
+      when: (_data, { queryKey: [, path] }) =>
+        typeof path === "string" && path.toLowerCase() === unfurlPath,
+    },
+  ];
+}
+
+function githubCardTargets(event: DispatchEvent): RefreshTarget[] {
+  switch (event.type) {
+    case "check.state_changed": {
+      const { repo, head, pull_requests } = event.payload;
+      if (
+        typeof repo !== "string" ||
+        typeof head !== "string" ||
+        !Array.isArray(pull_requests) ||
+        pull_requests.length === 0
+      ) {
+        return [];
+      }
+      return [
+        { queryKey: ["github-link"], when: pullRequestLinkMatch(repo, pull_requests) },
+        { queryKey: ["github-link-checks"], when: pullRequestLinkMatch(repo, pull_requests, head) },
+      ];
+    }
+    case "issue.pull_request_attribution_changed":
+    case "issue.pull_request_closed":
+      return pullRequestCardTargets(event.payload.repo, event.payload.number);
+    case "pull_request.finalized":
+      return pullRequestCardTargets(event.payload.repository, event.payload.number);
+    default:
+      return [];
+  }
+}
+
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
   targets.push(...pageReadRefreshTargets(event, signedInLogin));
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
+  targets.push(...githubCardTargets(event));
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));

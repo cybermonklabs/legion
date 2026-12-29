@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  GitHub cards in Dispatch no longer poll every 30 seconds. Check-state events refresh matching
+  pull request links and their checks. Closure, finalization, and attribution events refresh
+  matching pull request links and unfurls. Edits to a GitHub issue's title or body have no
+  Dispatch event. Its unfurl reads on mount with stale or missing data and on window focus
+  with stale data.
+time: 2026-12-29T16:51:52.061669511Z
+custom:
+    Issue: INFRA-3663

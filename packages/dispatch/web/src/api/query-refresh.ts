@@ -16,8 +16,7 @@ export function isLiveQuery(query: Pick<Query, "meta">): boolean {
   return query.meta?.live === true;
 }
 
-/** Whether a query reads GitHub (`meta.github`, `GITHUB` in `api/queries.ts`): no Dispatch event
- *  changes its answer, so the whole-cache refresh passes it by. */
+/** Dispatch events target the GitHub reads they can change, so whole-cache refreshes skip them. */
 export function isGitHubQuery(query: Pick<Query, "meta">): boolean {
   return query.meta?.github === true;
 }
@@ -401,9 +400,6 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   const reached = new Map<Query, true | RefreshCheck[]>();
   if (targets === undefined) {
     for (const query of cache.getAll()) {
-      // No Dispatch event changes GitHub's answer. Explicit refreshes, window focus and each
-      // GitHub query's own interval while the page is shown read it, rather than every incomplete
-      // replay.
       if (isGitHubQuery(query)) {
         continue;
       }
