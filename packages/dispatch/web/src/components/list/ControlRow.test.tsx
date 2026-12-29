@@ -17,6 +17,7 @@ import {
 import { tableFilterActive } from "../../theme/classes";
 import { primaryButtonBg } from "../../theme/shell-classes";
 import type { BarActionProps } from "../BarAction";
+import { ColumnsMenu } from "../ColumnsMenu";
 import { CONTROL, controlIn } from "../control-names";
 import type { DisplayMenuSection } from "../DisplayMenu";
 import type { FilterChip } from "../filter-chips";
@@ -124,7 +125,7 @@ function Bar({
           remove: () => setOn((left) => left.filter((other) => other !== label)),
         }))}
         clear={on.length === 0 ? undefined : () => setOn([])}
-        columns={{ columns: table.getAllLeafColumns() }}
+        columns={{ columns: table.getAllLeafColumns(), Menu: ColumnsMenu }}
         display={{
           label: "View",
           onOpenChange: setDisplayOpen,
@@ -1058,7 +1059,17 @@ test("the bar draws no Clear filters without clear, chips or no chips", () => {
   }
 });
 
-function ChipsBar({ held, names }: { held?: () => Promise<void>; names: readonly string[] }) {
+function ChipsBar({
+  held,
+  names,
+  query = "",
+  searchGivesWay = false,
+}: {
+  held?: () => Promise<void>;
+  names: readonly string[];
+  query?: string;
+  searchGivesWay?: boolean;
+}) {
   const [on, setOn] = useState(names);
   const [going, setGoing] = useState<string>();
   const takeOff = (name: string) => setOn((chips) => chips.filter((each) => each !== name));
@@ -1077,7 +1088,8 @@ function ChipsBar({ held, names }: { held?: () => Promise<void>; names: readonly
           },
         }))}
         clear={on.length === 0 ? undefined : () => setOn([])}
-        search={{ label: "Search", onChange: () => undefined, value: "" }}
+        search={{ label: "Search", onChange: () => undefined, value: query }}
+        searchGivesWay={searchGivesWay}
         trigger={{
           children: () => null,
           count: on.length,
@@ -1337,6 +1349,27 @@ test("chips past the line's room are drawn behind one +N more, named for what it
     expect(precedes(button, more)).toBe(true);
     expect(queryChip("Gamma")).toBeNull();
     expect(queryChip("Delta")).toBeNull();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("a typed Inbox query keeps its room as filter chips move into more", () => {
+  const query = "a long search query";
+  const restore = layOutLine(
+    { width: 300 },
+    { ...FOUR, [query]: 360 },
+    { width: 700 },
+    { floor: 0, width: 0 }
+  );
+  const names = ["Alpha", "Beta", "Gamma", "Delta"];
+  const view = render(<ChipsBar names={names} searchGivesWay />);
+  try {
+    expect(lineChips()).toEqual(names);
+    view.rerender(<ChipsBar names={names} query={query} searchGivesWay />);
+    expect(lineChips()).toEqual(["Alpha", "Beta"]);
+    expect(screen.getByRole("button", { name: "2 more filters" })).toBeVisible();
   } finally {
     view.unmount();
     restore();

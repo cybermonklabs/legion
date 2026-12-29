@@ -164,12 +164,8 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/projects/CORE/artifacts?unlinked=true",
-    row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/projects/CORE/asks/waiting-count",
+    request:
+      "PUT //stub/api/v1/me/documents/d889750c-d8d7-42db-a734-258d043dcdd9/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
   },
   {

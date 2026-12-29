@@ -18,6 +18,7 @@ import { ReferenceHostIs } from "./reference-host";
 import { type KnownReferences, useKnownReferences } from "./reference-names";
 import {
   questionReferences,
+  type ReferenceTarget,
   useQuestionMap,
   useReferenceLabel,
   useReferenceTarget,
@@ -31,27 +32,19 @@ const NO_NAMES: ReadonlyMap<string, ReferenceName> = new Map();
 
 const NO_ADDRESSES: readonly string[] = [];
 
+const NAMELESS: ReferenceName = { mention: undefined, name: undefined, pointer: undefined };
+
 function referenceAnswer(
   route: DispatchReferenceRoute,
-  {
-    known,
-    missing,
-    pointer,
-    status,
-    title,
-  }: {
-    known: boolean;
-    missing: boolean;
-    pointer: string | undefined;
-    status: string | undefined;
-    title: string | undefined;
-  }
+  { answered, deleted, known, missing, refused, status }: ReferenceTarget,
+  title: string | undefined,
+  pointer: string | undefined
 ): ReferenceName | undefined {
   if (missing) {
-    return { mention: undefined, name: undefined, pointer: undefined };
+    return NAMELESS;
   }
   if (title === undefined && pointer === undefined && !known) {
-    return undefined;
+    return answered || refused || deleted !== null ? NAMELESS : undefined;
   }
   return {
     mention: isPartyRoute(route) ? mentionDrawn({ known, title }, shortForm(route)) : undefined,
@@ -73,10 +66,9 @@ function OwnNameRead({
   route: DispatchReferenceRoute;
 }): ReactNode {
   const target = useReferenceTarget(route, { text: false });
-  const { known, missing, status } = target;
   const { text: title } = useReferenceLabel(route, target, true);
   const { text: titled } = useReferenceLabel(route, target, false);
-  const answer = referenceAnswer(route, { known, missing, pointer: titled, status, title });
+  const answer = referenceAnswer(route, target, title, titled);
   const name = answer?.name;
   const pointer = answer?.pointer;
   const mention = answer?.mention;

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const (
@@ -20,6 +21,7 @@ const PrivateNamesCheck = "private-names"
 
 type IssueResults struct {
 	Read               bool
+	DependsOnCI        bool
 	AcceptanceRequired bool
 	AcceptancePassed   bool
 	Failing            []string
@@ -30,6 +32,11 @@ type IssueResults struct {
 	RecordUndecided    []string
 	RecordKeys         []string
 	CI                 *OwnCI
+	// MissingEvidence is the task evidence that the merge of the pull request lacks (R24), as
+	// workflowstore's MergeEvidence decided it at EvidenceHead. Each task word in Failing is
+	// the FailingName of one item. Both are empty when no task-form decision was made.
+	MissingEvidence []workflowstore.MissingEvidence
+	EvidenceHead    string
 }
 
 type StaleHead struct {
@@ -98,10 +105,10 @@ type Readiness struct {
 //     it no more. A newer run of its name by another App hides no run of that App: the CI record
 //     keeps the newest run of each check name per App (cistore.State.ChecksByApp), and the
 //     window's view of the head carries them (mergewindow.PullRequest.CheckRuns).
-//   - The fact on its own ci, where one was read (IssueResults.CI, R16): the newest pull_request
-//     run of ci.yaml at the head passed, or, while main's rules do not require ci, stopped at its
-//     limit (LeftOutCheckNotPassed with ci in Check otherwise; LeftOutFactOwnCI where the fact is
-//     unread).
+//   - The fact on its own ci, where one was read (IssueResults.CI, R16): its chosen run at the
+//     head passed, or stopped at its limit while ci is optional under main's rules (LeftOutCheckNotPassed
+//     with ci in Check otherwise; LeftOutFactOwnCI where the fact is unread). OwnCIReader's
+//     GitHub implementation passes over completed draft runs with only skipped jobs.
 //   - Where the bot reads a Legion pull request's design gate, it must read open (LeftOutDesignGateNotOpen).
 //   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults).
 //     Its own acceptance passed and, for a Legion pull request, each planned owner acceptance
