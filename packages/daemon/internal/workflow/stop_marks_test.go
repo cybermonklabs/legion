@@ -306,6 +306,38 @@ func TestAStopNoticeKeepsAnAlreadyHeldIssueWithoutEndingItsSessionAgain(t *testi
 	}
 }
 
+func TestAStopThatSparesItsRecipientKeepsItsEarlierHoldSequence(t *testing.T) {
+	t.Parallel()
+	const root, child, ancestor = "LEGION-208", "LEGION-209", "OTHER-7"
+	for _, by := range []string{child, ancestor} {
+		t.Run(by, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			liveRootOf(t, pool, root, 0)
+			seedAt(t, pool, record.Issue{Key: child, Tree: root, Parent: record.ParentOf(root), Project: "LEGION", Title: child,
+				Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Phase: phase.Done, Generation: 1,
+				Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 2}, phase.Done)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				if _, err := records.MarkStopped(t.Context(), tx, []string{child}, by); err != nil {
+					return err
+				}
+				_, err := records.HoldStopSeq(t.Context(), tx, child, by, 2)
+				return err
+			})
+			engine := readsAfter(3 * time.Minute)
+			onStored(t, pool, engine, child, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+				_, err := engine.ApplyStop(ctx, tx, issue, record.StopInput{Issue: child, By: child, Source: child,
+					Cause: record.StopBacklog, BySeq: 5, LeaveStatus: "backlog", SparesIssue: true})
+				return err
+			})
+			if got := issueRecord(t, pool, child); got.StoppedBy != by || got.StopSeq != 2 || got.Generation != 1 {
+				t.Fatalf("a stop that spares its recipient changed its prior hold to %+v, want %s at 2 retained", got, by)
+			}
+		})
+	}
+}
+
 func TestALegacyResumeClearsOnlyTheIssuesOwnAuthorizedStop(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"

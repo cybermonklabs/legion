@@ -338,14 +338,15 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return provenHold{}, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("read event %d of %d of %s: %w", i+1, len(log), key, err)}
 		}
+		stops := head.Type == intake.StopReachedEventType
 		if hold.by != key {
 			matches, err := holdingStopNotice(q.work.dispatchProject, *current, raw)
 			if err != nil {
 				return provenHold{}, err
 			}
 			proven = proven || matches
+			stops = matches
 		}
-		stops := head.Type == intake.StopReachedEventType
 		if hold.by == key && head.Type == "issue.updated" {
 			stored := func(context.Context, string, int64) (json.RawMessage, bool, error) { return raw, true, nil }
 			change, _, err := intake.ReadTaskIssueLifecycle(ctx, stored,
@@ -1183,7 +1184,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				return err
 			}
 			changed, err = records.MarkStoppedBy(ctx, tx, marking, hint.Issue, change.Actor)
-			if err == nil && fact.Seq > 0 {
+			if err == nil && fact.Seq > 0 && !change.ParentParked {
 				_, err = records.HoldStopSeq(ctx, tx, hint.Issue, hint.Issue, fact.Seq)
 			}
 			if err == nil && change.Parked && slices.Contains(changed, hint.Issue) {

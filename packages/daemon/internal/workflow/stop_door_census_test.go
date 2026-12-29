@@ -29,7 +29,7 @@ var authorizedStopDoors = map[string]int{
 	"ApplyStop: applyStop":                                1, // the public door's own body; ApplyStop's callers are its doors above
 	"applyStop: MarkStopped":                              1, // the one workflow write of a stop source
 
-	"stopReached: stopLeaving(receivedLeave(fact.Cause))": 1, // a stop another project supplied, fenced per source sequence
+	"stopReached: stopLeaving(receivedLeave(fact.Cause))": 1, // a received stop; only a named source claims the source-sequence fence
 	"stopReached: ApplyStop":                              1, // an issue at done here that Dispatch shows open is marked, not left again
 }
 

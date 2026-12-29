@@ -12,11 +12,11 @@ body: |-
 
   A session's `todo` no longer resumes a child that the session parked once an ancestor's stop notice
   reaches it. This includes a notice whose walk took the stop fence first and a parked child with
-  descendants. A person or the controller resumes it. An authorized `todo` is compared with the
-  stored stop sequence. Where that sequence is unknown, the issue's own log dates it, even when its
-  record already read a later unrelated event. Only an own-key hold without a known stop event uses
-  the record's cursor. The messages about an architect that cannot start, and about a production
-  check that starts no look, also allow an own stop or an unseen ancestor's stop.
+  descendants. A person or the controller resumes it. A person's or controller's authorized `todo`
+  is compared with the stored stop sequence. Where that sequence is unknown, the issue's own log
+  dates it, even when its record already read a later unrelated event. Only an own-key hold without
+  a known stop event uses the record's cursor. The messages about an architect that cannot start,
+  and about a production check that starts no look, also allow an own stop or an unseen ancestor's stop.
 time: 2026-12-29T06:11:09Z
 custom:
     Issue: INFRA-10021

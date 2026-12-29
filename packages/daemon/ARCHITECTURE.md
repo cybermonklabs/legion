@@ -140,11 +140,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A person's manual close does not record a check pass.
 
 - Dispatch's `issue.stopped` notice stops its recipient even when the ancestor's project is hidden and the notice names neither the ancestor nor its stopping sequence.
-  Such a stop is recorded under the recipient's own key at the notice's own sequence, distinct from each of the recipient's status moves in the same event log.
+  Such a stop is recorded under the recipient's own key at the notice's own sequence.
+  A hidden notice claims no already-seen stop mark: the recipient's own-key mark belongs to its own parks.
   The record's own-key stop can therefore mean its own stop or an unseen ancestor's stop; text derived from that record must allow both.
   A person's or controller's authorized `todo` clears a hold only after its stored stop sequence.
-  Where that sequence is unknown, the latest stop notice in the recipient's own log bounds the hold instead, with own parks and label removals also counted for a hold under the recipient's own key.
-  A hold from another issue needs a matching notice before an unknown stop sequence can be proved.
+  Where that sequence is unknown, a named holder is dated only by its latest matching stop notice in the recipient's own log.
+  A hidden notice can match a holder from another project when Dispatch does not show that source.
+  An unknown hold under the recipient's own key instead counts every stop notice, own park and label removal in that log.
   Only an own-key hold with neither a stored sequence nor a stop event in that log uses the record's cursor instead.
   A notice that reaches an unknown hold from a different source does not date it.
   A session resumes a child only from the stop that the session made.

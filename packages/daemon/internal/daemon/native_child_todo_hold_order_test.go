@@ -260,6 +260,9 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 	notice := func(seq int64) json.RawMessage {
 		return issueEvent(writeChild, seq, intake.StopReachedEventType, person, map[string]any{"by": writeRoot, "by_seq": 8, "cause": "backlog"})
 	}
+	otherNotice := func(seq int64) json.RawMessage {
+		return issueEvent(writeChild, seq, intake.StopReachedEventType, person, map[string]any{"by": "OTHER-2", "by_seq": 12, "cause": "backlog"})
+	}
 	hidden := func(seq int64) json.RawMessage {
 		return issueEvent(writeChild, seq, intake.StopReachedEventType, person, map[string]any{"cause": "backlog"})
 	}
@@ -286,12 +289,17 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 		log                   []json.RawMessage
 		applied, todo, notice int64
 		known                 int64
+		proof                 int64
 		listing               bool
 		resumes               bool
 	}{
 		{name: "its notice below the todo", by: writeRoot, log: []json.RawMessage{notice(6), todo(7)}, applied: 6, todo: 7, resumes: true},
 		{name: "its notice below the todo, which the listing hands over", by: writeRoot, log: []json.RawMessage{notice(6), todo(7)},
 			applied: 6, todo: 7, listing: true, resumes: true},
+		{name: "another source's later notice does not date the unknown named hold", by: writeRoot,
+			log: []json.RawMessage{notice(4), todo(5), otherNotice(7), todo(8)}, applied: 3, todo: 5, proof: 4, resumes: true},
+		{name: "a later todo also clears the unknown named hold dated by its own notice", by: writeRoot,
+			log: []json.RawMessage{notice(4), todo(5), otherNotice(7), todo(8)}, applied: 3, todo: 8, proof: 4, resumes: true},
 		{name: "an ancestor notice below todo ignores a later managing parent park", by: writeRoot,
 			log: []json.RawMessage{notice(4), todo(5), nativeStatusMove(writeChild, 6,
 				dispatch.Actor{Kind: "session", ID: "ses-parent"}, "backlog",
@@ -365,6 +373,12 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 				return nil
 			})
 			r.held("before the delivered events", tc.by, tc.known)
+			if tc.proof > 0 {
+				hold, err := r.queue.existingHoldOf(t.Context(), writeChild)
+				if err != nil || hold.by != tc.by || hold.seq != tc.proof {
+					t.Fatalf("the unknown hold is proved as %+v (%v), want %s at %d", hold, err, tc.by, tc.proof)
+				}
+			}
 			if tc.notice > 0 {
 				r.notice(tc.notice)
 			}
@@ -576,6 +590,45 @@ func TestALateHiddenNoticeDoesNotShareTheManagingParentParksFence(t *testing.T) 
 				}
 				return err
 			})
+		})
+	}
+}
+
+func TestAManagingParentParkKeepsTheAncestorHoldSequence(t *testing.T) {
+	t.Parallel()
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	session := dispatch.Actor{Kind: "session", ID: "ses-parent"}
+	fields := func() map[string]any { return map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{}} }
+	for _, hidden := range []bool{true, false} {
+		name := "hidden ancestor stop"
+		if !hidden {
+			name = "named ancestor control"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			payload := map[string]any{"cause": "backlog"}
+			by := writeChild
+			if !hidden {
+				by = "OTHER-1"
+				payload["by"], payload["by_seq"] = by, 21
+			}
+			park := fields()
+			park["status_role"] = "managing_parent"
+			log := []json.RawMessage{
+				issueEvent(writeChild, 2, intake.StopReachedEventType, person, payload),
+				nativeStatusMove(writeChild, 3, person, "todo", fields()),
+				nativeStatusMove(writeChild, 5, session, "backlog", park),
+			}
+			r := newHeldChildRig(t, log, 1, nil)
+			r.notice(2)
+			r.held("after the ancestor notice at 2", by, 2)
+			r.event("backlog", 5)
+			r.held("after the managing-parent park at 5 arrived before todo 3", by, 2)
+			r.event("todo", 3)
+			if got := readIssue(t, r.w.pool, writeChild); got.StoppedBy != "" || got.StopSeq != 0 ||
+				got.LastDispatchSeq != 5 || got.Generation != 1 || got.ReadmittedSeq != 0 {
+				t.Fatalf("todo 3 left %+v, want the ancestor hold cleared without replaying an already-read status or lowering cursor 5", got)
+			}
 		})
 	}
 }
