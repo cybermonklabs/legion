@@ -906,7 +906,7 @@ test("on a phone the reading view answers a decision block, steps and approves a
 });
 
 // SLOW(>=2s): a question asked through the server, then drawn once in the column.
-test("no press square of Assign to me in the column head covers the link above it", async ({
+test("no press square of Assign to me in the column head covers the link beside it", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -929,20 +929,27 @@ test("no press square of Assign to me in the column head covers the link above i
     const button = await assign.boundingBox();
     if (button === null) throw new Error("Assign to me is not drawn");
     const link = head.getByRole("link", { name: issue.title });
-    const read = await link.evaluate(
-      (node, under) => {
-        const box = node.getBoundingClientRect();
-        let elsewhere = 0;
-        for (let x = Math.ceil(box.left); x < box.right; x += 2) {
-          for (let y = Math.ceil(box.top); y < box.bottom; y += 1) {
-            if (!node.contains(document.elementFromPoint(x, y))) elsewhere += 1;
-          }
+    const press = {
+      bottom: button.y + button.height / 2 + Math.max(44, button.height) / 2,
+      left: button.x + button.width / 2 - Math.max(44, button.width) / 2,
+      right: button.x + button.width / 2 + Math.max(44, button.width) / 2,
+      top: button.y + button.height / 2 - Math.max(44, button.height) / 2,
+    };
+    const read = await link.evaluate((node, square) => {
+      const box = node.getBoundingClientRect();
+      let elsewhere = 0;
+      for (let x = Math.ceil(box.left); x < box.right; x += 2) {
+        for (let y = Math.ceil(box.top); y < box.bottom; y += 1) {
+          if (!node.contains(document.elementFromPoint(x, y))) elsewhere += 1;
         }
-        return { elsewhere, overTheButton: box.left <= under && under <= box.right };
-      },
-      button.x + button.width / 2
-    );
-    expect(read).toEqual({ elsewhere: 0, overTheButton: true });
+      }
+      return {
+        elsewhere,
+        onTheLine: square.top < box.bottom && box.top < square.bottom,
+        overTheLink: square.left < box.right && box.left < square.right,
+      };
+    }, press);
+    expect(read).toEqual({ elsewhere: 0, onTheLine: true, overTheLink: false });
   } finally {
     await context.close();
   }

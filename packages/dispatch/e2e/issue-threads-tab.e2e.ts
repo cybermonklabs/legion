@@ -15,6 +15,7 @@ import {
   createProject,
   getComment,
 } from "./api";
+import { openCardMore } from "./inbox-pane";
 import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -225,7 +226,13 @@ test("the Threads tab lists every thread of the issue with the Inbox's rows, ope
     await expect(pane(page).getByText(/^Its own clock, one per mirror\./)).toBeVisible();
     await expect(pane(page).getByText("Release bot").first()).toBeVisible();
     await expect(pane(page)).not.toContainText(`on ${seeded.key}`);
-    await expect(pane(page).getByRole("link", { name: "Open page" })).toBeVisible();
+    const more = await openCardMore(pane(page));
+    await expect(
+      more.getByRole("menuitem", { exact: true, name: "Open page" }),
+      "Open page in the thread's More menu"
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(more).toBeHidden();
     await expect(pane(page).getByRole("link", { name: new RegExp(ISSUE_TITLE) })).toHaveCount(0);
     const box = pane(page).getByRole("textbox", { name: "Reply" });
     await box.fill(
