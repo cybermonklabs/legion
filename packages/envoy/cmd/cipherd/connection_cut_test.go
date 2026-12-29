@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,7 +28,9 @@ type looksRig struct {
 	*cutLooks
 	registry *metrics.Registry
 	asked    [][]closer.Row
+	inquired [][]closer.Inquiry
 	states   map[string]closer.State
+	report   closer.Report
 	failed   error
 }
 
@@ -40,11 +43,12 @@ func newLooksRig(t *testing.T) *looksRig {
 	}
 	r := &looksRig{registry: metrics.New(), states: map[string]closer.State{}}
 	r.cutLooks = &cutLooks{
-		ends: ends.Store{Pool: st.Pool, Schema: schema}, clock: clock.Real(), metrics: newCutMetrics(r.registry), overdue: map[int64]bool{},
+		ends: ends.Store{Pool: st.Pool, Schema: schema}, lists: sessionlist.Store{Pool: st.Pool, Schema: schema, Looks: true}, servers: []string{"n1", "n2"},
+		clock: clock.Real(), metrics: newCutMetrics(r.registry), overdue: map[int64]bool{},
 		label: func(kind, id string) string { return "label-of-" + kind + "-" + id },
-		ask: func(_ context.Context, rows []closer.Row) (closer.Report, error) {
-			r.asked = append(r.asked, rows)
-			report := closer.Report{}
+		ask: func(_ context.Context, rows []closer.Row, inquiries ...closer.Inquiry) (closer.Report, error) {
+			r.asked, r.inquired = append(r.asked, rows), append(r.inquired, inquiries)
+			report := r.report
 			for _, row := range rows {
 				report.States = append(report.States, r.states[row.Label])
 			}
@@ -132,6 +136,126 @@ func TestALookAsksAboutTheOpenRowsAndFinishesThoseThatHoldNoConnection(t *testin
 		t.Errorf("the second look asked about the rows %v, want %v", again, []int64{stays, waits})
 	}
 	r.requireSeries(t, "within 8 seconds of the find", cutSeries(nil))
+}
+
+var (
+	heldList  = sessionlist.List{Access: "projects", Projects: []string{"ACME"}, Identity: "person:ada"}
+	askedList = sessionlist.List{Access: "projects", Projects: []string{"OTHER"}, Identity: "person:ada"}
+)
+
+func (r *looksRig) sign(t *testing.T, list sessionlist.List, in bool) {
+	t.Helper()
+	id, differs, err := r.lists.Hold(t.Context(), "ses_one", list, 10*time.Minute)
+	if err != nil || (id != "") != in {
+		t.Fatalf("the list %v is answered %q, %q and %v, want it in %t", list.Projects, id, differs, err, in)
+	}
+}
+
+func (r *looksRig) inquiry(t *testing.T) (look string, first, second []string) {
+	t.Helper()
+	asked := r.inquired[len(r.inquired)-1]
+	for i, each := range asked {
+		if each.Look != asked[0].Look || each.Session != "ses_one" || each.Question != i+1 {
+			t.Fatalf("a look for one session asked %+v, want its first question and then its second one", asked)
+		}
+	}
+	switch len(asked) {
+	case 1:
+		return asked[0].Look, asked[0].Servers, nil
+	case 2:
+		if len(asked[1].Servers) == 0 {
+			t.Fatalf("a look asked its second question of no server: %+v", asked)
+		}
+		return asked[0].Look, asked[0].Servers, asked[1].Servers
+	}
+	t.Fatalf("a look for one session asked %d questions, want one or two", len(asked))
+	return "", nil, nil
+}
+
+func replies(look string, question sessionlist.Question, present bool, servers ...string) closer.Report {
+	var report closer.Report
+	for _, server := range servers {
+		report.Replies = append(report.Replies, closer.Reply{Look: look, Question: int(question), Server: server, Present: present})
+	}
+	return report
+}
+
+func TestASessionThatAsksForAnotherListIsLookedForTwoTimes(t *testing.T) {
+	t.Parallel()
+	r := newLooksRig(t)
+	r.sign(t, heldList, true)
+	r.sign(t, askedList, false)
+	r.looks(t, 1)
+	look, first, second := r.inquiry(t)
+	if !slices.Equal(first, r.servers) || second != nil {
+		t.Fatalf("the first look asked %q and %q, want the first question of each server alone", first, second)
+	}
+	r.report = replies(look, sessionlist.First, false, r.servers...)
+	r.looks(t, 1)
+	r.exec(t, `update session_list_looks set found_at = found_at - interval '5 seconds'`)
+	r.report = closer.Report{Unnamed: []string{"n3"}}
+	r.report.Replies = replies(look, sessionlist.Second, false, r.servers...).Replies
+	r.looks(t, 1)
+	if again, first, second := r.inquiry(t); again != look || first != nil || !slices.Equal(second, r.servers) {
+		t.Fatalf("five seconds later the look %s asked %q and %q of %s, want the second question of each server alone", look, first, second, again)
+	}
+	r.sign(t, askedList, false)
+	r.report = closer.Report{Unheld: r.servers}
+	r.looks(t, 1)
+	r.sign(t, askedList, false)
+	r.report = closer.Report{}
+	r.looks(t, 1)
+	asked := len(r.asked)
+	r.looks(t, 1)
+	if len(r.asked) != asked {
+		t.Error("the hub was asked for a look that is finished")
+	}
+	r.sign(t, askedList, true)
+	r.requireSeries(t, "after a look for another list", cutSeries(nil))
+	var ended int
+	if err := r.ends.Pool.QueryRow(t.Context(), `select count(*) from nats_cuts`).Scan(&ended); err != nil || ended != 0 {
+		t.Errorf("a look for another list wrote %d ends (%v), want none", ended, err)
+	}
+}
+
+func TestAShownConnectionEndsTheLookForAnotherList(t *testing.T) {
+	t.Parallel()
+	for _, question := range []sessionlist.Question{sessionlist.First, sessionlist.Second} {
+		r := newLooksRig(t)
+		r.sign(t, heldList, true)
+		r.sign(t, askedList, false)
+		r.looks(t, 1)
+		look, _, _ := r.inquiry(t)
+		for _, each := range []sessionlist.Question{sessionlist.First, sessionlist.Second} {
+			absent := replies(look, each, false, r.servers...)
+			if each == question {
+				absent.Replies = append(absent.Replies, closer.Reply{Look: look, Question: int(each), Server: "n1", Present: true})
+			}
+			r.report = absent
+			r.exec(t, `update session_list_looks set found_at = found_at - interval '5 seconds'`)
+			r.looks(t, 1)
+		}
+		r.sign(t, askedList, false)
+		r.report = closer.Report{}
+		r.looks(t, 1)
+		if next, first, _ := r.inquiry(t); next == look || !slices.Equal(first, r.servers) {
+			t.Errorf("after a connection showed at question %d the next try asked %q for the look %s, want a new look from its start", question, first, next)
+		}
+	}
+}
+
+func TestACutGoesOnWhileTheLooksForAnotherListFail(t *testing.T) {
+	t.Parallel()
+	r := newLooksRig(t)
+	r.exec(t, `alter table session_list_looks rename to away`)
+	r.write(t, "gone", 6*time.Second, closer.Finished)
+	r.looks(t, 2)
+	if len(r.asked) != 1 {
+		t.Errorf("two looks asked the hub %d times about a row that the first one finished, want one time", len(r.asked))
+	}
+	if last, _, err := r.ends.LastLook(t.Context(), hubPart); err != nil || last.IsZero() {
+		t.Errorf("the last look is told as %s (%v), want its time", last, err)
+	}
 }
 
 func TestARowThatIsStillOpenEightSecondsAfterItsFindCountsOnceByItsReason(t *testing.T) {
@@ -244,7 +368,7 @@ func TestTheBrokersSweepDeletesThePathsThatWereCutADayAgo(t *testing.T) {
 	swept := make(chan struct{})
 	go func() {
 		defer close(swept)
-		newSessionPaths(r.ends.Pool, r.ends.Schema, config.NATSSessionPaths{}, nil).sweep(ctx, time.Hour)
+		newSessionPaths(r.ends.Pool, r.ends.Schema, config.NATSSessionPaths{}, false, nil).sweep(ctx, time.Hour)
 	}()
 	testwait.Until(t, "the sweep to leave the newer row alone", func() ([]int64, bool) {
 		var left []int64
