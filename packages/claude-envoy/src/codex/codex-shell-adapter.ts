@@ -29,6 +29,7 @@ export interface CodexShellCallbacks {
   onContextInject?(threadId: string, report: string, messageId: string): Promise<void>
   onReport?(threadId: string, report: string, messageId: string): void
   onCommandStarted?(threadId: string, command: string): void
+  onCommandFinished?(threadId: string, command: string): void
   warn?(text: string): void
 }
 
@@ -49,13 +50,18 @@ export function createCodexShellAdapter(
     onCommandStarted: (threadId, claim) => {
       callbacks?.onCommandStarted?.(threadId, claim.command)
     },
-    onContextInject: callbacks?.onContextInject,
-    onReport: callbacks?.onReport,
+    onCommandFinished: (threadId, command) => {
+      callbacks?.onCommandFinished?.(threadId, command)
+    },
+    ...(callbacks?.onContextInject !== undefined
+      ? { onContextInject: callbacks.onContextInject }
+      : {}),
+    ...(callbacks?.onReport !== undefined ? { onReport: callbacks.onReport } : {}),
   }
 }
 
 function defaultCodexShellConfig(): ShellConfig {
-  const shell = process.env.SHELL ?? "/bin/bash"
+  const shell = process.env["SHELL"] ?? "/bin/bash"
   const env: Record<string, string | undefined> = {}
   for (const [key, value] of Object.entries(process.env)) {
     env[key] = value
@@ -76,7 +82,7 @@ export async function runCodexShellCommand(
   if (command === undefined) return undefined
   return executeShellCommand(adapter, threadId, command, body, {
     limitMs: options?.limitMs ?? SHELL_COMMAND_LIMIT_MS,
-    messageId: options?.messageId,
+    ...(options?.messageId !== undefined ? { messageId: options.messageId } : {}),
   })
 }
 
