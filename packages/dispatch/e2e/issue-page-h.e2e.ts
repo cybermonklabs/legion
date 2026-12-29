@@ -168,11 +168,11 @@ function hiddenHeight(locator: Locator): Promise<number> {
 async function assertWholeInDetails(page: Page, locators: readonly Locator[]): Promise<void> {
   const viewport = page.viewportSize();
   if (viewport === null) throw new Error("the page has no viewport");
-  let height = viewport.height;
   try {
     await expect(async () => {
-      height += Math.max(...(await Promise.all(locators.map(hiddenHeight)))) + 16;
-      await page.setViewportSize({ height, width: viewport.width });
+      await page.setViewportSize(viewport);
+      const hidden = Math.max(...(await Promise.all(locators.map(hiddenHeight))));
+      await page.setViewportSize({ height: viewport.height + hidden + 16, width: viewport.width });
       for (const locator of locators) await assertWhole(locator);
     }).toPass({ timeout: 5_000 });
   } finally {
