@@ -7,20 +7,21 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-func RefusedByTheGate(route api.ApiRouteForTest, response *httptest.ResponseRecorder) bool {
+func RefusedByTheGate(route core.ApiRouteForTest, response *httptest.ResponseRecorder) bool {
 	refusal := apitest.GateRefusalOf(response)
-	restricted, forbidden, _ := api.CodePairForTest(route.Version, apicode.RestrictedMember)
-	if route.Sight == api.SightProjectSettingsForTest && response.Code == forbidden && refusal.Code == restricted {
+	restricted, forbidden, _ := core.CodePairForTest(route.Version, apicode.RestrictedMember)
+	if route.Sight == core.SightProjectSettingsForTest && response.Code == forbidden && refusal.Code == restricted {
 		return true
 	}
-	if route.Sight == api.SightPathForTest || route.Sight == api.SightProjectSettingsForTest {
-		notFound, message := api.SightNotFoundForTest(route.ProjectOf, route.IDs)
-		name, status, _ := api.CodePairForTest(route.Version, notFound)
+	if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest {
+		notFound, message := core.SightNotFoundForTest(route.ProjectOf, route.IDs)
+		name, status, _ := core.CodePairForTest(route.Version, notFound)
 		return response.Code == status && refusal.Code == name && refusal.Error == message
 	}
 	return response.Code == forbidden && refusal.Code == restricted

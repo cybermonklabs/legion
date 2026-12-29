@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -38,7 +39,7 @@ func TestPlanDocumentPublishAndSuggestionUsePlanCustody(t *testing.T) {
 	testserver.ActivateTaskTeam(t, rig)
 	architect := rig.Worker(t, "session-architect")
 	write := func(method, path string, actor testserver.TourCaller, body any) *http.Request {
-		return rig.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: method, Pattern: path}}), testserver.TourRequest{As: actor, Body: body}, "")
+		return rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: path}}), testserver.TourRequest{As: actor, Body: body}, "")
 	}
 	versions := "/api/v2/artifacts/" + plan.ID + "/versions"
 	apitest.WantStatus(t, "a person cannot publish the held plan",
@@ -69,7 +70,7 @@ func TestPlanDocumentPublishAndSuggestionUsePlanCustody(t *testing.T) {
 		rig.Serve(write(http.MethodPost, "/api/v2/artifacts/"+plan.ID+"/rebuilds", testserver.TourPerson("alice"), map[string]string{"markdown": "Replacement plan."})), http.StatusForbidden)
 	rebuild := rig.Serve(write(http.MethodPost, "/api/v2/artifacts/"+plan.ID+"/rebuilds", architect, map[string]string{"markdown": "Replacement plan."}))
 	apitest.WantStatus(t, "the named architect credential lacks the rebuild route's person scope", rebuild, http.StatusForbidden)
-	if code := apitest.DecodeBody[api.ErrorBodyForTest](t, rebuild).Code; code != "OAUTH_SCOPE_REQUIRED" {
+	if code := apitest.DecodeBody[core.ErrorBodyForTest](t, rebuild).Code; code != "OAUTH_SCOPE_REQUIRED" {
 		t.Fatalf("the architect's rebuild returned %q, want OAUTH_SCOPE_REQUIRED", code)
 	}
 }

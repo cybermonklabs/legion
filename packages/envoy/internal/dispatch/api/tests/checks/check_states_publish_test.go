@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -430,7 +431,7 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		conclusion, state, reason string
 		roles                     []string
 	}{
-		{"success", "yes", "", []string{api.CiResultRoleForTest}},
+		{"success", "yes", "", []string{core.CiResultRoleForTest}},
 		{"cancelled", "no", "no_result", []string{}},
 	} {
 		t.Run("CI concluded "+ended.conclusion+" through check_states_owe_commit", func(t *testing.T) {
@@ -439,8 +440,8 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 			rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "in_progress", "", "")
 			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 			started := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
-			if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != api.CiCaseNotCompletedForTest {
-				t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), api.CiCaseNotCompletedForTest)
+			if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != core.CiCaseNotCompletedForTest {
+				t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), core.CiCaseNotCompletedForTest)
 			}
 			wantQuiet(t, "k3 at H1 while its run goes on", started, true)
 			rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", ended.conclusion, apitest.CiRunCompletedAt)
@@ -460,8 +461,8 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, suite, "in_progress", "", start, "")
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 		started := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
-		if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != api.CiCaseNotCompletedForTest {
-			t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), api.CiCaseNotCompletedForTest)
+		if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != core.CiCaseNotCompletedForTest {
+			t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), core.CiCaseNotCompletedForTest)
 		}
 		wantQuiet(t, "k3 at H1 while its run goes on", started, true)
 		rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, suite, "completed", "success", start, "2026-11-12T09:55:00Z")
@@ -536,14 +537,14 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select serving from ci_lane_serving`).Scan(&eventServing); err != nil || eventServing {
 			t.Fatalf("legacy serving configuration not in effect: serving=%t, err=%v", eventServing, err)
 		}
-		rig.Settler = rig.SettlerOf(t, deps, "legacy CI without a bus", api.CheckStatesHooksForTest{})
+		rig.Settler = rig.SettlerOf(t, deps, "legacy CI without a bus", core.CheckStatesHooksForTest{})
 		if (*api.CheckStatesSettlerCiRecordsForTest(rig.Settler)) != nil {
 			t.Fatal("the fixture unexpectedly provided a legacy reader")
 		}
 		rig.Owe(t, rig.Issue)
 		apitest.WantEvents(t, "legacy CI read without a reader", testserver.SettleOwed(t, rig))
 		wantPublished(t, "legacy CI read without a reader", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1,
-			stateAt{state: "yes", ciCase: "success", roles: []string{api.CiResultRoleForTest}})
+			stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}})
 		marks := apitest.MarksHeld(t, rig.Database, rig.Issue)
 		if len(marks) != 1 || marks[0].Failures != 1 {
 			t.Fatalf("the unread legacy CI record left retry marks %+v, want one first retry", marks)
@@ -579,7 +580,7 @@ func TestEachKindOfCIChangePublishesTheNewStateInLegacyMode(t *testing.T) {
 		conclusion, state, reason string
 		roles                     []string
 	}{
-		{"success", "yes", "", []string{api.CiResultRoleForTest}},
+		{"success", "yes", "", []string{core.CiResultRoleForTest}},
 		{"cancelled", "no", "no_result", []string{}},
 	} {
 		t.Run("CI settled "+ended.conclusion+" through check_states_owe", func(t *testing.T) {
@@ -589,8 +590,8 @@ func TestEachKindOfCIChangePublishesTheNewStateInLegacyMode(t *testing.T) {
 			rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "in_progress", "", "")
 			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 			started := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
-			if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != api.CiCaseNotCompletedForTest {
-				t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), api.CiCaseNotCompletedForTest)
+			if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != core.CiCaseNotCompletedForTest {
+				t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), core.CiCaseNotCompletedForTest)
 			}
 			wantQuiet(t, "k3 at H1 while its run goes on", started, true)
 			rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", ended.conclusion, time.Now().UTC().Format(time.RFC3339))
@@ -612,8 +613,8 @@ func TestEachKindOfCIChangePublishesTheNewStateInLegacyMode(t *testing.T) {
 		rig.Listener.ActionsRun(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, suite, "in_progress", "", start, "")
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 		started := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
-		if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != api.CiCaseNotCompletedForTest {
-			t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), api.CiCaseNotCompletedForTest)
+		if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != core.CiCaseNotCompletedForTest {
+			t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), core.CiCaseNotCompletedForTest)
 		}
 		wantQuiet(t, "k3 at H1 while its run goes on", started, true)
 		rig.Listener.ActionsRun(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, suite, "completed", "success", start, "2026-11-12T09:55:00Z")
@@ -665,7 +666,7 @@ func TestEachKindOfCIChangePublishesTheNewStateInLegacyMode(t *testing.T) {
 		t.Parallel()
 		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
 		owner, name, _ := strings.Cut(apitest.CiJobRepository, "/")
-		pass := stateAt{state: "yes", ciCase: "success", roles: []string{api.CiResultRoleForTest}}
+		pass := stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}
 		rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 		wantCISuccess(t, "k3 before the drop", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
@@ -679,7 +680,7 @@ func TestEachKindOfCIChangePublishesTheNewStateInLegacyMode(t *testing.T) {
 		apitest.WantEvents(t, "the bus is down", testserver.SettleOwed(t, rig))
 		ended := testserver.DatabaseNow(t, rig.Database.Pool)
 		wantPublished(t, "the bus is down", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, pass)
-		apitest.WantRetryDuring(t, apitest.MarksHeld(t, rig.Database, rig.Issue), began, ended, (*api.CheckStatesScheduleRetryForTest(api.CheckStatesSettlerScheduleForTest(rig.Settler))))
+		apitest.WantRetryDuring(t, apitest.MarksHeld(t, rig.Database, rig.Issue), began, ended, (*core.CheckStatesScheduleRetryForTest(api.CheckStatesSettlerScheduleForTest(rig.Settler))))
 
 		(*api.CheckStatesSettlerCiRecordsForTest(rig.Settler)) = records
 		rig.Exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.Issue)
@@ -1015,7 +1016,7 @@ func TestALegacyPublicationWithTheSameApprovalRepairsOnceWithoutWritingSets(t *t
 		t.Fatalf("before repair: %d ordinary marks, want none", held)
 	}
 	repairs := 0
-	(*api.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(issue string) {
+	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(issue string) {
 		if issue == rig.Issue {
 			repairs++
 		}
@@ -1111,7 +1112,7 @@ func TestAHeadWhoseCICannotBeReadSilencesNoOtherHead(t *testing.T) {
 	rig.Ci.Webhook(apitest.CiJobRepository, eachHeadH2, apitest.CheckStatesJob, 903, "completed", "failure", apitest.CiTime(t, apitest.CiRunCompletedAt).Add(5*time.Minute).Format(time.RFC3339))
 	rig.Owe(t, rig.Issue)
 	apitest.WantEvents(t, "the settle that reads one head's failure and not the other's CI", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k3", Head: eachHeadH2, State: "no", Reason: "fail"})
-	wantPublished(t, "after it", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{api.CiResultRoleForTest}})
+	wantPublished(t, "after it", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}})
 }
 
 func TestAReplacedHeadKeepsItsStateWhileCICannotBeRead(t *testing.T) {
@@ -1135,7 +1136,7 @@ func TestAReplacedHeadKeepsItsStateWhileCICannotBeRead(t *testing.T) {
 		oweNow()
 		apitest.WantEvents(t, "a settle that cannot read CI", testserver.SettleOwed(t, rig))
 		for _, head := range heads {
-			wantPublished(t, "a settle that cannot read CI", rig, "k3", apitest.CiJobRepository, head, stateAt{state: "yes", ciCase: "success", roles: []string{api.CiResultRoleForTest}})
+			wantPublished(t, "a settle that cannot read CI", rig, "k3", apitest.CiJobRepository, head, stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}})
 		}
 	}
 

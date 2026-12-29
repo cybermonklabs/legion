@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -20,11 +21,11 @@ func TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repository = "acme/roster-source"
-	testserver.SetDefaultRepository(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), repository)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repository)
 	rig.SetPlan(t, map[string]any{"id": "outside", "role": "reviewer"}, map[string]any{"id": "local", "role": "reviewer"})
 	rig.Take(t, "local", uuid.NewString())
 	taker, team := testserver.ActiveTaskTeam(t, rig.RouteTour)
-	project := api.LegionProjectOfForTest(taker.Issue.Key)
+	project := core.LegionProjectOfForTest(taker.Issue.Key)
 	const taskPath = "/tasks/outside"
 	grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the original outside task",
 		rig.Call(t, http.MethodPost, taskPath+"/take", taker.Daemon,
@@ -34,7 +35,7 @@ func TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants(t *testing.T) {
 	}](t, apitest.WantStatus(t, "close the grant while the executing team retains it",
 		rig.Call(t, http.MethodPost, taskPath+"/release/close", taker.Daemon,
 			map[string]any{"team_run": team, "attempt": grant.Attempt}), http.StatusOK))
-	route := *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/projects/" + project + "/outside-task-grants"}})
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/projects/" + project + "/outside-task-grants"}})
 	own := rig.Send(t, route, testserver.TourRequest{As: taker.Daemon}, "")
 	if release.ID == "" {
 		t.Fatalf("closing grant %+v returned no release ID", grant)
@@ -45,7 +46,7 @@ func TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants(t *testing.T) {
 		t.Fatalf("anonymous roster refusal = %s, want %s", code, apicode.NoIdentity.Name())
 	}
 	apitest.WantStatus(t, "a person cannot read the daemon's roster", rig.Send(t, route, testserver.TourRequest{As: testserver.TourPerson("alice")}, ""), http.StatusForbidden)
-	missingRoute := *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/projects/NOPE/outside-task-grants"}})
+	missingRoute := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/projects/NOPE/outside-task-grants"}})
 	forbidden := rig.Send(t, route, testserver.TourRequest{As: rig.Daemon}, "")
 	apitest.RequireRefused(t, forbidden, http.StatusForbidden, apicode.RunReportForbidden.Name())
 	missing := rig.Send(t, missingRoute, testserver.TourRequest{As: rig.Daemon}, "")
@@ -59,7 +60,7 @@ func TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants(t *testing.T) {
 	}
 	defer visibility.Rollback(t.Context())
 	actor := model.Actor{Kind: "user", ID: "alice"}
-	sourceProject := api.LegionProjectOfForTest(rig.Issue.Key)
+	sourceProject := core.LegionProjectOfForTest(rig.Issue.Key)
 	if _, _, err := access.SetOwner(t.Context(), visibility, api.ServerDepsForTest(rig.Served).Events, sourceProject, actor.ID, actor); err != nil {
 		t.Fatal(err)
 	}

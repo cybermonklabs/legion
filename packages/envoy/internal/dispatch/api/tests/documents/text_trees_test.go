@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -268,7 +269,7 @@ func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
 	write := func(target string, body any, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodPost, target, body, "alice")
-		request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		if response.Code != status {

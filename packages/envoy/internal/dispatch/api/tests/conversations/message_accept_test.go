@@ -14,7 +14,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -127,7 +128,7 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		}
 		root := apitest.DecodeBody[model.Message](t, response)
 		if len(root.Deliveries) != 1 || root.Deliveries[0].Attempt != 1 ||
-			api.DerefForTest(root.Deliveries[0].EnvelopeID) != "envelope-1" {
+			core.DerefForTest(root.Deliveries[0].EnvelopeID) != "envelope-1" {
 			t.Fatalf("the %s Send must return attempt 1 with the listener's envelope ID", apiVersion)
 		}
 
@@ -148,7 +149,7 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		if accepted.Code != http.StatusOK {
 			t.Fatalf("the %s accept %s answered %d, want 200: %s", apiVersion, row.name, accepted.Code, accepted.Body.String())
 		}
-		delivery := apitest.DecodeBody[api.AcceptedDeliveryForTest](t, accepted)
+		delivery := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, accepted)
 		if delivery.AcceptedAt == nil || delivery.MessageID != root.ID || delivery.Body != body {
 			t.Fatalf("the %s accept did not return the Send's id, body and acceptance time", apiVersion)
 		}
@@ -157,7 +158,7 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		if repeat.Code != repeatStatus {
 			t.Errorf("the repeated %s accept answered %d, want %d", apiVersion, repeat.Code, repeatStatus)
 		} else if apiVersion == "v2" {
-			replayed := apitest.DecodeBody[api.AcceptedDeliveryForTest](t, repeat)
+			replayed := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, repeat)
 			if replayed.AcceptedAt == nil || !replayed.AcceptedAt.Equal(*delivery.AcceptedAt) ||
 				replayed.MessageID != root.ID || replayed.Body != body {
 				t.Errorf("the v2 no-op must return the original accepted attempt and body")
@@ -200,8 +201,8 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 			replay := apitest.DecodeBody[model.Message](t, again)
 			if original.ID == "" || replay.ID != original.ID ||
 				len(original.Deliveries) != 1 || len(replay.Deliveries) != 1 ||
-				api.DerefForTest(original.Deliveries[0].EnvelopeID) != "envelope-1" ||
-				api.DerefForTest(replay.Deliveries[0].EnvelopeID) != "envelope-1" {
+				core.DerefForTest(original.Deliveries[0].EnvelopeID) != "envelope-1" ||
+				core.DerefForTest(replay.Deliveries[0].EnvelopeID) != "envelope-1" {
 				t.Fatal("the repeat must return the original message and listener envelope")
 			}
 			timingID := first.Header().Get(contracts.DispatchTimingIDHeader)

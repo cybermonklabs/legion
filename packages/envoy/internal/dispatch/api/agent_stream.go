@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const (
@@ -65,7 +66,7 @@ func (q *agentStreamQueue) push(frame agentstream.Frame) {
 	q.frames = append(q.frames, frame)
 	q.queued += len(frame)
 	q.size += len(frame)
-	signal(q.wake)
+	core.Signal(q.wake)
 }
 
 func (q *agentStreamQueue) take() ([]agentstream.Frame, int) {
@@ -98,7 +99,7 @@ type agentStreamReplay struct {
 func (s *server) replayAgentStream(
 	ctx context.Context, source agentstream.Source, sessionID string,
 ) agentStreamReplay {
-	replayCtx, cancel := s.clock().WithTimeout(ctx, agentStreamReplayTimeout)
+	replayCtx, cancel := s.Clock().WithTimeout(ctx, agentStreamReplayTimeout)
 	defer cancel()
 	replay, err := source.Replay(replayCtx, sessionID)
 	switch {
@@ -122,35 +123,35 @@ type publishFrameResponderInput struct {
 }
 
 func (s *server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
+	if _, ok := s.ActingPerson(w, r); !ok {
 		return
 	}
-	if _, ok := s.deps.AgentStream.(*agentstream.Memory); !ok {
-		writeError(w, r, apicode.StreamUnavailable,
+	if _, ok := s.Deps.AgentStream.(*agentstream.Memory); !ok {
+		core.WriteError(w, r, apicode.StreamUnavailable,
 			"this deployment's relay takes frames from sessions, not from a test hook")
 		return
 	}
-	frame, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJSONRequestBytes))
+	frame, err := io.ReadAll(http.MaxBytesReader(w, r.Body, core.MaxJSONRequestBytes))
 	if err != nil {
-		writeError(w, r, apicode.FrameInput, "could not read the frame")
+		core.WriteError(w, r, apicode.FrameInput, "could not read the frame")
 		return
 	}
 	if !utf8.Valid(frame) {
-		writeError(w, r, apicode.FrameInput, "a frame is UTF-8 text")
+		core.WriteError(w, r, apicode.FrameInput, "a frame is UTF-8 text")
 		return
 	}
 	sessionID, problem := agentStreamSessionID(r.PathValue("session_id"))
 	if problem != "" {
-		writeError(w, r, apicode.SessionIDInput, problem)
+		core.WriteError(w, r, apicode.SessionIDInput, problem)
 		return
 	}
-	call := testHookCall{Hook: hookPublishFrame, Session: sessionID}
+	call := core.TestHookCall{Hook: core.HookPublishFrame, Session: sessionID}
 	query := r.URL.Query()
 	switch as := query.Get("as"); as {
 	case "replay":
 		call.As, call.Frame = as, string(frame)
 	case "history":
-		before := SoleValue(query["before"])
+		before := core.SoleValue(query["before"])
 		if !agentstream.ValidHistoryCursor(before) {
 			writeInvalidHistoryCursor(w, r)
 			return
@@ -161,16 +162,16 @@ func (s *server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request)
 	case "responder":
 		var body publishFrameResponderInput
 		if err := json.Unmarshal(frame, &body); err != nil {
-			writeError(w, r, apicode.FrameInput, "responder takes {\"responding\": bool}")
+			core.WriteError(w, r, apicode.FrameInput, "responder takes {\"responding\": bool}")
 			return
 		}
-		if err := refuseUndeclaredMembers(&body, frame); err != nil {
-			s.writeHandlerError(w, r, err)
+		if err := core.RefuseUndeclaredMembers(&body, frame); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		call.As, call.Responding = as, body.Responding
 	default:
 		call.Frame = string(frame)
 	}
-	s.runTestHookEverywhere(w, r, call)
+	s.RunTestHookEverywhere(w, r, call)
 }

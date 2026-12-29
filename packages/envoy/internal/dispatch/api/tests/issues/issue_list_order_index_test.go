@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -99,7 +99,7 @@ func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 	}
 }
 
-func indexCoveredColumns(t *testing.T, q api.QueryerForTest, index string) []string {
+func indexCoveredColumns(t *testing.T, q core.QueryerForTest, index string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select a.attname::text
@@ -131,7 +131,7 @@ func deparsedIssueStatusCase(t *testing.T, database *store.Store) string {
 	defer func() { _ = tx.Rollback(ctx) }()
 	for _, statement := range []string{
 		`create temporary table i (like issues)`,
-		`create index list_order_status_case on i ((` + api.IssueStatusCaseForTest + `))`,
+		`create index list_order_status_case on i ((` + core.IssueStatusCaseForTest + `))`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)

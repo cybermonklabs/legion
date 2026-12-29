@@ -15,9 +15,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -74,7 +74,7 @@ func TestThePrioritiesReadCarriesEachReferenceItsDescriptionCites(t *testing.T) 
 	}
 	check(t, "GET /api/v1/priorities", apitest.DecodeBody[displaymodel.Priorities](t,
 		priorityTreesRequest(t, handler, http.MethodGet, "/api/v1/priorities", nil, http.StatusOK)).Priorities)
-	check(t, "GET /api/v2/priorities", apitest.DecodeBody[api.PageForTest[displaymodel.PriorityRow]](t,
+	check(t, "GET /api/v2/priorities", apitest.DecodeBody[core.PageForTest[displaymodel.PriorityRow]](t,
 		priorityTreesRequest(t, handler, http.MethodGet, "/api/v2/priorities?limit=50", nil, http.StatusOK)).Items)
 
 	for _, target := range []string{"/api/v1/priorities", "/api/v2/priorities?limit=50"} {
@@ -112,7 +112,7 @@ func TestThePrioritiesReadResolvesItsDescriptionsReferencesInStatementsPerKind(t
 		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/priorities", nil)
 		request.Header.Set("X-Dispatch-User", "alice")
 		if trees {
-			request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+			request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
@@ -168,7 +168,7 @@ func TestThePrioritiesReadAnswersAPrivateProjectsReferencesGoneToAReaderOutsideI
 		present := caller.Present
 		caller.Present = func(r *http.Request) {
 			present(r)
-			r.Header.Set(api.DisplayTreesHeaderForTest, "1")
+			r.Header.Set(core.DisplayTreesHeaderForTest, "1")
 		}
 		return caller
 	}
@@ -227,11 +227,11 @@ func TestThePrioritiesReadResolvesOneBatchOfReferencesAtMost(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	apitest.CreateInteractionIssue(t, handler, "CORE", "The issue the description cites first", "A spec.\n")
-	keys := make([]string, api.ReferenceTargetsMaxForTest+1)
-	want := make([]string, api.ReferenceTargetsMaxForTest)
+	keys := make([]string, core.ReferenceTargetsMaxForTest+1)
+	want := make([]string, core.ReferenceTargetsMaxForTest)
 	for index := range keys {
 		keys[index] = fmt.Sprintf("CORE-%d", index+1)
-		if index < api.ReferenceTargetsMaxForTest {
+		if index < core.ReferenceTargetsMaxForTest {
 			want[index] = "dispatch://" + keys[index]
 		}
 	}
@@ -246,12 +246,12 @@ func TestThePrioritiesReadResolvesOneBatchOfReferencesAtMost(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: a description citing %d keys carries the members %q, want the first %d in order",
-				version, len(keys), got, api.ReferenceTargetsMaxForTest)
+				version, len(keys), got, core.ReferenceTargetsMaxForTest)
 		}
 	}
 	check("GET /api/v1/priorities", apitest.DecodeBody[displaymodel.Priorities](t,
 		priorityTreesRequest(t, handler, http.MethodGet, "/api/v1/priorities", nil, http.StatusOK)).Priorities)
-	check("GET /api/v2/priorities", apitest.DecodeBody[api.PageForTest[displaymodel.PriorityRow]](t,
+	check("GET /api/v2/priorities", apitest.DecodeBody[core.PageForTest[displaymodel.PriorityRow]](t,
 		priorityTreesRequest(t, handler, http.MethodGet, "/api/v2/priorities?limit=50", nil, http.StatusOK)).Items)
 }
 
@@ -290,7 +290,7 @@ func TestThePrioritiesReadLeavesOutTheReferencesItFailsToResolve(t *testing.T) {
 			request := httptest.NewRequestWithContext(context.WithValue(context.Background(), failedCommentRead{}, true), http.MethodGet, target, nil)
 			request.Header.Set("X-Dispatch-User", "alice")
 			if trees {
-				request.Header.Set(api.DisplayTreesHeaderForTest, "1")
+				request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 			}
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)

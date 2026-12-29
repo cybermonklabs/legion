@@ -91,7 +91,7 @@ func (s *server) scanMyAgentRows(rows pgx.Rows, counted bool) ([]displaymodel.My
 		if counted {
 			extra = append(extra, &total)
 		}
-		row, err := scanMyAgentRow(rows, s.deps.Origins, extra...)
+		row, err := scanMyAgentRow(rows, s.Deps.Origins, extra...)
 		if err != nil {
 			return nil, 0, err
 		}

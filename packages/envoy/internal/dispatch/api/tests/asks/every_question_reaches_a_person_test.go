@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestEveryQuestionReachesAPerson(t *testing.T) {
@@ -74,7 +74,7 @@ func TestEveryQuestionReachesAPerson(t *testing.T) {
 			"POST /api/v1/artifacts/{id}/approval-requests")
 	}
 
-	rows := map[string]api.InboxAskForTest{}
+	rows := map[string]core.InboxAskForTest{}
 	for _, row := range testserver.InboxFor(t, handler, "alice", "") {
 		rows[row.ID] = row
 	}

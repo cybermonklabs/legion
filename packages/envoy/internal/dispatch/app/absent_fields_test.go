@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
@@ -27,7 +27,7 @@ func TestTheAbsentFieldsFixtureIsTheDeclarations(t *testing.T) {
 	const rewrite = "go -C packages/envoy test -count=1 -run '^TestTheAbsentFieldsFixtureIsTheDeclarations$' ./internal/dispatch/app -update"
 	server := apptest.New(t, apptest.WithoutTestHooks())
 	pointers := map[string][]string{}
-	named := map[api.RouteRef]bool{}
+	named := map[core.RouteRef]bool{}
 	for _, route := range server.Composed {
 		fields := route.Policy().AbsentFields
 		if fields == nil || named[route.Ref()] {

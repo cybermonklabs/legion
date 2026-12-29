@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -32,7 +32,7 @@ func projectReferencePages(t *testing.T, handler http.Handler, query url.Values)
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 		}
-		listed := apitest.DecodeBody[api.PageForTest[model.Artifact]](t, response)
+		listed := apitest.DecodeBody[core.PageForTest[model.Artifact]](t, response)
 		wantCount := min(200, max(0, listed.Total-offset))
 		if listed.Limit != 200 || listed.Offset != offset || len(listed.Items) != wantCount {
 			t.Fatalf("GET %s: page limit=%d offset=%d items=%d total=%d, want limit=200 offset=%d items=%d",

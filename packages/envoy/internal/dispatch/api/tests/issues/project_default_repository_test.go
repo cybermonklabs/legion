@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -155,7 +156,7 @@ func TestTheDefaultRepositoryIsADeploymentWrite(t *testing.T) {
 	} {
 		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused)
 		if refused.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.V1Name() ||
-			refused.Header().Get("WWW-Authenticate") != api.InsufficientScopeChallengeForTest(model.ScopeSettings) {
+			refused.Header().Get("WWW-Authenticate") != core.InsufficientScopeChallengeForTest(model.ScopeSettings) {
 			t.Fatalf("%s: status=%d body=%s, want 403 %s naming settings", what, refused.Code, refused.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
 	}
@@ -312,7 +313,7 @@ func TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			issue, _ := readAsAlice[model.Issue](t, handler, testserver.WithAsOf(t, "/api/v1/issues/RESY-1", row.cut))
-			if !api.StringPointersEqualForTest(issue.ResolvedRepo, row.want) {
+			if !core.StringPointersEqualForTest(issue.ResolvedRepo, row.want) {
 				t.Errorf("RESY-1 resolved_repo = %s, want %s", repoName(issue.ResolvedRepo), repoName(row.want))
 			}
 		})

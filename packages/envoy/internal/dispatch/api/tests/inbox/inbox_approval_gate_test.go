@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -315,8 +316,8 @@ func TestTheInboxGateReadsOneReviewPerDocumentWithHistory(t *testing.T) {
 	check(t, "custom plan", custom)
 	check(t, "generic plan", generic("gate_reviews", inboxsql.GateReviews))
 
-	control := generic("gate_reviews_control", inboxsql.GateArtifactsTerms+api.LatestReviewsSelectForTest+
-		`array(select id from gate_artifacts where kind = 'doc')`+api.LatestReviewsOrderForTest)
+	control := generic("gate_reviews_control", inboxsql.GateArtifactsTerms+core.LatestReviewsSelectForTest+
+		`array(select id from gate_artifacts where kind = 'doc')`+core.LatestReviewsOrderForTest)
 	top := explaintest.Nodes(t, control)[0]
 	if top.Rows*top.Loops != want {
 		t.Fatalf("the DISTINCT ON control answered %.0f reviews, want %.0f like the gate", top.Rows*top.Loops, want)

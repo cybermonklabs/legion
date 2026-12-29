@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -36,7 +37,7 @@ func mainListingAtCut(projectFilter, order string, paged bool) string {
 	pageTerms, total, progress := "", "", mainListingProgressGrouped
 	if paged {
 		rowColumns, rows, seed = `i.key, i.status, i.rank, i.created_at`, "listed", "subjects s join issues i on i.key = s.key"
-		from, progress = "listed join issues i on i.key = listed.key", api.IssueProgressLateralAtCutForTest
+		from, progress = "listed join issues i on i.key = listed.key", core.IssueProgressLateralAtCutForTest
 		total = "(select count(*) from filtered) as total, listed.in_page,\n"
 		pageTerms = `, page as (
 		select i.key from filtered i
@@ -50,18 +51,18 @@ func mainListingAtCut(projectFilter, order string, paged bool) string {
 	}
 	reads := api.ListingReadsAtCutForTest(seed)
 	(*api.ListingReadsWalkForTest(&reads)) = refs.IssueChainTerm("subjects_chain", seed) + `, `
-	priorities := strings.Replace(api.IssuePriorityFilterTermsAtCutForTest("issues", projectFilter), api.IssueListOpenFilterAtCutForTest, api.IssueListOpenFilterForTest, 1)
+	priorities := strings.Replace(api.IssuePriorityFilterTermsAtCutForTest("issues", projectFilter), api.IssueListOpenFilterAtCutForTest, core.IssueListOpenFilterForTest, 1)
 	return `with recursive ` + api.ListingReadsFilterTermsForTest(&reads) + `, ` + priorities + `, filtered as (
 		select ` + rowColumns + `
 		from issues i
 		` + filters + `
-	)` + pageTerms + `, ` + api.IssueSummaryReadForTest(rows, from, total+api.IssueSummaryColumnsForTest(api.IssueAdvancesColumnsForTest, api.ListingReadsValuesForTest(&reads)), reads,
-		api.IssueSummaryJoinsForTest(api.ListingReadsValuesForTest(&reads), progress, api.IssueMovedJoinForTest)) + `
+	)` + pageTerms + `, ` + api.IssueSummaryReadForTest(rows, from, total+core.IssueSummaryColumnsForTest(core.IssueAdvancesColumnsForTest, api.ListingReadsValuesForTest(&reads)), reads,
+		api.IssueSummaryJoinsForTest(api.ListingReadsValuesForTest(&reads), progress, core.IssueMovedJoinForTest)) + `
 	order by ` + order
 }
 
 func mainAtCutListing() string {
-	return strings.Replace(mainListingAtCut(api.IssueListProjectFilterForTest, api.IssueListOrderForTest, true), api.IssueProgressLateralAtCutForTest, mainListingProgressGrouped, 1)
+	return strings.Replace(mainListingAtCut(api.IssueListProjectFilterForTest, core.IssueListOrderForTest, true), core.IssueProgressLateralAtCutForTest, mainListingProgressGrouped, 1)
 }
 
 func withListingCut(args []any, cut asof.Cut) []any {
@@ -165,9 +166,9 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 		{"one parent", func(args []any) { args[2] = parent }},
 		{"changed since the first cut", func(args []any) { args[3] = first.Time() }},
 		{"one label", func(args []any) {
-			labels := []string{api.LabelKeyForTest("bug")}
+			labels := []string{core.LabelKeyForTest("bug")}
 			args[4] = labels
-			args[15], args[16] = api.LabelFoldMapForTest(labels)
+			args[15], args[16] = core.LabelFoldMapForTest(labels)
 		}},
 		{"open", func(args []any) { args[5] = true }},
 		{"one priority, inherited too", func(args []any) { args[6] = []int16{1} }},
@@ -181,8 +182,8 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 			name, projectFilter, order, project string
 			head                                api.ListingTextsForTest
 		}{
-			{"every project", api.IssueListProjectFilterForTest, api.IssueListOrderForTest, "", api.ListingTextsV1ForTest},
-			{"one project", api.IssueListProjectFilterForTest, api.IssueListOrderForTest, project, api.ListingTextsV1ForTest},
+			{"every project", api.IssueListProjectFilterForTest, core.IssueListOrderForTest, "", api.ListingTextsV1ForTest},
+			{"one project", api.IssueListProjectFilterForTest, core.IssueListOrderForTest, project, api.ListingTextsV1ForTest},
 			{"one project in the board order", `(i.project_key = $1::text)`, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), project, api.RankProjectListingsV1ForTest},
 		} {
 			for _, filter := range filters {

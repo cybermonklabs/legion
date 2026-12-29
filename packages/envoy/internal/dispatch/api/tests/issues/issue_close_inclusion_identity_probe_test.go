@@ -9,7 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -85,7 +86,7 @@ func TestAVerifiedCloseKeepsTheRepositoryIdentityFromReportAcceptance(t *testing
 			}
 			response := rig.requestClose(t)
 			if tc.change == "rename" {
-				testserver.WantClosed(t, response, api.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 				rig.requireDelivered(t, attempt, true)
 				rig.requireCompares(t, 1)
 				t.Logf("verified close returned HTTP %d with %d comparison", response.Code, rig.compares.Load())
@@ -145,7 +146,7 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 			switch tc.identity {
 			case "known":
 				rig.setRepositoryID(t, apitest.CloseRepo, apitest.InclusionRepoID)
-				testserver.WantClosed(t, rig.requestClose(t), api.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 				rig.requireDelivered(t, attempt, true)
 			case "renamed":
 				rig.setRepositoryID(t, apitest.CloseRepo, apitest.InclusionRepoID)
@@ -158,7 +159,7 @@ func TestAVerifiedCloseUsesARefreshedPullForAnUpgradedReceipt(t *testing.T) {
 				apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.InclusionRepo, inclusionPull, tc.head, rig.Issue, "main", apitest.MergeCommit)
 				apitest.VerifyFixturePullRepository(t, rig.Database, apitest.InclusionRepo, inclusionPull)
 				rig.setRepositoryID(t, apitest.InclusionRepo, apitest.InclusionRepoID)
-				testserver.WantClosed(t, rig.requestClose(t), api.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 				rig.requireDelivered(t, attempt, true)
 			case "ambiguous", "ambiguous pull", "duplicate":
 				rig.setRepositoryID(t, apitest.CloseRepo, apitest.InclusionRepoID)

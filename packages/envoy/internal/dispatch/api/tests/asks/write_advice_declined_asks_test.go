@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -36,8 +37,8 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 	t.Parallel()
 	const question = "Which transport should the billing exporter use?"
 	const note = "I have no view on this one; pick what the team can run."
-	theDeclinedAsk := func(id string) api.AdviceDeclinedAskForTest {
-		return api.AdviceDeclinedAskForTest{ID: id, Question: question, Note: note}
+	theDeclinedAsk := func(id string) core.AdviceDeclinedAskForTest {
+		return core.AdviceDeclinedAskForTest{ID: id, Question: question, Note: note}
 	}
 
 	t.Run("the ask route and an edit that adds an ask block, but not a comment or a plain edit", func(t *testing.T) {
@@ -99,7 +100,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		apitest.CreateAdviceProject(t, handler, "EACH")
 		spec := "# Three refusals\n"
 		issue := testserver.CreateAdviceIssue(t, handler, "EACH", "Three declined asks", &spec)
-		want := []api.AdviceDeclinedAskForTest{
+		want := []core.AdviceDeclinedAskForTest{
 			{Question: "Which transport should the exporter use?", Note: "Whatever the team can run."},
 			{Question: "Which store should it write to?", Note: "Not my call."},
 			{Question: "Which region holds the replica?", Note: ""},
@@ -172,8 +173,8 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 			t.Fatalf("the ask whose check is crowded: status=%d body=%s", crowded.Code, crowded.Body.String())
 		}
 		suggestions := apitest.DecodeBody[apitest.TestAskWithSuggestions](t, crowded).Advice.Suggestions
-		if suggestions.Outcome != api.RelatedFoundForTest || len(suggestions.Related) != api.SuggestionRelatedCountForTest {
-			t.Fatalf("suggestions = %+v, want all %d places filled by other items", suggestions, api.SuggestionRelatedCountForTest)
+		if suggestions.Outcome != core.RelatedFoundForTest || len(suggestions.Related) != core.SuggestionRelatedCountForTest {
+			t.Fatalf("suggestions = %+v, want all %d places filled by other items", suggestions, core.SuggestionRelatedCountForTest)
 		}
 		testserver.RequireNamesTheDeclinedAsk(t, "the ask whose check filled every place", crowded.Body.String(), declined)
 
@@ -184,8 +185,8 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		if unchecked.Code != http.StatusCreated {
 			t.Fatalf("the ask whose check was not made: status=%d body=%s", unchecked.Code, unchecked.Body.String())
 		}
-		if outcome := apitest.DecodeBody[apitest.TestAskWithSuggestions](t, unchecked).Advice.Suggestions.Outcome; outcome != api.RelatedNotMadeForTest {
-			t.Fatalf("the check's outcome = %q, want %q", outcome, api.RelatedNotMadeForTest)
+		if outcome := apitest.DecodeBody[apitest.TestAskWithSuggestions](t, unchecked).Advice.Suggestions.Outcome; outcome != core.RelatedNotMadeForTest {
+			t.Fatalf("the check's outcome = %q, want %q", outcome, core.RelatedNotMadeForTest)
 		}
 		testserver.RequireNamesTheDeclinedAsk(t, "the ask whose check was not made", unchecked.Body.String(), declined)
 	})

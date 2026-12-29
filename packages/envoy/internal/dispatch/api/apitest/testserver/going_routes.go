@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -57,7 +58,7 @@ func (rig GoingRoutesRig) StreamUnder(t *testing.T, id, token string) *httptest.
 
 func (rig GoingRoutesRig) AwaitTerminal(t *testing.T, id string) []string {
 	t.Helper()
-	var stored []api.GoingEventForTest
+	var stored []core.GoingEventForTest
 	testwait.Until(t, "the run to store its ending (the frames it holds)", func() (int, bool) {
 		var err error
 		stored, _, err = api.ServerReadGoingStreamForTest(rig.Server, context.Background(), id, 0)

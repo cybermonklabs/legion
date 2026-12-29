@@ -8,15 +8,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func InboxFor(t *testing.T, handler http.Handler, login, filter string) []api.InboxAskForTest {
+func InboxFor(t *testing.T, handler http.Handler, login, filter string) []core.InboxAskForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox?assignee="+filter, nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s's inbox (?assignee=%s): status=%d body=%s", login, filter, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[[]api.InboxAskForTest](t, response)
+	return apitest.DecodeBody[[]core.InboxAskForTest](t, response)
 }
 
 func AuthorOpenAsks(t *testing.T, handler http.Handler, sessionID string) map[string]api.OpenAskForTest {

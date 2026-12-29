@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -31,8 +32,8 @@ func NewTargetedMessageHandlerOn(t *testing.T, envoyURL string, clock *clocktest
 
 func ReadMessageDelivery(t *testing.T, database *store.Store, messageID string, attempt int) model.MessageDelivery {
 	t.Helper()
-	row, err := api.ScanMessageDeliveryForTest(database.Pool.QueryRow(context.Background(),
-		`select `+api.MessageDeliveryColumnsForTest+` from message_deliveries where message_id = $1 and attempt = $2`,
+	row, err := core.ScanMessageDeliveryForTest(database.Pool.QueryRow(context.Background(),
+		`select `+core.MessageDeliveryColumnsForTest+` from message_deliveries where message_id = $1 and attempt = $2`,
 		messageID, attempt,
 	))
 	if err != nil {

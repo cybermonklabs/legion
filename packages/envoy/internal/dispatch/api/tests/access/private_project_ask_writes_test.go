@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
@@ -82,7 +83,7 @@ func newPrivateAskRig(t *testing.T) *testserver.PrivateProjectRig {
 		modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"node","meaning":"The machine the reviewer runs on.","links":[]}]}`}},
 	)
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		RewriteDefine: api.NewRewriteDefine(api.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
@@ -98,7 +99,7 @@ func answerRefusesWith(t *testing.T, answer *httptest.ResponseRecorder, code api
 	return apitest.AnswersCode(got, code)
 }
 
-func refusedForScope(t *testing.T, route api.ApiRouteForTest, answer *httptest.ResponseRecorder) bool {
+func refusedForScope(t *testing.T, route core.ApiRouteForTest, answer *httptest.ResponseRecorder) bool {
 	t.Helper()
 	return len(api.CallerRuleScopesForTest(route.Caller)) > 0 && answer.Code == http.StatusForbidden && answerRefusesWith(t, answer, apicode.OAuthScopeRequired)
 }
@@ -107,8 +108,8 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
 	writes := askWrites()
-	routes := map[string]api.ApiRouteForTest{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{})) {
+	routes := map[string]core.ApiRouteForTest{}
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
 		name := route.Method + " " + route.Pattern
 		routes[name] = route
 	}

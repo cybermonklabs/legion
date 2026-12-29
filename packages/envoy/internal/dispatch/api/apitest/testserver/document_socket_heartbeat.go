@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -81,7 +82,7 @@ func NewDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 		rig.Database = storetest.TracedStore(t, storetest.Open(t), tracer)
 		rig.Verifier = apitest.StubBrokerTokens(t, rig.Broker, verifierOptions...)(rig.Database)
 	}
-	var serviceVerifier api.ServiceTokenVerifier
+	var serviceVerifier core.ServiceTokenVerifier
 	if config.ServiceAccounts {
 		rig.ServiceTokens = apitest.NewServiceTokenIssuer(t)
 		rig.ServiceVerifies = &countedServiceVerifier{ServiceTokenVerifier: rig.ServiceTokens.Verifier(t)}
@@ -169,6 +170,6 @@ func (rig *DocumentSocketTokenRig) OpenDocument(t *testing.T, room string, withC
 
 func (rig *DocumentSocketTokenRig) OpenLiveSocket(t *testing.T, caller *BrokerCaller, token string) *SocketClient {
 	t.Helper()
-	return OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.Server.URL, "http")+api.LiveSocketPatternForTest,
-		apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, api.LiveSocketPatternForTest, token, nil))).Read()
+	return OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.Server.URL, "http")+core.LiveSocketPatternForTest,
+		apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, core.LiveSocketPatternForTest, token, nil))).Read()
 }

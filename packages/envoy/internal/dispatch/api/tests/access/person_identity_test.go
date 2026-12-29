@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -222,7 +222,7 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 		}
 	}
 
-	before := map[string]api.PersonNodesForTest{
+	before := map[string]core.PersonNodesForTest{
 		apitest.BrokerTestPerson: rig.Page(t, apitest.BrokerTestPerson, apitest.BrokerTestPerson),
 		identityTwin:             rig.Page(t, identityTwin, identityTwin),
 	}
@@ -241,11 +241,11 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 		t.Fatalf("the mention of the proved session settled %+v, want one attempt sent to it", attempts)
 	}
 	rig.Publish(t, issue)
-	after := map[string]api.PersonNodesForTest{
+	after := map[string]core.PersonNodesForTest{
 		apitest.BrokerTestPerson: rig.Page(t, apitest.BrokerTestPerson, apitest.BrokerTestPerson),
 		identityTwin:             rig.Page(t, identityTwin, identityTwin),
 	}
-	if !slices.ContainsFunc(after[apitest.BrokerTestPerson].Rows, func(row api.PersonNodeForTest) bool {
+	if !slices.ContainsFunc(after[apitest.BrokerTestPerson].Rows, func(row core.PersonNodeForTest) bool {
 		return row.ID == mention.ID && slices.Contains(row.Relations, graphstore.TupleDeliveredTo)
 	}) {
 		t.Errorf("her page after the delivery to her proved session is %+v, want the comment as delivered", after[apitest.BrokerTestPerson].Rows)

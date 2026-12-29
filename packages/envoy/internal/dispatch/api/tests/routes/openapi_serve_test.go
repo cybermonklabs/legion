@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestServedOpenAPIDocument(t *testing.T) {
@@ -27,13 +28,13 @@ func TestServedOpenAPIDocument(t *testing.T) {
 		name  string
 		hooks bool
 		mux   *http.ServeMux
-		rows  []api.ApiRouteForTest
+		rows  []core.ApiRouteForTest
 	}{{name: "without-hooks"}, {name: "with-hooks", hooks: true}}
 	for i := range mounts {
 		mounted := &mounts[i]
 		mounted.mux = http.NewServeMux()
-		server := api.RegisterForTest(mounted.mux, t.Context(), api.Deps{TestHooksEnabled: mounted.hooks})
-		mounted.rows = api.ServedAtForTest(api.ApiV2ForTest, api.ServerRoutesForTest(server))
+		server := api.RegisterForTest(mounted.mux, t.Context(), core.Deps{TestHooksEnabled: mounted.hooks})
+		mounted.rows = api.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(server))
 	}
 	hooked := mounts[1].mux
 
@@ -138,7 +139,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 
 	t.Run("two-servers", func(t *testing.T) {
 		second := http.NewServeMux()
-		api.Register(second, t.Context(), api.Deps{TestHooksEnabled: true})
+		api.Register(second, t.Context(), core.Deps{TestHooksEnabled: true})
 		for _, encoding := range []string{"", "gzip"} {
 			first := testserver.ReadServedOpenAPI(t, hooked, "", encoding)
 			other := testserver.ReadServedOpenAPI(t, second, "", encoding)

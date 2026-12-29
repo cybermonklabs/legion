@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -144,7 +144,7 @@ func (g *DriveGitHub) Serve(t *testing.T) string {
 			}
 			found["c"+strconv.Itoa(index)] = commit
 		}
-		api.WriteJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": found}})
+		core.WriteJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": found}})
 	})
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
@@ -167,7 +167,7 @@ func DriveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 					return !slices.Contains(asked, strings.Trim(string(row["session_id"]), `"`))
 				})
 			}
-			api.WriteJSON(w, http.StatusOK, rows)
+			core.WriteJSON(w, http.StatusOK, rows)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			apitest.WriteSessionRecord(t, w, sessionsJSON, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/interests/":
@@ -181,7 +181,7 @@ func DriveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 				}
 				rows = append(rows, map[string]any{"session_id": session, "topics": topics, "updated_at": 1700000000000})
 			}
-			api.WriteJSON(w, http.StatusOK, rows)
+			core.WriteJSON(w, http.StatusOK, rows)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/interests/"):
 			session := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
 			topics, ok := interests[session]
@@ -192,7 +192,7 @@ func DriveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 			if subject != "" {
 				topics = apitest.ListenerTopicsMatching(topics, subject)
 			}
-			api.WriteJSON(w, http.StatusOK, map[string]any{"session_id": session, "topics": topics, "updated_at": 1700000000000})
+			core.WriteJSON(w, http.StatusOK, map[string]any{"session_id": session, "topics": topics, "updated_at": 1700000000000})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var request struct {
 				TargetSession string `json:"target_session"`

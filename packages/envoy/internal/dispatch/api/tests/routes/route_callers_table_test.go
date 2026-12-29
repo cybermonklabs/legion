@@ -17,7 +17,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const (
@@ -42,7 +42,7 @@ func callerReplyOf(t *testing.T, sent string, status int, header http.Header, bo
 			sent, status, keys, key)
 	}
 	reply := callerReply{status: status, challenge: header.Get("WWW-Authenticate"), connection: header.Get("Connection"),
-		cacheControl: header.Get("Cache-Control"), namesKey: named, namesExpiry: header.Get(api.TokenExpiresHeaderForTest) != ""}
+		cacheControl: header.Get("Cache-Control"), namesKey: named, namesExpiry: header.Get(core.TokenExpiresHeaderForTest) != ""}
 	if status < http.StatusBadRequest {
 		return reply
 	}
@@ -99,7 +99,7 @@ func (reply callerReply) String() string {
 
 const callerNamesKey = ", Idempotency-Key: named back"
 
-const callerNamesExpiry = ", " + api.TokenExpiresHeaderForTest + ": named"
+const callerNamesExpiry = ", " + core.TokenExpiresHeaderForTest + ": named"
 
 func parseCallerReply(text string) (callerReply, error) {
 	var reply callerReply

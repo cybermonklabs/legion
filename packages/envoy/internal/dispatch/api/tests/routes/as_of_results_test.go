@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -155,7 +156,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		}
 		resultOnly[row.check] = resultOnlyRole{id: id, role: row.role}
 	}
-	beforeCutLoaded, err := api.LoadCheckResultsForTest(t.Context(), database.Pool, uploaded.Artifact.ID)
+	beforeCutLoaded, err := core.LoadCheckResultsForTest(t.Context(), database.Pool, uploaded.Artifact.ID)
 	if err != nil {
 		t.Fatalf("load check results before the cut: %v", err)
 	}
@@ -163,8 +164,8 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("c2 before the cut: %+v, want one counted reviewer fallback %s", got, fallbackID)
 	}
 	for check, wanted := range resultOnly {
-		if got := beforeCutLoaded[check]; len(got) != 1 || got[0].ID != wanted.id || got[0].NotCounted != api.NotCIResultRoleForTest {
-			t.Fatalf("%s before the cut: %+v, want %s refused by its stored role %q", check, got, wanted.id, api.NotCIResultRoleForTest)
+		if got := beforeCutLoaded[check]; len(got) != 1 || got[0].ID != wanted.id || got[0].NotCounted != core.NotCIResultRoleForTest {
+			t.Fatalf("%s before the cut: %+v, want %s refused by its stored role %q", check, got, wanted.id, core.NotCIResultRoleForTest)
 		}
 	}
 	c4Reviewer := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("c4", "pass", apitest.HeadCommit, map[string]any{"role": "reviewer"}))
@@ -274,8 +275,8 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 				if (check["block_id"] != "c4" && result["id"] != wanted.id) || result["role"] != wanted.role {
 					t.Errorf("%v result at the cut = %v, want id %s role %q", check["block_id"], result, wanted.id, wanted.role)
 				}
-				if value, given := result["not_counted"]; !given || value != api.NotCIResultRoleForTest {
-					t.Errorf("absent-job result of check %v gives not_counted %v (present=%t), want stored-role refusal %q", check["block_id"], value, given, api.NotCIResultRoleForTest)
+				if value, given := result["not_counted"]; !given || value != core.NotCIResultRoleForTest {
+					t.Errorf("absent-job result of check %v gives not_counted %v (present=%t), want stored-role refusal %q", check["block_id"], value, given, core.NotCIResultRoleForTest)
 				}
 			}
 		}
@@ -347,7 +348,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 				}
 				refusal, present := result["not_counted"]
 				if _, roleOnly := resultOnly[check.BlockID]; roleOnly && wantRole != "reviewer" {
-					if !present || refusal != api.NotCIResultRoleForTest {
+					if !present || refusal != core.NotCIResultRoleForTest {
 						t.Errorf("%s: stored-role result %s lost its refusal: %v", query, id, result)
 					}
 				} else if wantRole == "reviewer" && present {
@@ -390,8 +391,8 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("the present read: status=%d body=%s", present.Code, present.Body.String())
 	}
 	presentC2 := apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, present), "c2")
-	if len(presentC2.Results) != 1 || presentC2.Results[0].ID != fallbackID || presentC2.Results[0].NotCounted != api.ReviewerHasTesterForTest {
-		t.Errorf("present read of c2 after generation-2 tester plan: %+v, want %s with not_counted %q", presentC2.Results, fallbackID, api.ReviewerHasTesterForTest)
+	if len(presentC2.Results) != 1 || presentC2.Results[0].ID != fallbackID || presentC2.Results[0].NotCounted != core.ReviewerHasTesterForTest {
+		t.Errorf("present read of c2 after generation-2 tester plan: %+v, want %s with not_counted %q", presentC2.Results, fallbackID, core.ReviewerHasTesterForTest)
 	}
 	stored := apitest.CountStoredRows(t, database)
 	if github.asked.Load() == asked || stored.Heads <= before.Heads || stored.Branches <= before.Branches || stored.Events <= before.Events {
@@ -401,15 +402,15 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 	github.shut.Store(true)
 	fallback := beforeCutLoaded["c2"][0]
 	fallbackCheck := displaymodel.CheckBlock{ArtifactID: uploaded.Artifact.ID, BlockID: "c2", Version: fallback.CheckVersion, SHA256: fallback.CheckSHA256}
-	if err := api.MarkCISupersessionForTest(t.Context(), database.Pool, &fallbackCheck, "acme/widgets", apitest.HeadCommit,
-		*api.NewCiSupersedingRunForTest(api.CiSupersedingRunFieldsForTest{Id: 83, Outcome: api.CiSupersededFailureForTest})); err != nil {
+	if err := core.MarkCISupersessionForTest(t.Context(), database.Pool, &fallbackCheck, "acme/widgets", apitest.HeadCommit,
+		*core.NewCiSupersedingRunForTest(core.CiSupersedingRunFieldsForTest{Id: 83, Outcome: core.CiSupersededFailureForTest})); err != nil {
 		t.Fatalf("mark the recorded fallback superseded after the cut: %v", err)
 	}
 	var superseded int16
 	var supersedingRun int64
 	if err := database.Pool.QueryRow(t.Context(), `
 		select ci_superseded, ci_superseding_run_id from check_results where id = $1::uuid
-	`, fallbackID).Scan(&superseded, &supersedingRun); err != nil || superseded != int16(api.CiSupersededFailureForTest) || supersedingRun != 83 {
+	`, fallbackID).Scan(&superseded, &supersedingRun); err != nil || superseded != int16(core.CiSupersededFailureForTest) || supersedingRun != 83 {
 		t.Fatalf("stored supersession: outcome=%d run=%d err=%v, want failure from run 83", superseded, supersedingRun, err)
 	}
 	afterSupersession := read(testserver.WithAsOf(t, results, cut))
@@ -456,7 +457,7 @@ func TestAPastTimeResultGivesNoReasonOfTodaysPlanAndHolders(t *testing.T) {
 		"actor": daemon, "generation": 1, "task": "default", "step": 2, "kind": "step",
 		"role": role, "type": "testing", "agent": agent, "started_at": apitest.StepStart,
 	})
-	testserver.PublishRoleHolderSessionSet(t, handler, issue, []api.IssueRoleHolderSetEntryForTest{{Role: role, Session: session, Claim: agent, WorksStep: true}})
+	testserver.PublishRoleHolderSessionSet(t, handler, issue, []core.IssueRoleHolderSetEntryForTest{{Role: role, Session: session, Claim: agent, WorksStep: true}})
 	body := apitest.ResultBody("c", "pass", apitest.HeadCommit, map[string]any{"actor": map[string]string{"kind": "session", "id": session}})
 	delete(body, "role")
 	recorded := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
@@ -479,10 +480,10 @@ func TestAPastTimeResultGivesNoReasonOfTodaysPlanAndHolders(t *testing.T) {
 	target := "/api/v1/issues/" + issue + "/results"
 	read("before the change", target, "")
 	cut := testserver.SettledResultsCut(t, database, rig.Served)
-	testserver.PublishRoleHolderSessionSet(t, handler, issue, []api.IssueRoleHolderSetEntryForTest{{Role: role, Session: "ses-other", Claim: agent, WorksStep: true}})
-	read("once another session holds the role", target, api.NotCIResultRoleForTest)
+	testserver.PublishRoleHolderSessionSet(t, handler, issue, []core.IssueRoleHolderSetEntryForTest{{Role: role, Session: "ses-other", Claim: agent, WorksStep: true}})
+	read("once another session holds the role", target, core.NotCIResultRoleForTest)
 	plan(2, "implementer", "tester", "reviewer")
-	read("once the plan changed too", target, api.NotCIResultRoleForTest)
+	read("once the plan changed too", target, core.NotCIResultRoleForTest)
 	response := read("at the cut", testserver.WithAsOf(t, target, cut), "")
 	if absent := strings.Split(response.Header().Get(contracts.DispatchAsOfAbsentHeader), ","); !slices.Contains(absent, "/checks/*/results/*/not_counted") {
 		t.Errorf("the read at the cut leaves out %v, want not_counted named", absent)
@@ -556,7 +557,7 @@ func TestAStandingReadAtACutKeepsEachVerdictThatMayStand(t *testing.T) {
 			"actor": apitest.DaemonSessionOf("RPSV"), "generation": 1, "source": "default",
 			"tasks": []map[string]any{{"id": "default", "steps": []string{"implementer", "tester", "reviewer"}}},
 		})
-		keepsBoth(t, issue, api.ReviewerHasTesterForTest, recording{"tester", "pass", apitest.HeadCommit}, recording{"reviewer", "pass", apitest.HeadCommit})
+		keepsBoth(t, issue, core.ReviewerHasTesterForTest, recording{"tester", "pass", apitest.HeadCommit}, recording{"reviewer", "pass", apitest.HeadCommit})
 	})
 	t.Run("a check of the running program", func(t *testing.T) {
 		issue := testserver.IssueInRepository(t, handler, "RPSL", "acme/widgets", "The program is deployed").Key

@@ -26,7 +26,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -75,7 +76,7 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(writer, "arm\tblocks\trows\twalk\twalk bound\twindows checked\twindows expected\tper window\tper-window bound")
 	var problems []string
-	for _, kind := range searchKindsAsked(api.SearchMeaningUnindexedKindsForTest) {
+	for _, kind := range searchKindsAsked(core.SearchMeaningUnindexedKindsForTest) {
 		bound, bounded := cutReadsPerWindow[kind]
 		if !bounded {
 			t.Fatalf("cutReadsPerWindow holds no bound for the %s arm", kind)
@@ -96,7 +97,7 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 			t.Logf("what the %s arm read, by scan, at the cut:\n%s", kind, arm.reads)
 		}
 	}
-	for _, kind := range searchKindsAsked(api.SearchNoKindForTest &^ api.SearchMeaningUnindexedKindsForTest) {
+	for _, kind := range searchKindsAsked(core.SearchNoKindForTest &^ core.SearchMeaningUnindexedKindsForTest) {
 		if _, held := arms[searchMeaningArmKinds[kind]]; held {
 			problems = append(problems, fmt.Sprintf("the cut's plan holds a %s meaning arm, want keyword matching alone for that kind", kind))
 		}
@@ -115,7 +116,7 @@ func cutReadsWalkControl(t *testing.T, database *store.Store, statement explaint
 	t.Helper()
 	planted := statement
 	for _, kind := range cutReadsWalkPlants {
-		visible := api.SearchAsOfVisibleItemForTest(kind, api.WindowItemUUIDOfForTest("x")+"::text", api.SearchMeaningSeenParamForTest)
+		visible := core.SearchAsOfVisibleItemForTest(kind, core.WindowItemUUIDOfForTest("x")+"::text", core.SearchMeaningSeenParamForTest)
 		if count := strings.Count(planted.SQL, visible); count != 1 {
 			t.Fatalf("the meaning statement holds %d of the %s arm's walk test of a window's post %q, want 1: the control has nothing to plant on", count, kind, visible)
 		}
@@ -265,7 +266,7 @@ func cutReadsFilters(t *testing.T, database *store.Store, project string, cut as
 	at := cut.Literal()
 	statuses, err := asof.Bind(`
 		with issue_status as (
-		  select `+api.SearchAsOfIssueStatusForTest("present_issue", at)+` as status
+		  select `+core.SearchAsOfIssueStatusForTest("present_issue", at)+` as status
 		    from public.issues present_issue
 		   where present_issue.project_key = $1
 		), most as (
@@ -287,19 +288,19 @@ func cutReadsFilters(t *testing.T, database *store.Store, project string, cut as
 	}
 	written, err := asof.Bind(`
 		with written as (
-		  select 'comment' as kind, coalesce(`+api.SearchAsOfEditedAtForTest("comments", "c.id")+`, c.created_at) as at
+		  select 'comment' as kind, coalesce(`+core.SearchAsOfEditedAtForTest("comments", "c.id")+`, c.created_at) as at
 		    from public.comments c
 		    left join public.issues i on i.key = c.issue_key
 		    left join public.artifacts a on a.id = c.artifact_id
 		   where c.deleted_at is null and c.created_at <= `+at+` and coalesce(i.project_key, a.project_key) = $1
 		  union all
-		  select 'ask', coalesce(`+api.SearchAsOfEditedAtForTest("asks", "k.id")+`, k.created_at)
+		  select 'ask', coalesce(`+core.SearchAsOfEditedAtForTest("asks", "k.id")+`, k.created_at)
 		    from public.asks k
 		    left join public.issues i on i.key = k.issue_key
 		    left join public.artifacts a on a.id = k.artifact_id
 		   where k.created_at <= `+at+` and coalesce(i.project_key, a.project_key) = $1
 		  union all
-		  select 'message', coalesce(`+api.SearchAsOfEditedAtForTest("messages", "m.id")+`, m.created_at)
+		  select 'message', coalesce(`+core.SearchAsOfEditedAtForTest("messages", "m.id")+`, m.created_at)
 		    from public.messages m join public.issues i on i.key = m.issue_key
 		   where m.deleted_at is null and m.created_at <= `+at+` and i.project_key = $1
 		), median as (
@@ -373,7 +374,7 @@ func cutReadsMapReads(kind string, arm cutReadsArm) string {
 func cutReadsMapControl(t *testing.T, database *store.Store, statement explaintest.Statement, own map[string]float64, project string) {
 	t.Helper()
 	planted := statement
-	for _, test := range []string{api.SearchAsOfAsksOfProjectForTest, api.SearchAsOfMessagesOfProjectForTest} {
+	for _, test := range []string{core.SearchAsOfAsksOfProjectForTest, core.SearchAsOfMessagesOfProjectForTest} {
 		if count := strings.Count(planted.SQL, test); count != 1 {
 			t.Fatalf("the meaning statement holds %d of the item map's project test %q, want 1: the control has nothing to plant on", count, test)
 		}
@@ -394,12 +395,12 @@ func cutReadsMapControl(t *testing.T, database *store.Store, statement explainte
 
 func cutReadsMapReadControl(t *testing.T, database *store.Store, statement explaintest.Statement, cut asof.Cut, own float64, project string) {
 	t.Helper()
-	if count := strings.Count(statement.SQL, api.SearchAsOfAsksOfProjectForTest); count != 1 {
-		t.Fatalf("the meaning statement holds %d of the ask map's project test %q, want 1: the control has nothing to plant on", count, api.SearchAsOfAsksOfProjectForTest)
+	if count := strings.Count(statement.SQL, core.SearchAsOfAsksOfProjectForTest); count != 1 {
+		t.Fatalf("the meaning statement holds %d of the ask map's project test %q, want 1: the control has nothing to plant on", count, core.SearchAsOfAsksOfProjectForTest)
 	}
-	filter := api.SearchStatusFilterForTest(api.SearchAsOfIssueStatusOfForTest("k.issue_key", cut.Literal()))
+	filter := core.SearchStatusFilterForTest(core.SearchAsOfIssueStatusOfForTest("k.issue_key", cut.Literal()))
 	planted := statement
-	planted.SQL = strings.Replace(statement.SQL, api.SearchAsOfAsksOfProjectForTest, api.SearchAsOfAsksOfProjectForTest+filter, 1)
+	planted.SQL = strings.Replace(statement.SQL, core.SearchAsOfAsksOfProjectForTest, core.SearchAsOfAsksOfProjectForTest+filter, 1)
 	arm := cutReadsArmOf(t, cutReadsArmBlocks(t, database, planted), "ask")
 	read := cutReadsMapReads("ask", arm)
 	if read == "" || !slices.Contains(cutReadsMapProblems("ask", arm, own, project), read) {
@@ -533,7 +534,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&apitest.FakeEmbedder{}).Identity(), options.compact)
 	if options.ties {
-		for _, kind := range searchKindsAsked(api.SearchMeaningUnindexedKindsForTest) {
+		for _, kind := range searchKindsAsked(core.SearchMeaningUnindexedKindsForTest) {
 			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector
 				where kind = $1 and id in (select id from public.embeddings where kind = $1 and project_key = $3
 					order by id limit 40)`,
@@ -759,7 +760,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 		}
 	}()
 	fenced := explainCountsBuffers(options)
-	settings := append(api.SearchScanSettingsForTest(scan, time.Minute), "set local jit = off", "set local plan_cache_mode = force_custom_plan")
+	settings := append(core.SearchScanSettingsForTest(scan, time.Minute), "set local jit = off", "set local plan_cache_mode = force_custom_plan")
 	if fenced {
 		settings = append(settings, explainOneBlockReads)
 	}
@@ -1007,7 +1008,7 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 	t.Helper()
 	const warmups, countedRuns = 1, 2
 	database := sampler.database
-	plan, catalogReads := explainSearchSamplesWithPlannerFence(t, database, statement, (*api.SearchMeaningScanForTest), "analyze, buffers, timing off", "meaning statement", warmups, countedRuns, sampler.inputsHeld)
+	plan, catalogReads := explainSearchSamplesWithPlannerFence(t, database, statement, (*core.SearchMeaningScanForTest), "analyze, buffers, timing off", "meaning statement", warmups, countedRuns, sampler.inputsHeld)
 	tree := apitest.NewSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.MeaningArms(t, catalog)
