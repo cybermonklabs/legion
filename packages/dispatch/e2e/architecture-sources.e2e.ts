@@ -163,6 +163,48 @@ test("a project with two architecture sources shows both in Settings, on its Arc
   }
 });
 
+// SLOW(>=2s): a source written, one load of Settings, and a delete held open over two controls
+test("while a delete is out Add source asks for the missing repository, and the project list shows the focus as the box beside it does", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await seedFakeGithub({
+    "legion/arch": { contents: "read", files: legionFiles, installation_id: 101 },
+  });
+  await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
+  const held = Promise.withResolvers<void>();
+  await page.route("**/api/v1/projects/CORE/architecture-sources/**", async (route) => {
+    if (route.request().method() === "DELETE") await held.promise;
+    return route.fallback();
+  });
+  const ring = (control: Locator) =>
+    control.evaluate((drawn) => {
+      const { outlineColor, outlineOffset, outlineStyle, outlineWidth } = getComputedStyle(drawn);
+      return { outlineColor, outlineOffset, outlineStyle, outlineWidth };
+    });
+
+  try {
+    await page.goto("/settings");
+    await page
+      .getByRole("button", { name: "Delete architecture source legion/arch for CORE" })
+      .click();
+    const add = page.getByRole("button", { exact: true, name: "Add source" });
+    await expect(add).toHaveAttribute("aria-busy", "true");
+    await add.press("Enter");
+    const repository = page.getByRole("textbox", { exact: true, name: "Source repository" });
+    await expect.soft(repository, "Add source asks for the repository").toBeFocused();
+    await repository.focus();
+    const box = await ring(repository);
+    expect(box.outlineWidth, "the box's focus ring").toBe("2px");
+    await page.keyboard.press("Shift+Tab");
+    const list = listTrigger(page, "Source project");
+    await expect(list).toBeFocused();
+    expect(await ring(list), "the project list's focus ring").toEqual(box);
+  } finally {
+    held.resolve();
+  }
+});
+
 const SETTINGS_BUTTONS = [
   "Save the default repository of CORE",
   "Clear the default repository of CORE",

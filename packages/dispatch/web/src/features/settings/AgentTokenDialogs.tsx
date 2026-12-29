@@ -273,9 +273,6 @@ export function NewTokenDialog({
       <div className="flex items-center justify-end gap-2">
         <Button onClick={onCancel}>Cancel</Button>
         <Button
-          onClickCapture={
-            createHeld ? (event) => event.currentTarget.form?.reportValidity() : undefined
-          }
           pending={minting}
           refused={
             callerPending

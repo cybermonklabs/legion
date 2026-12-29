@@ -6,7 +6,7 @@ export const settingsFieldLabel =
 export const settingsMonoInput = `rounded-md px-3 py-2 font-mono text-ellipsis ${inputClasses(false)} ${textPrimaryOnSurface}`;
 export const settingsListTrigger = `rounded-md px-3 py-[9px] text-left leading-[normal] disabled:cursor-not-allowed disabled:opacity-50 ${inputClasses(false)} ${textPrimaryOnSurface}`;
 export const settingsFormListTrigger =
-  "ds-press h-9 rounded-md border border-border-strong bg-bg px-2 text-left text-sm font-normal text-text disabled:cursor-not-allowed disabled:opacity-50 md:h-7";
+  "ds-press h-9 rounded-md border border-border-strong bg-bg px-2 text-left text-sm font-normal text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-50 md:h-7";
 export const settingsListText = "[text-box:trim-both_text]";
 
 export const NOT_OWNER_NAME = "Write the repository as owner/name.";
