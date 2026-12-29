@@ -1714,7 +1714,7 @@ COPY_EXEC_SECONDS=300
 # kubectl exec ends with 0 where its connection drops: client-go reads an error stream that ends empty
 # as success. So a step with a time of its own (copy_exec -t) runs in its container apart from the
 # exec that starts it, with its output and its exit status in files there, and later execs look at them.
-EXEC_LOOK_SECONDS=5 EXEC_REFUSALS=10
+EXEC_LOOK_SECONDS=5 EXEC_REFUSALS=10 EXEC_READ_SECONDS=1800
 # shellcheck disable=SC2016 # expanded by the container's sh
 EXEC_START_SCRIPT='id=$1 bytes=$2 mask=$(umask); shift 2; umask 077
 for d in /work /tmp /dev/shm; do [ ! -w "$d" ] || break; done
@@ -1732,13 +1732,13 @@ while [ ! -f "$d/pid" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
 [ ! -f "$d/pid" ] || echo "$d"'
 # shellcheck disable=SC2016 # expanded by the container's sh
 EXEC_LOOK_SCRIPT='d=$2
-ended() { [ ! -f "$d/rc" ] || { echo "ended $(cat "$d/rc") $(($(wc -c <"$d/out"))) $(($(wc -c <"$d/err")))"; exit 0; }; }
+ended() { [ ! -s "$d/rc" ] || { echo "ended $(cat "$d/rc") $(($(wc -c <"$d/out"))) $(($(wc -c <"$d/err")))"; exit 0; }; }
 case $1 in
 look)
   ended
   read -r pid start <"$d/pid"
   set -- $(cat "/proc/$pid/stat" 2>/dev/null)
-  if [ -n "$start" ] && [ "${3:-Z}" != Z ] && [ "${22:-}" = "$start" ]; then echo runs; exit 0; fi
+  if [ ! -f "$d/rc" ] && [ -n "$start" ] && [ "${3:-Z}" != Z ] && [ "${22:-}" = "$start" ]; then echo runs; exit 0; fi
   ended
   echo gone
   ;;
@@ -2939,7 +2939,7 @@ copy_exec_apart() {
 exec_look() { kube exec "$pod" -c "$container" -- sh -c "$EXEC_LOOK_SCRIPT" loadtest-exec-look "$@"; }
 
 exec_apart() {
-  local id=$BASHPID-${EPOCHREALTIME/[.,]/} at="" look ended deadline pause=1 refused=0 try file size sizes NOW
+  local id=$BASHPID-${EPOCHREALTIME/[.,]/} at="" look ended deadline pause=1 refused=0 file size sizes NOW
   timer_now "exec start"
   deadline=$((NOW + seconds))
   while :; do
@@ -2958,7 +2958,8 @@ exec_apart() {
     [ -z "$at" ] || look=$(exec_look look "$at" 2>/dev/null) || look=""
     [[ ! $look =~ ^ended\ [0-9]+\ [0-9]+\ [0-9]+$ ]] || break
     if [ "$look" = gone ]; then
-      note "the step in $what ended without an exit status (its container restarted, or it was killed)"
+      note "the step in $what ended without an exit status (its container restarted, it was killed, or its disk is full)"
+      exec_said
       return 1
     fi
     if [ "$look" != runs ] && ended=$(pod_ended "$pod"); then
@@ -2968,28 +2969,39 @@ exec_apart() {
     timer_now "exec look"
     if ((NOW >= deadline)); then
       [ -z "$at" ] || exec_look stop "$at" >/dev/null 2>&1 || true
+      exec_said
       return 124
     fi
     sleep "$pause"
     ((pause >= EXEC_LOOK_SECONDS)) || pause=$((pause + 1))
   done
   read -r _ rc sizes <<<"$look"
+  timer_now "exec read"
+  deadline=$((NOW + EXEC_READ_SECONDS))
   for file in out err; do
     size=${sizes%% *} sizes=${sizes#* }
-    for ((try = 1; ; try++)); do
+    while :; do
       exec_look read "$at" "$file" >"$said/$file" 2>/dev/null || true
       [ "$(($(wc -c <"$said/$file")))" != "$size" ] || break
-      ((try < EXEC_REFUSALS)) || {
-        note "the step in $what ended with $rc, and its $size bytes of $file could not be read in $EXEC_REFUSALS tries"
+      timer_now "exec read again"
+      if ((NOW >= deadline)) || ended=$(pod_ended "$pod"); then
+        note "the step in $what ended with $rc, and its $size bytes of $file could not be read (the pod $pod: ${ended:-no answer in $EXEC_READ_SECONDS s})"
         return 1
-      }
-      sleep 1
+      fi
+      sleep "$EXEC_LOOK_SECONDS"
     done
   done
   exec_look remove "$at" >/dev/null 2>&1 || true
-  cat -- "$said/err" >&2
   cat -- "$said/out"
+  cat -- "$said/err" >&2
   return "$rc"
+}
+
+# What a step with no exit status had said, as far as one read gives it.
+exec_said() {
+  [ -n "$at" ] || return 0
+  exec_look read "$at" out 2>/dev/null || true
+  exec_look read "$at" err 2>/dev/null >&2 || true
 }
 
 postgres_exec() { copy_exec postgres-0 postgres "the Postgres pod postgres-0" "$@"; }
