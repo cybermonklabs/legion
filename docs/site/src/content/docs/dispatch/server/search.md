@@ -173,7 +173,7 @@ Coverage repair takes no pass lease because the two configurations in a rolling 
 ### Ranking and paging
 
 A search finds an issue with a terse title by what its spec says, and BM25 can rank the longer issue text below the spec document.
-Up to three issues whose titles hold at least two thirds of the query's words lead a search of the present, because comments and documents that repeat a short query otherwise push the issue it is about down the page.
+Up to three issues whose titles hold at least two thirds of the query's words, not counting excluded words and common words such as "the", lead a search of the present, because comments and documents that repeat a short query otherwise push the issue it is about down the page.
 A query that names an issue which is itself a hit raises no other issue: the searcher wants that issue's own records next.
 With `DISPATCH_RERANKER=azure`, a full search of the present whose offset is below 50 sends its first 50 hits to a reranker, which orders them below the issues that lead: the issues the query names by key or, where it names none that is a hit, the issues raised by their titles.
 Those issues keep their order, and an issue still stands above its own documents.

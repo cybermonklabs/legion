@@ -2994,7 +2994,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Open a result to check that it meets the original conditions.\n\n" +
       "Live comments and documents must match by keyword first. Meaning can change their rank. " +
       "A document result can link to a block. A comment result opens the comment itself. " +
-      "Unless the query names an issue that it finds, live search first lists up to three issues whose titles hold at least two thirds of the query's words. " +
+      "Unless the query names an issue that it finds, live search first lists up to three issues whose titles hold at least two thirds of the query's words, not counting excluded words and common words such as the. " +
       "Live search puts an issue immediately above its highest-ranked matching document unless the issue already ranks higher. " +
       "If the server enables it, live search can also add the issue when the issue itself does not match and the query has no quoted phrase, exclusion or OR. " +
       "If any of the issue's matching documents are on the page, the issue shows the matched passage of the highest-ranked one on that page instead of its title. " +
