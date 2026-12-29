@@ -132,7 +132,7 @@ The n s figure is the lower of B × n / T and B + (n − T) / c: 816,713 blocks 
 The calibration of `77796506` ([run 52350308786](https://github.com/cybermonklabs/legion/actions/runs/52350308786)) gave higher figures, at the lowest (job 161915984832) 1,107,978 blocks for 12 s and 1,627,119 for 20 s; the earlier ones stay, since they are the stricter ones and runners of this class differ by about 30 %.
 A new baseline needs a new calibration, and so do changes of the runner or of the tests' PostgreSQL since the last calibration that together make the target `coldmigration_test` run more than a quarter longer for the same migrations on the same machine; up to there the bound still stands for at most 20 s, by the calibration of `77796506`.
 A change that only adds migrations needs none.
-The next cut (`baseline cut`, below) is due by 2027-01-10, the day the count reaches the 12 s figure: at `b2f840f1`, on 2026-12-28, it was 568,398 blocks for 132 migrations, and the set adds about 18,340 blocks a day.
+The next cut (`baseline cut`, below) is due by 2027-01-04, the day the count reaches the 12 s figure: at `32d29bf7`, on 2026-12-29, it was 690,284 blocks for 234 migrations, and the set adds about 18,340 blocks a day.
 That rate is 19.29 files a day, from 560 ordinary files on `main` at `2a5eadb3` on 2026-12-12 and 830 at `5e9d58cd` on 2026-12-26, times 950.99 blocks a file, B_t / 300.
 
 **An empty database starts from the newest baseline.**
