@@ -64,6 +64,10 @@ type proofSource struct {
 	RunAt        millis  `json:"run_at"`
 }
 
+type proofRead struct {
+	payload, rows []proofSource
+}
+
 type coverageFactRow struct {
 	Project      string         `json:"project"`
 	RepositoryID uint64         `json:"repository_id"`
@@ -143,6 +147,7 @@ type publishedResult struct {
 	FirstParent string `json:"first_parent"`
 	ProofRule   string `json:"proof_rule"`
 	proofResult
+	Tied uint8 `json:"tied"`
 }
 
 type registration struct {
@@ -172,7 +177,8 @@ type coverageStore interface {
 	streams(ctx context.Context) ([]coverageStream, error)
 	base(ctx context.Context, stream coverageStream) (*basePublication, error)
 	closes(ctx context.Context, repositoryID uint64, branch string) ([]storedClose, error)
-	proofs(ctx context.Context, names []string) ([][]proofSource, error)
+	proofs(ctx context.Context, names []string) ([]proofRead, error)
+	remember(ctx context.Context, conflicts []coverageFactRow) error
 	latest(ctx context.Context, project string, repositoryID uint64) ([]publishedResult, error)
 	publish(ctx context.Context, row publicationRow, fresh []coverageFactRow, kept []storedFact) error
 }
@@ -210,8 +216,20 @@ var (
 
 func columnNames(row any) string { return strings.Join(jsonColumns(row), ", ") }
 
+func (s *replicatedCoverageStore) replicaSet(ctx context.Context) (int, error) {
+	return (&clickhouseCodeStore{replicas: s.replicas}).coverReplicas(ctx, "git_merge_publications")
+}
+
+func (s *replicatedCoverageStore) sameReplicaSet(ctx context.Context) error {
+	registered, err := s.replicaSet(ctx)
+	if err == nil && registered != s.quorum {
+		err = fmt.Errorf("Keeper registers %d replicas, and the inserts waited for %d", registered, s.quorum)
+	}
+	return err
+}
+
 func (s *replicatedCoverageStore) open(ctx context.Context) error {
-	quorum, err := (&clickhouseCodeStore{replicas: s.replicas}).coverReplicas(ctx, "git_merge_publications")
+	quorum, err := s.replicaSet(ctx)
 	if err != nil {
 		return err
 	}
@@ -412,26 +430,63 @@ FROM events.github_pull_items
 WHERE repository_id = %d AND kind = 'pr' AND action = 'closed' AND merged AND base_ref IN ('', %s)`, repositoryID, quote(branch))+plainRead)
 }
 
-func (s *replicatedCoverageStore) proofs(ctx context.Context, names []string) ([][]proofSource, error) {
-	answers := make([][]proofSource, len(s.replicas))
+func (s *replicatedCoverageStore) proofs(ctx context.Context, names []string) ([]proofRead, error) {
+	const from = " FROM events.git_merge_proofs"
+	columns, where := "SELECT repo, sha, repository_id, first_parent, evidence, files, run_at"+from, " WHERE repo IN ("+quotedList(names)+")"
+	reads := make([]proofRead, len(s.replicas))
+	var unread []error
 	for i, replica := range s.replicas {
-		rows, err := rowsOf[proofSource](ctx, replica.client, `SELECT repo, sha, repository_id, first_parent, evidence, files, run_at
-FROM events.git_merge_proofs
-WHERE repo IN (`+quotedList(names)+`) AND (repo, sha, run_at) IN (
-    SELECT repo, sha, max(run_at) FROM events.git_merge_proofs WHERE repo IN (`+quotedList(names)+`) GROUP BY repo, sha)`+plainRead)
-		if err != nil {
-			return nil, fmt.Errorf("read events.git_merge_proofs at %s: %w", replica.address, err)
+		var err error
+		if reads[i].payload, err = rowsOf[proofSource](ctx, replica.client, columns+" FINAL"+where+committedRows); err != nil {
+			unread = append(unread, fmt.Errorf("read the confirmed rows of events.git_merge_proofs at %s: %w", replica.address, err))
 		}
-		answers[i] = rows
+		if reads[i].rows, err = rowsOf[proofSource](ctx, replica.client, columns+where+
+			" AND (repo, sha, run_at) IN (SELECT repo, sha, max(run_at)"+from+where+" GROUP BY repo, sha)"+plainRead); err != nil {
+			unread = append(unread, fmt.Errorf("read every newest row of events.git_merge_proofs at %s: %w", replica.address, err))
+		}
 	}
-	return answers, nil
+	return reads, errors.Join(unread...)
 }
 
 func (s *replicatedCoverageStore) latest(ctx context.Context, project string, repositoryID uint64) ([]publishedResult, error) {
-	published := fmt.Sprintf(" FROM %s WHERE project = %s AND repository_id = %d AND isNotNull(source_run_at) AND version IN (SELECT version FROM %s WHERE project = %s AND phase = 'commit')",
-		factRows, quote(project), repositoryID, publicationRows, quote(project))
-	return rowsOf[publishedResult](ctx, s.replicas[0].client, "SELECT DISTINCT sha, source_run_at, first_parent, proof_rule, evidence, files"+published+
+	published := fmt.Sprintf(" FROM %s WHERE project = %s AND repository_id = %d AND isNotNull(source_run_at)"+
+		" AND (kind = %s OR version IN (SELECT version FROM %s WHERE project = %s AND phase = 'commit'))",
+		factRows, quote(project), repositoryID, quote(kindConflict), publicationRows, quote(project))
+	return rowsOf[publishedResult](ctx, s.replicas[0].client, "SELECT DISTINCT sha, source_run_at, first_parent, proof_rule, evidence, files, kind = "+quote(kindConflict)+" AS tied"+published+
 		" AND (sha, source_run_at) IN (SELECT sha, max(source_run_at)"+published+" GROUP BY sha)"+committedRows)
+}
+
+func (s *replicatedCoverageStore) remember(ctx context.Context, conflicts []coverageFactRow) error {
+	if err := s.insert(ctx, factRows, "deduplicate_insert = 'disable'", "", rowsBody(conflicts)); err != nil {
+		return &unconfirmedInsert{table: "git_merge_fact_versions", err: err}
+	}
+	for _, replica := range s.replicas {
+		if _, err := confirmRows(ctx, replica, conflicts); err != nil {
+			return &unconfirmedInsert{table: "git_merge_fact_versions", err: err}
+		}
+	}
+	return nil
+}
+
+func confirmRows(ctx context.Context, replica replicaClient, sent []coverageFactRow) ([]storedFact, error) {
+	if len(sent) == 0 {
+		return nil, nil
+	}
+	sent = slices.SortedFunc(slices.Values(sent), func(a, b coverageFactRow) int { return cmp.Compare(a.FactID, b.FactID) })
+	stored, err := rowsOf[storedFact](ctx, replica.client, "SELECT "+columnNames(coverageFactRow{})+", content FROM "+factRows+
+		" WHERE project = "+quote(sent[0].Project)+" AND version = "+quote(sent[0].Version)+" ORDER BY toString(fact_id)"+committedRows)
+	if err != nil {
+		return nil, fmt.Errorf("read the new facts at %s: %w", replica.address, err)
+	}
+	if len(stored) != len(sent) {
+		return nil, fmt.Errorf("the replica at %s has %d of the %d new facts", replica.address, len(stored), len(sent))
+	}
+	for n, fact := range stored {
+		if !reflect.DeepEqual(fact.coverageFactRow, sent[n]) || fact.Content == "" {
+			return nil, fmt.Errorf("the replica at %s has other content for the new fact %s", replica.address, sent[n].FactID)
+		}
+	}
+	return stored, nil
 }
 
 func (s *replicatedCoverageStore) insert(ctx context.Context, table, settings, source string, row []byte) error {
@@ -475,6 +530,9 @@ func (s *replicatedCoverageStore) publish(ctx context.Context, row publicationRo
 	if owned, err := s.owned(ctx, claim); err != nil || owned != receiptOwned {
 		return errors.Join(fmt.Errorf("the claim of number %d is %s, so no commit was sent", row.Seq, owned), err)
 	}
+	if err := s.sameReplicaSet(ctx); err != nil {
+		return fmt.Errorf("the replicas changed during the run, so no commit of number %d was sent: %w", row.Seq, err)
+	}
 	row.Phase = "commit"
 	sent := s.send(ctx, row)
 	var owned receipt
@@ -485,6 +543,9 @@ func (s *replicatedCoverageStore) publish(ctx context.Context, row publicationRo
 	})
 	switch {
 	case err == nil && owned == receiptOwned:
+		if err := s.sameReplicaSet(ctx); err != nil {
+			return &unconfirmedInsert{table: "git_merge_publications", err: fmt.Errorf("the replicas changed while number %d was committed: %w", row.Seq, err)}
+		}
 		return nil
 	case err == nil && owned == receiptLost:
 		return fmt.Errorf("another attempt committed number %d first", row.Seq)
@@ -531,7 +592,6 @@ func (s *replicatedCoverageStore) owned(ctx context.Context, row publicationRow)
 }
 
 func (s *replicatedCoverageStore) confirmFacts(ctx context.Context, row publicationRow, fresh []coverageFactRow, kept []storedFact) ([]namedFact, error) {
-	fresh = slices.SortedFunc(slices.Values(fresh), func(a, b coverageFactRow) int { return cmp.Compare(a.FactID, b.FactID) })
 	named := make([]namedFact, 0, len(fresh)+len(kept))
 	for _, fact := range kept {
 		named = append(named, namedFact{fact.FactID, fact.Content})
@@ -541,19 +601,12 @@ func (s *replicatedCoverageStore) confirmFacts(ctx context.Context, row publicat
 	}
 	carried := len(named)
 	for i, replica := range s.replicas {
-		stored, err := rowsOf[storedFact](ctx, replica.client, "SELECT "+columnNames(coverageFactRow{})+", content FROM "+factRows+
-			" WHERE project = "+quote(row.Project)+" AND version = "+quote(row.Version)+" ORDER BY toString(fact_id)"+committedRows)
+		stored, err := confirmRows(ctx, replica, fresh)
 		if err != nil {
-			return nil, fmt.Errorf("read the new facts at %s: %w", replica.address, err)
+			return nil, err
 		}
-		if len(stored) != len(fresh) {
-			return nil, fmt.Errorf("the replica at %s has %d of the %d new facts", replica.address, len(stored), len(fresh))
-		}
-		for n, fact := range stored {
-			if !reflect.DeepEqual(fact.coverageFactRow, fresh[n]) || fact.Content == "" {
-				return nil, fmt.Errorf("the replica at %s has other content for the new fact %s", replica.address, fresh[n].FactID)
-			}
-			if i == 0 {
+		if i == 0 {
+			for _, fact := range stored {
 				named = append(named, namedFact{fact.FactID, fact.Content})
 			}
 		}

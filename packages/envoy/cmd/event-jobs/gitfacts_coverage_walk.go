@@ -3,7 +3,9 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"maps"
 	"reflect"
@@ -13,8 +15,11 @@ import (
 )
 
 const (
-	kindMerge  = "merge"
-	kindCommit = "commit"
+	kindMerge    = "merge"
+	kindCommit   = "commit"
+	kindConflict = "conflict"
+
+	boundarySource = "source"
 )
 
 type change struct {
@@ -101,6 +106,9 @@ func (r *coverageRun) pullChanges() []touch {
 	published := map[uint64]bool{}
 	for _, f := range r.published {
 		if f.Kind != kindMerge {
+			if !r.agrees(f) {
+				touches = append(touches, touch{nil, []string{f.SHA}, mergeChanged})
+			}
 			continue
 		}
 		published[*f.PR] = true
@@ -108,12 +116,12 @@ func (r *coverageRun) pullChanges() []touch {
 		switch {
 		case !r.current(p):
 			touches = append(touches, touch{[]millis{*f.MergedAt}, []string{f.SHA}, mergeMissing})
-		case p.sha != f.SHA || stampOf(p.mergedAt) != *f.MergedAt:
+		case !r.agrees(f):
 			touches = append(touches, touch{[]millis{*f.MergedAt, stampOf(p.mergedAt)}, []string{f.SHA, p.sha}, mergeChanged})
 		}
 	}
 	for _, p := range r.pulls {
-		if r.current(p) && !published[p.number] {
+		if r.current(p) && !published[p.number] && stampOf(p.mergedAt) >= r.start {
 			touches = append(touches, touch{[]millis{stampOf(p.mergedAt)}, []string{p.sha}, lateMerge})
 		}
 	}
@@ -148,12 +156,27 @@ func (r *coverageRun) unattributed(mine []heldInterval) []touch {
 			continue
 		}
 		for _, commit := range r.chain[r.index[i.Anchor]+1 : r.index[i.Tip]+1] {
-			if r.touched[commit.sha] && !covered[commit.sha] {
+			if r.touched[commit.sha] && !covered[commit.sha] && !r.mergedBeforeStart(commit.sha) {
 				touches = append(touches, touch{nil, []string{commit.sha}, lateMerge})
 			}
 		}
 	}
 	return touches
+}
+
+func (r *coverageRun) markRewritten(intervals []heldInterval) {
+	for n, i := range intervals {
+		anchor, anchored := r.index[i.Anchor]
+		tip, kept := r.index[i.Tip]
+		if i.State == complete && (!anchored || !kept || tip < anchor) {
+			intervals[n].mark(historyRewritten)
+		}
+	}
+}
+
+func (r *coverageRun) mergedBeforeStart(sha string) bool {
+	claims := r.claims[sha]
+	return len(claims) == 1 && r.current(claims[0]) && stampOf(claims[0].mergedAt) < r.start
 }
 
 func (r *coverageRun) invalidate(mine []heldInterval, touches []touch) {
@@ -175,38 +198,163 @@ func (r *coverageRun) invalidate(mine []heldInterval, touches []touch) {
 	}
 }
 
-func (r *coverageRun) readProofs(ctx context.Context) error {
-	answers, err := r.j.coverage.store.proofs(ctx, r.names)
-	if err != nil {
-		return err
-	}
-	latest, err := r.j.coverage.store.latest(ctx, r.stream.Project, r.id)
-	if err != nil {
-		return fmt.Errorf("read the latest published results: %w", err)
-	}
-	r.latest = map[string][]publishedResult{}
-	for _, last := range latest {
-		r.latest[last.SHA] = append(r.latest[last.SHA], last)
-	}
-	r.sourcedTo = -1
-	for _, rows := range answers {
-		byCommit := map[string][]proofSource{}
-		for _, name := range r.names {
-			named := map[string][]proofSource{}
+func (p proofRead) all() iter.Seq[proofSource] {
+	return func(yield func(proofSource) bool) {
+		for _, rows := range [][]proofSource{p.payload, p.rows} {
 			for _, row := range rows {
-				if at, onChain := r.index[row.SHA]; onChain && row.Repo == name && byCommit[row.SHA] == nil {
-					row.Repo = ""
-					named[row.SHA] = append(named[row.SHA], row.sorted())
-					r.sourcedTo = max(r.sourcedTo, at)
+				if !yield(row) {
+					return
 				}
 			}
-			for sha, found := range named {
-				byCommit[sha] = found
+		}
+	}
+}
+
+type commitID struct {
+	repositoryID uint64
+	sha          string
+}
+
+type tie struct {
+	commitID
+	firstParent string
+	runAt       millis
+}
+
+func tiesOf(reads []proofRead) map[tie]bool {
+	type key struct {
+		repo string
+		tie
+	}
+	first, ties := map[key]proofSource{}, map[tie]bool{}
+	compare := func(k key, row proofSource) {
+		other, seen := first[k]
+		if !seen {
+			first[k] = row
+			return
+		}
+		if row.same(other) {
+			return
+		}
+		for _, side := range []proofSource{other, row} {
+			if side.RepositoryID != nil && side.FirstParent != "" {
+				ties[side.tie()] = true
+			}
+		}
+	}
+	for _, read := range reads {
+		for row := range read.all() {
+			compare(key{row.Repo, tie{commitID{sha: row.SHA}, "", row.RunAt}}, row)
+			if row.RepositoryID != nil {
+				compare(key{"", row.tie()}, row)
+			}
+		}
+	}
+	return ties
+}
+
+func (s proofSource) tie() tie {
+	return tie{commitID{*s.RepositoryID, s.SHA}, s.FirstParent, s.RunAt}
+}
+
+func (r *coverageRun) readProofs(ctx context.Context) error {
+	reads, unread := r.j.coverage.store.proofs(ctx, r.names)
+	for _, read := range reads {
+		for _, rows := range [][]proofSource{read.payload, read.rows} {
+			for n, row := range rows {
+				rows[n] = row.sorted()
+			}
+		}
+	}
+	carried, repositories := map[string]bool{}, map[uint64]bool{r.id: r.id != 0}
+	for _, f := range r.baseFacts() {
+		carried[f.SHA], repositories[f.RepositoryID] = true, true
+	}
+	ties := tiesOf(reads)
+	for t := range ties {
+		repositories[t.repositoryID] = true
+	}
+	r.latest = map[commitID][]publishedResult{}
+	for id, read := range repositories {
+		if !read {
+			continue
+		}
+		latest, err := r.j.coverage.store.latest(ctx, r.stream.Project, id)
+		if err != nil {
+			return errors.Join(unread, fmt.Errorf("read the latest published results: %w", err))
+		}
+		for _, last := range latest {
+			r.latest[commitID{id, last.SHA}] = append(r.latest[commitID{id, last.SHA}], last)
+		}
+	}
+	if err := r.remember(ctx, reads, ties); err != nil {
+		return errors.Join(unread, fmt.Errorf("store the conflicts of the proof results: %w", err))
+	}
+	if unread != nil {
+		return unread
+	}
+	r.sourcedTo = -1
+	for _, read := range reads {
+		byCommit := map[string]proofRead{}
+		for _, row := range read.payload {
+			at, onChain := r.index[row.SHA]
+			if onChain || carried[row.SHA] {
+				held := byCommit[row.SHA]
+				held.payload = append(held.payload, row)
+				byCommit[row.SHA] = held
+			}
+			if onChain && row.mayBeOf(r.id) {
+				r.sourcedTo = max(r.sourcedTo, at)
+			}
+		}
+		for _, row := range read.rows {
+			if _, onChain := r.index[row.SHA]; onChain || carried[row.SHA] {
+				held := byCommit[row.SHA]
+				held.rows = append(held.rows, row)
+				byCommit[row.SHA] = held
 			}
 		}
 		r.sources = append(r.sources, byCommit)
 	}
 	return nil
+}
+
+func (r *coverageRun) remember(ctx context.Context, reads []proofRead, ties map[tie]bool) error {
+	for _, read := range reads {
+		for row := range read.all() {
+			if row.RepositoryID != nil && slices.ContainsFunc(r.latest[commitID{*row.RepositoryID, row.SHA}], func(last publishedResult) bool {
+				return last.RunAt == row.RunAt && last.FirstParent == row.FirstParent && !reflect.DeepEqual(last.proofResult, row.proofResult)
+			}) {
+				ties[row.tie()] = true
+			}
+		}
+	}
+	var conflicts []coverageFactRow
+	version := uuid.NewString()
+	for t := range ties {
+		if slices.ContainsFunc(r.latest[t.commitID], func(last publishedResult) bool {
+			return last.RunAt > t.runAt || last.conflictOf(t.firstParent) && last.RunAt == t.runAt
+		}) {
+			continue
+		}
+		r.latest[t.commitID] = append(slices.DeleteFunc(r.latest[t.commitID], func(last publishedResult) bool { return last.RunAt < t.runAt }),
+			publishedResult{t.sha, t.runAt, t.firstParent, proofRule, unknownResult, 1})
+		conflicts = append(conflicts, coverageFactRow{Project: r.stream.Project, RepositoryID: t.repositoryID, SHA: t.sha, FactID: uuid.NewString(), Version: version,
+			Kind: kindConflict, Boundary: boundarySource, FirstParent: t.firstParent, ProofRule: proofRule, SourceRunAt: &t.runAt,
+			Evidence: unknownResult.Evidence, Files: unknownResult.Files})
+	}
+	if len(conflicts) == 0 {
+		return nil
+	}
+	return r.j.coverage.store.remember(ctx, conflicts)
+}
+
+func (s proofSource) mayBeOf(repositoryID uint64) bool {
+	return s.RepositoryID == nil || *s.RepositoryID == repositoryID
+}
+
+func (s proofSource) covers(repositoryID uint64, firstParent string) bool {
+	return s.RepositoryID != nil && *s.RepositoryID == repositoryID && s.FirstParent == firstParent
 }
 
 func (s proofSource) sorted() proofSource {
@@ -233,7 +381,7 @@ func (d coverageDeclaration) name() string {
 }
 
 func (s proofSource) same(other proofSource) bool {
-	other.RunAt = s.RunAt
+	other.RunAt, other.Repo = s.RunAt, s.Repo
 	return reflect.DeepEqual(s, other)
 }
 
@@ -256,73 +404,175 @@ func (p proofResult) v5() bool {
 
 var unknownResult = proofResult{Evidence: resultIncomplete, Files: []coverageFile{}}
 
-func (r *coverageRun) source(sha, firstParent string) (proofResult, *millis, verdict) {
-	var found *proofSource
-	missing, differ, unsupported := 0, false, false
-	for _, answers := range r.sources {
-		rows := answers[sha]
-		if len(rows) == 0 {
-			missing++
-			continue
-		}
-		for _, row := range rows[1:] {
-			if !row.same(rows[0]) {
-				return unknownResult, nil, proofsConflict
+type sourceState int
+
+const (
+	noRow sourceState = iota
+	rowOfAnotherRange
+	rowOfTheRange
+)
+
+func newestOf(rows []proofSource, repositoryID uint64, firstParent string) ([]proofSource, sourceState) {
+	var newest []proofSource
+	state := noRow
+	for _, row := range rows {
+		if !row.covers(repositoryID, firstParent) {
+			if row.mayBeOf(repositoryID) {
+				state = max(state, rowOfAnotherRange)
 			}
-		}
-		row := rows[0]
-		unsupported = unsupported || !row.v5()
-		if found == nil {
-			found = &row
 			continue
 		}
-		differ = differ || !row.same(*found)
-		found.RunAt = max(found.RunAt, row.RunAt)
+		state = rowOfTheRange
+		if len(newest) > 0 && row.RunAt > newest[0].RunAt {
+			newest = nil
+		}
+		if len(newest) == 0 || row.RunAt == newest[0].RunAt {
+			newest = append(newest, row)
+		}
 	}
-	switch {
-	case found == nil && r.index[sha] < r.sourcedTo:
-		return unknownResult, nil, sourceRowMissing
-	case found == nil:
-		return unknownResult, nil, sourceRowAwaited
-	case unsupported:
-		return unknownResult, nil, proofsUnsupported
-	case missing > 0 || differ:
-		return unknownResult, nil, proofsReplicasDiffer
-	case found.RepositoryID == nil || *found.RepositoryID != r.id || found.FirstParent != firstParent:
-		return unknownResult, nil, verdict{}
-	}
-	return found.proofResult, &found.RunAt, verdict{}
+	return newest, state
 }
 
-func (r *coverageRun) result(c change) (proofResult, *millis, verdict) {
-	result, runAt, v := r.source(c.sha, c.firstParent)
-	if runAt == nil {
-		return result, nil, v
-	}
-	for _, last := range r.latest[c.sha] {
-		if *runAt < last.RunAt || *runAt == last.RunAt && !reflect.DeepEqual(last, publishedResult{c.sha, *runAt, c.firstParent, proofRule, result}) {
-			return unknownResult, nil, proofsConflict
+func newestSource(held proofRead, repositoryID uint64, firstParent string) (proofSource, sourceState, verdict) {
+	newest, state := newestOf(held.payload, repositoryID, firstParent)
+	every, seen := newestOf(held.rows, repositoryID, firstParent)
+	for row := range held.all() {
+		if slices.ContainsFunc(slices.Concat(newest, every), func(top proofSource) bool {
+			return row.RunAt == top.RunAt && (row.Repo == top.Repo || row.covers(repositoryID, firstParent)) && !row.same(top)
+		}) {
+			return proofSource{}, state, proofsConflict
 		}
 	}
-	return result, runAt, v
+	within := func(rows, others []proofSource) bool {
+		return !slices.ContainsFunc(rows, func(row proofSource) bool {
+			return !slices.ContainsFunc(others, func(other proofSource) bool { return other.Repo == row.Repo && other.RunAt == row.RunAt })
+		})
+	}
+	switch {
+	case state != seen, !within(newest, every), !within(every, newest):
+		return proofSource{}, state, proofsReplicasDiffer
+	case state != rowOfTheRange:
+		return proofSource{}, state, verdict{}
+	}
+	return newest[0], state, verdict{}
+}
+
+type agreedSource struct {
+	proofResult
+	everywhere, somewhere millis
+}
+
+func (r *coverageRun) source(repositoryID uint64, sha, firstParent string) (*agreedSource, verdict) {
+	var first proofSource
+	var found agreedSource
+	var state sourceState
+	unsupported, differ := false, false
+	for n, answers := range r.sources {
+		row, held, v := newestSource(answers[sha], repositoryID, firstParent)
+		if v == proofsConflict {
+			return nil, v
+		}
+		differ = differ || v == proofsReplicasDiffer
+		unsupported = unsupported || v == verdict{} && held == rowOfTheRange && !row.v5()
+		if n == 0 {
+			first, state, found = row, held, agreedSource{row.proofResult, row.RunAt, row.RunAt}
+			continue
+		}
+		differ = differ || held != state || !row.same(first)
+		found.everywhere, found.somewhere = min(found.everywhere, row.RunAt), max(found.somewhere, row.RunAt)
+	}
+	at, onChain := r.index[sha]
+	switch {
+	case unsupported:
+		return nil, proofsUnsupported
+	case differ:
+		return nil, proofsReplicasDiffer
+	case state == rowOfTheRange:
+		return &found, verdict{}
+	case state == rowOfAnotherRange:
+		return nil, verdict{}
+	case onChain && repositoryID == r.id && at < r.sourcedTo:
+		return nil, sourceRowMissing
+	}
+	return nil, sourceRowAwaited
+}
+
+func (p publishedResult) conflictOf(firstParent string) bool {
+	return p.Tied == 1 && p.FirstParent == firstParent
+}
+
+func (r *coverageRun) result(repositoryID uint64, c change) (proofResult, *millis, verdict) {
+	latest := r.latest[commitID{repositoryID, c.sha}]
+	found, v := r.source(repositoryID, c.sha, c.firstParent)
+	if v.state == "" {
+		v = follows(found, v, latest, c)
+	}
+	if v.state != "" {
+		if n := slices.IndexFunc(latest, func(last publishedResult) bool { return last.conflictOf(c.firstParent) }); n >= 0 {
+			return unknownResult, &latest[n].RunAt, v
+		}
+		return unknownResult, nil, v
+	}
+	if found == nil {
+		return unknownResult, nil, v
+	}
+	return found.proofResult, &found.everywhere, verdict{}
+}
+
+func follows(found *agreedSource, v verdict, latest []publishedResult, c change) verdict {
+	for _, last := range latest {
+		switch {
+		case found == nil && last.FirstParent != c.firstParent:
+		case found == nil:
+			return proofsConflict
+		case found.everywhere < last.RunAt && found.everywhere < found.somewhere:
+			return proofsReplicasDiffer
+		case found.everywhere < last.RunAt,
+			found.everywhere == last.RunAt && !reflect.DeepEqual(last, publishedResult{c.sha, found.everywhere, c.firstParent, proofRule, found.proofResult, 0}):
+			return proofsConflict
+		}
+	}
+	return v
 }
 
 func (r *coverageRun) judge(f storedFact) verdict {
-	result, runAt, v := r.source(f.SHA, f.FirstParent)
-	if f.SourceRunAt == nil {
-		result, runAt, v = r.result(changeOf(f))
-	}
+	result, runAt, v := r.result(f.RepositoryID, changeOf(f))
 	switch {
-	case v == sourceRowMissing && f.SourceRunAt == nil && f.ProofRule == proofRule:
+	case v.state != "", v == sourceRowMissing && f.ProofRule == proofRule:
 		return v
-	case v.state != "":
-		return v
+	case f.SourceRunAt != nil && runAt == nil:
+		return proofsConflict
 	case f.ProofRule == proofRule && (runAt == nil) == (f.SourceRunAt == nil) && reflect.DeepEqual(result, proofResult{f.Evidence, f.Files}):
 		return verdict{}
-	case f.SourceRunAt != nil && (runAt == nil || *runAt <= *f.SourceRunAt):
-		return proofsConflict
 	}
 	return proofChanged
+}
+
+func (r *coverageRun) recheck(facts []storedFact) (fresh []coverageFactRow, kept []storedFact) {
+	for _, f := range facts {
+		if f.Boundary == boundaryUnproven {
+			kept = append(kept, f)
+			continue
+		}
+		c, v := changeOf(f), r.judge(f)
+		if v != (verdict{}) && v != proofChanged {
+			r.blame(c, v)
+			if r.id != 0 && f.RepositoryID != r.id {
+				continue
+			}
+		}
+		if row := r.factOf(f.RepositoryID, f.Ref, c); row.replaces(f, v) {
+			fresh = append(fresh, row)
+		} else {
+			kept = append(kept, f)
+		}
+	}
+	return fresh, kept
+}
+
+func (row coverageFactRow) replaces(f storedFact, v verdict) bool {
+	return v == proofChanged || row.SourceRunAt != nil && (f.SourceRunAt == nil || *row.SourceRunAt > *f.SourceRunAt ||
+		!reflect.DeepEqual(proofResult{row.Evidence, row.Files}, proofResult{f.Evidence, f.Files}))
 }
 
 func (r *coverageRun) blame(c change, v verdict) {
@@ -495,12 +745,16 @@ func (r *coverageRun) walk(s span, old []heldInterval, walked map[string]change)
 	} else if len(r.log) == 0 || r.log[0].before != s.anchor {
 		updates, cursor, next = r.replay(s)
 	}
-	start := cursor
+	start := cmp.Or(s.anchor, cursor)
 	if s.open && cursor != r.tip && (len(r.log) == 0 || r.log[len(r.log)-1].after != r.tip) {
 		if s.anchor != "" && len(old) > 0 {
 			return append(unchanged(), r.interval(refLogGap, old[len(old)-1].Tip, old[len(old)-1].Tip, old[len(old)-1].Until, s.until))
 		}
 		updates, next = []update{{first: begin, last: s.until - 1, tip: cursor, verdict: refLogGap}}, len(r.log)
+	}
+	known := begin
+	for _, u := range updates {
+		known = max(known, u.last+1)
 	}
 	for ; next < len(r.log); next++ {
 		e := r.log[next]
@@ -508,9 +762,13 @@ func (r *coverageRun) walk(s span, old []heldInterval, walked map[string]change)
 			break
 		}
 		joined := e.after == r.tip || next+1 < len(r.log) && r.log[next+1].before == e.after
-		updates = append(updates, r.resolve(e, cursor, joined))
-		cursor = e.after
+		u := r.resolve(e, cursor, joined)
+		if e.before != cursor {
+			u.first = min(u.first, known)
+		}
+		updates, known, cursor = append(updates, u), max(known, u.last+1), e.after
 	}
+	updates, start = r.dropBefore(updates, start, begin)
 	until := s.until
 	if s.open {
 		updates, until = settle(updates, until)
@@ -535,6 +793,21 @@ func (r *coverageRun) walk(s span, old []heldInterval, walked map[string]change)
 		}
 	}
 	return append(out, r.cut(updates, start, begin, until)...)
+}
+
+func (r *coverageRun) dropBefore(updates []update, start string, begin millis) ([]update, string) {
+	early := func(c change) bool { return c.kind == kindMerge && c.at < begin }
+	for len(updates) > 0 {
+		u := &updates[0]
+		if u.last >= begin && (u.verdict != verdict{} || len(u.changes) == 0 || slices.ContainsFunc(u.changes, func(c change) bool { return !early(c) })) {
+			for len(u.changes) > 0 && early(u.changes[0]) && r.index[u.changes[0].sha] == u.lo+1 {
+				start, u.lo, u.changes = u.changes[0].sha, u.lo+1, u.changes[1:]
+			}
+			break
+		}
+		start, updates = u.tip, updates[1:]
+	}
+	return updates, start
 }
 
 func settle(updates []update, until millis) ([]update, millis) {
@@ -696,9 +969,13 @@ func (r *coverageRun) attachProofs(u *update) {
 			}
 			continue
 		}
-		switch _, _, v := r.result(c); v {
+		_, _, v := r.result(r.id, c)
+		if v == proofsReplicasDiffer && len(r.latest[commitID{r.id, c.sha}]) == 0 {
+			v = sourceRowAwaited
+		}
+		switch v {
 		case verdict{}:
-		case proofsReplicasDiffer, sourceRowAwaited:
+		case sourceRowAwaited:
 			u.waits = true
 			slog.Warn("merge coverage: a merge's proof result is not on every replica yet; the walk stops before it",
 				"project", r.stream.Project, "repository", r.stream.Repo, "commit", c.sha, "pull_request", c.pr)
@@ -838,24 +1115,27 @@ func (r *coverageRun) facts(mine []heldInterval, walked map[string]change) ([]co
 	var fresh []coverageFactRow
 	var kept []storedFact
 	for _, c := range slices.SortedFunc(maps.Values(wanted), func(a, b change) int { return cmp.Compare(r.index[a.sha], r.index[b.sha]) }) {
-		result, runAt := unknownResult, (*millis)(nil)
-		if c.boundary != boundaryUnproven {
-			result, runAt, _ = r.result(c)
-		}
-		if prior, published := r.prior(c); published && r.judged[c.sha] != proofChanged {
-			if later := r.judged[c.sha] == (verdict{}) && runAt != nil && *runAt > *prior.SourceRunAt; !later {
-				kept = append(kept, prior)
-				continue
-			}
-		}
-		row := coverageFactRow{Project: r.stream.Project, RepositoryID: r.id, Ref: r.ref, SHA: c.sha, FactID: uuid.NewString(), Version: r.version,
-			Kind: c.kind, Boundary: c.boundary, FirstParent: c.firstParent, ProofRule: proofRule, SourceRunAt: runAt, Evidence: result.Evidence, Files: result.Files}
-		if c.kind == kindMerge {
-			row.PRState, row.PR, row.MergedAt = "matched", &c.pr, &c.at
+		row := r.factOf(r.id, r.ref, c)
+		if prior, published := r.prior(c); published && !row.replaces(prior, r.judged[c.sha]) {
+			kept = append(kept, prior)
 		} else {
-			row.PRState, row.CommittedAt = "direct", &c.at
+			fresh = append(fresh, row)
 		}
-		fresh = append(fresh, row)
 	}
 	return fresh, kept
+}
+
+func (r *coverageRun) factOf(repositoryID uint64, ref string, c change) coverageFactRow {
+	result, runAt := unknownResult, (*millis)(nil)
+	if c.boundary != boundaryUnproven {
+		result, runAt, _ = r.result(repositoryID, c)
+	}
+	row := coverageFactRow{Project: r.stream.Project, RepositoryID: repositoryID, Ref: ref, SHA: c.sha, FactID: uuid.NewString(), Version: r.version,
+		Kind: c.kind, Boundary: c.boundary, FirstParent: c.firstParent, ProofRule: proofRule, SourceRunAt: runAt, Evidence: result.Evidence, Files: result.Files}
+	if c.kind == kindMerge {
+		row.PRState, row.PR, row.MergedAt = "matched", &c.pr, &c.at
+	} else {
+		row.PRState, row.CommittedAt = "direct", &c.at
+	}
+	return row
 }

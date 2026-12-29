@@ -63,6 +63,7 @@ REPLICA_PARTS = {
     "event_jobs_merge_coverage_commits_test": ["TestMergeCoverageCommitsLive"],
     "event_jobs_merge_coverage_proofs_test": ["TestMergeCoverageProofsLive"],
     "event_jobs_merge_coverage_publications_test": ["TestMergeCoveragePublicationsLive"],
+    "event_jobs_merge_coverage_sources_test": ["TestMergeCoverageSourcesLive"],
     "event_jobs_merge_coverage_states_test": ["TestMergeCoverageStatesLive"],
 }
 
@@ -79,6 +80,7 @@ go_test(
         "codesurvival_stream_test.go",
         "codesurvival_test.go",
         "codesurvival_token_test.go",
+        "coverage_carry_test.go",
         "gitfacts_coverage_fixture_test.go",
         "gitfacts_coverage_live_test.go",
         "gitfacts_coverage_test.go",

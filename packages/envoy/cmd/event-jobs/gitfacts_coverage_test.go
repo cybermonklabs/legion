@@ -9,9 +9,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -137,6 +139,44 @@ func TestCoverageListsEveryPullRequest(t *testing.T) {
 	})
 }
 
+func TestCoverageComparesEveryPassAfterASecondPage(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		counts []int
+		want   verdict
+	}{
+		{[]int{100}, verdict{}},
+		{[]int{101, 101}, verdict{}},
+		{[]int{101, 100, 100}, verdict{}},
+		{[]int{101, 100, 101}, pullsUnstable},
+		{[]int{101, 102, 103}, pullsUnstable},
+	} {
+		t.Run(fmt.Sprint(c.counts), func(t *testing.T) {
+			t.Parallel()
+			server := newCoverageGitHub(t, coverageRepo)
+			var all []coveragePull
+			for n := 1; n <= slices.Max(c.counts); n++ {
+				all = append(all, coveragePull{number: n, base: "main", baseID: coverageID, sha: strconv.Itoa(n), created: minute(n), updated: minute(n), mergedAt: minute(n)})
+			}
+			passes := 0
+			server.onRequest = func(request string, _ int) {
+				if request == "pulls 1" {
+					server.pulls = all[:c.counts[min(passes, len(c.counts)-1)]]
+					passes++
+				}
+			}
+			client := newGitHubClient(server.server.URL, "", server.server.Client().Transport)
+			pulls, unread, err := client.allPulls(t.Context(), coverageRepo, minute(1000))
+			if err != nil || unread != c.want || passes != len(c.counts) {
+				t.Fatalf("allPulls = %d pull requests, %v, %v after %d passes; want %v after %d", len(pulls), unread, err, passes, c.want, len(c.counts))
+			}
+			if want := c.counts[len(c.counts)-1]; unread == (verdict{}) && len(pulls) != want {
+				t.Fatalf("%d pull requests listed, want the %d of the last pass", len(pulls), want)
+			}
+		})
+	}
+}
+
 func TestCoverageJoinsTheRefLogAcrossPages(t *testing.T) {
 	t.Parallel()
 	w := newCoverageWorld(t)
@@ -224,6 +264,73 @@ func TestCoverageInvalidatesAChangedMerge(t *testing.T) {
 	})
 }
 
+func TestCoverageDropsNoFactOfACompleteInterval(t *testing.T) {
+	t.Parallel()
+	const one, three = "#1 ref_update no_lean_or_rocq_file", "#3 ref_update no_lean_or_rocq_file"
+	for name, c := range map[string]struct {
+		second func(w *coverageWorld) string
+		reason string
+	}{
+		"Merge": {func(w *coverageWorld) string { return w.land(2, 20) }, "pull_conflict"},
+		"DirectPush": {func(w *coverageWorld) string {
+			before := w.tip
+			sha := w.commit("direct", 20, map[string]string{leanFile: leanText})
+			w.enter(refPush, before, sha, 20)
+			w.write(w.source(sha, before, provenFile(leanFile, 0, 1), 21))
+			return sha
+		}, "commit_unattributed"},
+	} {
+		t.Run("ASecondClaimOnA"+name, func(t *testing.T) {
+			t.Parallel()
+			w := newCoverageWorld(t)
+			w.land(1, 10)
+			sha := c.second(w)
+			w.land(3, 30)
+			w.mustRun(60)
+			w.list(7, sha, 30).base = "dev"
+			w.mustRun(120)
+			w.want("0..45 merge_changed | 45..105 complete", one+" | "+three)
+			for _, at := range []int{180, 240} {
+				w.mustRun(at)
+				w.want("0..10+1ms complete | 10+1ms..45 "+c.reason+" | 45.."+strconv.Itoa(at-15)+" complete", one+" | "+three)
+			}
+		})
+	}
+	t.Run("AnUpdateTheLogLost", func(t *testing.T) {
+		t.Parallel()
+		w := newCoverageWorld(t)
+		w.land(1, 10)
+		w.mustRun(60)
+		before := w.tip
+		direct := w.commit("direct", 55, map[string]string{leanFile: leanText})
+		w.enter(refPush, before, direct, 55)
+		w.write(w.source(direct, before, provenFile(leanFile, 0, 1), 56))
+		w.land(3, 108)
+		w.github.activity = w.github.activity[len(w.github.activity)-1:]
+		w.mustRun(120)
+		w.want("0..45 complete", one)
+		w.mustRun(180)
+		w.want("0..45 complete | 45..165 ref_log_gap", one+" | #3 unproven incomplete?")
+	})
+	t.Run("ACloseAtAnotherTimeThanItsCommit", func(t *testing.T) {
+		t.Parallel()
+		w := newCoverageWorld(t)
+		w.land(1, 10)
+		before := w.land(2, 40)
+		sha := w.commit("unlisted", 50, map[string]string{"notes.md": "text"})
+		w.enter(refPush, before, sha, 50)
+		w.store.closed = []storedClose{{Number: 9, SHA: sha, Branch: "main", Merged: 1, MergedAt: stampOf(minute(30))}}
+		for _, at := range []int{120, 180, 240} {
+			w.mustRun(at)
+			for _, s := range w.newest().Segments {
+				if s.State == complete && s.holds(stampOf(minute(30))) {
+					t.Fatalf("intervals = %s; want the time of a close that GitHub does not list never complete", w.intervals())
+				}
+			}
+		}
+	})
+}
+
 func TestCoverageFollowsTheBranch(t *testing.T) {
 	t.Parallel()
 	const one, two = "#1 ref_update no_lean_or_rocq_file", "#2 ref_update no_lean_or_rocq_file"
@@ -259,13 +366,20 @@ func TestCoverageFollowsTheBranch(t *testing.T) {
 	t.Run("AnotherRepository", func(t *testing.T) {
 		t.Parallel()
 		w := newCoverageWorld(t)
-		w.land(1, 10)
+		before := w.tip
+		first := w.land(1, 10)
 		w.mustRun(60)
-		w.github.id = coverageID + 1
+		w.github.id, w.id = coverageID+1, coverageID+1
 		w.github.pulls[0].baseID = coverageID + 1
 		w.mustRun(120)
-		if got := w.intervals(); got != "0..45 repository_id_changed | 0..105 complete" {
-			t.Fatalf("intervals = %s", got)
+		if got := w.intervals(); got != "0..45 repository_id_changed | 0..10 complete" {
+			t.Fatalf("intervals = %s; want the walk to stop before the merge that has no row of its own repository", got)
+		}
+		w.write(under("example-org/former-proofs", w.source(first, before, noProofs(), 130)))
+		w.store.registry[0].FormerNames = []string{"example-org/former-proofs"}
+		w.mustRun(180)
+		if got := w.intervals(); got != "0..45 repository_id_changed | 0..165 complete" {
+			t.Fatalf("intervals = %s; want the whole time once the repository's own row is there", got)
 		}
 	})
 	t.Run("Recreated", func(t *testing.T) {
@@ -471,6 +585,73 @@ func TestCoverageFollowsTheRegistry(t *testing.T) {
 		w.mustRun(180)
 		w.want("15..165 complete", three)
 	})
+	t.Run("LaterStartInsideAPush", func(t *testing.T) {
+		t.Parallel()
+		w := newCoverageWorld(t)
+		before := w.tip
+		direct := w.commit("direct", 15, map[string]string{leanFile: leanText})
+		w.write(w.source(direct, before, provenFile(leanFile, 0, 1), 17))
+		sha, merged := w.mergeCommit("#2", 14, map[string]string{"notes.md": "text"})
+		w.list(2, sha, 14).head = merged
+		w.write(w.source(sha, direct, noProofs(), 17))
+		w.enter(refPush, before, sha, 16)
+		w.mustRun(60)
+		w.want("0..45 complete", "#2 merge_commit no_lean_or_rocq_file | direct push complete")
+		w.store.registry = append(w.store.registry, row(2, coverageRepo, 15))
+		w.mustRun(120)
+		for _, at := range []int{180, 240} {
+			w.mustRun(at)
+			w.want("15.."+strconv.Itoa(at-15)+" complete", "direct push complete")
+			if anchor := w.newest().Segments[0].Anchor; anchor != before {
+				t.Fatalf("the interval starts after %s; want the commit before the push, as its direct commit is in the interval", w.names[anchor])
+			}
+		}
+	})
+	t.Run("LaterStartMovesTheAnchor", func(t *testing.T) {
+		t.Parallel()
+		w := begin(t)
+		w.store.registry = append(w.store.registry, row(2, coverageRepo, 15))
+		w.mustRun(120)
+		for _, at := range []int{180, 240} {
+			w.mustRun(at)
+			w.want("15.."+strconv.Itoa(at-15)+" complete", three)
+			if anchor := w.newest().Segments[0].Anchor; w.names[anchor] != "#1" {
+				t.Fatalf("the interval starts after %s; want #1, the last merge before the new start", w.names[anchor])
+			}
+		}
+	})
+	for name, c := range map[string]struct {
+		times  [2]int
+		anchor string
+		facts  string
+	}{
+		"FirstMergeBefore": {[2]int{14, 16}, "#1", "#2 single_commit complete"},
+		"LastMergeBefore":  {[2]int{16, 14}, "root", "#1 single_commit complete"},
+		"BothBefore":       {[2]int{13, 14}, "#2", ""},
+	} {
+		t.Run("LaterStartInsideAQueueBatch/"+name, func(t *testing.T) {
+			t.Parallel()
+			w := newCoverageWorld(t)
+			before := w.tip
+			for n, at := range c.times {
+				parent := w.tip
+				sha := w.commit("#"+strconv.Itoa(n+1), 16, map[string]string{leanFile: leanText + strconv.Itoa(n)})
+				w.list(n+1, sha, at)
+				w.write(w.source(sha, parent, provenFile(leanFile, 1, 1), 17))
+			}
+			w.enter(refQueueMerge, before, w.tip, 16)
+			w.mustRun(60)
+			w.store.registry = append(w.store.registry, row(2, coverageRepo, 15))
+			w.mustRun(120)
+			for _, at := range []int{180, 240, 300} {
+				w.mustRun(at)
+				w.want("15.."+strconv.Itoa(at-15)+" complete", c.facts)
+				if anchor := w.newest().Segments[0].Anchor; w.names[anchor] != c.anchor {
+					t.Fatalf("the interval starts after %s; want %s", w.names[anchor], c.anchor)
+				}
+			}
+		})
+	}
 	t.Run("EarlierStart", func(t *testing.T) {
 		t.Parallel()
 		w := begin(t)
@@ -508,6 +689,20 @@ func TestCoverageFollowsTheRegistry(t *testing.T) {
 		if newest := w.newest(); newest.Repo != renamed || newest.Seq != 1 || newest.BaseVersion != w.store.publications[1].Version {
 			t.Fatalf("publication %d of %s follows %q; want number 1 of the new name after the old name's newest", newest.Seq, newest.Repo, newest.BaseVersion)
 		}
+	})
+	t.Run("RenamedWithAnUnusableBase", func(t *testing.T) {
+		t.Parallel()
+		w := begin(t)
+		rename(t, w)
+		w.store.registry = append(w.store.registry, row(2, renamed, 0, coverageRepo))
+		w.store.fault = "facts_differ"
+		w.mustRun(120)
+		w.want("0..105 publication_unusable", one+" | "+three)
+		if newest := w.newest(); newest.Repo != renamed || newest.Seq != 1 || newest.BaseVersion != "" {
+			t.Fatalf("publication %d of %s follows %q; want number 1 of the new name as a new start", newest.Seq, newest.Repo, newest.BaseVersion)
+		}
+		w.mustRun(180)
+		w.want("0..165 complete", one+" | "+three)
 	})
 	t.Run("AnotherRepositoryUnderTheFormerName", func(t *testing.T) {
 		t.Parallel()
@@ -651,6 +846,20 @@ func TestCoverageCarriesOnlyWhatStillHolds(t *testing.T) {
 			t.Fatalf("the publication names fact %q for #2; want a new fact, not the one %s that the base does not name", got, stray)
 		}
 	})
+	startsAgain := func(t *testing.T, w *coverageWorld, at int) {
+		t.Helper()
+		w.mustRun(at)
+		newest := w.newest()
+		if newest.BaseVersion != "" {
+			t.Fatalf("the publication follows %q; want a new start", newest.BaseVersion)
+		}
+		for _, named := range newest.Facts {
+			n := slices.IndexFunc(w.store.stored, func(f storedFact) bool { return f.FactID == named.FactID })
+			if got := w.store.stored[n].Version; got != newest.Version {
+				t.Fatalf("the publication names a fact of %s; want only facts of its own version %s", got, newest.Version)
+			}
+		}
+	}
 	for name, spoil := range map[string]func(claim *publicationReceipt){
 		"NoClaim":               func(claim *publicationReceipt) { claim.Version = "" },
 		"ClaimOfAnotherNumber":  func(claim *publicationReceipt) { claim.Seq = 7 },
@@ -661,17 +870,12 @@ func TestCoverageCarriesOnlyWhatStillHolds(t *testing.T) {
 			w := begin(t)
 			w.mustRun(120)
 			spoil(&w.store.claims[0])
-			w.mustRun(180)
-			w.want("0..165 publication_unusable", "")
+			startsAgain(t, w, 180)
+			w.want("0..165 publication_unusable", one+" | "+two)
 			w.mustRun(240)
 			w.want("0..225 complete", one+" | "+two)
-			for _, f := range w.store.stored[2:] {
-				if f.Version != w.newest().Version {
-					t.Fatalf("the publication names a fact of %s; want new facts of its own version %s", f.Version, w.newest().Version)
-				}
-			}
-			if len(w.newest().Facts) != 2 || len(w.store.stored) != 4 {
-				t.Fatalf("%d facts named and %d stored; want 2 and the 2 before them", len(w.newest().Facts), len(w.store.stored))
+			if len(w.store.stored) != 4 {
+				t.Fatalf("%d facts stored; want the 2 of the first run and the 2 of the new start", len(w.store.stored))
 			}
 		})
 	}
@@ -684,11 +888,8 @@ func TestCoverageCarriesOnlyWhatStillHolds(t *testing.T) {
 			w := begin(t)
 			w.mustRun(120)
 			spoil(w.store)
-			w.mustRun(180)
-			w.want("0..165 publication_unusable", "")
-			if got := w.newest().BaseVersion; got != "" {
-				t.Fatalf("the publication follows %q; want a new start", got)
-			}
+			startsAgain(t, w, 180)
+			w.want("0..165 publication_unusable", one+" | "+two)
 			w.mustRun(240)
 			w.want("0..225 complete", one+" | "+two)
 		})
@@ -697,10 +898,29 @@ func TestCoverageCarriesOnlyWhatStillHolds(t *testing.T) {
 		t.Parallel()
 		w := begin(t)
 		w.store.fault = "facts_differ"
-		w.mustRun(120)
-		w.want("0..105 publication_unusable", "")
+		startsAgain(t, w, 120)
+		w.want("0..105 publication_unusable", one+" | "+two)
 		w.mustRun(180)
 		w.want("0..165 complete", one+" | "+two)
+	})
+	t.Run("UnusableBaseWithoutAMerge", func(t *testing.T) {
+		t.Parallel()
+		w := newCoverageWorld(t)
+		w.mustRun(60)
+		w.want("0..45 complete", "")
+		w.store.fault = "facts_differ"
+		startsAgain(t, w, 120)
+		w.want("0..105 publication_unusable", "")
+		w.mustRun(180)
+		w.want("0..165 complete", "")
+	})
+	t.Run("UnusableBaseAndALapsedLog", func(t *testing.T) {
+		t.Parallel()
+		w := begin(t)
+		w.github.activity = w.github.activity[1:]
+		w.store.fault = "facts_differ"
+		startsAgain(t, w, 120)
+		w.want("0..10+1ms ref_log_gap | 10+1ms..105 publication_unusable", "#1 unproven incomplete? | "+two)
 	})
 	t.Run("LogLapsed", func(t *testing.T) {
 		t.Parallel()
@@ -761,26 +981,91 @@ func TestCoverageCopiesTheProofResult(t *testing.T) {
 	})
 	t.Run("AnOlderResultAfterANewStart", func(t *testing.T) {
 		t.Parallel()
+		for name, firstParent := range map[string]func(first string) string{
+			"OfTheSameRange": func(first string) string { return first },
+			"OfAnotherRange": func(string) string { return "another-first-parent" },
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				w, first, second := begin(t)
+				w.write(w.source(second, first, provenFile(leanFile, 1, 0), 70))
+				w.mustRun(120)
+				w.forget(second)
+				w.write(w.source(second, firstParent(first), provenFile(leanFile, 1, 1), 65))
+				w.store.fault = "facts_differ"
+				wantRefusal(t, w.run(180), "proofs_conflict")
+				w.want("0..10+1ms publication_unusable | 10+1ms..165 proofs_conflict", one+" | #2 ref_update incomplete?")
+				for _, at := range []int{240, 300} {
+					wantRefusal(t, w.run(at), "proofs_conflict")
+					w.want("0..10+1ms complete | 10+1ms.."+strconv.Itoa(at-15)+" proofs_conflict", one+" | #2 ref_update incomplete?")
+				}
+				w.write(w.source(second, first, provenFile(leanFile, 1, 1), 310))
+				w.mustRun(360)
+				w.mustRun(420)
+				w.want("0..405 complete", one+" | "+two)
+			})
+		}
+	})
+	t.Run("AnOlderResultBesideTheNewest", func(t *testing.T) {
+		t.Parallel()
+		const former = "example-org/former-proofs"
 		w, first, second := begin(t)
+		w.store.registry[0].FormerNames = []string{former}
 		w.write(w.source(second, first, provenFile(leanFile, 1, 0), 70))
 		w.mustRun(120)
-		for n := range w.store.sources {
-			w.store.sources[n] = slices.DeleteFunc(w.store.sources[n], func(row proofSource) bool { return row.SHA == second })
-		}
+		published := len(w.store.stored)
 		w.write(w.source(second, first, provenFile(leanFile, 1, 1), 65))
+		w.write(under(former, w.source(second, first, provenFile(leanFile, 1, 1), 66)))
+		for _, at := range []int{180, 240} {
+			w.mustRun(at)
+			w.want("0.."+strconv.Itoa(at-15)+" complete", one+" | "+two)
+		}
+		if len(w.store.stored) != published {
+			t.Fatalf("%d facts stored, %d before the older results; want none of them", len(w.store.stored), published)
+		}
 		w.store.fault = "facts_differ"
-		w.mustRun(180)
-		w.want("0..165 publication_unusable", "")
-		for _, at := range []int{240, 300} {
-			wantRefusal(t, w.run(at), "proofs_conflict")
-			if got := w.intervals(); !strings.HasPrefix(got, "0..10+1ms complete | 10+1ms..") || !strings.Contains(got, "proofs_conflict") {
-				t.Fatalf("intervals = %s; want the conflict from the merge on", got)
+		w.mustRun(300)
+		w.want("0..285 publication_unusable", one+" | "+two)
+		if last := w.store.stored[len(w.store.stored)-1]; last.SHA != second || *last.SourceRunAt != stampOf(minute(70)) || *last.Files[0].After != 0 {
+			t.Fatalf("the new start stores %+v for the second merge; want the result of minute 70", last)
+		}
+		w.forget(second)
+		w.write(under(former, w.source(second, first, provenFile(leanFile, 1, 1), 66)))
+		wantRefusal(t, w.run(360), "proofs_conflict")
+		if got := w.intervals(); !strings.Contains(got, "proofs_conflict") || strings.Contains(got, "proof_changed") {
+			t.Fatalf("intervals = %s; want the conflict alone", got)
+		}
+	})
+	t.Run("ReplicasDifferAfterANewStart", func(t *testing.T) {
+		t.Parallel()
+		w, first, second := begin(t)
+		w.store.sources[0] = append(w.store.sources[0], w.source(second, first, provenFile(leanFile, 1, 1), 70))
+		w.store.fault = "facts_differ"
+		for _, at := range []int{120, 180} {
+			fails(t, w, at, "proofs_replicas_differ")
+			if got := w.intervals(); !strings.HasSuffix(got, " | 10+1ms.."+strconv.Itoa(at-15)+" proofs_replicas_differ") {
+				t.Fatalf("intervals = %s; want the difference from the merge on, as its result was published before", got)
 			}
 		}
-		w.write(w.source(second, first, provenFile(leanFile, 1, 1), 310))
-		w.mustRun(360)
-		w.mustRun(420)
-		w.want("0..405 complete", one+" | "+two)
+	})
+	t.Run("AnIdenticalRunOnOneReplica", func(t *testing.T) {
+		t.Parallel()
+		w, first, second := begin(t)
+		again := w.source(second, first, provenFile(leanFile, 1, 0), 70)
+		w.store.sources[0] = append(w.store.sources[0], again)
+		w.mustRun(120)
+		w.want("0..105 complete", one+" | "+two)
+		if len(w.store.stored) != 2 {
+			t.Fatalf("%d facts stored; want no fact with a time that one replica alone has", len(w.store.stored))
+		}
+		w.store.sources[1] = append(w.store.sources[1], again)
+		w.mustRun(180)
+		if last := w.store.stored[len(w.store.stored)-1]; len(w.store.stored) != 3 || *last.SourceRunAt != again.RunAt {
+			t.Fatalf("%d facts stored, the last of %s; want one more with the time that both replicas have", len(w.store.stored), last.SourceRunAt.time())
+		}
+		w.store.sources[1] = slices.DeleteFunc(w.store.sources[1], func(row proofSource) bool { return row.SHA == second && row.RunAt == again.RunAt })
+		fails(t, w, 240, "proofs_replicas_differ")
+		w.want("0..165 proofs_replicas_differ | 165..225 complete", one+" | "+two)
 	})
 	t.Run("AChangedResultWithALaterRun", func(t *testing.T) {
 		t.Parallel()
@@ -795,6 +1080,10 @@ func TestCoverageCopiesTheProofResult(t *testing.T) {
 		w.want("0..165 complete", one+" | "+two)
 	})
 	for name, at := range map[string]int{"EqualRun": 21, "EarlierRun": 15} {
+		facts, stored := one+" | "+two, 2
+		if at == 21 {
+			facts, stored = one+" | #2 ref_update incomplete", 3
+		}
 		t.Run("AChangedResultWithAn"+name, func(t *testing.T) {
 			t.Parallel()
 			w, first, second := begin(t)
@@ -806,8 +1095,8 @@ func TestCoverageCopiesTheProofResult(t *testing.T) {
 				if got := w.intervals(); !strings.HasPrefix(got, "0..") || strings.HasPrefix(got, "0..45 complete") || !strings.Contains(got, "proofs_conflict") {
 					t.Fatalf("intervals = %s", got)
 				}
-				if len(w.store.stored) != 2 {
-					t.Fatalf("%d facts stored; want no fact of a result without a later run", len(w.store.stored))
+				if got := w.facts(); got != facts || len(w.store.stored) != stored {
+					t.Fatalf("facts = %s of %d stored; want %s of %d, with no result that has no later run", got, len(w.store.stored), facts, stored)
 				}
 			}
 			w.write(w.source(second, first, provenFile(leanFile, 1, 1), 200))
@@ -820,11 +1109,11 @@ func TestCoverageCopiesTheProofResult(t *testing.T) {
 		w, first, second := begin(t)
 		w.write(w.source(second, first, provenFile(leanFile, 1, 1), 21))
 		fails(t, w, 120, "proofs_conflict")
-		w.want("0..45 proofs_conflict | 45..105 complete", one+" | "+two)
+		w.want("0..45 proofs_conflict | 45..105 complete", one+" | #2 ref_update incomplete")
 		third := w.landFiles(3, 110, map[string]string{leanFile: leanText + "-- more\n"}, provenFile(leanFile, 0, 0))
 		w.write(w.source(third, second, provenFile(leanFile, 0, 1), 111))
 		fails(t, w, 180, "proofs_conflict")
-		if got, facts := w.intervals(), w.facts(); !strings.Contains(got, "110") && !strings.HasSuffix(got, "proofs_conflict") || !strings.Contains(facts, "#3 ref_update incomplete?") {
+		if got, facts := w.intervals(), w.facts(); !strings.Contains(got, "110") && !strings.HasSuffix(got, "proofs_conflict") || !strings.HasSuffix(facts, "#3 ref_update incomplete") {
 			t.Fatalf("intervals = %s, facts = %s; want the new merge's own conflict and an unknown result", got, facts)
 		}
 	})
@@ -909,6 +1198,469 @@ func TestCoverageCopiesTheProofResult(t *testing.T) {
 		if len(w.store.publications) != 1 {
 			t.Fatalf("%d publications; want none while a replica cannot be read", len(w.store.publications))
 		}
+	})
+}
+
+func TestCoverageTakesTheNewestResultOfEveryName(t *testing.T) {
+	t.Parallel()
+	const a, b = "example-org/first-proofs", "example-org/second-proofs"
+	const one, two = "#1 ref_update no_lean_or_rocq_file", "#2 ref_update complete"
+	proven := provenFile(leanFile, 1, 0)
+	for _, c := range []struct {
+		name      string
+		rows      func(row func(name string, result proofResult, at int) proofSource) []proofSource
+		intervals string
+		fact      string
+		at        int
+		fault     string
+	}{
+		{"NewerUnderOneName", func(row func(string, proofResult, int) proofSource) []proofSource {
+			return []proofSource{row(a, noProofs(), 21), row(b, proven, 23)}
+		}, "0..45 complete", two, 23, ""},
+		{"NewerUnderAFormerName", func(row func(string, proofResult, int) proofSource) []proofSource {
+			return []proofSource{row(coverageRepo, noProofs(), 21), row(a, proven, 23), row(b, noProofs(), 22)}
+		}, "0..45 complete", two, 23, ""},
+		{"OneResultAtOneTime", func(row func(string, proofResult, int) proofSource) []proofSource {
+			return []proofSource{row(a, proven, 21), row(b, proven, 21)}
+		}, "0..45 complete", two, 21, ""},
+		{"TwoResultsAtOneTime", func(row func(string, proofResult, int) proofSource) []proofSource {
+			return []proofSource{row(a, noProofs(), 21), row(b, proven, 21)}
+		}, "0..10+1ms complete | 10+1ms..45 proofs_conflict", "#2 ref_update incomplete", 21, "proofs_conflict"},
+		{"TwoOlderResultsAtOneTime", func(row func(string, proofResult, int) proofSource) []proofSource {
+			return []proofSource{row(a, noProofs(), 21), row(a, unreadFile(leanFile, "lean_timeout"), 21), row(b, proven, 23)}
+		}, "0..45 complete", two, 23, ""},
+		{"AnotherRepositoryUnderAFormerName", func(row func(string, proofResult, int) proofSource) []proofSource {
+			other, id := row(b, noProofs(), 23), uint64(coverageID+1)
+			other.RepositoryID = &id
+			return []proofSource{row(a, proven, 21), other}
+		}, "0..45 complete", two, 21, ""},
+		{"AnotherRangeUnderAFormerName", func(row func(string, proofResult, int) proofSource) []proofSource {
+			other := row(b, noProofs(), 23)
+			other.FirstParent = "another-first-parent"
+			return []proofSource{row(a, proven, 21), other}
+		}, "0..45 complete", two, 21, ""},
+	} {
+		for _, names := range [][]string{{a, b}, {b, a}} {
+			t.Run(c.name+"/"+strings.TrimPrefix(names[0], "example-org/"), func(t *testing.T) {
+				t.Parallel()
+				w := newCoverageWorld(t)
+				w.store.registry[0].FormerNames = names
+				first := w.land(1, 10)
+				second := w.commit("#2", 20, map[string]string{leanFile: leanText})
+				w.enter(refPullMerge, first, second, 20)
+				w.list(2, second, 20)
+				for _, row := range c.rows(func(name string, result proofResult, at int) proofSource {
+					return under(name, w.source(second, first, result, at))
+				}) {
+					w.write(row)
+				}
+				if err := w.run(60); c.fault == "" && err != nil || c.fault != "" && (err == nil || !strings.Contains(err.Error(), c.fault)) {
+					t.Fatalf("run = %v, want the fault %q", err, c.fault)
+				}
+				w.want(c.intervals, one+" | "+c.fact)
+				var at millis
+				if last := w.store.stored[len(w.store.stored)-1].SourceRunAt; last != nil {
+					at = *last
+				}
+				if c.at != 0 && at != stampOf(minute(c.at)) {
+					t.Fatalf("the fact has the time %s, want minute %d", at.time(), c.at)
+				}
+			})
+		}
+	}
+}
+
+func TestCoverageRemembersEveryConflict(t *testing.T) {
+	t.Parallel()
+	const one, two, three = "#1 ref_update no_lean_or_rocq_file", "#2 ref_update no_lean_or_rocq_file", "#3 ref_update "
+	results := [2]proofResult{provenFile(leanFile, 1, 0), provenFile(leanFile, 1, 1)}
+	for name, c := range map[string]struct {
+		published bool
+		see       func(t *testing.T, w *coverageWorld, rows [2]proofSource)
+	}{
+		"BeforePublication": {false, func(t *testing.T, w *coverageWorld, rows [2]proofSource) {
+			w.write(rows[0])
+			w.write(rows[1])
+			wantRefusal(t, w.run(120), "proofs_conflict")
+		}},
+		"AfterPublication": {true, func(t *testing.T, w *coverageWorld, rows [2]proofSource) {
+			w.write(rows[0])
+			w.write(rows[1])
+			wantRefusal(t, w.run(120), "proofs_conflict")
+		}},
+		"InPlaceOfThePublishedRow": {true, func(t *testing.T, w *coverageWorld, rows [2]proofSource) {
+			other := rows[0]
+			other.proofResult = results[1]
+			w.forget(other.SHA)
+			w.write(other)
+			wantRefusal(t, w.run(120), "proofs_conflict")
+			w.forget(other.SHA)
+			w.write(rows[1])
+		}},
+		"OneOnEachReplica": {false, func(t *testing.T, w *coverageWorld, rows [2]proofSource) {
+			for n, row := range rows {
+				w.store.sources[n] = append(w.store.sources[n], row)
+			}
+			wantRefusal(t, w.run(120), "proofs_replicas_differ")
+			w.write(rows[1])
+		}},
+		"WithAnotherRange": {false, func(t *testing.T, w *coverageWorld, rows [2]proofSource) {
+			for n := range rows {
+				if *rows[n].Files[0].After == 1 {
+					rows[n].FirstParent = "another-first-parent"
+				}
+				w.write(rows[n])
+			}
+			wantRefusal(t, w.run(120), "proofs_conflict")
+		}},
+		"OfAnUnreadableRepository": {false, func(t *testing.T, w *coverageWorld, rows [2]proofSource) {
+			w.write(rows[0])
+			w.write(rows[1])
+			w.github.refuse["repository"] = http.StatusNotFound
+			w.mustRun(120)
+			w.mustRun(150)
+			clear(w.github.refuse)
+		}},
+		"WithoutAWalk": {false, func(t *testing.T, w *coverageWorld, rows [2]proofSource) {
+			w.write(rows[0])
+			w.write(rows[1])
+			w.github.refuse["pulls"] = http.StatusForbidden
+			w.mustRun(120)
+			if got := w.intervals(); got != "0..105 pulls_unreadable" {
+				t.Fatalf("intervals = %s; want no walk", got)
+			}
+			clear(w.github.refuse)
+		}},
+		"WithAReplicaThatIsBehind": {false, func(t *testing.T, w *coverageWorld, rows [2]proofSource) {
+			w.store.sources[0], w.store.behind = append(w.store.sources[0], rows[0], rows[1]), true
+			wantRefusal(t, w.run(120), "NOT_IN_QUORUM")
+			if len(w.store.publications) != 0 {
+				t.Fatal("a publication is stored while one replica refuses the read")
+			}
+			w.store.sources[1], w.store.behind = append(w.store.sources[1], rows[0], rows[1]), false
+		}},
+		"InARunThatFails": {false, func(t *testing.T, w *coverageWorld, rows [2]proofSource) {
+			w.write(rows[0])
+			w.write(rows[1])
+			w.github.refuse["pulls"] = http.StatusBadGateway
+			if err := w.run(120); err == nil || len(w.store.publications) != 0 {
+				t.Fatalf("run = %v with %d publications; want a failure that publishes nothing", err, len(w.store.publications))
+			}
+			clear(w.github.refuse)
+		}},
+	} {
+		for survivor := range results {
+			t.Run(name+"/"+strconv.Itoa(survivor), func(t *testing.T) {
+				t.Parallel()
+				w := newCoverageWorld(t)
+				w.land(1, 10)
+				second := w.land(2, 20)
+				third := w.commit("#3", 30, map[string]string{leanFile: leanText})
+				w.enter(refPullMerge, second, third, 30)
+				w.list(3, third, 30)
+				if c.published {
+					w.write(w.source(third, second, results[0], 31))
+					w.mustRun(60)
+					w.want("0..45 complete", one+" | "+two+" | "+three+"complete")
+				}
+				c.see(t, w, [2]proofSource{w.source(third, second, results[1-survivor], 31), w.source(third, second, results[survivor], 31)})
+				w.store.compact()
+				for _, row := range w.store.sources[0] {
+					if row.SHA == third && !reflect.DeepEqual(row.proofResult, results[survivor]) {
+						t.Fatalf("control: the store keeps %+v; want result %d alone", row, survivor)
+					}
+				}
+				for run, fault := range []string{"", "facts_differ", ""} {
+					w.store.fault = fault
+					wantRefusal(t, w.run(180+60*run), "proofs_conflict")
+					if got := w.intervals(); !strings.Contains(got, " | 20+1ms..") || !strings.Contains(got, " proofs_conflict") {
+						t.Fatalf("intervals = %s after one of the two rows is gone; want the conflict from the second merge on", got)
+					}
+					if got := w.facts(); got != one+" | "+two+" | "+three+"incomplete" {
+						t.Fatalf("facts = %s; want the third merge's result unknown at the time of the conflict", got)
+					}
+				}
+				for _, row := range w.store.conflicts {
+					if row.SHA != third || *row.SourceRunAt != stampOf(minute(31)) {
+						t.Fatalf("a conflict of %s at %s is stored", row.SHA, row.SourceRunAt.time())
+					}
+				}
+				if want := 1 + strings.Count(name, "AnotherRange"); len(w.store.conflicts) != want {
+					t.Fatalf("%d conflicts stored; want %d, from the first run alone", len(w.store.conflicts), want)
+				}
+				w.write(w.source(third, second, results[survivor], 350))
+				w.mustRun(360)
+				w.want("0..345 complete", one+" | "+two+" | "+three+"complete")
+			})
+		}
+	}
+	t.Run("OrPublishesNothing", func(t *testing.T) {
+		t.Parallel()
+		w := newCoverageWorld(t)
+		before := w.tip
+		sha := w.land(1, 10)
+		w.write(w.source(sha, before, results[0], 11))
+		w.store.refuseTies = errors.New("the quorum is not satisfied")
+		if err := w.run(60); !errors.Is(err, w.store.refuseTies) || len(w.store.publications) != 0 {
+			t.Fatalf("run = %v with %d publications; want none while the conflict is not stored", err, len(w.store.publications))
+		}
+	})
+}
+
+func TestCoverageTakesOnlyConfirmedRows(t *testing.T) {
+	t.Parallel()
+	const former = "example-org/former-proofs"
+	const one, two = "#1 ref_update no_lean_or_rocq_file", "#2 ref_update complete"
+	proven := provenFile(leanFile, 1, 0)
+	for name, c := range map[string]struct {
+		published bool
+		row       func(w *coverageWorld, second, first string) proofSource
+		refused   bool
+	}{
+		"ALaterResult": {true, func(w *coverageWorld, sha, parent string) proofSource {
+			return w.source(sha, parent, provenFile(leanFile, 1, 1), 70)
+		}, true},
+		"TheSameResultLater": {true, func(w *coverageWorld, sha, parent string) proofSource { return w.source(sha, parent, proven, 70) }, true},
+		"TheSameRowElsewhere": {true, func(w *coverageWorld, sha, parent string) proofSource {
+			return under(former, w.source(sha, parent, proven, 21))
+		}, true},
+		"AnOlderRowElsewhere": {true, func(w *coverageWorld, sha, parent string) proofSource {
+			return under(former, w.source(sha, parent, noProofs(), 20))
+		}, false},
+		"TheFirstRow": {false, func(w *coverageWorld, sha, parent string) proofSource { return w.source(sha, parent, proven, 21) }, true},
+		"TheFirstOfOtherRange": {false, func(w *coverageWorld, sha, _ string) proofSource {
+			return w.source(sha, "another-first-parent", proven, 21)
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newCoverageWorld(t)
+			w.store.registry[0].FormerNames = []string{former}
+			first := w.land(1, 10)
+			second := w.commit("#2", 20, map[string]string{leanFile: leanText})
+			w.enter(refPullMerge, first, second, 20)
+			w.list(2, second, 20)
+			if c.published {
+				w.write(w.source(second, first, proven, 21))
+				w.mustRun(60)
+				w.want("0..45 complete", one+" | "+two)
+			}
+			row := c.row(w, second, first)
+			if !c.published {
+				w.land(3, 30)
+			}
+			for n := range w.store.unconfirmed {
+				w.store.unconfirmed[n] = []proofSource{row}
+			}
+			if !c.refused {
+				w.mustRun(120)
+				w.want("0..105 complete", one+" | "+two)
+				return
+			}
+			want := "0..45 proofs_replicas_differ | 45..105 complete"
+			if c.published {
+				wantRefusal(t, w.run(120), "proofs_replicas_differ")
+			} else {
+				want = "0..20 complete"
+				w.mustRun(120)
+			}
+			if got := w.intervals(); got != want || len(w.store.conflicts) != 0 {
+				t.Fatalf("intervals = %s with %d conflicts stored; want %s, and no conflict for the time after the row is confirmed", got, len(w.store.conflicts), want)
+			}
+			w.store.unconfirmed = [2][]proofSource{}
+			w.write(row)
+			w.mustRun(180)
+			if got := w.intervals(); got != "0..165 complete" {
+				t.Fatalf("intervals = %s after the row is confirmed; want them complete", got)
+			}
+		})
+	}
+	t.Run("MissingFromTheSecondRead", func(t *testing.T) {
+		t.Parallel()
+		id := uint64(coverageID)
+		row := proofSource{proofResult: proven, Repo: coverageRepo, SHA: "sha", RepositoryID: &id, FirstParent: "parent", RunAt: 21}
+		both := []proofSource{row, under(former, row)}
+		for want, rows := range map[verdict][]proofSource{{}: both, proofsReplicasDiffer: both[:1]} {
+			if _, state, v := newestSource(proofRead{both, rows}, id, "parent"); state != rowOfTheRange || v != want {
+				t.Errorf("state = %d, reason = %q; want %q for %d rows in the second read", state, v.reason, want.reason, len(rows))
+			}
+		}
+	})
+	t.Run("TwoLaterResults", func(t *testing.T) {
+		t.Parallel()
+		w := newCoverageWorld(t)
+		before := w.tip
+		sha := w.land(1, 10)
+		w.mustRun(60)
+		for n := range w.store.unconfirmed {
+			w.store.unconfirmed[n] = []proofSource{w.source(sha, before, proven, 70), w.source(sha, before, provenFile(leanFile, 1, 1), 70)}
+		}
+		wantRefusal(t, w.run(120), "proofs_conflict")
+		if len(w.store.conflicts) != 1 || *w.store.conflicts[0].SourceRunAt != stampOf(minute(70)) {
+			t.Fatalf("conflicts = %+v; want the one of minute 70", w.store.conflicts)
+		}
+	})
+	t.Run("OnAReplicaThatIsBehind", func(t *testing.T) {
+		t.Parallel()
+		w := newCoverageWorld(t)
+		first := w.land(1, 10)
+		w.mustRun(60)
+		second := w.commit("#2", 20, map[string]string{leanFile: leanText})
+		w.enter(refPullMerge, first, second, 20)
+		w.list(2, second, 20)
+		w.store.sources[0], w.store.behind = append(w.store.sources[0], w.source(second, first, proven, 21)), true
+		if err := w.run(120); err == nil || !strings.Contains(err.Error(), "NOT_IN_QUORUM") || len(w.store.publications) != 1 {
+			t.Fatalf("run = %v with %d publications; want a failure and no new one", err, len(w.store.publications))
+		}
+	})
+}
+
+func TestCoverageWaitsForTheRowOfItsOwnRepository(t *testing.T) {
+	t.Parallel()
+	const former = "example-org/former-proofs"
+	w := newCoverageWorld(t)
+	w.store.registry[0].FormerNames = []string{former}
+	w.land(1, 10)
+	id := uint64(coverageID + 1)
+	for number := 2; number <= 3; number++ {
+		at := 10 * number
+		sha := w.land(number, at)
+		w.forget(sha)
+		row := under(former, w.source(sha, w.tip, noProofs(), at+1))
+		row.RepositoryID = &id
+		w.write(row)
+	}
+	w.mustRun(60)
+	w.want("0..20 complete", "#1 ref_update no_lean_or_rocq_file")
+}
+
+func TestCoverageChecksEveryCarriedFact(t *testing.T) {
+	t.Parallel()
+	const one, two = "#1 ref_update no_lean_or_rocq_file", "#2 ref_update complete"
+	begin := func(t *testing.T) (w *coverageWorld, first, second string) {
+		w = newCoverageWorld(t)
+		first = w.land(1, 10)
+		second = w.landFiles(2, 20, map[string]string{leanFile: leanText}, provenFile(leanFile, 1, 0))
+		w.mustRun(60)
+		return w, first, second
+	}
+	unsupported := proofResult{Evidence: "complete", Files: []coverageFile{}}
+	switched := func(w *coverageWorld) {
+		w.git("", "-C", w.bare, "update-ref", "refs/heads/dev", w.tip)
+		w.github.branch = "dev"
+		w.github.otherRefs = map[string][]refEntry{"refs/heads/dev": {{id: 900, kind: refCreated, before: noCommit, after: w.tip, at: minute(50)}}}
+	}
+	carriers := map[string]struct {
+		carry     func(w *coverageWorld)
+		intervals string
+	}{
+		"AfterABranchSwitch":       {switched, "ref_changed"},
+		"OfAnUnreadableRepository": {func(w *coverageWorld) { w.github.refuse["repository"] = http.StatusNotFound }, "repository_unreadable"},
+		"OfARemovedRepository": {func(w *coverageWorld) {
+			w.store.registry = append(w.store.registry, registration{Version: 2, Project: coverageProject, Repository: "example-org/other", Start: stampOf(minute(0))})
+		}, "registration_changed"},
+	}
+	for name, c := range carriers {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("TheSameResult", func(t *testing.T) {
+				t.Parallel()
+				w, _, _ := begin(t)
+				c.carry(w)
+				w.mustRun(120)
+				if got := w.facts(); !strings.Contains(w.intervals(), c.intervals) || !strings.Contains(got, one) || !strings.Contains(got, two) || len(w.store.stored) != 2 {
+					t.Fatalf("intervals = %s, facts = %s, %d stored; want both facts carried", w.intervals(), got, len(w.store.stored))
+				}
+			})
+			t.Run("AnUnsupportedResult", func(t *testing.T) {
+				t.Parallel()
+				w, first, second := begin(t)
+				c.carry(w)
+				w.write(w.source(second, first, unsupported, 70))
+				wantRefusal(t, w.run(120), "proofs_unsupported")
+			})
+			t.Run("AnotherResultWithoutALaterRun", func(t *testing.T) {
+				t.Parallel()
+				w, first, second := begin(t)
+				c.carry(w)
+				w.write(w.source(second, first, provenFile(leanFile, 1, 1), 21))
+				wantRefusal(t, w.run(120), "proofs_conflict")
+			})
+			t.Run("ReplicasThatDiffer", func(t *testing.T) {
+				t.Parallel()
+				w, first, second := begin(t)
+				c.carry(w)
+				w.store.sources[0] = append(w.store.sources[0], w.source(second, first, provenFile(leanFile, 1, 1), 70))
+				wantRefusal(t, w.run(120), "proofs_replicas_differ")
+			})
+			t.Run("ALaterResult", func(t *testing.T) {
+				t.Parallel()
+				for name, after := range map[string]uint32{"Identical": 0, "Changed": 1} {
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						w, first, second := begin(t)
+						c.carry(w)
+						w.write(w.source(second, first, provenFile(leanFile, 1, after), 70))
+						w.mustRun(120)
+						for _, f := range w.store.stored {
+							if f.SHA == second && slices.ContainsFunc(w.newest().Facts, func(named namedFact) bool { return named.FactID == f.FactID }) &&
+								(*f.SourceRunAt != stampOf(minute(70)) || *f.Files[0].After != after) {
+								t.Fatalf("the fact of %s names minute %s with %d after it; want the result of minute 70", f.Ref, minutesOf(*f.SourceRunAt), *f.Files[0].After)
+							}
+						}
+					})
+				}
+			})
+		})
+	}
+	t.Run("OfARemovedRepositoryWithAFormerName", func(t *testing.T) {
+		t.Parallel()
+		const former = "example-org/former-proofs"
+		w, first, _ := begin(t)
+		w.store.registry[0].FormerNames = []string{former}
+		w.forget(first)
+		w.write(under(former, w.source(first, w.github.activity[0].after, noProofs(), 11)))
+		w.mustRun(120)
+		w.store.registry = append(w.store.registry, registration{Version: 2, Project: coverageProject, Repository: "example-org/other", Start: stampOf(minute(0))})
+		w.mustRun(180)
+		w.want("0..105 registration_changed", one+" | "+two)
+	})
+	t.Run("OfARefTheBranchLeft", func(t *testing.T) {
+		t.Parallel()
+		w, first, second := begin(t)
+		switched(w)
+		w.mustRun(120)
+		w.forget(first)
+		w.write(w.source(first, w.github.activity[0].after, unsupported, 130))
+		for _, at := range []int{180, 240} {
+			wantRefusal(t, w.run(at), "proofs_unsupported")
+		}
+		w.write(w.source(first, w.github.activity[0].after, noProofs(), 250))
+		w.write(w.source(second, first, provenFile(leanFile, 1, 0), 250))
+		w.mustRun(300)
+	})
+	t.Run("OfAnEarlierRepository", func(t *testing.T) {
+		t.Parallel()
+		w, first, second := begin(t)
+		w.github.id, w.id = coverageID+1, coverageID+1
+		for n := range w.github.pulls {
+			w.github.pulls[n].baseID = w.id
+		}
+		w.mustRun(120)
+		if got := w.facts(); strings.Count(got, one) != 1 || strings.Count(got, two) != 1 {
+			t.Fatalf("facts = %s; want the earlier repository's own, with its rows still there", got)
+		}
+		w.store.sources = [2][]proofSource{}
+		w.write(w.source(first, w.github.activity[0].after, noProofs(), 130))
+		w.write(w.source(second, first, provenFile(leanFile, 1, 0), 130))
+		wantRefusal(t, w.run(180), "proofs_conflict")
+		for _, f := range w.newest().Facts {
+			n := slices.IndexFunc(w.store.stored, func(s storedFact) bool { return s.FactID == f.FactID })
+			if got := w.store.stored[n].RepositoryID; got != coverageID+1 {
+				t.Fatalf("the publication carries a fact of repository %d, whose rows are gone", got)
+			}
+		}
+		w.mustRun(240)
 	})
 }
 
@@ -1060,6 +1812,78 @@ func TestCoverageOpensOnlyWithEveryReplica(t *testing.T) {
 			t.Fatal("the pass opened with no replica")
 		}
 	})
+}
+
+func TestCoverageCommitsOnlyToTheReplicaSetItOpenedWith(t *testing.T) {
+	t.Parallel()
+	opened := []string{"replica-0", "replica-1"}
+	for _, c := range []struct {
+		name       string
+		after      string
+		registered []string
+		want       string
+		sent       []string
+	}{
+		{"Unchanged", "claim", opened, "", []string{"claim", "commit"}},
+		{"OneMoreBeforeTheCommit", "claim", append(slices.Clone(opened), "replica-2"), "no address reaches [replica-2]", []string{"claim"}},
+		{"OneLessBeforeTheCommit", "claim", opened[:1], "Keeper registers no [replica-1]", []string{"claim"}},
+		{"OneMoreAfterTheCommit", "commit", append(slices.Clone(opened), "replica-2"), "no address reaches [replica-2]", []string{"claim", "commit"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var sent []string
+			rows := map[string]string{}
+			store := newCoverageStore(nil)
+			store.quorum, store.settleFor = len(opened), 0
+			for _, name := range opened {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+					}
+					switch statement := string(body); {
+					case statement == replicaNames("git_merge_publications"):
+						registered := opened
+						if rows[c.after] != "" {
+							registered = c.registered
+						}
+						if err := json.NewEncoder(w).Encode(map[string]any{"replica_name": name, "registered": registered}); err != nil {
+							t.Error(err)
+						}
+					case strings.HasPrefix(statement, "INSERT INTO "+publicationRows+" "):
+						_, text, _ := strings.Cut(statement, " FORMAT JSONEachRow\n")
+						var row publicationRow
+						if err := json.Unmarshal([]byte(text), &row); err != nil {
+							t.Error(err)
+						}
+						rows[row.Phase], sent = text, append(sent, row.Phase)
+					default:
+						for phase, text := range rows {
+							if strings.Contains(statement, "phase = "+quote(phase)) {
+								_, _ = io.WriteString(w, text)
+							}
+						}
+					}
+				}))
+				t.Cleanup(server.Close)
+				store.replicas = append(store.replicas, replicaClient{address: server.URL, client: telemetry.NewClient(server.URL, telemetry.Login{User: "job"})})
+			}
+			err := store.publish(t.Context(), publicationRow{Project: coverageProject, Repo: coverageRepo, Seq: 1, Version: "first", Facts: []namedFact{}, Segments: []coverageInterval{}}, nil, nil)
+			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+				t.Errorf("publish = %v, want a refusal that says %q", err, c.want)
+			}
+			var unconfirmed *unconfirmedInsert
+			if errors.As(err, &unconfirmed) != (c.after == "commit") {
+				t.Errorf("publish = %v; want an unconfirmed insert only when the commit was sent", err)
+			}
+			if !slices.Equal(sent, c.sent) {
+				t.Errorf("sent %q, want %q", sent, c.sent)
+			}
+		})
+	}
 }
 
 func TestCoverageReadsTheBasesReceiptsOnEveryReplica(t *testing.T) {

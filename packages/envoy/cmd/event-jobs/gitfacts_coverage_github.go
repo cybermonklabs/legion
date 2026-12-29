@@ -184,7 +184,7 @@ func passesAgree(first, second []listedPull, settled time.Time) bool {
 
 func (g githubClient) allPulls(ctx context.Context, repository string, settled time.Time) ([]listedPull, verdict, error) {
 	var before []listedPull
-	for range maxPullPasses {
+	for pass := range maxPullPasses {
 		pulls, pageCount, whole, err := g.pullPass(ctx, repository)
 		if _, refused := g.refusedAnswer(err); refused {
 			return nil, pullsUnreadable, nil
@@ -195,7 +195,7 @@ func (g githubClient) allPulls(ctx context.Context, repository string, settled t
 		if err != nil {
 			return nil, verdict{}, err
 		}
-		if whole && (pageCount == 1 || before != nil && passesAgree(before, pulls, settled)) {
+		if whole && (pass == 0 && pageCount == 1 || before != nil && passesAgree(before, pulls, settled)) {
 			return pulls, verdict{}, nil
 		}
 		before = nil

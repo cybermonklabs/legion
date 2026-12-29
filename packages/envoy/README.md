@@ -442,10 +442,10 @@ Unlike the job's other facts, coverage reads GitHub on every run:
 - **Branch:** the first-parent commits of the default branch, from a git fetch.
 
 - **Pull requests:** every one, in creation order.
-  When there is more than one page, two whole passes must agree on the merges before the settled limit.
+  When the first pass has more than one page, two whole passes in a row must agree on the merges before the settled limit, also when a later pass has one page.
 
 - **Ref log:** the branch's updates (`GET /repos/{owner}/{name}/activity`).
-  Each one must start at the commit where the one before it ended.
+  Each one must start at the commit where the one before it ended; if not, all the time since that one ended is a gap.
   The job accepts an update only if its type is in the `verified` list of `mergeCoverage`.
   That list is empty, because no update type has been verified on a scratch repository, so today the job publishes no complete interval.
 
@@ -454,27 +454,59 @@ Unlike the job's other facts, coverage reads GitHub on every run:
 The job never merges facts of two publications to fill a hole.
 It starts from the newest publication, checks each of its complete intervals against this run's reads, and extends the last one.
 A merge that appeared, moved or disappeared in a complete interval invalidates the whole interval, and a later run proves it again.
+A complete interval that loses a fact is invalidated in the same publication, also when a pull request of another branch claims the commit.
 An interval that is not complete is read again on every run, back to the commit where it starts, at one request for each 100 ref-log entries.
+After a later `start_at`, the first interval starts after the last commit that was merged before the new start.
 
 The job continues the newest publication only when that one is sound: it has its own claim, it names the publication with the number before it, and each publication that wrote one of its facts has a claim too.
-Otherwise it publishes one `invalidated` interval, `publication_unusable`, with no fact and an empty `base_version`, and the next run proves everything again.
+Otherwise it starts again in the same run: it carries no fact, leaves `base_version` empty, reads everything, and stores the facts that it finds as new ones.
+Each interval that this run proves is then `invalidated`, `publication_unusable`, so that no one takes it for a verified empty result, and the next run makes it `complete`.
+An interval with a fault or a gap of its own keeps its own reason.
 
 A fact names the commits of a pull request's change, from the commit before the first one to the last one.
 The job takes that range only from a ref-log update of that pull request, a queue entry whose every commit is one pull request's, or a pushed merge commit of the pull request's head.
 Any other merge is a fact with an unknown range, and its time is not complete.
 
 The proof result of each fact comes from `events.git_merge_proofs`; coverage reads no proof file itself.
-The job reads the table on every replica and copies the newest row whose `first_parent` is the fact's.
-It refuses a table without the v5 `files`, before any GitHub request.
+The job reads the table on every replica at its own address, under the repository's name and each of its `former_names`, in two ways:
+
+- **The result:** with `FINAL` and `select_sequential_consistency = 1`.
+  It is the newest row whose `repository_id` is the one GitHub gives and whose `first_parent` is the fact's; a row of another repository or another range does not count.
+  ClickHouse refuses this read on a replica that lacks a row which a quorum confirmed; the job then publishes nothing and exits non-zero.
+
+- **The check:** every newest row, without `FINAL` and with rows that no quorum has confirmed.
+  `FINAL` gives one of two rows with the same `run_at` and does not say so.
+  The check must have the same result, the same `run_at` and the same repository names as the first read.
+
+The results of all replicas must then agree.
+The job refuses a table without the v5 `files`, before any GitHub request.
+
+ClickHouse keeps one row for each repository name and commit when it merges parts, so one of two results with the same `run_at` disappears later, and then neither read shows the conflict.
+For this reason, the job stores each conflict that it reads, also when a replica refuses the first read, before it does anything else with the rows, as a row of `events.git_merge_fact_versions` with the kind `conflict` that no publication names.
+If that row is not on every replica, the job publishes nothing.
+From then on, only a result with a later `run_at` than the conflict's counts, also after a new start.
+
+**Requirements on the writer of `events.git_merge_proofs`:**
+
+- It must never write two different results for one commit with one `run_at`.
+  If ClickHouse merges the two rows before the job reads them, nothing shows that there was a conflict, and the job publishes the result that is left.
+
+- It must write every row with a quorum of all replicas.
+  When ClickHouse merges a row without a quorum with older rows, the first read gives none of those rows until the next write with a quorum, and the job publishes no result for them until then.
+
+The job makes this check again before it names a published fact, also for a branch that is no longer the default one, for a repository that GitHub or the registry no longer gives, and after a new start.
+A fact with a fault stays named, in an interval that is not `complete`, so that the next run checks it again; after two results at one `run_at`, a fact with an unknown result replaces it.
+Only a fact of an earlier repository ID is left out, because the new repository's rows can replace its row.
 
 | What the replicas hold for a merge | What the job publishes |
 | --- | --- |
 | The same v5 result | The result, with the row's `run_at` |
-| The same result again, with a later `run_at` | A new fact with the later `run_at`; its intervals stay `complete` |
+| The same result again, with a later `run_at` on every replica | A new fact with the later `run_at`; its intervals stay `complete` |
 | Another result, with a later `run_at` | A new fact; its intervals are `invalidated`, `proof_changed`, for one run |
-| Another result without a later `run_at` than the latest one published for that commit, or two results at one `run_at` | `unknown`, `proofs_conflict` |
-| Different results, for a merge already published | `unknown`, `proofs_replicas_differ` |
-| No row on every replica yet, for a merge not yet published | Nothing for it: the last interval ends before that merge |
+| No row as new as the latest one published for that commit, or another result at its `run_at` | `unknown`, `proofs_conflict` |
+| Two results at the newest `run_at`, under one name or two, now or in an earlier run | A fact with an unknown result and that `run_at`; `unknown`, `proofs_conflict` |
+| Different rows on two replicas or in the two reads, for a merge already published | `unknown`, `proofs_replicas_differ` |
+| The same difference, or no row on every replica yet, for a merge not yet published | Nothing for it: the last interval ends before that merge |
 | No row, and a later commit has one | An unknown result with a null `source_run_at` |
 | A result that is not v5 | `unknown`, `proofs_unsupported` |
 
@@ -483,6 +515,7 @@ A row for the last commit of a rebase of several commits covers only that commit
 The job writes in this order: the new facts, a claim of the next publication number, then the publication.
 Each insert needs every replica, and the job reads it back from each replica at its own address before it goes on.
 It stops, and publishes nothing, when a replica cannot be read or holds a publication that the other replicas do not confirm.
+It also compares the replicas that Keeper registers with the ones it reads, before it sends the publication and again after it; a difference before stops the publication, and one after makes the run fail.
 An insert that the store reports as stored can be another attempt's, so only the read back decides.
 A claim that no publication followed does not block the next run, but the repository's coverage is not served until then.
 

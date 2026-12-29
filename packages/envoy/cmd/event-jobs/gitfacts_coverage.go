@@ -225,8 +225,8 @@ type coverageRun struct {
 	log []refEntry
 
 	published []storedFact
-	sources   []map[string][]proofSource
-	latest    map[string][]publishedResult
+	sources   []map[string]proofRead
+	latest    map[commitID][]publishedResult
 	sourcedTo int
 	judged    map[string]verdict
 	faults    []error
@@ -243,13 +243,23 @@ func (j *gitFactsJob) coverStream(ctx context.Context, stream coverageStream, re
 	}
 	var listed []registration
 	for _, row := range registry {
-		if row.Version == r.active && row.Project == stream.Project && row.Repository == stream.Repo {
-			listed = append(listed, row)
+		if row.Project != stream.Project || row.Repository != stream.Repo {
+			continue
 		}
+		if len(listed) > 0 && listed[0].Version < row.Version {
+			listed = nil
+		}
+		listed = append(listed, row)
 	}
 	r.names = []string{stream.Repo}
+	for _, row := range listed {
+		r.names = append(r.names, row.FormerNames...)
+	}
+	if len(listed) > 0 && listed[0].Version != r.active {
+		listed = nil
+	}
 	if len(listed) > 0 {
-		r.names, r.start = append(r.names, listed[0].FormerNames...), listed[0].Start
+		r.start = listed[0].Start
 		if base == nil {
 			if r.base, err = r.renamedBase(ctx); err != nil {
 				return fmt.Errorf("read the newest publication of a former name: %w", err)
@@ -261,9 +271,8 @@ func (j *gitFactsJob) coverStream(ctx context.Context, stream coverageStream, re
 		r.at = stampOf(runStamp(r.at.time(), int64(r.base.RunAt)))
 	}
 	r.settled = r.at - millis(settleLag.Milliseconds())
-	usable := r.base != nil && r.base.usable()
 	var held []heldInterval
-	if usable {
+	if r.base != nil && r.base.usable() {
 		for _, interval := range r.base.Segments {
 			held = append(held, heldInterval{coverageInterval: interval})
 		}
@@ -274,7 +283,7 @@ func (j *gitFactsJob) coverStream(ctx context.Context, stream coverageStream, re
 			return nil
 		}
 		markComplete(held, registrationChanged)
-		return r.publish(ctx, held, nil, r.baseFacts())
+		return r.publishCarried(ctx, held)
 	case len(listed) > 1:
 		return r.publishUnknown(ctx, held, registrationAmbiguous)
 	}
@@ -291,16 +300,13 @@ func (j *gitFactsJob) coverStream(ctx context.Context, stream coverageStream, re
 		return r.publishUnknown(ctx, held, nameNotCurrent)
 	}
 	r.id, r.ref = identity.id, identity.ref
-	if base == nil && r.base != nil && !slices.ContainsFunc(held, func(i heldInterval) bool { return i.RepositoryID != nil && *i.RepositoryID == r.id }) {
-		r.base, held, usable = nil, nil, false
+	if base == nil && r.base != nil && !slices.ContainsFunc(r.base.Segments, func(i coverageInterval) bool { return i.RepositoryID != nil && *i.RepositoryID == r.id }) {
+		r.base, held = nil, nil
 	}
-	if r.base != nil && !usable {
+	startsAgain := r.base != nil && !r.base.usable()
+	if startsAgain {
 		slog.Warn("merge coverage: the newest publication cannot be continued", "project", stream.Project, "repository", stream.Repo,
 			"number", r.base.Seq, "fault", r.base.fault)
-		if r.start >= r.settled {
-			return nil
-		}
-		return r.publish(ctx, []heldInterval{{coverageInterval: r.interval(publicationUnusable, "", "", r.start, r.settled)}}, nil, nil)
 	}
 	held = slices.DeleteFunc(held, func(i heldInterval) bool { return i.RepositoryID == nil })
 	var mine, others []heldInterval
@@ -332,14 +338,31 @@ func (j *gitFactsJob) coverStream(ctx context.Context, stream coverageStream, re
 	if err != nil {
 		return err
 	}
+	if startsAgain {
+		markComplete(mine, publicationUnusable)
+	}
+	var elsewhere []storedFact
 	for _, fact := range r.baseFacts() {
 		if (fact.RepositoryID != r.id || fact.Ref != r.ref) && slices.ContainsFunc(others, func(i heldInterval) bool {
 			return *i.RepositoryID == fact.RepositoryID && i.Ref == fact.Ref
 		}) {
-			kept = append(kept, fact)
+			elsewhere = append(elsewhere, fact)
 		}
 	}
-	return errors.Join(append(r.faults, r.publish(ctx, slices.Concat(others, mine), fresh, kept))...)
+	freshElsewhere, keptElsewhere := r.recheck(elsewhere)
+	return r.publishFacts(ctx, slices.Concat(others, mine), slices.Concat(fresh, freshElsewhere), slices.Concat(kept, keptElsewhere))
+}
+
+func (r *coverageRun) publishFacts(ctx context.Context, held []heldInterval, fresh []coverageFactRow, kept []storedFact) error {
+	return errors.Join(append(r.faults, r.publish(ctx, held, fresh, kept))...)
+}
+
+func (r *coverageRun) publishCarried(ctx context.Context, held []heldInterval) error {
+	if err := r.readProofs(ctx); err != nil {
+		return err
+	}
+	fresh, kept := r.recheck(r.baseFacts())
+	return r.publishFacts(ctx, held, fresh, kept)
 }
 
 func (r *coverageRun) baseFacts() []storedFact {
@@ -422,7 +445,7 @@ func (r *coverageRun) publishUnknown(ctx context.Context, held []heldInterval, v
 	for n := range held {
 		held[n].mark(v)
 	}
-	return r.publish(ctx, r.withTail(held, v), nil, r.baseFacts())
+	return r.publishCarried(ctx, r.withTail(held, v))
 }
 
 func (r *coverageRun) withTail(held []heldInterval, v verdict) []heldInterval {
@@ -545,11 +568,11 @@ func (r *coverageRun) readTouched(ctx context.Context, intervals []heldInterval)
 		lowest = -1
 	}
 	for _, i := range intervals {
-		if at, ok := r.index[i.Anchor]; ok {
-			lowest = min(lowest, at)
-		} else if i.Anchor == "" {
-			lowest = -1
+		at, onChain := r.index[i.Anchor]
+		if !onChain {
+			at = -1
 		}
+		lowest = min(lowest, at)
 	}
 	revisions := r.tip
 	if lowest >= 0 {
@@ -573,13 +596,7 @@ func (r *coverageRun) reconcile(ctx context.Context, mine []heldInterval) ([]hel
 	if err := r.readProofs(ctx); err != nil {
 		return mine, nil, nil, err
 	}
-	for n := range mine {
-		anchor, anchored := r.index[mine[n].Anchor]
-		tip, kept := r.index[mine[n].Tip]
-		if mine[n].State == complete && (!anchored || !kept || tip < anchor) {
-			mine[n].mark(historyRewritten)
-		}
-	}
+	r.markRewritten(mine)
 	changes := r.proofChanges()
 	pulls, unread, err := r.j.github.allPulls(ctx, r.stream.Repo, r.settled.time())
 	if err != nil {
@@ -627,5 +644,11 @@ func (r *coverageRun) reconcile(ctx context.Context, mine []heldInterval) ([]hel
 	}
 	next = append(next, mine[at:]...)
 	fresh, kept := r.facts(next, walked)
+	r.published = slices.Clone(kept)
+	for _, row := range fresh {
+		r.published = append(r.published, storedFact{coverageFactRow: row})
+	}
+	r.markRewritten(next)
+	r.invalidate(next, slices.Concat(r.pullChanges(), r.unattributed(next)))
 	return next, fresh, kept, nil
 }

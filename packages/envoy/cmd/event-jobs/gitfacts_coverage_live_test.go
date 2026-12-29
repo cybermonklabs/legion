@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -120,13 +121,14 @@ func (l *liveCoverage) impatientStore() *replicatedCoverageStore {
 	return s
 }
 
-func (l *liveCoverage) insertProof(server int, row proofSource) {
+func (l *liveCoverage) insertProof(server, quorum int, row proofSource) {
 	l.t.Helper()
 	text, err := json.Marshal(row)
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	l.exec(server, "INSERT INTO events.git_merge_proofs SETTINGS deduplicate_insert = 'disable', async_insert = 0 FORMAT JSONEachRow\n"+string(text))
+	l.exec(server, "INSERT INTO events.git_merge_proofs SETTINGS deduplicate_insert = 'disable', async_insert = 0, insert_quorum_parallel = 0, insert_quorum = "+
+		strconv.Itoa(quorum)+" FORMAT JSONEachRow\n"+string(text))
 }
 
 func (l *liveCoverage) world(t *testing.T, repository string) *coverageWorld {
@@ -137,10 +139,7 @@ func (l *liveCoverage) world(t *testing.T, repository string) *coverageWorld {
 	w.github.id = w.id
 	store := l.store()
 	w.job.coverage.store = store
-	w.onWrite = func(row proofSource) {
-		l.insertProof(0, row)
-		l.sync("git_merge_proofs")
-	}
+	w.onWrite = func(row proofSource) { l.insertProof(0, 2, row) }
 	w.onRead = func() {
 		stream := quote(repository)
 		var err error
@@ -302,8 +301,26 @@ func TestMergeCoverageCommitsLive(t *testing.T) {
 }
 
 func TestMergeCoverageStatesLive(t *testing.T) {
-	const repository, two = "example-org/coverage-states", "#2 ref_update complete"
-	l := startLiveCoverage(t, repository)
+	const repository, grown, two = "example-org/coverage-states", "example-org/coverage-grown", "#2 ref_update complete"
+	l := startLiveCoverage(t, repository, grown)
+
+	t.Run("AReplicaRegisteredDuringTheRunStopsTheCommit", func(t *testing.T) {
+		w := l.world(t, grown)
+		w.land(1, 10)
+		w.mustRun(60)
+		next, server := l.rival(w), l.live.Servers()[1]
+		ofTable := " WHERE database = 'events' AND table = 'git_merge_publications'"
+		path := l.live.QueryOn(t, server, telemetrytest.Admin, "SELECT zookeeper_path FROM system.replicas"+ofTable)
+		key := l.live.QueryOn(t, server, telemetrytest.Admin, "SELECT sorting_key FROM system.tables"+ofTable)
+		l.exec(1, "CREATE TABLE default.third_publications AS events.git_merge_publications ENGINE = ReplicatedMergeTree("+quote(path)+", 'replica-3') ORDER BY ("+key+")")
+		wantRefusal(t, l.store().publish(t.Context(), next, nil, w.store.stored), "no address reaches [replica-3]")
+		if newest := w.newest(); newest.Seq != 1 {
+			t.Fatalf("publication %d is committed while a replica that nothing reads is registered", newest.Seq)
+		}
+		l.exec(1, "DROP TABLE default.third_publications SYNC")
+		w.mustRun(120)
+		w.want("0..105 complete", "#1 ref_update no_lean_or_rocq_file")
+	})
 
 	t.Run("EveryStateIsServedByBothReplicas", func(t *testing.T) {
 		w := l.world(t, repository)
@@ -446,7 +463,10 @@ func TestMergeCoverageBasesLive(t *testing.T) {
 			t.Fatalf("the source's claim is found = %t, %v, after it is gone", claimed, err)
 		}
 		w.mustRun(240)
-		w.want("0..225 publication_unusable", "")
+		w.want("0..225 publication_unusable", two)
+		if newest := w.newest(); newest.BaseVersion != "" || slices.Contains(newest.Facts, base.Facts[0]) {
+			t.Fatalf("the publication follows %q and names %v; want a new start with a fact of its own", newest.BaseVersion, newest.Facts)
+		}
 		w.mustRun(300)
 		w.want("0..285 complete", two)
 		l.wantServed(t, w.repo, "5 1 ")
@@ -468,7 +488,7 @@ func TestMergeCoverageBasesLive(t *testing.T) {
 			t.Fatalf("receipts = %v, %v; want the claims and commits of numbers 1 and 2, which do not follow each other", receipts, err)
 		}
 		w.mustRun(120)
-		w.want("0..105 publication_unusable", "")
+		w.want("0..105 publication_unusable", two)
 		w.mustRun(180)
 		w.want("0..165 complete", two)
 		l.wantServed(t, w.repo, "4 1 ")
@@ -495,12 +515,146 @@ func TestMergeCoverageBasesLive(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		w.mustRun(300)
-		w.want("0..285 publication_unusable", "")
+		wantRefusal(t, w.run(300), "proofs_conflict")
+		w.want("0..10+1ms publication_unusable | 10+1ms..285 proofs_conflict", one+" | #2 ref_update incomplete?")
 		wantRefusal(t, w.run(360), "proofs_conflict")
-		if got := w.intervals(); !strings.Contains(got, "proofs_conflict") {
-			t.Fatalf("intervals = %s after a new start; want the conflict with the result published before it", got)
+		w.want("0..10+1ms complete | 10+1ms..345 proofs_conflict", one+" | #2 ref_update incomplete?")
+	})
+}
+
+func (l *liveCoverage) compactProofs(t *testing.T, repository, sha string, confirmed, survivor int) {
+	t.Helper()
+	read := func(want func(final, sequential string) string) {
+		t.Helper()
+		for _, final := range []string{"FINAL", ""} {
+			for _, sequential := range []string{"1", "0"} {
+				for n, replica := range l.store().replicas {
+					got, err := replica.client.Query(t.Context(), "SELECT arraySort(groupArray(files.after_count[1])) FROM events.git_merge_proofs "+final+
+						" WHERE repo = "+quote(repository)+" AND sha = "+quote(sha)+" SETTINGS select_sequential_consistency = "+sequential+" FORMAT TabSeparatedRaw")
+					if err != nil || strings.TrimSpace(got) != want(final, sequential) {
+						t.Fatalf("control: the read %q with sequential consistency %s on replica %d gives %q, %v; want %s", final, sequential, n+1, got, err, want(final, sequential))
+					}
+				}
+			}
 		}
+	}
+	first, last := "["+strconv.Itoa(confirmed)+"]", "["+strconv.Itoa(survivor)+"]"
+	unmerged, err := l.store().replicas[0].client.Query(t.Context(), "SELECT arraySort(groupArray(files.after_count[1])) FROM events.git_merge_proofs WHERE repo = "+
+		quote(repository)+" AND sha = "+quote(sha)+" FORMAT TabSeparatedRaw")
+	if err != nil || !strings.Contains(unmerged, "0") || !strings.Contains(unmerged, "1") {
+		t.Fatalf("control: the rows before the merge give %q, %v; want both results", unmerged, err)
+	}
+	read(func(final, sequential string) string {
+		switch {
+		case sequential == "1" && confirmed != survivor:
+			return first
+		case final == "FINAL":
+			return last
+		}
+		return strings.TrimSpace(unmerged)
+	})
+	for server := range l.admin {
+		l.exec(server, "SYSTEM START MERGES events.git_merge_proofs")
+	}
+	for server := range l.admin {
+		l.exec(server, "OPTIMIZE TABLE events.git_merge_proofs FINAL")
+	}
+	l.sync("git_merge_proofs")
+	read(func(_, sequential string) string {
+		if sequential == "1" && confirmed != survivor {
+			return "[]"
+		}
+		return last
+	})
+}
+
+func TestMergeCoverageSourcesLive(t *testing.T) {
+	repository := func(name string) string { return "example-org/sources-" + name }
+	l := startLiveCoverage(t, repository("tie"), repository("hidden"), repository("behind"))
+	const one, two, tied = "#1 ref_update no_lean_or_rocq_file", "#2 ref_update complete", "#2 ref_update incomplete"
+	t.Run("AConflictThatAMergeRemoved", func(t *testing.T) {
+		w := l.world(t, repository("tie"))
+		for server := range l.admin {
+			l.exec(server, "SYSTEM STOP MERGES events.git_merge_proofs")
+		}
+		first := w.land(1, 10)
+		second := w.landFiles(2, 20, map[string]string{leanFile: leanText}, provenFile(leanFile, 1, 1))
+		w.write(w.source(second, first, provenFile(leanFile, 1, 0), 21))
+		w.github.refuse["repository"] = 404
+		w.mustRun(60)
+		w.want("0..45 repository_unreadable", "")
+		clear(w.github.refuse)
+		l.compactProofs(t, w.repo, second, 0, 0)
+		wantRefusal(t, w.run(120), "proofs_conflict")
+		w.want("0..10+1ms complete | 10+1ms..105 proofs_conflict", one+" | "+tied)
+		wrong := l.rival(w)
+		wrong.BaseVersion = uuid.NewString()
+		for _, row := range []publicationRow{claimOf(wrong), wrong} {
+			if err := l.store().send(t.Context(), row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wantRefusal(t, w.run(180), "proofs_conflict")
+		w.want("0..10+1ms publication_unusable | 10+1ms..165 proofs_conflict", one+" | "+tied)
+		w.write(w.source(second, first, provenFile(leanFile, 1, 0), 190))
+		w.mustRun(240)
+		w.want("0..225 complete", one+" | "+two)
+		l.wantServed(t, w.repo, "5 1 ")
+	})
+	t.Run("AConflictWithARowWithoutAQuorum", func(t *testing.T) {
+		w := l.world(t, repository("hidden"))
+		for server := range l.admin {
+			l.exec(server, "SYSTEM STOP MERGES events.git_merge_proofs")
+		}
+		first := w.land(1, 10)
+		second := w.landFiles(2, 20, map[string]string{leanFile: leanText}, provenFile(leanFile, 1, 1))
+		l.insertProof(0, 0, w.source(second, first, provenFile(leanFile, 1, 0), 21))
+		l.exec(1, "SYSTEM SYNC REPLICA events.git_merge_proofs LIGHTWEIGHT")
+		w.github.refuse["repository"] = 404
+		w.mustRun(60)
+		clear(w.github.refuse)
+		l.compactProofs(t, w.repo, second, 1, 0)
+		wantRefusal(t, w.run(120), "proofs_replicas_differ")
+		w.want("0..10 complete", "")
+		w.land(3, 130)
+		wantRefusal(t, w.run(180), "proofs_conflict")
+		w.want("0..10+1ms complete | 10+1ms..130 proofs_conflict | 130..165 complete", one+" | "+tied+" | #3 ref_update no_lean_or_rocq_file")
+	})
+	t.Run("AReplicaThatIsBehind", func(t *testing.T) {
+		w, first, second := l.begin(t, repository("behind"))
+		path := l.live.QueryOn(t, l.live.Servers()[0], telemetrytest.Admin, "SELECT zookeeper_path FROM system.replicas WHERE database = 'events' AND table = 'git_merge_proofs'")
+		t.Cleanup(func() {
+			if err := l.admin[0].Exec(context.WithoutCancel(t.Context()), "DROP TABLE IF EXISTS default.third_proofs SYNC"); err != nil {
+				t.Error(err)
+			}
+		})
+		l.exec(0, "CREATE TABLE default.third_proofs AS events.git_merge_proofs ENGINE = ReplicatedReplacingMergeTree("+quote(path)+", 'replica-3', run_at) ORDER BY (repo, sha)")
+		for server := range l.admin {
+			l.exec(server, "SYSTEM STOP MERGES events.git_merge_proofs")
+		}
+		l.exec(1, "SYSTEM STOP FETCHES events.git_merge_proofs")
+		l.insertProof(0, 2, w.source(second, first, provenFile(leanFile, 1, 1), 21))
+		l.insertProof(0, 2, w.source(second, first, provenFile(leanFile, 1, 0), 21))
+		wantRefusal(t, w.run(120), "REPLICA_IS_NOT_IN_QUORUM")
+		if newest := w.newest(); newest.Seq != 1 {
+			t.Fatalf("publication %d is committed from a replica that is behind", newest.Seq)
+		}
+		l.exec(1, "SYSTEM START FETCHES events.git_merge_proofs")
+		l.exec(1, "SYSTEM SYNC REPLICA events.git_merge_proofs LIGHTWEIGHT")
+		l.compactProofs(t, w.repo, second, 0, 0)
+		wantRefusal(t, w.run(180), "proofs_conflict")
+		w.write(w.source(second, first, provenFile(leanFile, 1, 0), 190))
+		w.mustRun(240)
+		w.want("0..225 complete", one+" | "+two)
+	})
+	t.Run("AConflictThatOneReplicaLacks", func(t *testing.T) {
+		at, store := stampOf(minute(1)), l.impatientStore()
+		store.quorum = 1
+		l.exec(1, "SYSTEM STOP FETCHES events.git_merge_fact_versions")
+		wantRefusal(t, store.remember(t.Context(), []coverageFactRow{{Project: coverageProject, RepositoryID: 1, SHA: "lacking", FactID: uuid.NewString(), Version: uuid.NewString(),
+			Kind: kindConflict, Boundary: boundarySource, FirstParent: "parent", ProofRule: proofRule, SourceRunAt: &at, Evidence: resultIncomplete, Files: []coverageFile{}}}),
+			"of the 1 new facts")
+		l.exec(1, "SYSTEM START FETCHES events.git_merge_fact_versions")
 	})
 }
 
@@ -512,30 +666,26 @@ func TestMergeCoverageProofsLive(t *testing.T) {
 	onOne := func(t *testing.T, row proofSource) {
 		t.Helper()
 		l.exec(1, "SYSTEM STOP FETCHES events.git_merge_proofs")
-		l.insertProof(0, row)
+		l.insertProof(0, 0, row)
 	}
 	onBoth := func(t *testing.T) {
 		t.Helper()
 		l.exec(1, "SYSTEM START FETCHES events.git_merge_proofs")
 		l.sync("git_merge_proofs")
 	}
-	t.Run("AResultOnOneReplicaAfterPublication", func(t *testing.T) {
+	t.Run("AResultWithoutAQuorumAfterPublication", func(t *testing.T) {
 		w, first, second := l.begin(t, repository("lag"))
 		onOne(t, w.source(second, first, provenFile(leanFile, 1, 1), 70))
 		wantRefusal(t, w.run(120), "proofs_replicas_differ")
 		w.want("0..45 proofs_replicas_differ | 45..105 complete", one+" | "+two)
-		l.wantServed(t, w.repo, "2 1 ")
 		onBoth(t)
-		w.mustRun(180)
-		w.want("0..165 complete", one+" | "+two)
-		l.wantServed(t, w.repo, "3 1 ")
+		wantRefusal(t, w.run(180), "proofs_replicas_differ")
 		w.write(w.source(second, first, provenFile(leanFile, 1, 1), 190))
-		w.write(w.source(first, w.github.activity[0].after, unreadFile(leanFile, "lean_build_failed"), 190))
 		w.mustRun(240)
-		w.want("0..165 proof_changed | 165..225 complete", "#1 ref_update incomplete | "+two)
+		w.want("0..225 complete", one+" | "+two)
 		l.wantServed(t, w.repo, "4 1 ")
 	})
-	t.Run("AResultOnOneReplicaBeforePublication", func(t *testing.T) {
+	t.Run("AResultWithoutAQuorumBeforePublication", func(t *testing.T) {
 		w, _, second := l.begin(t, repository("new"))
 		third := w.commit("#3", 50, map[string]string{leanFile: leanText + "-- more\n"})
 		w.enter(refPullMerge, second, third, 50)
@@ -543,12 +693,12 @@ func TestMergeCoverageProofsLive(t *testing.T) {
 		w.mustRun(120)
 		w.want("0..50 complete", one+" | "+two)
 		onOne(t, w.source(third, second, provenFile(leanFile, 0, 0), 125))
+		onBoth(t)
 		w.mustRun(180)
 		w.want("0..50 complete", one+" | "+two)
-		onBoth(t)
+		w.write(w.source(third, second, provenFile(leanFile, 0, 0), 185))
 		w.mustRun(240)
 		w.want("0..225 complete", one+" | "+two+" | #3 ref_update complete")
-		l.wantServed(t, w.repo, "4 1 ")
 	})
 	t.Run("TwoResultsAtOneRun", func(t *testing.T) {
 		w, first, second := l.begin(t, repository("conflict"))
@@ -556,17 +706,13 @@ func TestMergeCoverageProofsLive(t *testing.T) {
 			l.exec(server, "SYSTEM STOP MERGES events.git_merge_proofs")
 		}
 		w.write(w.source(second, first, provenFile(leanFile, 1, 1), 21))
+		w.write(w.source(second, first, provenFile(leanFile, 1, 0), 21))
 		wantRefusal(t, w.run(120), "proofs_conflict")
-		w.want("0..45 proofs_conflict | 45..105 complete", one+" | "+two)
-		for server := range l.admin {
-			l.exec(server, "SYSTEM START MERGES events.git_merge_proofs")
-		}
-		l.exec(0, "OPTIMIZE TABLE events.git_merge_proofs FINAL")
-		l.sync("git_merge_proofs")
+		w.want("0..45 proofs_conflict | 45..105 complete", one+" | #2 ref_update incomplete")
+		l.wantServed(t, w.repo, "2 1 ")
+		l.compactProofs(t, w.repo, second, 0, 0)
 		wantRefusal(t, w.run(180), "proofs_conflict")
-		if got := w.intervals(); !strings.Contains(got, "proofs_conflict") {
-			t.Fatalf("intervals = %s after one of the two rows is gone; want the conflict with the published result", got)
-		}
+		w.want("0..10+1ms complete | 10+1ms..45 proofs_conflict | 45..165 complete", one+" | #2 ref_update incomplete")
 		w.write(w.source(second, first, provenFile(leanFile, 1, 1), 190))
 		w.mustRun(240)
 		w.want("0..225 complete", one+" | "+two)
