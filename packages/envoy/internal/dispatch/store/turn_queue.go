@@ -57,6 +57,7 @@ type turn struct {
 	known   map[turnLock]turnMode
 	claims  map[turnLock]turnMode
 	order   []turnLock
+	asks    map[turnLock]turnAsk
 	waits   map[turnLock]bool
 	wake    chan struct{}
 	writer  string
@@ -78,6 +79,7 @@ func (q *turnQueue) join(request *turnRequest) *turn {
 		writer:  request.writer(),
 		known:   map[turnLock]turnMode{},
 		claims:  map[turnLock]turnMode{},
+		asks:    map[turnLock]turnAsk{},
 		waits:   map[turnLock]bool{},
 		wake:    make(chan struct{}, 1),
 	}
@@ -108,20 +110,25 @@ func (q *turnQueue) mayGo(t *turn) bool {
 	return true
 }
 
-func (q *turnQueue) learn(t *turn, lock turnLock, mode turnMode) {
+func (q *turnQueue) learn(t *turn, lock turnLock, mode turnMode, ask turnAsk) {
 	if t.known[lock] == 0 {
 		t.order = append(t.order, lock)
+		t.asks[lock] = ask
 		q.byLock[lock] = append(q.byLock[lock], t)
 	}
 	t.known[lock] = max(t.known[lock], mode)
 }
 
-func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode) bool {
+func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, reached int) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	free := true
 	for _, lock := range locks {
-		q.learn(t, lock, mode)
+		ask := turnAsk{rank: reached + 1, several: len(locks) > 1}
+		if lock.ofOwner() {
+			ask = turnAsk{rank: turnRanks[lock.owner.Kind], several: true}
+		}
+		q.learn(t, lock, mode, ask)
 		free = free && !q.blocks(t, lock, t.known[lock])
 	}
 	if !free {
@@ -297,15 +304,28 @@ func (q *turnQueue) knownInOrder(t *turn) []turnWant {
 	defer q.mu.Unlock()
 	wants := make([]turnWant, 0, len(t.order))
 	for _, lock := range t.order {
-		wants = append(wants, turnWant{lock: lock, mode: t.known[lock]})
+		wants = append(wants, turnWant{lock: lock, mode: t.known[lock], turnAsk: t.asks[lock]})
 	}
 	slices.SortStableFunc(wants, func(a, b turnWant) int {
-		return cmp.Or(cmp.Compare(a.lock.rank(), b.lock.rank()), cmp.Compare(a.lock.name(), b.lock.name()))
+		if a.rank != b.rank || !a.lock.ofOwner() {
+			return cmp.Compare(a.rank, b.rank)
+		}
+		return cmp.Compare(a.lock.name(), b.lock.name())
 	})
 	return wants
 }
 
+type turnAsk struct {
+	rank    int
+	several bool
+}
+
 type turnWant struct {
+	turnAsk
 	lock turnLock
 	mode turnMode
+}
+
+func (w turnWant) inOneCallWith(other turnWant) bool {
+	return w.turnAsk == other.turnAsk && w.several && w.mode == other.mode && w.lock.advisory.Key == other.lock.advisory.Key
 }
