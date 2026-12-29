@@ -189,17 +189,19 @@ func TestMessageWithTheSameTextProvesNothingInTheMillisecondOfAnEnd(t *testing.T
 					t.Fatal(err)
 				}
 				open := diedWithAnOpenTurn(t, r, "m1")
+				pass(time.Second)
 				r.launch()
 				if !older {
 					r.turn("m2", "Run the tests.").next()
 				}
+				sent := len(r.prompts())
 				started, ok := r.turn("m1", "Run the tests.").next().(launcherwire.TurnStarted)
 				if !ok {
 					t.Fatal("the message m1 got no turn")
 				}
 				pass(time.Second)
-				if sent := len(slices.DeleteFunc(r.prompts(), func(prompt string) bool { return prompt != "Run the tests." })); started.Turn == open || sent != 2 {
-					t.Fatalf("the message m1 is lost: it was never sent, and another message with the same text counts as its proof: the program got the text %d times, want once for each of the two messages", sent)
+				if started.Turn == open || len(r.prompts()) != sent+1 {
+					t.Fatal("the message m1 is lost: it was never sent, and another message with the same text counts as its proof, so it gets no turn")
 				}
 			})
 		})

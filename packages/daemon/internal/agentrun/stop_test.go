@@ -2,11 +2,15 @@ package agentrun_test
 
 import (
 	"errors"
+	"runtime"
+	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
@@ -58,6 +62,112 @@ func TestStopOfATurnThatDoesNotRunDoesNothing(t *testing.T) {
 				t.Fatal("the program was told to stop a turn that nobody stopped")
 			}
 		}
+	})
+}
+
+func cancels(r *rig) (sent int) {
+	for _, request := range r.agent.Requests() {
+		if request.Method == acp.AgentMethodSessionCancel {
+			sent++
+		}
+	}
+	return sent
+}
+
+func TestNoPromptGoesOutWhileAStopIsOnItsWay(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.host.stops = make(chan struct{})
+		release := sync.OnceFunc(func() { close(r.host.stops) })
+		defer release()
+		finish := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Do it." {
+				turn.Until(finish)
+				return agentruntest.Outcome{}
+			}
+			began, worked := time.Now(), make(chan struct{})
+			time.AfterFunc(time.Minute, func() { close(worked) })
+			turn.Until(worked)
+			if time.Since(began) < time.Minute {
+				return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
+			}
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		first := r.running()
+		stopped := r.stopTurn(first)
+		close(finish)
+		wantStop(t, stopped.next(), launcherwire.StopOutcomeStopped)
+		if cancels(r) != 0 {
+			t.Fatal("the stop reached the program before its turn ended, so this test shows nothing")
+		}
+		next := send(r, launcherwire.TurnRequest{
+			ID: uuid.NewString(), Conversation: r.opened, Message: "m2", Blocks: []acp.ContentBlock{acp.TextBlock("The next work.")},
+		}, launcherwire.DecodeTurnAnswer)
+		for r.running() == "" || r.running() == first {
+			runtime.Gosched()
+		}
+		release()
+		if answer, started := next.next().(launcherwire.TurnStarted); !started {
+			t.Fatalf("the message after the stop got %+v, want a turn", answer)
+		}
+		pass(time.Hour)
+		var sent []string
+		for _, request := range r.agent.Requests() {
+			if request.Method == acp.AgentMethodSessionPrompt || request.Method == acp.AgentMethodSessionCancel {
+				sent = append(sent, request.Method)
+			}
+		}
+		if want := []string{acp.AgentMethodSessionPrompt, acp.AgentMethodSessionCancel, acp.AgentMethodSessionPrompt}; !slices.Equal(sent, want) {
+			t.Errorf("a prompt passed the stop of the turn before it, so that stop can end its turn: the program got %q, want %q", sent, want)
+		}
+		wantReasons(t, r, launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted)
+	})
+}
+
+func TestStopAnswersForItsOwnTurnOnly(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.host.stops = make(chan struct{})
+		release := sync.OnceFunc(func() { close(r.host.stops) })
+		defer release()
+		finish := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			turn.Until(finish)
+			return agentruntest.Outcome{Then: func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Hold() }}
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		first := r.running()
+		stopped := r.stopTurn(first)
+		stopped.silent()
+		close(finish)
+		synctest.Wait()
+		later := r.running()
+		if later == "" || later == first {
+			t.Fatalf("the turn %q runs after the turn %q, want one that the program started itself", later, first)
+		}
+		wantStop(t, stopped.next(), launcherwire.StopOutcomeStopped)
+		wantStop(t, r.stopTurn(first).next(), launcherwire.StopOutcomeNothing)
+		if running := r.running(); running != later || cancels(r) != 0 {
+			t.Fatalf("the turn %q runs and the program got %d stops, want the later turn still at work", running, cancels(r))
+		}
+		release()
+		pass(time.Hour)
+		wantReasons(t, r, launcherwire.EndReasonStopped, launcherwire.EndReasonCompleted)
+		if ends := r.daemon.ends(); ends[0].Turn != first || ends[1].Turn != later {
+			t.Fatalf("got the ends %+v, want the turn %s and then the turn %s", ends, first, later)
+		}
+		if sent := cancels(r); sent != 1 {
+			t.Fatalf("the program got %d stops, want the one for the first turn", sent)
+		}
+		wantPrompts(t, r, "Do it.")
 	})
 }
 

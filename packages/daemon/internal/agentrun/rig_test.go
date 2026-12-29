@@ -2,6 +2,7 @@ package agentrun_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -416,11 +417,12 @@ type host struct {
 	fail     error
 	gate     chan struct{}
 	last     chan struct{}
+	stops    chan struct{}
 }
 
 func (h *host) Start(_ context.Context, command agentrun.Command) (agentrun.Process, error) {
 	client, agent := net.Pipe()
-	p := &process{Conn: client, exited: make(chan struct{})}
+	p := &process{Conn: client, exited: make(chan struct{}), host: h}
 	h.mu.Lock()
 	h.program, h.process = command, p
 	h.commands = append(h.commands, command)
@@ -488,9 +490,17 @@ func (h *host) ran(verb string) (commands []agentrun.Command) {
 
 type process struct {
 	net.Conn
+	host   *host
 	kill   func()
 	last   chan struct{}
 	exited chan struct{}
+}
+
+func (p *process) Write(line []byte) (int, error) {
+	if p.host.stops != nil && bytes.Contains(line, []byte(acp.AgentMethodSessionCancel)) {
+		<-p.host.stops
+	}
+	return p.Conn.Write(line)
 }
 
 func (p *process) Wait() error {
