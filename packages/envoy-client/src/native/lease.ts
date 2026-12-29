@@ -344,7 +344,9 @@ export function readAnswered(
     return change(isUnclaimed ? renewed : lease);
   }
   if (lease.leaving !== undefined) return turnsUp(lease, epoch, lease.leaving);
-  if (lease.host.kind === "none") return turnsUp(lease, epoch, lease.host.goesBy);
+  if (lease.host.kind === "none" && !lease.isRefused) {
+    return turnsUp(lease, epoch, lease.host.goesBy);
+  }
   if (!mayClaim(lease)) return change({ ...lease, stray: epoch });
   return change({ ...renewed, epoch, standing: "kept" }, undefined, "hold");
 }
@@ -377,7 +379,7 @@ export function kept(lease: Lease, now: number): LeaseChange | undefined {
   return change({
     ...(isOwn ? withWish(lease, host.state) : lease),
     epoch,
-    over: undefined,
+    over: lease.standing === "lost" ? lease.over : undefined,
     standing: lease.standing === "lost" ? "lost" : "kept",
     leaving: undefined,
     stray: undefined,

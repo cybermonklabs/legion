@@ -222,14 +222,14 @@ class Step {
 
   take(event: RoleEvent): void {
     const now = this.#now;
-    const { lease, mail } = this.#role;
+    const { lease, mail, ending } = this.#role;
     const beaten = (isDue = false) => (isDue ? heartbeat(lease, now) : lease);
     switch (event.kind) {
       case "want":
-        this.#set({ lease: want(lease, now, event.previous) });
+        if (!ending) this.#set({ lease: want(lease, now, event.previous) });
         break;
       case "take":
-        this.#set({ lease: take(lease, event.seen) });
+        if (!ending) this.#set({ lease: take(lease, event.seen) });
         break;
       case "let-go":
         this.#set({
@@ -535,7 +535,8 @@ class Step {
       return;
     }
     const isHeld = lease.standing === "held" && lease.epoch !== undefined;
-    const forReceipts = !isHeld && mail.endings.length > 0;
+    const isForced = call.verb === "claim" && call.mode === "hard";
+    const forReceipts = !isHeld && !isForced && mail.endings.length > 0;
     if (ending && call.verb !== "release" && !forReceipts) return;
     if (!up) {
       this.#set({ leaseWait: blocked });
