@@ -7,8 +7,8 @@ import { type CodexHost, deleteRecords, dispatchDatabase, marker } from "./host-
 import { NatsGate } from "./host-records-codex-nats";
 import type { Rollout } from "./host-records-codex-rollout";
 import type { CodexScenarios, Sent } from "./host-records-codex-scenarios";
-import { hiddenAndToldOnce, shownInEachMode } from "./host-records-retry-in-the-other-mode";
 import { returnAndBack } from "./host-records-return";
+import { hiddenAndToldOnce, shownInEachMode } from "./host-records-retry-in-the-other-mode";
 import { command, type Json, jsonl, Refusal, record, until } from "./host-records-runtime";
 import { newEventsAfterRestore } from "./host-records-transitions";
 import { unreadLosses } from "./host-records-unread-losses";

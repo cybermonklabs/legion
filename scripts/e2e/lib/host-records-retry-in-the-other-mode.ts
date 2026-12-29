@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { watchForRow } from "./host-records-kill-at-the-row";
+import { watchForPiRow } from "./host-records-pi-sql-row-watch";
 import type { PiHost } from "./host-records-pi-host";
 import { piTag } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
@@ -15,17 +15,23 @@ const CARD = /^envoy:$/m;
 const CARD_ATTEMPT = /^ *attempt: (\d+)$/m;
 const STAYS_HIDDEN = /before its plugin was updated/;
 
+/** A running session of one host, whose agent the model can keep at work. */
 export interface RetrySession {
   readonly relay: Relay;
   readonly id: string;
   readonly dir: string;
   readonly tag: (label: string) => string;
+  /** Starts a turn that the model holds until the returned function is called. */
   readonly works: () => Promise<() => void>;
+  /** The text of each row that shows the words, in order. */
   readonly rows: (words: string) => Promise<readonly string[]>;
+  /** Kills the host and starts it again on the same session. */
   readonly restart: () => Promise<void>;
   readonly capture: (label: string) => Promise<void>;
 }
+/** A session that began on the released build. */
 export type UpgradedSession = Omit<RetrySession, "works">;
+/** A person's message that the released build showed, with the mode that it was not sent in. */
 export interface ShownInOneMode {
   readonly words: string;
   readonly id: string;
@@ -132,6 +138,7 @@ async function retried(session: RetrySession, first: string, other: string): Pro
   return { words, taken, deliveries, shown };
 }
 
+/** The agent works, a person sends a message, and sends it again in the other mode before the turn ends. */
 export async function retriedInTheOtherMode(session: RetrySession): Promise<void> {
   const sent = [await retried(session, "steer", "aside"), await retried(session, "aside", "steer")];
   await session.capture("retried");
@@ -149,6 +156,7 @@ export async function retriedInTheOtherMode(session: RetrySession): Promise<void
   await session.capture("restarted");
 }
 
+/** Sends one message as a Send and one as an Aside, and returns them once the running build has shown them. */
 export async function shownInEachMode(
   session: UpgradedSession
 ): Promise<readonly ShownInOneMode[]> {
@@ -183,6 +191,7 @@ async function toldOf(relay: Relay, id: string): Promise<readonly Json[]> {
   ];
 }
 
+/** After the upgrade the person sends each message again in its other mode. It stays hidden, and Dispatch says so exactly once. */
 export async function hiddenAndToldOnce(
   session: UpgradedSession,
   sent: readonly ShownInOneMode[]
@@ -258,11 +267,9 @@ async function killedAtTheLine(
     "steer",
     wanted === 1
   );
-  const file = host.journalFile();
-  assert(file !== undefined, "The session has no journal file");
   const { pid } = await host.state();
-  const stopped = await watchForRow({
-    file,
+  const stopped = await watchForPiRow({
+    host,
     words,
     pid,
     evidence: join(dir, `row-watch-${randomUUID()}`),
@@ -309,6 +316,7 @@ async function killedAtTheLine(
   return taken === wanted && !isRecorded;
 }
 
+/** A message and its Retry wait for the end of the turn, and the program is killed between the person's line and its record. */
 export async function piRetryKilledAtTheRow(scenarios: PiScenarios, dir: string): Promise<void> {
   await withPiSession(scenarios, dir, async (host, session) => {
     for (const wanted of [1, 2] as const) {

@@ -19,6 +19,7 @@ export type ReceiptObserver = {
 };
 interface RecordFile {
   readonly session: () => string;
+  /** Undefined where the records are in the session database. */
   readonly path: () => string | undefined;
 }
 
@@ -28,6 +29,7 @@ export class Relay {
   readonly turns: Json[] = [];
   readonly gaps: Json[] = [];
   readonly replySubjects = new Set<string>();
+  /** Each session's local file of records, whose size is noted when the session says `done`. A session can get its id after its start. */
   readonly recordFiles: RecordFile[] = [];
   failure?: Error;
   private directSeq = 900_000;
@@ -114,6 +116,7 @@ export class Relay {
     const file = this.recordFiles.findLast((each) => each.session() === session)?.path();
     return file !== undefined && existsSync(file) ? statSync(file).size : undefined;
   }
+  /** Fails unless the record was in the session's file when its `done` came. */
   assertRecordedFirst(delivery: Json, recordId: string): void {
     const records = this.recordFiles.findLast((each) => each.session() === delivery.session);
     assert(records, `The driver does not know where session ${delivery.session} keeps its records`);
@@ -191,6 +194,7 @@ export class Relay {
       message: marker,
     });
   }
+  /** Waits until the listener lists the session as one that takes a person's messages in `mode`. A session that it does not list at all is not waited for. */
   async offers(session: string, mode: string): Promise<void> {
     await until(`the session to offer ${mode}`, async () => {
       const response = await fetch(`${this.rig.listener}/v1/registry/${session}`, {
@@ -250,6 +254,7 @@ export class Relay {
   messageThread(messageId: string): Promise<Json> {
     return this.get(this.rig.dispatch, `/api/v1/messages/${messageId}`, true);
   }
+  /** What Dispatch says became of a person's command, as the session's answers show it, or `undefined` for other messages. */
   async commandOutcome(session: string, messageId: string): Promise<string | undefined> {
     const { items } = await this.get(
       this.rig.dispatch,
@@ -351,6 +356,7 @@ export class Relay {
       this.deliveries.slice(floor).find((row) => row.reply === reply)
     );
   }
+  /** Sends a delivery to its session once more, at its own place in the stream, as the listener does without an answer. */
   redeliver(delivery: Json): Promise<Json> {
     const header = (name: string): string => [delivery.headers[name]].flat()[0];
     return this.deliverDirectly(delivery.session, delivery.data, {
@@ -360,6 +366,7 @@ export class Relay {
       storedAt: header("Envoy-Stored-At"),
     });
   }
+  /** Publishes the message once more, at a new place in the stream, and waits until the session has settled the copy from that place. */
   async replay(delivery: Json, target = delivery.session): Promise<void> {
     const floor = this.deliveries.length;
     const ack = await jetstream(this.connection).publish(
@@ -374,6 +381,7 @@ export class Relay {
     });
     await this.done(await this.copyAt(target, ack.seq, floor));
   }
+  /** The copy that came to a session since `floor` from one place in the stream. */
   copyAt(session: string, sequence: number, floor: number): Promise<Json> {
     return until(`the copy at sequence ${sequence} to reach the session`, () => {
       if (this.failure) throw this.failure;
@@ -386,6 +394,7 @@ export class Relay {
         );
     });
   }
+  /** Waits until a session has settled a copy of the message that came since `floor`. */
   settled(session: string, words: string, floor = 0, ms = 120_000): Promise<Json> {
     return until(`a done answer for ${words}`, () => this.answered(session, words, floor), ms);
   }
@@ -508,6 +517,7 @@ export class Relay {
   answers(delivery: Json): Json[] {
     return this.replies.filter((row) => row.subject === delivery.reply);
   }
+  /** A copy of the message since `floor` that its session answered with `done`, if there is one. */
   answered(session: string, words: string, floor = 0): Json | undefined {
     if (this.failure) throw this.failure;
     return this.deliveries

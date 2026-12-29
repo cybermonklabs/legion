@@ -11,9 +11,14 @@ export type Selection = {
   schedule?: string;
   base?: string;
   baseImage?: string;
+  /** The version of Claude Code that runs. */
   claude: string;
   evidence: string;
 };
+/**
+ * `base` marks a schedule that starts on the base release: `--base` locally, `--base-image` in a pod.
+ * `claude` is the least version of Claude Code that the schedule needs.
+ */
 export type Schedule = {
   case: string;
   name: string;
@@ -24,6 +29,7 @@ export type Schedule = {
 
 const schedules: readonly Schedule[] = [
   { case: "startup", name: "keeper-message", placement: ["local"] },
+  { case: "startup", name: "new-workspace", placement: ["local"] },
   { case: "conformance", name: "store-unavailable", placement: ["local", "pod"] },
   { case: "conformance", name: "read-failure", placement: ["local", "pod"] },
   { case: "conformance", name: "effect-before-record", placement: ["local", "pod"] },
@@ -63,6 +69,27 @@ const schedules: readonly Schedule[] = [
   { case: "outage", name: "records-damaged", placement: ["local"] },
   { case: "outage", name: "line-stops-nothing", placement: ["local"] },
   { case: "outage", name: "line-stops-nothing-by-bridge", placement: ["local"] },
+  { case: "handled", name: "retry-with-its-own-key", placement: ["local"] },
+  { case: "handled", name: "retry-with-its-own-key-by-bridge", placement: ["local"] },
+  { case: "handled", name: "corrected-words", placement: ["local"] },
+  { case: "handled", name: "corrected-words-by-bridge", placement: ["local"] },
+  { case: "handled", name: "late-while-dispatch-is-away", placement: ["local"] },
+  { case: "handled", name: "late-while-dispatch-is-away-by-bridge", placement: ["local"] },
+  { case: "upgrade", name: "other-mode-after-the-upgrade", placement: ["local"], base: true },
+  { case: "upgrade", name: "other-mode-after-the-upgrade-by-bridge", placement: ["local"], base: true },
+  { case: "upgrade", name: "killed-at-the-take", placement: ["local"], base: true },
+  { case: "upgrade", name: "killed-at-the-take-by-bridge", placement: ["local"], base: true },
+  { case: "upgrade", name: "killed-after-the-note", placement: ["local"], base: true },
+  { case: "upgrade", name: "killed-after-the-note-by-bridge", placement: ["local"], base: true },
+  { case: "handled", name: "command-delay-restart", placement: ["local"] },
+  { case: "handled", name: "command-delay-restart-by-bridge", placement: ["local"] },
+  { case: "handled", name: "command-delay-store", placement: ["local"] },
+  { case: "handled", name: "command-delay-store-by-bridge", placement: ["local"] },
+  { case: "handled", name: "command-delay-turn", placement: ["local"] },
+  { case: "handled", name: "command-delay-turn-by-bridge", placement: ["local"] },
+  { case: "upgrade", name: "early-return", placement: ["local"], base: true },
+  { case: "upgrade", name: "early-return-synthetic-resume-only", placement: ["local"], base: true },
+  { case: "upgrade", name: "early-return-missing-records", placement: ["local"], base: true },
   { case: "upgrade", name: "legacy-takeover", placement: ["local"], base: true },
   { case: "upgrade", name: "return-and-back", placement: ["local"], base: true },
   { case: "upgrade", name: "return-on-the-database", placement: ["local"], base: true },
@@ -88,6 +115,8 @@ const schedules: readonly Schedule[] = [
   { case: "follows", name: "role-message", placement: ["local"] },
   { case: "origin", name: "session-dispatch-collision", placement: ["local"] },
   { case: "upgrade", name: "older-bridge", placement: ["local"], base: true },
+  { case: "stop", name: "still-in-envoy", placement: ["local"] },
+  { case: "stop", name: "still-in-envoy-by-bridge", placement: ["local", "pod"] },
   { case: "stop", name: "stop-not-known-retry", placement: ["local"] },
   { case: "stop", name: "released-plugin-stop", placement: ["local"], base: true },
   { case: "stop", name: "stop-unechoed", placement: ["local"] },
@@ -119,6 +148,7 @@ const relayCases = [
   "all",
 ];
 const podCases = [
+  "stop",
   "conformance",
   "handled",
   "upgrade",

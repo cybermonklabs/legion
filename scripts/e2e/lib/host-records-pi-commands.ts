@@ -70,7 +70,7 @@ export async function shellCommand(scenarios: PiScenarios, dir: string): Promise
   from = await scenarios.eventCount(host);
   await host.control("append", "hold", JSON.parse(fourth.delivery.data).event_id);
   model.release(answered);
-  await scenarios.boundary(host, "append", from);
+  await scenarios.boundary(host, "append", from, JSON.parse(fourth.delivery.data).event_id);
   assert.equal(
     (await scenarios.told(host, fourth.id)).attempts.at(-1)?.command_outcome,
     "ran",
