@@ -61,6 +61,9 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		return nil, fmt.Errorf("read %d of %d write events", len(items), len(ids))
 	}
 	for _, item := range items {
+		if item.event.Type == model.ControllerFeedEventType {
+			continue
+		}
 		owned := item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil
 		if owned && !item.reachesNobody {
 			item.owner = "owned"
@@ -83,6 +86,9 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	result := make([]model.WriteEventDestinations, 0, len(items))
 	var failures []error
 	for _, item := range items {
+		if item.event.Type == model.ControllerFeedEventType {
+			continue
+		}
 		answer := model.WriteEventDestinations{Event: item.event}
 		if item.owner == "" {
 			result = append(result, answer)
