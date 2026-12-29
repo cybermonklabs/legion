@@ -36,8 +36,6 @@ KNOWN_FAILURES = {
     '//packages/pi-legion:bun_test_controller_p0_api_fields',
     '//packages/pi-legion:bun_test_controller_p0_texts',
     '//scripts:bun_test_e2e_guide_links',
-    '//scripts:delivery_rank_admission_test',
-    '//scripts:delivery_rank_cross_project_test',
     '//scripts:dispatch_broker_role_test',
     '//scripts:parent_waits_held_boot_listing_test',
     '//scripts:parent_waits_held_boot_test',
