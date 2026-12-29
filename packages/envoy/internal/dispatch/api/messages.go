@@ -347,15 +347,17 @@ func (s *server) createStoredMessage(
 		}
 		login = directPersonLogin(actor)
 		marksAgentRead = chosenID == "" && input.InReplyTo != nil && slices.Contains(directLogins, login)
-		if !marksAgentRead {
-			return nil
-		}
-		return lockPersonMarks(ctx, tx, login, marksBesideTheInbox)
+		return nil
 	})
 	if err != nil {
 		return model.Message{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	if marksAgentRead {
+		if err := lockPersonMarks(ctx, tx, login, marksBesideTheInbox); err != nil {
+			return model.Message{}, nil, err
+		}
+	}
 	var block *namedBlock
 	var parentRepair refs.ItemRepair
 	if input.InReplyToBlock != nil {
