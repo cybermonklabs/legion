@@ -107,6 +107,12 @@ var testSettingRows = []setting{
 		Description: "How often the legacy CI reconcile runs in a test process; a positive Go duration."},
 	{Name: "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", Default: "the CI reconcile interval after the pass starts", Required: "no",
 		Description: "When a legacy CI reconcile pass ends in a test process. Accepts an RFC 3339 moment or `none` for no end."},
+	{Name: "DISPATCH_TEST_DB_SAMPLE_INTERVAL", Default: "`1m`", Required: "no",
+		Description: "How often a test process's database sampler reads the transaction ids, the WAL position and the CI reconcile's oldest owed head that `/metrics` serves, in place of the minute a deployment reads them at; a positive Go duration, for an end-to-end test only and never a real deployment."},
+	{Name: "DISPATCH_TEST_DB_SIZE_INTERVAL", Default: "`24h`", Required: "no",
+		Description: "How often a test process reads the size of each table and index of its schema that `/metrics` serves, in place of the day a deployment reads them at; a positive Go duration, for an end-to-end test only and never a real deployment."},
+	{Name: "DISPATCH_TEST_DB_SIZE_RETRY", Default: "`1m`", Required: "no",
+		Description: "How long a test process waits after a failed or incomplete table/index size read. A positive Go duration of at most `1m`, capped at the normal read interval. It shortens a lock-recovery test without changing the daily interval after a complete read. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_DELIVERY_SHORT_HOLDS", Required: "no",
 		Description: "Set to `1` to halve the lease expiry, renewal and standby poll intervals of the two delivery intakes in a test process, and to deliver an event whose write was not stored again after 1 second instead of 10. The loss margin does not change."},
 	{Name: "DISPATCH_TEST_DELIVERY_STANDBY_REPORTS", Required: "no",
@@ -176,7 +182,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_RUM_INTAKE_ORIGIN", Required: "no",
 		Description: "Loopback HTTP origin of a local test's RUM capture. Do not include credentials, a path other than `/`, a query or a fragment. Dispatch accepts this setting only with a loopback listener and either trusted-header identity or fenced dev sign-in. A valid override applies only when all four RUM settings are present and the site is supported: Dispatch then sends the batches to this origin instead of Datadog, and the browser still posts them to Dispatch's `/api/v2/rum/forward` and never receives the override. Ordinary cookie mode, OIDC included, refuses the setting at boot."},
 	{Name: "DISPATCH_TEST_MODEL_URL", Required: "no",
-		Description: "The base URL of a stand-in model, for an end-to-end test process: an absolute http or https URL with a host and no query or fragment, answering Anthropic Messages (`/v1/messages`) and OpenAI Chat Completions (`/chat/completions`). Every model group's calls go to it carrying the placeholder credential `stand-in` rather than a real one, each still naming its group's `_DEPLOYMENT` as its model, and so do the test models' (`DISPATCH_TEST_MODELS`), each naming its own id; a group beside it takes its `_KIND`, `_DEPLOYMENT`, `_TOKENS_PER_MINUTE` and, for `azure`, `_API_VERSION`, refuses its `_ENDPOINT`, `_KEY_FILE` and `_SCOPE`, and needs no Azure sign-in. A credential in the URL refuses startup."},
+		Description: "The base URL of a stand-in model, for an end-to-end test process: an absolute http or https URL with a host and no query or fragment, answering Anthropic Messages (`/v1/messages`) and OpenAI Chat Completions (`/chat/completions`). Every model group's calls go to it carrying the placeholder credential `stand-in` rather than a real one, each still naming its group's `_DEPLOYMENT` as its model, so that a test can tell the callers apart, and so do the test models' (`DISPATCH_TEST_MODELS`), each naming its own id; a group beside it takes its `_KIND`, `_DEPLOYMENT`, `_TOKENS_PER_MINUTE` and, for `azure`, `_API_VERSION`, refuses its `_ENDPOINT`, `_KEY_FILE` and `_SCOPE`, and needs no Azure sign-in. A credential in the URL refuses startup."},
 	{Name: "DISPATCH_TEST_MODELS", Required: "no",
 		Description: "The models a test request may name in its `Dispatch-Test-Model` header, for a test process that scores candidate models: a comma list of `name=kind`, each name once, kind `azure` or `anthropic`. A name is a model's id, or `<id>:<effort>`, which asks that model for that reasoning effort: `off`, `minimal`, `low`, `medium` or `high`; any other effort refuses startup. A name of the id alone asks for its kind's own, as a model group does: no thinking on `anthropic`, no reasoning effort at all on `azure`. A person's Rewrite of an ask and a person's Define that name one call it in place of Rewrite and Define's model group; the name's id is the deployment each request names. A request that names a model this list does not hold is refused 400 `TEST_MODEL_REFUSED`, and the production build refuses every request that names one. The models of each kind are called as that kind's `DISPATCH_TEST_MODELS_<KIND>_*` settings say."},
 	{Name: "DISPATCH_TEST_MODELS_AZURE_ENDPOINT", Required: "when `DISPATCH_TEST_MODELS` names an `azure` model and `DISPATCH_TEST_MODEL_URL` is unset",
@@ -223,6 +229,9 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_HORIZON_STALL_AFTER", &boot.HorizonStallAfter},
 		{"DISPATCH_TEST_HORIZON_WARN_EVERY", &boot.HorizonWarnEvery},
 		{"DISPATCH_TEST_EDIT_NOTICE_QUIET", &boot.EditNoticeQuiet},
+		{"DISPATCH_TEST_DB_SAMPLE_INTERVAL", &boot.DBSampleInterval},
+		{"DISPATCH_TEST_DB_SIZE_INTERVAL", &boot.DBSizeInterval},
+		{"DISPATCH_TEST_DB_SIZE_RETRY", &boot.DBSizeRetry},
 		{migrateTestRetryBudgetSetting, &boot.MigrateTestRetryBudget},
 		// kept for one release: decisions-step
 		{"DISPATCH_TEST_DECISIONS_STEP_INTERVAL", &boot.DecisionsStepInterval},
@@ -250,6 +259,10 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_POOL_IDLE", &boot.PoolIdle},
 	} {
 		problems.invalid(setting.name, testHookDuration(env, setting.name, setting.target))
+	}
+	if boot.DBSizeRetry > time.Minute {
+		problems.invalid("DISPATCH_TEST_DB_SIZE_RETRY", fmt.Errorf("DISPATCH_TEST_DB_SIZE_RETRY=%q (expected at most 1m0s: a test shortens the retry without changing the daily size interval)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_DB_SIZE_RETRY"))))
 	}
 	if boot.HNSWFreezeInterval > time.Hour {
 		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",

@@ -36,6 +36,7 @@ var testSettingConfigCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_EDIT_NOTICE_QUIET":                  {"invalid-secret", nil},
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":              {"invalid-secret", nil},
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE":         {"invalid-secret", nil},
+	"DISPATCH_TEST_DB_SIZE_RETRY":                      {"61s", nil},
 	"DISPATCH_TEST_ROOM_QUERY_DEADLINE":                {"invalid-secret", nil},
 	"DISPATCH_TEST_STORE_DELIVERY_LIMIT":               {"invalid-secret", nil},
 	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE":               {"invalid-secret", nil},
