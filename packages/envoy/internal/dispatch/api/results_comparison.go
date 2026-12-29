@@ -848,7 +848,9 @@ func (c *comparisonReader) onNamedBranch(
 		case mergeHeld:
 			switch c.holds(ctx, walked, result.CommitSHA, merge.commit) {
 			case delivery.DoesNotHold:
-				answer = delivery.BranchDoesNotCarry
+				if check.When != checkWhenAfterMerge {
+					answer = delivery.BranchDoesNotCarry
+				}
 			case delivery.HoldUnknown:
 				answer = delivery.BranchUnknown
 			}
