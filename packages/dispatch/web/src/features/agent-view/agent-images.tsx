@@ -7,9 +7,12 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 
+import { isAgentHistoryNoAnswer } from "../../api/client";
 import { QueryError } from "../../components/QueryError";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { surfaceMutedBg } from "../../theme/shell-classes";
 import { formatArtifactBytes } from "../artifacts/file-words";
+import type { PictureSession } from "./agent-images-part";
 import { ImageFilename, ImageMark, ImagePreview, ImageRoot } from "./assistant-ui/image";
 import { readAgentStreamImage } from "./stream-reads";
 
@@ -26,15 +29,24 @@ function useObjectUrl(blob: Blob | undefined): string | undefined {
 
 function ShownImage({
   image,
-  sessionId,
+  session: { reports, sessionId },
   type,
 }: {
   image: AgentStreamImage;
-  sessionId: string;
+  session: PictureSession;
   type: PictureType;
 }): ReactNode {
   const bytes = useQuery({
-    queryFn: ({ signal }) => readAgentStreamImage(sessionId, image.cursor, type, signal),
+    queryFn: async ({ signal }) => {
+      try {
+        const blob = await readAgentStreamImage(sessionId, image.cursor, type, signal);
+        reports?.shown();
+        return blob;
+      } catch (error) {
+        if (isAgentHistoryNoAnswer(error)) reports?.refused();
+        throw error;
+      }
+    },
     queryKey: ["agent-stream-image", sessionId, image.cursor],
     staleTime: "static",
   });
@@ -45,7 +57,11 @@ function ShownImage({
       {src === undefined ? (
         <div className={`flex flex-col items-center justify-center gap-1 p-4 ${surfaceMutedBg}`}>
           <ImageMark crossed={bytes.isError} />
-          {bytes.isError ? (
+          {!bytes.isError ? (
+            <span className="sr-only">Loading the image…</span>
+          ) : isAgentHistoryNoAnswer(bytes.error) ? (
+            <p className={`text-sm ${textMutedOnCanvas}`}>This image cannot be shown.</p>
+          ) : (
             <QueryError
               alert={false}
               message="Could not load the image."
@@ -53,8 +69,6 @@ function ShownImage({
               retryLabel="Try again"
               retrying={bytes.isFetching}
             />
-          ) : (
-            <span className="sr-only">Loading the image…</span>
           )}
         </div>
       ) : (
@@ -69,14 +83,14 @@ function ShownImage({
 
 export function AgentImages({
   images,
-  sessionId,
+  session,
 }: {
   images: readonly AgentStreamImage[];
-  sessionId: string | undefined;
+  session: PictureSession | undefined;
 }): ReactNode {
   return images.map((image) => {
     const type = image.mimeType;
-    return sessionId === undefined ||
+    return session === undefined ||
       !isPictureType(type) ||
       image.bytes > PICTURE_SHOWN_MAX_BYTES ? (
       <ImageRoot key={image.cursor}>
@@ -85,7 +99,7 @@ export function AgentImages({
         </ImageFilename>
       </ImageRoot>
     ) : (
-      <ShownImage image={image} key={image.cursor} sessionId={sessionId} type={type} />
+      <ShownImage image={image} key={image.cursor} session={session} type={type} />
     );
   });
 }
