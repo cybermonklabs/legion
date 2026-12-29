@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "definition": {
+      "type": "string"
+    },
+    "document": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "term": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "term",
+    "definition",
+    "document",
+    "version",
+    "issue"
+  ],
+  "type": "object"
+}

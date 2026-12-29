@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "live": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "serving": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "serving",
+    "live"
+  ],
+  "type": "object"
+}

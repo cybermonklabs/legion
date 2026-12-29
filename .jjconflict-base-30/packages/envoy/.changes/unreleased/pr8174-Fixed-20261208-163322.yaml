@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The session registry's republished-record gap-laundering test, in both reader modes, and its
+  DecodeEntry-refusal PutWithin test now use a context that ends at the test's give-up and disable
+  bucket expiry, instead of relying on fixed 15-second timeouts or a one-minute TTL. Each test's
+  own NATS client and its registry handle wait for each server answer, the leader reads included,
+  until the test's shared give-up, so a slow answer does not end early at a 10-second default. A
+  `PutWithin` with a deadline ends its first write 100 ms before that deadline.
+  Under `go test -timeout 0`, where the test's context has no deadline, the leader reads of
+  `StoredByWriter`, `ClearRepositoryGap` and `SetRepositoryGap` in these tests no longer end at
+  the bus's own 10 seconds. The package's NATS test fixture (`setupNATS`) takes bus connect
+  options for this.
+time: 2026-12-08T16:33:22Z
+custom:
+    Issue: pr8174

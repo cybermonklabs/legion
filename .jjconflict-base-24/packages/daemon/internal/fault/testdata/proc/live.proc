@@ -1,0 +1,10 @@
+# Captured on 4.19.0-gvisor. The child was blocked on a pipe.
+# cat /proc/9366/stat; readlink -v /proc/9366/exe; ls /proc/9366/fd
+9366 (fault-live) S 9365 9365 9365 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 7911614 10719232 612 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+# exe:
+/legion/scratch/tmp/fault-proc.xj2Fa5/fault-capture
+# fd:
+0
+1
+2
+3

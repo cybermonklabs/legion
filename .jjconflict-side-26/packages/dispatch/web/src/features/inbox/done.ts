@@ -1,0 +1,166 @@
+import type { MyAnswerRow, MyReplyRow } from "../../api/types";
+import { compareTimestamps } from "../../lib/timestamps";
+import type { InboxAnsweredBy } from "../refs/routes";
+import { DONE_WORDS } from "./done-words";
+import { type AnsweredAsk, type InboxListRow, rowId, rowLastActivityAt } from "./list-row";
+
+export const REQUEST_CHANGES = "Request changes";
+
+const APPROVE_SCOPE = "approve";
+
+function orderId(row: InboxListRow): string {
+  if (row.kind === "thread") return row.thread.thread_id;
+  return row.kind === "answered" ? row.answered.id : row.ask.id;
+}
+
+export type DoneRead = "answers" | "dismissed";
+
+export interface DoneRows {
+  readonly behind: DoneRead | undefined;
+  readonly rows: readonly InboxListRow[];
+}
+
+export function newestAnswer(entries: readonly MyAnswerRow[]): MyAnswerRow | undefined {
+  return entries.find((entry) => entry.kind === "answer");
+}
+
+export function answeredThroughApproveToken(entry: MyAnswerRow | undefined): boolean {
+  return entry?.through_token?.scopes?.includes(APPROVE_SCOPE) === true;
+}
+
+export function answeredBy(answered: AnsweredAsk): InboxAnsweredBy | undefined {
+  const answer = newestAnswer(answered.entries);
+  if (answer === undefined) return undefined;
+  return answeredThroughApproveToken(answer) ? "agent" : "you";
+}
+
+export function inAnsweredByFilter(
+  row: InboxListRow,
+  chosen: readonly InboxAnsweredBy[] | undefined
+): boolean {
+  if (chosen === undefined || chosen.length === 0) return true;
+  if (row.kind !== "answered") return false;
+  const by = answeredBy(row.answered);
+  return by !== undefined && chosen.includes(by);
+}
+
+export function handledWord(answered: AnsweredAsk): string {
+  const words = DONE_WORDS.handled;
+  const [newest] = answered.entries;
+  const dismissedAt = answered.thread?.dismissed_at;
+  if (
+    dismissedAt !== undefined &&
+    dismissedAt !== null &&
+    compareTimestamps(dismissedAt, newest.at) > 0
+  ) {
+    return words.dismissed;
+  }
+  if (newest.kind === "reply") return words.replied;
+  if (newest.ask_kind === "approval") {
+    return (newest.answer?.selected ?? []).includes(REQUEST_CHANGES)
+      ? words.changes
+      : words.approved;
+  }
+  const changedHere =
+    answered.keptAt !== undefined && compareTimestamps(newest.at, answered.keptAt) > 0;
+  return changedHere || answered.entries.slice(1).some((earlier) => earlier.kind === "answer")
+    ? words.changed
+    : words.answered;
+}
+
+export function unchangeableReason(entry: MyAnswerRow): string | undefined {
+  const words = DONE_WORDS.unchangeable;
+  if (entry.ask_kind === "approval") return words.approval;
+  if (entry.ask_state === "resolved") return words.closed;
+  if (entry.ask_state !== "answered") return words.reopened;
+  if (!entry.current) return words.changed;
+  return undefined;
+}
+
+function newer(left: string, right: string): string {
+  return compareTimestamps(left, right) >= 0 ? left : right;
+}
+
+export function doneRows({
+  answers,
+  dismissed,
+  keptAt,
+  more,
+}: {
+  answers: readonly MyAnswerRow[];
+  dismissed: readonly MyReplyRow[];
+  keptAt: ReadonlyMap<string, string>;
+  more: { readonly answers: boolean; readonly dismissed: boolean };
+}): DoneRows {
+  const grouped = new Map<string, MyAnswerRow[]>();
+  for (const entry of answers) {
+    const entries = grouped.get(entry.ask_id);
+    if (entries === undefined) grouped.set(entry.ask_id, [entry]);
+    else entries.push(entry);
+  }
+  const threadOfAsk = new Map<string, MyReplyRow>();
+  const rows: InboxListRow[] = [];
+  for (const thread of dismissed) {
+    if (thread.kind === "ask" && grouped.has(thread.thread_id)) {
+      threadOfAsk.set(thread.thread_id, thread);
+    } else {
+      rows.push({ kind: "thread", thread });
+    }
+  }
+  for (const [id, [newest, ...rest]] of grouped) {
+    if (newest === undefined) continue;
+    const thread = threadOfAsk.get(id);
+    const dismissedAt = thread?.dismissed_at;
+    rows.push({
+      answered: {
+        entries: [newest, ...rest],
+        handledAt:
+          dismissedAt === undefined || dismissedAt === null
+            ? newest.at
+            : newer(newest.at, dismissedAt),
+        id,
+        keptAt: keptAt.get(id),
+        thread,
+      },
+      kind: "answered",
+    });
+  }
+  const actedAt = (row: InboxListRow): string =>
+    row.kind === "thread"
+      ? (row.thread.dismissed_at ?? row.thread.reply.created_at)
+      : rowLastActivityAt(row);
+  const placedAt = (row: InboxListRow): string =>
+    (row.kind === "answered" ? row.answered.keptAt : undefined) ?? actedAt(row);
+  const bounds: { at: string; read: DoneRead }[] = [];
+  const oldestDismissed = dismissed.at(-1);
+  if (more.dismissed && oldestDismissed !== undefined) {
+    bounds.push({
+      at: oldestDismissed.dismissed_at ?? oldestDismissed.reply.created_at,
+      read: "dismissed",
+    });
+  }
+  const oldestAnswer = answers.at(-1);
+  if (more.answers && oldestAnswer !== undefined) {
+    bounds.push({ at: oldestAnswer.at, read: "answers" });
+  }
+  const bound = bounds.reduce<{ at: string; read: DoneRead } | undefined>(
+    (kept, next) => (kept === undefined || newer(next.at, kept.at) === next.at ? next : kept),
+    undefined
+  );
+  const drawn = rows
+    .filter((row) => bound === undefined || compareTimestamps(actedAt(row), bound.at) >= 0)
+    .sort((left, right) => {
+      const byTime = compareTimestamps(placedAt(right), placedAt(left));
+      if (byTime !== 0) return byTime;
+      const leftId = orderId(left);
+      const rightId = orderId(right);
+      if (leftId !== rightId) return leftId < rightId ? 1 : -1;
+      const leftRow = rowId(left);
+      const rightRow = rowId(right);
+      return leftRow < rightRow ? 1 : leftRow > rightRow ? -1 : 0;
+    });
+  return {
+    behind: bound?.read ?? (more.dismissed ? "dismissed" : more.answers ? "answers" : undefined),
+    rows: drawn,
+  };
+}

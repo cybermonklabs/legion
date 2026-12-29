@@ -1,0 +1,5 @@
+["TestARedirectFromTheCacheCarriesNoLease"]	300
+["TestEnvKeepsTheCallersPairs"]	300
+["TestFetchSendsBasicAuthTheCacheAdmits"]	300
+["TestTheCredentialAndCAAreScopedToTheRemote"]	300
+["TestTheTokenIsInNoArgvAndNoFile"]	300

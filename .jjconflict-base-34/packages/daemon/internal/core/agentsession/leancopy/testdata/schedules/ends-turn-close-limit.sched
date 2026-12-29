@@ -1,0 +1,27 @@
+# A call that ends the turn: once both calls of the step have their results, the turn ends done
+# by that call with no further model call. The next turn reaches its cost limit while a call runs:
+# the limit writes cancel_applied with cost_limit, the running call is killed, the planned one never
+# starts, and the turn ends cost_limit once the killed call's result is in. A close then ends the
+# root session at once.
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "call-1" executor "call-2" driver
+tool_planned 4 "call-1" ends_turn
+tool_planned 5 "call-2"
+tool_started 6 "call-1"
+tool_result 7 "call-1" ok
+tool_started 8 "call-2"
+tool_result 9 "call-2" ok
+turn_ended 10 1 done
+input 11 wake
+turn_started 12 2
+reply 13 2 1 more none "call-3" executor "call-4" executor
+tool_planned 14 "call-3"
+tool_planned 15 "call-4"
+tool_started 16 "call-3"
+limit_reached 2
+cancel_applied 17 2 cost_limit
+tool_result 18 "call-3" cancelled
+turn_ended 19 2 cost_limit
+close_requested 20
+session_ended 21 closed

@@ -1,0 +1,1 @@
+web/src/values.test.ts(1,24): error TS6305: Output file '/legion/scratch/tmp/w6-quality.0u7LAJ/proj/.tsbuild/app/src/values.d.ts' has not been built from source file '/legion/scratch/tmp/w6-quality.0u7LAJ/proj/web/src/values.ts'.

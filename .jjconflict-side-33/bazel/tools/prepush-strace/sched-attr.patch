@@ -1,0 +1,33 @@
+From 3b6f69aa273f67403b4f02487cc16d549b3c7717 Mon Sep 17 00:00:00 2001
+From: Khem Raj <raj.khem@gmail.com>
+Date: Mon, 30 Sep 2024 15:17:16 -0700
+Subject: [PATCH] sched_attr: Define conditionally on SCHED_ATTR_SIZE_VER1
+
+Build with glibc 2.41 or newer, whose sched.h already provides struct
+sched_attr through linux/sched/types.h.
+
+Signed-off-by: Khem Raj <raj.khem@gmail.com>
+--- a/src/sched_attr.h
++++ b/src/sched_attr.h
+@@ -11,6 +11,9 @@
+ 
+ # include <stdint.h>
+ 
++# define SCHED_ATTR_MIN_SIZE	48
++
++# ifndef SCHED_ATTR_SIZE_VER1
+ struct sched_attr {
+ 	uint32_t size;
+ 	uint32_t sched_policy;
+@@ -24,10 +27,7 @@ struct sched_attr {
+ 	uint32_t sched_util_min;
+ 	uint32_t sched_util_max;
+ };
+-
+-# define SCHED_ATTR_MIN_SIZE	48
+-# ifndef SCHED_ATTR_SIZE_VER1
+ #  define SCHED_ATTR_SIZE_VER1  56
+-# endif
++# endif /* SCHED_ATTR_SIZE_VER1 */
+ 
+ #endif /* !STRACE_SCHED_ATTR_H */

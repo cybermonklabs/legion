@@ -1,0 +1,14 @@
+# nats-census-account-reads-skip-server-id: the account reads take an answer whatever its server_id.
+# package: ./natscensus/
+# must fail: TestAServerThatRestartsBeforeItsAccountReadsStartsItsPassAgain
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -335,7 +335,7 @@
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		if a.Server.ID != p.id {
++		if false {
+ 			return nil, restartedAs(server, a.Server.ID, p.id)
+ 		}
+ 		graph, err := decodeAccountGraph(server, a)

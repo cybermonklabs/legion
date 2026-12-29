@@ -1,0 +1,14 @@
+# nats-no-tag-placed-by-layout-natscallout: a request whose server names no layout step is placed as the first hold declares.
+# package: ./internal/cipher/natscallout/
+# must fail: TestWithNoTagEveryUserIsPlacedAsOnMain/listener
+--- a/packages/envoy/internal/cipher/natscallout/placement.go
++++ b/packages/envoy/internal/cipher/natscallout/placement.go
+@@ -37,7 +37,7 @@
+ 		return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(err)
+ 	}
+ 	if step == natslayout.StepNone {
+-		return natslayout.Layout{}, nil
++		step = natslayout.StepFirstHold
+ 	}
+ 	layouts, err := stepLayouts()
+ 	if err != nil {

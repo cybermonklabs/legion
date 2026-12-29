@@ -1,0 +1,105 @@
+package workflow
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func TestGoalOpenNeedsALabelledWorkingRootWhoseDesignOpened(t *testing.T) {
+	t.Parallel()
+	root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Status: "in_progress", Phase: phase.Implementing, HandedOver: true}
+	for _, tc := range []struct {
+		name   string
+		change func(*record.Issue)
+		opened bool
+		want   bool
+	}{
+		{name: "working root", opened: true, want: true},
+		{name: "reparented root", opened: true, change: func(i *record.Issue) { i.Tree = "LEGION-209" }},
+		{name: "backlog", opened: true, change: func(i *record.Issue) { i.Status = "backlog" }},
+		{name: "icebox", opened: true, change: func(i *record.Issue) { i.Status = "icebox" }},
+		{name: "triage", opened: true, change: func(i *record.Issue) { i.Status = "triage" }},
+		{name: "closed status", opened: true, change: func(i *record.Issue) { i.Status = "done" }},
+		{name: "closed phase", opened: true, change: func(i *record.Issue) { i.Phase = phase.Done }},
+		{name: "label removed", opened: true, change: func(i *record.Issue) { i.HandedOver = false }},
+		{name: "design never opened"},
+		{name: "verifying without a slot", opened: true, want: true, change: func(i *record.Issue) {
+			i.Status, i.Phase = "testing", phase.Verifying
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issue := root
+			if tc.change != nil {
+				tc.change(&issue)
+			}
+			if got := goalOpen(issue, tc.opened); got != tc.want {
+				t.Fatalf("goal open = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTheGoalReadsTheRootsDesignOpening(t *testing.T) {
+	t.Parallel()
+	approved := 2
+	registered := 1
+	opened := record.DesignGate{Step: record.DesignStepSpec, LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true}
+	draft := record.DesignGate{Step: record.DesignStepSpec, LatestVersion: 3, ApprovedVersion: &approved, EverOpened: true}
+	waiting := record.DesignGate{Step: record.DesignStepSpec, LatestVersion: 1}
+	criteria := record.DesignGate{Step: record.DesignStepCriteria, LatestVersion: 1}
+	specOnly := []record.DesignStep{record.DesignStepSpec}
+	both := []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}
+	for _, tc := range []struct {
+		name  string
+		steps []record.DesignStep
+		gates map[record.DesignStep]record.DesignGate
+		want  bool
+	}{
+		{name: "approved spec", steps: specOnly, gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: opened}, want: true},
+		{name: "a later draft", steps: specOnly, gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: draft}, want: true},
+		{name: "first approval pending", steps: specOnly, gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: waiting}},
+		{name: "no spec registered", steps: specOnly},
+		{name: "verification still pending", steps: both,
+			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: opened, record.DesignStepCriteria: criteria}},
+		{name: "design gate off: a registration opens the row with no person's approval",
+			gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: {Step: record.DesignStepSpec, LatestVersion: 1,
+				ApprovedVersion: &registered, EverOpened: true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := &Engine{cfg: Config{Steps: tc.steps}}
+			if got := e.designOpened(tc.gates); got != tc.want {
+				t.Fatalf("design opened = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGoalCheckReasonNamesThePlanInForce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		link string
+		want string
+	}{
+		{"dispatch://LEGION-208/artifact/plan-md@v7", "Run the goal check of LEGION-208 with skill://legion-goal-check: spec dispatch://LEGION-208/spec, plan dispatch://LEGION-208/artifact/plan-md@v7, goal-check document dispatch://LEGION-208/artifact/goal-check-md."},
+		{"", "Run the goal check of LEGION-208 with skill://legion-goal-check: spec dispatch://LEGION-208/spec, plan the default task (no plan document), goal-check document dispatch://LEGION-208/artifact/goal-check-md."},
+	} {
+		if got := GoalCheckReason("LEGION-208", tc.link); got != tc.want {
+			t.Errorf("goal check reason = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestGoalOpeningIdentityUsesDatabasePrecision(t *testing.T) {
+	t.Parallel()
+	issue := record.Issue{Key: "LEGION-208", Generation: 4}
+	at := time.Unix(100, 123456789)
+	const want = "LEGION-208:4:100123456"
+	if a, b := openingID(issue, at), openingID(issue, at.Truncate(time.Microsecond)); a != want || b != want {
+		t.Fatalf("opening identities = %q and %q, want both %q", a, b, want)
+	}
+}

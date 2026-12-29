@@ -1,0 +1,60 @@
+{
+  "id": "87d6e93f-eeea-4d69-9bff-da89dc64d444",
+  "issue_key": "ACME-9",
+  "project": "ACME",
+  "session_id": null,
+  "ref_key": "ACME-9/spec",
+  "slug": "spec",
+  "name": "spec.md",
+  "kind": "doc",
+  "primary": true,
+  "created_by": {
+    "kind": "session",
+    "id": "00000000-0000-7000-8000-000000000001"
+  },
+  "created_at": "2026-12-01T11:17:20.846819Z",
+  "versions": [
+    {
+      "number": 1,
+      "named": false,
+      "summary": null,
+      "authors": [
+        {
+          "kind": "session",
+          "id": "00000000-0000-7000-8000-000000000001"
+        }
+      ],
+      "created_at": "2026-12-01T11:17:20.846371Z",
+      "size": 66
+    },
+    {
+      "number": 2,
+      "named": false,
+      "summary": null,
+      "authors": [
+        {
+          "kind": "session",
+          "id": "00000000-0000-7000-8000-000000000001"
+        }
+      ],
+      "created_at": "2026-12-01T11:18:24.189666Z",
+      "size": 79
+    }
+  ],
+  "approval": {
+    "state": "stale",
+    "latest_version": 2,
+    "version": 1,
+    "by": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "at": "2026-12-01T11:18:24.138974Z",
+    "seq": 2,
+    "content_sha256": "84e560443d6e4aacb809dbfb5dce848cf30050b880ee3097cb705cac15552026",
+    "content_sha256_source": "insert",
+    "kind": "person",
+    "carries_version": null
+  }
+}

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The broker's token exchange answers a trade with `authority`, one JSON object that says what the token may do: `scope`, `read_only`, `approve_only`, `projects`, `owner` where the session has one, `binding_generation`, and `on_behalf_of`, the person, service or approved sign-in behind the session. A session needs it to send to a role through the role service, because the subject of its send ends in a digest of it. Introspection answers the same object, and a renewal of an actor's token and a registered-session delegation carry it too. Every member that either answer had before stays as it was, so a client that does not read the new one needs no change. The Go client gives it as `Token.Authority`.
+  A token of a session whose name a project's Legion daemon holds, a pod's, a pane's or a delegated one, stores the new claim `legion_owner`, `legion-<project token>`, from the exchange entry of the daemon that registered the name. A broker of an earlier release ignores it. `docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md` describes both.
+time: 2026-12-27T19:00:00Z
+custom:
+    Issue: INFRA-9913

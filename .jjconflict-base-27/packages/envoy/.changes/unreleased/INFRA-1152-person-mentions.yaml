@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Mention a person with the picker in a comment, answer, issue message, or ask question to add its thread to their Inbox. The mention is unread; earlier posts are not. A person must have signed in and be able to read the project. Citations, examples in code, and links in image descriptions do not notify anyone.
+time: 2026-12-21T07:18:34Z
+custom:
+    Issue: INFRA-1152

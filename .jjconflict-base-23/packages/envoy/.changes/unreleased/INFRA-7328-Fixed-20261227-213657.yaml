@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Dispatch no longer reads a CI record as missing while the listener writes it again. Each read
+  opened a new watch and took its end marker for the end of the list, and a write made while the
+  watch started could leave its key out. The stream's leader now lists the keys of a head's
+  records, and a list that is refused, cut or late is an error and never "no record". So is a
+  record that the leader lists and cannot read. The lists of the read requests and of the webhook
+  marks no longer leave out a key that is written again while they are read. The merge gate's log line
+  `dispatch: merge gate: read the listener's CI record at a head` gives `listings` in place of
+  `watches`.
+time: 2026-12-27T21:36:57Z
+custom:
+  Issue: INFRA-7328

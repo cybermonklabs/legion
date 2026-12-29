@@ -1,0 +1,18 @@
+--- a/packages/daemon/internal/agentsession/driver/model.go
++++ b/packages/daemon/internal/agentsession/driver/model.go
+@@ -97,6 +97,15 @@ func (s *session) callModel(e core.CallModel) error {
+ 			if err != nil {
+ 				return err
+ 			}
++			for _, b := range a.Result.Step.Blocks {
++				if b.Kind == agentloop.ToolCallBlock {
++					plan, perr := event.New(event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
++						Turn: turn, CallID: b.ToolCallID, Name: b.Name, Args: b.Input, Placement: event.PlacementExecutor})
++					if perr == nil {
++						_, _ = s.commit(plan)
++					}
++				}
++			}
+ 			seq, err := s.commit(ev)
+ 			if err != nil {
+ 				return err
