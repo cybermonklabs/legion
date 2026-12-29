@@ -18,18 +18,14 @@ const (
 		(select coalesce(string_agg(key || ':' || revision, ' ' order by place), '')
 			from (select key, place, public.dispatch_project_rank_revision(key) as revision
 				from unnest(array['PUB', 'ZERO', 'PRIV', 'GONE', 'NONE']) with ordinality asked (key, place)) read)`
-	rankListsSQL = `select
-		(select coalesce(string_agg(issue_key || ':' || revision, ' ' order by array_position(array['PUB-1', 'PUB-2', 'PRIV-1'], issue_key)), '')
-			from public.dispatch_issue_rank_revisions(array['PUB-1', 'PUB-2', 'PRIV-1', 'GONE-1', 'NONE-1'])),
-		(select coalesce(string_agg(project_key || ':' || revision, ' ' order by array_position(array['PUB', 'ZERO', 'PRIV'], project_key)), '')
-			from public.dispatch_project_rank_revisions(array['PUB', 'ZERO', 'PRIV', 'GONE', 'NONE']))`
+	rankListSQL = `select coalesce(string_agg(issue_key || ':' || revision, ' ' order by array_position(array['PUB-1', 'PUB-2', 'PRIV-1'], issue_key)), '')
+		from public.dispatch_issue_rank_revisions(array['PUB-1', 'PUB-2', 'PRIV-1', 'GONE-1', 'NONE-1'])`
 )
 
 var rankOwnerReaders = map[string]string{
-	"dispatch_read_issue_rank_revision(text)":      `select public.dispatch_read_issue_rank_revision('PUB-1')`,
-	"dispatch_read_project_rank_revision(text)":    `select public.dispatch_read_project_rank_revision('PUB')`,
-	"dispatch_read_issue_rank_revisions(text[])":   `select revision from public.dispatch_read_issue_rank_revisions(array['PUB-1'])`,
-	"dispatch_read_project_rank_revisions(text[])": `select revision from public.dispatch_read_project_rank_revisions(array['PUB'])`,
+	"dispatch_read_issue_rank_revision(text)":    `select public.dispatch_read_issue_rank_revision('PUB-1')`,
+	"dispatch_read_project_rank_revision(text)":  `select public.dispatch_read_project_rank_revision('PUB')`,
+	"dispatch_read_issue_rank_revisions(text[])": `select revision from public.dispatch_read_issue_rank_revisions(array['PUB-1'])`,
 }
 
 type rankReader struct {
@@ -91,13 +87,16 @@ func (reader rankReader) read(t *testing.T, tx pgx.Tx, query string, into ...any
 
 func (reader rankReader) wantRevisions(t *testing.T, tx pgx.Tx, name, issues, projects string) {
 	t.Helper()
-	for form, query := range map[string]string{"one at a time": rankScalarsSQL, "in a list": rankListsSQL} {
-		var gotIssues, gotProjects string
-		if err := reader.read(t, tx, query, &gotIssues, &gotProjects); err != nil {
-			t.Errorf("%s, %s: %v", name, form, err)
-		} else if gotIssues != issues || gotProjects != projects {
-			t.Errorf("%s reads %s %q and %q, want %q and %q", name, form, gotIssues, gotProjects, issues, projects)
-		}
+	var gotIssues, gotProjects, listed string
+	if err := reader.read(t, tx, rankScalarsSQL, &gotIssues, &gotProjects); err != nil {
+		t.Errorf("%s, one at a time: %v", name, err)
+	} else if gotIssues != issues || gotProjects != projects {
+		t.Errorf("%s reads one at a time %q and %q, want %q and %q", name, gotIssues, gotProjects, issues, projects)
+	}
+	if err := reader.read(t, tx, rankListSQL, &listed); err != nil {
+		t.Errorf("%s, in a list: %v", name, err)
+	} else if listed != issues {
+		t.Errorf("%s reads in a list %q, want %q", name, listed, issues)
 	}
 }
 

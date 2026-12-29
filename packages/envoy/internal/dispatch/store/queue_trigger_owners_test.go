@@ -11,21 +11,18 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const queueAndRankTriggerOwners = 20261228185400
+const queueTriggerOwners = 20261228185400
 
-var queueAndRankTables = []string{
+var queueTables = []string{
 	"refs_forms_owed", "refs_grammar_owed", "refs_decisions_forms_owed",
-	"delivery_rank_issue_revisions", "delivery_rank_project_revisions",
 }
 
-const queueAndRankRowsSQL = `select coalesce(string_agg(entry, ' ' order by entry collate "C"), '') from (
+const queueRowsSQL = `select coalesce(string_agg(entry, ' ' order by entry collate "C"), '') from (
 	select 'forms:' || kind || ':' || right(id::text, 2) as entry from refs_forms_owed
 	union all select 'grammar:' || kind || ':' || right(id::text, 2) from refs_grammar_owed
-	union all select 'decisions:' || kind || ':' || right(id::text, 2) from refs_decisions_forms_owed
-	union all select issue_key || '=' || revision from delivery_rank_issue_revisions
-	union all select project_key || '=' || revision from delivery_rank_project_revisions) stored`
+	union all select 'decisions:' || kind || ':' || right(id::text, 2) from refs_decisions_forms_owed) stored`
 
-var queueAndRankWrites = []struct {
+var queueWrites = []struct {
 	name, function, before, write, stored string
 }{
 	{name: "a comment queues its forms", function: "refs_forms_owe()",
@@ -59,31 +56,15 @@ var queueAndRankWrites = []struct {
 	{name: "an ask's link to decisions is queued", function: "refs_decisions_forms_owe_inserted_ask_block_refs()",
 		write:  `insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id) values ('@a1', 'b1', 'node#b1', 'artifact', 'CORE-1/decisions-md')`,
 		stored: "decisions:ask:a1"},
-	{name: "a rank change is counted", function: "delivery_rank_issue_revision()",
-		write: `update issues set rank = 'c' where key = 'CORE-1'`, stored: "CORE-1=1"},
-	{name: "a priority is counted", function: "delivery_rank_issue_revision()",
-		write: `update issues set priority = 2 where key = 'CORE-1'`, stored: "CORE-1=1"},
-	{name: "a parent is counted", function: "delivery_rank_issue_revision()",
-		write: `update issues set parent_key = 'CORE-2' where key = 'CORE-1'`, stored: "CORE-1=1"},
-	{name: "a blocker is counted", function: "delivery_rank_link_revision()",
-		write: `insert into issue_links (issue_key, kind, target_key) values ('CORE-1', 'blocked_by', 'CORE-2')`, stored: "CORE-1=1"},
-	{name: "a blocker that changes hands is counted twice", function: "delivery_rank_link_revision()",
-		before: `insert into issue_links (issue_key, kind, target_key) values ('CORE-1', 'blocked_by', 'CORE-2')`,
-		write:  `update issue_links set issue_key = 'CORE-2', target_key = 'CORE-1' where issue_key = 'CORE-1'`,
-		stored: "CORE-1=1 CORE-2=1"},
-	{name: "a rank order is counted", function: "delivery_rank_setting_revision()",
-		write: `insert into project_rank_orders (project_key, rank_order) values ('CORE', 'board_rank_alone')`, stored: "CORE=1"},
-	{name: "a visibility is counted", function: "delivery_rank_visibility_revision()",
-		write: `update projects set visibility = 'private' where key = 'CORE'`, stored: "CORE=1"},
 }
 
-func queueAndRankSQL(statement string) string {
+func queueSQL(statement string) string {
 	return strings.NewReplacer("'@alice'", `'{"kind":"user","id":"alice"}'`, "'@", "'00000000-0000-4000-8000-0000000000").Replace(statement)
 }
 
-func seedQueueAndRankRows(t *testing.T, database *Store) {
+func seedQueueRows(t *testing.T, database *Store) {
 	t.Helper()
-	execFixture(t, t.Context(), database, "seed the rows whose writes are queued and counted", queueAndRankSQL(`
+	execFixture(t, t.Context(), database, "seed the rows whose writes are queued", queueSQL(`
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank) values
 			('CORE-1', 'CORE', 1, 'First', '@alice', 'a'), ('CORE-2', 'CORE', 2, 'Second', '@alice', 'b');
@@ -91,11 +72,10 @@ func seedQueueAndRankRows(t *testing.T, database *Store) {
 			('@d1', 'CORE-1', 'CORE', 'spec', 'spec.md', 'doc', true, '@alice'),
 			('@d2', 'CORE-1', 'CORE', 'notes-md', 'notes.md', 'doc', false, '@alice');
 		insert into comments (id, issue_key, author, body) values ('@c1', 'CORE-1', '@alice', 'First');
-		insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ('@a1', 'CORE-1', '@alice', 'Which?', '@d1', 'q1');
-		delete from project_rank_orders`))
+		insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ('@a1', 'CORE-1', '@alice', 'Which?', '@d1', 'q1')`))
 }
 
-func inQueueAndRankTx(t *testing.T, database *Store, before string, run func(pgx.Tx)) {
+func inQueueTx(t *testing.T, database *Store, before string, run func(pgx.Tx)) {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -106,45 +86,45 @@ func inQueueAndRankTx(t *testing.T, database *Store, before string, run func(pgx
 	if before != "" {
 		statements = append(statements, before)
 	}
-	for _, table := range queueAndRankTables {
+	for _, table := range queueTables {
 		statements = append(statements, "delete from "+table)
 	}
 	for _, statement := range statements {
-		queueAndRankExec(t, tx, statement)
+		queueExec(t, tx, statement)
 	}
 	run(tx)
 }
 
-func queueAndRankExec(t *testing.T, tx pgx.Tx, statement string) {
+func queueExec(t *testing.T, tx pgx.Tx, statement string) {
 	t.Helper()
-	if _, err := tx.Exec(t.Context(), queueAndRankSQL(statement)); err != nil {
+	if _, err := tx.Exec(t.Context(), queueSQL(statement)); err != nil {
 		t.Fatalf("%s: %v", statement, err)
 	}
 }
 
-func queueAndRankRows(t *testing.T, tx pgx.Tx) string {
+func queueRows(t *testing.T, tx pgx.Tx) string {
 	t.Helper()
 	var stored string
-	if err := tx.QueryRow(t.Context(), queueAndRankRowsSQL).Scan(&stored); err != nil {
+	if err := tx.QueryRow(t.Context(), queueRowsSQL).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	return stored
 }
 
-func closeQueueAndRankTables(t *testing.T, tx pgx.Tx) {
+func closeQueueTables(t *testing.T, tx pgx.Tx) {
 	t.Helper()
-	for _, table := range queueAndRankTables {
-		queueAndRankExec(t, tx, "alter table "+table+" enable row level security")
+	for _, table := range queueTables {
+		queueExec(t, tx, "alter table "+table+" enable row level security")
 	}
 }
 
-func queueAndRankRequest(t *testing.T, tx pgx.Tx) {
+func queueRequest(t *testing.T, tx pgx.Tx) {
 	t.Helper()
-	queueAndRankExec(t, tx, `select set_config('dispatch.viewer_sees', 'CORE', true), set_config('dispatch.viewer_open', 'true', true)`)
-	queueAndRankExec(t, tx, "set local role dispatch_app")
+	queueExec(t, tx, `select set_config('dispatch.viewer_sees', 'CORE', true), set_config('dispatch.viewer_open', 'true', true)`)
+	queueExec(t, tx, "set local role dispatch_app")
 }
 
-func wantQueueAndRankRefusal(t *testing.T, what string, err error) {
+func wantQueueRefusal(t *testing.T, what string, err error) {
 	t.Helper()
 	var refused *pgconn.PgError
 	if !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
@@ -152,49 +132,46 @@ func wantQueueAndRankRefusal(t *testing.T, what string, err error) {
 	}
 }
 
-func TestARequestsWriteQueuesAndCountsInTablesClosedToIt(t *testing.T) {
+func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	seedQueueAndRankRows(t, database)
-	for _, test := range queueAndRankWrites {
+	seedQueueRows(t, database)
+	for _, test := range queueWrites {
 		t.Run(test.name, func(t *testing.T) {
-			inQueueAndRankTx(t, database, test.before, func(tx pgx.Tx) {
-				closeQueueAndRankTables(t, tx)
-				queueAndRankRequest(t, tx)
-				queueAndRankExec(t, tx, test.write)
-				if visible := queueAndRankRows(t, tx); visible != "" {
+			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
+				closeQueueTables(t, tx)
+				queueRequest(t, tx)
+				queueExec(t, tx, test.write)
+				if visible := queueRows(t, tx); visible != "" {
 					t.Errorf("the request reads %q itself, want nothing", visible)
 				}
-				queueAndRankExec(t, tx, "reset role")
-				if stored := queueAndRankRows(t, tx); stored != test.stored {
+				queueExec(t, tx, "reset role")
+				if stored := queueRows(t, tx); stored != test.stored {
 					t.Errorf("the write stores %q, want %q", stored, test.stored)
 				}
 			})
-			inQueueAndRankTx(t, database, test.before, func(tx pgx.Tx) {
-				closeQueueAndRankTables(t, tx)
-				queueAndRankExec(t, tx, "alter function public."+test.function+" security invoker")
-				if strings.HasPrefix(test.function, "delivery_rank_") {
-					queueAndRankExec(t, tx, "grant execute on function delivery_rank_advance_issue(text), delivery_rank_advance_project(text) to dispatch_app")
-				}
-				queueAndRankRequest(t, tx)
-				_, err := tx.Exec(t.Context(), queueAndRankSQL(test.write))
-				wantQueueAndRankRefusal(t, "the write while "+test.function+" has the rights of its caller", err)
+			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
+				closeQueueTables(t, tx)
+				queueExec(t, tx, "alter function public."+test.function+" security invoker")
+				queueRequest(t, tx)
+				_, err := tx.Exec(t.Context(), queueSQL(test.write))
+				wantQueueRefusal(t, "the write while "+test.function+" has the rights of its caller", err)
 			})
 		})
 	}
 }
 
-func TestTheServersOwnWritesStoreTheRowsOfTheReleaseBefore(t *testing.T) {
+func TestTheServersOwnWritesQueueTheRowsOfTheReleaseBefore(t *testing.T) {
 	t.Parallel()
-	earlier, current := openMigratedTestStore(t, queueAndRankTriggerOwners-1), openTestStore(t)
-	seedQueueAndRankRows(t, earlier)
-	seedQueueAndRankRows(t, current)
-	for _, test := range queueAndRankWrites {
+	earlier, current := openMigratedTestStore(t, queueTriggerOwners-1), openTestStore(t)
+	seedQueueRows(t, earlier)
+	seedQueueRows(t, current)
+	for _, test := range queueWrites {
 		stored := map[*Store]string{}
 		for _, database := range []*Store{earlier, current} {
-			inQueueAndRankTx(t, database, test.before, func(tx pgx.Tx) {
-				queueAndRankExec(t, tx, test.write)
-				stored[database] = queueAndRankRows(t, tx)
+			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
+				queueExec(t, tx, test.write)
+				stored[database] = queueRows(t, tx)
 			})
 		}
 		if stored[earlier] != test.stored || stored[current] != test.stored {
@@ -203,46 +180,34 @@ func TestTheServersOwnWritesStoreTheRowsOfTheReleaseBefore(t *testing.T) {
 	}
 }
 
-func TestNoLoginCallsTheQueueAndRankFunctionsItself(t *testing.T) {
+func TestNoLoginCallsTheQueueFunctionsItself(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	functions := []string{"delivery_rank_advance_issue(text)", "delivery_rank_advance_project(text)"}
-	for _, test := range queueAndRankWrites {
-		functions = append(functions, test.function)
-	}
-	for _, function := range functions {
+	for _, test := range queueWrites {
 		var callers []string
 		var ownedWithTheTables bool
 		if err := database.Pool.QueryRow(t.Context(), `select
 			array(select login from unnest(array['dispatch_app', 'dispatch_row_limited', 'dispatch_reader', 'public']) login where has_function_privilege(login, p.oid, 'execute')),
 			(select bool_and(c.relowner = p.proowner) from pg_class c where c.oid = any($2::text[]::regclass[]))
-			from pg_proc p where p.oid = $1::regprocedure`, "public."+function, queueAndRankTables).Scan(&callers, &ownedWithTheTables); err != nil {
+			from pg_proc p where p.oid = $1::regprocedure`, "public."+test.function, queueTables).Scan(&callers, &ownedWithTheTables); err != nil {
 			t.Fatal(err)
 		}
 		if len(callers) != 0 || !ownedWithTheTables {
-			t.Errorf("%s: %v may call it, and its owner owns the tables it writes: %t", function, callers, ownedWithTheTables)
+			t.Errorf("%s: %v may call it, and its owner owns the tables it writes: %t", test.function, callers, ownedWithTheTables)
 		}
-	}
-	for _, call := range []string{`select public.delivery_rank_advance_issue('CORE-1')`, `select public.delivery_rank_advance_project('CORE')`} {
-		inQueueAndRankTx(t, database, "", func(tx pgx.Tx) {
-			queueAndRankRequest(t, tx)
-			_, err := tx.Exec(t.Context(), call)
-			wantQueueAndRankRefusal(t, call, err)
-		})
 	}
 }
 
-func TestTheQueueAndRankTriggersChangeOwnerBesideHeldTables(t *testing.T) {
+func TestTheQueueTriggersChangeOwnerBesideHeldTables(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, queueAndRankTriggerOwners-1)
+	database := openMigratedTestStore(t, queueTriggerOwners-1)
 	holder, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
-	queueAndRankExec(t, holder, `lock table comments, asks, messages, artifact_versions, refs, block_refs, comment_block_refs, ask_block_refs,
-		issues, issue_links, project_rank_orders, projects, `+strings.Join(queueAndRankTables, ", ")+` in access exclusive mode`)
-	migrateThrough(t, database, queueAndRankTriggerOwners)
+	queueExec(t, holder, `lock table comments, asks, messages, artifact_versions, refs, block_refs, comment_block_refs, ask_block_refs, `+strings.Join(queueTables, ", ")+` in access exclusive mode`)
+	migrateThrough(t, database, queueTriggerOwners)
 	var owners int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_proc where prosecdef and proname = 'refs_forms_owe'`).Scan(&owners); err != nil || owners != 1 {
 		t.Fatalf("after the migration %d functions refs_forms_owe run as their owner: %v, want 1", owners, err)

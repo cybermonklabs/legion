@@ -116,7 +116,8 @@ The three share one module, which pins their dependency versions, and one image;
   A migration that makes a relation adds its entry, and `TestEveryTableIsClassedForRowSecurity` fails on a relation of the migrated catalog that has none.
   A row that an earlier build wrote has no keys until its next change, and no read depends on them.
   A row takes its keys from a parent that stands already, and a later change of the parent's keys reaches the row.
-  A row that names a parent that nobody stores is saved, and it is closed until the parent is there (`RowSecurityParent.Required`).
+  Six tables keep the keys that a message had when their row was written, because they hold its words as of then (`RowSecurityParent.Copy`): `events`, `message_deliveries`, `delivery_intents`, `post_body_history`, `broadcasts` and `request_keys`.
+  A row that names a parent that nobody stores is saved, and it is closed until a write of it finds the parent (`RowSecurityParent.Required`).
   The store's lock order writes an item's graph node before the item, so the item's insert passes its keys to that node (`RowSecurityParent.Late`).
   Several rows of one table are locked in one order on every path.
   A propagation follows the registry's `KeyOrder` where the rows pass keys on, or where a statement of the server locks several of them (`OrdersRestamp`).
