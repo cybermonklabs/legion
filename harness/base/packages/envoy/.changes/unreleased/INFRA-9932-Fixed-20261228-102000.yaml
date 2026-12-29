@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The event store's test of the parsed delivery fields starts from a prepared store and applies 8 migrations in place of 33,
+  so beside a busy disk it takes about 6 of its 60 seconds, where it had needed more than 60.
+time: 2026-12-28T10:20:00Z
+custom:
+  Issue: INFRA-9932

@@ -1,0 +1,14 @@
+# nats-census-silent-server-unmarked: a declared server that does not answer its own request refuses the census as ErrPartial alone, without ErrServerSilent.
+# package: ./natscensus/
+# must fail: TestAServerStoppedDuringItsPassRefusesAsSilent
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -425,7 +425,7 @@
+ 	case 1:
+ 		return answers[0], nil
+ 	case 0:
+-		return answer{}, silent{fmt.Errorf("%w: %q did not answer %s", ErrPartial, server, subject)}
++		return answer{}, fmt.Errorf("%w: %q did not answer %s", ErrPartial, server, subject)
+ 	}
+ 	return answer{}, fmt.Errorf("%w: %q answered %s %d times", ErrPartial, server, subject, len(answers))
+ }

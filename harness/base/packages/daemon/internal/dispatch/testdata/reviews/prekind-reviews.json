@@ -1,0 +1,15 @@
+[
+  {
+    "id": "7847ff46-f289-4060-a845-50a3844b5c10",
+    "artifact_id": "9e1e0e55-c2d0-4fc3-a069-d168ef20e9af",
+    "version": 1,
+    "state": "approved",
+    "actor": {
+      "kind": "user",
+      "id": "smoke"
+    },
+    "reason": null,
+    "ask_id": null,
+    "created_at": "2026-12-01T11:24:57.306579Z"
+  }
+]
