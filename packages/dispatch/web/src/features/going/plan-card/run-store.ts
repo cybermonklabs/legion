@@ -1,6 +1,8 @@
 import type { Choices } from "./plan-review";
+import type { RunContext } from "./run-api";
 
 export interface KeptRun {
+  readonly context?: RunContext;
   readonly draft?: string;
   readonly id: string;
   readonly login: string;

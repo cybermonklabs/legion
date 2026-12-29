@@ -17,6 +17,7 @@ import {
   runOf,
   runsStarted,
   runView,
+  showPlan,
   startRun,
   threeRows,
   ticks,
@@ -129,6 +130,30 @@ test("a kept run shows only to the person who started it", async () => {
     bar.reopen({ login: "ana@example.com" });
     await flush();
     expect(keptLine()?.textContent).toContain(ASKED);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a follow-up on a kept plan opened on another page keeps the page it was made on", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await showPlan(bar, changePlan(threeRows));
+    await tick(700, 100);
+    bar.reopen({ path: "/issues/DEMO-99" });
+    await flush();
+    await bar.user.click(screen.getByRole("button", { name: "Open" }));
+    await flush();
+    await typeWords(bar, "and make it P0");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    const sent = bar.sent.filter(
+      (one) => one.method === "POST" && one.path === "/api/v2/going-runs"
+    );
+    expect(sent).toHaveLength(2);
+    const context = Reflect.get(sent[1]?.body as object, "context");
+    expect(context).toEqual(Reflect.get(sent[0]?.body as object, "context"));
   } finally {
     bar.restore();
   }

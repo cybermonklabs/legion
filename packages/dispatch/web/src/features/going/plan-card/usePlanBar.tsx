@@ -105,6 +105,7 @@ interface Ticket {
 
 interface Shown {
   readonly choices: Choices | undefined;
+  readonly context: RunContext;
   readonly earlier: readonly string[];
   readonly error: string | undefined;
   readonly id: string | undefined;
@@ -116,6 +117,7 @@ interface Shown {
 
 interface Start {
   readonly choices?: Choices;
+  readonly context?: RunContext;
   readonly continues: string | undefined;
   readonly earlier: readonly string[];
   readonly key?: string;
@@ -345,6 +347,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
 
   const start = ({
     choices,
+    context = input.context,
     continues,
     earlier,
     key = newSendKey(),
@@ -356,6 +359,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const ticket: Ticket = { cancelled: false, continues, key, line, typed, words };
     setShown({
       choices,
+      context,
       earlier,
       error: undefined,
       id: undefined,
@@ -364,7 +368,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       ticket,
       turns,
     });
-    startChangeRun({ context: input.context, continues, key, line, words }, input.login).then(
+    startChangeRun({ context, continues, key, line, words }, input.login).then(
       (made) => {
         if (ticket.cancelled) {
           void stopChangeRun(made.id, input.login).catch(() => undefined);
@@ -372,7 +376,14 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         }
         if (choices !== undefined) keepChoices(made.id, choices);
         if (input.login !== undefined) {
-          keepRun({ draft: draftNow.current, id: made.id, login: input.login, turns, typed });
+          keepRun({
+            context,
+            draft: draftNow.current,
+            id: made.id,
+            login: input.login,
+            turns,
+            typed,
+          });
         }
         setShown((current) => (current?.ticket === ticket ? { ...current, id: made.id } : current));
       },
@@ -420,6 +431,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       setDraft("");
       start({
         choices: shown.choices,
+        context: shown.context,
         continues: shown.ticket.continues,
         earlier: shown.earlier,
         line: "do",
@@ -432,16 +444,23 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setDraft("");
     const turns = undoOpen ? [words] : [...shown.turns, words];
     next(
-      { choices: carryable(), continues: gone ? undefined : shown.id, line: "do", turns, words },
+      {
+        choices: carryable(),
+        context: shown.context,
+        continues: gone ? undefined : shown.id,
+        line: "do",
+        turns,
+        words,
+      },
       () => setDraft((current) => (current === "" ? words : current))
     );
   };
 
-  const leave = () => {
+  const leave = (keep = false) => {
     if (shown === undefined) return;
     shown.ticket.cancelled = true;
     if (shown.id !== undefined) {
-      forgetRun(shown.id);
+      if (!keep) forgetRun(shown.id);
       void stopChangeRun(shown.id, input.login).catch(() => undefined);
     }
     setShown(undefined);
@@ -452,6 +471,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const open = (kept: StoredRun) => {
     setShown({
       choices: undefined,
+      context: kept.context ?? input.context,
       earlier: [],
       error: undefined,
       id: kept.id,
@@ -513,10 +533,15 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       if (said !== "") followUp(said);
       else if (phase === "review" && view !== null && !newestInView(view)) showNewest(view);
       else if (phase === "review") approve();
-    } else if (event.key === "Escape" && phase === "working" && draft === "" && !unread) {
+    } else if (
+      event.key === "Escape" &&
+      (phase === "working" || phase === "landing") &&
+      draft === "" &&
+      !unread
+    ) {
       event.preventDefault();
       event.stopPropagation();
-      leave();
+      leave(phase === "landing");
     } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && draft === "") {
       const ticks =
         viewRef.current?.querySelectorAll<HTMLElement>(`[${PLAN_TICK_ATTRIBUTE}]`) ?? [];
@@ -564,6 +589,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             run: () =>
               start({
                 choices: shown.choices,
+                context: shown.context,
                 continues: ticket.continues,
                 earlier: shown.earlier,
                 key: shown.retryKey,
@@ -589,6 +615,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                       run: () =>
                         next({
                           choices: carryable(),
+                          context: shown.context,
                           continues: failure.action === "new" ? undefined : id,
                           line: ticket.line,
                           turns,
@@ -624,6 +651,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             run: () =>
               next({
                 choices: carryable(),
+                context: shown.context,
                 continues: undefined,
                 line: ticket.line,
                 turns,

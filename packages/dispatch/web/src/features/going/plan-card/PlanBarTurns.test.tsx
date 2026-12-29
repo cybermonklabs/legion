@@ -586,6 +586,7 @@ test("Escape in the empty box stops a working run and gives back the words that 
     expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([{ state: "stopped" }]);
     expect(screen.queryByTestId("plan-run")).toBeNull();
     expect(box().value).toBe(ASKED);
+    expect(keptLines()).toEqual([]);
   } finally {
     bar.restore();
   }
@@ -601,6 +602,22 @@ test("Escape in the empty box stops a run just started, before its first read co
     await flush();
     expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([{ state: "stopped" }]);
     expect(box().value).toBe(ASKED);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Escape in the empty box stops a run that is making the changes, and keeps what it made", async () => {
+  const bar = openBar();
+  try {
+    await approve(bar);
+    expect(runView().textContent).toContain("Making the changes");
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(writes(bar, "PUT", stateOf("run-1"))).toEqual([{ state: "stopped" }]);
+    bar.reopen();
+    await flush();
+    expect(keptLines()[0]?.textContent).toContain(ASKED);
   } finally {
     bar.restore();
   }
