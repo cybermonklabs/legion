@@ -318,11 +318,12 @@ func TestEachRawCIReaderAnswersGitHubsBodyAndStatus(t *testing.T) {
 }
 
 // A raw CI read GitHub refuses with a rate limit is that *RateLimitError and no answer: 403 with
-// no requests remaining, 403 with GitHub's secondary-limit wording and a Retry-After, 429, and a
-// 429 whose body is cut off before its declared length. The repair tells a refusal from an answer
-// by it, and publishes no answer for a refusal. The controls: a reader that answered the
-// refusal's status as GitHub's answer returns no error, and a client that returned the cut-off
-// body's read error returns no limit.
+// no requests remaining, 403 with GitHub's secondary-limit wording and a Retry-After, a 403 whose
+// only evidence is that wording with a JSON escape in it, 429, and a 429 whose body is cut off
+// before its declared length. The repair tells a refusal from an answer by it, and publishes no
+// answer for a refusal. The controls: a reader that answered the refusal's status as GitHub's
+// answer returns no error, and a client that returned the cut-off body's read error returns no
+// limit.
 func TestARawCIReadGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 	refusals := []struct {
 		name   string
@@ -335,6 +336,10 @@ func TestARawCIReadGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 			fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 7."}`)
 		}},
 		{"secondary limit", func(w http.ResponseWriter, _ *http.Request) { githubtest.WriteSecondaryLimit(w, "30") }},
+		{"secondary limit, escaped", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"You have exceeded a secondary rate\u0020limit."}`)
+		}},
 		{"too many requests", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusTooManyRequests)
 			fmt.Fprint(w, `{"message":"Too Many Requests"}`)
@@ -469,7 +474,8 @@ func TestAStatusQueryAnsweredWithItsDataAndAWaitIsTheAnswer(t *testing.T) {
 }
 
 // A status query GitHub refuses with a rate limit is that *RateLimitError and no answer, recorded
-// as a wait for the next query: 403 with no points remaining, 429, a 429 with a Retry-After whose
+// as a wait for the next query: 403 with no points remaining, a 403 whose only evidence is
+// rate-limit wording with a JSON escape in it, 429, a 429 with a Retry-After whose
 // body is cut off before its declared length, and a 200 whose errors entry says the budget is
 // spent or names a secondary limit, whole, cut off after the entry, or cut off inside it once the
 // entry's type or message has arrived whole, an entry whose type GitHub's JSON escapes counting as
@@ -496,6 +502,10 @@ func TestAStatusQueryGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10))
 			w.WriteHeader(http.StatusForbidden)
 			fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 7."}`)
+		}, true},
+		{"a 403 whose only evidence is escaped rate-limit wording", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"message":"API rate\u0020limit exceeded for installation ID 7."}`)
 		}, true},
 		{"too many requests", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -563,12 +573,16 @@ func TestAStatusQueryGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 // message names a secondary limit beside an entry that says the points are spent holds as the
 // secondary limit, cut off after that whole message or not. A 429, and a 403, whose entry's
 // secondary-limit message is cut off inside its string beside a spent type hold as the secondary
-// limit too: a refusal at those statuses carries no data, so its bytes name the limit.
+// limit too, also when the wording holds a JSON escape: a refusal at those statuses carries no
+// data, so the decoded text of its body names the limit. A 502 whose entry's type says the points
+// are spent holds the installation's points, whole or cut off after that type.
 func TestACutOffStatusQueryRefusalIsHeldWhereTheWholeRefusalIsHeld(t *testing.T) {
 	const spent = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]`
 	const secondary = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]`
 	const worded = `{"message":"You have exceeded a secondary rate limit.","errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]`
 	const insideMessage = `{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit.`
+	const escaped = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate\u0020limit."}]`
+	const insideEscaped = `{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate\u0020limit.`
 	reset := strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)
 	for _, row := range []struct {
 		name   string
@@ -590,6 +604,12 @@ func TestACutOffStatusQueryRefusalIsHeldWhereTheWholeRefusalIsHeld(t *testing.T)
 			[]string{GraphQLScope, InstallationScope(7)}, insideMessage},
 		{"a 403 whose entry's secondary-limit message is cut inside its string", http.StatusForbidden, map[string]string{"Retry-After": "30"}, secondary,
 			[]string{GraphQLScope, InstallationScope(7)}, insideMessage},
+		{"a 429 whose entry's escaped secondary-limit message is cut inside its string", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, escaped,
+			[]string{GraphQLScope, InstallationScope(7)}, insideEscaped},
+		{"a 403 whose entry's escaped secondary-limit message is cut inside its string", http.StatusForbidden, map[string]string{"Retry-After": "30"}, escaped,
+			[]string{GraphQLScope, InstallationScope(7)}, insideEscaped},
+		{"a 502 whose entry's type says the points are spent", http.StatusBadGateway, nil, spent,
+			[]string{GraphQLInstallationScope(7)}, `{"data":null,"errors":[{"type":"RATE\u005fLIMITED"`},
 	} {
 		for _, cut := range []bool{false, true} {
 			name := row.name + ", whole"
@@ -634,6 +654,51 @@ func TestACutOffStatusQueryRefusalIsHeldWhereTheWholeRefusalIsHeld(t *testing.T)
 				}
 			})
 		}
+	}
+}
+
+// A status query answer that names no refusal holds nothing: a 502 whose plain-text body quotes
+// GitHub's secondary-limit wording, which counts only at a 403 or 429, and a 200 with a wait whose
+// JSON ends early, at a clean end of the transfer and cut off before its declared length alike.
+// The control: a 502 whose JSON names no limit holds nothing.
+func TestAStatusQueryAnswerThatNamesNoRefusalHoldsNothing(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		status int
+		body   string
+		cut    bool
+	}{
+		{"a 502 whose plain text names a secondary limit", http.StatusBadGateway, "You have exceeded a secondary rate limit.", false},
+		{"a 200 with a wait whose JSON ends early at a clean end of the transfer", http.StatusOK, `{"data":{"viewer":`, false},
+		{"a 200 with a wait whose JSON is cut off before its declared length", http.StatusOK, `{"data":{"viewer":`, true},
+		{"a 502 whose JSON names no limit", http.StatusBadGateway, `{"message":"Bad Gateway"}`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
+				if row.status == http.StatusOK {
+					w.Header().Set("Retry-After", "30")
+				}
+				if row.cut {
+					w.Header().Set("Content-Length", strconv.Itoa(len(row.body)+100))
+				}
+				w.WriteHeader(row.status)
+				fmt.Fprint(w, row.body)
+			}})
+			_, pemText := githubtest.Key(t)
+			limits := &holdingLimits{}
+			client, err := New(&auth.AppConfig{ClientID: "Iv1.status", PEM: pemText}, base, WithLimits(limits))
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.RegisterInstallationToken("installation-token", 7, time.Now().Add(time.Hour))
+			_, status, err := client.StatusContextJSON(t.Context(), "installation-token", "acme", "web", checkRunCommit, "ci/marked")
+			if _, isLimit := AsRateLimit(err); isLimit {
+				t.Errorf("StatusContextJSON = %d, %v; want no rate limit", status, err)
+			}
+			if recorded := limits.recordedScopes(); len(recorded) != 0 {
+				t.Errorf("the client held %v, want no hold", recorded)
+			}
+		})
 	}
 }
 
