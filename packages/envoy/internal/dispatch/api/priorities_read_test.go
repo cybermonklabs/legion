@@ -85,6 +85,13 @@ var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + pri
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at` + priorityUnplacedFrom + `
 	), ` + priorityReadParts
 
+var priorityUnplacedFrom = `
+		from issues i
+		where i.closed_at is null
+			and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
+			and ` + priorityProjectFilter + `
+			and not exists (select 1 from members m where m.key = i.key)`
+
 var priorityNewestEventTerms = priorityNewestEventTerm + ` as materialized (
 		select member_issue.key,
 		       case when member_issue.last_event_at_seq = member_issue.last_seq then member_issue.last_event_at
@@ -137,6 +144,15 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 			         ) i`,
 	`i`,
 	`backlog_listed i`)
+
+var prioritySummaryCounts = `
+	select count(*) filter (where member_key.key is null),
+	       (select count(distinct key) from backlog_origins)
+	from issues i
+	left join (select distinct key from members) member_key on member_key.key = i.key
+	where i.closed_at is null
+		and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
+		and ` + priorityProjectFilter
 
 var prioritySummaryWalkQuery = `with recursive ` + priorityMemberTerms + `, ` +
 	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter) + prioritySummaryCounts
@@ -624,6 +640,15 @@ func assertNoReason(t *testing.T, handler http.Handler) {
 			}
 		}
 	}
+}
+
+func mustPriorityWrite(t *testing.T, handler http.Handler, method, path string, body any, want int) *httptest.ResponseRecorder {
+	t.Helper()
+	response := dispatchRequest(t, handler, method, path, body, "alice")
+	if response.Code != want {
+		t.Fatalf("%s %s: status=%d body=%.1000s, want %d", method, path, response.Code, response.Body.String(), want)
+	}
+	return response
 }
 
 func seedPriorityIssue(t *testing.T, handler http.Handler, project, title, status, parent string, advances []string) string {

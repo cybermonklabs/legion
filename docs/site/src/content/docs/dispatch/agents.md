@@ -88,7 +88,7 @@ kept for you before are moved over once, the first time you load Dispatch in it.
 ## Sending to one agent
 
 Choose an agent's title to open its row. The row shows your recent exchanges with that agent and a
-message box.
+message box. A message sent to a role shows the role after its author's name.
 
 By default the message goes straight to the agent, on no issue. Choose **Choose issue** to file it
 on an open issue instead; it is then posted on that issue as a comment that mentions the agent.
@@ -167,9 +167,12 @@ Such a session shows no conversation in the live view either.
 
 A message sent while a session is restarting or has briefly lost its connection is kept, and
 reaches the session once it is back.
-Envoy counts a message to a Claude Code session as delivered once the plugin has put it into the
-session's conversation: the row the mod added to the turn running, the prompt it submitted while
-the session was idle, or, in a Legion pane, the message the bridge handed over.
+Envoy counts a message to a Claude Code session as delivered once the agent's model has it: with the
+next request of the turn running, as the prompt of a new turn while the session was idle, or, in a
+Legion pane, once the bridge handed it over.
+A session that ends, or that `/clear` or `/resume` replaces, while a message still waits for the turn
+running gets it when it resumes.
+A Retry of a message that still waits adds no second copy.
 Envoy counts a message to a Codex CLI session as delivered once Codex has queued it for the
 session, which takes it as a new turn a few seconds later, or once the plugin has put it into the
 turn running at that turn's next tool call.

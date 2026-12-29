@@ -25,7 +25,11 @@ import {
   SESSION,
 } from "../test/history-pages";
 import { olderEvents } from "../test/slow-events";
-import { type AgentStreamHistoryRead, AgentStreamPublisher } from "./agent-stream";
+import {
+  type AgentStreamEvent,
+  type AgentStreamHistoryRead,
+  AgentStreamPublisher,
+} from "./agent-stream";
 import { HistoryFrames } from "./agent-stream-history";
 
 const SUBJECT = "agentstream.session.frames";
@@ -107,6 +111,342 @@ test.each(["restore", "record"])(
   },
   210_000
 );
+
+const wireBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+test.each(["replay", "ring page"])(
+  "background facts alone defer a complete event from %s",
+  async (surface) => {
+    const origin = "Source supplied by the fixture 🔭";
+    const notice = "Recorded output 🚀\nCommand exited with code 42";
+    const job = { durationMs: 4_739, jobId: "bg_42", status: "failed", toolName: "bash" } as const;
+    const event = (id: string, timestamp: number, content: string): AgentStreamEvent => ({
+      content,
+      id,
+      origin,
+      role: "event",
+      timestamp,
+    });
+    const reads: string[] = [];
+    const fixture = async (padding: number, typed: boolean) => {
+      const result = event("result", 9, notice);
+      const rows = [
+        typed
+          ? {
+              ...result,
+              readBackgroundJobs: () => {
+                reads.push(result.id);
+                return [job];
+              },
+            }
+          : result,
+        event("filler", 11, "界" + "x".repeat(padding)),
+      ];
+      if (surface === "ring page") rows.push(event("anchor", 13, "z".repeat(historyBytes)));
+      const stream = publisher();
+      stream.attachHistory(SESSION, { read: () => materializedHistory([]) });
+      stream.restore(rows);
+      stream.noteViewer();
+      expect(reads).toEqual([]);
+      const replay = stream.replay(SESSION);
+      if (surface === "replay") return { first: replay, stream };
+      expect(ids(replay.frames)).toEqual(["e:anchor"]);
+      expect(reads).toEqual([]);
+      return { first: await older(stream, replay.earlier), stream };
+    };
+    const { first: sizing } = await fixture(1, false);
+    const padding = historyBytes - wireBytes(sizing.frames) + 1;
+    const { first: control } = await fixture(padding, false);
+    expect(ids(control.frames)).toEqual(["e:result", "e:filler"]);
+    expect(wireBytes(control.frames)).toBe(historyBytes);
+    expect(JSON.stringify(control.frames).length).toBeLessThan(historyBytes);
+
+    const { first, stream } = await fixture(padding, true);
+    expect(ids(first.frames)).toEqual(["e:filler"]);
+    expect(wireBytes(first.frames)).toBe(wireBytes(control.frames.slice(1)));
+    expect(reads).toEqual(["result"]);
+    const next = await older(stream, first.earlier);
+    expect(ids([...next.frames, ...first.frames])).toEqual(["e:result", "e:filler"]);
+    expect(next.earlier).toBeUndefined();
+    expect(messagesOf(next.frames)[0]).toMatchObject({
+      backgroundJobs: [job],
+      parts: [
+        { type: "text", text: `${origin}:` },
+        { type: "text", text: notice },
+      ],
+    });
+    expect(messagesOf(next.frames)[0]).not.toHaveProperty("backgroundJobsTruncated");
+    expect(wireBytes(next.frames)).toBe(
+      wireBytes(control.frames.slice(0, 1)) + wireBytes({ backgroundJobs: [job] }) - 1
+    );
+  }
+);
+
+test.each(["complete", "oversized"])(
+  "an oversized background fact list keeps whole jobs and a %s notice in the first frame",
+  async (bodySize) => {
+    const { published, stream } = recordingPublisher();
+    const origin = "Fixture runtime — exact source";
+    const notice = "Native output 🚀\n";
+    const body = bodySize === "complete" ? notice : notice + "x".repeat(historyBytes);
+    const jobs = Array.from({ length: 24 }, (_, index) => ({
+      durationMs: index + 1,
+      jobId: `bg_${index + 1}_${"界".repeat(8_192)}`,
+      status: "completed" as const,
+      toolName: "bash",
+    }));
+    const earlier = "界".repeat(170_000);
+    stream.attachHistory(SESSION, { read: () => materializedHistory([]) });
+    stream.record(
+      SUBJECT,
+      { content: earlier, id: "older", origin, role: "event", timestamp: 10 },
+      false
+    );
+    stream.noteViewer();
+    stream.setTurn(SUBJECT, { running: true, stoppable: true, turnId: "fixture" });
+    stream.record(
+      SUBJECT,
+      {
+        content: body,
+        id: "big",
+        origin,
+        readBackgroundJobs: () => jobs,
+        role: "event",
+        timestamp: 11,
+      },
+      false
+    );
+    const replay = stream.replay(SESSION);
+    expect(replay.frames.map(({ kind }) => kind)).toEqual(["message", "turn"]);
+    const live = published.slice(-1);
+    for (const frames of [live, replay.frames]) {
+      expect(wireBytes(frames)).toBeLessThanOrEqual(historyBytes);
+      expect(ids(frames)).toEqual(["e:big"]);
+      const [message] = messagesOf(frames);
+      expect(message).toMatchObject({
+        backgroundJobs: jobs.slice(0, 21),
+        backgroundJobsTruncated: true,
+      });
+      const [heading, words] = message?.parts ?? [];
+      expect(heading).toEqual({ type: "text", text: `${origin}:` });
+      expect(message?.parts).toHaveLength(2);
+      if (words?.type !== "text") throw new Error("Expected the native notice");
+      if (bodySize === "complete") expect(words.text).toBe(body);
+      else {
+        expect(words.text.startsWith(notice)).toBe(true);
+        expect(words.text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+        expect(words.text.split(AGENT_STREAM_TRUNCATION_SUFFIX)).toHaveLength(2);
+        expect(wireBytes(frames)).toBe(historyBytes);
+      }
+    }
+    const page = await older(stream, replay.earlier);
+    expect(page.earlier).toBeUndefined();
+    expect(ids([...page.frames, ...replay.frames])).toEqual(["e:older", "e:big"]);
+    expect(messagesOf(page.frames)[0]?.parts).toEqual([
+      { type: "text", text: `${origin}:` },
+      { type: "text", text: earlier },
+    ]);
+  }
+);
+
+const headerBoundaryJob = {
+  durationMs: 123,
+  jobId: "bg_57",
+  status: "completed",
+  toolName: "bash",
+} as const;
+const headerBoundarySource = "Fixture runtime ⚙️";
+const headerBoundaryStart = "Recorded output 🚀\n";
+const headerBoundaryEnd = " END OF NOTICE";
+const headerBoundaryTurn = { running: true, stoppable: true, turnId: "header-turn-0001" } as const;
+
+function replayWithNotice(
+  content: string,
+  {
+    clear = false,
+    turn = true,
+    typed = true,
+    transcript = false,
+  }: { clear?: boolean; turn?: boolean; typed?: boolean; transcript?: boolean } = {}
+) {
+  const notice: AgentStreamEvent = {
+    content,
+    id: "omp:turn-boundary",
+    origin: headerBoundarySource,
+    role: "event",
+    timestamp: 11,
+    ...(typed && { readBackgroundJobs: () => [headerBoundaryJob] }),
+  };
+  const earlier: AgentStreamEvent = {
+    content: "Earlier record.",
+    id: "older",
+    origin: headerBoundarySource,
+    role: "event",
+    timestamp: 10,
+  };
+  const stream = publisher();
+  stream.attachHistory(
+    SESSION,
+    { read: () => materializedHistory(transcript ? [earlier, notice] : [notice]) },
+    () => transcript
+  );
+  if (clear) stream.replaceConversation(SUBJECT, undefined, undefined, false);
+  stream.restore([notice]);
+  stream.noteViewer();
+  if (turn) stream.setTurn(SUBJECT, headerBoundaryTurn);
+  return { replay: stream.replay(SESSION), stream };
+}
+
+test.each(["ring only", "with an earlier transcript record"])(
+  "a standalone-fit native notice survives a replay header (%s)",
+  async (mode) => {
+    const sample = headerBoundaryStart + headerBoundaryEnd;
+    const { replay: sizing } = replayWithNotice(sample, { turn: false });
+    const padding = historyBytes - 3 - wireBytes(sizing.frames);
+    const body = headerBoundaryStart + "x".repeat(padding) + headerBoundaryEnd;
+
+    const { replay: standalone } = replayWithNotice(body, { turn: false });
+    expect(wireBytes(standalone.frames)).toBe(524_285);
+    const [complete] = messagesOf(standalone.frames);
+    expect(complete?.parts[1]).toEqual({ type: "text", text: body });
+
+    const { replay: oldShape } = replayWithNotice(body, { typed: false });
+    expect(wireBytes(oldShape.frames)).toBe(historyBytes);
+    expect(messagesOf(oldShape.frames)[0]?.parts[1]).toEqual({ type: "text", text: body });
+    expect(wireBytes([standalone.frames[0], oldShape.frames.at(-1)])).toBe(524_381);
+
+    const { replay, stream } = replayWithNotice(body, {
+      transcript: mode === "with an earlier transcript record",
+    });
+    expect(wireBytes(replay.frames)).toBeLessThanOrEqual(historyBytes);
+    expect(replay.frames.map(({ kind }) => kind)).toEqual(["turn"]);
+    const page = await older(stream, replay.earlier);
+    expect(ids(page.frames)).toEqual(["e:omp:turn-boundary"]);
+    expect(messagesOf(page.frames)).toEqual([complete]);
+    expect(wireBytes(page.frames)).toBe(524_285);
+    expect(page.earlier).not.toBe(replay.earlier);
+    if (mode === "ring only") {
+      expect(page.earlier).toBeUndefined();
+    } else {
+      const olderPage = await older(stream, page.earlier);
+      expect(ids(olderPage.frames)).toEqual(["e:older"]);
+      expect(olderPage.earlier).toBeUndefined();
+    }
+  }
+);
+
+test("typed native replay distinguishes exact fit from a real overflow", async () => {
+  const sample = headerBoundaryStart + headerBoundaryEnd;
+  const { replay: bare } = replayWithNotice(sample, { turn: false });
+  const { replay: headed } = replayWithNotice(sample);
+  const roomWithTurn = historyBytes - wireBytes(headed.frames);
+  const roomAlone = historyBytes - wireBytes(bare.frames);
+  const noticeAt = (padding: number) =>
+    headerBoundaryStart + "x".repeat(padding) + headerBoundaryEnd;
+  const exact = noticeAt(roomWithTurn);
+  const { replay: exactReplay } = replayWithNotice(exact);
+  expect(wireBytes(exactReplay.frames)).toBe(historyBytes);
+  expect(messagesOf(exactReplay.frames)[0]?.parts[1]).toEqual({ type: "text", text: exact });
+  expect(exactReplay.earlier).toBeNull();
+
+  for (const padding of [roomWithTurn + 1, roomAlone]) {
+    const body = noticeAt(padding);
+    const { replay, stream } = replayWithNotice(body);
+    expect(replay.frames.map(({ kind }) => kind)).toEqual(["turn"]);
+    const page = await older(stream, replay.earlier);
+    expect(ids(page.frames)).toEqual(["e:omp:turn-boundary"]);
+    expect(messagesOf(page.frames)[0]?.parts[1]).toEqual({ type: "text", text: body });
+    expect(wireBytes(page.frames)).toBe(wireBytes(bare.frames) + padding);
+    expect(page.earlier).toBeUndefined();
+  }
+
+  const overflow = noticeAt(roomAlone + 1);
+  const { replay: bounded } = replayWithNotice(overflow);
+  expect(wireBytes(bounded.frames)).toBe(historyBytes);
+  expect(bounded.frames.map(({ kind }) => kind)).toEqual(["message", "turn"]);
+  expect(messagesOf(bounded.frames)[0]?.backgroundJobs).toEqual([headerBoundaryJob]);
+  const words = messagesOf(bounded.frames)[0]?.parts[1];
+  if (words?.type !== "text") throw new Error("Expected the clipped native notice");
+  expect(words.text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+  expect(overflow.startsWith(words.text.slice(0, -AGENT_STREAM_TRUNCATION_SUFFIX.length))).toBe(
+    true
+  );
+  expect(bounded.earlier).toBeNull();
+});
+
+test("a history page uses all standalone bytes after a conversation clear", async () => {
+  const sample = headerBoundaryStart + headerBoundaryEnd;
+  const { replay: sizing } = replayWithNotice(sample, { clear: true });
+  const sizedNotice = sizing.frames.find((frame) => frame.kind === "message");
+  if (sizedNotice === undefined) throw new Error("Expected an observed typed frame to size");
+  const padding = historyBytes - wireBytes([sizedNotice]);
+  const body = headerBoundaryStart + "x".repeat(padding) + headerBoundaryEnd;
+  const { replay, stream } = replayWithNotice(body, { clear: true });
+  expect(replay.frames.map(({ kind }) => kind)).toEqual(["conversation-cleared", "turn"]);
+  const page = await older(stream, replay.earlier);
+  expect(ids(page.frames)).toEqual(["e:omp:turn-boundary"]);
+  expect(wireBytes(page.frames)).toBe(historyBytes);
+  expect(messagesOf(page.frames)[0]?.parts[1]).toEqual({ type: "text", text: body });
+  expect(page.earlier).toBeUndefined();
+});
+
+test("an uninterrupted live view keeps a standalone-fit native notice when its timing stamp would clip it", () => {
+  const stamp = 1_000;
+  function sendNotice(padding: number) {
+    const body = headerBoundaryStart + "x".repeat(padding) + headerBoundaryEnd;
+    const { published, stream } = recordingPublisher();
+    stream.attachHistory(SESSION, { read: () => materializedHistory([]) });
+    stream.noteViewer();
+    expect(stream.replay(SESSION)).toMatchObject({ earlier: null, frames: [] });
+    const notice: AgentStreamEvent = {
+      content: body,
+      id: "omp:turn-boundary",
+      origin: headerBoundarySource,
+      readBackgroundJobs: () => [headerBoundaryJob],
+      role: "event",
+      timestamp: 11,
+    };
+    stream.record(SUBJECT, notice, false, undefined, "journal");
+    expect(published).toHaveLength(1);
+    const [frame] = published;
+    if (frame?.kind !== "message") throw new Error("Expected the live native result");
+    expect(frame.message.id).toBe("e:omp:turn-boundary");
+    expect(frame.message.backgroundJobs).toEqual([headerBoundaryJob]);
+    expect(frame.message.parts[0]).toEqual({
+      text: `${headerBoundarySource}:`,
+      type: "text",
+    });
+    const part = frame.message.parts[1];
+    if (part?.type !== "text") throw new Error("Expected the recorded notice");
+    return { body, frame, visible: part.text };
+  }
+
+  const sample = sendNotice(0);
+  expect(sample.frame.publishedAt).toBe(stamp);
+  const stampBytes = wireBytes({ publishedAt: stamp }) - 1;
+  const exactStampedFit = historyBytes - wireBytes([sample.frame]);
+  const standaloneFit = exactStampedFit + stampBytes;
+
+  const stamped = sendNotice(exactStampedFit);
+  expect(wireBytes([stamped.frame])).toBe(historyBytes);
+  expect(stamped.frame.publishedAt).toBe(stamp);
+  expect(stamped.visible).toBe(stamped.body);
+
+  for (const padding of [exactStampedFit + 1, standaloneFit - 3, standaloneFit]) {
+    const exact = sendNotice(padding);
+    expect(exact.visible).toBe(exact.body);
+    expect(exact.frame.publishedAt).toBeUndefined();
+    expect(wireBytes([exact.frame])).toBe(historyBytes + padding - standaloneFit);
+  }
+
+  const oversized = sendNotice(standaloneFit + 1);
+  expect(oversized.frame.publishedAt).toBe(stamp);
+  expect(oversized.visible.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+  expect(
+    oversized.body.startsWith(oversized.visible.slice(0, -AGENT_STREAM_TRUNCATION_SUFFIX.length))
+  ).toBe(true);
+  expect(wireBytes([oversized.frame])).toBe(historyBytes);
+});
 
 test("the first watch of a replacement publisher can recover a turn it never recorded", async () => {
   const missed = assistant(3, "recorded while the previous publisher was unwatched");

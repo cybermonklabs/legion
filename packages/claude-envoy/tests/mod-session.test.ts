@@ -86,6 +86,22 @@ test("a card with no Envoy event of its own is handed over without one", async (
   expect(mod.written[0]?.eventId).toBeUndefined()
 })
 
+test("show returns the row uuid when the mod appended the card as a row", async () => {
+  const mod = driven(() => ({ as: "row", uuid: "row-receipt-1" }))
+
+  const answer = await mod.session.show({ content: BLOCKS, eventId: EVENT, text: CARD })
+
+  expect(answer).toEqual({ as: "row", uuid: "row-receipt-1" })
+})
+
+test("show returns a prompt answer when the mod submitted the card as a prompt", async () => {
+  const mod = driven(() => ({ as: "prompt" }))
+
+  const answer = await mod.session.show({ content: BLOCKS, eventId: EVENT, text: CARD })
+
+  expect(answer).toEqual({ as: "prompt" })
+})
+
 // If this test fails because it is brittle, delete it.
 test("the rows the mod stamped are claimed by their uuids", () => {
   const mod = driven(() => ({ as: "row", uuid: "row-card" }))
@@ -129,7 +145,7 @@ test("a person's message answers with the row an append wrote, and with none for
   const stored = driven(() => ({ as: "row", uuid: "row-person" }))
   const delivered = { content: BLOCKS, eventId: EVENT, messageId: MESSAGE, text: "ship it" }
 
-  expect(await stored.session.deliver(delivered)).toBe("row-person")
+  expect(await stored.session.deliver(delivered)).toEqual({ row: "row-person" })
   expect(stored.written).toEqual([
     {
       content: BLOCKS,
@@ -139,7 +155,7 @@ test("a person's message answers with the row an append wrote, and with none for
   ])
 
   const prompted = driven(() => ({ as: "prompt" }))
-  expect(await prompted.session.deliver(delivered)).toBeUndefined()
+  expect(await prompted.session.deliver(delivered)).toEqual({})
 })
 
 test("a person's prompt the session dropped is reported, and a refused row throws", async () => {
@@ -149,7 +165,7 @@ test("a person's prompt the session dropped is reported, and a refused row throw
 
   expect(
     await dropped.session.deliver({ ...delivered, failed: (error) => failures.push(error) }),
-  ).toBeUndefined()
+  ).toEqual({})
   await settled()
   expect(String(failures[0])).toContain("a UserPromptSubmit hook blocked it")
 

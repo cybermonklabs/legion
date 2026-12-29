@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+set -euo pipefail
+shopt -s inherit_errexit
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+cache="$script_dir/../actions/setup-bazel/remote-cache.sh"
+work=$(realpath "$(mktemp -d)")
+
+# shellcheck source=bazel/sh/test-lib.sh
+source "$script_dir/../../bazel/sh/test-lib.sh"
+
+export RUNNER_TEMP="$work/temp" HOME="$work/home"
+export LEGION_CACHE_R2_ENDPOINT=endpoint.example LEGION_CACHE_R2_BUCKET=private-bucket
+export LEGION_CACHE_R2_ACCESS_KEY_ID=example LEGION_CACHE_R2_SECRET_ACCESS_KEY=example
+export BAZEL_REMOTE_WAIT_SECONDS=20
+export GITHUB_RUN_ID=12 GITHUB_RUN_ATTEMPT=1 GITHUB_JOB=ci
+unset GITHUB_REF_NAME GITHUB_EVENT_NAME
+mkdir -p "$RUNNER_TEMP" "$HOME"
+trap 'RUNNER_TEMP="$work/temp" bash "$cache" stop; rm -rf "$work"' EXIT
+
+read -r BAZEL_REMOTE_GRPC_ADDRESS BAZEL_REMOTE_HTTP_ADDRESS < <(python3 - <<'PY'
+import socket
+
+sockets = [socket.create_server(("127.0.0.1", 0)) for _ in range(2)]
+print(*(f"127.0.0.1:{s.getsockname()[1]}" for s in sockets))
+PY
+)
+export BAZEL_REMOTE_GRPC_ADDRESS BAZEL_REMOTE_HTTP_ADDRESS
+
+cat > "$work/bazel-remote" <<'PY'
+#!/usr/bin/env python3
+import os
+import socket
+import sys
+import time
+
+flags = dict(argument[2:].split("=", 1) for argument in sys.argv[1:])
+os.makedirs(flags["dir"])
+addresses = [flags[name].rsplit(":", 1) for name in ("grpc_address", "http_address")]
+listeners = [socket.create_server((host, int(port))) for host, port in addresses]
+time.sleep(300)
+PY
+chmod +x "$work/bazel-remote"
+
+fill() {
+  mkdir -p "$1"
+  head -c "$(($2 << 20))" /dev/zero > "$1/file"
+}
+
+folder_line() {
+  local size
+  size=$(du -sm -- "$proxy")
+  printf "setup-bazel: bazel-remote's folder: %s MiB\n" "${size%%[[:space:]]*}"
+}
+
+drain() {
+  status=0
+  output=$(bash "$cache" "${1:-drain}" 2>&1) || status=$?
+}
+
+bash "$cache" start "$work/bazel-remote" 2.6.4
+log="$RUNNER_TEMP/bazel-remote.log"
+proxy="$RUNNER_TEMP/bazel-remote"
+refusals="setup-bazel: calls bazel-remote refused because --max_size left no room:"
+
+fill "$proxy" 1
+drain
+check "drain passes" "$(is "$status" 0)"
+check "drain reports no refused call and the folder's size" "$(is "$output" "$refusals 0"$'\n'"$(folder_line)")"
+
+hash=$(printf 'a%.0s' {1..64})
+printf '2026/12/28 10:00:00 GRPC BYTESTREAM WRITE COMPLETED: uploads/u/blobs/%s/7\n' "$hash" >> "$log"
+(
+  sleep 2
+  fill "$proxy/later" 7
+  printf '2026/12/28 10:00:02 S3 UPLOAD %s cas.v2/aa/%s OK\n' "$LEGION_CACHE_R2_BUCKET" "$hash" >> "$log"
+) &
+drain
+wait
+check "drain waits for a queued upload before it reports" "$(is "$output" "$refusals 0"$'\n'"$(folder_line)")"
+
+for verb in READ WRITE; do
+  printf "2026/12/28 10:00:03 GRPC BYTESTREAM %s FAILED: %s The item (3) + reserved space (4) is larger than the cache's maximum size (6).\n" \
+    "$verb" "$hash" >> "$log"
+done
+drain
+check "drain passes after a refused call" "$(is "$status" 0)"
+check "drain warns of the refused calls" "$(is "$output" "::warning::$refusals 2"$'\n'"$(folder_line)")"
+
+drain capture
+check "capture passes" "$(is "$status" 0)"
+check "capture leaves the report to drain" "$(is "$output" "")"
+
+mkdir "$work/bin"
+printf '#!/bin/sh\nexec sleep 60\n' > "$work/bin/du"
+chmod +x "$work/bin/du"
+SECONDS=0
+BAZEL_REMOTE_SIZE_SECONDS=1 PATH="$work/bin:$PATH" drain
+check "drain passes when the folder's size takes too long" "$(is "$status" 0)"
+check "drain stops measuring at its time limit" "$([ "$SECONDS" -lt 10 ] && echo true || echo false)"
+check "drain says that it did not measure the folder" \
+  "$(is "$output" "::warning::$refusals 2"$'\n'"setup-bazel: bazel-remote's folder: not measured")"
+
+RUNNER_TEMP="$work/no-proxy" drain
+check "drain passes in a job with no proxy" "$(is "$status" 0)"
+check "drain reports nothing in a job with no proxy" "$(is "$output" "")"
+
+summary "remote-cache"
