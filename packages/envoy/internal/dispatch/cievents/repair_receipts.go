@@ -173,27 +173,18 @@ func lockRepairKeys(ctx context.Context, tx pgx.Tx, keys []repairKey) error {
 }
 
 func (s *RepairStep) releaseClaim(ctx context.Context, d receiptDebt, gen int64) error {
+	return s.releaseKey(ctx, claimKey(s.Publisher.CopyStream(), d), gen)
+}
+
+// releaseKey releases the claim of generation gen on k, if it still holds k's row.
+func (s *RepairStep) releaseKey(ctx context.Context, k repairKey, gen int64) error {
 	release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	k := claimKey(s.Publisher.CopyStream(), d)
 	_, err := s.Pool.Exec(release, `update ci_receipt_repairs
 		set claim_through = 0, claim_until = null, answer_stored_at = null, updated_at = clock_timestamp()
 		where (raw_stream, stream_epoch, repo, kind, object_id, context, attempt, head_key) = ($1, $2, $3, $4, $5, $6, $7, $8)
 			and claim_gen = $9 and claim_through > 0`,
 		k.stream, k.epoch, k.repo, k.kind, k.id, k.context, k.attempt, k.head, gen)
-	return err
-}
-
-func (s *RepairStep) keepStoredAnswer(ctx context.Context, d receiptDebt, gen int64) error {
-	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-	defer cancel()
-	k := claimKey(s.Publisher.CopyStream(), d)
-	_, err := s.Pool.Exec(write, `update ci_receipt_repairs
-		set claim_until = clock_timestamp() + $10::bigint * interval '1 microsecond', answer_stored_at = clock_timestamp(),
-			updated_at = clock_timestamp()
-		where (raw_stream, stream_epoch, repo, kind, object_id, context, attempt, head_key) = ($1, $2, $3, $4, $5, $6, $7, $8)
-			and claim_gen = $9 and claim_through > 0 and claim_until > clock_timestamp()`,
-		k.stream, k.epoch, k.repo, k.kind, k.id, k.context, k.attempt, k.head, gen, CIRepairStoredAnswerLease.Microseconds())
 	return err
 }
 
@@ -429,14 +420,17 @@ func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, 
 
 // readExpiredReceipt reads d's object once under a claim of its key (claimExpiredReceipt) and
 // publishes the answer with the claim's generation, unless the copy stream still holds d's copy.
-// The request's deadline is the claim's end, so a read paused past it sends nothing. What the answer
-// shows decides the claim: a read that sent no request, or that the pass's request budget refused,
-// releases it; a covering 200 extends it to CIRepairStoredAnswerLease, and the CI intake ends it
-// when it applies the answer; a 200 that does not show d's version, or d's object, counts toward
-// CIRepairUnprovedReads (recordUnproved) before it is published; a 404, 410, 422 or a body past
-// the hub's payload (the reader's or the hub's) ends reads of d's version (endReceipt) and then
-// releases it; any other answer, and a lost publish, keep it until its lease ends, after which a
-// pass reads again (counted in Rereads once that read is sent).
+// The request's deadline is the claim's end, so a read paused past it sends nothing. A read that
+// sent no request, or that the pass's request budget refused, releases the claim. A 200 that does
+// not show d's object publishes nothing; one that does not show d's version counts toward
+// CIRepairUnprovedReads (recordUnproved). Every other answer is stored before its publish
+// (storeAnswers), so a process that stops between the two leaves it for a later pass to publish
+// (publishOutbox): a covering 200, and a 404, 410, 422 or a body past the reader's payload, hold
+// the claim for CIRepairStoredAnswerLease from the store. After the publish (publishStored) the CI
+// intake ends a covering answer's claim when it applies the answer; a terminal answer, or a 200 the
+// hub stored without its body, ends reads of d's version (endReceipt) and releases the claim; any
+// other answer keeps the claim until its lease ends, after which a pass reads again (counted in
+// Rereads once that read is sent).
 func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) error {
 	o := d.object
 	var claim receiptClaim
@@ -500,39 +494,33 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 			return err
 		}
 	}
-	if s.stopBeforePublish != nil && s.stopBeforePublish() {
-		return nil
+	effect := outboxNone
+	if end := terminalAnswer(a); end != "" {
+		effect = outboxEffect(end)
+	} else if ok && !insufficient {
+		effect = outboxKeep
 	}
-	if s.publishRefused != nil {
-		owner, repo, _ := strings.Cut(o.Repo, "/")
-		if err := s.publishRefused(contracts.GithubCIRepairSubject(owner, repo)); err != nil {
-			return err
-		}
-	}
-	bodiless, err := s.Publisher.PublishReadBodiless(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue,
-		Need: receiptNeed, ClaimGeneration: claim.gen})
-	if s.stopAfterStore != nil && s.stopAfterStore() {
-		return err
-	}
+	inputs, err := s.Publisher.Prepare(answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed,
+		ClaimGeneration: claim.gen})
 	if err != nil {
 		return err
 	}
-	end := terminalAnswer(a)
-	if ok && len(bodiless) == 1 && bodiless[0] {
-		ok, end = false, "too_large"
+	owner, repo, _ := strings.Cut(o.Repo, "/")
+	rows, err := s.storeAnswers(ctx, d, claim.gen, boundary, contracts.GithubCIRepairSubject(owner, repo), inputs, effect)
+	if err != nil {
+		return err
 	}
-	switch {
-	case ok && insufficient:
+	if s.stopBeforePublish != nil && s.stopBeforePublish() {
 		return nil
-	case ok:
-		return s.keepStoredAnswer(ctx, d, claim.gen)
-	case end != "":
-		if err := s.endReceipt(ctx, d, boundary, end); err != nil {
-			return err
-		}
-		err = s.releaseClaim(ctx, d, claim.gen)
 	}
-	return errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
+	stripped, err := s.publishStored(ctx, rows, inputs)
+	if err != nil {
+		return err
+	}
+	if !ok || stripped {
+		return fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status)
+	}
+	return nil
 }
 
 func terminalAnswer(a *lanerepair.Answer) string {

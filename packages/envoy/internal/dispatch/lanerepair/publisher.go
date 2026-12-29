@@ -220,28 +220,42 @@ func (p *Publisher) Publish(ctx context.Context, subject string, r Read, f Field
 // it stored, in r's order, as it was published: a too-large answer's id is that of the answer with
 // no body. The backfill names them in a head's lane_start_cover answer.
 func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, []string, error) {
-	acks, ids, _, err := p.publishInputs(ctx, subject, r, f)
-	return acks, ids, err
+	inputs, err := p.Prepare(r, f)
+	if err != nil {
+		return nil, nil, err
+	}
+	return p.publishPrepared(ctx, subject, inputs)
 }
 
-// PublishReadBodiless is PublishRead that also answers, for each answer it stored in r's order,
-// whether the hub refused its body as past its payload, so the answer was stored without it.
-func (p *Publisher) PublishReadBodiless(ctx context.Context, r Read, f Fields) ([]bool, error) {
-	owner, repo, _ := strings.Cut(r.Object.Repo, "/")
-	acks, _, inputs, err := p.publishInputs(ctx, contracts.GithubCIRepairSubject(owner, repo), r, f)
+// Prepare answers the messages PublishIDs publishes for r with f, without publishing them: each
+// check run without output.text (withoutCheckRunText), and each answer's message id fixed by r's
+// read time (contracts.RepairMessageID), so a later PublishInputsBodiless of the same inputs stores
+// no second copy of an answer the stream still remembers. r itself is left as it was.
+func (p *Publisher) Prepare(r Read, f Fields) ([]contracts.RepairInput, error) {
+	r.Answers = slices.Clone(r.Answers)
+	if err := withoutCheckRunText(r.Answers, r.Object.Repo); err != nil {
+		return nil, err
+	}
+	return r.inputs(f, newID()), nil
+}
+
+// PublishInputsBodiless publishes inputs, as Prepare answered them, on subject in their order, as
+// PublishIDs does, and answers, for each answer it stored in inputs' order, whether the hub refused
+// its body as past its payload, so the answer was stored without it. inputs itself is left as it
+// was.
+func (p *Publisher) PublishInputsBodiless(ctx context.Context, subject string, inputs []contracts.RepairInput) ([]bool, error) {
+	published := slices.Clone(inputs)
+	acks, _, err := p.publishPrepared(ctx, subject, published)
 	bodiless := make([]bool, len(acks))
 	for i := range acks {
-		bodiless[i] = inputs[i].TooLarge && !r.Answers[i].TooLarge
+		bodiless[i] = published[i].TooLarge && !inputs[i].TooLarge
 	}
 	return bodiless, err
 }
 
-func (p *Publisher) publishInputs(ctx context.Context, subject string, r Read, f Fields) ([]bus.StoredAck, []string, []contracts.RepairInput, error) {
-	r.Answers = slices.Clone(r.Answers)
-	if err := withoutCheckRunText(r.Answers, r.Object.Repo); err != nil {
-		return nil, nil, nil, err
-	}
-	inputs := r.inputs(f, newID())
+// publishPrepared publishes inputs on subject in their order and marks each one the hub stored
+// without its body (publishOne) in inputs itself.
+func (p *Publisher) publishPrepared(ctx context.Context, subject string, inputs []contracts.RepairInput) ([]bus.StoredAck, []string, error) {
 	acks := make([]bus.StoredAck, len(inputs))
 	ids := make([]string, len(inputs))
 	next := 0
@@ -254,18 +268,19 @@ func (p *Publisher) publishInputs(ctx context.Context, subject string, r Read, f
 			ids[next] = contracts.RepairMessageID(inputs[next])
 		}
 		if err == nil {
-			return acks, ids, inputs, nil
+			return acks, ids, nil
 		}
+		in := inputs[next]
 		if again == len(publishWaits) {
-			return acks[:next], ids[:next], inputs, fmt.Errorf("lanerepair: publish %d of the %d answers of %s %d of %s: %w",
-				len(inputs)-next, len(inputs), r.Object.Kind, r.Object.ID, r.Object.Repo, err)
+			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish %d of the %d answers of %s %d of %s: %w",
+				len(inputs)-next, len(inputs), in.Kind, in.ObjectID, in.Repo, err)
 		}
 		timer := time.NewTimer(publishWaits[again])
 		select {
 		case <-timer.C:
 		case <-ctx.Done():
 			timer.Stop()
-			return acks[:next], ids[:next], inputs, fmt.Errorf("lanerepair: publish the answers of %s %d of %s: %w", r.Object.Kind, r.Object.ID, r.Object.Repo, errors.Join(err, ctx.Err()))
+			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish the answers of %s %d of %s: %w", in.Kind, in.ObjectID, in.Repo, errors.Join(err, ctx.Err()))
 		}
 	}
 }

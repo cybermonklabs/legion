@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -8,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
@@ -25,9 +27,11 @@ const CIRepairReadsPerPass = 100
 // RepairStep.ClaimLease is 0. A read whose answer is lost is read again once it ends.
 const CIRepairClaimLease = 30 * time.Minute
 
-// CIRepairStoredAnswerLease is how long a claim lasts once the broker stored its read's covering
-// answer, so an answer the CI intake has not applied yet costs at most one more read per object a
-// day (envoy_dispatch_ci_repair_rereads_total, reason stored_answer).
+// CIRepairStoredAnswerLease is how long a claim lasts from the first store of its read's answer
+// (storeAnswers) where the answer covers its receipt or ends reads of it. Within it a later pass
+// publishes an answer whose process stopped before its publish (publishOutbox), and an answer the
+// broker stored that the CI intake has not applied yet costs at most one more read per object a day
+// (envoy_dispatch_ci_repair_rereads_total, reason stored_answer).
 const CIRepairStoredAnswerLease = 24 * time.Hour
 
 // CIRepairUnprovedReads is how many reads of one receipt version whose answers do not show that
@@ -70,7 +74,10 @@ func (s *RepairStep) log() *slog.Logger {
 // Run runs one loss pass until deadline. It does nothing while a process of the release before
 // this one serves (ci_receipt_repair_drained): that release marks receipt rows by a rule whose
 // provenance this one cannot prove, and the receipt coverage reads that release's rule until it has
-// gone, so this release claims and reads nothing on top of it.
+// gone, so this release claims and reads nothing on top of it. The pass runs under the
+// delivery-reconcile lease, so its NATS calls do not wait for a lost connection (bus.WithLockHeld):
+// it first publishes the answers earlier passes stored and did not publish (publishOutbox), and it
+// ends at the first call that lost the connection.
 func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if s == nil || s.Pool == nil || s.Publisher == nil {
 		return
@@ -85,6 +92,18 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if !drained {
 		s.log().Info("dispatch ci loss recovery: a process of the release before serves; the pass waits for it to drain")
 		return
+	}
+	ctx = bus.WithLockHeld(ctx)
+	notifications, err := s.publishOutbox(ctx)
+	if lostConnection(err) {
+		s.log().Error("dispatch ci loss recovery: pass failed", "error", err)
+		return
+	}
+	if err != nil {
+		s.log().Error("dispatch ci loss recovery: publish stored answers", "error", err)
+	}
+	if notifications != 0 {
+		ctx = withNotificationEpoch(ctx, notifications)
 	}
 	if err := s.recoverLoss(githubreads.WithBudget(ctx, s.readsPerPass())); err != nil {
 		s.log().Error("dispatch ci loss recovery: pass failed", "error", err)

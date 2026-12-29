@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The CI receipt repair stores each answer it read in `ci_repair_outbox` before it publishes it,
+  and each pass first publishes the answers earlier passes stored and did not publish. A Dispatch
+  process that stops between GitHub's answer and the broker's store no longer costs a second read
+  of the object. A covering or terminal answer holds its claim for a day from its first store; a
+  terminal answer ends reads of its status version once the broker has stored it. A pass publishes
+  no answer stored 71 hours or more before, or before the notification stream was replaced, and
+  sets aside an answer that does not decode; the claim of each such answer lapses 30 minutes after
+  its store at the latest, so the object is read again. A pass whose NATS connection is lost ends
+  at once.
+time: 2026-12-29T04:57:01Z
+custom:
+  Issue: INFRA-3663

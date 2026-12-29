@@ -51,8 +51,17 @@ A status answer read through GraphQL names no id, so it covers no receipt of its
 A read runs under a claim of its key (`ci_receipt_repairs`), with a generation and a lease of 30 minutes, and the request's deadline is the claim's end, so a read paused past its lease sends nothing.
 The CI intake ends the claim of the read's own generation when it applies the answer; an answer of an older generation still adds its proof and leaves a newer claim alone.
 A read whose answer is lost is read again once the lease ends.
-Once the broker has stored a covering answer, the claim lasts a day, so an answer the intake has not applied yet costs at most one more read of its key a day for each stored answer, counted by `envoy_dispatch_ci_repair_rereads_total{reason="stored_answer"}`.
-A process that stops between the broker's acknowledgement and the claim's extension leaves the 30-minute lease, so its key is read once more after that lease (`reason="lease"`).
+Before it publishes an answer, the read stores it in `ci_repair_outbox`, in a transaction that first locks its key's claim row.
+A covering answer, and a 404, 410, 422 or too-large answer, then holds the claim for a day from its first store, so an answer the intake has not applied yet costs at most one more read of its key a day for each stored answer, counted by `envoy_dispatch_ci_repair_rereads_total{reason="stored_answer"}`.
+A second store of the same answer leaves the claim's end where the first store put it, and a store holds only the claim of its own generation.
+Each pass first publishes the answers that earlier passes stored and did not publish, as when a process stopped between the store and the publish, under the message ids they were stored with, so the notification stream keeps one copy of each.
+A terminal answer ends reads of its status version only once the broker has stored it, and then releases its claim.
+A pass publishes at most 1000 stored answers, those whose publish failed the fewest times first.
+Where a publish fails, the stored answers of its subject wait 5 minutes, twice as long after each further failure and at most an hour, and the pass goes on with other subjects until 3 subjects fail in a row.
+No pass publishes an answer stored 71 hours or more before, past what the stream's 72-hour duplicate window remembers, or stored before the notification stream was replaced: it deletes the answer, and the claim's lease ends 30 minutes after the store at the latest, so the key is read again.
+An answer stored for a copy stream incarnation that was since replaced is deleted, and its claim released.
+An answer that does not decode is set aside, logged at ERROR, and its claim's lease ends the same way.
+The pass runs under the reconcile lease, so its NATS calls do not wait for a lost connection: it ends at the first call that lost it, and the stored answers wait for the next pass.
 A claim hides no receipt: while it lives, the key's receipts stay owed and in the loss scan, and only a second read of the key waits.
 A read the pass's request budget refuses before it is sent releases its claim and counts as no read.
 A denied, rate-limited or server-error answer tells nothing of the object, so the receipt is read again once the claim's lease ends.
@@ -113,6 +122,9 @@ The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer 
 
 The down file of migration `20261223055212_ci_stub_rows` serves only a rollback of Dispatch below its [rollback floor](/legion/dispatch/server/processes/), which is not supported.
 
+To roll back past migration `20261229043658_ci_repair_outbox`, first roll back every Dispatch process of this release.
+The down file then ends the lease of each stored answer's claim 30 minutes after the store at the latest, so the release before reads the key again, and drops the table.
+
 ## Logs and metrics
 
 - `dispatch ci loss recovery: unknown`: the reason Dispatch cannot prove recovery coverage.
@@ -126,10 +138,18 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 - `dispatch ci loss recovery: receipt remains unread`: a candidate could not produce a usable answer.
   The repair reads its object again only once the claim's lease ends, and not after a terminal answer or 3 answers that do not show the receipt's version.
 
+- `dispatch ci loss recovery: publish stored answers` (ERROR): the pass could not read the stream incarnations or publish the stored answers; it goes on with its reads.
+
+- `dispatch ci loss recovery: a stored answer's publish failed, and its subject's answers wait` (WARN), and `dispatch ci loss recovery: stored answers wait for the next pass` (WARN) after 3 subjects failed in a row.
+
+- `dispatch ci loss recovery: a stored answer is dropped` (WARN): an answer stored too long ago, before the notification stream was replaced, or for a copy stream incarnation that was since replaced (`reason`).
+
+- `dispatch ci loss recovery: a stored answer does not decode and is set aside` (ERROR).
+
 - `dispatch ci loss recovery: a process of the release before serves; the pass waits for it to drain`: the repair pass does nothing until every live Dispatch process repairs receipts by key.
 
 - `envoy_dispatch_ci_repair_rereads_total{reason}`: reads of a key whose earlier claim lapsed.
-  Reason `lease` counts a read whose earlier answer was lost; reason `stored_answer` counts one whose earlier answer the broker stored and no intake applied within a day.
+  Reason `lease` counts a read whose earlier answer was lost; reason `stored_answer` counts one whose earlier answer was stored and no intake applied within a day.
   This is the bound on an answer the intake never applies: at most one reread of a key a day for each stored answer.
 
 - `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake.

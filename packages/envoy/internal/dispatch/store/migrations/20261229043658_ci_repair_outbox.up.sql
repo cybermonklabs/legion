@@ -1,7 +1,7 @@
 -- 20261229043658_ci_repair_outbox.up.sql
 --
--- The CI receipt repair stores here each answer a read is about to publish, before the publish, in
--- the transaction that writes the read's claim (ci_receipt_repairs, whose row it locks first). From
+-- The CI receipt repair stores here each answer a read is about to publish, before the publish, in a
+-- transaction that first locks the row of the read's claim (ci_receipt_repairs). From
 -- that commit the answer is published by the read or, where the process stops first, by a later
 -- pass (publishOutbox), so a stop between GitHub's answer and the broker's store costs no second
 -- GitHub read.
