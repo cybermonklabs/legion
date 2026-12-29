@@ -23,7 +23,8 @@ import {
 } from "@legion/contracts/launcher";
 import { until } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
-import { bearerCredential } from "../bearer";
+import { brokerCredential } from "../broker-credential";
+import { brokerStandIns } from "./broker-stand-ins";
 import { type DispatchCliIo, runDispatchCli, startTask } from "../dispatch-cli";
 import {
   isAgentCommand,
@@ -246,10 +247,12 @@ describe("start-task reads task text after may-start", () => {
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(0);
@@ -270,10 +273,12 @@ describe("start-task reads task text after may-start", () => {
       });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(0);
@@ -291,10 +296,12 @@ describe("start-task reads task text after may-start", () => {
       });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(1);
@@ -310,10 +317,12 @@ describe("start-task reads task text after may-start", () => {
       new Response(JSON.stringify({ text: "valid text", read_at: "not-a-date" }), { status: 200 });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(1);
@@ -331,10 +340,12 @@ describe("start-task reads task text after may-start", () => {
       });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(0);
@@ -356,10 +367,12 @@ describe("start-task reads task text after may-start", () => {
       );
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(1);
@@ -375,10 +388,12 @@ describe("start-task reads task text after may-start", () => {
     io.fetchImpl = async () => new Response("Not Found", { status: 404 });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(1);
@@ -402,10 +417,12 @@ describe("start-task reads task text after may-start", () => {
       );
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(1);
@@ -424,10 +441,12 @@ describe("start-task reads task text after may-start", () => {
       });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(1);
@@ -443,10 +462,12 @@ describe("start-task reads task text after may-start", () => {
     io.fetchImpl = async () => new Response(JSON.stringify({ wrong: "shape" }), { status: 200 });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(1);
@@ -461,10 +482,12 @@ describe("start-task reads task text after may-start", () => {
     io.fetchImpl = async () => new Response("not json", { status: 200 });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(1);
@@ -487,12 +510,7 @@ describe("start-task reads task text after may-start", () => {
       return new Response("{}", { status: 200 });
     };
 
-    const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
-    );
+    const code = await runStartTaskCommand({ [LAUNCHER_SOCKET_VARIABLE]: socketPath }, io);
 
     expect(code).toBe(1);
     expect(httpCalled).toBe(false);
@@ -513,12 +531,7 @@ describe("start-task reads task text after may-start", () => {
       return new Response("{}", { status: 200 });
     };
 
-    const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
-    );
+    const code = await runStartTaskCommand({ [LAUNCHER_SOCKET_VARIABLE]: socketPath }, io);
 
     expect(code).toBe(1);
     expect(httpCalled).toBe(false);
@@ -527,12 +540,7 @@ describe("start-task reads task text after may-start", () => {
 
   test("without launcher socket, returns REFUSED", async () => {
     const { io, stderr } = collectIo();
-    const code = await runStartTaskCommand(
-      {},
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
-    );
+    const code = await runStartTaskCommand({}, io);
     expect(code).toBe(1);
     expect(stderr.join("")).toContain("not in a managed session");
   });
@@ -577,10 +585,12 @@ describe("start-task reads task text after may-start", () => {
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(0);
@@ -591,6 +601,33 @@ describe("start-task reads task text after may-start", () => {
     expect(stdout.join("")).toBe("task text");
   });
 
+  test("no DISPATCH_URL: exits 1", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const { io, stderr } = collectIo();
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(stderr.join("")).toContain("DISPATCH_URL is not set");
+  });
+
+  test("no DISPATCH_TOKEN: exits 1", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const { io, stderr } = collectIo();
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999" },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(stderr.join("")).toContain("DISPATCH_TOKEN");
+  });
 
   test("credential is sent as Bearer token", async () => {
     const dir = tempDir();
@@ -606,10 +643,12 @@ describe("start-task reads task text after may-start", () => {
     };
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("my-secret-token"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "my-secret-token",
+      },
+      io
     );
 
     expect(receivedAuth).toBe("Bearer my-secret-token");
@@ -631,10 +670,12 @@ describe("start-task reads task text after may-start", () => {
       );
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential(secretToken),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
+      io
     );
 
     expect(stderr.join("")).toContain("login refused");
@@ -658,10 +699,12 @@ describe("start-task reads task text after may-start", () => {
       );
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential(secretToken),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
+      io
     );
 
     expect(stderr.join("")).toContain("no work to do now");
@@ -685,10 +728,12 @@ describe("start-task reads task text after may-start", () => {
       );
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential(secretToken),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
+      io
     );
 
     expect(stderr.join("")).toContain("400");
@@ -706,10 +751,12 @@ describe("start-task reads task text after may-start", () => {
       new Response(`route not found, your credential was ${secretToken}`, { status: 404 });
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential(secretToken),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
+      io
     );
 
     expect(stderr.join("")).toContain("route not found");
@@ -728,10 +775,12 @@ describe("start-task reads task text after may-start", () => {
     };
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential(secretToken),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
+      io
     );
 
     expect(stderr.join("")).toContain("request failed");
@@ -757,10 +806,12 @@ describe("start-task reads task text after may-start", () => {
       );
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential(secretToken),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
+      io
     );
 
     expect(stderr.join("")).toContain("interrupted");
@@ -779,10 +830,12 @@ describe("start-task reads task text after may-start", () => {
     io.fetchImpl = async () => new Response(body, { status: 404 });
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential(secretToken),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
+      io
     );
 
     expect(stderr.join("")).not.toContain(secretToken);
@@ -802,10 +855,12 @@ describe("start-task reads task text after may-start", () => {
       });
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential(secretToken),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
+      io
     );
 
     expect(stderr.join("")).toContain("not found");
@@ -825,15 +880,42 @@ describe("start-task reads task text after may-start", () => {
       });
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential(secretToken),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
+      io
     );
 
     expect(stderr.join("")).toContain("bad request");
     expect(stderr.join("")).toContain("[REDACTED]");
     expect(stderr.join("")).not.toContain(secretToken);
+  });
+
+  test("empty DISPATCH_TOKEN is rejected before reading", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    let httpCalled = false;
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () => {
+      httpCalled = true;
+      return new Response("{}", { status: 200 });
+    };
+
+    const code = await runStartTaskCommand(
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "",
+      },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(httpCalled).toBe(false);
+    expect(stderr.join("")).toContain("not set or empty");
   });
 
   test("path-component escaping: issue with special chars", async () => {
@@ -850,10 +932,12 @@ describe("start-task reads task text after may-start", () => {
     };
 
     await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(receivedUrl).toContain("PRJ%2FFOO%20BAR");
@@ -880,10 +964,12 @@ describe("start-task reads task text after may-start", () => {
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(1);
@@ -908,10 +994,12 @@ describe("start-task reads task text after may-start", () => {
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(0);
@@ -936,10 +1024,12 @@ describe("start-task reads task text after may-start", () => {
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(0);
@@ -959,10 +1049,12 @@ describe("start-task reads task text after may-start", () => {
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(1);
@@ -987,10 +1079,12 @@ describe("start-task reads task text after may-start", () => {
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(0);
@@ -1024,10 +1118,12 @@ describe("start-task reads task text after may-start", () => {
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(0);
@@ -1061,10 +1157,12 @@ describe("start-task reads task text after may-start", () => {
     };
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(0);
@@ -1080,10 +1178,12 @@ describe("start-task reads task text after may-start", () => {
     io.fetchImpl = async () => new Response("route unavailable", { status: 404 });
 
     const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(1);
@@ -1107,10 +1207,10 @@ describe("start-task reads task text after may-start", () => {
       DISPATCH_URL: "http://localhost:9999",
       DISPATCH_TOKEN: "tok",
     };
-    const code1 = await runStartTaskCommand(env, io, bearerCredential("tok"), "http://localhost:9999");
+    const code1 = await runStartTaskCommand(env, io);
     expect(code1).toBe(0);
 
-    const code2 = await runStartTaskCommand(env, io, bearerCredential("tok"), "http://localhost:9999");
+    const code2 = await runStartTaskCommand(env, io);
     expect(code2).toBe(0);
 
     const writes = stdout.join("").split(taskText);
@@ -1130,12 +1230,7 @@ describe("start-task reads task text after may-start", () => {
     });
 
     const { io, stderr } = collectIo();
-    const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
-    );
+    const code = await runStartTaskCommand({ [LAUNCHER_SOCKET_VARIABLE]: socketPath }, io);
 
     expect(code).toBe(1);
     expect(stderr.join("").length).toBeGreaterThan(0);
@@ -1159,12 +1254,7 @@ describe("start-task reads task text after may-start", () => {
     });
 
     const { io, stderr } = collectIo();
-    const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
-    );
+    const code = await runStartTaskCommand({ [LAUNCHER_SOCKET_VARIABLE]: socketPath }, io);
 
     expect(code).toBe(1);
     expect(stderr.join("").length).toBeGreaterThan(0);
@@ -1188,12 +1278,7 @@ describe("start-task reads task text after may-start", () => {
     });
 
     const { io, stderr } = collectIo();
-    const code = await runStartTaskCommand(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
-    );
+    const code = await runStartTaskCommand({ [LAUNCHER_SOCKET_VARIABLE]: socketPath }, io);
 
     expect(code).toBe(1);
     expect(stderr.join("").length).toBeGreaterThan(0);
@@ -1227,8 +1312,6 @@ describe("startTask typed public API", () => {
     });
   }
 
-  const DEFAULT_URL = "http://localhost:9999";
-
   test("saved: returns text, readAt and checked launch identity", async () => {
     const dir = tempDir();
     const { socketPath } = mayStartSocket(dir);
@@ -1239,8 +1322,12 @@ describe("startTask typed public API", () => {
       });
 
     const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: bearerCredential("tok"), dispatchUrl: DEFAULT_URL, fetchImpl }
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("saved");
@@ -1265,8 +1352,12 @@ describe("startTask typed public API", () => {
       });
 
     const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: bearerCredential("tok"), dispatchUrl: DEFAULT_URL, fetchImpl }
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("saved");
@@ -1291,8 +1382,12 @@ describe("startTask typed public API", () => {
       });
 
     const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: bearerCredential("tok"), dispatchUrl: DEFAULT_URL, fetchImpl }
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("legacy");
@@ -1313,10 +1408,7 @@ describe("startTask typed public API", () => {
       return { id: "", state: "ok", ...IDENTITY, saved: dir };
     });
 
-    const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: bearerCredential("tok"), dispatchUrl: DEFAULT_URL }
-    );
+    const result = await startTask({ [LAUNCHER_SOCKET_VARIABLE]: socketPath });
 
     expect(result.state).toBe("wait");
     if (result.state !== "wait") throw new Error("narrowing");
@@ -1330,19 +1422,13 @@ describe("startTask typed public API", () => {
       return { id: "", state: "ok", ...IDENTITY, saved: dir };
     });
 
-    const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: bearerCredential("tok"), dispatchUrl: DEFAULT_URL }
-    );
+    const result = await startTask({ [LAUNCHER_SOCKET_VARIABLE]: socketPath });
 
     expect(result.state).toBe("none");
   });
 
   test("refused: no socket", async () => {
-    const result = await startTask(
-      {},
-      { credential: bearerCredential("tok"), dispatchUrl: DEFAULT_URL }
-    );
+    const result = await startTask({});
 
     expect(result.state).toBe("refused");
     if (result.state !== "refused") throw new Error("narrowing");
@@ -1364,8 +1450,12 @@ describe("startTask typed public API", () => {
       );
 
     const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: bearerCredential(secretToken), dispatchUrl: DEFAULT_URL, fetchImpl }
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("refused");
@@ -1385,13 +1475,31 @@ describe("startTask typed public API", () => {
       });
 
     const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: bearerCredential("tok"), dispatchUrl: DEFAULT_URL, fetchImpl }
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("refused");
     if (result.state !== "refused") throw new Error("narrowing");
     expect(result.reason).toContain("no work to do now");
+  });
+
+  test("refused: missing DISPATCH_URL", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const result = await startTask({
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_TOKEN: "tok",
+    });
+
+    expect(result.state).toBe("refused");
+    if (result.state !== "refused") throw new Error("narrowing");
+    expect(result.reason).toContain("DISPATCH_URL");
   });
 
   test("refused: generic 404 is not legacy", async () => {
@@ -1402,8 +1510,12 @@ describe("startTask typed public API", () => {
       new Response(JSON.stringify({ code: "NOT_FOUND", error: "gone" }), { status: 404 });
 
     const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: bearerCredential("tok"), dispatchUrl: DEFAULT_URL, fetchImpl }
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("refused");
@@ -1421,10 +1533,10 @@ describe("startTask typed public API", () => {
       return { id: "", state: "ok", ...IDENTITY, saved: dir };
     });
 
-    const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: bearerCredential(secretToken), dispatchUrl: DEFAULT_URL }
-    );
+    const result = await startTask({
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_TOKEN: secretToken,
+    });
 
     expect(result.state).toBe("wait");
     if (result.state !== "wait") throw new Error("narrowing");
@@ -1442,10 +1554,10 @@ describe("startTask typed public API", () => {
       return { id: "", state: "ok", ...IDENTITY, saved: dir };
     });
 
-    const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: bearerCredential(secretToken), dispatchUrl: DEFAULT_URL }
-    );
+    const result = await startTask({
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_TOKEN: secretToken,
+    });
 
     expect(result.state).toBe("refused");
     if (result.state !== "refused") throw new Error("narrowing");
@@ -1462,10 +1574,10 @@ describe("startTask typed public API", () => {
       return { id: "", state: "ok", ...IDENTITY, saved: dir };
     });
 
-    const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: bearerCredential("tok"), dispatchUrl: DEFAULT_URL }
-    );
+    const result = await startTask({
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_TOKEN: "tok",
+    });
 
     expect(result.state).toBe("refused");
     if (result.state !== "refused") throw new Error("narrowing");
@@ -1483,8 +1595,12 @@ describe("startTask typed public API", () => {
       });
 
     const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: bearerCredential(secretToken), dispatchUrl: DEFAULT_URL, fetchImpl }
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: secretToken,
+      },
+      { fetchImpl }
     );
 
     expect(result.state).toBe("saved");
@@ -1757,10 +1873,12 @@ describe("first-send saves report to store before sending", () => {
 
     const code = await runFirstSendCommand(
       ["--body", JSON.stringify({ status: "DONE", text: "All passed." })],
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(0);
@@ -1802,10 +1920,12 @@ describe("first-send saves report to store before sending", () => {
 
     await runFirstSendCommand(
       ["--body", JSON.stringify({ status: "DONE" })],
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     const savedFiles = readdirSync(dir).filter(
@@ -1854,10 +1974,12 @@ describe("first-send saves report to store before sending", () => {
 
     await runFirstSendCommand(
       ["--body", JSON.stringify({ status: "DONE" })],
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     const savedFiles = readdirSync(dir).filter(
@@ -1892,10 +2014,12 @@ describe("first-send saves report to store before sending", () => {
     const { io, stderr } = collectIo();
     const code = await runFirstSendCommand(
       ["--body", JSON.stringify({ status: "DONE" })],
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
 
     expect(code).toBe(1);
@@ -1922,10 +2046,12 @@ describe("first-send saves report to store before sending", () => {
 
     await runFirstSendCommand(
       ["--body", reportBody],
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io1,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io1
     );
 
     const output1 = JSON.parse(stdout1.join("").trim());
@@ -1951,10 +2077,8 @@ describe("first-send saves report to store before sending", () => {
 
     const resendCode = await runResendCommand(
       [filePath],
-      {},
-      io2,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io2
     );
 
     expect(resendCode).toBe(0);
@@ -1964,21 +2088,38 @@ describe("first-send saves report to store before sending", () => {
 
   test("without launcher socket, returns REFUSED", async () => {
     const { io, stderr } = collectIo();
-    const code = await runFirstSendCommand(["--body", "{}"], {}, io, bearerCredential("tok"), "http://localhost:9999");
+    const code = await runFirstSendCommand(["--body", "{}"], {}, io);
     expect(code).toBe(1);
     expect(stderr.join("")).toContain("not in a managed session");
   });
 
+  test("without DISPATCH_URL, saves but does not send", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io, stdout, stderr } = collectIo();
+    const code = await runFirstSendCommand(
+      ["--body", JSON.stringify({ status: "DONE" })],
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
+      io
+    );
+
+    expect(code).toBe(0);
+    const output = JSON.parse(stdout.join("").trim());
+    expect(output.saved).toBe(true);
+    expect(output.sent).toBe(false);
+    expect(stderr.join("")).toContain("DISPATCH_URL is not set");
+  });
+
   test("without --body, returns USAGE", async () => {
     const { io } = collectIo();
-    const code = await runFirstSendCommand(
-      [], {}, io, bearerCredential("tok"), "http://localhost:9999");
+    const code = await runFirstSendCommand([], {}, io);
     expect(code).toBe(2);
   });
 
   test("--help returns OK", async () => {
     const { io, stdout } = collectIo();
-    const code = await runFirstSendCommand(["--help"], {}, io, bearerCredential("tok"), "http://localhost:9999");
+    const code = await runFirstSendCommand(["--help"], {}, io);
     expect(code).toBe(0);
     expect(stdout.join("")).toContain("first-send");
   });
@@ -2019,10 +2160,8 @@ describe("launcher absent (standalone mode)", () => {
 
     const code = await runResendCommand(
       [join(dir, `${key}.json`)],
-      {},
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
     );
 
     expect(code).toBe(0);
@@ -2085,12 +2224,10 @@ describe("kernel-held flock exclusion", () => {
         return new Response("{}", { status: 200 });
       };
       const result = await runResendCommand(
-      [filePath],
-      {},
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
-    );
+        [filePath],
+        { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+        io
+      );
       expect(result).toBe(1);
       expect(httpHits).toBe(0);
       expect(stderr.join("")).toContain("lock");
@@ -2121,10 +2258,11 @@ describe("kernel-held flock exclusion", () => {
     };
     io1.fetchImpl = makeFetch();
     io2.fetchImpl = makeFetch();
+    const env = { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" };
 
     const [r1, r2] = await Promise.all([
-      runResendCommand([filePath], {}, io1, bearerCredential("tok"), "http://localhost:9999"),
-      runResendCommand([filePath], {}, io2, bearerCredential("tok"), "http://localhost:9999"),
+      runResendCommand([filePath], env, io1),
+      runResendCommand([filePath], env, io2),
     ]);
 
     const exits = [r1, r2].sort();
@@ -2156,10 +2294,8 @@ describe("answer classifications in resend", () => {
 
     await runResendCommand(
       [join(dir, `${key}.json`)],
-      {},
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
     );
 
     const answer = readSavedAnswer(dir, key);
@@ -2194,10 +2330,8 @@ describe("answer classifications in resend", () => {
 
     await runResendCommand(
       [join(dir, `${key}.json`)],
-      {},
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
     );
 
     const answer = readSavedAnswer(dir, key);
@@ -2234,10 +2368,8 @@ describe("answer classifications in resend", () => {
 
     const code = await runResendCommand(
       [join(dir, `${key}.json`)],
-      {},
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
     );
 
     expect(code).toBe(0);
@@ -2270,10 +2402,8 @@ describe("answer classifications in resend", () => {
 
     await runResendCommand(
       [join(dir, `${key}.json`)],
-      {},
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
     );
 
     const answer = readSavedAnswer(dir, key);
@@ -2400,9 +2530,7 @@ describe("saved files validate against @legion/contracts/launcher schemas", () =
     await runFirstSendCommand(
       ["--body", JSON.stringify({ status: "DONE", findings: [] })],
       { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      io,
-      bearerCredential("tok"),
-      "http://localhost:9999"
+      io
     );
 
     const savedFiles = readdirSync(dir).filter(
@@ -4318,243 +4446,300 @@ describe("spawned dispatch command integration", () => {
   });
 });
 
-describe("broker-bound credential in startTask and resend", () => {
-  test("startTask uses DPoP scheme with broker credential, not Bearer", async () => {
-    const dir = tempDir();
-    const { socketPath } = mockLauncherSocket(dir, (kind) => {
-      if (kind === "start-task") {
-        return {
-          id: "",
-          state: "may-start",
-          issue: "INFRA-200",
-          task: "dispatch-identity",
-          attempt: "attempt-abc",
-          launch: 1,
-          binding_id: "bind-xyz",
-        };
-      }
-      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+describe("broker credential loopback in startTask", () => {
+  const { podEnvironment, stubBroker, stubDispatch } = brokerStandIns("launcher-broker");
+
+  function mayStartSocket(
+    dir: string,
+    fields?: Partial<{
+      issue: string;
+      task: string;
+      attempt: string;
+      launch: number;
+      binding_id: string;
+    }>
+  ) {
+    const socketPath = join(dir, "launcher.sock");
+    const server = createUnixServer((conn) => {
+      let buffer = "";
+      conn.on("data", (chunk) => {
+        buffer += chunk.toString();
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (line.trim() === "") continue;
+          try {
+            const request = JSON.parse(line);
+            let answer: LauncherWireLine;
+            if (request.kind === "start-task") {
+              answer = {
+                id: "",
+                state: "may-start",
+                issue: fields?.issue ?? "INFRA-200",
+                task: fields?.task ?? "dispatch-identity",
+                attempt: fields?.attempt ?? "attempt-abc",
+                launch: fields?.launch ?? 1,
+                binding_id: fields?.binding_id ?? "bind-xyz",
+              };
+            } else {
+              answer = {
+                id: "",
+                state: "ok",
+                issue: "INFRA-100",
+                task_issue: "INFRA-100",
+                role: "implementer",
+                session: "broker-test-session",
+                attempt: "attempt-abc",
+                launch: 1,
+                binding_id: "bind-xyz",
+                saved: dir,
+              };
+            }
+            conn.write(`${JSON.stringify({ ...answer, id: request.id })}\n`);
+          } catch {}
+        }
+      });
     });
+    server.listen(socketPath);
+    servers.push(server);
+    return { socketPath };
+  }
+
+  test("DPoP scheme used instead of Bearer", async () => {
+    const dir = tempDir();
+    const broker = stubBroker(300);
+    const dispatch = stubDispatch();
+    const { socketPath } = mayStartSocket(dir);
 
     let receivedAuth = "";
-    let receivedDPoP = "";
-    const fetchImpl = async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const headers = init?.headers as Record<string, string> | undefined;
-      receivedAuth = headers?.Authorization ?? "";
-      receivedDPoP = headers?.DPoP ?? "";
+    const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
+      receivedAuth = (init?.headers as Record<string, string>)?.Authorization ?? "";
       return new Response(
-        JSON.stringify({ text: "do the work", read_at: "2026-12-29T10:00:00Z" }),
+        JSON.stringify({ text: "broker task", read_at: "2026-12-29T10:00:00Z" }),
         { status: 200 }
       );
     };
 
-    const dpopCredential: import("../bearer").RequestCredential = {
-      scheme: "DPoP",
-      headers: async (method, url) => ({
-        Authorization: "DPoP mock-access-token",
-        DPoP: `proof-for-${method}-${new URL(url).pathname}`,
-      }),
-      secret: () => "mock-access-token",
+    const env = {
+      ...podEnvironment(broker.url, dispatch.url),
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_SESSION_ID: "broker-test-session",
     };
 
-    const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: dpopCredential, dispatchUrl: "http://localhost:9999", fetchImpl }
-    );
+    const result = await startTask(env, { fetchImpl });
 
     expect(result.state).toBe("saved");
-    expect(receivedAuth).toBe("DPoP mock-access-token");
-    expect(receivedDPoP).toContain("proof-for-POST-");
-    expect(receivedAuth).not.toContain("Bearer");
+    expect(receivedAuth).toMatch(/^DPoP /);
+    expect(receivedAuth).not.toMatch(/^Bearer /);
   });
 
-  test("startTask generates fresh proof per retry", async () => {
+  test("fresh proof generated per retry", async () => {
     const dir = tempDir();
-    const { socketPath } = mockLauncherSocket(dir, (kind) => {
-      if (kind === "start-task") {
-        return {
-          id: "",
-          state: "may-start",
-          issue: "INFRA-200",
-          task: "dispatch-identity",
-          attempt: "attempt-abc",
-          launch: 1,
-          binding_id: "bind-xyz",
-        };
-      }
-      return { id: "", state: "ok", ...IDENTITY, saved: dir };
-    });
+    const broker = stubBroker(300);
+    const dispatch = stubDispatch();
+    const { socketPath } = mayStartSocket(dir);
 
-    const proofs: string[] = [];
+    const receivedProofs: string[] = [];
     let callCount = 0;
-    const fetchImpl = async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
       callCount++;
-      const headers = init?.headers as Record<string, string> | undefined;
-      proofs.push(headers?.DPoP ?? "");
+      const dpop = (init?.headers as Record<string, string>)?.DPoP ?? "";
+      receivedProofs.push(dpop);
       if (callCount <= 2) {
-        return new Response("", { status: 500 });
+        return new Response("retry", { status: 503 });
       }
       return new Response(
-        JSON.stringify({ text: "do the work", read_at: "2026-12-29T10:00:00Z" }),
+        JSON.stringify({ text: "retried task", read_at: "2026-12-29T10:00:00Z" }),
         { status: 200 }
       );
     };
 
-    let proofCounter = 0;
-    const dpopCredential: import("../bearer").RequestCredential = {
-      scheme: "DPoP",
-      headers: async (method, url) => ({
-        Authorization: "DPoP mock-access-token",
-        DPoP: `proof-${++proofCounter}-for-${method}`,
-      }),
-      secret: () => "mock-access-token",
+    const env = {
+      ...podEnvironment(broker.url, dispatch.url),
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_SESSION_ID: "broker-test-session",
     };
 
-    const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: dpopCredential, dispatchUrl: "http://localhost:9999", fetchImpl }
-    );
+    const result = await startTask(env, { fetchImpl });
 
     expect(result.state).toBe("saved");
-    expect(proofs.length).toBe(3);
-    expect(proofs[0]).toBe("proof-1-for-POST");
-    expect(proofs[1]).toBe("proof-2-for-POST");
-    expect(proofs[2]).toBe("proof-3-for-POST");
+    expect(receivedProofs.length).toBe(3);
+    const uniqueProofs = new Set(receivedProofs);
+    expect(uniqueProofs.size).toBe(3);
   });
 
-  test("startTask redacts broker secret from error messages", async () => {
+  test("broker secret redacted from error messages", async () => {
     const dir = tempDir();
-    const { socketPath } = mockLauncherSocket(dir, (kind) => {
-      if (kind === "start-task") {
-        return {
-          id: "",
-          state: "may-start",
-          issue: "INFRA-200",
-          task: "dispatch-identity",
-          attempt: "attempt-abc",
-          launch: 1,
-          binding_id: "bind-xyz",
-        };
-      }
-      return { id: "", state: "ok", ...IDENTITY, saved: dir };
-    });
+    const broker = stubBroker(300);
+    const dispatch = stubDispatch();
+    const { socketPath } = mayStartSocket(dir);
 
-    const brokerSecret = "xdp_broker_secret_token_xyz";
-    const fetchImpl = async () =>
-      new Response(
-        JSON.stringify({
-          code: "RUN_REPORT_FORBIDDEN",
-          error: `token ${brokerSecret} is invalid`,
-        }),
+    const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
+      const auth = (init?.headers as Record<string, string>)?.Authorization ?? "";
+      const secret = auth.replace("DPoP ", "");
+      return new Response(
+        JSON.stringify({ error: `forbidden: token ${secret} invalid` }),
         { status: 403 }
       );
-
-    const dpopCredential: import("../bearer").RequestCredential = {
-      scheme: "DPoP",
-      headers: async () => ({
-        Authorization: `DPoP ${brokerSecret}`,
-        DPoP: "proof",
-      }),
-      secret: () => brokerSecret,
     };
 
-    const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: dpopCredential, dispatchUrl: "http://localhost:9999", fetchImpl }
-    );
+    const env = {
+      ...podEnvironment(broker.url, dispatch.url),
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_SESSION_ID: "broker-test-session",
+    };
+
+    const result = await startTask(env, { fetchImpl });
 
     expect(result.state).toBe("refused");
     if (result.state !== "refused") throw new Error("narrowing");
-    expect(result.reason).not.toContain(brokerSecret);
     expect(result.reason).toContain("[REDACTED]");
+    expect(result.reason).toContain("login refused");
+    for (const trade of broker.trades) {
+      expect(result.reason).not.toContain(trade.token);
+    }
   });
 
-  test("no bearer fallback: bearerCredential headers are never sent in broker mode", async () => {
+  test("no bearer fallback in broker mode", async () => {
     const dir = tempDir();
-    const { socketPath } = mockLauncherSocket(dir, (kind) => {
-      if (kind === "start-task") {
-        return {
-          id: "",
-          state: "may-start",
-          issue: "INFRA-200",
-          task: "dispatch-identity",
-          attempt: "attempt-abc",
-          launch: 1,
-          binding_id: "bind-xyz",
-        };
-      }
-      return { id: "", state: "ok", ...IDENTITY, saved: dir };
-    });
+    const broker = stubBroker(300);
+    const dispatch = stubDispatch();
+    const { socketPath } = mayStartSocket(dir);
 
-    const authHeaders: string[] = [];
-    const fetchImpl = async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const headers = init?.headers as Record<string, string> | undefined;
-      authHeaders.push(headers?.Authorization ?? "");
+    const receivedAuths: string[] = [];
+    let callCount = 0;
+    const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
+      callCount++;
+      receivedAuths.push((init?.headers as Record<string, string>)?.Authorization ?? "");
+      if (callCount <= 2) {
+        return new Response("retry", { status: 503 });
+      }
       return new Response(
         JSON.stringify({ text: "done", read_at: "2026-12-29T10:00:00Z" }),
         { status: 200 }
       );
     };
 
-    const dpopCredential: import("../bearer").RequestCredential = {
-      scheme: "DPoP",
-      headers: async () => ({
-        Authorization: "DPoP broker-token",
-        DPoP: "proof",
-      }),
-      secret: () => "broker-token",
+    const env = {
+      ...podEnvironment(broker.url, dispatch.url),
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_SESSION_ID: "broker-test-session",
     };
 
-    await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: dpopCredential, dispatchUrl: "http://localhost:9999", fetchImpl }
-    );
+    await startTask(env, { fetchImpl });
 
-    for (const auth of authHeaders) {
-      expect(auth).not.toContain("Bearer");
-      expect(auth).toStartWith("DPoP ");
+    for (const auth of receivedAuths) {
+      expect(auth).toMatch(/^DPoP /);
+      expect(auth).not.toMatch(/^Bearer /);
     }
   });
 
-  test("401 marks credential stale for broker rotation", async () => {
+  test("401 marks credential stale for rotation", async () => {
     const dir = tempDir();
-    const { socketPath } = mockLauncherSocket(dir, (kind) => {
-      if (kind === "start-task") {
-        return {
-          id: "",
-          state: "may-start",
-          issue: "INFRA-200",
-          task: "dispatch-identity",
-          attempt: "attempt-abc",
-          launch: 1,
-          binding_id: "bind-xyz",
-        };
+    const broker = stubBroker(300);
+    const dispatch = stubDispatch();
+    const { socketPath } = mayStartSocket(dir);
+
+    let callCount = 0;
+    const fetchImpl = async (url: string | URL | Request, init?: RequestInit) => {
+      callCount++;
+      if (callCount === 1) {
+        return new Response(JSON.stringify({ error: "token expired" }), { status: 401 });
       }
-      return { id: "", state: "ok", ...IDENTITY, saved: dir };
-    });
-
-    let staleCalled = false;
-    const fetchImpl = async () =>
-      new Response(JSON.stringify({ error: "expired" }), { status: 401 });
-
-    const dpopCredential: import("../bearer").RequestCredential = {
-      scheme: "DPoP",
-      headers: async () => ({
-        Authorization: "DPoP expired-token",
-        DPoP: "proof",
-      }),
-      stale: () => {
-        staleCalled = true;
-      },
-      secret: () => "expired-token",
+      return new Response(
+        JSON.stringify({ text: "refreshed", read_at: "2026-12-29T10:00:00Z" }),
+        { status: 200 }
+      );
     };
 
-    const result = await startTask(
-      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
-      { credential: dpopCredential, dispatchUrl: "http://localhost:9999", fetchImpl }
-    );
+    const env = {
+      ...podEnvironment(broker.url, dispatch.url),
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_SESSION_ID: "broker-test-session",
+    };
+
+    const result = await startTask(env, { fetchImpl });
+
+    expect(result.state).toBe("saved");
+    expect(callCount).toBe(2);
+    expect(broker.trades.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("session identity conflict is refused", async () => {
+    const dir = tempDir();
+    const broker = stubBroker(300);
+    const dispatch = stubDispatch();
+    const { socketPath } = mayStartSocket(dir);
+
+    const env = {
+      ...podEnvironment(broker.url, dispatch.url),
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_SESSION_ID: "wrong-session-id",
+    };
+
+    const result = await startTask(env, {
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({ text: "should not reach", read_at: "2026-12-29T10:00:00Z" }),
+          { status: 200 }
+        ),
+    });
 
     expect(result.state).toBe("refused");
-    expect(staleCalled).toBe(true);
+    if (result.state !== "refused") throw new Error("narrowing");
+    expect(result.reason).toContain("session identity conflict");
+  });
+
+  test("saved report on unavailable credentials returns OK", async () => {
+    const dir = tempDir();
+    mkdirSync(dir, { recursive: true });
+    const socketPath = join(dir, "launcher.sock");
+    const server = createUnixServer((conn) => {
+      let buffer = "";
+      conn.on("data", (chunk) => {
+        buffer += chunk.toString();
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (line.trim() === "") continue;
+          try {
+            const request = JSON.parse(line);
+            const answer: LauncherWireLine = {
+              id: "",
+              state: "ok",
+              issue: "INFRA-100",
+              task_issue: "INFRA-100",
+              role: "implementer",
+              session: "cred-test-session",
+              attempt: "attempt-abc",
+              launch: 1,
+              binding_id: "bind-xyz",
+              saved: dir,
+            };
+            conn.write(`${JSON.stringify({ ...answer, id: request.id })}\n`);
+          } catch {}
+        }
+      });
+    });
+    server.listen(socketPath);
+    servers.push(server);
+
+    const { io, stdout, stderr } = collectIo();
+    const code = await runFirstSendCommand(
+      ["--body", JSON.stringify({ report: "data" })],
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
+      io
+    );
+
+    expect(code).toBe(0);
+    const out = stdout.join("");
+    expect(out).toContain('"saved":true');
+    expect(out).toContain('"sent":false');
+    expect(stderr.join("")).toContain("saved but not sent");
+
+    const savedFiles = readdirSync(dir).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".lock") && f !== "launcher.sock"
+    );
+    expect(savedFiles.length).toBe(1);
   });
 });

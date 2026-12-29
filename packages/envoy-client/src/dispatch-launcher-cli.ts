@@ -1,7 +1,13 @@
-import { type RequestCredential } from "./bearer";
+import { type RequestCredential, bearerCredential } from "./bearer";
 import { join } from "node:path";
 import { LauncherWaitBodySchema } from "@legion/contracts/launcher";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
+import {
+  type ActiveDispatchConfig,
+  type DispatchEnvironment,
+  dispatchSettings,
+} from "./dispatch-config";
+import type { EnvoyConfig } from "./envoy-config";
 import {
   declareWait,
   isLauncherManaged,
@@ -21,6 +27,35 @@ import type { LauncherAgentIdentity } from "./launcher-client";
 import { LAUNCHER_SOCKET_VARIABLE, LauncherSocket } from "./launcher-client";
 
 export { RESEND_COMMAND };
+
+const NO_FILE: EnvoyConfig = {
+  kind: "read",
+  path: "",
+  dispatch: {},
+  envoy: {},
+  checkout: null,
+  missing: null,
+  warnings: [],
+};
+
+async function resolveWorkerCredential(
+  env: Readonly<Record<string, string | undefined>>,
+  session: string | undefined,
+  command: string
+): Promise<{ readonly config: ActiveDispatchConfig } | { readonly reason: string }> {
+  const resolution = await dispatchSettings(
+    env as DispatchEnvironment,
+    NO_FILE,
+    { session, tokenFiles: true }
+  );
+  if (resolution.enabled) return { config: resolution };
+  return {
+    reason:
+      env.DISPATCH_URL === undefined
+        ? "DISPATCH_URL is not set"
+        : `dispatch ${command}: dispatch config: ${resolution.error ?? resolution.notice}`,
+  };
+}
 
 function reportPath(taskIssue: string, attempt: string): string {
   return `/api/v2/issues/${taskIssue}/runs/${attempt}/reports`;
@@ -90,8 +125,13 @@ async function authenticatedTaskRead(
   credential: RequestCredential,
   fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>
 ): Promise<TaskReadResult> {
-  const secret = credential.secret();
-  const redact = secret !== "" ? (text: string): string => text.replaceAll(secret, "[REDACTED]") : (text: string): string => text;
+  const secrets = new Set<string>();
+  function redact(text: string): string {
+    for (const s of secrets) {
+      text = text.replaceAll(s, "[REDACTED]");
+    }
+    return text;
+  }
   const refused = (reason: string): TaskReadResult => ({ ok: false, reason: redact(reason) });
 
   const url = `${dispatchUrl}${taskTextPath(issue, attempt, launch)}`;
@@ -103,21 +143,26 @@ async function authenticatedTaskRead(
       await sleep(delay);
     }
 
+    const signal = AbortSignal.timeout(TASK_TEXT_REQUEST_TIMEOUT_MS);
+
     let headers: Readonly<Record<string, string>>;
     try {
-      headers = await credential.headers("POST", url);
+      headers = await credential.headers("POST", url, undefined, signal);
     } catch (error) {
       return refused(
         `task-text: credential failed: ${error instanceof Error ? error.message : String(error)}`
       );
     }
 
+    const currentSecret = credential.secret();
+    if (currentSecret !== "") secrets.add(currentSecret);
+
     let response: Response;
     try {
       response = await fetchFn(url, {
         method: "POST",
         headers,
-        signal: AbortSignal.timeout(TASK_TEXT_REQUEST_TIMEOUT_MS),
+        signal,
       });
     } catch (error) {
       if (attempt_i < TASK_TEXT_MAX_RETRIES) continue;
@@ -217,19 +262,17 @@ export type StartTaskResult =
   | { readonly state: "refused"; readonly reason: string };
 
 export interface StartTaskOptions {
-  readonly credential: RequestCredential;
-  readonly dispatchUrl: string;
   readonly fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
 }
 
 export async function startTask(
   env: Readonly<Record<string, string | undefined>>,
-  options: StartTaskOptions
+  options?: StartTaskOptions
 ): Promise<StartTaskResult> {
-  const secret = options.credential.secret();
+  const rawToken = env.DISPATCH_TOKEN;
   const redact =
-    secret !== ""
-      ? (text: string): string => text.replaceAll(secret, "[REDACTED]")
+    rawToken !== undefined && rawToken !== ""
+      ? (text: string): string => text.replaceAll(rawToken, "[REDACTED]")
       : (text: string): string => text;
 
   const socket = connectSocket(env);
@@ -251,13 +294,32 @@ export async function startTask(
           launch: answer.launch,
           bindingId: answer.binding_id,
         };
+
+        const agentIdentity = await queryAgentIdentity(socket);
+        const launcherSession = agentIdentity.session;
+
+        if (
+          env.DISPATCH_SESSION_ID !== undefined &&
+          env.DISPATCH_SESSION_ID !== launcherSession
+        ) {
+          return {
+            state: "refused",
+            reason: "session identity conflict: env.DISPATCH_SESSION_ID does not match the launcher session",
+          };
+        }
+
+        const resolved = await resolveWorkerCredential(env, launcherSession, "start-task");
+        if ("reason" in resolved) {
+          return { state: "refused", reason: resolved.reason };
+        }
+
         const read = await authenticatedTaskRead(
           answer.issue,
           answer.attempt,
           answer.launch,
-          options.dispatchUrl,
-          options.credential,
-          options.fetchImpl
+          resolved.config.url,
+          resolved.config.credential,
+          options?.fetchImpl
         );
         if (!read.ok) {
           return { state: "refused", reason: read.reason };
@@ -347,9 +409,7 @@ export async function launcherIdentity(
 export async function runResendCommand(
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>>,
-  io: LauncherCliIo,
-  credential: RequestCredential,
-  dispatchUrl: string
+  io: LauncherCliIo
 ): Promise<number> {
   const parsed = parseResendArgv(argv);
   if (parsed.help) {
@@ -361,9 +421,15 @@ export async function runResendCommand(
     return USAGE;
   }
 
+  const resolved = await resolveWorkerCredential(env, env.DISPATCH_SESSION_ID, "resend");
+  if ("reason" in resolved) {
+    io.stderr(`dispatch resend: ${resolved.reason}\n`);
+    return REFUSED;
+  }
+
   const result = await resendSavedRequest(parsed.filePath, {
-    credential,
-    dispatchUrl,
+    credential: resolved.config.credential,
+    dispatchUrl: resolved.config.url,
     fetchImpl: io.fetchImpl,
   });
 
@@ -409,11 +475,9 @@ export async function runAgentCommand(
 
 export async function runStartTaskCommand(
   env: Readonly<Record<string, string | undefined>>,
-  io: LauncherCliIo,
-  credential: RequestCredential,
-  dispatchUrl: string
+  io: LauncherCliIo
 ): Promise<number> {
-  const result = await startTask(env, { credential, dispatchUrl, fetchImpl: io.fetchImpl });
+  const result = await startTask(env, { fetchImpl: io.fetchImpl });
   switch (result.state) {
     case "saved":
       io.stdout(result.text);
@@ -604,9 +668,7 @@ export async function runDeclareWaitCommand(
 export async function runFirstSendCommand(
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>>,
-  io: LauncherCliIo,
-  credential: RequestCredential,
-  dispatchUrl: string
+  io: LauncherCliIo
 ): Promise<number> {
   if (argv.length === 0 || argv[0] === "--help") {
     io.stdout(
@@ -696,10 +758,17 @@ export async function runFirstSendCommand(
 
     saveRequest(identity.saved, fields);
 
+    const resolved = await resolveWorkerCredential(env, identity.session, "first-send");
+    if ("reason" in resolved) {
+      io.stderr(`dispatch first-send: ${resolved.reason}; report saved but not sent\n`);
+      io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
+      return OK;
+    }
+
     const filePath = join(identity.saved, `${key}.json`);
     const result = await resendSavedRequest(filePath, {
-      credential,
-      dispatchUrl,
+      credential: resolved.config.credential,
+      dispatchUrl: resolved.config.url,
       fetchImpl: io.fetchImpl,
     });
 

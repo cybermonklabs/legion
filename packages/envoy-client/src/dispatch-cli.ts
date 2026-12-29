@@ -410,22 +410,11 @@ export async function runDispatchCli(
   }
 
   if (isResendCommand(argv)) {
-    const resolved = await unhostedDispatch(rawEnv, "resend");
-    if ("problem" in resolved) {
-      io.stderr(`${resolved.problem}\n`);
-      return REFUSED;
-    }
-    return await runResendCommand(
-      argv.slice(1),
-      rawEnv,
-      {
-        stdout: (text) => io.stdout(text),
-        stderr: (text) => io.stderr(text),
-        fetchImpl: io.fetchImpl,
-      },
-      resolved.config.credential,
-      resolved.config.url
-    );
+    return await runResendCommand(argv.slice(1), rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      fetchImpl: io.fetchImpl,
+    });
   }
 
   if (isAgentCommand(argv)) {
@@ -436,21 +425,11 @@ export async function runDispatchCli(
   }
 
   if (isStartTaskCommand(argv)) {
-    const resolved = await unhostedDispatch(rawEnv, "start-task");
-    if ("problem" in resolved) {
-      io.stderr(`${resolved.problem}\n`);
-      return REFUSED;
-    }
-    return await runStartTaskCommand(
-      rawEnv,
-      {
-        stdout: (text) => io.stdout(text),
-        stderr: (text) => io.stderr(text),
-        fetchImpl: io.fetchImpl,
-      },
-      resolved.config.credential,
-      resolved.config.url
-    );
+    return await runStartTaskCommand(rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      fetchImpl: io.fetchImpl,
+    });
   }
 
   if (isDeclareWaitCommand(argv)) {
@@ -461,22 +440,11 @@ export async function runDispatchCli(
   }
 
   if (isFirstSendCommand(argv)) {
-    const resolved = await unhostedDispatch(rawEnv, "first-send");
-    if ("problem" in resolved) {
-      io.stderr(`${resolved.problem}\n`);
-      return REFUSED;
-    }
-    return await runFirstSendCommand(
-      argv.slice(1),
-      rawEnv,
-      {
-        stdout: (text) => io.stdout(text),
-        stderr: (text) => io.stderr(text),
-        fetchImpl: io.fetchImpl,
-      },
-      resolved.config.credential,
-      resolved.config.url
-    );
+    return await runFirstSendCommand(argv.slice(1), rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      fetchImpl: io.fetchImpl,
+    });
   }
 
   const job = isJobResult(argv);
