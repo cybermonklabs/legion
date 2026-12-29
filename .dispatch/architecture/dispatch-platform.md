@@ -21,6 +21,7 @@ paths:
   - packages/envoy/internal/dispatch/specgraph
   - packages/envoy/internal/dispatch/specreport
   - packages/envoy/internal/dispatch/api/apicode
+  - packages/envoy/internal/dispatch/apirefusal
   - packages/envoy/internal/dispatch/model/platform_model.go
   - packages/envoy/internal/dispatch/architecture/notes
   - packages/envoy/internal/dispatch/routefile

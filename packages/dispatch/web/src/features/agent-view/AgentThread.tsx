@@ -1094,6 +1094,10 @@ export function AgentThread({
                 <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
                   This session cannot send earlier turns.
                 </p>
+              ) : earlierTurns?.kind === "checking" ? (
+                <p className={`pb-2 text-sm ${textMutedOnCanvas}`}>
+                  Waiting to check for earlier turns.
+                </p>
               ) : null}
               <ThreadPrimitive.Empty>
                 {}

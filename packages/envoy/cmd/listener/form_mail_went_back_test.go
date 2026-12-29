@@ -253,7 +253,7 @@ func TestAPassTakesNothingFromAFormerLeadersShortStream(t *testing.T) {
 					stored.Record.ClaimedAt = cfg.now().Add(-takeoverRecordLife - time.Minute).UnixMilli()
 				}
 				want = append(want, rig.store(t, form))
-				former.answers(len(takenSubjects(rig.previous)), false)
+				former.answers(len(bus.SessionOwnSubjects(rig.previous)), false)
 			} else {
 				want = append(want, rig.store(t, agent))
 				if row.later {

@@ -1,5 +1,11 @@
 [
   {
+    "kind": "broker-wake",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.brokerwake.s1",
+    "crosses": true
+  },
+  {
     "kind": "listener",
     "operation": "stored-publish",
     "subject": "notifications.agent.p1.s1",

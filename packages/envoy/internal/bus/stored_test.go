@@ -209,6 +209,41 @@ func TestSequencePresenceReadsExactSequences(t *testing.T) {
 	}
 }
 
+func TestAReadOfOneSequenceTellsAMessageThatLeftFromAServerThatLags(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	infos := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+Stream)
+	client, err := ConnectOwningStream([]string{infos.URL()}, WithKeepInterval(time.Hour))
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const agent, form = "notifications.agent.ses_one_sequence", "notifications.dispatch.agent.INFRA.ses_one_sequence"
+	deleted, stored := publishStored(t, client, agent, "deleted"), publishStored(t, client, form, "held")
+	if err := client.JS().DeleteMsg(Stream, deleted); err != nil {
+		t.Fatalf("delete %d: %v", deleted, err)
+	}
+	ctx := testwait.Context(t)
+
+	held, err := client.StoredCopyAt(ctx, stored)
+	if err != nil || held.Sequence != stored || held.Subject != form || string(held.Data) != "held" || held.Keep.Origin != form {
+		t.Errorf("the read of a held message answered %+v, %v; want the message at %d of %s", held, err, stored, form)
+	}
+	if _, err := client.StoredCopyAt(ctx, deleted); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Errorf("the read of a deleted message answered %v, want nats.ErrMsgNotFound", err)
+	}
+	if _, err := client.StoredCopyAt(ctx, stored+1); !errors.Is(err, ErrStreamWentBack) || errors.Is(err, nats.ErrMsgNotFound) {
+		t.Errorf("the read of a message past the stream's end answered %v, want ErrStreamWentBack", err)
+	}
+	follower, answers := testnats.Connect(t, url), "test.one-sequence-follower"
+	t.Cleanup(follower.Close)
+	testnats.RespondOn(t, follower, answers, `{"state":{"last_seq":9},"cluster":{"leader":"n1","replicas":[{"name":"n1","current":true}]}}`)
+	infos.Misdirect(0, 1, answers)
+	if _, err := client.StoredCopyAt(ctx, deleted); err == nil || errors.Is(err, nats.ErrMsgNotFound) {
+		t.Errorf("a miss that no leader confirmed answered %v, want an error that says nothing of the message", err)
+	}
+}
+
 func TestStoredMessageExistsReadsOneSequence(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.agent.ses_exists"

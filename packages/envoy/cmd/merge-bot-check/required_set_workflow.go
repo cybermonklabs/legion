@@ -14,6 +14,12 @@ const stagingBranches = "automation/merge-bot/**"
 const (
 	ciReadyCondition = "github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"
 	ciReadyName      = "${{ (" + ciReadyCondition + ") && 'ci' || 'ci (not run)' }}"
+
+	ciPrepareJob       = "prepare-packages"
+	ciPartJob          = "package-part"
+	ciPrepareCondition = "github.event_name == 'pull_request' && !github.event.pull_request.draft && !inputs.selection"
+	ciPartCondition    = "github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''"
+	ciJoinCondition    = "always() && (" + ciReadyCondition + ")"
 )
 
 var defaultPullRequestTypes = []string{"opened", "synchronize", "reopened"}
@@ -82,17 +88,20 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 		out.fail("%s has a push trigger, but under the profile %s it has none", target.Workflow, profile)
 	}
 	jobs := top.Field("jobs")
+	partitioned := !jobs.Field(ciPrepareJob).Missing() && !jobs.Field(ciPartJob).Missing()
 	for _, job := range jobs.Keys() {
 		fields := jobs.Field(job)
-		if job != mergebot.CICheck {
-			out.fail("%s has unexpected job %q; a staging push's run must list ci alone, since GitHub lists a skipped job too", target.Workflow, job)
+		if job != mergebot.CICheck && !(partitioned && (job == ciPrepareJob || job == ciPartJob)) {
+			out.fail("%s has unexpected job %q; expected ci alone or ci with both prepare-packages and package-part", target.Workflow, job)
 			continue
 		}
 		judgeEvidence(out, func() {
 			if len(fields.Keys()) == 0 {
 				fields.Unread(fmt.Sprintf("job %q enumerated no fields", job))
 			}
-			if !fields.Field("needs").Missing() {
+			if partitioned {
+				target.checkPackageJob(out, job, fields)
+			} else if !fields.Field("needs").Missing() {
 				out.fail("%s job %q must not depend on other jobs", target.Workflow, job)
 			}
 		})
@@ -101,10 +110,15 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 				checkCIExecution(fields)
 			}
 		})
-		draftName := false
-		nameRead := judgeEvidence(out, func() {
-			draftName = target.checkCIJob(out, job, fields)
-		})
+		if job != mergebot.CICheck {
+			continue
+		}
+		draftName, nameRead := partitioned, true
+		if !partitioned {
+			nameRead = judgeEvidence(out, func() {
+				draftName = target.checkCIJob(out, job, fields)
+			})
+		}
 		if hasPullRequest {
 			target.checkPullRequestTrigger(out, job, config.Field("pull_request"), draftName, nameRead)
 		}
@@ -112,6 +126,58 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 	if jobs.Field(mergebot.CICheck).Missing() {
 		out.fail("%s has no job %s", target.Workflow, mergebot.CICheck)
 	}
+}
+
+func (target requiredSetTarget) checkPackageJob(out *result, job string, fields evidence.Value) {
+	if !fields.Field("continue-on-error").Missing() {
+		out.fail("%s job %q must not set continue-on-error", target.Workflow, job)
+	}
+	name, needs, strategy := fields.Field("name"), fields.Field("needs"), fields.Field("strategy")
+	if job != mergebot.CICheck && !name.Missing() {
+		out.fail("%s job %q must not set a name", target.Workflow, job)
+	}
+	if job != ciPartJob && !strategy.Missing() {
+		out.fail("%s job %q must not set a strategy", target.Workflow, job)
+	}
+	var wantCondition string
+	switch job {
+	case ciPrepareJob:
+		wantCondition = ciPrepareCondition
+		if !needs.Missing() {
+			out.fail("%s job %q must not depend on other jobs", target.Workflow, job)
+		}
+	case ciPartJob:
+		wantCondition = ciPartCondition
+		if needs.Missing() || !needs.MatchesText(ciPrepareJob, "is not a readable dependency") {
+			out.fail("%s job %q must have needs: %s", target.Workflow, job, ciPrepareJob)
+		}
+		if !hasPackagePartMatrix(strategy) {
+			out.fail("%s job %q must have strategy.matrix.part as its only matrix dimension", target.Workflow, job)
+		}
+	case mergebot.CICheck:
+		wantCondition = ciJoinCondition
+		if name.OptionalText() != ciReadyName {
+			out.fail("%s job %q must use the name %s", target.Workflow, job, ciReadyName)
+		}
+		if !needs.IsList() || !slices.Equal(needs.TextList(true, "is not a dependency list"), []string{ciPrepareJob, ciPartJob}) {
+			out.fail("%s job %q must have needs: [%s, %s]", target.Workflow, job, ciPrepareJob, ciPartJob)
+		}
+	}
+	if condition := fields.Field("if"); condition.Missing() || !condition.MatchesText(wantCondition, "is not a readable condition") {
+		out.fail("%s job %q must run with if: %s", target.Workflow, job, wantCondition)
+	}
+}
+
+func hasPackagePartMatrix(strategy evidence.Value) bool {
+	if !strategy.IsObject() {
+		return false
+	}
+	matrix := strategy.Field("matrix")
+	if !matrix.IsObject() || !slices.Equal(matrix.Keys(), []string{"part"}) {
+		return false
+	}
+	part := matrix.Field("part")
+	return part.IsText() && part.Text() == "${{ fromJSON(needs.prepare-packages.outputs.parts) }}"
 }
 
 func checkCIExecution(job evidence.Value) {
