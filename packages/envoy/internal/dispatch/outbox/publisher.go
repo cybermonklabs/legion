@@ -1333,6 +1333,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 			event.resolveErr = err
 			continue
 		}
+		if event.mayBeSent {
+			item.DedupeKey += "-retry"
+		}
 		event.item = item
 		resolvable = append(resolvable, event)
 		if source, wakes, own := taskDependencySource(event.event, event.record); wakes {
