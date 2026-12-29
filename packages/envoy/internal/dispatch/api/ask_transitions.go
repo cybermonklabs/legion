@@ -271,6 +271,9 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		}
 		return reviewEvents, nil
 	}
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, transition, readBack)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -304,6 +307,9 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
+		return
+	}
+	if actor.Kind == "session" && actsAsPerson(r) && !s.requireAskReads(w, r) {
 		return
 	}
 	if actor, ok = s.askCloser(w, r, actor, input.Actor, func() (model.Actor, error) {
@@ -360,6 +366,9 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 		return model.Ask{}, false
 	}
 	pod := credential.PersonPod
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
@@ -438,6 +447,9 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	if length := text.Units16(note); length > contracts.DispatchEventBodyMax {
 		capExceeded(w, r, "note", length, contracts.DispatchEventBodyMax)
+		return model.Ask{}, false
+	}
+	if !s.requireAskReads(w, r) {
 		return model.Ask{}, false
 	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{

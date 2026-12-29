@@ -283,7 +283,7 @@ func TestThePriorityMembersCarryTheirMemberIssuesProject(t *testing.T) {
 		t.Helper()
 		requireOpenLeafCounted(t, openLeafCounted)
 		prioritytest.CheckStoredMembers(t, database.Pool)
-		report, err := graphcensus.CensusPriorityMembers(t.Context(), database)
+		report, err := graphcensus.CensusPriorityMembers(t.Context(), database.Pool)
 		if err != nil {
 			t.Fatalf("take the census of priority_members: %v", err)
 		}

@@ -216,7 +216,7 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 		refuse(http.StatusConflict, podNotNoReader, fmt.Sprintf(
 			"A confirmation is only for a pod that the daemon keeps because no path can read its workspace, and whose decline names no work. "+
 				"The pod %s of %s is not such a pod. A read that found work keeps the pod, and so does a read that failed for another cause. "+
-				"Work that an earlier read of the same pod found also keeps the pod after a read that found no reader, until a role pushes that work. "+
+				"Work that an earlier read of the same pod found also keeps the pod after a read that found no reader, until a later read finds no unpushed work. "+
 				"A person's word does not change that.",
 			request.PodUID, request.Issue), "error", err)
 	case errors.Is(err, store.ErrPodReleasePodMismatch):

@@ -41,6 +41,8 @@ type markedNotice struct {
 
 var errNoticeWaits = wait.New("the notice waits for its architect")
 
+const noticeBehindRecheck = time.Second
+
 var errNoticeUnroutable = errors.New("the notice has no architect to go to")
 
 var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
