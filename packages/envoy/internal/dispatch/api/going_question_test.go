@@ -103,6 +103,18 @@ func TestAFollowUpLeavesOutAnEarlierAnswerWhoseReadsThePersonMayNoLongerMake(t *
 	}
 }
 
+func TestAQuestionThatSaysMeIsAskedForThePersonWhoAsks(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
+	writer := &recordedWriter{answer: "Dispatch holds no answer to this."}
+	startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(a *AgentListener) { a.s.deps.ChangeWriter = writer })
+	askAndWait(t, w.bob, goingRunInput{Words: "what is assigned to me", Line: "ask"})
+	if input := writer.since(0); !strings.Contains(input, "The person asking is "+commandWitnessBob) {
+		t.Fatalf("the writer was not told who asks:\n%s", input)
+	}
+}
+
 func TestCommandBarAnswersNothingFromAProjectThePersonMayNotSee(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)

@@ -71,6 +71,7 @@ type goingReadRows struct {
 
 var goingReadSources = map[string]goingReadRows{
 	"/api/v1/whoami":                           {nothing: true},
+	"/api/v2/me":                               {nothing: true},
 	"/api/v1/limits":                           {nothing: true},
 	"/api/v1/people":                           {nothing: true},
 	"/api/v1/agents":                           {kind: sourceSession, id: "session_id", unheld: true},
