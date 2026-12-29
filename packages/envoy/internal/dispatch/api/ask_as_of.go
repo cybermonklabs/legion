@@ -10,6 +10,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func leaveOutInboxEntryAtTheCut(ctx context.Context, gate []displaymodel.ApprovalGateLine, place string) {
+	asof.LeaveOut(ctx, place+"/snoozed_until")
+	approvalGateAtTheCut(ctx, gate, place)
+}
+
+func (s *server) meInboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool, at func(int) string) error {
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		return nil
+	}
+	asks := make([]model.Ask, len(rows))
+	threads := make([]*displaymodel.AskThread, len(rows))
+	places := make([]string, len(rows))
+	for index := range rows {
+		asks[index] = rows[index].Ask
+		leaveOutInboxEntryAtTheCut(ctx, rows[index].ApprovalGate, at(index))
+		threads[index], places[index] = &rows[index].Thread, at(index)+"/thread"
+	}
+	if err := s.threadsAtTheCut(ctx, threads, places, trees); err != nil {
+		return err
+	}
+	return s.askReads().LeaveOut(ctx, asks, at, trees)
+}
+
 func (s *server) threadsAtTheCut(ctx context.Context, threads []*displaymodel.AskThread, places []string, trees bool) error {
 	var replies []model.Comment
 	var at []string
@@ -21,30 +44,6 @@ func (s *server) threadsAtTheCut(ctx context.Context, threads []*displaymodel.As
 		}
 	}
 	_, err := s.commentsAtTheCut(ctx, replies, func(index int) string { return at[index] }, trees)
-	return err
-}
-
-func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool) error {
-	return s.inboxAtTheCutUnder(ctx, rows, trees, asof.ElementsOf(""))
-}
-
-func (s *server) inboxAtTheCutUnder(ctx context.Context, rows []inboxAsk, trees bool, at func(int) string) error {
-	if _, atCut := asof.CutFrom(ctx); !atCut {
-		return nil
-	}
-	asks := make([]model.Ask, len(rows))
-	threads := make([]*displaymodel.AskThread, len(rows))
-	places := make([]string, len(rows))
-	for index := range rows {
-		asks[index] = rows[index].Ask
-		asof.LeaveOut(ctx, at(index)+"/snoozed_until")
-		approvalGateAtTheCut(ctx, rows[index].ApprovalGate, at(index))
-		threads[index], places[index] = &rows[index].Thread, at(index)+"/thread"
-	}
-	if err := s.threadsAtTheCut(ctx, threads, places, trees); err != nil {
-		return err
-	}
-	_, err := s.askReads().LeaveOut(ctx, asks, at, trees)
 	return err
 }
 

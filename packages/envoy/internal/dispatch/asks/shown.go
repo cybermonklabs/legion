@@ -24,7 +24,9 @@ import (
 
 // Reads reads asks for the requests of people and agents.
 type Reads struct {
-	db refs.BatchQueryer
+	db    refs.BatchQueryer
+	pool  Pool
+	sends func(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 	Settings
 }
 
@@ -41,29 +43,44 @@ type Settings struct {
 	Unread func(ctx context.Context, askID string, event int64, err error)
 	// Kept says in a sentence what a rewording kept of the text before it.
 	Kept func(kept []string) string
-	// Named returns, for a request whose reader may not see every person named, what reads the
-	// people of a project that they may, in order. For any other request it returns nil.
-	Named func(ctx context.Context) func(project string) ([]string, error)
+	// QueueNamed queues, for a request at a past time whose reader may not see every person named,
+	// the read of whom they may see. What it returns says so of a person that an ask waits on, once
+	// the batch has closed. For any other request it returns nil.
+	QueueNamed func(ctx context.Context, b *pgx.Batch, ids []string) func(askID, person string) bool
 }
 
 // NewReads returns the reads of a server's pool.
-func NewReads(pool Pool, settings Settings) *Reads { return &Reads{db: pool, Settings: settings} }
+func NewReads(pool Pool, settings Settings) *Reads {
+	return &Reads{db: pool, pool: pool, sends: pool.SendBatchInOneTrip, Settings: settings}
+}
 
-// In returns the reads of tx, which see its snapshot and what it wrote.
-func (r *Reads) In(tx refs.BatchQueryer) *Reads { return &Reads{db: tx, Settings: r.Settings} }
+// In returns the reads of a transaction that writes, which see what it wrote.
+func (r *Reads) In(tx refs.BatchQueryer) *Reads {
+	return &Reads{db: tx, pool: r.pool, sends: tx.SendBatch, Settings: r.Settings}
+}
 
-// Snapshot runs read over one snapshot of the database, taken at the time that it gets.
-func (r *Reads) Snapshot(ctx context.Context, read func(tx store.Tx, reads *Reads, at time.Time) error) error {
-	pool, ok := r.db.(Pool)
-	if !ok {
-		return errors.New("asks: a snapshot starts from the pool's reads, and these are of a transaction")
-	}
-	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var at time.Time
-		if err := tx.QueryRow(ctx, `select statement_timestamp()`).Scan(&at); err != nil {
+// InRead returns the reads of a transaction of the pool that writes nothing.
+func (r *Reads) InRead(tx store.Tx) *Reads {
+	return &Reads{db: tx, pool: r.pool, Settings: r.Settings, sends: func(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+		return r.pool.SendTxBatchInOneTrip(ctx, tx, b)
+	}}
+}
+
+// Snapshot runs read over one snapshot of the database, which its first statement takes.
+func (r *Reads) Snapshot(ctx context.Context, read func(tx store.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error { return read(tx) })
+}
+
+// SnapshotTime is the statement that QueueSnapshotTime queues.
+const SnapshotTime = `select statement_timestamp()`
+
+// QueueSnapshotTime adds to the first batch of a snapshot the read of its time.
+func QueueSnapshotTime(b *pgx.Batch, at *time.Time) {
+	b.Queue(SnapshotTime).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(at); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
-		return read(tx, r.In(tx), at)
+		return nil
 	})
 }
 
@@ -71,6 +88,8 @@ func (r *Reads) Snapshot(ctx context.Context, read func(tx store.Tx, reads *Read
 type Pool interface {
 	refs.BatchQueryer
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+	SendBatchInOneTrip(ctx context.Context, b *pgx.Batch) pgx.BatchResults
+	SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, b *pgx.Batch) pgx.BatchResults
 }
 
 // Reader is who reads asks. Read answers what a request may show them, so its caller has judged
@@ -117,6 +136,7 @@ type Answer struct {
 	// read. Every other case fails on such an ask.
 	Undecoded []*UndecodableError
 
+	ids     []string
 	hangs   hanging
 	planned bool
 }
@@ -126,14 +146,22 @@ type Page struct{ Limit, Offset int }
 
 // Case is one of the reads below. They are all the reads of whole asks that a request makes.
 type Case struct {
-	write    func(s *statement)
-	page     *Page
-	hangs    hanging
-	id       string
+	write func(s *statement)
+	page  *Page
+	hangs hanging
+	// ids are the asks of a case that names them, so that what hangs on them goes in the same round
+	// trip as their rows.
+	ids      []string
+	one      bool
 	unscoped bool
 	lenient  bool
 	planned  bool
+	// waits narrows by whom an ask waits on, which a read at a past time may not know.
+	waits bool
 }
+
+// IsOne says that the case is of One.
+func (c Case) IsOne() bool { return c.one }
 
 type hanging int
 
@@ -147,8 +175,14 @@ const (
 // The states that a list can be of. StateAll is any.
 const StateAll = "all"
 
-// One reads the ask with the id, or none where there is none or it was hidden (access.Hide).
-func One(id string) Case { return Case{write: byID(id), id: id, hangs: reworded} }
+// One reads the ask with the id. It fails with ErrNone where there is none or it was hidden
+// (access.Hide), whatever what hangs on it answers.
+func One(id string) Case {
+	if canonical, whole := access.CanonicalID(id); whole {
+		id = canonical
+	}
+	return Case{write: byID(id), one: true, ids: []string{id}, hangs: reworded}
+}
 
 // Planned reads what hangs on the asks of a case by the plan that suits any of them.
 func (c Case) Planned() Case {
@@ -232,7 +266,7 @@ func (r *Reads) AboutDocument(ctx context.Context, key, document, state string, 
 
 // Picked reads the asks with the ids, in their order: those of a page of threads.
 func Picked(ids []string) Case {
-	return Case{hangs: reworded, write: func(s *statement) {
+	return Case{ids: ids, hangs: reworded, write: func(s *statement) {
 		picked := s.arg(ids) + `::uuid[]`
 		s.where(`a.id = any(` + picked + `)`)
 		s.orderBy(`array_position(` + picked + `, a.id)`)
@@ -268,11 +302,12 @@ type Filter struct {
 	Created, Descending bool
 }
 
-// Across reads the asks of every project that the viewer finds in a list. An open one is open by
-// its row and by the graph, on an issue that is open too.
-func Across(viewer model.Viewer, filter Filter, page *Page) Case {
+// Across reads the asks of every project that the reader finds in a list. An open one is open by
+// its row and by the graph, on an issue that is open too. credential is the request's.
+func Across(credential []byte, filter Filter, page *Page) Case {
 	return Case{page: page, hangs: reworded, write: func(s *statement) {
-		s.viewer = s.arg(access.VisibilityArgument(viewer))
+		s.with = `with ` + s.sees(credential) + `
+	`
 		if filter.State == rows.StateOpen {
 			s.where(`a.open and a.issue_open`, rows.Open, rows.IssueOpen)
 		} else {
@@ -316,12 +351,12 @@ func Across(viewer model.Viewer, filter Filter, page *Page) Case {
 // to one, and of, where it is not nil, to those that wait on that login. With nobody it lists those
 // that wait on none.
 func Waiting(credential []byte, project string, of *string, nobody bool) Case {
-	return Case{hangs: reworded, write: func(s *statement) {
-		s.viewer = `(select arg from ask_visibility)`
+	return Case{hangs: reworded, waits: of != nil || nobody, write: func(s *statement) {
+		sees := s.sees(credential)
 		s.resolved = true
 		in := s.arg(project)
 		waiting := `a.open and a.issue_open and (` + in + ` = '' or a.project_key = ` + in + `)`
-		s.with = `with recursive ask_visibility as materialized (select ` + access.ResolveArgumentSQL(s.arg(credential)) + ` as arg),
+		s.with = `with recursive ` + sees + `,
 		subjects as (
 			select distinct a.issue_key as key
 			from ` + rows.Seen(s.viewer, rows.IssueKey, rows.ProjectKey, rows.Open, rows.IssueOpen) + ` a
@@ -363,6 +398,13 @@ type statement struct {
 func (s *statement) arg(value any) string {
 	s.args = append(s.args, value)
 	return "$" + strconv.Itoa(len(s.args))
+}
+
+// sees makes the statement judge each ask by what the credential may see, which its with clause
+// resolves once.
+func (s *statement) sees(credential []byte) string {
+	s.viewer = `(select arg from ask_visibility)`
+	return `ask_visibility as materialized (select ` + access.ResolveArgumentSQL(s.arg(string(credential))) + ` as arg)`
 }
 
 func (s *statement) where(condition string, reads ...rows.Column) {
@@ -411,7 +453,7 @@ func (s *statement) count(b *pgx.Batch, answer *Answer) {
 		count(*) filter (where a.state = 'open' and a.turn = 'human'),
 		count(*) filter (where a.state = 'open' and a.turn = 'agent')`
 	}
-	b.Queue(`select `+counted+s.from(columns)+s.filter(), slices.Clone(s.args)...).QueryRow(func(row pgx.Row) error {
+	b.Queue(s.with+`select `+counted+s.from(columns)+s.filter(), slices.Clone(s.args)...).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(into...); err != nil {
 			return fmt.Errorf("count the asks: %w", err)
 		}
@@ -466,41 +508,55 @@ func readerScope(param string) string {
 
 // Read reads the asks of a case for reader.
 func (r *Reads) Read(ctx context.Context, reader Reader, c Case) (Answer, error) {
-	batch := &pgx.Batch{}
-	answer := r.Queue(ctx, batch, reader, c)
-	if batch.Len() == 0 {
-		return *answer, nil
-	}
-	if err := r.send(ctx, batch); err != nil {
+	return r.ReadWith(ctx, &pgx.Batch{}, reader, c, func(*pgx.Batch, *Answer, []string) {})
+}
+
+// ReadWith is Read for a request that reads more than the asks. What first holds goes before them
+// in the same round trip, and an error of it wins over theirs. beside queues, by their ids, what
+// goes in the round trip of what hangs on them. It is not called where the case reads no ask. The
+// answer holds their rows by then, unless the case names its asks.
+func (r *Reads) ReadWith(ctx context.Context, first *pgx.Batch, reader Reader, c Case, beside func(b *pgx.Batch, answer *Answer, ids []string)) (Answer, error) {
+	answer, err := r.Queue(ctx, first, reader, c)
+	if err != nil {
 		return Answer{}, err
 	}
-	beside := &pgx.Batch{}
-	give := r.QueueBeside(ctx, beside, reader.Who, answer)
-	if err := r.send(ctx, beside); err != nil {
+	hanging := first
+	if c.ids == nil {
+		if err := r.Send(ctx, first); err != nil {
+			return Answer{}, err
+		}
+		if len(answer.Asks) == 0 {
+			return *answer, nil
+		}
+		hanging = &pgx.Batch{}
+	}
+	give := r.QueueBeside(ctx, hanging, reader.Who, answer)
+	beside(hanging, answer, answer.ids)
+	if err := r.Send(ctx, hanging); err != nil {
 		return Answer{}, err
 	}
 	return *answer, give()
 }
 
 // AskUnchecked reads the ask with the id for the server itself, with the event that opened it. It fails
-// with pgx.ErrNoRows where One would find none.
+// as One does.
 func (r *Reads) AskUnchecked(ctx context.Context, id string) (Ask, error) {
-	answer, err := r.Read(ctx, Reader{}, Case{write: byID(id), id: id, hangs: opening, unscoped: true})
+	one := One(id)
+	one.hangs, one.unscoped = opening, true
+	answer, err := r.Read(ctx, Reader{}, one)
 	if err != nil {
 		return Ask{}, err
-	}
-	if len(answer.Asks) == 0 {
-		return Ask{}, pgx.ErrNoRows
 	}
 	return answer.Asks[0].Ask, nil
 }
 
 // Queue adds the read of a case to a batch that reads more than asks. The answer is there once the
-// batch has closed, and whole once QueueBeside has read what hangs on its asks.
-func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) *Answer {
-	answer := &Answer{Asks: []Shown{}, hangs: c.hangs, planned: c.planned}
-	if c.id != "" && access.HidesID(ctx, c.id) {
-		return answer
+// batch has closed, and whole once QueueBeside has read what hangs on its asks. Only One fails, with
+// ErrNone, for an ask that was hidden.
+func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) (*Answer, error) {
+	answer := &Answer{Asks: []Shown{}, ids: c.ids, hangs: c.hangs, planned: c.planned}
+	if c.one && access.HidesID(ctx, c.ids[0]) {
+		return nil, ErrNone
 	}
 	var s statement
 	c.write(&s)
@@ -520,7 +576,7 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 			if err != nil {
 				return err
 			}
-			if s.open && shown.State != rows.StateOpen {
+			if s.open && shown.State != rows.StateOpen || atCut && c.waits && shown.WaitingOnPerson == "" {
 				continue
 			}
 			shown.ScopeDocument = holder
@@ -532,19 +588,30 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 		if err := found.Err(); err != nil {
 			return fmt.Errorf("read the asks: %w", err)
 		}
+		if c.one && len(answer.Asks) == 0 {
+			return ErrNone
+		}
 		return nil
 	})
-	return answer
+	return answer, nil
 }
 
 // QueueBeside adds what hangs on the asks of an answer to a batch. The answer has it once the batch
 // has closed and the function returned has run.
 func (r *Reads) QueueBeside(ctx context.Context, b *pgx.Batch, who model.Actor, answer *Answer) func() error {
-	listed := make([]*Ask, len(answer.Asks))
-	for index := range answer.Asks {
-		listed[index] = &answer.Asks[index].Ask
+	if answer.ids == nil {
+		answer.ids = distinctIDs(answer.asks())
 	}
-	return r.hang(ctx, b, who, listed, answer.hangs, answer.planned)
+	give := r.hang(ctx, b, who, answer.ids, answer.hangs, answer.planned)
+	return func() error { return give(answer.asks()) }
+}
+
+func (a *Answer) asks() []*Ask {
+	listed := make([]*Ask, len(a.Asks))
+	for index := range a.Asks {
+		listed[index] = &a.Asks[index].Ask
+	}
+	return listed
 }
 
 // ScanShown reads the columns that rows.WholeOf lists, the priority that the ask's issue resolves to

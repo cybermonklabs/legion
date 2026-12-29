@@ -15,7 +15,6 @@ func TestAListOfTheAsksThatWaitOnAnEmptyLoginIsEmpty(t *testing.T) {
 	seedIssues(t, database)
 	seedAsk(t, database, question("Who follows?"))
 	reads := NewReads(database.Pool, Settings{})
-	viewer := model.Viewer{Person: alice.ID, All: true, Open: true}
 	reader := alice
 	reader.Credential = &model.Credential{}
 	credential, err := access.CredentialArgument(reader)
@@ -28,7 +27,7 @@ func TestAListOfTheAsksThatWaitOnAnEmptyLoginIsEmpty(t *testing.T) {
 		want int
 	}{{"anybody", nil, 1}, {"alice", new("alice"), 1}, {"an empty login", new(""), 0}} {
 		lists := map[string]Case{
-			"Across":  Across(viewer, Filter{State: StateOpen, WaitsOn: waits.on}, nil),
+			"Across":  Across(credential, Filter{State: StateOpen, WaitsOn: waits.on}, nil),
 			"Waiting": Waiting(credential, "", waits.on, false),
 		}
 		for name, list := range lists {

@@ -62,22 +62,21 @@ func (r *Reads) opened(ctx context.Context, asks []*Ask) error {
 
 func (r *Reads) beside(ctx context.Context, who model.Actor, asks []*Ask, hangs hanging) error {
 	batch := &pgx.Batch{}
-	give := r.hang(ctx, batch, who, asks, hangs, false)
-	if batch.Len() == 0 {
-		return nil
-	}
-	if err := r.send(ctx, batch); err != nil {
+	give := r.hang(ctx, batch, who, distinctIDs(asks), hangs, false)
+	if err := r.Send(ctx, batch); err != nil {
 		return err
 	}
-	return give()
+	return give(asks)
 }
 
-func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*Ask, hangs hanging, planned bool) func() error {
-	ids := distinctIDs(asks)
+func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []string, hangs hanging, planned bool) func(asks []*Ask) error {
 	beside := &Beside{Opened: make(map[string]int64, len(ids))}
+	if len(ids) == 0 {
+		return beside.Give
+	}
 	events.QueueOpenedEventIDs(ctx, b, ids, beside.Opened)
-	if _, atCut := asof.CutFrom(ctx); atCut || len(ids) == 0 {
-		return func() error { return beside.Give(asks) }
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return beside.Give
 	}
 	if hangs >= reworded {
 		beside.Reworded = map[string]model.TextRewrite{}
@@ -87,17 +86,24 @@ func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 		store.QueueLocalSetting(b, "plan_cache_mode", "force_generic_plan")
 	}
 	var refused error
+	var parts func([]*Ask, []refs.AskIDs)
 	if hangs >= mentioned {
 		beside.Mentions = make(map[string]int, len(ids))
 		refused = refs.QueueAskBacklinkCounts(ctx, b, who, ids, beside.Mentions)
 	}
 	if hangs >= parted {
-		beside.Parts = make([]refs.AskIDs, len(asks))
-		refs.QueueAskPartIDs(b, asks, beside.Parts)
+		parts = refs.QueueAskPartRows(b, ids)
 	}
-	return func() error {
+	if planned {
+		store.QueueLocalSetting(b, "plan_cache_mode", "auto")
+	}
+	return func(asks []*Ask) error {
 		if refused != nil {
 			return refused
+		}
+		if parts != nil {
+			beside.Parts = make([]refs.AskIDs, len(asks))
+			parts(asks, beside.Parts)
 		}
 		return beside.Give(asks)
 	}
@@ -140,7 +146,7 @@ func (r *Reads) RewordingsUnchecked(ctx context.Context, ids []string) (map[stri
 	batch := &pgx.Batch{}
 	reworded := map[string]model.TextRewrite{}
 	r.queueRewordings(batch, ids, reworded)
-	return reworded, r.db.SendBatch(ctx, batch).Close()
+	return reworded, r.Send(ctx, batch)
 }
 
 // ScanRewording reads a row of rows.RewordingsUnchecked, and puts the rewording that it tells of into into.

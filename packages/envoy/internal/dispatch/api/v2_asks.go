@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -65,4 +67,25 @@ func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key stri
 		return false
 	}
 	return true
+}
+
+func queueIssueHeldV2(ctx context.Context, b *pgx.Batch, key string) error {
+	if access.HidesIssue(ctx, key) {
+		return issueNotFoundV2(key)
+	}
+	b.Queue(issueHeldQuery, key).QueryRow(func(row pgx.Row) error {
+		var held bool
+		if err := row.Scan(&held); err != nil {
+			return fmt.Errorf("read whether the issue exists: %w", err)
+		}
+		if !held {
+			return issueNotFoundV2(key)
+		}
+		return nil
+	})
+	return nil
+}
+
+func issueNotFoundV2(key string) error {
+	return errorf(apicode.IssueNotFound, "no issue %s", key)
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -35,9 +37,16 @@ func (s *server) listDocumentAsks(w http.ResponseWriter, r *http.Request) {
 	if _, _, ok := s.admittedCaller(w, r); !ok {
 		return
 	}
-	if owner, ok := s.documentOwnerForHandler(w, r, readsDeleted); ok {
-		s.askRoutes().ListOfOwner(w, r, s.askOwner(owner))
+	first := &pgx.Batch{}
+	id, err := queueDocumentAskOwner(first, r)
+	if err == nil {
+		err = s.deps.Store.Pool.SendBatchInOneTrip(r.Context(), first).Close()
 	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.askRoutes().ListOfOwner(w, r, s.askOwner(documentOwner(id)))
 }
 
 func (s *server) openIssueAskV2(w http.ResponseWriter, r *http.Request) {
@@ -53,21 +62,26 @@ func (s *server) openDocumentAskV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := s.admittedCaller(w, r); ok && s.requireIssueV2(w, r, r.PathValue("key")) {
-		s.askRoutes().ListOfOwnerV2(w, r, s.askIssue(r), v2Query[askroutes.IssueAsksV2Query](r))
-	}
+	owner := s.askIssue(r)
+	owner.QueueHeld = func(b *pgx.Batch) error { return queueIssueHeldV2(r.Context(), b, r.PathValue("key")) }
+	s.askRoutes().ListOfOwnerV2(w, r, owner, v2Query[askroutes.IssueAsksV2Query](r))
 }
 
 func (s *server) listDocumentAsksV2(w http.ResponseWriter, r *http.Request) {
 	if _, _, ok := s.admittedCaller(w, r); !ok {
 		return
 	}
-	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
+	id, err := parseArtifactID(r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.askRoutes().ListOfOwnerV2(w, r, s.askOwner(documentOwner(artifact.ID)), v2Query[askroutes.IssueAsksV2Query](r))
+	owner := s.askOwner(documentOwner(id))
+	owner.QueueHeld = func(b *pgx.Batch) error {
+		_, err := queueDocumentAskOwner(b, r)
+		return err
+	}
+	s.askRoutes().ListOfOwnerV2(w, r, owner, v2Query[askroutes.IssueAsksV2Query](r))
 }
 
 func (s *server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Request) {

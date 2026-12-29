@@ -2103,17 +2103,22 @@ func artifactIDs(artifacts []*model.Artifact) []string {
 }
 
 func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
-	versions := map[string][]model.Version{}
-	if ids := artifactIDs(artifacts); len(ids) > 0 {
-		b.Queue(artifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
-			return scanVersionsByArtifact(rows, versions)
-		})
-	}
+	versions := queueArtifactVersions(b, artifactIDs(artifacts))
 	approvals := queueApprovals(ctx, b, artifacts, newestListedVersion)
 	return func() {
 		applyVersions(artifacts, versions)
 		approvals()
 	}
+}
+
+func queueArtifactVersions(b *pgx.Batch, ids []string) map[string][]model.Version {
+	versions := map[string][]model.Version{}
+	if len(ids) != 0 {
+		b.Queue(artifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
+			return scanVersionsByArtifact(rows, versions)
+		})
+	}
+	return versions
 }
 
 var latestArtifactVersionsStatement = `
@@ -2599,21 +2604,34 @@ func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artif
 }
 
 func loadArtifactRowByIDWith(ctx context.Context, q queryer, id, columns string, targets ...any) (model.Artifact, error) {
-	parsed, err := parseArtifactID(id)
+	parsed, err := seenArtifactID(ctx, id)
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	if access.HidesID(ctx, parsed) {
-		return model.Artifact{}, artifactNotFound()
-	}
-	if columns != "" {
-		columns = ", " + columns
+	if columns == "" {
+		return scanArtifactOrNotFound(q.QueryRow(ctx, artifactByIDStatement, parsed))
 	}
 	return scanArtifactOrNotFound(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+columns+`
+		select `+docs.ArtifactColumns+`, `+columns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where id = $1
 	`, parsed), targets...)
 }
+
+func seenArtifactID(ctx context.Context, id string) (string, error) {
+	parsed, err := parseArtifactID(id)
+	if err != nil {
+		return "", err
+	}
+	if access.HidesID(ctx, parsed) {
+		return "", artifactNotFound()
+	}
+	return parsed, nil
+}
+
+const artifactByIDStatement = `
+		select ` + docs.ArtifactColumns + `
+		from artifacts` + docs.ArtifactDeletionJoin + ` where id = $1
+	`
 
 func loadLiveArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
 	return liveArtifact(loadArtifactRowByID(ctx, q, id))

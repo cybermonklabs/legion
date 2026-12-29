@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
@@ -133,29 +132,4 @@ func (s askServer) RestoreRefusal(ctx context.Context, tx pgx.Tx, askID string, 
 
 func (s askServer) Advise(ctx context.Context, tx pgx.Tx, issue string, who model.Actor, askID, status string) *displaymodel.WriteAdvice {
 	return s.writeAdvice(ctx, tx, routeName(ctx), issue, who, adviceAsks{excluded: []string{askID}}, status, "ask.opened", true)
-}
-
-func (s askServer) Replies(ctx context.Context, tx pgx.Tx, who model.Actor, of asking.ThreadsOf) (map[string][]model.Comment, error) {
-	var q queryer = s.deps.Store.Pool
-	if tx != nil {
-		q = tx
-	}
-	replies, err := s.loadInboxAskReplyChains(ctx, q, who, of.IDs)
-	if err != nil || of.Places == nil {
-		return replies, err
-	}
-	var listed []model.Comment
-	var at []string
-	for _, id := range of.IDs {
-		place := asof.ElementsOf(of.Places[id] + "/replies")
-		for index, reply := range replies[id] {
-			listed, at = append(listed, reply), append(at, place(index))
-		}
-	}
-	_, err = s.commentsAtTheCut(ctx, listed, func(index int) string { return at[index] }, of.Trees)
-	return replies, err
-}
-
-func (s askServer) Reach(ctx context.Context) func(*displaymodel.AskReach) {
-	return s.askRouteReachReader(ctx)
 }

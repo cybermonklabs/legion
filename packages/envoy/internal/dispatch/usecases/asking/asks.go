@@ -66,11 +66,14 @@ type Server interface {
 	// nil where that could not be read.
 	Advise(ctx context.Context, tx store.Tx, issue string, who model.Actor, askID, status string) *displaymodel.WriteAdvice
 
-	// Replies reads the replies to asks, the oldest first, as who may see them. tx may be nil.
-	Replies(ctx context.Context, tx store.Tx, who model.Actor, of ThreadsOf) (map[string][]model.Comment, error)
+	// QueueReplies adds to a batch the read of the replies to asks, without what CompleteReplies gives
+	// them. They are there once the batch has closed.
+	QueueReplies(b *store.ReadBatch, ids []string) *Replies
 
-	// Reach returns what says of a role, by its route, who holds it now.
-	Reach(ctx context.Context) func(reach *displaymodel.AskReach)
+	// CompleteReplies gives the replies what a reader may see of them beside their own rows, in one
+	// round trip, and looks up the routes with it where the read asks for them. tx may be nil. Where
+	// the look-up alone fails, the routes returned say so and the read goes on; tx has ended then.
+	CompleteReplies(ctx context.Context, tx store.Tx, replies *Replies, completing Completing) (Routes, error)
 }
 
 // AskWrite is what a use case holds an ask for.

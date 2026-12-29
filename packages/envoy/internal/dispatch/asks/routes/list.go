@@ -45,50 +45,28 @@ func (h *Routes) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Routes) read(ctx context.Context, who model.Actor, id string, trees bool) (AskRead, error) {
-	found, err := h.Asks.Reads.Read(ctx, asks.Reader{Who: who}, asks.One(id).Planned())
+	found, err := h.Asks.Show(ctx, nil, asks.Reader{Who: who}, asks.One(id).Planned(), asking.Showing{
+		Threads: true, Answers: true, Trees: trees,
+		AskAt: func(int) string { return "/ask" }, ThreadAt: func(int) string { return "" },
+	})
 	if err != nil {
 		return AskRead{}, err
-	}
-	if len(found.Asks) == 0 {
-		return AskRead{}, asks.ErrNone
 	}
 	ask := found.Asks[0].Ask
-	undated, err := h.Asks.Reads.LeaveOut(ctx, []asks.Ask{ask}, func(int) string { return "/ask" }, trees)
-	if err != nil {
-		return AskRead{}, err
-	}
-	if ask.AnchorPosition, err = h.Asks.PositionOf(ctx, ask.Anchor, "/ask", undated[ask.ID]); err != nil {
+	if ask.AnchorPosition, err = h.Asks.PositionOf(ctx, ask.Anchor, "/ask", found.UndatedBlocks[ask.ID]); err != nil {
 		return AskRead{}, err
 	}
 	reader := h.Kit.Trees(ctx, trees)
-	threads, err := h.threads(ctx, who, asking.ThreadsOf{IDs: []string{ask.ID}, Places: map[string]string{ask.ID: ""}, Trees: trees}, reader)
-	if err != nil {
-		return AskRead{}, err
-	}
-	read := AskRead{Ask: displaymodel.ShapedAsk{Ask: ask}, AskThread: threads[ask.ID]}
+	read := AskRead{Ask: displaymodel.ShapedAsk{Ask: ask}, AskThread: shapedThreadOf(ctx, found.Threads, ask.ID, reader)}
 	reader.ShapeAsk(&read.Ask)
 	reader.Resolve()
 	return read, nil
 }
 
-func (h *Routes) threads(ctx context.Context, who model.Actor, of asking.ThreadsOf, reader *texttrees.Reader) (map[string]displaymodel.AskThread, error) {
-	of.Answers = true
-	read, err := h.Asks.Threads(ctx, nil, who, of)
-	if err != nil {
-		return nil, err
-	}
-	return h.shapedThreads(ctx, read, reader), nil
-}
-
-func (h *Routes) shapedThreads(ctx context.Context, read map[string]asking.Thread, reader *texttrees.Reader) map[string]displaymodel.AskThread {
-	reach := h.Asks.Server.Reach(ctx)
-	threads := make(map[string]displaymodel.AskThread, len(read))
-	for id, one := range read {
-		thread := ShapedThread(one, reader)
-		reach(&thread.AskReach)
-		threads[id] = thread
-	}
-	return threads
+func shapedThreadOf(ctx context.Context, threads *asking.Threads, id string, reader *texttrees.Reader) displaymodel.AskThread {
+	thread := ShapedThread(threads.Of(id), reader)
+	threads.GiveReach(ctx, &thread.AskReach)
+	return thread
 }
 
 // ShapedThread is what followed an ask, as an answer shows it.
@@ -197,46 +175,25 @@ type rowShape struct {
 }
 
 func (h *Routes) rows(ctx context.Context, list asks.Case, shape rowShape) ([]displaymodel.IssueAskRow, error) {
-	listed, err := h.Asks.Reads.Read(ctx, asks.Reader{Who: shape.who}, list)
+	at := asof.ElementsOf("")
+	listed, err := h.Asks.Show(ctx, nil, asks.Reader{Who: shape.who}, list, asking.Showing{
+		Threads: shape.threads, Answers: true, Trees: shape.trees,
+		AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" },
+	})
 	if err != nil {
 		return nil, err
 	}
 	reader := h.Kit.Trees(ctx, shape.trees)
 	rows := make([]displaymodel.IssueAskRow, len(listed.Asks))
-	at, places := asof.ElementsOf(""), make(map[string]string, len(rows))
 	for index, read := range listed.Asks {
 		rows[index].ShapedAsk.Ask, rows[index].LastReply = read.Ask, read.LastReply
 		reader.ShapeAsk(&rows[index].ShapedAsk)
-		places[read.ID] = at(index) + "/thread"
-	}
-	if shape.threads {
-		threads, err := h.threads(ctx, shape.who, asking.ThreadsOf{IDs: idsOf(listed.Asks), Places: places, Trees: shape.trees}, reader)
-		if err != nil {
-			return nil, err
-		}
-		for index := range rows {
-			rows[index].Thread = new(threads[rows[index].ID])
+		if shape.threads {
+			rows[index].Thread = new(shapedThreadOf(ctx, listed.Threads, read.ID, reader))
 		}
 	}
 	reader.Resolve()
-	_, err = h.Asks.Reads.LeaveOut(ctx, bareOf(listed.Asks), at, shape.trees)
-	return rows, err
-}
-
-func idsOf(shown []asks.Shown) []string {
-	ids := make([]string, len(shown))
-	for index := range shown {
-		ids[index] = shown[index].ID
-	}
-	return ids
-}
-
-func bareOf(shown []asks.Shown) []asks.Ask {
-	bare := make([]asks.Ask, len(shown))
-	for index := range shown {
-		bare[index] = shown[index].Ask
-	}
-	return bare
+	return rows, nil
 }
 
 func (h *Routes) threadPage(ctx context.Context, key, state string, page threadpage.Page, shape rowShape) (AskThreadPage, error) {

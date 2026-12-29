@@ -84,9 +84,15 @@ var auditedReads = []auditedRead{
 }
 
 func askStatement(c asks.Case) string {
+	return askStatementFor(asks.Reader{Who: model.Actor{Kind: "user", ID: "alice"}}, c)
+}
+
+func askStatementFor(reader asks.Reader, c asks.Case) string {
 	batch := &pgx.Batch{}
-	asks.NewReads(nil, asks.Settings{RewriteBound: askRewriteBound()}).Queue(context.Background(), batch, asks.Reader{Who: model.Actor{Kind: "user", ID: "alice"}}, c)
-	return batch.QueuedQueries[len(batch.QueuedQueries)-1].SQL
+	if _, err := unsentAskServer().askReads().Queue(context.Background(), batch, reader, c); err != nil {
+		panic(err)
+	}
+	return batch.QueuedQueries[batch.Len()-1].SQL
 }
 
 // If this test fails because it is brittle, delete it.

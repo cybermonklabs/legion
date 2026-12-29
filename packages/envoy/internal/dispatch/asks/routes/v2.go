@@ -3,6 +3,7 @@ package routes
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -68,7 +70,7 @@ type including struct {
 
 func (h *Routes) including(w http.ResponseWriter, r *http.Request, include []string) (including, bool) {
 	read := including{threads: slices.Contains(include, "thread")}
-	if slices.Contains(include, "mark") {
+	if slices.Contains(include, marked) {
 		person, ok := h.personWithCredential(w, r)
 		if !ok {
 			return including{}, false
@@ -77,6 +79,14 @@ func (h *Routes) including(w http.ResponseWriter, r *http.Request, include []str
 	}
 	return read, true
 }
+
+const marked = "mark"
+
+func (i including) reader(who model.Actor) asks.Reader {
+	return asks.Reader{Who: who, Snoozes: i.marks}
+}
+
+func (i including) showing() asking.Showing { return asking.Showing{Threads: i.threads, Answers: true} }
 
 func (h *Routes) heldAsk(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := r.PathValue("id")
@@ -142,11 +152,8 @@ func (h *Routes) ListV2(w http.ResponseWriter, r *http.Request, query AskListV2Q
 		return
 	}
 	reader := h.Kit.Trees(r.Context(), texttrees.Wanted(r))
-	rows := rowsV2(listed.Asks, include.marks != "")
-	if list.Threads {
-		giveThreads(rows, h.shapedThreads(r.Context(), listed.Threads, reader))
-	}
-	if err := finishV2(rows, reader); err != nil {
+	rows, err := finishedV2(r.Context(), listed.Shown, include, reader)
+	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
@@ -213,28 +220,33 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if !ok {
 		return
 	}
-	id, ok := h.heldAsk(w, r)
-	if !ok {
+	id := r.PathValue("id")
+	if _, err := uuid.Parse(id); err != nil {
+		h.Kit.Refuse(w, r, NoAsk(id))
 		return
+	}
+	if slices.Contains(query.Include, marked) {
+		if _, held := h.heldAsk(w, r); !held {
+			return
+		}
 	}
 	include, ok := h.including(w, r, query.Include)
 	if !ok {
 		return
 	}
-	found, err := h.Asks.Reads.Read(r.Context(), asks.Reader{Who: caller.Actor, Snoozes: include.marks}, asks.One(id))
-	if err == nil && len(found.Asks) == 0 {
+	found, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor), asks.One(id), include.showing())
+	if errors.Is(err, asks.ErrNone) {
 		err = NoAsk(id)
 	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	rows := rowsV2(found.Asks, include.marks != "")
-	if err := h.anchor(r.Context(), rows); err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
+	rows, err := finishedV2(r.Context(), found, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
+	if err == nil {
+		err = h.anchor(r.Context(), rows)
 	}
-	if err := h.CompleteV2(r.Context(), caller.Actor, rows, include.threads, texttrees.Wanted(r)); err != nil {
+	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
@@ -247,50 +259,52 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 	if !ok {
 		return
 	}
-	include, ok := h.including(w, r, query.Include)
-	if !ok {
-		return
-	}
-	list := asks.OfOwner(owner.IssueKey, owner.ArtifactID, query.State, new(asks.Page(query.PageQuery)))
-	rows, total, err := h.RowsV2(r.Context(), caller.Actor, include.marks, list)
-	if err == nil {
-		err = h.CompleteV2(r.Context(), caller.Actor, rows, include.threads, texttrees.Wanted(r))
+	first := &store.ReadBatch{}
+	err := owner.QueueHeld(first)
+	if err == nil && slices.Contains(query.Include, marked) {
+		err, first = h.Asks.Reads.Send(r.Context(), first), nil
 	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	h.Kit.Answer(w, http.StatusOK, routing.NewPage(rows, total, query.PageQuery))
+	include, ok := h.including(w, r, query.Include)
+	if !ok {
+		return
+	}
+	show := include.showing()
+	show.First = first
+	listed, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor),
+		asks.OfOwner(owner.IssueKey, owner.ArtifactID, query.State, new(asks.Page(query.PageQuery))), show)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	rows, err := finishedV2(r.Context(), listed, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	h.Kit.Answer(w, http.StatusOK, routing.NewPage(rows, listed.Total, query.PageQuery))
 }
 
-// RowsV2 reads the asks of a list as /api/v2 shows them, without what CompleteV2 adds, and how many
-// there are on all its pages. marks is the login whose marks they carry, or "".
-func (h *Routes) RowsV2(ctx context.Context, who model.Actor, marks string, list asks.Case) ([]displaymodel.AskV2, int, error) {
-	listed, err := h.Asks.Reads.Read(ctx, asks.Reader{Who: who, Snoozes: marks}, list)
-	return rowsV2(listed.Asks, marks != ""), listed.Total, err
+// RowsV2 reads the asks of a list as /api/v2 shows them, without their threads.
+func (h *Routes) RowsV2(ctx context.Context, who model.Actor, list asks.Case, trees bool) ([]displaymodel.AskV2, error) {
+	listed, err := h.Asks.Show(ctx, nil, asks.Reader{Who: who}, list, asking.Showing{})
+	if err != nil {
+		return nil, err
+	}
+	return finishedV2(ctx, listed, including{}, h.Kit.Trees(ctx, trees))
 }
 
-// CompleteV2 gives rows their references, and with threads and trees what each names.
-func (h *Routes) CompleteV2(ctx context.Context, who model.Actor, rows []displaymodel.AskV2, threads, trees bool) error {
-	reader := h.Kit.Trees(ctx, trees)
-	if threads {
-		ids := make([]string, len(rows))
+func finishedV2(ctx context.Context, shown asking.Shown, include including, reader *texttrees.Reader) ([]displaymodel.AskV2, error) {
+	rows := rowsV2(shown.Asks, include.marks != "")
+	if include.threads {
 		for index := range rows {
-			ids[index] = rows[index].ID
+			rows[index].Thread = new(shapedThreadOf(ctx, shown.Threads, rows[index].ID, reader))
 		}
-		read, err := h.threads(ctx, who, asking.ThreadsOf{IDs: ids}, reader)
-		if err != nil {
-			return err
-		}
-		giveThreads(rows, read)
 	}
-	return finishV2(rows, reader)
-}
-
-func giveThreads(rows []displaymodel.AskV2, threads map[string]displaymodel.AskThread) {
-	for index := range rows {
-		rows[index].Thread = new(threads[rows[index].ID])
-	}
+	return rows, finishV2(rows, reader)
 }
 
 func (h *Routes) anchor(ctx context.Context, rows []displaymodel.AskV2) error {

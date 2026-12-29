@@ -838,17 +838,11 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]displaymodel.AskV2, error) {
-	who := s.requestReader(r)
 	open := asks.OfIssue(key, asks.StateOpen, nil)
 	if inDocument != "" {
 		open = asks.OpenInDocument(key, inDocument)
 	}
-	routes := s.askRoutes()
-	rows, _, err := routes.RowsV2(ctx, who, "", open)
-	if err != nil {
-		return nil, err
-	}
-	return rows, routes.CompleteV2(ctx, who, rows, false, texttrees.Wanted(r))
+	return s.askRoutes().RowsV2(ctx, s.requestReader(r), open, texttrees.Wanted(r))
 }
 
 func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
@@ -1131,7 +1125,7 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBases(project, key)...)
+	subscribers, ok := s.ownerSubscribers(w, r, issueOwner(key), issueSubscriberBases(project, key)...)
 	if !ok {
 		return
 	}

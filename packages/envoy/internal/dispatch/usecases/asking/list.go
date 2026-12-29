@@ -33,10 +33,8 @@ type Source struct{ Kind, ID string }
 
 // Listed are the asks of a List, as one snapshot holds them.
 type Listed struct {
-	asks.Answer
+	Shown
 	AsOf time.Time
-	// Threads is nil where the list asked for none.
-	Threads map[string]Thread
 	// Document holds the Questions of the Source, by their blocks.
 	Document  string
 	Questions []displaymodel.ReferenceQuestion
@@ -45,16 +43,25 @@ type Listed struct {
 // List reads asks. caller is who asks, with the credential that says what they may see.
 func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed, error) {
 	who := caller.Recorded()
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		return Listed{}, err
+	}
 	var listed Listed
-	err := a.Reads.Snapshot(ctx, func(tx store.Tx, reads *asks.Reads, at time.Time) error {
-		listed.AsOf = at
-		viewer, err := access.Resolve(ctx, tx, caller)
-		if err != nil {
-			return err
-		}
+	err = a.Reads.Snapshot(ctx, func(tx store.Tx) error {
+		first := &store.ReadBatch{}
+		asks.QueueSnapshotTime(first, &listed.AsOf)
 		page := &list.Page
 		if source := list.Source; source != nil {
 			page = nil
+			if err := a.Reads.InRead(tx).Send(ctx, first); err != nil {
+				return err
+			}
+			first = nil
+			viewer, err := access.Resolve(ctx, tx, caller)
+			if err != nil {
+				return err
+			}
 			if listed.Document, listed.Questions, err = a.questionsOf(ctx, tx, viewer, who, *source); err != nil {
 				return err
 			}
@@ -65,16 +72,14 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 				}
 			}
 		}
-		if listed.Answer, err = reads.Read(ctx, asks.Reader{Who: who, Snoozes: list.Snoozes}, asks.Across(viewer, list.Filter, page)); err != nil || !list.Threads {
-			return err
-		}
-		ids := make([]string, len(listed.Asks))
-		for index := range listed.Asks {
-			ids[index] = listed.Asks[index].ID
-		}
-		listed.Threads, err = a.Threads(ctx, tx, who, ThreadsOf{IDs: ids, Answers: true})
+		var err error
+		listed.Shown, err = a.Show(ctx, tx, asks.Reader{Who: who, Snoozes: list.Snoozes}, asks.Across(credential, list.Filter, page),
+			Showing{First: first, Threads: list.Threads, Answers: true})
 		return err
 	})
+	if listed.Threads.EndedTransaction() {
+		err = nil
+	}
 	return listed, err
 }
 

@@ -89,11 +89,11 @@ func ScanReach(row pgx.Row) (string, Reach, error) {
 	return id, reach, nil
 }
 
-// HistoriesUnchecked reads what happened to each of the asks, in one round trip: how it was reworded,
-// the oldest first; every answer that it was given, where answers asks for them, the first one first;
-// the sessions that follow it, the first to follow first; and its reach.
-func (r *Reads) HistoriesUnchecked(ctx context.Context, ids []string, answers bool) (map[string]History, error) {
-	batch := &pgx.Batch{}
+// QueueHistoriesUnchecked adds to a batch the reads of what happened to each of the asks: how it was
+// reworded, the oldest first; every answer that it was given, where answers asks for them, the first
+// one first; the sessions that follow it, the first to follow first; and its reach. The function
+// returned gives them once the batch has closed.
+func (r *Reads) QueueHistoriesUnchecked(ctx context.Context, batch *pgx.Batch, ids []string, answers bool) func() map[string]History {
 	edits := queueEach(batch, "ask edits", editsStatement(ctx, `, e.id, e.payload->'rewrite'`), ids, func(row pgx.Row) (string, model.AskEdit, error) {
 		return r.scanEdit(ctx, row)
 	})
@@ -103,26 +103,27 @@ func (r *Reads) HistoriesUnchecked(ctx context.Context, ids []string, answers bo
 		given = queueAnswers(ctx, batch, ids)
 	}
 	reaches := queueEach(batch, "ask reach", rows.ReachesUnchecked, ids, ScanReach)
-	if err := r.send(ctx, batch); err != nil {
-		return nil, err
-	}
-	histories, answered := make(map[string]History, len(ids)), given()
-	for _, id := range ids {
-		history := History{Edits: edits[id], Answers: answered[id], Followers: followers[id]}
-		if reach := reaches[id]; len(reach) > 0 {
-			history.Reach = reach[0]
+	return func() map[string]History {
+		histories, answered := make(map[string]History, len(ids)), given()
+		for _, id := range ids {
+			history := History{Edits: edits[id], Answers: answered[id], Followers: followers[id]}
+			if reach := reaches[id]; len(reach) > 0 {
+				history.Reach = reach[0]
+			}
+			histories[id] = history
 		}
-		histories[id] = history
+		return histories
 	}
-	return histories, nil
 }
 
 // AnswersUnchecked are the answers that each of the asks was ever given, the first one first.
 func AnswersUnchecked(ctx context.Context, q refs.BatchQueryer, ids []string) (map[string][]model.AskAnswer, error) {
 	batch := &pgx.Batch{}
 	given := queueAnswers(ctx, batch, ids)
-	if err := sendOn(ctx, q, batch); err != nil {
-		return nil, err
+	if batch.Len() > 0 {
+		if err := q.SendBatch(ctx, batch).Close(); err != nil {
+			return nil, err
+		}
 	}
 	return given(), nil
 }
@@ -195,13 +196,12 @@ func giveEach[T any](found pgx.Rows, what string, scan func(pgx.Row) (string, T,
 	return nil
 }
 
-func (r *Reads) send(ctx context.Context, b *pgx.Batch) error { return sendOn(ctx, r.db, b) }
-
-func sendOn(ctx context.Context, q refs.BatchQueryer, b *pgx.Batch) error {
+// Send sends a batch on what the reads run on, in one round trip. An empty one it does not send.
+func (r *Reads) Send(ctx context.Context, b *pgx.Batch) error {
 	if b.Len() == 0 {
 		return nil
 	}
-	return q.SendBatch(ctx, b).Close()
+	return r.sends(ctx, b).Close()
 }
 
 // AnswerStands says that the ask holds the answer that it was given at a time.

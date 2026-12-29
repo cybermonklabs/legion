@@ -12,6 +12,7 @@ go_library(
         "event_log.go",
         "ids.go",
         "leave_out.go",
+        "one_trip.go",
         "shadows.go",
         "shadows_asks.go",
         "shadows_documents.go",

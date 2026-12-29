@@ -5,10 +5,77 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// Showing is what a request reads of asks beside what each holds.
+type Showing struct {
+	// First holds what the request reads before the asks in the same round trip. An error of it wins
+	// over theirs. It may be nil.
+	First *store.ReadBatch
+	// Beside queues what else the request reads of the asks that were found. It may be nil.
+	Beside func(b *store.ReadBatch, answer *asks.Answer)
+	// Threads asks for what followed each ask, and Answers for every answer that it was given.
+	Threads, Answers bool
+	// AskAt and ThreadAt are the JSON pointers of each ask and of its thread in the answer, by the
+	// number of the ask, for a read at a past time: what no record gives then is left out there, with
+	// its trees where Trees is set.
+	AskAt, ThreadAt func(index int) string
+	Trees           bool
+}
+
+// Shown are the asks of a case.
+type Shown struct {
+	asks.Answer
+	// Threads is nil where the request asked for none, or there is no ask.
+	Threads *Threads
+	// UndatedBlocks are the asks whose anchor names no block and no record says that of it.
+	UndatedBlocks map[string]bool
+}
+
+// Show reads the asks of a case for reader, in tx, which writes nothing, or outside a transaction
+// where tx is nil. However many asks there are, each stage is one round trip: their rows, what hangs
+// on them, and what else the replies to them show.
+func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks.Case, show Showing) (Shown, error) {
+	reads, first := a.Reads, show.First
+	if tx != nil {
+		reads = reads.InRead(tx)
+	}
+	if first == nil {
+		first = &store.ReadBatch{}
+	}
+	shown := Shown{UndatedBlocks: map[string]bool{}}
+	leaveOut := func(asks.Ask, string) bool { return false }
+	var err error
+	shown.Answer, err = reads.ReadWith(ctx, first, reader, c, func(b *store.ReadBatch, answer *asks.Answer, ids []string) {
+		if show.Threads {
+			shown.Threads = &Threads{
+				ids: ids, histories: reads.QueueHistoriesUnchecked(ctx, b, ids, show.Answers), Replies: a.Server.QueueReplies(b, ids),
+			}
+		}
+		if show.AskAt != nil {
+			leaveOut = reads.QueueLeaveOut(ctx, b, ids, show.Trees)
+		}
+		if show.Beside != nil {
+			show.Beside(b, answer)
+		}
+	})
+	if err != nil {
+		return Shown{}, err
+	}
+	if show.AskAt != nil {
+		for index, ask := range shown.Asks {
+			shown.UndatedBlocks[ask.ID] = leaveOut(ask.Ask, show.AskAt(index))
+		}
+	}
+	if shown.Threads != nil {
+		err = a.completeThreads(ctx, tx, reader.Who, shown.Threads, c.IsOne(), show)
+	}
+	return shown, err
+}
 
 // Thread is what followed an ask: its history and the replies to it.
 type Thread struct {
@@ -16,44 +83,89 @@ type Thread struct {
 	Replies []model.Comment
 }
 
-// ThreadsOf names the asks whose threads a request reads. Its caller has judged them.
-type ThreadsOf struct {
-	IDs []string
-	// Answers asks for every answer that each ask was given.
-	Answers bool
-	// Places are the JSON pointers of the threads in the answer, by their asks, for a read at a past
-	// time: what no record gives then is left out there, with its trees where Trees is set.
-	Places map[string]string
-	Trees  bool
+// Threads are what followed each of several asks.
+type Threads struct {
+	Replies   *Replies
+	ids       []string
+	histories func() map[string]asks.History
+	of        map[string]asks.History
+	routes    Routes
 }
 
-// Threads reads what followed each of the asks, as who may see it: in tx, or outside a transaction
-// where tx is nil.
-func (a *Asks) Threads(ctx context.Context, tx store.Tx, who model.Actor, of ThreadsOf) (map[string]Thread, error) {
-	threads := make(map[string]Thread, len(of.IDs))
-	if len(of.IDs) == 0 {
-		return threads, nil
+// Of is what followed the ask with the id.
+func (t *Threads) Of(id string) Thread { return Thread{History: t.of[id], Replies: t.Replies.Of(id)} }
+
+// GiveReach gives the reach of a thread who holds the role of its route now. It can ask the listener,
+// so no transaction is open by then.
+func (t *Threads) GiveReach(ctx context.Context, reach *displaymodel.AskReach) {
+	if t.routes != nil && reach.Route != nil {
+		t.routes.GiveReach(ctx, reach)
 	}
-	reads := a.Reads
-	if tx != nil {
-		reads = reads.In(tx)
+}
+
+// EndedTransaction says that the look-up of the routes failed and ended the read's transaction with
+// it. All else was read by then, so the read stands although the transaction cannot commit.
+func (t *Threads) EndedTransaction() bool {
+	return t != nil && t.routes != nil && t.routes.Failed()
+}
+
+// Routes knows who holds the roles that issues are routed to.
+type Routes interface {
+	// Failed says that the look-up failed. GiveReach then says that nobody knows.
+	Failed() bool
+	GiveReach(ctx context.Context, reach *displaymodel.AskReach)
+}
+
+// Replies are the replies to several asks: those to one ask stand together, the oldest first.
+type Replies struct {
+	All []model.Comment
+	// Spans holds where in All the replies to an ask start and end, for each ask that has one.
+	Spans map[string][2]int
+}
+
+// Of are the replies to the ask with the id.
+func (r *Replies) Of(id string) []model.Comment {
+	span, held := r.Spans[id]
+	if !held {
+		return []model.Comment{}
 	}
-	replies, err := a.Server.Replies(ctx, tx, who, of)
-	if err != nil {
-		return nil, err
-	}
-	histories, err := reads.HistoriesUnchecked(ctx, of.IDs, of.Answers)
-	if err != nil {
-		return nil, err
-	}
-	_, past := asof.CutFrom(ctx)
-	for _, id := range of.IDs {
-		threads[id] = Thread{History: histories[id], Replies: replies[id]}
-		if place, placed := of.Places[id]; past && placed {
-			asof.LeaveOutReach(ctx, histories[id].Route, place)
+	return r.All[span[0]:span[1]:span[1]]
+}
+
+// Completing says how the replies to asks are completed.
+type Completing struct {
+	Who model.Actor
+	// OfOne says that the replies are those to one ask. Then nothing is read where there is none. A
+	// list reads all the same, so that what it sends does not follow from what it holds.
+	OfOne bool
+	// Routed asks for the Routes of the asks' issues.
+	Routed bool
+	// At is the JSON pointer of each reply, by its number in Replies.All, for a read at a past time.
+	At    func(index int) string
+	Trees bool
+}
+
+func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, who model.Actor, threads *Threads, ofOne bool, show Showing) (err error) {
+	threads.of = threads.histories()
+	completing := Completing{Who: who, OfOne: ofOne, Trees: show.Trees, At: func(int) string { return "" }}
+	if _, past := asof.CutFrom(ctx); past && show.ThreadAt != nil {
+		places := make([]string, len(threads.Replies.All))
+		for index, id := range threads.ids {
+			thread := show.ThreadAt(index)
+			asof.LeaveOutReach(ctx, threads.of[id].Route, thread)
+			reply, span := asof.ElementsOf(thread+"/replies"), threads.Replies.Spans[id]
+			for number := span[0]; number < span[1]; number++ {
+				places[number] = reply(number - span[0])
+			}
+		}
+		completing.At = func(index int) string { return places[index] }
+	} else if !past {
+		for _, history := range threads.of {
+			completing.Routed = completing.Routed || history.Route != nil
 		}
 	}
-	return threads, nil
+	threads.routes, err = a.Server.CompleteReplies(ctx, tx, threads.Replies, completing)
+	return err
 }
 
 // PositionOf is docs.PositionOf for the anchor of an ask.

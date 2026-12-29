@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -22,11 +23,14 @@ const MaxOptions = 8
 // Urgencies are the urgencies of an ask.
 var Urgencies = []string{"low", "med", "high", "blocking"}
 
-// Owner is the issue or the document that a route opens an ask on.
+// Owner is the issue or the document that a route opens an ask on, or lists the asks of.
 type Owner struct {
 	asking.Owner
 	// Missing refuses an owner that is not there before the write begins. It may be nil.
 	Missing func(ctx context.Context) error
+	// QueueHeld queues the refusal of an owner that is not there or that the caller may not see, for a
+	// list that reads the asks in the same round trip.
+	QueueHeld func(b *store.ReadBatch) error
 }
 
 // CreateAskInput is a new ask.

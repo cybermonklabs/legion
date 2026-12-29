@@ -1,10 +1,12 @@
 package api
 
 import (
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
-
-import "net/http"
 
 func (s *server) documentOwnerForHandler(w http.ResponseWriter, r *http.Request, deleted deletedDocument) (owner, bool) {
 	_, documentOwner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, deleted)
@@ -13,6 +15,21 @@ func (s *server) documentOwnerForHandler(w http.ResponseWriter, r *http.Request,
 		return owner{}, false
 	}
 	return documentOwner, true
+}
+
+func queueDocumentAskOwner(b *pgx.Batch, r *http.Request) (string, error) {
+	id, err := seenArtifactID(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return "", err
+	}
+	b.Queue(artifactByIDStatement, id).QueryRow(func(row pgx.Row) error {
+		artifact, err := scanArtifactOrNotFound(row)
+		if err != nil {
+			return err
+		}
+		return refuseNoProjectDocument(r, artifact)
+	})
+	return id, nil
 }
 
 func (s *server) listArtifactComments(w http.ResponseWriter, r *http.Request) {

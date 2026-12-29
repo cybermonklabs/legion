@@ -67,8 +67,7 @@ func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees boo
 		}
 	}
 	approvalGateAtTheCut(ctx, read.ApprovalGate, "")
-	_, err = s.askReads().LeaveOut(ctx, asks, asof.ElementsOf("/open_asks"), trees)
-	return err
+	return s.askReads().LeaveOut(ctx, asks, asof.ElementsOf("/open_asks"), trees)
 }
 
 func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymodel.IssueSummary, prefix string) error {

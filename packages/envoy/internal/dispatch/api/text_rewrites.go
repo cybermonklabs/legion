@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
@@ -21,7 +20,7 @@ const runHeartbeat = 5 * time.Second
 func (s *server) askReads() *asks.Reads {
 	return asks.NewReads(s.deps.Store.Pool, asks.Settings{
 		RewriteBound: askRewriteBound(), QuestionWait: sideQuestionWait, Now: s.clock().Now,
-		Unread: s.logUnreadEdit, Kept: keptSentences, Named: s.namesSeen,
+		Unread: s.logUnreadEdit, Kept: keptSentences, QueueNamed: queueNamesSeen,
 	})
 }
 
@@ -42,13 +41,4 @@ func keptSentences(kept []string) string {
 		}
 	}
 	return strings.Join(sentences, " ")
-}
-
-func (s *server) namesSeen(ctx context.Context) func(project string) ([]string, error) {
-	viewer, limited := restrictedPersonViewer(ctx)
-	if !limited {
-		return nil
-	}
-	filter := namedPeopleFilter{ctx: asof.WithoutCut(ctx), q: s.deps.Store.Pool, viewer: viewer}
-	return filter.names
 }

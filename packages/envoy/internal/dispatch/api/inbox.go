@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -67,18 +66,19 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := texttrees.Wanted(r)
-	reader := s.readDisplayTrees(r.Context(), trees)
-	reads, err := s.readInboxAsks(r.Context(), caller, credential, project, assignee, unassigned, reader)
+	ctx := r.Context()
+	reader := s.readDisplayTrees(ctx, texttrees.Wanted(r))
+	asks, err := s.readInboxAsks(ctx, caller, credential, project, assignee, unassigned, texttrees.Wanted(r), reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	asks := shapeInboxAsks(reads, s.askRouteReachReader(r.Context()), reader)
 	reader.Resolve()
-	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		at := asof.ElementsOf("")
+		for index := range asks {
+			leaveOutInboxEntryAtTheCut(ctx, asks[index].ApprovalGate, at(index))
+		}
 	}
 	gated := 0
 	for index := range asks {
@@ -86,8 +86,8 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			gated++
 		}
 	}
-	accesslog.NoteInboxGated(r.Context(), gated)
-	accesslog.NoteInboxQuoted(r.Context(), 0)
+	accesslog.NoteInboxGated(ctx, gated)
+	accesslog.NoteInboxQuoted(ctx, 0)
 	WriteJSON(w, http.StatusOK, asks)
 }
 
@@ -109,59 +109,44 @@ func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*displaymodel.AskRea
 	return asks
 }
 
-func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project string, assignee *string, unassigned bool, reader *texttrees.Reader) ([]inboxAskRead, error) {
+func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project string, assignee *string, unassigned, trees bool, reader *texttrees.Reader) ([]inboxAsk, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(ctx)
-	batch := &pgx.Batch{}
-	answer := s.askReads().Queue(ctx, batch, asks.Reader{Who: caller, Snoozes: caller.ID},
-		asks.Waiting(credential, project, assignee, unassigned))
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, err
-	}
-	if _, atCut := asof.CutFrom(ctx); atCut && (assignee != nil || unassigned) {
-		answer.Asks = slices.DeleteFunc(answer.Asks, func(ask asks.Shown) bool { return ask.WaitingOnPerson == "" })
-	}
-	askIDs := make([]string, len(answer.Asks))
-	var issueKeys []string
-	for index, ask := range answer.Asks {
-		askIDs[index] = ask.ID
-		if ask.Issue != nil {
-			issueKeys = append(issueKeys, ask.Issue.Key)
-		}
-	}
-	batch = &pgx.Batch{}
-	giveBeside := s.askReads().QueueBeside(ctx, batch, caller, answer)
-	gates := queueApprovalGates(ctx, batch, issueKeys)
-	if batch.Len() != 0 {
-		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-			return nil, err
-		}
-	}
-	if err := giveBeside(); err != nil {
-		return nil, err
-	}
-	parts, err := s.askUses().Threads(ctx, tx, caller, asking.ThreadsOf{IDs: askIDs})
+	defer func() { _ = tx.Rollback(ctx) }()
+	at := asof.ElementsOf("")
+	var gates map[string][]displaymodel.ApprovalGateLine
+	shown, err := s.askUses().Show(ctx, tx, asks.Reader{Who: caller, Snoozes: caller.ID}, asks.Waiting(credential, project, assignee, unassigned), asking.Showing{
+		Threads: true, AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" }, Trees: trees,
+		Beside: func(b *pgx.Batch, answer *asks.Answer) {
+			var issueKeys []string
+			for _, ask := range answer.Asks {
+				if ask.Issue != nil {
+					issueKeys = append(issueKeys, ask.Issue.Key)
+				}
+			}
+			gates = queueApprovalGates(ctx, b, issueKeys)
+		},
+	})
 	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil && !shown.Threads.EndedTransaction() {
 		return nil, err
 	}
 	for _, gate := range gates {
 		registerApprovalGateTrees(reader, gate)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	reads := make([]inboxAskRead, len(answer.Asks))
-	for index, read := range answer.Asks {
+	reads := make([]inboxAskRead, len(shown.Asks))
+	for index, read := range shown.Asks {
 		ask := inboxAskOf(read)
 		if ask.Issue != nil {
 			ask.ApprovalGate = gates[ask.Issue.Key]
 		}
-		reads[index] = inboxAskRead{ask: ask, thread: parts[ask.ID]}
+		reads[index] = inboxAskRead{ask: ask, thread: shown.Threads.Of(ask.ID)}
 	}
-	return reads, nil
+	return shapeInboxAsks(reads, func(reach *displaymodel.AskReach) { shown.Threads.GiveReach(ctx, reach) }, reader), nil
 }
 
 func inboxAskOf(read asks.Shown) inboxAsk {
