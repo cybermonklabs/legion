@@ -8,7 +8,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
-import type { RunPhase } from "../plan-card/PlanCard";
+import { type RunPhase, resultWords, undoneWords } from "../plan-card/PlanCard";
 import { Spinner } from "../plan-card/plan-parts";
 import {
   approveHeld,
@@ -18,7 +18,7 @@ import {
   type Ticks,
 } from "../plan-card/plan-review";
 import { planCount, type RowEdits } from "../plan-card/plan-rows";
-import type { ChangePlan } from "../plan-card/run-api";
+import type { ChangePlan, UndoAnswer } from "../plan-card/run-api";
 import { drawnWords } from "./going-words";
 
 export interface PageBarModel {
@@ -32,13 +32,8 @@ export interface PageBarModel {
   readonly readable: boolean;
   readonly reject: () => void;
   readonly undo: (() => void) | undefined;
+  readonly undone: UndoAnswer | undefined;
   readonly ticks: Ticks;
-}
-
-function madeWords(plan: ChangePlan): string {
-  const rows = plan.rows ?? [];
-  const made = rows.filter((row) => row.state === "done").length;
-  return `Made ${made} of ${rows.length} ${rows.length === 1 ? "change" : "changes"}`;
 }
 
 function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {
@@ -97,8 +92,12 @@ export function PagePlanBar({ model }: { readonly model: PageBarModel }): ReactN
     default:
       body = (
         <>
-          <span className={`text-sm ${textPrimaryOnSurface}`}>{madeWords(model.plan)}</span>
-          {model.undo === undefined ? null : (
+          <span className={`text-sm ${textPrimaryOnSurface}`}>
+            {model.undone === undefined
+              ? resultWords(model.plan)
+              : undoneWords(model.plan.rows ?? [], model.plan, model.undone)}
+          </span>
+          {model.undo === undefined || model.undone !== undefined ? null : (
             <Button onClick={model.undo} variant="secondary">
               Undo
             </Button>

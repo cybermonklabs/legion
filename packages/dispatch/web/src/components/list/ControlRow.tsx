@@ -75,8 +75,9 @@ function chipRoom(box: HTMLElement, row: HTMLElement): number {
   for (const item of items) {
     if (item === box) continue;
     if (item.hasAttribute("data-row-search")) {
-      const widths = Array.from(item.querySelectorAll("[data-row-search-floor]"), (floor) =>
-        floor.getBoundingClientRect().width
+      const widths = Array.from(
+        item.querySelectorAll("[data-row-search-floor]"),
+        (floor) => floor.getBoundingClientRect().width
       );
       room -= Math.ceil(Math.max(0, ...widths)) + 2;
     } else {
