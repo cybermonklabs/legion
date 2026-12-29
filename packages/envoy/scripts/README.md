@@ -11,6 +11,44 @@ The Go, Python and TypeScript splitters share `fixtures/pg-url.json`; their clie
 They refuse any raw `?` in the user name, since a URL parser such as Go's `net/url` ends the host at the first `?`.
 `lib/pg-url.sh` takes one, since `psql` reads the user information up to the `@`, and refuses a raw `?` before the `@` only where an `=` or `&` follows it: there `psql` would read a query's password as part of the user name.
 
+## rollback-block-texts.sh
+
+Run this script before rolling Dispatch back past the release that writes through
+`document_block_text_store`. It restores shortened block texts from their versions, checks each
+SHA-256, renames `kept_text` back to `text`, and removes the three range-migration records.
+A later upgrade applies those migrations again.
+
+Use a checkout that holds the script and its migration files. Connect with libpq's `PGHOST`,
+`PGPORT`, `PGDATABASE` and `PGUSER`, and supply the password through `PGPASSFILE` or `PGPASSWORD`.
+The database role must own the affected tables and views.
+
+1. Pause the pass:
+
+   ```sh
+   psql -X --no-password -v ON_ERROR_STOP=1 -c \
+     'update public.document_block_text_compaction set paused = true where singleton'
+   ```
+
+2. Restore the texts and undo the schema change:
+
+   ```sh
+   packages/envoy/scripts/rollback-block-texts.sh --batch-size 100
+   ```
+
+3. Deploy the earlier release after the script exits successfully.
+
+The script holds the pass's advisory lock across its restore batches. Each batch commits
+independently, and each progress notice follows that commit. Restart the same command after
+an interruption. A repeated run after success reports that the original column already exists.
+The batch size defaults to 100 and accepts an integer from 1 to 999999.
+
+A missing version, a changed slice or a remaining mark fails the command before the rename.
+Earlier committed batches remain restored. Investigate the failing version before restarting.
+The final schema changes acquire their locks without waiting and release all acquired locks
+between attempts. A busy database can make that step fail after 30 seconds. Restart the command
+when the locks are available. Validation scans for remaining marks before the final exclusive
+lock, while reads and saves can continue.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs
