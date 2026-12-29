@@ -72,9 +72,14 @@ const stepWithoutNumber = math.MaxUint64
 // For its first GiveWay the step has no place in the order: it goes only when no write of this
 // process waits for a lock of its own, and when another process has one, it asks again later. Then it
 // takes its place behind the writes that came before that moment. A step that needs several locks and
-// does not have them after TurnLimits.Round begins again with half as many owners. With one owner
-// left it keeps its place, and gives its locks back whenever it has waited TurnLimits.Partial with
+// does not have them after TurnLimits.Round begins again with half as many owners, and with one owner
+// left it keeps its place. It gives its locks back whenever it has waited TurnLimits.Partial with
 // some of them.
+//
+// Each write that waits when the step gives its locks back, or begins again, and that only the step
+// holds up, goes before the step takes one of those locks again. So the step delays such a write by
+// one try at most, in this process and in Postgres's line. A write that needs the lock that the step
+// waits for keeps its place in the order.
 //
 // A step that keeps its locks for Hold ends with a HoldEndedError, unless its work lifted the limit
 // (LiftHold) or has begun to commit. A step that keeps them for longer than TurnLimits.Hold is
@@ -182,7 +187,10 @@ type stepWait struct {
 	most   int
 	rounds int
 	began  time.Time
+	tries  time.Time
 	busy   turnLock
+
+	elsewhere bool
 }
 
 func (w *turnWriter) giveWay() time.Duration {
@@ -194,31 +202,37 @@ func (w *turnWriter) giveWay() time.Duration {
 
 func (w *turnWriter) joinStep() *turn {
 	w.step.began = time.Now()
+	w.step.tries = w.step.began
 	t := w.queue.join(nil)
-	t.outside = w.step.step.OutsidePlaces
+	t.step, t.outside = true, w.step.step.OutsidePlaces
 	if w.giveWay() > 0 {
 		w.queue.withoutNumber(t)
 	}
 	return t
 }
 
-func (w *turnWriter) keepsPlace(known int) bool { return known < 2 || w.step.most == 1 }
-
 func (w *turnWriter) roundLeft() (time.Duration, bool) {
-	if w.keepsPlace(w.queue.knownCount(w.turn)) {
+	if w.queue.knownCount(w.turn) < 2 {
 		return 0, false
 	}
-	return w.limits.Round - time.Since(w.step.began), true
+	return w.limits.Round - time.Since(w.step.tries), true
 }
 
 func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine bool, err error) {
 	if elsewhere != (turnLock{}) {
-		w.step.busy = elsewhere
+		w.step.busy, w.step.elsewhere = elsewhere, true
 	} else if busy := w.queue.busiest(w.turn); busy != (turnLock{}) {
 		w.step.busy = busy
 	}
 	if left, ends := w.roundLeft(); ends && left <= 0 {
-		w.nextRound()
+		if w.step.most == 1 {
+			if w.step.elsewhere || w.queue.waitsInMemory(w.turn) {
+				w.queue.yield(w.turn)
+			}
+			w.step.tries, w.step.elsewhere = time.Now(), false
+		} else {
+			w.nextRound()
+		}
 		return false, nil
 	}
 	if w.queue.hasNoNumber(w.turn) {

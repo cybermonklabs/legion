@@ -57,11 +57,12 @@ func turnLimitsOf(connections int32) TurnLimits {
 }
 
 type turnQueue struct {
-	mu     sync.Mutex
-	limits TurnLimits
-	last   uint64
-	places int
-	byLock map[turnLock][]*turn
+	mu      sync.Mutex
+	limits  TurnLimits
+	last    uint64
+	places  int
+	byLock  map[turnLock][]*turn
+	yielded map[*turn]bool
 
 	holdsEnded map[[2]string]holdEnds
 	metrics    *turnMetrics
@@ -83,10 +84,13 @@ type turn struct {
 	ended   bool
 	outside bool
 	placed  bool
+	step    bool
+	busy    map[turnLock]bool
+	letsGo  uint64
 }
 
 func newTurnQueue(limits TurnLimits) *turnQueue {
-	return &turnQueue{limits: limits, byLock: map[turnLock][]*turn{}, holdsEnded: map[[2]string]holdEnds{}}
+	return &turnQueue{limits: limits, byLock: map[turnLock][]*turn{}, yielded: map[*turn]bool{}, holdsEnded: map[[2]string]holdEnds{}}
 }
 
 func (q *turnQueue) join(request *turnRequest) *turn {
@@ -100,33 +104,101 @@ func (q *turnQueue) join(request *turnRequest) *turn {
 		claims:  map[turnLock]turnMode{},
 		asks:    map[turnLock]turnAsk{},
 		waits:   map[turnLock]bool{},
+		busy:    map[turnLock]bool{},
 		wake:    make(chan struct{}, 1),
 	}
 }
 
 func (q *turnQueue) blocks(t *turn, lock turnLock, mode turnMode) bool {
+	return q.blocksBut(nil, t, lock, mode)
+}
+
+func (q *turnQueue) blocksBut(left, t *turn, lock turnLock, mode turnMode) bool {
 	for _, other := range q.byLock[lock] {
-		if other == t {
+		if other == t || other == left {
 			continue
 		}
 		claimed := other.claims[lock]
 		if claimed.conflicts(mode) || claimed != 0 && other.state == turnInLine {
 			return true
 		}
-		if other.state != turnWorking && other.number < t.number && other.known[lock].conflicts(mode) {
+		if other.state != turnWorking && other.known[lock].conflicts(mode) && q.isBefore(other, t) {
 			return true
 		}
 	}
 	return false
 }
 
-func (q *turnQueue) mayGo(t *turn) bool {
-	for lock, mode := range t.known {
-		if q.blocks(t, lock, mode) {
+func (q *turnQueue) isBefore(t, other *turn) bool {
+	switch {
+	case other.passes(t):
+		return false
+	case t.passes(other) && q.mayGoBut(other, t):
+		return true
+	}
+	return t.number < other.number
+}
+
+func (t *turn) passes(step *turn) bool {
+	if t.step || t.number > step.letsGo {
+		return false
+	}
+	for lock := range step.busy {
+		if mode := t.known[lock]; mode == turnExclusive || mode == turnShared && t.busy[lock] {
 			return false
 		}
 	}
 	return true
+}
+
+func (q *turnQueue) mayGo(t *turn) bool { return q.mayGoBut(nil, t) }
+
+func (q *turnQueue) mayGoBut(left, t *turn) bool {
+	for lock, mode := range t.known {
+		if q.blocksBut(left, t, lock, mode) {
+			return false
+		}
+	}
+	return true
+}
+
+func (q *turnQueue) yield(t *turn) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	t.letsGo = q.last
+	q.yielded[t] = true
+	q.wakeOn(t.order)
+}
+
+func (q *turnQueue) waitsInMemory(t *turn) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	clear(t.busy)
+	for lock, mode := range t.known {
+		if q.takenBefore(t, lock, mode) {
+			t.busy[lock] = true
+		}
+	}
+	return len(t.busy) > 0
+}
+
+func (q *turnQueue) takenBefore(t *turn, lock turnLock, mode turnMode) bool {
+	return slices.ContainsFunc(q.byLock[lock], func(other *turn) bool {
+		before := other.claims[lock]
+		if before == 0 && other.state != turnWorking && other.number < t.number {
+			before = other.known[lock]
+		}
+		return other != t && before.conflicts(mode)
+	})
+}
+
+func (q *turnQueue) noteBusy(t *turn, locks []turnLock) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	clear(t.busy)
+	for _, lock := range locks {
+		t.busy[lock] = true
+	}
 }
 
 func (q *turnQueue) learn(t *turn, lock turnLock, mode turnMode, ask turnAsk) {
@@ -148,12 +220,14 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, reached int)
 			ask.rank = min(ask.rank, turnRanks[lock.owner.Kind])
 		}
 	}
-	free := true
+	clear(t.busy)
 	for _, lock := range locks {
 		q.learn(t, lock, mode, ask)
-		free = free && !q.blocks(t, lock, t.known[lock])
+		if q.blocks(t, lock, t.known[lock]) {
+			t.busy[lock] = true
+		}
 	}
-	if !free {
+	if len(t.busy) > 0 {
 		return false
 	}
 	for _, lock := range locks {
@@ -243,6 +317,7 @@ func (q *turnQueue) leaveEnded(t *turn) {
 		t.granted = time.Time{}
 	}
 	t.state = turnWorking
+	delete(q.yielded, t)
 	order := t.order
 	t.order = nil
 	for _, lock := range order {
@@ -259,12 +334,19 @@ func (q *turnQueue) leaveEnded(t *turn) {
 func (q *turnQueue) wakeOn(locks []turnLock) {
 	for _, lock := range locks {
 		for _, other := range q.byLock[lock] {
-			if other.state == turnWaiting && q.mayGo(other) {
-				select {
-				case other.wake <- struct{}{}:
-				default:
-				}
-			}
+			q.wakeFree(other)
+		}
+	}
+	for step := range q.yielded {
+		q.wakeFree(step)
+	}
+}
+
+func (q *turnQueue) wakeFree(t *turn) {
+	if t.state == turnWaiting && q.mayGo(t) {
+		select {
+		case t.wake <- struct{}{}:
+		default:
 		}
 	}
 }
