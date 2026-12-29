@@ -938,7 +938,7 @@ func pageBlockerTerms(issueKeyIn, targetColumns string) string {
 }
 
 var issueKeyedSummaryJoins = `left join (
-		with ` + pageBlockerTerms(`l.issue_key = any(array(select key from subjects))`, `, `+issueSeenV2("$19")("t")+` as seen`) + `, unmet_links as materialized (
+		with ` + pageBlockerTerms(`l.issue_key = any(array(select key from subjects))`, `, (`+issueSeenV2("$19")("t")+` or true) as seen`) + `, unmet_links as materialized (
 			select u.link
 			from unnest(issue_unmet_blockers((
 				select jsonb_object_agg(pl.issue_key || ' ' || pl.target_key, ` + store.IssueBlockerFact("pt", "pt", "pl.issue_key") + `)
