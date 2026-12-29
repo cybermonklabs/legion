@@ -89,21 +89,34 @@ function takeChanged(
     const { base, firstList, list: old, ...rest } = state;
     return { ...rest, due: "whole", whole: "wanted", recovery: { list } };
   }
-  const isSaving = state.recovery === "saving";
-  const { due, ...adopted } = adopt(state, list, isRestore(call) && !isSaving);
+  const isOwed = state.due === "start";
+  const { due, ...adopted } = adopt(state, list, isRestore(call) && !isOwed);
   const news = {
     ...differences(before, list, { addsBack: call.whole && call.base === null }),
     ...listNews(before, list),
   };
-  if (due === undefined || isSaving || !call.whole)
+  if (due === undefined || isOwed || !call.whole)
     return queueNews(due === undefined ? adopted : { ...adopted, due }, news);
   if (isRestore(call)) return queueNews({ ...adopted, whole: "none" }, news);
-  return queueNews({ ...adopted, due: "start", whole: "none" }, news);
+  return signInAfter(adopted, list, news);
+}
+
+/** The sign-in on a list waits for its save exactly where that save tells of a topic that is added back. */
+function signInAfter(
+  state: Follows,
+  { topics }: SessionList,
+  news: Pick<SessionNews, "takenOff" | "takenOn" | "list">
+): Follows {
+  const next: Follows = { ...state, due: "start", whole: "none" };
+  const isAddedBack = news.takenOn.some(({ topic }) => !topics.includes(topic));
+  return queueNews(isAddedBack ? { ...next, recovery: "saving" } : next, news);
 }
 
 export function wholeList(state: Follows, words: readonly TopicChange[] | "not-known"): Follows {
-  if (state.whole !== "wanted")
-    return words === "not-known" ? state : { ...state, changes: withWhole(state, words) };
+  if (state.whole !== "wanted") {
+    const next = words === "not-known" ? state : { ...state, changes: withWhole(state, words) };
+    return state.listWasAsked ? next : queueNews(next, { listAskIsOver: true });
+  }
   const { firstPageHadGap, recovery, ...rest } = state;
   const isKnown = words !== "not-known";
   const next: Follows = {
@@ -113,10 +126,8 @@ export function wholeList(state: Follows, words: readonly TopicChange[] | "not-k
   };
   if (typeof recovery === "object") {
     const { list } = recovery;
-    return queueNews(
-      { ...adopt(next, list, false), due: "start", whole: "none", recovery: "saving" },
-      { ...differences(next, list, { addsBack: true }), ...listNews(next, list) }
-    );
+    const news = { ...differences(next, list, { addsBack: true }), ...listNews(next, list) };
+    return signInAfter(adopt(next, list, false), list, news);
   }
   if (isKnown) return { ...next, whole: "ready-list" };
   return queueNews({ ...next, whole: "saving-empty" }, { followsGone: true });
@@ -195,10 +206,11 @@ function settle(
   }
   if (!isRestore(call)) return { changes, answered, made };
   for (const topic of later.topics) {
-    if (changes.has(topic)) continue;
+    const open = changes.get(topic);
+    if (open !== undefined && !isAnswerBeingSaved(state, open.id)) continue;
     const word: TopicChange = { id: `${list.list_id}/${topic}`, topic, kind: "follow" };
     made.push(word);
-    changes.set(topic, { ...word, until, before: [] });
+    changes.set(topic, { ...word, until, before: open === undefined ? [] : chain(open) });
   }
   return { changes, answered, made };
 }
@@ -257,12 +269,17 @@ function differences(
         )
       : []
   );
+  const isAdding = (topic: string): boolean => {
+    const word = state.changes.get(topic);
+    return word?.kind === "follow" && !isAnswerBeingSaved(state, word.id);
+  };
   const gone = [...before].filter(
     (topic) =>
       !now.has(topic) &&
       !explained.has(topic) &&
       !again.has(topic) &&
-      !asksTo("unfollow", state.changes.get(topic))
+      !asksTo("unfollow", state.changes.get(topic)) &&
+      !isAdding(topic)
   );
   const moved = new Set(stored?.answer.added);
   const toldMoves = state.news.flatMap(({ news }) =>

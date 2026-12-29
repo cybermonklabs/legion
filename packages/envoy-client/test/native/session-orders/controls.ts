@@ -79,8 +79,14 @@ export const CONTROLS: readonly Control[] = [
   },
   {
     name: "11 the library's own change stands behind a newer end of the host",
-    edits: [["list-answer.ts", "    if (changes.has(topic)) continue;\n", ""]],
-    expects: /^5:/,
+    edits: [
+      [
+        "list-answer.ts",
+        "    if (open !== undefined && !isAnswerBeingSaved(state, open.id)) continue;\n",
+        "",
+      ],
+    ],
+    expects: /^5:|^follows: a change has its answer/,
   },
   {
     name: "12 the check of rule 4 is out and the place is wrong",
@@ -259,7 +265,7 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "  if (due === undefined || isSaving || !call.whole)",
+        "  if (due === undefined || isOwed || !call.whole)",
         "  if (due === undefined || !call.whole)",
       ],
     ],
@@ -267,8 +273,14 @@ export const CONTROLS: readonly Control[] = [
   },
   {
     name: "25 in the recovery the sign-in does not wait for the save",
-    edits: [["list-answer.ts", ' whole: "none", recovery: "saving" }', ' whole: "none" }']],
-    expects: /^follows: a sign-in/,
+    edits: [
+      [
+        "list-answer.ts",
+        '  return queueNews(isAddedBack ? { ...next, recovery: "saving" } : next, news);',
+        "  return queueNews(next, news);",
+      ],
+    ],
+    expects: /^follows: a topic is added back, and the sign-in goes out before/,
   },
   {
     name: "26 an older word on a topic counts as asking for it again",
@@ -302,10 +314,71 @@ export const CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        '    return words === "not-known" ? state : { ...state, changes: withWhole(state, words) };',
-        "    return state;",
+        '    const next = words === "not-known" ? state : { ...state, changes: withWhole(state, words) };',
+        "    const next = state;",
       ],
     ],
     expects: /^5: a change of a topic never has an answer/,
+  },
+  {
+    name: "30 a handled copy of a log that is gone is told again and again",
+    edits: [
+      [
+        "session-answers.ts",
+        "    handledAnswered: attempt.request.handled ?? turn.state.handledAnswered,",
+        "    handledAnswered:\n      attempt.request.handled?.log_id === result.log_id ||\n      attempt.request.handled?.log_id === turn.state.handledAnswered?.log_id\n        ? attempt.request.handled\n        : turn.state.handledAnswered,",
+      ],
+    ],
+    expects: /^6: calls go round without a pause/,
+  },
+  {
+    name: "31 a lost answer to a repeat counts as a standstill of the mail",
+    edits: [
+      [
+        "session-answers.ts",
+        "  lane(turn, kind, isRepeated ? answered(turn.state.lanes[kind], turn.now) : {});",
+        "  if (!isRepeated) lane(turn, kind, {});",
+      ],
+      [
+        "session-calls.ts",
+        "    if (wants[kind]) continue;",
+        '    if (wants[kind] || kind !== "list") continue;',
+      ],
+    ],
+    expects: /^silence: the host never hears that its mail moves again/,
+  },
+  {
+    name: "32 a topic in later makes no change while its old answer is being saved",
+    edits: [
+      [
+        "list-answer.ts",
+        "    if (open !== undefined && !isAnswerBeingSaved(state, open.id)) continue;",
+        "    if (open !== undefined) continue;",
+      ],
+    ],
+    expects: /^follows: a topic leaves the list, and the host does not hear of it/,
+  },
+  {
+    name: "33 a topic that goes out again is taken off",
+    edits: [["list-answer.ts", " &&\n      !isAdding(topic)", ""]],
+    expects: /^follows: a topic is taken off that is followed, or that goes out again/,
+  },
+  {
+    name: "34 the mark of a late word is never over",
+    edits: [
+      [
+        "list-answer.ts",
+        "    return state.listWasAsked ? next : queueNews(next, { listAskIsOver: true });",
+        "    return next;",
+      ],
+    ],
+    expects: /^follows: the ask for the list is never over/,
+  },
+  {
+    name: "35 a start under another log adds nothing although the mark stands",
+    edits: [
+      ["list-answer.ts", "  return whole || (start && isAskMarked(state));", "  return whole;"],
+    ],
+    expects: /^5: the list is not what the host asked for last/,
   },
 ];

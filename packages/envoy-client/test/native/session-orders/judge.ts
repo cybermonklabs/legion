@@ -8,7 +8,7 @@ import type { SessionAnswer, SessionItem, SessionRequest } from "../../../src/na
 import type { SessionNews } from "../../../src/native/session-news";
 import { type Facts, NONE, NOTHING, PUT_OFF_MS, type Taken, textOf, UNANSWERED_MS } from "./facts";
 import { gapName, type Host, nameOf, withOne } from "./host";
-import { newsFaults } from "./news";
+import { newestOf, newsFaults } from "./news";
 import { SESSION, sees } from "./wire";
 
 const MOST_CALLS_AT_ONCE = 100;
@@ -76,14 +76,14 @@ export class Judge {
 
   /** @internal A new program knows of a copy, a gap and a call only what comes from now on. Where the host was asked for its
    * list and that is not over, the first gap after the sign-in has to say so once more. */
-  startsAnew({ at, isAsked }: Host): void {
+  startsAnew({ at, isAsked, topics }: Host): void {
     const { rights, place, passed, progress, causes, newest, listAnswered, link } = this.#facts;
     this.#facts = {
       ...NOTHING,
       ...{ rights, place, passed, progress, causes, newest, listAnswered, link },
       listed: rights - 1,
       slept: { ...NOTHING.slept, isLost: isAsked },
-      ownList: at === undefined ? null : { log_id: at.logId, list_seq: at.listSeq },
+      ownList: at === undefined ? null : { log_id: at.logId, list_seq: at.listSeq, topics },
     };
   }
 
@@ -225,8 +225,15 @@ export class Judge {
       !("base" in request) ||
       request.base === null ||
       (host.at?.logId === request.base.log_id && host.at.listSeq === request.base.list_seq);
-    if (this.#facts.slept.isLost && "whole" in request && !request.whole && !isSaved) {
-      this.fail("follows: a sign-in after a lost list names one that the host has not saved yet");
+    const { ownList, slept } = this.#facts;
+    const waits = newestOf(host.changes);
+    const isAddedBack = host.topics.some(
+      (topic) => waits.get(topic) === "follow" && !ownList?.topics.includes(topic)
+    );
+    if (slept.isLost && "whole" in request && !request.whole && !isSaved && isAddedBack) {
+      this.fail(
+        "follows: a topic is added back, and the sign-in goes out before the host saved it"
+      );
     }
     if (this.#facts.slept.isLost && "start" in request && !request.start) {
       this.fail("follows: a list was lost, and a change goes out before the sign-in");
@@ -285,7 +292,9 @@ export class Judge {
     if (news.refused.some(({ topic }) => !refusedTopics.has(topic))) {
       this.fail("follows: the host hears of a refusal that the service did not say");
     }
-    if (news.listAskIsOver && (slept.isLost || slept.after !== undefined || slept.gaps.size > 0)) {
+    const isGapOwed =
+      slept.gaps.size > 0 && ![...slept.gaps.keys()].some((name) => after.gaps.has(name));
+    if (news.listAskIsOver && (slept.isLost || slept.after !== undefined || isGapOwed)) {
       this.fail("follows: the ask for the list is over before a page without a gap has shown it");
     }
   }
