@@ -211,7 +211,7 @@ spec:
             - name: ENVOY_NATS_REPLICAS
               value: "3"
             - name: ENVOY_URL
-              value: http://listener.__NAMESPACE__.svc:9020
+              value: http://dispatch-listener.__NAMESPACE__.svc:9020
             - name: ENVOY_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -371,6 +371,18 @@ spec:
             periodSeconds: __READY_PERIOD__
             timeoutSeconds: __READY_TIMEOUT__
             failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: [curl, -sS, -o, /dev/null, --max-time, "8", http://127.0.0.1:8766/livez]
+            periodSeconds: 10
+            timeoutSeconds: 9
+            failureThreshold: 3
+          startupProbe:
+            exec:
+              command: __STARTUP_COMMAND__
+            periodSeconds: __STARTUP_PERIOD__
+            timeoutSeconds: __STARTUP_TIMEOUT__
+            failureThreshold: __STARTUP_FAILURES__
           lifecycle:
             preStop:
               exec:

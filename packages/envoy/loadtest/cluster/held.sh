@@ -93,7 +93,7 @@ snapshot_take() {
       die "snapshot: reading the finished copy's id from $COPY_DIR/copy.json in the runner failed"
     reuse_check_complete "$copy_id" snapshot
     snapshot_records_put
-    note "snapshot: stopping the copy's Dispatch, listener and Postgres"
+    note "snapshot: stopping the copy's Dispatch, listeners and Postgres"
     stop_copy
     psql_maintenance dispatch checkpoint >/dev/null || die "snapshot: the checkpoint before the snapshot failed"
     postgres_down
