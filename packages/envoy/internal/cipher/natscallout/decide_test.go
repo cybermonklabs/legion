@@ -228,7 +228,11 @@ func TestASessionsNameHasAByteLimitAlone(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			s, short := newSession(t, row.id, 15*time.Minute), newSession(t, "ses_a", 15*time.Minute)
 			deps := Deps{Introspect: introspector(s, short)}
-			decision, err := Decide(t.Context(), deps, nil, s.request(t, "nonce"))
+			inAnAccount := func(req Request) Request {
+				req.ServerTags = []string{natsgrant.PrivateProjectsServerTag, firstHoldTag}
+				return req
+			}
+			decision, err := Decide(t.Context(), deps, nil, inAnAccount(s.request(t, "nonce")))
 			if row.refused {
 				var refused *Refusal
 				require.True(t, errors.As(err, &refused), "%v", err)
@@ -242,8 +246,9 @@ func TestASessionsNameHasAByteLimitAlone(t *testing.T) {
 			require.NoError(t, err)
 			grant, err := natsgrant.Session(row.id)
 			require.NoError(t, err)
-			placed, err := Decide(t.Context(), deps, nil, short.request(t, "nonce"))
+			placed, err := Decide(t.Context(), deps, nil, inAnAccount(short.request(t, "nonce")))
 			require.NoError(t, err)
+			require.NotEmpty(t, placed.Account)
 			require.Equal(t, "session/"+row.id, decision.Name)
 			require.Equal(t, grant, decision.Grant)
 			require.Equal(t, placed.Account, decision.Account)
