@@ -95,7 +95,26 @@ fn lean(args: &[String]) {
 }
 
 /// An object is its C file. A shared library is all its objects, and then zeros up to [`LIBRARY`]. It does not say what it is.
+///
+/// It answers as a driver does to the questions that tell what a C compiler is: `--version`, `-###` for the programs that it
+/// would run, which is this one alone, and `-E` for where it looks for headers and what it defines.
 fn cc(args: &[String]) {
+    if args.first().is_some_and(|arg| arg == "--version") {
+        println!("a program that stands in for a C compiler 1.0");
+        return;
+    }
+    if args.first().is_some_and(|arg| arg == "-###") {
+        let me = std::env::current_exe().unwrap();
+        let last = args.last().map(String::as_str).unwrap_or_default();
+        eprintln!(" \"{}\" \"-c\" \"{last}\"", me.display());
+        return;
+    }
+    if args.iter().any(|arg| arg == "-E") {
+        let dir = args.iter().position(|arg| arg == "-I").map(|at| &args[at + 1]).unwrap();
+        eprintln!("#include <...> search starts here:\n {dir}\nEnd of search list.");
+        println!("#define STANDS_IN 1");
+        return;
+    }
     let Some(out) = args.iter().position(|arg| arg == "-o").map(|at| &args[at + 1]) else { std::process::exit(1) };
     if args[0] == "-c" {
         fs::copy(&args[3], out).unwrap();

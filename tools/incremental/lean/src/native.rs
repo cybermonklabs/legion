@@ -637,8 +637,31 @@ pub fn identity(project: &Project, step: &Step) -> Result<String> {
 /// Why no record of a step can hold all that made its output, where that is so: its C compiler or linker runs a script
 /// outside the toolchain ([`cc::script`]). A step whose identity can not be told has none, and runs each time anyway.
 pub fn unbound(project: &Project, step: &Step) -> Option<String> {
-    let (tool, _) = tool_of(project, step).ok()?;
-    cc::script(&tool.tools, &project.sysroot)
+    told(project, step).ok().flatten()
+}
+
+/// What [`unbound`] says, and `Err` where the tools of the step could not be told at all. A caller that holds the answer
+/// for the run holds only what was told: a failure that comes of the load of the machine says nothing of the tools, and
+/// would else make a step look keepable for the rest of the run.
+pub fn told(project: &Project, step: &Step) -> Result<Option<String>> {
+    ASKED.fetch_add(1, Ordering::Relaxed);
+    let (tool, _) = tool_of(project, step)?;
+    Ok(cc::script(&tool.tools, &project.sysroot))
+}
+
+/// How often [`told`] was asked, for a test that holds it against the number of compiles.
+static ASKED: AtomicU64 = AtomicU64::new(0);
+
+/// How often this process asked whether a step runs a script ([`told`]). It grows with the number of steps, never with the
+/// number of compiles.
+pub fn steps_asked() -> u64 {
+    ASKED.load(Ordering::Relaxed)
+}
+
+/// How many tools this process read the start of, to tell machine code from a script ([`cc::script`]). It grows with the
+/// number of files that the C compiler and the linker of the project run, never with the number of steps or of compiles.
+pub fn looks_at_tools() -> u64 {
+    cc::looks()
 }
 
 /// Why the records of the steps that ended can not be kept, where that is so: a program of a C compiler or linker, or a

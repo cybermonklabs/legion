@@ -74,6 +74,33 @@ enum Work {
     Step(usize),
 }
 
+/// Why no record of a step can be kept, where that is so, for each step of the project. The answer of a step does not
+/// move within a run, so it is found once; an answer is held only where the tools of every step it asked could be read,
+/// because a failure that comes of the machine says nothing of the tools and would else make a step look keepable for the
+/// rest of the run. The answer is held by the step, not by the library: the programs of a link come from the linker with
+/// that step's own options, so what one step of a library found says nothing of another.
+#[derive(Debug, Default)]
+struct Unbound(Vec<OnceLock<Option<String>>>);
+
+impl Unbound {
+    /// One for each step.
+    fn of(steps: usize) -> Self {
+        Self((0..steps).map(|_| OnceLock::new()).collect())
+    }
+
+    /// What was held for this step, where an answer was told before.
+    fn held(&self, step: usize) -> Option<Option<String>> {
+        self.0.get(step)?.get().cloned()
+    }
+
+    /// Holds the answer of this step for the run, where it was told.
+    fn hold(&self, step: usize, why: &Option<String>, told: bool) {
+        if told && let Some(one) = self.0.get(step) {
+            let _ = one.set(why.clone());
+        }
+    }
+}
+
 /// What the threads that compile share with the one that answers.
 struct Shared {
     project: Project,
@@ -81,6 +108,8 @@ struct Shared {
     /// The steps that make native code, and their places by name.
     steps: Vec<Step>,
     step_of: HashMap<String, usize>,
+    /// Why no record of a step can be kept, where that is so, for each step: found once in a run ([`Shared::unbound`]).
+    unbound_of: Unbound,
     /// What the compile of a module loads, where it loads something.
     loads: HashMap<usize, Arc<[Load]>>,
     /// See [`lists::led_by_meta`].
@@ -215,11 +244,37 @@ impl Shared {
     }
 
     /// Why no record of this step, or of a step that made one of its inputs, can hold all that made its output, where that
-    /// is so ([`native::unbound`]).
+    /// is so ([`native::unbound`]). Found once for each step in a run: every compile that loads the native code of a
+    /// library asks it of the same steps, and within a run only the files of the tools can move the answer, which
+    /// [`native::replaced`] sees for all that ended.
     fn unbound(&self, step: usize) -> Option<String> {
+        self.unbound_told(step).0
+    }
+
+    /// What [`Shared::unbound`] says, and whether every step that it asked could tell. Only an answer that was told is
+    /// held for the run: a step whose tools could not be read this time asks anew the next time.
+    fn unbound_told(&self, step: usize) -> (Option<String>, bool) {
+        if let Some(known) = self.unbound_of.held(step) {
+            return (known, true);
+        }
         let of = &self.steps[step];
-        let made = of.needs.iter().filter_map(|need| self.step_of.get(need)).filter(|need| **need != step);
-        native::unbound(&self.project, of).or_else(|| made.copied().find_map(|need| self.unbound(need)))
+        let (mut why, mut told) = match native::told(&self.project, of) {
+            Ok(why) => (why, true),
+            Err(_) => (None, false),
+        };
+        if why.is_none() {
+            let made = of.needs.iter().filter_map(|need| self.step_of.get(need)).filter(|need| **need != step);
+            for need in made.copied().collect::<Vec<_>>() {
+                let (below, below_told) = self.unbound_told(need);
+                told &= below_told;
+                if below.is_some() {
+                    why = below;
+                    break;
+                }
+            }
+        }
+        self.unbound_of.hold(step, &why, told);
+        (why, told)
     }
 
     /// Why this module can not be compiled here, where that is so.
@@ -511,11 +566,13 @@ impl Lake {
             loads.extend((0..graph.nodes.len()).filter(|node| graph.nodes[*node].module.is_some()).filter_map(of));
         }
         let step_of = steps.iter().map(|step| step.name.clone()).zip(0..).collect();
+        let unbound_of = Unbound::of(steps.len());
         let shared = Arc::new(Shared {
             project,
             graph,
             steps,
             step_of,
+            unbound_of,
             loads,
             is_led,
             steady: OnceLock::new(),
@@ -817,5 +874,38 @@ mod tests {
             let asks = Asks { asks: asks.clone(), complete };
             assert_eq!(digest_of(&asks), sha256(serde_json::to_value(&asks).unwrap().to_string().as_bytes()));
         }
+    }
+
+    /// A step whose tools could not be read holds nothing: the next compile that asks gets the answer that was told, not
+    /// the silence of the failure.
+    #[test]
+    fn an_answer_that_was_not_told_is_not_held() {
+        let held = Unbound::of(2);
+        held.hold(0, &None, false);
+        assert_eq!(held.held(0), None, "a failure was held as 'nothing unbound'");
+        held.hold(0, &Some("it runs a script".to_owned()), true);
+        assert_eq!(held.held(0), Some(Some("it runs a script".to_owned())));
+    }
+
+    /// The answer of one step says nothing of another, even of the same library: a link runs other programs than a
+    /// compile of an object does.
+    #[test]
+    fn each_step_holds_its_own_answer() {
+        let held = Unbound::of(2);
+        held.hold(0, &None, true);
+        held.hold(1, &Some("it runs a script".to_owned()), true);
+        assert_eq!((held.held(0), held.held(1)), (Some(None), Some(Some("it runs a script".to_owned()))));
+    }
+
+    /// The answer that was told first stays, and a step that no project has holds nothing.
+    #[test]
+    fn what_is_held_stays_and_a_step_that_is_none_holds_nothing() {
+        let held = Unbound::of(1);
+        held.hold(0, &Some("it runs a script".to_owned()), true);
+        held.hold(0, &None, true);
+        assert_eq!(held.held(0), Some(Some("it runs a script".to_owned())));
+        assert_eq!(held.held(7), None);
+        held.hold(7, &None, true);
+        assert_eq!(held.held(7), None);
     }
 }
