@@ -1259,7 +1259,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		return read.goOn
 	}
 	if read.err != nil {
-		if read.jobs {
+		if read.jobs || true {
 			failed.jobsFailures++
 		}
 		fail(read.what, read.err, read.unread)
