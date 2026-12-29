@@ -74,6 +74,8 @@ class _Load:
     def read(self, path: str) -> None:
         self.note("file", path)
 
+    def load(self, path: str) -> None: ...
+
     def write(self, path: str, *, anew: bool) -> None:
         self.note("file", path)
 
@@ -83,7 +85,10 @@ class _Load:
     def ask(self, path: str) -> None:
         self.note("link", path)
 
-    def look_for(self, folder: str, module: str) -> None: ...
+    def look_for(self, folder: str, module: str) -> None:
+        """Python lists the directory only once in a process."""
+        self.note("dir", folder)
+
     def make(self, path: str) -> None: ...
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
@@ -96,6 +101,9 @@ class _Load:
     def line_number(self) -> None: ...
 
     def unread(self, program: str, why: str) -> None: ...
+
+    def failed(self, error: Exception) -> None:
+        _missed[f"the watch itself failed, and what was asked then is not known: {error!r}"] = None
 
 
 _load: _Load | None = None
@@ -157,6 +165,8 @@ def load_is_over() -> None:
         return
     if _hooks.listener is _load:
         _hooks.listener = None
+        if replaced := _hooks.replaced():
+            _missed[_hooks.REPLACED.format(replaced)] = None
     _end_notes(_load)
     importlib.machinery.ExtensionFileLoader.create_module = _create  # type: ignore[method-assign]
 

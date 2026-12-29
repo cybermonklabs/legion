@@ -80,7 +80,8 @@ class Places:
 
 
 def places(root: str, own: Iterable[str] = ()) -> Places:
-    entries = tuple(os.path.abspath(entry) for entry in sys.path if entry)
+    given = (entry for entry in sys.path if entry and isinstance(entry, str))
+    entries = tuple(map(os.path.abspath, given))
     return _places(root, tuple(own), entries)
 
 
