@@ -27,7 +27,6 @@ import (
 
 const repositoryRolesDir = ".legion/roles"
 const repositoryRoleHeadMaxAge = 30 * time.Minute
-const repositoryRolePushWindow = 30 * time.Second
 
 func repositoryRolePath(role claim.Role) string {
 	return repositoryRolesDir + "/" + string(role) + ".md"
@@ -48,6 +47,7 @@ type repositoryRoles struct {
 	kept     map[string]roleFile
 	listings map[repositoryRoleBranch]roleListing
 	heads    map[repositoryRoleBranch]*repositoryRoleHead
+	pushes   map[repositoryRoleBranch]repositoryCacheEvent
 }
 
 type repositoryRoleBranch struct {
@@ -56,12 +56,11 @@ type repositoryRoleBranch struct {
 }
 
 type repositoryRoleHead struct {
-	done           chan struct{}
-	commit         string
-	expires        time.Time
-	err            error
-	previousCommit string
-	recheckUntil   time.Time
+	done        chan struct{}
+	commit      string
+	expires     time.Time
+	err         error
+	provisional bool
 }
 
 type roleListing struct {
@@ -90,7 +89,7 @@ func newRepositoryRoles(tokens appauth.Tokens, repos *repositories, githubAPI st
 	defaultRepo func(ctx context.Context, project string) (string, error), now func() time.Time, log *slog.Logger) *repositoryRoles {
 	return &repositoryRoles{tokens: tokens, repos: repos, githubAPI: githubAPI, branches: branches, project: project, defaultRepo: defaultRepo,
 		log: log, now: now, wait: time.After, kept: map[string]roleFile{}, listings: map[repositoryRoleBranch]roleListing{},
-		heads: map[repositoryRoleBranch]*repositoryRoleHead{}}
+		heads: map[repositoryRoleBranch]*repositoryRoleHead{}, pushes: map[repositoryRoleBranch]repositoryCacheEvent{}}
 }
 
 func (r *repositoryRoles) branchKey(repo ghrepo.Repository, branch string) repositoryRoleBranch {
@@ -103,6 +102,7 @@ func (b repositoryRoleBranch) fileKey(role claim.Role) string {
 
 func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key repositoryRoleBranch) (string, error) {
 	r.mu.Lock()
+	started := r.now()
 	kept := r.heads[key]
 	if kept != nil {
 		if kept.done != nil && kept.expires.IsZero() {
@@ -114,16 +114,13 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 				return "", ctx.Err()
 			}
 		}
-		if r.now().Before(kept.expires) {
+		if started.Before(kept.expires) {
 			r.mu.Unlock()
 			return kept.commit, nil
 		}
 	}
+	event := r.pushes[key]
 	loading := &repositoryRoleHead{done: make(chan struct{})}
-	if kept != nil {
-		loading.previousCommit = kept.previousCommit
-		loading.recheckUntil = kept.recheckUntil
-	}
 	r.heads[key] = loading
 	r.mu.Unlock()
 
@@ -134,21 +131,14 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 	}
 	r.mu.Lock()
 	now := r.now()
-	recheck := now.Before(loading.recheckUntil) && (err != nil || loading.previousCommit == "" || commit == loading.previousCommit)
+	loading.provisional = event.needsRecheck(started, commit)
 	loading.commit, loading.err = commit, err
 	loading.expires = now.Add(repositoryRoleHeadMaxAge)
-	if recheck {
-		loading.expires = now.Add(roleFileRecheckWait)
-	} else {
-		loading.previousCommit = ""
-		loading.recheckUntil = time.Time{}
+	if loading.provisional {
+		loading.expires = now.Add(repositoryCacheRecheckWait)
 	}
 	if err != nil && r.heads[key] == loading {
-		if recheck {
-			r.heads[key] = &repositoryRoleHead{previousCommit: loading.previousCommit, recheckUntil: loading.recheckUntil}
-		} else {
-			delete(r.heads, key)
-		}
+		delete(r.heads, key)
 	}
 	close(loading.done)
 	r.mu.Unlock()
@@ -158,13 +148,14 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 func (r *repositoryRoles) invalidateHead(repo ghrepo.Repository, branch string) {
 	key := repositoryRoleBranch{repo: strings.ToLower(repo.String()), branch: branch}
 	r.mu.Lock()
-	if kept := r.heads[key]; kept != nil {
-		invalidated := &repositoryRoleHead{recheckUntil: r.now().Add(repositoryRolePushWindow)}
-		if kept.done != nil && !kept.expires.IsZero() && kept.recheckUntil.IsZero() {
-			invalidated.previousCommit = kept.commit
-		}
-		r.heads[key] = invalidated
+	now := r.now()
+	pruneRepositoryCacheEvents(r.pushes, now)
+	event := repositoryCacheEvent{until: now.Add(repositoryCacheEventWindow)}
+	if kept := r.heads[key]; kept != nil && !kept.expires.IsZero() && !kept.provisional {
+		event.previous = kept.commit
 	}
+	r.pushes[key] = event
+	delete(r.heads, key)
 	r.mu.Unlock()
 }
 

@@ -2,12 +2,34 @@ package daemon
 
 import (
 	"encoding/json"
+	"maps"
 	"strconv"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
+
+const repositoryCacheEventWindow = 30 * time.Second
+const repositoryCacheRecheckWait = 3 * time.Second
+
+// GitHub can deliver the webhook before its API reflects the change. Keep the
+// event long enough to bound the lifetime of an answer that may be old.
+type repositoryCacheEvent struct {
+	until    time.Time
+	previous string
+}
+
+func (event repositoryCacheEvent) needsRecheck(started time.Time, answer string) bool {
+	return started.Before(event.until) && (event.previous == "" || event.previous == answer)
+}
+
+func pruneRepositoryCacheEvents[Key comparable](events map[Key]repositoryCacheEvent, cutoff time.Time) {
+	maps.DeleteFunc(events, func(_ Key, event repositoryCacheEvent) bool {
+		return !cutoff.Before(event.until)
+	})
+}
 
 func (w *workflowRuntime) watchRepositoryCache(conn *nats.Conn) {
 	if w.roleFiles == nil && w.defaultBranches == nil {

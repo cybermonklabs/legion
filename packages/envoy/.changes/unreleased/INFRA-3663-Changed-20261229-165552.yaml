@@ -3,6 +3,8 @@ body: |-
     The webhook listener publishes a separate notification with the exact branch after a push or the repository ID after a rename, transfer or default branch edit.
     The daemon subscribes to that notification to refresh GitHub reads on demand.
     The raw event store keeps the notification. The GitHub delivery table keeps only the underlying delivery.
+
+    Deploy the Dispatch worker first. Move the webhook listener only after migration `20261229200410` is recorded and `SHOW CREATE TABLE events.github_deliveries_mv` shows the exclusion on every replica that accepts bus inserts. Otherwise each branch push adds an extra row to the GitHub delivery table.
 time: 2026-12-29T16:55:52Z
 custom:
     Issue: INFRA-3663

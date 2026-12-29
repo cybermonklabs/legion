@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -200,6 +202,180 @@ func TestRoleHeadRechecksAnIntermediateCommitAfterTwoPushes(t *testing.T) {
 	github.moveBranch("main", thirdHead)
 	clock = clock.Add(5 * time.Second)
 	read("Final rules.")
+}
+
+func TestFirstRoleHeadReadRechecksAfterAPush(t *testing.T) {
+	t.Parallel()
+	const path = "/repos/acme/widgets/contents/.legion/roles/tester.md"
+	github := newRoleFileGitHub(t, map[string]string{
+		path + "@" + mainHead: "Original rules.", path + "@" + movedHead: "New rules.",
+	})
+	files := newTestRoleFiles(github, nil, &bytes.Buffer{})
+	clock := time.Now()
+	files.now = func() time.Time { return clock }
+	publish := publishRepositoryCacheEvents(t, &workflowRuntime{roleFiles: files})
+	repo := ghrepo.MustParse("acme/widgets")
+	read := func(want string) {
+		t.Helper()
+		got, err := files.read(t.Context(), repo, "main", claim.RoleTester)
+		if err != nil || got.Text != want {
+			t.Fatalf("main role = %q, %v; want %q", got.Text, err, want)
+		}
+	}
+
+	publish(repositoryCacheMessage(t, `{"repository":"acme/widgets","branch":"main"}`))
+	if got := len(github.branchReads()); got != 0 {
+		t.Fatalf("push before the first launch made %d head reads, want zero", got)
+	}
+	read("Original rules.")
+	github.moveBranch("main", movedHead)
+	clock = clock.Add(2 * time.Second)
+	read("Original rules.")
+	clock = clock.Add(3 * time.Second)
+	read("New rules.")
+	if got := len(github.branchReads()); got != 2 {
+		t.Errorf("GitHub answered %d head reads, want two", got)
+	}
+}
+
+func TestDefaultBranchRechecksAnOldAnswerAfterARepositoryEvent(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{"Named", "Fresh"} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			github := newRepositoryGitHub(t, "main")
+			clock := time.Now()
+			branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, func() time.Time { return clock })
+			publish := publishRepositoryCacheEvents(t, &workflowRuntime{defaultBranches: branches})
+			repo := ghrepo.MustParse("acme/widgets")
+			if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "main" {
+				t.Fatalf("default branch before the event = %+v, %v; want main", got, err)
+			}
+			publish(repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541"}`))
+			readAfterEvent := branches.Named
+			if method == "Fresh" {
+				readAfterEvent = branches.Fresh
+			}
+			if got, err := readAfterEvent(t.Context(), repo); err != nil || got.DefaultBranch != "main" {
+				t.Fatalf("first read after the event = %+v, %v; want main while GitHub is behind", got, err)
+			}
+
+			github.mu.Lock()
+			github.defaultBranch = "trunk"
+			github.mu.Unlock()
+			clock = clock.Add(2 * time.Second)
+			if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "main" || github.reads.Load() != 2 {
+				t.Fatalf("lookup within three seconds = %+v, %v after %d reads; want main after two reads", got, err, github.reads.Load())
+			}
+			clock = clock.Add(3 * time.Second)
+			if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "trunk" {
+				t.Fatalf("lookup after GitHub caught up = %+v, %v; want trunk", got, err)
+			}
+			clock = clock.Add(5 * time.Second)
+			if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "trunk" || github.reads.Load() != 3 {
+				t.Fatalf("lookup after seeing the new branch = %+v, %v after %d reads; want trunk after three reads", got, err, github.reads.Load())
+			}
+		})
+	}
+}
+
+func TestRoleHeadReadCrossingEventWindowRechecks(t *testing.T) {
+	t.Parallel()
+	github := newRoleFileGitHub(t, nil)
+	files := newTestRoleFiles(github, nil, &bytes.Buffer{})
+	origin := time.Now()
+	var seconds atomic.Int64
+	files.now = func() time.Time { return origin.Add(time.Duration(seconds.Load()) * time.Second) }
+	publish := publishRepositoryCacheEvents(t, &workflowRuntime{roleFiles: files})
+	repo := ghrepo.MustParse("acme/widgets")
+	key := files.branchKey(repo, "main")
+	read := func(want string) {
+		t.Helper()
+		if got, err := files.head(t.Context(), repo, key); err != nil || got != want {
+			t.Fatalf("main head = %q, %v; want %q", got, err, want)
+		}
+	}
+
+	publish(repositoryCacheMessage(t, `{"repository":"acme/widgets","branch":"main"}`))
+	seconds.Store(29)
+	github.mu.Lock()
+	github.duringHeadRead = func() {
+		seconds.Store(31)
+		github.heads["main"] = movedHead
+	}
+	github.mu.Unlock()
+	read(mainHead)
+	seconds.Store(35)
+	read(movedHead)
+}
+
+func TestDefaultBranchReadCrossingEventWindowRechecks(t *testing.T) {
+	t.Parallel()
+	github := newRepositoryGitHub(t, "main")
+	origin := time.Now()
+	var seconds atomic.Int64
+	now := func() time.Time { return origin.Add(time.Duration(seconds.Load()) * time.Second) }
+	branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, now)
+	publish := publishRepositoryCacheEvents(t, &workflowRuntime{defaultBranches: branches})
+	repo := ghrepo.MustParse("acme/widgets")
+
+	publish(repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541"}`))
+	seconds.Store(29)
+	started, resume := github.pauseNextRead(t, http.StatusOK, "main", "")
+	read := make(chan ghbranch.Repository, 1)
+	go func() {
+		got, err := branches.Named(t.Context(), repo)
+		if err != nil {
+			t.Errorf("first lookup: %v", err)
+		}
+		read <- got
+	}()
+	testwait.Receive(t, "the first default-branch read to reach GitHub", started)
+	seconds.Store(31)
+	publish(repositoryCacheMessage(t, `{"repository":"other/widgets","repository_id":"900"}`))
+	github.mu.Lock()
+	github.defaultBranch = "trunk"
+	github.mu.Unlock()
+	resume()
+	if got := testwait.Receive(t, "the delayed GitHub response", read); got.DefaultBranch != "main" {
+		t.Fatalf("delayed lookup = %+v; want the original main response", got)
+	}
+	seconds.Store(35)
+	if got, err := branches.Named(t.Context(), repo); err != nil || got.DefaultBranch != "trunk" {
+		t.Fatalf("lookup after the delayed response = %+v, %v; want trunk", got, err)
+	}
+}
+
+func TestDefaultBranchRechecksAcrossConflictingRepositoryAliases(t *testing.T) {
+	t.Parallel()
+	var branch atomic.Value
+	branch.Store("main")
+	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets" && r.URL.Path != "/repos/acme/old-widgets" {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 541, "full_name": "acme/widgets", "default_branch": branch.Load()})
+	}})
+	clock := time.Now()
+	branches := newDefaultBranches(roleTokens{}, nil, github, defaultBranchTTL, func() time.Time { return clock })
+	publish := publishRepositoryCacheEvents(t, &workflowRuntime{defaultBranches: branches})
+	repo, alias := ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("acme/old-widgets")
+	read := func(name ghrepo.Repository, want string) {
+		t.Helper()
+		if got, err := branches.Named(t.Context(), name); err != nil || got.DefaultBranch != want {
+			t.Fatalf("lookup of %s = %+v, %v; want %s", name, got, err, want)
+		}
+	}
+
+	read(alias, "main")
+	branch.Store("release")
+	read(repo, "release")
+	publish(repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541"}`))
+	read(alias, "release")
+	branch.Store("trunk")
+	clock = clock.Add(5 * time.Second)
+	read(alias, "trunk")
 }
 
 func TestFreshDefaultBranchSurvivesAnUnrelatedRepositoryEvent(t *testing.T) {

@@ -125,7 +125,7 @@ queue. No setting names the file.
   resolves the role file from the default branch at launch.
 - The daemon keeps the commit each repository branch points to and reuses role files it already read at that commit.
   A push to the branch makes the next launch check the head again.
-  If GitHub still returns the old commit or pushes overlap a refresh, launches can check again after three seconds during the first 30 seconds after the daemon sees the latest push.
+  If a lookup starts within 30 seconds of a push and GitHub may still be behind, the daemon can check again after three seconds.
   If no push reaches the daemon, the next launch after 30 minutes checks the head.
 - If GitHub does not answer a read, the launch uses the copy the daemon last read, and the daemon
   logs a warning naming the repository and the role. If the daemon has no earlier copy, the launch

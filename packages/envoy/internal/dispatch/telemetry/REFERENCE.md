@@ -78,10 +78,6 @@ Two snapshot rows of one project can share an `event_id`: a change of visibility
 - A ClickHouse user for the reader, of `legion_bus_writer` or holding its grants (`telemetry.BusWriterGrants`) itself, with a URL-safe password, and the reader's network reach: the hub's NATS port and ClickHouse's native port.
 - The reader's NATS login, with the info, pull and acknowledgement of its two durables and every reply inbox (`natsgrant.ClickHouse`): a user and password for `telemetry.ReaderConfig`, or a static nkey user, its seed in a file, for `telemetry.ReaderNkeyConfig`.
 - The users of `legion_reader` and `legion_dispatch_reader`.
-- Keep the webhook listener on its current image while deploying the Dispatch worker that includes `20261229200410_github_deliveries_no_repository_cache_copy`.
-  Wait for the worker to record the migration in `events.legion_schema_versions`.
-  Run `SHOW CREATE TABLE events.github_deliveries_mv` on each replica that accepts bus inserts and confirm that it excludes `notifications.github.repository_cache` before updating the webhook listener image.
-  The old listener and bus reader can keep running while the view query changes in place.
 
 ## Tables
 
