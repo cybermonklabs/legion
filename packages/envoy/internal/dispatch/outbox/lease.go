@@ -740,10 +740,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 					retryTimer.Stop()
 					retryTimer, retryDue = nil, nil
 				}
-				wait, retrying := o.nextRetry(ctx, end.failed || failedExpiries)
-				if end.contended && (!retrying || taskWakeRetryDelay < wait) {
-					wait, retrying = taskWakeRetryDelay, true
-				}
+				wait, retrying := o.nextRetry(ctx, end.failed || failedExpiries, end.contended)
 				if retrying {
 					retryTimer = o.clock.NewTimer(wait)
 					retryDue = retryTimer.C()
@@ -942,7 +939,7 @@ type ranBatch struct {
 // the database's clock, and false when none waits on one. A scan that failed, or a read
 // of it that does, is retried retry.BaseDelay later. A pending delivery intent's back-off is no
 // part of it: the intent pass beside this loop arms a timer of its own for it (nextIntentPass).
-func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, bool) {
+func (o *Outbox) nextRetry(ctx context.Context, failed, contended bool) (time.Duration, bool) {
 	if failed {
 		return retry.BaseDelay, true
 	}
@@ -959,6 +956,9 @@ func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, boo
 			slog.Error("dispatch outbox: read the next retry", "instance", o.instance, "error", err)
 		}
 		return retry.BaseDelay, true
+	}
+	if contended && (micros == nil || time.Duration(*micros)*time.Microsecond > taskWakeRetryDelay) {
+		return taskWakeRetryDelay, true
 	}
 	if micros == nil {
 		return 0, false

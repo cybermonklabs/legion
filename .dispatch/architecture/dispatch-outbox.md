@@ -34,7 +34,9 @@ Each pair retains its original send mode, and a completed legacy pair is recogni
 A refusal or `published_at` stamp does not prove that the pair received a wake.
 An unresolved hidden legacy pair remains owed until the privacy transition resolves it.
 An unresolved pair does not prevent resolved sibling targets from progressing.
-A busy pair defers its source owner without consuming a failed-send attempt or changing its retry schedule; the publisher retries after at most 50 ms of scheduled service time.
+A busy pair defers its source owner without consuming a failed-send attempt or changing its retry schedule.
+After a successful scan, expiry pass and retry read, the publisher retries contention after at most 50 ms of scheduled service time; failures retain their normal backoff.
+A mapped pair or a completed legacy pair with its association returns before target locks; a pair that still needs a write is read again under the bounded locks.
 The hidden-target lock probe restores its caller's exact lock timeout before appending, associating or committing the target.
 Read-only backlog resolution uses the same pair planner within its repeatable-read snapshot, taking no owner lock and writing no pair mode or target event.
 Pending target rows are read through `outbox_task_reconciliation_queue`, which holds exactly the unpublished mapped targets and their authoritative retry schedule.

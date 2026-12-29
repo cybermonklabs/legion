@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -210,9 +211,6 @@ func TestBusyWakeLocksLeaveUnrelatedOwnerPublishedBeforeRelease(t *testing.T) {
 				}
 				return published, published
 			})
-			if elapsed := timers.Now().Sub(began); elapsed >= time.Second {
-				t.Fatalf("source wake and later source-owner event took %v of scheduled time", elapsed)
-			}
 			for _, id := range []int64{source.ID, later.ID} {
 				if got := readDelivery(id); got.attempts != 0 {
 					t.Fatalf("event %d accumulated attempts through contention: %+v", id, got)
@@ -412,9 +410,10 @@ func TestHiddenReconciliationRestoresLockTimeoutBeforeAppendAndConcurrentCommit(
 func TestTaskReconciliationProbeRestoresTimeoutOnEveryEarlyExit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		lock    func(context.Context, pgx.Tx, int64) error
-		unknown bool
+		name      string
+		lock      func(context.Context, pgx.Tx, int64) error
+		unknown   bool
+		completed bool
 	}{
 		{name: "target owner busy", lock: func(ctx context.Context, tx pgx.Tx, _ int64) error {
 			return store.LockOwner(ctx, tx, store.IssueOwner("BB-1"))
@@ -427,7 +426,12 @@ func TestTaskReconciliationProbeRestoresTimeoutOnEveryEarlyExit(t *testing.T) {
 			_, err := tx.Exec(ctx, `select id from events where id = $1 for update`, id)
 			return err
 		}},
+		{name: "authoritative source row busy", lock: func(ctx context.Context, tx pgx.Tx, id int64) error {
+			_, err := tx.Exec(ctx, `select id from event_delivery_state where id = $1 for update`, id)
+			return err
+		}},
 		{name: "legacy unknown", unknown: true},
+		{name: "completed wake association after probe", completed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -437,6 +441,16 @@ func TestTaskReconciliationProbeRestoresTimeoutOnEveryEarlyExit(t *testing.T) {
 				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: report.TaskChanged{Task: "work"}})
 			if row.unknown {
 				if _, err := scene.database.Pool.Exec(t.Context(), `delete from outbox_task_wake_sources where event_id = $1`, source.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.completed || row.name == "authoritative source row busy" {
+				activateStateOnly(t, scene.database)
+			}
+			committed := committedEvent(t, scene.database, source.ID)
+			if row.completed {
+				if _, err := scene.database.Pool.Exec(t.Context(), `update event_delivery_state set published_destinations =
+					array['notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed'] where id = $1`, source.ID); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -464,12 +478,304 @@ func TestTaskReconciliationProbeRestoresTimeoutOnEveryEarlyExit(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = appendTaskReconciliation(t.Context(), tx, scene.broker, source.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
-			if err == nil || row.unknown && !errors.Is(err, errLegacyTaskReconciliationUnknown) {
+			if row.completed && err != nil || !row.completed && err == nil || row.unknown && !errors.Is(err, errLegacyTaskReconciliationUnknown) {
 				t.Fatalf("probe did not take its intended early exit: %v", err)
 			}
 			if err := tx.QueryRow(t.Context(), `show lock_timeout`).Scan(&after); err != nil || after != before {
 				t.Fatalf("early exit left timeout=%q want=%q, or aborted its caller: %v", after, before, err)
 			}
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if row.completed || row.name == "authoritative source row busy" {
+				if committedEvent(t, scene.database, source.ID) != committed {
+					t.Fatal("state-only pair pre-read or locked re-read changed its source event")
+				}
+			}
 		})
 	}
+}
+
+type taskWakeService struct {
+	move    func(time.Time)
+	armed   <-chan time.Duration
+	waiting <-chan struct{}
+}
+
+func startTaskWakeService(t *testing.T, scene *laneScene, timers *clocktest.Fake, configure func(*Deps)) taskWakeService {
+	t.Helper()
+	timed, move := databaseMoment(t, scene.database, timers)
+	pool, err := timed.Pool.Outbox()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	deps := Deps{Store: &store.Store{Pool: pool}, Publisher: scene.publisher, Broker: scene.broker, Clock: timers}
+	configure(&deps)
+	box := New(deps)
+	box.instance, box.holdClock = scene.outbox.instance, timers
+	armed := make(chan time.Duration, 8)
+	box.afterRetryArmed = func(wait time.Duration) { armed <- wait }
+	waiting := make(chan struct{}, 8)
+	box.afterServeWait = notify(waiting)
+	ctx, cancel := context.WithCancel(poolguard.ForConcurrentWorker(t.Context()))
+	hold, _ := box.tryHold(ctx)
+	if hold == nil {
+		cancel()
+		t.Fatal("publisher did not take its hold")
+	}
+	ended := make(chan holdEnd, 1)
+	go func() { ended <- box.serve(ctx, hold, nil) }()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "publisher service to stop", ended)
+		hold.Release(context.WithoutCancel(ctx))
+	})
+	return taskWakeService{move: move, armed: armed, waiting: waiting}
+}
+
+func TestHiddenTargetsCompleteWithAlternatingBusyIssueOwners(t *testing.T) {
+	t.Parallel()
+	timers := clocktest.New(time.Date(2026, time.December, 29, 0, 0, 0, 0, time.UTC))
+	scene := newLaneScene(t, bus.WithWindowClock(timers))
+	seedRecordProjects(t, scene.database)
+	if _, err := scene.database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'AA';
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('BB-2', 'BB', 2, 'second target', '{"kind":"user","id":"alice"}', 'b')`); err != nil {
+		t.Fatal(err)
+	}
+	source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
+		Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: report.TaskChanged{Task: "work"}})
+	later := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: "issue.updated",
+		Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: map[string]any{"changed": []string{"title"}}})
+	activateStateOnly(t, scene.database)
+	committed := map[int64][3]string{}
+	for _, id := range []int64{source.ID, later.ID} {
+		committed[id] = committedEvent(t, scene.database, id)
+	}
+	locks := poolguard.ForConcurrentWorker(t.Context())
+	second, err := scene.database.Pool.Begin(locks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Rollback(locks)
+	if err := store.LockOwner(locks, second, store.IssueOwner("BB-2")); err != nil {
+		t.Fatal(err)
+	}
+	service := startTaskWakeService(t, scene, timers, func(deps *Deps) {
+		deps.TaskPlanDependents = func(context.Context, store.Queryer, string) ([]string, error) {
+			return []string{"BB-1", "BB-2"}, nil
+		}
+	})
+	testwait.Receive(t, "first target committed while the second target is locked", service.waiting)
+	var firstID int64
+	if err := scene.database.Pool.QueryRow(t.Context(), `select target_event_id from outbox_task_reconciliations
+		where source_event_id = $1 and target_issue = 'BB-1'`, source.ID).Scan(&firstID); err != nil {
+		t.Fatal(err)
+	}
+	var firstPublished, secondMapped bool
+	if err := scene.database.Pool.QueryRow(t.Context(), `select
+		(select published_at is not null from event_delivery where id = $1),
+		exists (select from outbox_task_reconciliations where source_event_id = $2 and target_issue = 'BB-2')`,
+		firstID, source.ID).Scan(&firstPublished, &secondMapped); err != nil || !firstPublished || secondMapped {
+		t.Fatalf("first scan did not complete only its unlocked target: first=%t second=%t %v", firstPublished, secondMapped, err)
+	}
+	if got := readTaskWakeDelivery(t, scene.database, source.ID); got.publishedAt != nil || got.attempts != 0 || got.nextAttempt != nil {
+		t.Fatalf("second target contention consumed source completion or attempts: %+v", got)
+	}
+	if got := readTaskWakeDelivery(t, scene.database, later.ID); got.publishedAt != nil {
+		t.Fatalf("later source event passed its pending source: %+v", got)
+	}
+	firstContext := poolguard.ForConcurrentWorker(t.Context())
+	first, err := scene.database.Pool.Begin(firstContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Rollback(firstContext)
+	if err := store.LockOwner(firstContext, first, store.IssueOwner("BB-1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Rollback(locks); err != nil {
+		t.Fatal(err)
+	}
+	wait := testwait.Receive(t, "contention retry for the second target", service.armed)
+	if wait <= 0 || wait >= time.Second {
+		t.Fatalf("contention timer = %v, want a retry inside one second", wait)
+	}
+	service.move(timers.Now().Add(wait))
+	testwait.Until(t, "both hidden pairs complete while the already-mapped first target remains locked", func() (bool, bool) {
+		var complete bool
+		if err := scene.database.Pool.QueryRow(t.Context(), `select count(*) = 2 and bool_and(e.published_at is not null)
+			from outbox_task_reconciliations r join event_delivery e on e.id = r.target_event_id where r.source_event_id = $1`, source.ID).Scan(&complete); err != nil {
+			t.Fatal(err)
+		}
+		complete = complete && readTaskWakeDelivery(t, scene.database, source.ID).publishedAt != nil &&
+			readTaskWakeDelivery(t, scene.database, later.ID).publishedAt != nil
+		return complete, complete
+	})
+	var retained int64
+	if err := scene.database.Pool.QueryRow(t.Context(), `select target_event_id from outbox_task_reconciliations
+		where source_event_id = $1 and target_issue = 'BB-1'`, source.ID).Scan(&retained); err != nil || retained != firstID {
+		t.Fatalf("first target receipt changed from %d to %d: %v", firstID, retained, err)
+	}
+	for _, id := range []int64{source.ID, later.ID} {
+		if got := readTaskWakeDelivery(t, scene.database, id); got.attempts != 0 || got.nextAttempt != nil {
+			t.Fatalf("alternating target locks changed source-owner retry evidence: %+v", got)
+		}
+	}
+	for id, before := range committed {
+		if committedEvent(t, scene.database, id) != before {
+			t.Fatalf("state-only alternating target locks changed committed event %d", id)
+		}
+	}
+}
+
+func TestBusyResolvedHiddenPairDoesNotSuppressSameProjectWake(t *testing.T) {
+	t.Parallel()
+	for _, completed := range []string{"mapped", "recorded legacy"} {
+		t.Run(completed, func(t *testing.T) {
+			t.Parallel()
+			timers := clocktest.New(time.Date(2026, time.December, 29, 0, 0, 0, 0, time.UTC))
+			scene := newLaneScene(t, bus.WithWindowClock(timers))
+			seedRecordProjects(t, scene.database)
+			if _, err := scene.database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'AA';
+				insert into issues (key, project_key, number, title, created_by, rank)
+				values ('AA-2', 'AA', 2, 'local target', '{"kind":"user","id":"alice"}', 'b')`); err != nil {
+				t.Fatal(err)
+			}
+			source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
+				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: report.TaskChanged{Task: "work"}})
+			activateStateOnly(t, scene.database)
+			committed := committedEvent(t, scene.database, source.ID)
+			if completed == "mapped" {
+				if err := pgx.BeginFunc(t.Context(), scene.database.Pool, func(tx pgx.Tx) error {
+					_, err := appendTaskReconciliation(t.Context(), tx, scene.broker, source.ID, taskDependentIssue{project: "BB", issue: "BB-1"})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := scene.database.Pool.Exec(t.Context(), `with mode as (
+				insert into outbox_task_reconciliations (source_event_id, target_issue, legacy_subject)
+				values ($1, 'BB-1', 'notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed'))
+				update event_delivery_state set published_destinations = array['notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed']
+				where id = $1`, source.ID); err != nil {
+				t.Fatal(err)
+			}
+			lockContext := poolguard.ForConcurrentWorker(t.Context())
+			holder, err := scene.database.Pool.Begin(lockContext)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(lockContext)
+			if err := store.LockOwner(lockContext, holder, store.IssueOwner("BB-1")); err != nil {
+				t.Fatal(err)
+			}
+			service := startTaskWakeService(t, scene, timers, func(deps *Deps) {
+				deps.TaskPlanDependents = func(context.Context, store.Queryer, string) ([]string, error) {
+					return []string{"BB-1", "AA-2"}, nil
+				}
+			})
+			testwait.Receive(t, "resolved foreign pair bypasses its busy target", service.waiting)
+			want := "private.AA.notifications.dispatch.issue.AA.AA-2.workflow.task.dependency_changed"
+			if got := readTaskWakeDelivery(t, scene.database, source.ID); got.publishedAt == nil || !slices.Contains(got.destinations, want) || got.attempts != 0 {
+				t.Fatalf("busy %s pair suppressed local source wake: %+v", completed, got)
+			}
+			if committedEvent(t, scene.database, source.ID) != committed {
+				t.Fatal("state-only resolved pair or local wake changed its committed source")
+			}
+			select {
+			case wait := <-service.armed:
+				t.Fatalf("resolved pair armed a needless %v retry", wait)
+			default:
+			}
+		})
+	}
+}
+
+type failedWakeExpiryReader struct {
+	KeptLaneReader
+}
+
+func (failedWakeExpiryReader) StreamID(context.Context) (string, error) {
+	return "", errors.New("expiry stream identity read failed")
+}
+
+func TestContendedWakeKeepsScanExpiryAndRetryReadFailuresOnFailureBackoff(t *testing.T) {
+	t.Parallel()
+	for _, failure := range []string{"scan record", "expiry read", "next retry read"} {
+		t.Run(failure, func(t *testing.T) {
+			t.Parallel()
+			timers := clocktest.New(time.Date(2026, time.December, 29, 0, 0, 0, 0, time.UTC))
+			scene := newLaneScene(t, bus.WithWindowClock(timers))
+			seedRecordProjects(t, scene.database)
+			if _, err := scene.database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'AA'`); err != nil {
+				t.Fatal(err)
+			}
+			source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
+				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: report.TaskChanged{Task: "work"}})
+			activateStateOnly(t, scene.database)
+			committed := committedEvent(t, scene.database, source.ID)
+			if failure == "scan record" {
+				if _, err := scene.database.Pool.Exec(t.Context(), `insert into issues (key, project_key, number, title, created_by, rank)
+					values ('AA-2', 'AA', 2, 'record failure owner', '{"kind":"user","id":"alice"}', 'b');
+					create function fail_wake_sibling_record() returns trigger language plpgsql as $$
+					begin
+						if new.published_at is not null and exists (select from events where id = new.id and issue_key = 'AA-2') then
+							raise exception 'event completion write failed';
+						end if;
+						return new;
+					end $$;
+					create trigger fail_wake_sibling_record before update on event_delivery_state for each row
+						execute function fail_wake_sibling_record()`); err != nil {
+					t.Fatal(err)
+				}
+				appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-2"), Type: "issue.updated",
+					Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: map[string]any{"changed": []string{"title"}}})
+			}
+			if failure == "next retry read" {
+				parked := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("BB-1"), Type: "issue.updated",
+					Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: map[string]any{"changed": []string{"title"}}})
+				if _, err := scene.database.Pool.Exec(t.Context(), `update event_delivery_state set next_attempt_at = 'infinity' where id = $1`, parked.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			lockContext := poolguard.ForConcurrentWorker(t.Context())
+			holder, err := scene.database.Pool.Begin(lockContext)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(lockContext)
+			if err := store.LockOwner(lockContext, holder, store.IssueOwner("BB-1")); err != nil {
+				t.Fatal(err)
+			}
+			service := startTaskWakeService(t, scene, timers, func(deps *Deps) {
+				deps.TaskPlanDependents = func(context.Context, store.Queryer, string) ([]string, error) {
+					return []string{"BB-1"}, nil
+				}
+				if failure == "expiry read" {
+					deps.KeptLanes = failedWakeExpiryReader{KeptLaneReader: scene.client}
+				}
+			})
+			testwait.Receive(t, "mixed failed/contended service at rest", service.waiting)
+			if got := readTaskWakeDelivery(t, scene.database, source.ID); got.publishedAt != nil || got.attempts != 0 || got.nextAttempt != nil {
+				t.Fatalf("source contention no longer stayed owed without a send failure: %+v", got)
+			}
+			if wait := testwait.Receive(t, "failure backoff despite contention", service.armed); wait != retry.BaseDelay {
+				t.Fatalf("%s with contention armed %v, want failure backoff %v", failure, wait, retry.BaseDelay)
+			}
+			if committedEvent(t, scene.database, source.ID) != committed {
+				t.Fatal("mixed failure and contention changed its committed source event")
+			}
+		})
+	}
+}
+
+func readTaskWakeDelivery(t *testing.T, database *store.Store, id int64) eventRow {
+	t.Helper()
+	var row eventRow
+	if err := database.Pool.QueryRow(t.Context(), `select published_destinations, attempt_count, next_attempt_at, published_at
+		from event_delivery where id = $1`, id).Scan(&row.destinations, &row.attempts, &row.nextAttempt, &row.publishedAt); err != nil {
+		t.Fatal(err)
+	}
+	return row
 }

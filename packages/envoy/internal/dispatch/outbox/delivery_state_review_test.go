@@ -96,7 +96,7 @@ func TestDeliveryStateFallbackReadsMixedRowsInBothPlanModes(t *testing.T) {
 			if pending[0].due || !pending[1].due || !pending[2].due {
 				t.Fatalf("mixed claim due = %t/%t/%t", pending[0].due, pending[1].due, pending[2].due)
 			}
-			if delay, waiting := box.nextRetry(t.Context(), false); !waiting || delay < 50*time.Minute || delay > time.Hour {
+			if delay, waiting := box.nextRetry(t.Context(), false, false); !waiting || delay < 50*time.Minute || delay > time.Hour {
 				t.Fatalf("legacy retry = %v, waiting=%t", delay, waiting)
 			}
 			var oldest *time.Time

@@ -112,7 +112,7 @@ func TestDeliveryStateMappedTargetsHaveExactlyTheirUnpublishedQueue(t *testing.T
 		t.Fatal(err)
 	}
 	assertTaskQueueInvariant(t, database)
-	if delay, waiting := box.nextRetry(t.Context(), false); !waiting || delay < 50*time.Minute || delay > time.Hour {
+	if delay, waiting := box.nextRetry(t.Context(), false, false); !waiting || delay < 50*time.Minute || delay > time.Hour {
 		t.Fatalf("mapped retry=%v waiting=%t", delay, waiting)
 	}
 	var version string

@@ -47,6 +47,7 @@ type taskWakePlan struct {
 	mode      taskWakeMode
 	targetID  int64
 	completed string
+	recorded  bool
 }
 
 func planTaskWake(pair taskWakePair, target taskDependentIssue, hidden bool) (taskWakePlan, error) {
@@ -58,7 +59,7 @@ func planTaskWake(pair taskWakePair, target taskDependentIssue, hidden bool) (ta
 	}
 	subject := contracts.DispatchIssueSubject(target.project, target.issue, report.TaskDependencyChangedEvent)
 	if reached, ok := reachedTaskWake(pair.published, subject); ok {
-		return taskWakePlan{mode: taskWakeComplete, completed: reached}, nil
+		return taskWakePlan{mode: taskWakeComplete, completed: reached, recorded: pair.legacy != nil}, nil
 	}
 	if pair.legacy != nil || !pair.eligible {
 		return taskWakePlan{}, errLegacyTaskReconciliationUnknown
@@ -135,8 +136,15 @@ func reachedTaskWake(published []string, subject string) (string, bool) {
 }
 
 func appendTaskReconciliation(ctx context.Context, tx pgx.Tx, broker *events.Broker, sourceID int64, target taskDependentIssue) (model.Event, error) {
+	plan, err := readTaskWakePlan(ctx, tx, sourceID, target, true)
+	if err != nil {
+		return model.Event{}, err
+	}
+	if plan.mode == taskWakeMapped || plan.mode == taskWakeComplete && plan.recorded {
+		return model.Event{}, nil
+	}
 	var pair taskWakePair
-	err := pgx.BeginFunc(ctx, tx, func(probe pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, tx, func(probe pgx.Tx) error {
 		var lockTimeout string
 		if err := probe.QueryRow(ctx, `show lock_timeout`).Scan(&lockTimeout); err != nil {
 			return err
@@ -167,7 +175,7 @@ func appendTaskReconciliation(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err != nil {
 		return model.Event{}, err
 	}
-	plan, err := planTaskWake(pair, target, true)
+	plan, err = planTaskWake(pair, target, true)
 	if err != nil {
 		return model.Event{}, err
 	}

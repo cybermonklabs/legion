@@ -95,7 +95,7 @@ func TestDeliveryStateRetryTimerUsesStateOnlySchedule(t *testing.T) {
 	id := seedUnpublishedEvents(t, database, broker, 1)[0]
 	activateStateOnly(t, database)
 	box := holding(t, Deps{Store: database})
-	if delay, waiting := box.nextRetry(t.Context(), false); waiting {
+	if delay, waiting := box.nextRetry(t.Context(), false, false); waiting {
 		t.Fatalf("a fresh event has a retry timer: %v", delay)
 	}
 	delay := time.Hour
@@ -104,14 +104,14 @@ func TestDeliveryStateRetryTimerUsesStateOnlySchedule(t *testing.T) {
 		box.instance, graphWrite{}); err != nil {
 		t.Fatal(err)
 	}
-	if delay, waiting := box.nextRetry(t.Context(), false); !waiting || delay < 50*time.Minute || delay > time.Hour {
+	if delay, waiting := box.nextRetry(t.Context(), false, false); !waiting || delay < 50*time.Minute || delay > time.Hour {
 		t.Fatalf("retry timer = %v, waiting %t; want the state-only backoff", delay, waiting)
 	}
 	if _, err := recordBatch(t.Context(), box.deps, []outcome{{id: id, state: published}},
 		box.instance, graphWrite{}); err != nil {
 		t.Fatal(err)
 	}
-	if delay, waiting := box.nextRetry(t.Context(), false); waiting {
+	if delay, waiting := box.nextRetry(t.Context(), false, false); waiting {
 		t.Fatalf("a published event has a retry timer: %v", delay)
 	}
 }
