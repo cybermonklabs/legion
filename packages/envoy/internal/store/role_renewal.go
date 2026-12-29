@@ -85,8 +85,10 @@ type claimRenewal struct {
 //
 // The roles it weighs (RoleRenewal.Set) are the role topics of record and the roles the role
 // claim copy names for sessionID (RolesHeldBy), sorted and without repeats, and each is renewed
-// only as its own claim record, read here, says (renewRoleClaim). record is the interest row the
-// registration's own write returned (UpsertPlanned), which that write read from
+// only as its own claim record, read here, says (renewRoleClaim). A registration that an outage
+// refuses before its write renews twice: with record the listener's copy of the session's row, and
+// then with the roles the copy may lack (cmd/listener's registrationInOutage). For any other, record
+// is the interest row the registration's own write returned (UpsertPlanned), which that write read from
 // the bucket and merged with the registration's plan, so this call makes no interest-record read
 // of its own and its set does not wait on a cache that has not yet followed the bucket. The
 // record is what renews a claim the copy lost, since a grant writes the role's lane topic into
@@ -182,6 +184,10 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 	if len(renewal.Unjudged) > 0 {
 		stated = stated.AdoptingNone()
 	}
+	unjudgedRoles := make(map[string]bool, len(renewal.Unjudged))
+	for _, role := range renewal.Unjudged {
+		unjudgedRoles[role] = true
+	}
 	var failures []error
 	for _, role := range renewal.Set {
 		if epoch, refused := stated.refused[role]; refused {
@@ -195,8 +201,7 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 			}
 			renewal.sent[role] = *renewed.sent
 		}
-		unjudged := slices.Contains(renewal.Unjudged, role)
-		if len(renewal.Unjudged) > 0 && renewed.unadopted || unjudged && renewed.superseded != nil {
+		if len(renewal.Unjudged) > 0 && renewed.unadopted || unjudgedRoles[role] && renewed.superseded != nil {
 			r.renewalFailures.record(r.now(), renewalFailureKey{role: role, sessionID: sessionID},
 				fmt.Errorf("renew role %s's claim held by %s: a rule of the request could not be read: %w", DiagnosticName(role), sessionID, renewal.RuleErr))
 		}
@@ -568,15 +573,15 @@ func (f *renewalFailures) prune(now time.Time, window time.Duration) {
 }
 
 // RecordRenewalFailures records cause against each role a renewal of sessionID would weigh, for a
-// registration that failed before its own renewal (RenewalFailedWithin). A renewal records its own
-// failures (RenewRoleClaims). When the failure is an outage of a read the registration needs, the
-// listener still renews the roles after this record. A role renewed then loses the record, and any
-// other keeps it, one refused as superseded included: the 503 does not tell the process of that
-// refusal.
-func (r *Registry) RecordRenewalFailures(sessionID string, cause error) {
-	var topics []string
+// registration that failed before its own renewal (RenewalFailedWithin). Those are the roles of this
+// registry's own copies and of topics, where the caller found more than the copies hold. A renewal
+// records its own failures (RenewRoleClaims). When the failure is an outage of a read the
+// registration needs, the listener still renews the roles after this record. A role renewed then
+// loses the record, and any other keeps it, one refused as superseded included: the 503 does not
+// tell the process of that refusal.
+func (r *Registry) RecordRenewalFailures(sessionID string, cause error, topics ...string) {
 	if row, ok := r.Cached(sessionID); ok {
-		topics = row.Topics
+		topics = slices.Concat(topics, row.Topics)
 	}
 	roles, _ := r.weighedRoles(sessionID, topics)
 	for _, role := range roles {

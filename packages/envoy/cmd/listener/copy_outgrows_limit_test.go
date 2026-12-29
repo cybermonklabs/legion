@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -102,17 +103,56 @@ func TestAMessageThatOutgrowsTheLimitWhenCopiedHoldsBackNoneBehindIt(t *testing.
 			if len(letters) != 1 || letters[0].SourceEventID != large.EventID || strings.Contains(letters[0].Payload, "first published") {
 				t.Fatalf("the sender got %+v, want one letter for %s that does not blame where it was first published", letters, large.EventID)
 			}
-			mayHave := ""
-			if row.path != originCopyDrain {
-				mayHave = "Session " + previous
-			}
-			if got, dropped := saidOfTheMessage(letters[0]); got != mayHave || dropped != (mayHave == "") {
-				t.Errorf("the letter says %q and %q, want it to name %q as the one that may have the message, and to say that Envoy dropped it only where it names none", letters[0].PayloadSummary, letters[0].Payload, mayHave)
+			want := letterText{hides: []string{previous, sizedHolder}, role: true, received: true}
+			switch row.path {
+			case originCopyDrain:
+				want.received, want.shorter = false, true
+				requireLetterText(t, letters[0], want)
+			case originCopyTakeover:
+				requireOriginLetter(t, letters[0], "role "+row.role, want)
+			case originCopyHandover:
+				want.hides, want.role = []string{sizedHolder}, false
+				requireOriginLetter(t, letters[0], "session "+previous, want)
+				if said := letters[0].PayloadSummary; !strings.Contains(said, "to session "+previous+":") {
+					t.Errorf("the letter's summary is %q, want it to name %s, which the sender addressed", said, previous)
+				}
 			}
 			if got := originCopyEnded.FindAllString(metricsBody(t, rig.harness), -1); len(got) != 1 || !strings.Contains(got[0], `path="`+row.path+`"} 1`) {
 				t.Errorf("the listener counts %v, want one message ended by %s", got, row.path)
 			}
 		})
+	}
+}
+
+// TestATakeoversLetterForAnOutgrownCopyHidesAFormerHolder holds a takeover that cannot copy a message to
+// its role because the copy is too large whatever its headers. Its sender may not see the session that held
+// the role, whose project is private: the letter says that a session may have the message, and not which.
+func TestATakeoversLetterForAnOutgrownCopyHidesAFormerHolder(t *testing.T) {
+	t.Parallel()
+	const role, former, person = "outgrown-hidden", "ses_outgrown_hidden", "person:ada@example.com"
+	rig := newSizedRig(t)
+	registerScoped(t, rig.cfg.known, person, []string{"PRIV"}, former)
+	registerScoped(t, rig.cfg.known, person, nil, sizedHolder)
+	sender := &privateHold{named: []string{"INFRA"}, source: listedCopy("PRIV")}
+	if hidden, err := sender.hidesSession(rig.cfg.sessions, rig.cfg.known, former); err != nil || !hidden {
+		t.Fatalf("the rule hides %s from the sender: %t (%v), want true", former, hidden, err)
+	}
+	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, sizedHolder, role, nil)
+	item := listenerCopy(role, sizedSender, "the message")
+	rig.store(t, contracts.LegacyAgentSubject(former), item, item.DedupeKey, "")
+	rig.cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
+		return bus.StoredAck{}, &bus.MessageTooLargeError{Size: 2, MaxPayload: 1}
+	}
+
+	rig.passHandover(t, role, former, sizedHolder)
+
+	letters := sentTo(t, rig.harness.client, sizedSender)
+	if len(letters) != 1 || letters[0].SourceEventID != item.EventID {
+		t.Fatalf("the sender got %+v, want one letter for %s", letters, item.EventID)
+	}
+	body := string(marshalListenerEnvelope(t, letters[0]))
+	if strings.Contains(body, former) || !strings.Contains(body, " may have received the message") {
+		t.Errorf("the letter is %s, want it to say that a session may have received the message and not to name %s", body, former)
 	}
 }
 

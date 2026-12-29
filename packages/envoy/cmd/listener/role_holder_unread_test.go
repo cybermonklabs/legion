@@ -198,7 +198,7 @@ func TestAnAnswerOfAClaimThatDidNotFinishNamesTheRoleAlone(t *testing.T) {
 	}
 }
 
-func requireRoleNamedAlone(t *testing.T, recorder *httptest.ResponseRecorder, status int, text string, sessionIDs ...string) {
+func requireRoleNamedAlone(t *testing.T, recorder *httptest.ResponseRecorder, status int, text string, sessionIDs ...string) listenerwire.APIError {
 	t.Helper()
 	var refusal listenerwire.APIError
 	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
@@ -216,6 +216,7 @@ func requireRoleNamedAlone(t *testing.T, recorder *httptest.ResponseRecorder, st
 			t.Errorf("the answer %s holds %s, want the role alone", recorder.Body.String(), hidden)
 		}
 	}
+	return refusal
 }
 
 func requireUnnamedSessionLogged(t *testing.T, logs, role, key, sessionID string, cause error) {

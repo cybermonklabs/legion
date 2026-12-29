@@ -513,13 +513,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		}
 		listed = append(listed, fact)
 	}
-	target, err := w.consumers.DispatchTarget(ctx)
+	target, position, err := w.consumers.ReconcileDispatch(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read notification stream target: %w", err)
-	}
-	position, err := w.consumers.ReconcilePosition(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read Dispatch consumer position: %w", err)
+		return nil, nil, err
 	}
 	var refused []string
 	if err := store.TransactScoped(ctx, w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {

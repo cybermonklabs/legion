@@ -114,14 +114,8 @@ func TestTheAnswerOfARoleClaimsUnwrittenRecordNamesNoSession(t *testing.T) {
 
 func requireClaimFaultAnswered(t *testing.T, recorder *httptest.ResponseRecorder, logs, code, text, role, previous, claimant, failure string) {
 	t.Helper()
-	var answer listenerwire.APIError
-	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil || recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" || answer.Code != code || answer.Error != text {
-		t.Errorf("the claim answered %d (Retry-After %q) %s; want 503 with Retry-After 1, the code %s and the text %q", recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String(), code, text)
-	}
-	for _, sessionID := range []string{previous, claimant} {
-		if strings.Contains(recorder.Body.String(), sessionID) {
-			t.Errorf("the answer %s names %s, want no session: it carries no epoch", recorder.Body.String(), sessionID)
-		}
+	if answer := requireRoleNamedAlone(t, recorder, http.StatusServiceUnavailable, text, previous, claimant); answer.Code != code {
+		t.Errorf("the claim answered the code %q, want %s", answer.Code, code)
 	}
 	for line := range strings.Lines(logs) {
 		var record struct {

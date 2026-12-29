@@ -66,8 +66,13 @@ func (r *sizedRig) store(t *testing.T, subject string, item contracts.Envelope, 
 
 func (r *sizedRig) handOver(t *testing.T, role, previous, successor string) {
 	t.Helper()
-	ctx := testwait.Context(t)
 	registerScoped(t, r.cfg.known, "person:ada@example.com", nil, previous, successor)
+	r.passHandover(t, role, previous, successor)
+}
+
+func (r *sizedRig) passHandover(t *testing.T, role, previous, successor string) {
+	t.Helper()
+	ctx := testwait.Context(t)
 	subject := bus.HandoverSubject(role, previous, successor)
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: r.cfg.now().UnixMilli(), FloorMissed: true}
 	if err := r.harness.client.WriteHandoverRecord(ctx, subject, record); err != nil {
@@ -649,10 +654,7 @@ func TestARoleMessageWhoseHeaderAloneNamesItsProjectEndsAndTellsItsSender(t *tes
 					strings.Contains(said, text) || strings.Contains(said, sizedPayload(8)) {
 					t.Errorf("the dead letter is %+v, want one from envoy naming %s and role %s and none of the message's text", letter, large.EventID, role)
 				}
-				if mayHaveIt, dropped := saidOfTheMessage(letter); mayHaveIt != "" || !dropped {
-					t.Errorf("the dead letter says %q and %q, want that Envoy dropped the message, and no session that may have received it", letter.PayloadSummary, letter.Payload)
-				}
-				requireOriginLetterKey(t, letter, "role "+role)
+				requireOriginLetter(t, letter, "role "+role, letterText{hides: []string{sizedHolder}, role: true})
 			}
 			if lines := linesIn(rig.harness.logs.String(), originCopyTooLargeLine, map[string]any{"level": level, "path": originCopyLane, "event_id": large.EventID, "origin_subject": arrival}); len(lines) != 2 {
 				t.Errorf("the two listeners logged %v, want one %s line each", lines, level)

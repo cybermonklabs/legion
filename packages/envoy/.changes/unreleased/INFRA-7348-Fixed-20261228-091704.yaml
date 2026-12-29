@@ -5,8 +5,8 @@ body: |-
   forward to a holder, the holder epoch, so a message within about 120 bytes of the limit could be
   kept and never be sent on. The kept lane's walk, a takeover and a hand-over stopped at such a
   message and tried it again. They now end it at once: a session that sent it gets a dead letter with
-  the reason that it is too large, which on a takeover or a hand-over also names the session that may
-  have received it. Dispatch gets its expiry notice for a kept message, and a kept message with neither
+  the reason that it is too large, which on a takeover or a hand-over also says that a session may have
+  received it. Dispatch gets its expiry notice for a kept message, and a kept message with neither
   counts on `envoy_role_kept_expired_unaccounted_total`. A message that no session sent and that a
   takeover or a hand-over ends, one from Dispatch included, is told to nobody. Each counts on
   `envoy_origin_copies_too_large_total{path}`, which used to count only a copy that would fit without

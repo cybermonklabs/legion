@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -399,29 +400,210 @@ func TestAListOutageAnswersTheSameWhateverTheStatedRolesClaimIs(t *testing.T) {
 	}
 }
 
-// TestALongListOutageLeavesNoRoleToASecondProcess holds two listeners, one of which cannot read the list. The
-// claims' last renewals are older than the live window when the holder's heartbeat reaches that listener, and a
-// second process of the session then claims each role at the other, which recorded no failed renewal.
-func TestALongListOutageLeavesNoRoleToASecondProcess(t *testing.T) {
-	t.Parallel()
-	holder, blind := newOutageHolder(t, true)
-	other := newPrivateRigWith(t, privateRigOptions{url: holder.url, noBucket: true})
+const missedRole = "legion-infra-infra-3-tester"
+
+func newLoadingOutageHolder(t *testing.T, laned bool) (holder outageHolder, other *privateRig, blind, loaded func()) {
+	t.Helper()
+	holder, blind = newOutageHolder(t, true)
+	other = newPrivateRigWith(t, privateRigOptions{url: holder.url, noBucket: true})
 	other.read(t)
-	for _, role := range []string{holder.own, holder.unnamed} {
-		holder.rewrite(t, role, func(claim *store.RoleClaim) {
-			claim.ClaimedAt = time.Now().Add(-2 * roleClaimLiveWindow(holder.deps)).UnixMilli()
+	registry := holder.deps.registry
+	loaded = refuseRoleClaimView(t, registry)
+	if laned {
+		replaceUnfedWatcher(t, registry, "watcher", "interest registry", func(kv bus.KeyValue) bus.KeyValue { return kv })
+		mustGrantEpochRole(t, other.deps.registry, privIntruder, holdingProcess, missedRole)
+	} else {
+		mustStoreUnlanedEpochClaim(t, other.deps.registry, "ses_outage_stand_in", privIntruder, holdingProcess, missedRole)
+	}
+	cached, _ := registry.Cached(privIntruder)
+	if registry.RoleViewErr() == nil || laned == (registry.Servable() == nil) || slices.Contains(cached.Topics, epochLane(missedRole)) {
+		t.Fatalf("UNKNOWN: the listener has the claims (%v), the registrations (%v) or %s in %v, so the row tests nothing", registry.RoleViewErr(), registry.Servable(), missedRole, cached.Topics)
+	}
+	return holder, other, blind, loaded
+}
+
+func (h outageHolder) lapse(t *testing.T, roles ...string) {
+	t.Helper()
+	for _, role := range roles {
+		h.rewrite(t, role, func(claim *store.RoleClaim) {
+			claim.ClaimedAt = time.Now().Add(-2 * roleClaimLiveWindow(h.deps)).UnixMilli()
 			claim.RenewedAt = claim.ClaimedAt
 		})
 	}
-	blind()
+}
 
-	requirePrivateListOutage(t, holder.register(t, holdingProcess, nil, nil), "the holder's heartbeat")
+func requireSecondProcessRefused(t *testing.T, rig *privateRig, role string) {
+	t.Helper()
+	answer := rig.callShared(t, http.MethodPost, "/v1/roles/set", string(mustJSON(t, map[string]any{"session_id": privIntruder, "role": role, "client_instance_id": "another-process", "soft": true})))
+	requireStatus(t, answer, http.StatusConflict, "the second process's claim of "+role)
+}
 
-	for _, role := range []string{holder.own, holder.unnamed} {
-		answer := other.callShared(t, http.MethodPost, "/v1/roles/set", string(mustJSON(t, map[string]any{"session_id": privIntruder, "role": role, "client_instance_id": "another-process", "soft": true})))
-		requireStatus(t, answer, http.StatusConflict, "the second process's claim of "+role)
-		if claim := epochLeaderClaim(t, holder.deps.registry, role); !claim.HeldByClaimant(privIntruder, holdingProcess) {
-			t.Errorf("%s's claim is %+v after the second process asked for it, want the holder's", role, claim)
-		}
+// TestALongListOutageLeavesNoRoleToASecondProcess holds two listeners, one of which cannot read the list. The
+// claims' last renewals are older than the live window when the holder's heartbeat reaches that listener, and a
+// second process of the session then claims each role at the other, which recorded no failed renewal. The first
+// listener may still be loading its own copies of the claims and the registrations, and then finds a role that
+// they lack where the heartbeat states it or the session's stored registration names it.
+func TestALongListOutageLeavesNoRoleToASecondProcess(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		loads, laned bool
+	}{
+		{name: "at a listener whose copies are complete"},
+		{name: "of a role that only the heartbeat names, at a listener that loads the claims", loads: true},
+		{name: "of a role that only the stored registration names, at a listener that loads both", loads: true, laned: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var holder outageHolder
+			var other *privateRig
+			var blind func()
+			var epochs map[string]uint64
+			var missed []string
+			if row.loads {
+				holder, other, blind, _ = newLoadingOutageHolder(t, row.laned)
+				missed = []string{missedRole}
+				if !row.laned {
+					epochs = map[string]uint64{missedRole: epochLeaderClaim(t, holder.deps.registry, missedRole).HolderEpoch()}
+				}
+			} else {
+				holder, blind = newOutageHolder(t, true)
+				other = newPrivateRigWith(t, privateRigOptions{url: holder.url, noBucket: true})
+				other.read(t)
+			}
+			roles := append([]string{holder.own, holder.unnamed}, missed...)
+			holder.lapse(t, roles...)
+			blind()
+
+			requirePrivateListOutage(t, holder.register(t, holdingProcess, epochs, nil), "the holder's heartbeat")
+
+			for _, role := range roles {
+				requireSecondProcessRefused(t, other, role)
+				if claim := epochLeaderClaim(t, holder.deps.registry, role); !claim.HeldByClaimant(privIntruder, holdingProcess) {
+					t.Errorf("%s's claim is %+v after the second process asked for it, want the holder's", role, claim)
+				}
+			}
+		})
+	}
+}
+
+// TestARoleThatAListOutageLeavesUnrenewedGoesToNoSecondProcess holds a listener that finds a role only in the
+// heartbeat or in the session's stored registration, and does not renew its claim. The 503 does not tell the
+// process so, and the listener keeps the outage on record for the role: once it has loaded the claims, it
+// refuses the role to a second process of the session.
+func TestARoleThatAListOutageLeavesUnrenewedGoesToNoSecondProcess(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		laned bool
+		older uint64
+		claim func(*store.RoleClaim)
+		entry func(*session.SessionEntry)
+	}{
+		{name: "refused for an older epoch", older: 1},
+		{name: "whose claim names no process", laned: true, claim: func(claim *store.RoleClaim) { claim.ClientInstanceID = "" }},
+		{name: "of a session whose entry names another machine", entry: func(entry *session.SessionEntry) { entry.MachineID = "another-machine" }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			holder, _, blind, loaded := newLoadingOutageHolder(t, row.laned)
+			registry := holder.deps.registry
+			holder.lapse(t, missedRole)
+			if row.claim != nil {
+				holder.rewrite(t, missedRole, row.claim)
+			}
+			if row.entry != nil {
+				entry, err := holder.deps.sessions.Get(privIntruder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				row.entry(&entry)
+				if err := holder.deps.sessions.Put(privIntruder, entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := epochLeaderClaim(t, registry, missedRole)
+			var epochs map[string]uint64
+			if !row.laned {
+				epochs = map[string]uint64{missedRole: before.HolderEpoch() - row.older}
+			}
+			blind()
+
+			requirePrivateListOutage(t, holder.register(t, holdingProcess, epochs, []string{"notifications.dispatch.issue.PUB.PUB-1"}), "the heartbeat")
+
+			if after := epochLeaderClaim(t, registry, missedRole); after.Revision != before.Revision {
+				t.Errorf("%s's claim went from revision %d to %d, want it left as it stands", missedRole, before.Revision, after.Revision)
+			}
+			if failure, failed := registry.RenewalFailedWithin(missedRole, privIntruder, time.Hour); !failed || !errors.Is(failure.Err, errPrivateProjectsUnknown) {
+				t.Errorf("%s has the renewal failure %v (recorded %t), want the outage", missedRole, failure.Err, failed)
+			}
+			loaded()
+			requireSecondProcessRefused(t, holder.privateRig, missedRole)
+		})
+	}
+}
+
+// TestAReadThatNobodyAnswersCostsAnOutageNoKnownRenewal holds a listener that is loading its copies while the
+// stream's leader does not answer a read that only finds or renews a role those copies lack. The heartbeat still
+// renews the session's entry and each role that the listener knows of.
+func TestAReadThatNobodyAnswersCostsAnOutageNoKnownRenewal(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, key string
+		laned     bool
+		share     time.Duration
+		swap      func(*testing.T, *store.Registry, func(bus.KeyValue) bus.KeyValue)
+	}{
+		{name: "of the session's stored registration", key: privIntruder, laned: true, share: outageReadShare, swap: swapRegistryInterestHandle},
+		{name: "of the claim of a role that only the heartbeat names", key: missedRole, share: 1, swap: swapRegistryRoleHandle},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			holder, _, blind, _ := newLoadingOutageHolder(t, row.laned)
+			registry := holder.deps.registry
+			var epochs map[string]uint64
+			if !row.laned {
+				epochs = map[string]uint64{missedRole: epochLeaderClaim(t, registry, missedRole).HolderEpoch()}
+			}
+			stored := func() map[string]uint64 {
+				if _, err := holder.deps.sessions.RefreshFromLeader(testwait.Context(t), privIntruder); err != nil {
+					t.Fatal(err)
+				}
+				_, entry, err := holder.deps.sessions.GetRevision(privIntruder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return map[string]uint64{
+					"the session's entry":       entry,
+					holder.own + "'s claim":     epochLeaderClaim(t, registry, holder.own).Revision,
+					holder.unnamed + "'s claim": epochLeaderClaim(t, registry, holder.unnamed).Revision,
+				}
+			}
+			before := stored()
+			reads := make(chan context.Context, 8)
+			row.swap(t, registry, func(old bus.KeyValue) bus.KeyValue {
+				return bus.NewKeyValue(stalledGapLeaderReadKV{KeyValue: old.Legacy(), leader: old, key: row.key, started: reads}, old.WatchHandle(), old.Streams())
+			})
+			fake := clocktest.New(time.Unix(0, 0))
+			holder.deps.clock = fake
+			budget := holder.deps.registrationBudgetOr()
+			blind()
+
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- holder.register(t, holdingProcess, epochs, nil) }()
+			read := testwait.Receive(t, "the read of "+row.key+" at the leader to start", reads)
+			fake.Advance(budget / row.share)
+			if read.Err() == nil {
+				t.Errorf("the read of %s still runs after %s, want it ended by then", row.key, budget/row.share)
+				fake.Advance(budget)
+			}
+			requirePrivateListOutage(t, testwait.Receive(t, "the answer to the heartbeat", answered), "the heartbeat")
+
+			for what, revision := range stored() {
+				if revision == before[what] {
+					t.Errorf("%s still stands at revision %d, want the heartbeat to renew it", what, revision)
+				}
+			}
+		})
 	}
 }
