@@ -1379,7 +1379,7 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 				[]cutBulkStatement{{`alter table artifacts disable trigger artifacts_scope_marks`, nil}},
 				cutBulkInsert(cutBulkStatement{unaskedOwners, []any{"OTHER", first, last, from}}, keys),
 				[]cutBulkStatement{
-					{`alter table artifacts enable trigger artifacts_scope_marks`, nil},
+					{`alter table artifacts enable always trigger artifacts_scope_marks`, nil},
 					{`select issue_resolved_recompute(` + keys + `, false)`, nil},
 					{askedOnEachIssue, []any{"OTHER", from}},
 				}))
