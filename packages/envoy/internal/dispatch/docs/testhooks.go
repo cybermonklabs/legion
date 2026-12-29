@@ -544,7 +544,7 @@ func appendMarkedCodeBlock(ctx context.Context, database *store.Store, artifactI
 		fragment.InsertElement(transaction, 0, code)
 		run := crdt.NewYXmlText()
 		code.InsertText(transaction, 0, run)
-		run.Insert(transaction, 0, "code", crdt.Attributes{"strong": map[string]any{}})
+		run.Insert(transaction, 0, "code", crdt.Attributes{"strong": struct{}{}})
 		return nil
 	})
 }
@@ -586,7 +586,9 @@ func appendTextEmbed(ctx context.Context, database *store.Store, artifactID stri
 		return errors.New("document holds no paragraph text to embed into")
 	}
 	doc.Transact(func(transaction *crdt.Transaction) {
-		text.InsertEmbed(transaction, 0, map[string]any{"image": "crafted"}, nil)
+		text.InsertEmbed(transaction, 0, struct {
+			Image string `json:"image"`
+		}{Image: "crafted"}, nil)
 	})
 	if _, err := versioned.AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(doc, before)); err != nil {
 		return fmt.Errorf("append crafted embed: %w", err)

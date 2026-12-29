@@ -28,6 +28,7 @@ go_library(
         "per_session_form.go",
         "plan_rating.go",
         "status_answer.go",
+        "status_event.go",
         "step_answers.go",
         "step_place.go",
         "subject_project.go",

@@ -59,6 +59,14 @@ func TestAStatusEventsJSONMapsToItsObservation(t *testing.T) {
 			if got, ok := GithubStatusEventObservation(body); ok != row.ok || got != row.want {
 				t.Errorf("observation = %+v, %t; want %+v, %t", got, ok, row.want, row.ok)
 			}
+			event, err := DecodeGithubStatusEvent([]byte(row.payload))
+			if !row.ok {
+				if err == nil || err.Error() != "the delivery names no context or no commit" {
+					t.Errorf("raw observation error = %v, want no context or commit", err)
+				}
+			} else if err != nil || event.Observation != row.want || event.Marker != nil {
+				t.Errorf("raw observation = %+v, %v; want %+v", event, err, row.want)
+			}
 		})
 	}
 }
