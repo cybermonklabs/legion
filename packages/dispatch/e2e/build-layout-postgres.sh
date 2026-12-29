@@ -27,9 +27,6 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-# Every time this build stores lies between these two readings of the clock. The harness moves
-# the values inside that window to the restoring run's clock, so a cluster restored from a cached
-# archive answers Dispatch as a fresh one does (e2e/harness-postgres.ts, rebaseArchiveClock).
 built_from=$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)
 
 "$pgbin/initdb" -D "$data" -U postgres --auth=trust --no-sync --wal-segsize=1 -E UTF8 --locale=C.UTF-8

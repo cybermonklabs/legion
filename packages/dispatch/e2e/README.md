@@ -462,8 +462,10 @@ reads stored times against its own clock: the age that retires a dashboard build
 refills the embedding token bucket, the age that ends a going run. The move takes every timestamp
 column of every table, so a migration that adds one needs no change, and a start whose archive
 leaves one of its own times behind, or whose archive records no window, fails with that column
-named. The event sequence needs no move: a process raises it to the database's clock before it
-writes its first event (`internal/dispatch/events/raise_ids.go`).
+named. Every sequence whose value reads as a time inside that window moves with them, which is
+how `public.events_id_seq` keeps event ids on this run's clock:
+`internal/dispatch/events/raise_ids.go` raises that sequence to the clock at each start, but it
+never lowers one that an archive built on a machine ahead of this one left above the clock.
 Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its

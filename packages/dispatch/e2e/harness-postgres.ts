@@ -220,7 +220,6 @@ async function untar(
   }
 }
 
-/** The file that e2e/build-layout-postgres.sh writes into the cluster it archives. */
 const archiveClockFile = "dispatch-e2e-archive-clock";
 const archiveClockStamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 const archiveClockReport = "dispatch_e2e_archive_clock";
@@ -230,10 +229,6 @@ interface ArchiveWindow {
   readonly to: string;
 }
 
-/**
- * The window the archive's build recorded: it read the clock before initdb and again after the
- * server stopped, so every time the build stored lies between the two.
- */
 function archiveWindow(archive: string, data: string): ArchiveWindow {
   const refuse = (why: string): never => {
     throw new Error(
@@ -265,17 +260,6 @@ function archiveWindow(archive: string, data: string): ArchiveWindow {
   return { from, to };
 }
 
-/**
- * The move and the check it must leave true, in one statement, so that no Dispatch process can
- * read the database between them. The move is what makes a restored cluster decide as a fresh one
- * does: Dispatch reads stored times against its own clock, for the age that retires a dashboard
- * build (api/dashboard_builds.go), the span that refills the embedding token bucket
- * (embedqueue/claim.go), the age that ends a going run (api/going.go) and the time of the next
- * graph write (graphstore/objects.go). The archive is a Bazel output, so a cache hit can restore
- * one built days before, or on a machine whose clock is ahead of this one's; the move runs in
- * both directions. It takes every timestamp column of every table rather than a list of columns,
- * so a migration that adds one needs no change here.
- */
 function rebaseStatements(window: ArchiveWindow): string[] {
   return [
     `do $$
@@ -283,27 +267,37 @@ declare
   built_from constant timestamptz := '${window.from}';
   built_to constant timestamptz := '${window.to}';
   move_by constant interval := clock_timestamp() - built_to;
-  -- After the move, a time the build stored stands at most the build's own span behind the
-  -- clock. The minute covers the rest of this start: the move runs before the first server.
   stale_after constant interval := (built_to - built_from) + interval '1 minute';
-  -- A time more than a day before the build is a constant the schema chose, not a clock read.
   oldest_read constant timestamptz := built_from - interval '1 day';
   target record;
   moved bigint;
   total bigint := 0;
   columns_read int := 0;
+  columns_total int;
   values_read bigint := 0;
   stale bigint := 0;
   found bigint;
   read_here bigint;
   where_stale text := '';
   migrated bigint := 0;
+  move_ms constant bigint := (extract(epoch from move_by) * 1000)::bigint;
+  sequence_target record;
+  sequences_read int := 0;
+  sequences_moved int := 0;
+  seq_value bigint;
+  seq_called boolean;
+  seq_at timestamptz;
 begin
-  -- The move repairs stored times; it is no write of the application's. No trigger runs on it,
-  -- since a trigger would store times and rows of its own.
   perform set_config('session_replication_role', 'replica', true);
-  -- A column with no time zone is read in UTC, the zone the build wrote it in.
   perform set_config('timezone', 'UTC', true);
+  select count(*) into columns_total
+    from pg_attribute columns
+      join pg_class relations on relations.oid = columns.attrelid
+      join pg_namespace schemas on schemas.oid = relations.relnamespace
+    where relations.relkind in ('r', 'p', 'm') and not relations.relispartition
+      and schemas.nspname <> 'information_schema' and schemas.nspname !~ '^pg_'
+      and columns.attnum > 0 and not columns.attisdropped and columns.attgenerated = ''
+      and columns.atttypid in ('timestamptz'::regtype, 'timestamp'::regtype);
   for target in
     select format('%I.%I', schemas.nspname, relations.relname) as relation,
            columns.attname as name, relations.relkind as kind
@@ -314,11 +308,10 @@ begin
       and schemas.nspname <> 'information_schema' and schemas.nspname !~ '^pg_'
       and columns.attnum > 0 and not columns.attisdropped and columns.attgenerated = ''
       and columns.atttypid in ('timestamptz'::regtype, 'timestamp'::regtype)
+      and (relations.relkind = 'p' or pg_relation_size(relations.oid) > 0)
     order by 1, 2
   loop
     columns_read := columns_read + 1;
-    -- A materialized view holds no row of its own to move. The check below still reads it, so a
-    -- view that holds the build's times stops the start rather than passing them to a server.
     if target.kind <> 'm' then
       execute format('update %s set %I = %I + $1 where %I between $2 and $3',
         target.relation, target.name, target.name, target.name)
@@ -336,38 +329,61 @@ begin
       where_stale := where_stale || format('%s.%s (%s); ', target.relation, target.name, found);
     end if;
   end loop;
+  for sequence_target in
+    select format('%I.%I', schemas.nspname, relations.relname) as relation
+    from pg_class relations
+      join pg_namespace schemas on schemas.oid = relations.relnamespace
+    where relations.relkind = 'S'
+      and schemas.nspname <> 'information_schema' and schemas.nspname !~ '^pg_'
+    order by 1
+  loop
+    sequences_read := sequences_read + 1;
+    execute format('select last_value, is_called from %s', sequence_target.relation)
+      into seq_value, seq_called;
+    if seq_called then
+      seq_at := to_timestamp(seq_value / 1000.0);
+      if seq_at between built_from and built_to then
+        seq_value := seq_value + move_ms;
+        execute format('select setval(%L, $1, true)', sequence_target.relation) using seq_value;
+        seq_at := to_timestamp(seq_value / 1000.0);
+        sequences_moved := sequences_moved + 1;
+      end if;
+      if seq_at >= oldest_read and seq_at < clock_timestamp() - stale_after then
+        stale := stale + 1;
+        where_stale := where_stale ||
+          format('%s.last_value = %s (%s); ', sequence_target.relation, seq_value, seq_at);
+      end if;
+    end if;
+  end loop;
   if stale > 0 then
-    raise exception '% stored time(s) stand more than % behind the clock after the move, so '
-      'this database would answer on the archive''s age and not on this run''s: %',
-      stale, stale_after, where_stale;
+    raise exception '% stored time(s) or sequence value(s) stand more than % behind the clock '
+      'after the move, so this database would answer on the archive''s age and not on this '
+      'run''s: %', stale, stale_after, where_stale;
   end if;
   if to_regclass('public.schema_migrations') is not null then
     execute 'select count(*) from public.schema_migrations' into migrated;
   end if;
   if migrated > 0 and total = 0 then
     raise exception 'no stored time of this migrated database lies in the archive''s build '
-      'window % .. %, over % timestamp columns: the move read the wrong window or the wrong '
-      'columns, and the database would answer on the archive''s age',
-      built_from, built_to, columns_read;
+      'window % .. %, over % of % timestamp columns: the move read the wrong window or the '
+      'wrong columns, and the database would answer on the archive''s age',
+      built_from, built_to, columns_read, columns_total;
   end if;
   create temp table ${archiveClockReport} (
-    moved bigint, columns_read int, values_read bigint, seconds double precision);
+    moved bigint, columns_read int, columns_total int, values_read bigint,
+    sequences_moved int, sequences_read int, seconds double precision);
   insert into ${archiveClockReport}
-    values (total, columns_read, values_read, extract(epoch from move_by));
+    values (total, columns_read, columns_total, values_read, sequences_moved, sequences_read,
+      extract(epoch from move_by));
 end
 $$`,
-    `select format('%s of %s times in %s columns, moved by %s s',
-       moved, values_read, columns_read, round(seconds::numeric, 3)) from ${archiveClockReport}`,
+    `select format('%s of %s times in %s of %s timestamp columns and %s of %s sequences, moved by %s s',
+       moved, values_read, columns_read, columns_total, sequences_moved, sequences_read,
+       round(seconds::numeric, 3))
+       from ${archiveClockReport}`,
   ];
 }
 
-/**
- * Moves every time the archive's build stored to this run's clock, in each database of the
- * restored cluster, before any Dispatch process connects, and refuses the start when one is left
- * behind. Only an archive this tree builds (build-layout-postgres.sh) records the window it
- * needs; the archive of an earlier release does not, and restorePreviousPostgres leaves its times
- * as the release wrote them.
- */
 async function rebaseArchiveClock(
   archive: string,
   data: string,
@@ -390,8 +406,6 @@ async function rebaseArchiveClock(
           `from ${JSON.stringify(listed)}`
       );
     }
-    // dispatch_e2e_migrated takes no connection, so that a copy of it never waits for one. The
-    // move needs one, and it runs before any test asks for that copy.
     if (connectable === "f") {
       await sqlAt(admin, [`alter database ${name} with allow_connections true`], signal);
     }
