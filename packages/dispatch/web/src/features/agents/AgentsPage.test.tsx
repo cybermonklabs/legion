@@ -26,6 +26,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { pressArms } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
@@ -3195,7 +3196,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     await user.click(planner);
     expect(restore.getAttribute("aria-disabled")).toBeNull();
     expect(within(sends).queryByText(reason)).not.toBeInTheDocument();
-    await user.click(restore);
+    expect(await pressArms(() => user.click(restore))).toBe(true);
     expect(message()).toHaveProperty("value", "Keep this.");
     expect(planner).toHaveProperty("checked", true);
     expect(screen.queryByRole("region", { name: "Sends" })).not.toBeInTheDocument();

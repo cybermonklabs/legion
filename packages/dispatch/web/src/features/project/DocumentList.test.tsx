@@ -203,7 +203,6 @@ test("New document makes an empty document and opens its document page", async (
 
 test("New document by the keyboard: Enter puts the focus in Title, and Cancel gives it back", async () => {
   const user = userEvent.setup();
-  const stopFocusFixup = emulateChromiumFocusFixup();
   const { listProjectArtifacts, view } = renderList([]);
   try {
     const opener = await screen.findByRole("button", { name: "New document" });
@@ -219,7 +218,6 @@ test("New document by the keyboard: Enter puts the focus in Title, and Cancel gi
     disarm();
     view.unmount();
     listProjectArtifacts.mockRestore();
-    stopFocusFixup();
   }
 });
 
