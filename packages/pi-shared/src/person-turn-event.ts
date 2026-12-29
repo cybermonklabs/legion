@@ -61,10 +61,7 @@ export interface PersonTurnEvent {
 }
 
 /** Discriminated union disposition the subscriber returns. */
-export type PersonTurnDisposition =
-  | PersonTurnAccepted
-  | PersonTurnRefused
-  | PersonTurnWithdrawn;
+export type PersonTurnDisposition = PersonTurnAccepted | PersonTurnRefused | PersonTurnWithdrawn;
 
 export interface PersonTurnAccepted {
   readonly kind: "accepted";

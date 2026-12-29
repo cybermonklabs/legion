@@ -153,12 +153,20 @@ test("a Pod's Cipher token admits its NATS connection and Envoy registration, an
   await run.until("the owner to scan both loaded threads", () => scannedBy().length > 0)
   // Thread B has its own runtime now (all threads register independently)
   // but it has not completed Envoy setup yet, so whoami rejects.
+  // Gate: check whoami BEFORE B can finish its Envoy setup.
   await expect(
     run.settled("thread B's answer before it takes over", threadWhoami(run, B)),
   ).rejects.toThrow("Envoy is not ready")
-  expect(new Set(run.registrations.map(({ dir }) => dir))).toContain(join(run.root, "alpha"))
-  const alpha = run.registrations[0]?.instance
-  if (alpha === undefined) throw new Error("thread A's registration has no instance")
+  // B may have registered its own independent session, but only alpha
+  // holds the POD_SESSION registration at this point.  Assert exactly
+  // alpha for every POD_SESSION registration (B gets POD_SESSION only
+  // after A ends).
+  const podRegistrations = run.registrations.filter(({ session }) => session === POD_SESSION)
+  expect(new Set(podRegistrations.map(({ dir }) => dir))).toEqual(
+    new Set([join(run.root, "alpha")]),
+  )
+  const alpha = podRegistrations[0]?.instance
+  if (alpha === undefined) throw new Error("thread A's POD_SESSION registration has no instance")
   run.send(POD_SESSION, 1, "for alpha", "_INBOX.pod_alpha")
   await run.until("the pod message queued to thread A", () =>
     run.queued().some((args) => args[2] === A),
@@ -1459,11 +1467,15 @@ describe("under Codex's shared app server", () => {
     const fix = podBrokerFixture()
     const queueDir = makeDirectory()
     const queueSocket = join(queueDir, "queue.sock")
-    const queueSubmissions: Array<{ threadId: string; text: string; clientId: string }> = []
+    const queueSubmissions: Array<{
+      threadId: string
+      text: string
+      clientId: string
+      respondWith: (result: unknown) => void
+    }> = []
     // The held queue: when holdNext is true the server defers the
-    // thread/queue/add response until releaseHeld() is called.
+    // thread/queue/add response until the test calls respondWith().
     let holdNext = false
-    let heldReply: (() => void) | undefined
     const heldArrived = Promise.withResolvers<void>()
     const queueServer = Bun.serve({
       unix: queueSocket,
@@ -1481,23 +1493,16 @@ describe("under Codex's shared app server", () => {
           } else if (msg.method === "thread/queue/add") {
             const { threadId, clientUserMessageId, input } = msg.params
             const text = input?.[0]?.text ?? ""
-            queueSubmissions.push({ threadId, text, clientId: clientUserMessageId })
-            const respond = () =>
-              ws.send(
-                JSON.stringify({
-                  jsonrpc: "2.0",
-                  id: msg.id,
-                  result: {
-                    queuedSubmission: { id: crypto.randomUUID(), clientUserMessageId },
-                  },
-                }),
-              )
+            const respondWith = (result: unknown) =>
+              ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }))
+            queueSubmissions.push({ threadId, text, clientId: clientUserMessageId, respondWith })
             if (holdNext) {
               holdNext = false
-              heldReply = respond
               heldArrived.resolve()
             } else {
-              respond()
+              respondWith({
+                queuedSubmission: { id: crypto.randomUUID(), clientUserMessageId },
+              })
             }
           }
         },
@@ -1523,8 +1528,13 @@ describe("under Codex's shared app server", () => {
       run.send(POD_SESSION, 1, "held-payload", "_INBOX.held")
       await heldArrived.promise
       // The queue server received the submission but has NOT responded.
-      expect(queueSubmissions.some((s) => s.text.includes("held-payload"))).toBe(true)
-      // No NATS done yet -- the in-flight delivery is blocked.
+      const heldSub = queueSubmissions.find((s) => s.text.includes("held-payload"))
+      expect(heldSub).toBeDefined()
+      expect(heldSub?.threadId).toBe(A)
+      expect(heldSub?.clientId).toBeTruthy()
+      // No "done" NATS reply yet -- the in-flight delivery is blocked.
+      // The consumer sends "received" immediately, but "done" only after
+      // the queue server accepts the submission.
       expect(
         run.hub.published.some((f) => f.subject === "_INBOX.held" && f.payload === "done"),
       ).toBe(false)
@@ -1546,16 +1556,35 @@ describe("under Codex's shared app server", () => {
         expect(run.hub.openSubscribers(relay)).not.toContain(old)
       }
 
-      // Release A's held response.
-      expect(heldReply).toBeDefined()
-      heldReply?.()
-
-      // A's held delivery completes: done or error on the held reply.
-      // Either way, A's in-flight work settles without blocking B.
-      // Give it a moment to propagate.
-      await run.until("A's held delivery settles", () =>
-        run.hub.published.some((f) => f.subject === "_INBOX.held"),
+      // A's delivery was aborted when the scan loop detected A ended
+      // and called stop() on A's runtime.  The stopping signal fires,
+      // AbortSignal.any triggers in queueCodexRelayDelivery, the
+      // WebSocket is terminated, and the consumer settles with "nak".
+      // "done" never appears because the queue server never responded.
+      await run.until("A's held delivery nak'd", () =>
+        run.hub.published.some(
+          (f) => f.subject === "_INBOX.held" && f.payload === "nak",
+        ),
       )
+      // No "done" on the held reply: the abort prevented it.
+      expect(
+        run.hub.published.some((f) => f.subject === "_INBOX.held" && f.payload === "done"),
+      ).toBe(false)
+
+      // Stale control: release the held response AFTER A's WebSocket
+      // was terminated.  The respondWith send is silently discarded by
+      // the closed socket; no duplicate done or nak appears.
+      const beforeStale = run.hub.published.filter((f) => f.subject === "_INBOX.held").length
+      heldSub?.respondWith({
+        queuedSubmission: {
+          id: crypto.randomUUID(),
+          clientUserMessageId: heldSub.clientId,
+        },
+      })
+      // Allow microtask queue to settle.
+      await Bun.sleep(50)
+      const afterStale = run.hub.published.filter((f) => f.subject === "_INBOX.held").length
+      expect(afterStale).toBe(beforeStale)
 
       // Deliver a new message: B processes it.
       const before = queueSubmissions.length
@@ -1570,24 +1599,28 @@ describe("under Codex's shared app server", () => {
         run.hub.published.some((f) => f.subject === "_INBOX.b1" && f.payload === "done"),
       )
 
-      // Assert threadIds.
-      const heldSub = queueSubmissions.find((s) => s.text.includes("held-payload"))
-      expect(heldSub).toBeDefined()
-      expect(heldSub?.threadId).toBe(A)
+      // B's threadId is correct.
       const bSub = queueSubmissions.find((s) => s.text.includes("after-release"))
       expect(bSub).toBeDefined()
       expect(bSub?.threadId).toBe(B)
 
-      // Failure control: the held payload was submitted exactly once.
+      // --- Failure controls ---
+      // A's held payload was submitted exactly once.
       expect(queueSubmissions.filter((s) => s.text.includes("held-payload"))).toHaveLength(1)
-      // Failure control: B's payload was submitted exactly once.
+      // B's payload was submitted exactly once, with exactly one terminal done.
       expect(queueSubmissions.filter((s) => s.text.includes("after-release"))).toHaveLength(1)
-      // Failure control: no stale-A "done" for B's reply subject.
-      // A's held delivery should NOT have caused a spurious done on _INBOX.b1.
-      const b1Dones = run.hub.published.filter(
-        (f) => f.subject === "_INBOX.b1" && f.payload === "done",
+      // The consumer sends "received" first, then "done" after the delivery completes.
+      const b1Terminal = run.hub.published.filter(
+        (f) => f.subject === "_INBOX.b1" && (f.payload === "done" || f.payload === "nak"),
       )
-      expect(b1Dones).toHaveLength(1)
+      expect(b1Terminal).toHaveLength(1)
+      expect(b1Terminal[0]?.payload).toBe("done")
+      // No nak on B's reply: B's delivery succeeded cleanly.
+      expect(
+        run.hub.published.some(
+          (f) => f.subject === "_INBOX.b1" && f.payload === "nak",
+        ),
+      ).toBe(false)
     } finally {
       fix.server.close()
       queueServer.stop()
