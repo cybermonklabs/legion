@@ -124,7 +124,25 @@ sign_in_readers() {
   note "readers: alice@example.com (author, $private_project owner); bob@example.com (full member, not on $private_project); carol@example.com (full member, listed on $private_project); erin@example.com (limited member, listed on $private_project); frank@example.com (limited member, unlisted); shared-bearer (agent token, no reader)"
 }
 
-call_alice() { cookie_jar=$work/cookies-alice call_person "$@"; }
+call_alice() {
+  local method=$1 path=$2 body=${3:-} out status
+  local -a data=()
+  [ -z "$body" ] || data=(-H 'Content-Type: application/json' -d "$body")
+  out=$(mktemp "$work/call.XXXXXX")
+  status=$(curl -sS -o "$out" -w '%{http_code}' --max-time "$call_seconds" -X "$method" \
+    -b "$work/cookies-alice" -H "Origin: $target_url" "${data[@]}" "$target_url$path") || status=000
+  case "$status" in
+    2??)
+      cat "$out"
+      rm -f "$out"
+      ;;
+    *)
+      echo "$method $path answered $status: $(cat "$out")" >&2
+      rm -f "$out"
+      return 1
+      ;;
+  esac
+}
 
 grant_private_access() {
   local project=$1
@@ -342,7 +360,7 @@ two_builds_prerequisites \
 pass
 
 begin build
-two_builds_build dispatch-references-two-builds
+two_builds_build dispatch-references-two-builds "$(git -C "$root" rev-parse HEAD)"
 pass
 
 if [ -z "$sample_file" ]; then
