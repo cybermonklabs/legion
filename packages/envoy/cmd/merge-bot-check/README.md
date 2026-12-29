@@ -3,22 +3,31 @@
 Run from `packages/envoy`.
 
 ```sh
-go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json --run "$run" --sha "$staged_sha"
+go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json --run "$run" --sha "$staged_sha" \
+  --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID"
 go run ./cmd/merge-bot-check required-set --repo OWNER/REPO --profile cutover \
   --before ruleset-before.json --workflow .github/workflows/verify.yml \
-  --ci-app-id CI_APP_ID --merge-bot-app-id MERGE_BOT_APP_ID
-git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
+  --ci-app-id CI_APP_ID --merge-bot-app-id MERGE_BOT_APP_ID \
+  --ci-job "$CI_JOB" --ci-check "$CI_CHECK" --merge-bot-check "$MERGE_BOT_CHECK" --ref-prefix "$STAGING_REF_PREFIX"
+git fetch origin "$BRANCH" && go run ./cmd/merge-bot-check writer --repo OWNER/REPO --day YYYY-MM-DD \
+  --branch "$BRANCH" --ruleset-id "$RULESET_ID" --merge-bot-app-id MERGE_BOT_APP_ID \
+  --merge-bot-check "$MERGE_BOT_CHECK" --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID"
 go run ./cmd/merge-bot-check private-names --repo OWNER/REPO --day "$day" --check-name "$check" --record private-names.json
-go run ./cmd/merge-bot-check goal --repo OWNER/REPO --from "$cutover" --days 7 \
+go run ./cmd/merge-bot-check goal --repo OWNER/REPO --from "$window_start" --days 7 \
+  --branch "$BRANCH" --bot-login "$BOT_LOGIN" \
   --actions-config actions.json --main-record-workflow .github/workflows/publish-record.yml \
   --main-cache-workflow trunk-tests.yml --main-cache-job "Verify trunk"
-go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
+go run ./cmd/merge-bot-check verdict-time --repo OWNER/REPO --day YYYY-MM-DD \
+  --branch "$BRANCH" --merge-bot-app-id MERGE_BOT_APP_ID --labels-from "$LABELS_FROM" \
+  --source-manifest sources.json --record verdict-time.json
 go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.json \
-  --ref-prefix automation/merge-bot/ --since "$window_start" --until "$window_end"
+  --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID" \
+  --ref-prefix "$STAGING_REF_PREFIX" --since "$window_start" --until "$window_end"
 ```
 
-These commands only read. `required-set` requires `--repo owner/name` for a live read.
-The other commands default to `cybermonklabs/legion` and accept `--repo` to select another repository.
+These commands only read. Every live run needs `--repo owner/name`: it has no default, and no
+command assumes one deployment's repository, branch, App, bot identity, ruleset, check names or
+workflow. `own-jobs` reads only the build manager's audit log and takes no `--repo`.
 GitHub reads use `GH_TOKEN` when set.
 `--github-api` changes the API base URL, including for local process checks.
 Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
@@ -37,7 +46,10 @@ For `goal`, `--main-record-workflow` identifies the publisher of the main record
 Pass the sole job's display name if it publishes `bazel-bep`.
 For matrix jobs named `<job> (<part>)` that publish `bazel-bep-<part>`, pass the display name before the part suffix.
 For `private-names`, `--check-name` is the exact name used in Dispatch omissions and GitHub check runs.
-Replay reports UNKNOWN when a supplied selector conflicts with the recording or necessary evidence is unreadable.
+One replay rule holds for every setting: the record's value wins, a flag naming another value
+gives UNKNOWN (exit 3) and names the flag, a record written before a setting was recorded takes
+it from the flag, and with neither the result is UNKNOWN. No command falls back to a
+deployment's value. Replay also reports UNKNOWN when necessary evidence is unreadable.
 
 Use `merge-bot-check --help` to list the checks. Use
 `merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.

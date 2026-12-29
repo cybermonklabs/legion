@@ -31,7 +31,7 @@ func goalCommand() subcommand {
 		fs.StringVar(&o.mainRecordWorkflow, "main-record-workflow", "", "repository-relative workflow path that publishes main-record artifacts")
 		fs.StringVar(&o.mainCacheWorkflow, "main-cache-workflow", "", "workflow filename for historical main-branch Bazel evidence")
 		fs.StringVar(&o.mainCacheJob, "main-cache-job", "", "job display name or matrix job name before the part suffix for historical main-branch Bazel evidence")
-		fs.StringVar(&o.from, "from", "", "the cutover's time, RFC 3339 (2026-12-09T05:00:00Z); the window starts there")
+		fs.StringVar(&o.from, "from", "", "the time the window starts, RFC 3339 (2026-01-02T15:04:05Z); for a first reading, the time the bot took over merging")
 		fs.IntVar(&o.days, "days", 7, "number of days")
 		fs.StringVar(&o.githubTokenCommand, "github-token-command", "", "a shell command that prints a GitHub token, run in place of GH_TOKEN for the first token, again 50 minutes after each token it gave, after a wait for a rate-limit reset and on a 401; what it prints is never shown or recorded")
 		fs.StringVar(&o.jobMinutesFile, "job-minutes-file", "", "the file job-minutes.sh writes for the same --from and --days: each week's runner job-minutes, recorded with the rest; without it they are UNKNOWN")
@@ -53,7 +53,7 @@ func goalCommand() subcommand {
 	}
 	command.liveArgs = func(o *options, fs *flag.FlagSet) error {
 		if _, err := time.Parse(time.RFC3339, o.from); err != nil {
-			return errors.New("--from must be the cutover's time, RFC 3339 (2026-12-09T05:00:00Z)")
+			return errors.New("--from must be the time the window starts, RFC 3339 (2026-01-02T15:04:05Z)")
 		}
 		if err := validBranch(o.branch); err != nil {
 			return err
@@ -929,6 +929,9 @@ func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) (mergeTi
 }
 
 func prepareGoal(replay *goalRecord, o options) error {
+	if err := replayRepo(replay.Repo, o); err != nil {
+		return err
+	}
 	var err error
 	replay.Actions, err = actionsForReplay(replay.Actions, o.actions)
 	if err == nil {

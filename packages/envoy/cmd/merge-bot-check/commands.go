@@ -17,6 +17,7 @@ type options struct {
 	repo, fromFile, record, githubAPI, day, from, sha, base, head, fault string
 	run, self                                                            int64
 	days, layers                                                         int
+	layersGiven                                                          bool
 	attempt                                                              int
 	members                                                              []causeMember
 	staging                                                              bool
@@ -59,6 +60,16 @@ func isStagingBranch(branch, prefix string) bool {
 func validStagingPrefix(prefix string) bool {
 	return !strings.HasPrefix(prefix, "refs/heads/") && strings.HasSuffix(prefix, "/") &&
 		!strings.ContainsAny(prefix, " \t\r\n*?[]+!\\")
+}
+
+// replayRepo refuses a replay whose --repo names another repository than the record's: the
+// record wins, and a flag that contradicts it leaves the replay unreadable rather than judging
+// one repository's evidence as another's.
+func replayRepo(recorded string, o options) error {
+	if o.fromFile == "" || o.repo == "" || strings.EqualFold(o.repo, recorded) {
+		return nil
+	}
+	return fmt.Errorf("--repo=%q differs from recorded %q", o.repo, recorded)
 }
 
 func validWorkflowPath(file string) bool {

@@ -58,6 +58,13 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 	}
 	command.prepare = func(data any, o options, _ *flag.FlagSet) error {
 		r := data.(*stagingRecord)
+		recordedRepo := r.Repo
+		if r.Window != nil {
+			recordedRepo = r.Window.Repo
+		}
+		if err := replayRepo(recordedRepo, o); err != nil {
+			return err
+		}
 		var err error
 		if r.Window != nil {
 			r.Window.Actions, err = actionsForReplay(r.Window.Actions, o.actions)
@@ -75,9 +82,10 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 	return command
 }
 
-// stagingRef matches the refs the merge bot pushes a staging to: the bot's own prefix, then the
-// staging's UUIDv7 and the push number.
-var stagingRef = regexp.MustCompile(`^` + regexp.QuoteMeta(conflicts.GitHubStagingRefs) +
+// stagingRef matches a ref the merge bot pushes a staging to: the branch prefix the operator
+// gave the bot, then the staging's UUIDv7 and the push number. The prefix is a setting, so the
+// pattern fixes only the bot's own two-level tail and requires at least one prefix segment.
+var stagingRef = regexp.MustCompile(`^(?:[^/]+/)+` +
 	`[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
 
 const stagingEvent = "push"

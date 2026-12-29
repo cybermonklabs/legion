@@ -219,17 +219,31 @@ func TestVerdictTimeRefusesADayThatIsNoDate(t *testing.T) {
 	}
 }
 
-// verdictFixtureTarget is the branch and App a recorded fixture was read under.
+// verdictFixtureTarget is the branch, App and labels-route start a recorded fixture was read
+// under. A fixture that names no labels_from gives the end of the fixtures' day, so a stand-in
+// that refuses the labels route reads as a Dispatch that began to serve label writes after the
+// day: the case each fixture was written for.
 func verdictFixtureTarget(fixture map[string]any) verdictTimeTarget {
 	branch, _ := fixture["branch"].(string)
 	app, _ := fixture["merge_bot_app_id"].(float64)
-	return verdictTimeTarget{Branch: branch, MergeBotAppID: int64(app)}
+	from, ok := fixture["labels_from"].(string)
+	if !ok {
+		from = verdictFixtureLabelsFrom
+	}
+	return verdictTimeTarget{Branch: branch, MergeBotAppID: int64(app), LabelsFrom: from}
 }
 
-// verdictFixtureFlags gives a live run of a recorded fixture the branch and App it was read under.
+// verdictFixtureLabelsFrom is the end of the day the verdict-time fixtures record.
+const verdictFixtureLabelsFrom = "2026-12-08T00:00:00Z"
+
+// verdictFixtureFlags gives a live run of a recorded fixture the settings it was read under.
 func verdictFixtureFlags(fixture map[string]any) []string {
 	target := verdictFixtureTarget(fixture)
-	return []string{"--branch", target.Branch, "--merge-bot-app-id", strconv.FormatInt(target.MergeBotAppID, 10)}
+	flags := []string{"--branch", target.Branch, "--merge-bot-app-id", strconv.FormatInt(target.MergeBotAppID, 10)}
+	if target.LabelsFrom != "" {
+		flags = append(flags, "--labels-from", target.LabelsFrom)
+	}
+	return flags
 }
 
 type standInShape struct {
@@ -754,37 +768,49 @@ func TestVerdictTimeLiveWithLabelWriterAndCompleteManifest(t *testing.T) {
 	}
 }
 
-// TestVerdictTimeLabelDecisionTable exercises the labels route and whether the App wrote the held
-// label on the day's pull requests.
+// TestVerdictTimeLabelDecisionTable exercises the labels route, whether the App wrote the held
+// label on the day's pull requests, and the operator's --labels-from setting.
 func TestVerdictTimeLabelDecisionTable(t *testing.T) {
 	const (
 		judgedUnknown = "label decisions|a decision missing from the journal"
 		judgedFail    = "#12 changed to free"
-		notJudged     = "on none of the day's 3 pull requests before the day ended, so no label write is judged|PASS"
+		notJudged     = "serves label writes only from 2026-12-08T00:00:00Z, after 2026-12-07 ended, so no label write is judged|PASS"
+		notKnown      = "whether this Dispatch served label writes on 2026-12-07 is not known: --labels-from says from when it does"
+		served        = "though this Dispatch serves label writes from 2026-12-06T00:00:00Z, before 2026-12-07 ended"
 		errorUnknown  = "Dispatch merge-window/labels: HTTP 502"
 	)
 	for _, tc := range []struct {
-		route   int
-		person  bool
-		fixture string
-		code    int
-		message string
+		route      int
+		person     bool
+		fixture    string
+		labelsFrom string
+		code       int
+		message    string
 	}{
-		{http.StatusOK, false, "pass", 3, judgedUnknown},
-		{http.StatusOK, false, "label-missing", 1, judgedFail},
-		{http.StatusNotFound, false, "pass", 3, "the labels route answered 404, though App %d wrote merge-window:held on #12"},
-		{http.StatusNotFound, false, "label-missing", 3, "the labels route answered 404, though App %d wrote merge-window:held on #12"},
-		{http.StatusNotFound, true, "pass", 0, "the labels route answered 404, and App %d wrote merge-window:held|" + notJudged},
-		{http.StatusNotFound, true, "label-missing", 0, "the labels route answered 404, and App %d wrote merge-window:held|" + notJudged},
-		{http.StatusBadGateway, false, "pass", 3, errorUnknown},
-		{http.StatusBadGateway, false, "label-missing", 3, errorUnknown},
-		{http.StatusBadGateway, true, "pass", 3, errorUnknown},
-		{http.StatusBadGateway, true, "label-missing", 3, errorUnknown},
+		{route: http.StatusOK, fixture: "pass", code: 3, message: judgedUnknown},
+		{route: http.StatusOK, fixture: "label-missing", code: 1, message: judgedFail},
+		{route: http.StatusNotFound, fixture: "pass", code: 3, message: "the labels route answered 404, though App %d wrote merge-window:held on #12"},
+		{route: http.StatusNotFound, fixture: "label-missing", code: 3, message: "the labels route answered 404, though App %d wrote merge-window:held on #12"},
+		{route: http.StatusNotFound, person: true, fixture: "pass", code: 0, message: "the labels route answered 404|" + notJudged},
+		{route: http.StatusNotFound, person: true, fixture: "label-missing", code: 0, message: "the labels route answered 404|" + notJudged},
+		{route: http.StatusNotFound, person: true, fixture: "pass", labelsFrom: "none", code: 3, message: "the labels route answered 404|" + notKnown},
+		{route: http.StatusNotFound, person: true, fixture: "pass", labelsFrom: "2026-12-06T00:00:00Z", code: 3, message: "the labels route answered 404|" + served},
+		{route: http.StatusBadGateway, fixture: "pass", code: 3, message: errorUnknown},
+		{route: http.StatusBadGateway, fixture: "label-missing", code: 3, message: errorUnknown},
+		{route: http.StatusBadGateway, person: true, fixture: "pass", code: 3, message: errorUnknown},
+		{route: http.StatusBadGateway, person: true, fixture: "label-missing", code: 3, message: errorUnknown},
 	} {
-		t.Run(fmt.Sprintf("route %d, held label by a person %t, %s", tc.route, tc.person, tc.fixture), func(t *testing.T) {
+		t.Run(fmt.Sprintf("route %d, held label by a person %t, %s, labels from %q", tc.route, tc.person, tc.fixture, tc.labelsFrom), func(t *testing.T) {
 			fixture := readFixture[map[string]any](t, "verdict-time", tc.fixture)
 			if tc.person {
 				heldLabelByPerson(fixture)
+			}
+			switch tc.labelsFrom {
+			case "":
+			case "none":
+				fixture["labels_from"] = ""
+			default:
+				fixture["labels_from"] = tc.labelsFrom
 			}
 			shape := standInShape{refuse: map[string]int{}}
 			if tc.route != http.StatusOK {

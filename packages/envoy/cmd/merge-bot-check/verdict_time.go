@@ -23,6 +23,7 @@ func verdictTimeCommand() subcommand {
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
 		fs.StringVar(&o.verdictTime.Branch, "branch", "", "branch the bot merges into, without refs/heads/; required for a live run")
 		fs.Int64Var(&o.verdictTime.MergeBotAppID, "merge-bot-app-id", 0, "GitHub App ID that posts the bot check and writes the "+heldLabel+" label; required for a live run")
+		fs.StringVar(&o.verdictTime.LabelsFrom, "labels-from", "", "RFC 3339 time from which this Dispatch serves the label-write journal; a day that ended before it expects no label write, and without it a day whose labels route answers 404 is UNKNOWN")
 	}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
 		if _, err := time.Parse(time.DateOnly, o.day); err != nil {
@@ -42,10 +43,12 @@ func verdictTimeCommand() subcommand {
 }
 
 // verdictTimeTarget is the operator's side of a verdict-time read: the branch the bot merges
-// into and the App that posts its check and writes the held label.
+// into, the App that posts its check and writes the held label, and the time from which this
+// Dispatch serves label writes.
 type verdictTimeTarget struct {
 	Branch        string `json:"branch,omitempty"`
 	MergeBotAppID int64  `json:"merge_bot_app_id,omitempty"`
+	LabelsFrom    string `json:"labels_from,omitempty"`
 }
 
 func (t verdictTimeTarget) validate() error {
@@ -55,12 +58,28 @@ func (t verdictTimeTarget) validate() error {
 	case t.MergeBotAppID <= 0:
 		return errors.New("--merge-bot-app-id must be a positive GitHub App ID")
 	}
+	if _, err := t.labelsFrom(); err != nil {
+		return err
+	}
 	return nil
 }
 
+// labelsFrom reads the time this Dispatch began to serve label writes. An unset value gives a
+// zero time, which dates no label writer.
+func (t verdictTimeTarget) labelsFrom() (time.Time, error) {
+	if t.LabelsFrom == "" {
+		return time.Time{}, nil
+	}
+	at, err := time.Parse(time.RFC3339, t.LabelsFrom)
+	if err != nil {
+		return time.Time{}, errors.New("--labels-from must be an RFC 3339 time")
+	}
+	return at.UTC(), nil
+}
+
 // replayTarget holds a replay to the repository, branch and App the record was read under. A
-// flag that names another value is refused. A record made before verdict-time recorded its
-// branch and App takes them from the flags, and without the flags it cannot be judged.
+// flag that names another value is refused. A record made before verdict-time recorded a
+// setting takes it from the flag, and without the flag the required settings cannot be judged.
 func (r *verdictTimeRecord) replayTarget(flags verdictTimeTarget, given map[string]string) error {
 	if repo, ok := given["repo"]; ok && !strings.EqualFold(repo, r.Repo) {
 		return fmt.Errorf("--repo=%q differs from recorded %q", repo, r.Repo)
@@ -68,17 +87,19 @@ func (r *verdictTimeRecord) replayTarget(flags verdictTimeTarget, given map[stri
 	var absent, needed []string
 	for _, setting := range []struct {
 		flag, name, recorded string
+		unrecorded, optional bool
 	}{
-		{"branch", "branch", r.Branch},
-		{"merge-bot-app-id", "merge bot App ID", strconv.FormatInt(r.MergeBotAppID, 10)},
+		{flag: "branch", name: "branch", recorded: r.Branch, unrecorded: r.Branch == ""},
+		{flag: "merge-bot-app-id", name: "merge bot App ID", recorded: strconv.FormatInt(r.MergeBotAppID, 10), unrecorded: r.MergeBotAppID == 0},
+		{flag: "labels-from", name: "labels-route start", recorded: r.LabelsFrom, unrecorded: r.LabelsFrom == "", optional: true},
 	} {
 		value, ok := given[setting.flag]
 		switch {
-		case setting.recorded != "" && setting.recorded != "0":
+		case !setting.unrecorded:
 			if ok && value != setting.recorded {
 				return fmt.Errorf("--%s=%q differs from recorded %q", setting.flag, value, setting.recorded)
 			}
-		case !ok:
+		case !ok && !setting.optional:
 			absent, needed = append(absent, setting.name), append(needed, "--"+setting.flag)
 		}
 	}
@@ -90,6 +111,9 @@ func (r *verdictTimeRecord) replayTarget(flags verdictTimeTarget, given map[stri
 	}
 	if r.MergeBotAppID == 0 {
 		r.MergeBotAppID = flags.MergeBotAppID
+	}
+	if r.LabelsFrom == "" {
+		r.LabelsFrom = flags.LabelsFrom
 	}
 	return r.verdictTimeTarget.validate()
 }
@@ -181,8 +205,11 @@ type labelWriter struct {
 }
 
 // labelReading tells whether the day's label writes are judged. A 404 from the labels route
-// means this Dispatch serves no label writer, unless the App already wrote the held label on one
-// of the day's pull requests before the day ended: then a writer ran that the route does not show.
+// answers the same way for a Dispatch that serves no label-write journal and for one whose
+// journal is broken, so the day's own evidence alone cannot tell them apart: --labels-from says
+// when this Dispatch began to serve the journal. A day that ended at or before that time expects
+// no label write. A later day, or a day on which the App wrote the held label although the route
+// answers 404, is unread. Without the setting the day is unread too.
 func (r *verdictTimeRecord) labelReading(end time.Time) (judge bool, unknown, note string) {
 	switch {
 	case r.LabelWrites != nil:
@@ -196,8 +223,19 @@ func (r *verdictTimeRecord) labelReading(end time.Time) (judge bool, unknown, no
 		return false, fmt.Sprintf("the labels route answered 404, though App %d wrote %s on #%d at %s, before the day ended",
 			r.MergeBotAppID, heldLabel, number, write.Format(time.RFC3339Nano)), ""
 	}
-	return false, "", fmt.Sprintf("the labels route answered 404, and App %d wrote %s on none of the day's %d pull requests before the day ended, so no label write is judged",
-		r.MergeBotAppID, heldLabel, len(r.PullRequests))
+	served, err := r.labelsFrom()
+	switch {
+	case err != nil:
+		return false, err.Error(), ""
+	case served.IsZero():
+		return false, fmt.Sprintf("the labels route answered 404, and App %d wrote %s on none of the day's %d pull requests before the day ended, so whether this Dispatch served label writes on %s is not known: --labels-from says from when it does",
+			r.MergeBotAppID, heldLabel, len(r.PullRequests), r.Day), ""
+	case end.After(served):
+		return false, fmt.Sprintf("the labels route answered 404, though this Dispatch serves label writes from %s, before %s ended",
+			served.Format(time.RFC3339), r.Day), ""
+	}
+	return false, "", fmt.Sprintf("the labels route answered 404, and this Dispatch serves label writes only from %s, after %s ended, so no label write is judged",
+		served.Format(time.RFC3339), r.Day)
 }
 
 // appHeldLabelWrite finds the App's earliest write of the held label before end on the day's
@@ -551,7 +589,9 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		}
 	}
 	if !judgeLabels {
-		out.summary = append(out.summary, labelsNote)
+		if labelsNote != "" {
+			out.summary = append(out.summary, labelsNote)
+		}
 		return out
 	}
 	out.decisiveFailure = len(out.failures) > 0 && len(out.unknown) == 0

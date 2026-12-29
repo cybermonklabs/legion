@@ -793,8 +793,8 @@ func (d *writerDay) checkLayer(out *result, row writerJournalRow, prefix string,
 	}
 	gate, gateOK := d.checkSuccess(out, row, pull)
 	if row.Action == mergebot.MergeFoundDone && gate != nil {
-		out.summary = append(out.summary, fmt.Sprintf("found done: #%d at %s onto %s, merged %s, %s after its merge-bot success (check run %d)",
-			layer.Number, pull.Head.SHA, parent, pull.MergedAt.UTC().Format(time.RFC3339), pull.MergedAt.Sub(gate.StartedAt), gate.ID))
+		out.summary = append(out.summary, fmt.Sprintf("found done: #%d at %s onto %s, merged %s, %s after its %s success (check run %d)",
+			layer.Number, pull.Head.SHA, parent, pull.MergedAt.UTC().Format(time.RFC3339), pull.MergedAt.Sub(gate.StartedAt), d.target.Check, gate.ID))
 	}
 	return parentOK && byOK && headOK && gateOK
 }
@@ -851,7 +851,7 @@ func (d *writerDay) checkSuccess(out *result, row writerJournalRow, pull writerP
 	head := pull.Head.SHA
 	runs, read := d.ownRuns(head)
 	if !read {
-		out.unread("merge-bot check runs at #%d's merged head %s were not read", pull.Number, head)
+		out.unread("%s check runs at #%d's merged head %s were not read", d.target.Check, pull.Number, head)
 		return nil, false
 	}
 	i := slices.IndexFunc(runs, func(run writerCheckRun) bool { return !run.StartedAt.After(*pull.MergedAt) })
@@ -861,15 +861,15 @@ func (d *writerDay) checkSuccess(out *result, row writerJournalRow, pull writerP
 	}
 	gate, ok := runs[i], true
 	if !gate.passed() {
-		out.fail("the merge-bot run that let #%d merge (check run %d) is %s, not success", pull.Number, gate.ID, gate.Conclusion)
+		out.fail("the %s run that let #%d merge (check run %d) is %s, not success", d.target.Check, pull.Number, gate.ID, gate.Conclusion)
 		ok = false
 	}
 	if gate.StartedAt.Before(second(row.IntendedAt)) {
-		out.fail("#%d's merge-bot success (check run %d) was posted at %s, before its row read main at %s", pull.Number, gate.ID, gate.StartedAt.Format(time.RFC3339), row.IntendedAt.Format(time.RFC3339Nano))
+		out.fail("#%d's %s success (check run %d) was posted at %s, before its row read %s at %s", pull.Number, d.target.Check, gate.ID, gate.StartedAt.Format(time.RFC3339), d.target.Branch, row.IntendedAt.Format(time.RFC3339Nano))
 		ok = false
 	}
 	if latest := runs[0]; !latest.passed() {
-		out.fail("merge-bot %s (check run %d, posted %s) replaced the success that let #%d merge at %s", latest.Conclusion, latest.ID, latest.StartedAt.Format(time.RFC3339), pull.Number, head)
+		out.fail("%s %s (check run %d, posted %s) replaced the success that let #%d merge at %s", d.target.Check, latest.Conclusion, latest.ID, latest.StartedAt.Format(time.RFC3339), pull.Number, head)
 		ok = false
 	}
 	return &gate, ok
@@ -910,7 +910,7 @@ func (d *writerDay) checkStanding(out *result) {
 		seen[h.sha] = true
 		runs, read := d.ownRuns(h.sha)
 		if !read {
-			out.unread("merge-bot check runs at #%d's head %s were not read", h.number, h.sha)
+			out.unread("%s check runs at #%d's head %s were not read", d.target.Check, h.number, h.sha)
 			continue
 		}
 		i := slices.IndexFunc(runs, func(run writerCheckRun) bool { return run.StartedAt.Before(d.end) })

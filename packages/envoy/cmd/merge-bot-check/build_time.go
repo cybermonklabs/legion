@@ -299,6 +299,12 @@ func checkBuildTime(r *buildTimeRecord, _ options) result {
 	}
 	samples, listed := r.samples(build, githubAt, end)
 	out.summary = append(out.summary, listed...)
+	// Empty inventories on both sides match each other and establish nothing: a timed run of the
+	// build service has a plan Job, so runs with no plan Job in the week are unread, not sound.
+	if len(samples) > 0 && len(inWeek) == 0 {
+		out.unread("the week's %d group runs name no plan Job of a launch pushed in it, so no run is bound to a Job the build service created", len(samples))
+		return out
+	}
 	judgeGroupRuns(samples, r.From, end, &out)
 	return out
 }

@@ -306,6 +306,28 @@ func TestFailureRecordsNormalizeEveryWorkspaceName(t *testing.T) {
 	}
 }
 
+// TestFailureRecordsNormalizeEachRunnerWorkDirectory reads the work directory of a GitHub-hosted
+// runner and of a self-hosted one the same way: a record must hold neither machine's own path.
+func TestFailureRecordsNormalizeEachRunnerWorkDirectory(t *testing.T) {
+	t.Parallel()
+	records := func(prefix string) []string {
+		log := "=== RUN   TestFail\n    test.go:7: open " + prefix + "pkg/data.json: no such file\n--- FAIL: TestFail (0.01s)\nFAIL\n"
+		return writeRecordedLeg(t, recordedLegInput{label: textcheckLabel, class: "go_test", log: log}).Targets[textcheckLabel].Records
+	}
+	want := []string{"TestFail\n    test.go:7: open <runner>/pkg/data.json: no such file"}
+	for _, prefix := range []string{
+		"/home/runner/work/acme/widgets/",
+		"/home/runner/work/_temp/",
+		"/home/runner-2/work/acme/widgets/",
+		"/opt/actions-runner/_work/acme/widgets/",
+		"/srv/ci/runners/builder-7/_work/_temp/",
+	} {
+		if got := records(prefix); !slices.Equal(got, want) {
+			t.Errorf("work directory %q: records %q, want %q", prefix, got, want)
+		}
+	}
+}
+
 func TestFailureRecordsPreserveFallbackText(t *testing.T) {
 	t.Parallel()
 	const label = "//a:ordinary_test"

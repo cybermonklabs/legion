@@ -125,14 +125,14 @@ func (p writerPull) headFromActivity(end time.Time, closed bool, activity []repo
 			continue
 		}
 		if change.After != current || len(change.Before) != 40 || len(change.After) != 40 {
-			return "", errors.New("its head ref activity does not link its current head to the interval's end")
+			return "", errors.New("its head ref activity does not link its current head to that time")
 		}
 		if change.Timestamp.Before(end) && current != createdFrom {
 			return current, nil
 		}
 		current = change.Before
 	}
-	return "", errors.New("its head ref activity does not establish a head at the interval's end")
+	return "", errors.New("its head ref activity does not establish a head at that time")
 }
 
 func (c *apiClient) writerPullTimeline(ctx context.Context, repo string, number int) ([]writerPullEvent, error) {

@@ -341,22 +341,34 @@ func TestVerdictTimeReplaysARecordWithoutTheSettings(t *testing.T) {
 	}
 }
 
-// TestVerdictTimeLabelsRouteAbsent reads a day whose labels route answers 404 from the day's own
-// evidence alone: the operator's App writing the held label shows a label writer the route does
-// not serve, and no such write leaves the labels unjudged. A record that holds the label writer's
-// pull request, from before, replays as it did.
+// TestVerdictTimeLabelsRouteAbsent reads a day whose labels route answers 404. The route answers
+// the same way for a Dispatch that serves no label-write journal and for one whose journal is
+// broken, so --labels-from, the time this Dispatch began to serve it, decides: a day that ended
+// before it expects no label write, a later day is unread, and so is a day on which the App
+// wrote the held label although the route answers 404. Without the setting the day is unread. A
+// record that holds the label writer's pull request, from before, dates the writer and replays
+// as it did.
 func TestVerdictTimeLabelsRouteAbsent(t *testing.T) {
 	op := verdictWidgets
 	app := strconv.FormatInt(op.app, 10)
-	notJudged := "no label write is judged"
+	notKnown := "whether this Dispatch served label writes on 2026-12-07 is not known: --labels-from says from when it does"
 	for _, tc := range []struct {
-		name   string
-		person bool
-		code   int
-		wants  []string
+		name       string
+		person     bool
+		labelsFrom string
+		code       int
+		wants      []string
 	}{
-		{"the App wrote the held label", false, 3, []string{"the labels route answered 404", "App " + app, "#12", verdictHeldAt}},
-		{"a person wrote the held label", true, 0, []string{"the labels route answered 404", "App " + app, notJudged, "PASS: verdict-time"}},
+		{name: "the App wrote the held label", code: 3,
+			wants: []string{"the labels route answered 404", "App " + app, "#12", verdictHeldAt}},
+		{name: "a person wrote the held label and the setting is absent", person: true, code: 3,
+			wants: []string{"the labels route answered 404", "App " + app, notKnown, "UNKNOWN:"}},
+		{name: "the journal serves only after the day", person: true, labelsFrom: "2026-12-08T00:00:00Z", code: 0,
+			wants: []string{"serves label writes only from 2026-12-08T00:00:00Z, after 2026-12-07 ended, so no label write is judged", "PASS: verdict-time"}},
+		{name: "the journal serves the day", person: true, labelsFrom: "2026-12-06T00:00:00Z", code: 3,
+			wants: []string{"though this Dispatch serves label writes from 2026-12-06T00:00:00Z, before 2026-12-07 ended", "UNKNOWN:"}},
+		{name: "the App wrote the held label and the journal serves only after the day", labelsFrom: "2026-12-08T00:00:00Z", code: 3,
+			wants: []string{"the labels route answered 404", "App " + app, "#12", verdictHeldAt}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture, manifest := verdictLabelWriterDay(t)
@@ -366,7 +378,11 @@ func TestVerdictTimeLabelsRouteAbsent(t *testing.T) {
 			}
 			gateway, reads := operatorGateway(t, fixture, standInShape{refuse: map[string]int{"/api/v2/merge-window/labels": http.StatusNotFound}})
 			record := filepath.Join(t.TempDir(), "record.json")
-			code, output := runVerdict(t, liveVerdictArgs(t, op, gateway.URL, manifest, record)...)
+			args := liveVerdictArgs(t, op, gateway.URL, manifest, record)
+			if tc.labelsFrom != "" {
+				args = append(args, "--labels-from", tc.labelsFrom)
+			}
+			code, output := runVerdict(t, args...)
 			wantVerdict(t, "live", code, output, tc.code, tc.wants...)
 			for _, repo := range reads() {
 				if repo != op.repo && repo != "fork/widgets" {

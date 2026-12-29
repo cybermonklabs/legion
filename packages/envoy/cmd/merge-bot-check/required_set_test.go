@@ -1632,6 +1632,13 @@ func TestRequiredSetNeedsEvidenceThatTheJobCanRun(t *testing.T) {
 		{"referenced workflow without its check evidence", "    uses: ./.github/workflows/shared.yml\n", "jobs.ci.uses", 3},
 		{"conflicting step", "    runs-on: ubuntu-24.04\n    steps: [{run: 'true', uses: actions/checkout@v4}]\n", "jobs.ci.steps[0]", 3},
 		{"readable runner and step", "    runs-on: [self-hosted, linux]\n    steps: [{run: 'true'}]\n", "PASS: required-set", 0},
+		// GitHub selects a self-hosted runner group with a mapping, which is neither a label
+		// nor a list of labels: https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions#jobsjob_idruns-on
+		{"a self-hosted runner group", "    runs-on:\n      group: builders\n      labels: [linux, x64]\n    steps: [{run: 'true'}]\n", "PASS: required-set", 0},
+		{"a runner group alone", "    runs-on: {group: builders}\n    steps: [{run: 'true'}]\n", "PASS: required-set", 0},
+		{"runner labels alone in a mapping", "    runs-on: {labels: [linux]}\n    steps: [{run: 'true'}]\n", "PASS: required-set", 0},
+		{"a runner mapping that names neither", "    runs-on: {other: x}\n    steps: [{run: 'true'}]\n", "jobs.ci.runs-on", 3},
+		{"a runner group that is not a name", "    runs-on: {group: [builders]}\n    steps: [{run: 'true'}]\n", "jobs.ci.runs-on.group", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")

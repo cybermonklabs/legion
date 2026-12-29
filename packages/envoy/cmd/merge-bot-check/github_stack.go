@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,7 +28,17 @@ Tokens: GH_AUTHOR_TOKEN holds the separate author's token, GH_REVIEWER_TOKEN hol
 Writes to the scratch repository.`,
 		collectGithubStack, checkGithubStack)
 	command.flags = func(fs *flag.FlagSet, o *options) {
-		fs.IntVar(&o.layers, "layers", 3, "number of stack layers, 2 through 30")
+		// A live run's default is three layers. A replay that names no --layers judges the
+		// record by the layer count the record holds, so a two-layer record needs no flag.
+		o.layers = 3
+		fs.Func("layers", "number of stack layers, 2 through 30 (3)", func(value string) error {
+			n, err := strconv.Atoi(value)
+			if err != nil {
+				return errors.New("--layers must be a number from 2 through 30")
+			}
+			o.layers, o.layersGiven = n, true
+			return nil
+		})
 		fs.Int64Var(&o.stackTarget.AppID, "merge-bot-app-id", 0, "GitHub App ID of the bot and reviewer")
 		fs.StringVar(&o.stackTarget.CheckName, "merge-bot-check", "", "required check name posted by the bot")
 		fs.StringVar(&o.stackTarget.MainRef, "main-ref", "", "default branch of the scratch repository")
@@ -98,20 +109,26 @@ func (t githubStackTarget) validate() error {
 // does not hold comes from its flag, and a flag that names another value than the record is
 // refused, so a replay judges the record by the settings of its own run.
 func recordedStackTarget(r *githubStackRecord, o options) (githubStackTarget, error) {
+	if err := replayRepo(r.Repo, o); err != nil {
+		return githubStackTarget{}, err
+	}
 	flags := o.stackTarget
 	t := flags
 	if r.Target != nil {
 		t = *r.Target
+		// A text setting named "0" is a value, not an omission: only the App ID, a number, is
+		// unset at zero.
 		for _, field := range []struct {
-			name         string
-			record, flag string
+			name               string
+			record, flag       string
+			hasRecord, hasFlag bool
 		}{
-			{"--merge-bot-app-id", fmt.Sprint(t.AppID), fmt.Sprint(flags.AppID)},
-			{"--merge-bot-check", t.CheckName, flags.CheckName},
-			{"--main-ref", t.MainRef, flags.MainRef},
-			{"--production-repo", t.ProductionRepo, flags.ProductionRepo},
+			{"--merge-bot-app-id", fmt.Sprint(t.AppID), fmt.Sprint(flags.AppID), t.AppID != 0, flags.AppID != 0},
+			{"--merge-bot-check", t.CheckName, flags.CheckName, t.CheckName != "", flags.CheckName != ""},
+			{"--main-ref", t.MainRef, flags.MainRef, t.MainRef != "", flags.MainRef != ""},
+			{"--production-repo", t.ProductionRepo, flags.ProductionRepo, t.ProductionRepo != "", flags.ProductionRepo != ""},
 		} {
-			if field.record != "" && field.record != "0" && field.flag != "" && field.flag != "0" && field.record != field.flag {
+			if field.hasRecord && field.hasFlag && field.record != field.flag {
 				return githubStackTarget{}, fmt.Errorf("%s %s does not match the record's %s", field.name, field.flag, field.record)
 			}
 		}

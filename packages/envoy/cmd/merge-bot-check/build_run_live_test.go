@@ -583,10 +583,18 @@ func TestJunitCasesRejectEmptyAndNonXML(t *testing.T) {
 
 func TestAuditRowsNameTheCreatedJob(t *testing.T) {
 	t.Parallel()
-	const jobs = "batch/v1/namespaces/builds-ns/jobs"
+	// The method name and the label keys are Kubernetes' and the build service's own wire
+	// spellings, written out here so a change to the reader's constants fails this test.
+	const (
+		jobs      = "batch/v1/namespaces/builds-ns/jobs"
+		create    = "io.k8s.batch.v1.jobs.create"
+		truncated = "audit.k8s.io/truncated"
+		jobName   = "build-jobs/job-name"
+		jobUID    = "build-jobs/job-uid"
+	)
 	entry := func(resource string, labels map[string]string, name, uid string) map[string]any {
 		row := map[string]any{"timestamp": "2026-12-24T10:00:05Z", "insertId": resource + uid, "protoPayload": map[string]any{
-			"methodName": auditJobCreate, "resourceName": resource, "authenticationInfo": map[string]any{"principalEmail": "p"},
+			"methodName": create, "resourceName": resource, "authenticationInfo": map[string]any{"principalEmail": "p"},
 			"response": map[string]any{"metadata": map[string]any{"name": name, "uid": uid}},
 		}}
 		if labels != nil {
@@ -597,8 +605,8 @@ func TestAuditRowsNameTheCreatedJob(t *testing.T) {
 	answer, err := json.Marshal([]any{
 		entry(jobs, nil, "mbb-01a2a77e-1-k3x9q2-p1-x7f2q", "u1"),
 		entry(jobs+"/mbb-01a2a77e-1-k3x9q2-p2", nil, "", "u2"),
-		entry(jobs, map[string]string{auditTruncatedLabel: "true", auditJobNameLabel: "mbb-01a2a77e-1-k3x9q2-plan", auditJobUIDLabel: "u0"}, "", ""),
-		entry(jobs, map[string]string{auditTruncatedLabel: "true"}, "", ""),
+		entry(jobs, map[string]string{truncated: "true", jobName: "mbb-01a2a77e-1-k3x9q2-plan", jobUID: "u0"}, "", ""),
+		entry(jobs, map[string]string{truncated: "true"}, "", ""),
 		entry("batch/v1/namespaces/other/jobs/mbb-01a2a77e-1-k3x9q2-p2", nil, "", "u9"),
 	})
 	if err != nil {

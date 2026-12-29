@@ -120,16 +120,35 @@ func checkCIExecution(job evidence.Value) {
 	}
 	rows := steps.Items(false, "a job must declare non-empty steps or use a reusable workflow")
 	runner := job.Field("runs-on")
-	if runner.IsList() {
+	switch {
+	// GitHub also selects a runner by group, `runs-on: {group: …, labels: […]}`, which is how a
+	// workflow names a self-hosted runner group:
+	// https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions#jobsjob_idruns-on
+	case runner.IsObject():
+		group, labels := runner.Field("group"), runner.Field("labels")
+		if group.Missing() && labels.Missing() {
+			runner.Unread("a runs-on mapping must name a runner group, runner labels, or both")
+		}
+		if !group.Missing() {
+			group.RequireText("the audit requires a recorded runner group name")
+		}
+		if !labels.Missing() {
+			if labels.IsList() {
+				labels.TextList(false, "the runs-on mapping has no recorded runner labels")
+			} else {
+				labels.RequireText("the audit requires a recorded runner label or list of labels")
+			}
+		}
+	case runner.IsList():
 		runner.TextList(false, "the job has no recorded runner labels")
-	} else {
-		runner.RequireText("the audit requires a recorded runner label or list of labels")
+	default:
+		runner.RequireText("the audit requires a recorded runner label, list of labels, or runner group")
 	}
 	for _, step := range rows {
 		run, action, wait := step.Field("run"), step.Field("uses"), step.Field("wait")
 		switch {
 		// A wait step names the step it waits for and executes nothing of its own, so it
-		// emits no check and carries neither run nor uses (ci.yaml's `- wait: free-disk`).
+		// emits no check and carries neither run nor uses (`- wait: <step id>`).
 		case run.Missing() && action.Missing() && !wait.Missing():
 			wait.Text()
 		case run.Missing():

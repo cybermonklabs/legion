@@ -13,7 +13,9 @@ import (
 
 func checkGithubStack(r *githubStackRecord, o options) result {
 	var out result
-	if o.layers != r.Layers {
+	// A replay that names no --layers judges the record by its own layer count: the live
+	// default of three must not fail a record of another size.
+	if o.layersGiven && o.layers != r.Layers {
 		out.fail("record does not match --layers")
 		return out
 	}
@@ -66,13 +68,13 @@ func checkGithubStack(r *githubStackRecord, o options) result {
 			out.unread("the fault run %s holds %d negative cases; a fault run opens none", r.Fault, len(r.Negatives))
 		}
 		if r.Group != nil && len(r.Group.Stack) > 0 {
-			checkFaultPlanted(&out, r.Fault, r.Group)
+			checkFaultPlanted(&out, r.Fault, r.Group, t)
 		}
 	}
 	return out
 }
 
-func checkFaultPlanted(out *result, fault string, g *stackGroup) {
+func checkFaultPlanted(out *result, fault string, g *stackGroup, t githubStackTarget) {
 	lower, top, call := g.Stack[0], g.Stack[len(g.Stack)-1], g.MergeAsync
 	switch fault {
 	case faultNoMergeMethod:
@@ -81,7 +83,7 @@ func checkFaultPlanted(out *result, fault string, g *stackGroup) {
 		}
 	case faultLowerUnposted:
 		if slices.ContainsFunc(g.Posts, func(post mergeBotPost) bool { return post.Check.HeadSHA == lower.Head }) {
-			out.unread("the record names fault %s, but layer #%d's head %s has a merge-bot post", fault, lower.Number, lower.Head)
+			out.unread("the record names fault %s, but layer #%d's head %s has a %s post", fault, lower.Number, lower.Head, t.CheckName)
 		}
 	case faultMovedLayer:
 		read := g.MovedHeadRead
@@ -301,12 +303,12 @@ func checkPost(out *result, what string, posts []mergeBotPost, head string, befo
 	}
 	switch {
 	case !seen:
-		out.unread("no merge-bot post on %s's head %s", what, head)
+		out.unread("no %s post on %s's head %s", t.CheckName, what, head)
 		return
 	case good == nil:
 		return
 	case !good.PostedAt.Before(before):
-		out.fail("%s's merge-bot at %s was posted at %s, not before its merge call at %s", what, head, good.PostedAt.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano))
+		out.fail("%s's %s at %s was posted at %s, not before its merge call at %s", what, t.CheckName, head, good.PostedAt.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano))
 	}
 	var last *headRead
 	for i := range reads {
@@ -316,9 +318,9 @@ func checkPost(out *result, what string, posts []mergeBotPost, head string, befo
 	}
 	switch {
 	case last == nil:
-		out.unread("no read of main before %s's merge-bot at %s", what, good.PostedAt.Format(time.RFC3339Nano))
+		out.unread("no read of %s before %s's %s at %s", t.MainRef, what, t.CheckName, good.PostedAt.Format(time.RFC3339Nano))
 	case last.SHA != want:
-		out.fail("%s's merge-bot followed a read of main at %s, not %s", what, last.SHA, want)
+		out.fail("%s's %s followed a read of %s at %s, not %s", what, t.CheckName, t.MainRef, last.SHA, want)
 	}
 }
 
@@ -438,7 +440,7 @@ func checkStackGroup(out *result, r *githubStackRecord, bot string, t githubStac
 	}
 	for i, layer := range g.Stack {
 		if i == 0 && r.Fault == faultLowerUnposted && !slices.ContainsFunc(g.Posts, func(post mergeBotPost) bool { return post.Check.HeadSHA == layer.Head }) {
-			out.fail("%s: the group's merge call came with no merge-bot on layer #%d's head %s", faultLowerUnposted, layer.Number, layer.Head)
+			out.fail("%s: the group's merge call came with no %s on layer #%d's head %s", faultLowerUnposted, t.CheckName, layer.Number, layer.Head)
 			continue
 		}
 		checkPost(out, name(i+1), g.Posts, layer.Head, call.CalledAt, g.MainReads, m.MergeSHA, t)
@@ -536,7 +538,7 @@ func checkStackGroup(out *result, r *githubStackRecord, bot string, t githubStac
 	case g.FinalMain.Tree != g.Staging.Tree:
 		out.fail("main's tree after the merges is %s, not the staging tree %s", g.FinalMain.Tree, g.Staging.Tree)
 	case len(out.failures) == failures:
-		out.summary = append(out.summary, fmt.Sprintf("main took the plain pull request #%d first, then one squash commit per layer of stack #%d in stack order, each opened by another login, approved and merged by %s, and ended at the staging tree %s", g.Plain.Number, g.StackNumber, bot, g.Staging.Tree))
+		out.summary = append(out.summary, fmt.Sprintf(t.MainRef+" took the plain pull request #%d first, then one squash commit per layer of stack #%d in stack order, each opened by another login, approved and merged by %s, and ended at the staging tree %s", g.Plain.Number, g.StackNumber, bot, g.Staging.Tree))
 	}
 }
 

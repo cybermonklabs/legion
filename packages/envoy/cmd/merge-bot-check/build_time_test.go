@@ -370,6 +370,18 @@ func TestBuildTimeFromFile(t *testing.T) {
 		{"push-without-build-record", func(m map[string]any) {
 			delete(buildStagingOf(m, weekly)["pushes"].([]any)[0].(map[string]any), "build")
 		}, 3, "push 1 of build-service staging a1000003-0000-4000-8000-000000000003 carries no build record"},
+		// Matching empty inventories must not read as a sound week: with no Job in any launch and
+		// no audit row, nothing binds the week's runs to a Job the build service created.
+		{"no-launch-names-a-job", func(m map[string]any) {
+			for _, s := range buildStagings(m) {
+				for _, p := range s.(map[string]any)["pushes"].([]any) {
+					if launch, ok := p.(map[string]any)["build"].(map[string]any); ok {
+						launch["jobs"] = []any{}
+					}
+				}
+			}
+			m["plan_jobs"] = []any{}
+		}, 3, "name no plan Job of a launch pushed in it"},
 		{"result-without-time", func(m map[string]any) {
 			delete(buildLaunchOf(buildStagingOf(m, weekly)["pushes"].([]any)[0])["result"].(map[string]any), "recorded_at")
 		}, 3, "push 1 of staging a1000003-0000-4000-8000-000000000003 has a passed result with no time"},

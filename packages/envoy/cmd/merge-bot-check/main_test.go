@@ -152,7 +152,7 @@ func TestRunArgumentErrorOrder(t *testing.T) {
 		{
 			name: "cutover time before main ref",
 			args: []string{"goal", "--repo", "acme/widgets", "--main-ref=-bad"},
-			want: "--from must be the cutover's time, RFC 3339 (2026-12-09T05:00:00Z)\n",
+			want: "--from must be the time the window starts, RFC 3339 (2026-01-02T15:04:05Z)\n",
 		},
 	}
 	for _, tt := range tests {
