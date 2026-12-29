@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -42,6 +43,7 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 		wantFailure  bool
 		wantQueued   bool
 		late         bool
+		destination  string
 	}{
 		{name: "the target did not resolve", target: ResolvedMention{Target: "role:planner", Delivery: "steer", ResolveError: "no live holder for role planner"}, wantFailure: true},
 		{name: "no live session", target: ResolvedMention{Target: "session:s9", Delivery: "steer"}, wantFailure: true},
@@ -62,19 +64,19 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 		}, late: true, wantFailure: true},
 		{name: "the listener published the send", target: live, answer: func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
-		}, wantEnvelope: true},
+		}, wantEnvelope: true, destination: "session"},
 		{name: "the stream already held the send", target: live, answer: func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"event_id":"envelope-2","recipient":"s1","duplicate":true}`))
-		}, wantDup: true},
+		}, wantDup: true, destination: "session"},
 		{name: "the listener stored the send for a stopped session", target: live, answer: func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"event_id":"envelope-3","recipient":"s1","state":"stopped","last_seen":1700000000000}`))
-		}, wantEnvelope: true, wantQueued: true},
+		}, wantEnvelope: true, wantQueued: true, destination: "session"},
 		{name: "the listener kept the publish for the role's next holder", target: kept,
 			answer:       published(http.StatusAccepted, `{"event_id":"envelope-4","kept":true,"kept_reason":"unclaimed","kept_until":1793003600000}`),
-			wantEnvelope: true, wantQueued: true},
+			wantEnvelope: true, wantQueued: true, destination: "role_kept"},
 		{name: "a live holder of the role took the publish", target: kept,
 			answer:       published(http.StatusOK, `{"event_id":"envelope-5","holder":"s2","holder_state":"live"}`),
-			wantEnvelope: true},
+			wantEnvelope: true, destination: "role_forward"},
 		{name: "the listener kept nothing of the publish", target: kept,
 			answer:      published(http.StatusNotFound, `{"error":"no holder for role planner","reason":"unclaimed"}`),
 			wantFailure: true},
@@ -112,6 +114,20 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 				outcome.queued != tc.wantQueued || (outcome.failure != "") != tc.wantFailure {
 				t.Fatalf("sendResolvedDelivery = %+v, want envelope %v, duplicate %v, queued %v, failure %v",
 					outcome, tc.wantEnvelope, tc.wantDup, tc.wantQueued, tc.wantFailure)
+			}
+			observations := 0
+			outcome.observeDelivered(model.Fence{OnDelivered: func(destination string) {
+				observations++
+				if destination != tc.destination {
+					t.Errorf("delivery reported as %q, want %q", destination, tc.destination)
+				}
+			}})
+			wantObservations := 0
+			if tc.destination != "" {
+				wantObservations = 1
+			}
+			if observations != wantObservations {
+				t.Errorf("reported %d destination sends, want %d", observations, wantObservations)
 			}
 		})
 	}
@@ -233,6 +249,9 @@ func TestAConnectedOnlySendToAKeptRoleIsNotKept(t *testing.T) {
 		outcome.envelopeID != nil || outcome.queued {
 		t.Fatalf("sendResolvedDelivery = %+v, want the listener's no-holder answer refused, with nothing kept", outcome)
 	}
+	outcome.observeDelivered(model.Fence{OnDelivered: func(destination string) {
+		t.Errorf("a connected-only refusal reported a delivery to %q without sending", destination)
+	}})
 }
 
 // If this test fails because it is brittle, delete it.
@@ -248,16 +267,20 @@ func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAn
 	}
 	const stored = `{"event_id":"stored-1","recipient":"stopped-2","recipient_state":"gone","state":"stopped"}`
 	for _, tc := range []struct {
-		name    string
-		route   string
-		answer  string
-		refused bool
+		name        string
+		route       string
+		answer      string
+		status      int
+		refused     bool
+		destination string
 	}{
-		{name: "a session the listener holds no record of", route: handedOff.Target, answer: stored, refused: true},
-		{name: "a role route's pinned session", route: "role:planner", answer: stored, refused: true},
-		{name: "a repeat of the stored send", route: handedOff.Target, refused: true,
+		{name: "a session the listener holds no record of", route: handedOff.Target, answer: stored, refused: true, destination: "session"},
+		{name: "a role route's pinned session", route: "role:planner", answer: stored, refused: true, destination: "role_forward"},
+		{name: "a repeat of the stored send", route: handedOff.Target, refused: true, destination: "session",
 			answer: `{"event_id":"stored-1","recipient":"stopped-2","state":"stopped","duplicate":true}`},
-		{name: "a send handed to the daemon", route: "role:planner", answer: `{"event_id":"handed-off-1","recipient":"stopped-2"}`},
+		{name: "a send handed to the daemon", route: "role:planner", answer: `{"event_id":"handed-off-1","recipient":"stopped-2"}`, destination: "role_forward"},
+		{name: "control: the listener refused the handoff", route: handedOff.Target, refused: true, status: http.StatusNotFound,
+			answer: `{"error":"no live session stopped-2","state":"gone"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -268,11 +291,28 @@ func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAn
 				if err := json.NewDecoder(r.Body).Decode(&sent); err != nil || sent.Role != "" {
 					t.Errorf("the send carried role %q (decode: %v), want no role mark on a send to a session handed off", sent.Role, err)
 				}
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+				}
 				_, _ = w.Write([]byte(tc.answer))
 			}))
 			testcleanup.Add(t, listener.Close)
 			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
 			outcome := s.sendResolvedDelivery(context.Background(), testDelivery(handedOff, tc.route))
+			observations := 0
+			outcome.observeDelivered(model.Fence{OnDelivered: func(destination string) {
+				observations++
+				if destination != tc.destination {
+					t.Errorf("delivery reported as %q, want %q", destination, tc.destination)
+				}
+			}})
+			wantObservations := 0
+			if tc.destination != "" {
+				wantObservations = 1
+			}
+			if observations != wantObservations {
+				t.Errorf("reported %d destination sends, want %d", observations, wantObservations)
+			}
 			if !tc.refused {
 				if outcome.failure != "" || outcome.refused != nil || outcome.queued || outcome.envelopeID == nil ||
 					*outcome.envelopeID != "handed-off-1" {
@@ -282,7 +322,7 @@ func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAn
 			}
 			answer := &handedOff.redirect.listenerAnswer
 			if outcome.failure != answer.ResolveError || outcome.refused != answer || outcome.envelopeID != nil ||
-				outcome.queued || outcome.duplicate {
+				outcome.queued || outcome.duplicate || outcome.kept || !intentMayRetry(outcome) {
 				t.Fatalf("sendResolvedDelivery = %+v, want the listener's own answer %q refused, with no envelope and nothing queued",
 					outcome, answer.ResolveError)
 			}
