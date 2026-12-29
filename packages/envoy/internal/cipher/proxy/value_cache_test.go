@@ -1061,11 +1061,13 @@ type gatedGrants struct {
 	gates   map[string]*readGate
 }
 
-// readGate is one shut gate: arrived closes once a read waits at it, and open lets it go on.
+// readGate is one shut gate: arrived closes once a read waits at it, and open lets it go on. outlasts
+// is nil but for a gate of shutPastItsEnd, whose read closes it once the read's context has ended.
 type readGate struct {
-	arrived chan struct{}
-	opened  chan struct{}
-	open    func()
+	arrived  chan struct{}
+	opened   chan struct{}
+	outlasts chan struct{}
+	open     func()
 }
 
 // newGatedRig is newCacheRig over a gatedGrants, whose fake is the rig's own (rig.grants).
@@ -1079,8 +1081,9 @@ func newGatedRig(t *testing.T, o Options) (*rig, *gatedGrants, *metrics.Registry
 	return r, gated, registry
 }
 
-// shut puts a gate on the next read of key: "connection " and a placeholder, or "values " and a
-// grant id. It opens at the row's end if the row has not opened it.
+// shut puts a gate on the next read of key: "connection " and a placeholder, "values " and a grant
+// id, "placeholder " and a leftover placeholder, or "access " and the name an access token's
+// placeholder is of. It opens at the row's end if the row has not opened it.
 func (g *gatedGrants) shut(t *testing.T, key string) *readGate {
 	gate := &readGate{arrived: make(chan struct{}), opened: make(chan struct{})}
 	gate.open = sync.OnceFunc(func() { close(gate.opened) })
@@ -1091,14 +1094,30 @@ func (g *gatedGrants) shut(t *testing.T, key string) *readGate {
 	return gate
 }
 
-// wait holds a read of key at its gate, where one is shut, until the row opens it.
-func (g *gatedGrants) wait(key string) {
+// shutPastItsEnd is shut for a read that its context does not end, as where the store's answer is on
+// its way when the caller leaves.
+func (g *gatedGrants) shutPastItsEnd(t *testing.T, key string) *readGate {
+	gate := g.shut(t, key)
+	gate.outlasts = make(chan struct{})
+	return gate
+}
+
+// arrive takes the gate shut on key, telling the row that a read waits at it, and answers nil where
+// none is shut.
+func (g *gatedGrants) arrive(key string) *readGate {
 	g.gatesMu.Lock()
 	gate := g.gates[key]
 	delete(g.gates, key)
 	g.gatesMu.Unlock()
 	if gate != nil {
 		close(gate.arrived)
+	}
+	return gate
+}
+
+// wait holds a read of key at its gate, where one is shut, until the row opens it.
+func (g *gatedGrants) wait(key string) {
+	if gate := g.arrive(key); gate != nil {
 		<-gate.opened
 	}
 }
@@ -1111,4 +1130,35 @@ func (g *gatedGrants) AirlockConnection(ctx context.Context, placeholder string)
 func (g *gatedGrants) AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error) {
 	g.wait("values " + grantID)
 	return g.fakeGrants.AirlockValues(ctx, grantID)
+}
+
+// waitUnlessEnded is wait for a read that ends with ctx, as the broker's own reads do, and answers
+// ctx's error where it did.
+func (g *gatedGrants) waitUnlessEnded(ctx context.Context, key string) error {
+	if gate := g.arrive(key); gate != nil {
+		select {
+		case <-gate.opened:
+		case <-ctx.Done():
+			if gate.outlasts == nil {
+				return ctx.Err()
+			}
+			close(gate.outlasts)
+			<-gate.opened
+		}
+	}
+	return nil
+}
+
+func (g *gatedGrants) ProxyPlaceholderGrant(ctx context.Context, placeholder string) (string, error) {
+	if err := g.waitUnlessEnded(ctx, "placeholder "+placeholder); err != nil {
+		return "", err
+	}
+	return g.fakeGrants.ProxyPlaceholderGrant(ctx, placeholder)
+}
+
+func (g *gatedGrants) AirlockAccessPlaceholder(ctx context.Context, grantID, name, slot string) (string, error) {
+	if err := g.waitUnlessEnded(ctx, "access "+name); err != nil {
+		return "", err
+	}
+	return g.fakeGrants.AirlockAccessPlaceholder(ctx, grantID, name, slot)
 }

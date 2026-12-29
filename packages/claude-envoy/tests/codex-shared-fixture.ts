@@ -174,7 +174,7 @@ async function startSharedAppServer(
         } else if (session === podSession) {
           tradedSession = podSession
           if (accessToken === undefined) throw new Error("pod exchange has no access token")
-          response = cipherTokenResponse(accessToken, 900, "pod-credential")
+          response = cipherTokenResponse(accessToken, 900, { credential_id: "pod-credential" })
         } else {
           const markerPath = options.services?.LEGION_CODEX_THREAD_FILE
           let markerThread: string | undefined
@@ -187,7 +187,7 @@ async function startSharedAppServer(
           if (markerThread !== undefined && session === markerThread) {
             tradedSession = podSession
             if (accessToken === undefined) throw new Error("pod exchange has no access token")
-            response = cipherTokenResponse(accessToken, 900, "pod-credential")
+            response = cipherTokenResponse(accessToken, 900, { credential_id: "pod-credential" })
           } else {
             refusedSessions.push(session)
             response = unregisteredPodResponse(session ?? "")

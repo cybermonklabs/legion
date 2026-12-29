@@ -2,6 +2,7 @@
  *  refusals */
 import {
   agentRow,
+  getSentMessages,
   issueListOf,
   issueOption,
   issueSearchIn,
@@ -20,6 +21,7 @@ import {
   type KeyedWrite,
   keyedWrite,
   runClockUntil,
+  watchWritesUnder,
 } from "./keyed-writes";
 import { holdPosts, MESSAGE_REFUSED, refusePosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -426,8 +428,10 @@ test.describe("agents page", () => {
     }
   });
 
+  // SLOW(>=2s): resets Dispatch and checks refusal and real delivery in one browser case.
   test("a same-task Reply cannot re-address a direct send", async ({ browser }) => {
     const issueKey = await seedAgents();
+    const body = "Status please";
     await createMessage(issueKey, {
       body: "Can this ship?",
       delivery: "btw",
@@ -436,36 +440,67 @@ test.describe("agents page", () => {
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
+      const directPath = `/api/v1/agents/${plannerSession.session_id}/messages`;
+      const agentMessages = "**/api/v1/agents/*/messages";
+      const messagePath = /\/api\/v1\/(agents\/[^/]+|issues\/[^/]+)\/messages$/;
+      const refuse = await refusePosts(page, agentMessages, MESSAGE_REFUSED);
+      const writes = watchWritesUnder(page, ["/api/v1/agents", "/api/v1/issues"]);
       await openAgents(page);
-      const row = shownAgentRows(page).nth(0);
+      const row = agentRow(page, plannerSession.session_id);
       const field = row.getByRole("textbox", { name: "Comment" });
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/messages", MESSAGE_REFUSED);
-      const sent = page.waitForRequest(
-        (request) =>
-          request.method() === "POST" &&
-          /\/api\/v1\/(agents\/[^/]+|issues\/[^/]+)\/messages$/.test(
-            new URL(request.url()).pathname
-          )
-      );
+      const send = row.locator('button[type="submit"]');
+      const conversation = row.getByRole("list", { name: "Conversation with Planner" });
+      const reply = conversation.getByRole("button", { exact: true, name: "Reply" });
+      const clickSendThenReply = () =>
+        row.evaluate((node) => {
+          const sendButton = node.querySelector<HTMLButtonElement>('button[type="submit"]');
+          const replyButton = node.querySelector<HTMLButtonElement>('button[aria-label="Reply"]');
+          if (sendButton === null) throw new Error("Planner's Send control disappeared");
+          if (replyButton === null) throw new Error("Planner's Reply control disappeared");
+          sendButton.click();
+          replyButton.click();
+        });
 
-      await page.keyboard.press("j");
-      await page.keyboard.press("Enter");
-      await field.fill("Status please");
-      await row.evaluate((node) => {
-        const send = node.querySelector<HTMLButtonElement>('button[type="submit"]');
-        const reply = node.querySelector<HTMLButtonElement>('button[aria-label="Reply"]');
-        if (send === null || reply === null) throw new Error("expected send and Reply controls");
-        send.click();
-        reply.click();
-      });
+      await row.press("Enter");
+      await field.fill(body);
+      await expect(send, "Planner's Send is ready").toBeEnabled();
+      await expect(reply, "Planner's conversation has loaded its Reply").toBeEnabled();
+      const [sent] = await Promise.all([
+        page.waitForRequest(
+          (request) =>
+            request.method() === "POST" && messagePath.test(new URL(request.url()).pathname)
+        ),
+        clickSendThenReply(),
+      ]);
 
-      expect(new URL((await sent).url()).pathname).toBe(
-        `/api/v1/agents/${plannerSession.session_id}/messages`
-      );
+      expect(new URL(sent.url()).pathname).toBe(directPath);
       refuse();
       await expect(row.getByText(messageRefused)).toBeVisible();
-      await expect(field).toHaveValue("Status please");
+      await expect(field).toHaveValue(body);
       await expect(row.getByRole("button", { name: "Cancel reply" })).toHaveCount(0);
+
+      await page.unroute(agentMessages);
+      await expect(send, "Planner's Send returns after the refusal").toBeEnabled();
+      await expect(reply, "Planner's Reply returns after the refusal").toBeEnabled();
+      const [accepted] = await Promise.all([
+        answerTo(page, "POST", directPath),
+        clickSendThenReply(),
+      ]);
+      expect(accepted.status()).toBe(201);
+      await expect(conversation.getByText(body, { exact: true })).toBeVisible();
+      await expect(field).toHaveValue("");
+      expect(
+        writes
+          .filter(({ method, path }) => method === "POST" && messagePath.test(path))
+          .map(({ path }) => path)
+      ).toEqual([directPath, directPath]);
+      await expect
+        .poll(async () =>
+          (await getSentMessages())
+            .filter((send) => send.message === body)
+            .map((send) => send.target_session)
+        )
+        .toEqual([plannerSession.session_id]);
     } finally {
       await context.close();
     }

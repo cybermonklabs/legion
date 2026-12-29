@@ -12,7 +12,6 @@ import type { PersonTurnDisposition } from "@legion/pi-shared/person-turn-event"
 import {
   acceptLanded,
   answerBtw,
-  postThenRecordTake,
   replyWarning,
   routerWrites,
   type TellSession,
@@ -80,7 +79,8 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
                   options.reply(target, result, acceptingSessionId),
                 ),
               warn,
-              () => writes.take({ sessionId: acceptingSessionId, messageId: btw.id }),
+              writes,
+              acceptingSessionId,
             )
           },
         }
@@ -146,18 +146,20 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             void retained?.forget(delivery).catch((error: unknown) => warn(messageFor(error)))
             const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
             if (said !== undefined) {
-              void postThenRecordTake(
-                () =>
-                  options.reply(
-                    delivery,
-                    { body: said, command_outcome: "refused" },
-                    acceptingSessionId,
-                  ),
-                () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
-              ).catch((error: unknown) => {
-                warn(replyWarning(delivery.id, error))
-                lost.tell(delivery, { body: said }, acceptingSessionId, error)
-              })
+              writes
+                .answer(
+                  () =>
+                    options.reply(
+                      delivery,
+                      { body: said, command_outcome: "refused" },
+                      acceptingSessionId,
+                    ),
+                  { sessionId: acceptingSessionId, messageId: delivery.id },
+                )
+                .catch((error: unknown) => {
+                  warn(replyWarning(delivery.id, error))
+                  lost.tell(delivery, { body: said }, acceptingSessionId, error)
+                })
             }
           },
         }
@@ -183,6 +185,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         },
       }
     },
+    answersPosted: writes.answersPosted,
     idle: writes.idle,
     observe() {},
   }
