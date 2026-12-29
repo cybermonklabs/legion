@@ -44,6 +44,17 @@ func TestPushStepRefusesAFailingCommit(t *testing.T) {
 		r.refusedFail(t, res, before, fail)
 		r.checkRuns(t, repo, res, fail)
 	})
+	t.Run("git push to a remote whose name holds U+2028", func(t *testing.T) {
+		t.Parallel()
+		r := newPrepushRig(t, kit)
+		repo := r.repo(t, "repo", r.qURL, true)
+		remote := "up\u2028stream"
+		r.git(t, repo, "remote", "rename", "origin", remote)
+		fail := r.commit(t, repo, r.tree(map[string]string{"FAIL": "x\n"}), "a commit that holds FAIL", r.main[2])
+		before := r.refs(t, r.q)
+		res := r.push(t, repo, prepushPush{args: []string{"git", "push", remote, fail + ":refs/heads/a"}})
+		r.refusedFail(t, res, before, fail)
+	})
 }
 
 func TestPushStepChecksThePushedCommitNotTheCheckout(t *testing.T) {

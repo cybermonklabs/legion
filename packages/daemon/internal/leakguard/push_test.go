@@ -1134,11 +1134,13 @@ exec `+git+` "$@"
 `)
 	userinfo := "x-access-token:invented-token"
 	withToken := "https://" + userinfo + "@github.com/" + theRepo + ".git"
+	fixture.Run(clone, "git", "remote", "add", "up\u2028stream", "file://"+remote)
 	for _, tc := range []struct {
 		name, remote, url, fetch string
 		guard                    *Guard
 	}{
 		{name: "a push to origin", remote: "origin", url: "file://" + remote, fetch: "origin", guard: guard},
+		{name: "a push to a remote whose name holds U+2028", remote: "up\u2028stream", url: "file://" + remote, fetch: "up\u2028stream", guard: guard},
 		{name: "a push to a URL with a token in its userinfo", remote: withToken, url: withToken, fetch: "https://" + redact.URLWithCredentials + "/" + theRepo + ".git", guard: tokenGuard},
 	} {
 		req := request("refs/heads/work", own)
