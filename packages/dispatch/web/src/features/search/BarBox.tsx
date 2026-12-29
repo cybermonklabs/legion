@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -108,8 +109,10 @@ export interface BarBoxProps {
   };
   readonly filter: FilterTriggerProps | undefined;
   readonly inputRef: RefObject<HTMLTextAreaElement | null>;
+  readonly label: string;
   readonly onChange: (value: string) => void;
   readonly onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
+  readonly onStop: (() => void) | undefined;
   readonly placeholder: string;
   readonly scope: BarScopeChip | undefined;
   readonly value: string;
@@ -120,8 +123,10 @@ export function BarBox({
   combobox,
   filter,
   inputRef,
+  label,
   onChange,
   onKeyDown,
+  onStop,
   placeholder,
   scope,
   value,
@@ -168,7 +173,7 @@ export function BarBox({
         aria-controls={combobox.controls}
         aria-describedby={scope === undefined ? undefined : scopeId}
         aria-expanded={combobox.expanded}
-        aria-label="Search"
+        aria-label={label}
         className={`max-h-[calc(6lh+8px)] min-h-[30px] min-w-0 flex-1 resize-none overflow-y-auto px-2 py-1 text-sm leading-prose outline-none field-sizing-content touch-floor:py-3 ${bgTransparent} ${textPrimaryOnSurface}`}
         data-control={CONTROL.searchBox}
         onChange={(event) => onChange(event.target.value)}
@@ -181,6 +186,20 @@ export function BarBox({
         value={value}
       />
       {filter === undefined ? null : <FilterButton chips={chips} filter={filter} />}
+      {onStop === undefined ? null : (
+        <div className={SIDE}>
+          <Button
+            onClick={() => {
+              onStop();
+              toBox();
+            }}
+            onMouseDown={(event) => event.preventDefault()}
+            variant="secondary-compact"
+          >
+            Stop
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

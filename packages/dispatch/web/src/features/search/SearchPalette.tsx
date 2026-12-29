@@ -1124,6 +1124,7 @@ function PaletteDialog({
               }}
               filter={runOpen ? undefined : { ...narrowing, count: narrowings.length }}
               inputRef={inputRef}
+              label={changeBar.box?.label ?? "Search"}
               onChange={
                 changeBar.box?.onChange ??
                 ((value) => {
@@ -1133,6 +1134,7 @@ function PaletteDialog({
                 })
               }
               onKeyDown={handleKeyDown}
+              onStop={changeBar.stop}
               placeholder={changeBar.box?.placeholder ?? BOX_PLACEHOLDER}
               scope={scope.chip}
               value={changeBar.box?.value ?? query}
