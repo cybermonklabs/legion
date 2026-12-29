@@ -278,6 +278,7 @@ body: |-
   With `--registered-session-multiple` below `--session-multiple`, `loadgen roster-front` stands before the listener and adds the unregistered sessions to the lists that Dispatch reads.
   Each Dispatch server of a copy runs on a node of its own, over two zones or more; `up --layout split` refuses a build that knows no `DISPATCH_ROLES`.
   A calibration through an Auth Proxy is void where the proxy uses 90% or more of its CPU limit at p95 or was not read, and `neighbour-profile` takes the CPU of a second of work for each database.
+  Dispatch's load test gives Dispatch its own production-sized listener, with roster-front forwarding to it while the driver stays on the sessions' listener, and records both listeners' CPU, logs, restarts and images separately.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

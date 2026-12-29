@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -147,17 +148,17 @@ func (st *step) prepareMix(ctx context.Context) error {
 	}
 	planned.credentials = s.credentials
 	planned.edits = newMixEditWalks(st.cfg.ep.pg)
-	if pool := planned.pools.targets["POST /api/v1/artifacts/{id}/edits"]; pool != nil {
+	ids := planned.pools.content.uploadedAgain(max(1, s.copy.Multiple))
+	if pool := planned.pools.targets[mixEditRoute]; pool != nil {
 		pool.mu.Lock()
-		ids := make([]string, len(pool.held))
-		for i, target := range pool.held {
-			ids[i] = target.id
+		for _, target := range pool.held {
+			ids = append(ids, target.id)
 		}
 		pool.mu.Unlock()
-		if err := planned.edits.prepare(ctx, ids); err != nil {
-			planned.edits.close()
-			return err
-		}
+	}
+	if err := planned.edits.prepare(ctx, ids); err != nil {
+		planned.edits.close()
+		return err
 	}
 	st.mix = newMixRun(planned, st.lg)
 	st.mix.windowAgent = mixWindowAgent(formatNonce(st.nonce))
@@ -175,6 +176,12 @@ func (st *step) prepareMix(ctx context.Context) error {
 		len(planned.entries), planned.totalPerSecond()-planned.pollsPerSecond, s.opt.rate, s.opt.hour, planned.sessions, planned.pollsPerSecond, s.opt.sessions,
 		planned.liveSockets, liveOpens, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), mixUploadsWords[of], sumSizes(pools.uploadSizes),
 		len(pools.handoffIssues), handoffsOf)
+	content := planned.writeContent()
+	for _, mount := range sortedKeys(content) {
+		if why := content[mount].Fallback; why != "" {
+			st.lg.Printf("mix: %s: %s", mount, why)
+		}
+	}
 	return nil
 }
 
@@ -271,12 +278,17 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		if mr.phaseReceipts != nil {
 			begin = phaseEvent()
 		}
-		return a.send(ctx, req.method, req.path, req.who, contentType, payload, "", opts)
+		key := ""
+		switch req.entry.Method + " " + req.entry.Route {
+		case mixUploadRoute, mixEditRoute, mixCommentRoute:
+			key = cryptorand.Text()
+		}
+		return a.send(ctx, req.method, req.path, req.who, contentType, payload, key, opts)
 	}
 	var res callResult
-	if edit, ok := req.body.(*mixEdit); ok {
+	if prepared, ok := req.body.(mixPreparedWrite); ok {
 		var sent bool
-		if res, sent = edit.write(ctx, call); !sent {
+		if res, sent = prepared.write(ctx, call); !sent {
 			return
 		}
 	} else {
@@ -328,7 +340,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	}
 	if req.marker > 0 {
 		mr.writes.add(mixWrite{marker: req.marker, entry: req.entry.Name, status: res.status, inWindow: in, wrote: res.wrote != 0,
-			project: req.target, eventType: mixWriteEventType[req.entry.Method+" "+req.entry.Route], sent: res.start, acked: res.end})
+			project: req.target, eventType: req.eventType(), sent: res.start, acked: res.end})
 		if in && res.status/100 == 2 && req.entry.Method == http.MethodPost && req.entry.Route == "/api/v1/issues" {
 			if project, number, ok := createdIssue(res.body); ok {
 				mr.numbers.add(effectsNumber{Project: project, Number: number})
@@ -480,7 +492,7 @@ var mixWriteEventType = map[string]string{
 	"PUT /api/v1/issues/{key}/steps/{id}/rating":    "",
 	"POST /api/v1/issues/{key}/results/dry-run":     "",
 	"POST /api/v1/artifacts/{id}/approval-requests": "",
-	"POST /api/v1/artifacts/{id}/edits":             "",
+	"POST /api/v1/artifacts/{id}/edits":             evArtifactVersion,
 	"POST /api/v1/deploys":                          "",
 	"POST /api/v1/markdown/round-trip":              "",
 	"POST /api/v1/markdown/file-round-trip":         "",
@@ -488,6 +500,24 @@ var mixWriteEventType = map[string]string{
 	"PUT /api/v1/me/issues/{key}/state":             "",
 	"PUT /api/v1/me/threads/{id}/read":              "",
 	"POST /api/v1/me/inbox/dismiss":                 "",
+}
+
+func (req mixRequest) eventType() string {
+	again := false
+	switch body := req.body.(type) {
+	case mixUpload:
+		again = body.Summary != ""
+	case *mixDocumentUpload:
+		again = body.again
+	}
+	if again {
+		return evArtifactVersion
+	}
+	return mixWriteEventType[req.entry.Method+" "+req.entry.Route]
+}
+
+type mixPreparedWrite interface {
+	write(ctx context.Context, call func(body any) callResult) (res callResult, sent bool)
 }
 
 func (mr *mixRun) effects(nonce int64, commits []commitRow, frames mixFrames) effectsInput {
@@ -791,38 +821,39 @@ type mixMessageCounts struct {
 }
 
 type mixRecord struct {
-	MixMode           string             `json:"mix_mode"`
-	CreateProject     string             `json:"create_project"`
-	CreatesByProject  map[string]int64   `json:"creates_by_project"`
-	MixSHA256         string             `json:"mix_sha256"`
-	CopySHA256        string             `json:"copy_sha256"`
-	MixHour           string             `json:"mix_hour"`
-	RateMultiple      float64            `json:"rate_multiple"`
-	Tenfold           mixTenfold         `json:"tenfold"`
-	SessionMultiple   float64            `json:"session_multiple"`
-	CorpusMultiple    int                `json:"corpus_multiple"`
-	Changes           []mixChange        `json:"changes,omitempty"`
-	Only              string             `json:"only,omitempty"`
-	Entries           []mixEntryRecord   `json:"entries"`
-	Sockets           []mixSocketPlan    `json:"sockets,omitempty"`
-	Unmeasured        bool               `json:"unmeasured"`
-	UnmeasuredEntries []string           `json:"unmeasured_entries,omitempty"`
-	Remapped          int64              `json:"remapped"`
-	Presented         map[string]int64   `json:"presented"`
-	Uploads           mixUploadCounts    `json:"uploads"`
-	Edits             mixEditCounts      `json:"edits"`
-	Sessions          int                `json:"sessions"`
-	Registered        int                `json:"registered_sessions"`
-	PollsPerSecond    float64            `json:"polls_per_second"`
-	LiveSockets       mixSocketCounts    `json:"live_sockets"`
-	DocSockets        mixSocketCounts    `json:"doc_sockets"`
-	Messages          mixMessageCounts   `json:"messages"`
-	Writes            int                `json:"writes"`
-	Committed         int                `json:"committed"`
-	CommitTimes       int                `json:"commit_times"`
-	LeftOut           []mixLeftOut       `json:"left_out,omitempty"`
-	Frames            mixFrames          `json:"frames"`
-	Schedule          *mixScheduleRecord `json:"schedule,omitempty"`
+	MixMode           string                     `json:"mix_mode"`
+	CreateProject     string                     `json:"create_project"`
+	CreatesByProject  map[string]int64           `json:"creates_by_project"`
+	MixSHA256         string                     `json:"mix_sha256"`
+	CopySHA256        string                     `json:"copy_sha256"`
+	MixHour           string                     `json:"mix_hour"`
+	RateMultiple      float64                    `json:"rate_multiple"`
+	Tenfold           mixTenfold                 `json:"tenfold"`
+	SessionMultiple   float64                    `json:"session_multiple"`
+	CorpusMultiple    int                        `json:"corpus_multiple"`
+	Changes           []mixChange                `json:"changes,omitempty"`
+	Only              string                     `json:"only,omitempty"`
+	Entries           []mixEntryRecord           `json:"entries"`
+	Sockets           []mixSocketPlan            `json:"sockets,omitempty"`
+	Unmeasured        bool                       `json:"unmeasured"`
+	UnmeasuredEntries []string                   `json:"unmeasured_entries,omitempty"`
+	Remapped          int64                      `json:"remapped"`
+	Presented         map[string]int64           `json:"presented"`
+	WriteContent      map[string]mixWriteContent `json:"write_content,omitempty"`
+	Uploads           mixUploadCounts            `json:"uploads"`
+	Edits             mixEditCounts              `json:"edits"`
+	Sessions          int                        `json:"sessions"`
+	Registered        int                        `json:"registered_sessions"`
+	PollsPerSecond    float64                    `json:"polls_per_second"`
+	LiveSockets       mixSocketCounts            `json:"live_sockets"`
+	DocSockets        mixSocketCounts            `json:"doc_sockets"`
+	Messages          mixMessageCounts           `json:"messages"`
+	Writes            int                        `json:"writes"`
+	Committed         int                        `json:"committed"`
+	CommitTimes       int                        `json:"commit_times"`
+	LeftOut           []mixLeftOut               `json:"left_out,omitempty"`
+	Frames            mixFrames                  `json:"frames"`
+	Schedule          *mixScheduleRecord         `json:"schedule,omitempty"`
 }
 
 type mixFrames struct {
@@ -866,12 +897,13 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
 		Sockets:  s.sockets,
 		Remapped: mr.remapped.Load(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,
-		Uploads:     s.uploadCounts(mr.uploads.Load(), mr.uploadBytes.Load()),
-		Edits:       s.edits.counts(),
-		LiveSockets: live,
-		DocSockets:  mixSocketCounts{Registered: mr.docs.Registered, Open: mr.docs.Open, Reconnected: mr.docReconn.Load()},
-		Messages:    mixMessageCounts{Sessions: mr.messages.Sessions, Sent: mr.msgSent.Load(), OK: mr.msgOK.Load()},
-		LeftOut:     s.leftOut, Presented: map[string]int64{}, Frames: mr.framesOf(commits, frames, live.Registered)}
+		WriteContent: s.writeContent(),
+		Uploads:      s.uploadCounts(mr.uploads.Load(), mr.uploadBytes.Load()),
+		Edits:        s.edits.counts(),
+		LiveSockets:  live,
+		DocSockets:   mixSocketCounts{Registered: mr.docs.Registered, Open: mr.docs.Open, Reconnected: mr.docReconn.Load()},
+		Messages:     mixMessageCounts{Sessions: mr.messages.Sessions, Sent: mr.msgSent.Load(), OK: mr.msgOK.Load()},
+		LeftOut:      s.leftOut, Presented: map[string]int64{}, Frames: mr.framesOf(commits, frames, live.Registered)}
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int64{}
 	out.Schedule = mr.recordedSchedule()
 	for presented, n := range mr.credentials {

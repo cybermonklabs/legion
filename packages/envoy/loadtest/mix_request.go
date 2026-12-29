@@ -232,7 +232,8 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 			if d.marker != nil {
 				req.marker = d.marker()
 			}
-			req.body, req.target = gen(s, e, r, mixBodyIn{marker: markerTag(d.nonce, req.marker), session: session, target: target})
+			req.body, req.target = gen(s, e, r, mixBodyIn{marker: markerTag(d.nonce, req.marker), session: session, issue: issueKey,
+				sessions: s.registeredIDs(d.ids), target: target})
 		}
 	}
 	return req, true

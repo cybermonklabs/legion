@@ -18,36 +18,37 @@ func mixMessageSessions(ids []string) []string {
 }
 
 type mixPlanCounts struct {
-	MixMode            string                    `json:"mix_mode"`
-	CreateProject      string                    `json:"create_project"`
-	CreatesByProject   map[string]int            `json:"creates_by_project"`
-	MixSHA256          string                    `json:"mix_sha256"`
-	CopySHA256         string                    `json:"copy_sha256"`
-	MixHour            string                    `json:"mix_hour"`
-	RateMultiple       float64                   `json:"rate_multiple"`
-	Tenfold            mixTenfold                `json:"tenfold"`
-	SessionMultiple    float64                   `json:"session_multiple"`
-	CorpusMultiple     int                       `json:"corpus_multiple"`
-	Changes            []mixChange               `json:"changes,omitempty"`
-	Only               string                    `json:"only,omitempty"`
-	DurationS          float64                   `json:"duration_s"`
-	Sessions           int                       `json:"sessions"`
-	Registered         int                       `json:"registered_sessions"`
-	PollsPerSecond     float64                   `json:"polls_per_second"`
-	LiveSockets        int                       `json:"live_sockets"`
-	DocSockets         int                       `json:"doc_sockets"`
-	Messages           int                       `json:"messages"`
-	Entries            []mixPlanEntry            `json:"entries"`
-	Offered            int                       `json:"offered"`
-	Polls              int                       `json:"polls"`
-	PollsPerSessionMin int                       `json:"polls_per_session_min"`
-	PollsPerSessionMax int                       `json:"polls_per_session_max"`
-	Remapped           int                       `json:"remapped"`
-	Presented          map[string]int            `json:"presented"`
-	Holes              []mixPlanHole             `json:"holes"`
-	Targets            map[string]map[string]int `json:"targets,omitempty"`
-	LeftOut            []mixLeftOut              `json:"left_out,omitempty"`
-	Schedule           *mixPlanSchedule          `json:"schedule,omitempty"`
+	MixMode            string                     `json:"mix_mode"`
+	CreateProject      string                     `json:"create_project"`
+	CreatesByProject   map[string]int             `json:"creates_by_project"`
+	MixSHA256          string                     `json:"mix_sha256"`
+	CopySHA256         string                     `json:"copy_sha256"`
+	MixHour            string                     `json:"mix_hour"`
+	RateMultiple       float64                    `json:"rate_multiple"`
+	Tenfold            mixTenfold                 `json:"tenfold"`
+	SessionMultiple    float64                    `json:"session_multiple"`
+	CorpusMultiple     int                        `json:"corpus_multiple"`
+	Changes            []mixChange                `json:"changes,omitempty"`
+	Only               string                     `json:"only,omitempty"`
+	DurationS          float64                    `json:"duration_s"`
+	Sessions           int                        `json:"sessions"`
+	Registered         int                        `json:"registered_sessions"`
+	PollsPerSecond     float64                    `json:"polls_per_second"`
+	LiveSockets        int                        `json:"live_sockets"`
+	DocSockets         int                        `json:"doc_sockets"`
+	Messages           int                        `json:"messages"`
+	Entries            []mixPlanEntry             `json:"entries"`
+	Offered            int                        `json:"offered"`
+	Polls              int                        `json:"polls"`
+	PollsPerSessionMin int                        `json:"polls_per_session_min"`
+	PollsPerSessionMax int                        `json:"polls_per_session_max"`
+	Remapped           int                        `json:"remapped"`
+	Presented          map[string]int             `json:"presented"`
+	Holes              []mixPlanHole              `json:"holes"`
+	Targets            map[string]map[string]int  `json:"targets,omitempty"`
+	WriteContent       map[string]mixWriteContent `json:"write_content,omitempty"`
+	LeftOut            []mixLeftOut               `json:"left_out,omitempty"`
+	Schedule           *mixPlanSchedule           `json:"schedule,omitempty"`
 }
 
 type mixPlanEntry struct {
@@ -90,7 +91,8 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 	out := mixPlanCounts{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Tenfold: s.tenfold,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
 		DurationS: duration.Seconds(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,
-		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{}}
+		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{},
+		WriteContent: s.writeContent()}
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int{}
 	ids := s.sessionIDs()
 	switch {

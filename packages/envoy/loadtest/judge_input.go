@@ -319,6 +319,9 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 	if j.SQLProxies, err = readSQLProxies(step, procs, ws, we, sqlProxy); err != nil {
 		return judgeInputJSON{}, err
 	}
+	if j.ListenerCPU, err = readListenerCPU(step, ws, we); err != nil {
+		return judgeInputJSON{}, err
+	}
 	vectors, err := readCopyVectors(step)
 	if err != nil {
 		return judgeInputJSON{}, err
@@ -479,6 +482,52 @@ func readEmbedQueryReading(step, delaysFile string, ws, we time.Time) (embedQuer
 	}
 	r.Drawn = quantilesOf(drawn)
 	return r, nil
+}
+
+func readListenerCPU(step string, ws, we time.Time) (map[string]cgroupRole, error) {
+	roles, err := readCgroupSamplesBy(filepath.Join(step, "cgroup.jsonl"), ws, we, we, func(s *cgroupSample) string {
+		if (s.Role == "listener" || s.Role == "dispatch-listener") && s.Container == "envoy-listener" {
+			return s.Role
+		}
+		return ""
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	readings := make(map[string]cgroupRole, len(roles))
+	for name, rs := range roles {
+		if rs.seen {
+			readings[name] = summarizeCgroupRole(rs, rs.window(ws, we), ws, we)
+		}
+	}
+	return readings, nil
+}
+
+func listenerCPUMeasures(readings map[string]cgroupRole) []measure {
+	var out []measure
+	for _, name := range sortedKeys(readings) {
+		r := readings[name]
+		base := "listener." + name + "."
+		for _, c := range []struct {
+			stat  string
+			value *float64
+		}{{"cores.mean", r.CoresMean}, {"cores.limit", r.LimitCores}} {
+			if c.value == nil {
+				out = append(out, unmeasuredDiagnostic(base+c.stat, unitCores, "cgroup.jsonl has no complete reading of "+name))
+			} else {
+				out = append(out, diagnostic(base+c.stat, *c.value, unitCores))
+			}
+		}
+		if share, ok := limitShare(&r); ok {
+			out = append(out, diagnostic(base+"limit_share", share, unitRatio))
+		} else {
+			out = append(out, unmeasuredDiagnostic(base+"limit_share", unitRatio, "cgroup.jsonl has no mean CPU and positive CPU limit for "+name))
+		}
+	}
+	return out
 }
 
 func readDispatchPodCPU(step string, procs []dispatchProcess, ws, we time.Time) ([]podCPUReading, error) {

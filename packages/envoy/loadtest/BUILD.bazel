@@ -214,6 +214,7 @@ go_library(
         "mix.go",
         "mix_bodies.go",
         "mix_changes.go",
+        "mix_content.go",
         "mix_credentials.go",
         "mix_credentials_mint.go",
         "mix_draws.go",
@@ -318,11 +319,11 @@ go_library(
         "restore_seed.go",
         "results_measures.go",
         "rooms.go",
+        "roster_sessions.go",
+        "rosterfront.go",
         "routecensus.go",
         "routecost.go",
         "routes.go",
-        "roster_sessions.go",
-        "rosterfront.go",
         "run.go",
         "sample.go",
         "sample_filter.go",
@@ -762,6 +763,7 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
+
 # gazelle:exclude rosterfront_test.go
 # gazelle:exclude roster_sessions_test.go
 # gazelle:exclude roster_source_test.go
@@ -773,8 +775,8 @@ go_test(
         "copy_source_test.go",
         "mix_fixture_test.go",
         "roster_sessions_test.go",
-        "rosterfront_test.go",
         "roster_source_test.go",
+        "rosterfront_test.go",
         "testmain_test.go",
     ],
     data = [
@@ -788,18 +790,17 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/listenerwire",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
-
 
 # gazelle:exclude copy_served_test.go
 # keep
@@ -1224,6 +1225,7 @@ go_test(
 # gazelle:exclude mix_replay_test.go
 # gazelle:exclude mix_targets_test.go
 # gazelle:exclude mix_target_identity_test.go
+# gazelle:exclude mix_write_content_test.go
 # gazelle:exclude sender_dispatch_test.go
 # gazelle:exclude sender_transport_test.go
 # gazelle:exclude seed_test.go
@@ -1264,6 +1266,7 @@ go_test(
         "mix_replay_test.go",
         "mix_target_identity_test.go",
         "mix_targets_test.go",
+        "mix_write_content_test.go",
         "oidc_subjects_test.go",
         "seed_test.go",
         "sender_dispatch_test.go",
