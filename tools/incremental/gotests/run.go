@@ -301,12 +301,8 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		r.Unit, r.Shared = unitOf(test), []string{name}
 		t, marked := used[test]
 		// Both test packages can hold a test of this name, and go test runs both.
-		var roots []int32
 		for _, id := range both(b.Path, test) {
 			r.Asked = append(r.Asked, named(id))
-			if i := slices.IndexFunc(b.Uses, func(u analysis.Use) bool { return u.ID == id }); i >= 0 {
-				roots = append(roots, int32(i))
-			}
 		}
 		for _, i := range slices.Concat(t.Own, t.Left) {
 			r.Asked = append(r.Asked, decl(i))
@@ -329,7 +325,6 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		default:
 			r.Complete = true
 		}
-		r.Beside = besideOf(b, slices.Concat(run.Shared, t.Own, t.Left, roots), decl)
 		if !p.foreign {
 			r.Parts, r.Asked = []part{
 				{Files: []string{p.binary}, Asked: r.Asked, Start: true},
@@ -353,21 +348,6 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		}
 	}
 	return nil
-}
-
-// besideOf names what a test can reach by mention from what it used, and did not use.
-func besideOf(b *analysis.Binary, used []int32, decl func(int32) any) *beside {
-	out := &beside{Asked: []any{}, Complete: true}
-	has := make(map[int32]bool, len(used))
-	for _, i := range used {
-		has[i] = true
-	}
-	for _, i := range analysis.Closure(b.Uses, used...) {
-		if !has[i] {
-			out.Asked = append(out.Asked, decl(i))
-		}
-	}
-	return out
 }
 
 // container is what the Go runtime of each program reads as it starts, to count the processors that it may use. All of it

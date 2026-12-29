@@ -101,13 +101,6 @@ type part struct {
 	Start bool     `json:"start,omitempty"`
 }
 
-// beside is what a unit could have used and did not. It decides nothing: where the unit is kept, the engine names what
-// changed in it.
-type beside struct {
-	Asked    []any `json:"asked"`
-	Complete any   `json:"complete"`
-}
-
 // ran is how a unit ended. Nobody but the engine that watched says what else its process used, so without that its record
 // is never used.
 type ran struct {
@@ -117,7 +110,6 @@ type ran struct {
 	Asked    []any    `json:"asked,omitempty"`
 	Parts    []part   `json:"parts,omitempty"`
 	Shared   []string `json:"shared,omitempty"`
-	Beside   *beside  `json:"beside,omitempty"`
 	Complete any      `json:"complete"`
 	TookMS   int64    `json:"took_ms"`
 }
