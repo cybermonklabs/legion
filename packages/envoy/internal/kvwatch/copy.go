@@ -11,8 +11,6 @@ type Copy[V any] struct {
 	revisions map[string]uint64
 	marks     marks
 	readEpoch uint64
-	taken     map[string]uint64
-	begun     uint64
 }
 
 type Rows[V any] struct {
@@ -64,13 +62,6 @@ func (c *Copy[V]) BeginRead(read Read) {
 	if read.Recreated {
 		clear(c.revisions)
 	}
-	for key, at := range c.taken {
-		if at >= read.StreamRead && c.revisions[key] > read.LastSeq {
-			c.marks.mark(key)
-		}
-	}
-	c.begun = max(c.begun, read.StreamRead)
-	maps.DeleteFunc(c.taken, func(_ string, at uint64) bool { return at <= c.begun })
 }
 
 func (c *Copy[V]) Delivered(entry Entry) error {
@@ -97,7 +88,6 @@ func (c *Copy[V]) Put(w *Watcher, epoch uint64, key string, value V, revision ui
 		return Fenced
 	}
 	c.store(key, value, revision)
-	c.stamp(w, key)
 	return Applied
 }
 
@@ -105,11 +95,7 @@ func (c *Copy[V]) Apply(w *Watcher, epoch uint64, entry Entry) (Outcome, error) 
 	if !c.current(w, epoch, entry.Key) {
 		return Dropped, nil
 	}
-	outcome, err := c.apply(entry)
-	if outcome == Applied {
-		c.stamp(w, entry.Key)
-	}
-	return outcome, err
+	return c.apply(entry)
 }
 
 func (c *Copy[V]) Evict(w *Watcher, epoch uint64, key string, revision uint64) Outcome {
@@ -120,7 +106,6 @@ func (c *Copy[V]) Evict(w *Watcher, epoch uint64, key string, revision uint64) O
 		return Fenced
 	}
 	c.evict(key, revision)
-	c.stamp(w, key)
 	return Applied
 }
 
@@ -137,15 +122,6 @@ func (c *Copy[V]) current(w *Watcher, epoch uint64, key string) bool {
 	}
 	c.marks.mark(key)
 	return true
-}
-
-func (c *Copy[V]) stamp(w *Watcher, key string) {
-	if at := w.StreamReads(); at > c.begun {
-		if c.taken == nil {
-			c.taken = map[string]uint64{}
-		}
-		c.taken[key] = at
-	}
 }
 
 func (c *Copy[V]) fenced(key string, revision uint64) bool {

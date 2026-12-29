@@ -998,6 +998,43 @@ func serves(t *testing.T, w *kvwatch.Watcher, when string) {
 	}
 }
 
+// The connection drops after the read's consumer was made and before the read is installed. The
+// read's consumer went with that connection, so the read completes nothing, and the copy does not
+// follow until the reconnect hook's Rewatch reads the bucket again.
+func TestAReadWhoseConnectionDroppedWhileItsWatchWasCreatedCompletesNothing(t *testing.T) {
+	t.Parallel()
+	conn, kv := bucket(t, testnats.URL(t))
+	putKeys(t, kv, "kept")
+	into := newSeen()
+	w := kvwatch.New("test cache", kv, into, kvwatch.WithStreamProbeInterval(0))
+	t.Cleanup(w.Stop)
+	w.Start()
+	eventually(t, "the first read's completion", w.Following)
+
+	created, end := newHeldCreate(t), newHeldEnd(t)
+	installed := watchOnInBackground(t, w, scripted(kv, func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+		watcher, err := end.step()(ctx, kv)
+		close(created.created)
+		<-created.release
+		return watcher, err
+	}).handle())
+	wait(t, created.created, "the second read's consumer to be made")
+	w.Disconnected()
+	created.let()
+	installed()
+	wait(t, end.reached, "the second read to deliver every record")
+	end.let()
+	wait(t, end.handled, "the second read's end to be handled")
+	if completed := len(into.completions()); completed != 1 || w.Following() {
+		t.Fatalf("after a disconnect during the watch's create: %d reads completed, Following %v; want only the first, not following", completed, w.Following())
+	}
+
+	if err := w.Rewatch(t.Context(), conn); err != nil {
+		t.Fatalf("rewatch: %v", err)
+	}
+	eventually(t, "the completion of the read after the reconnect", w.Following)
+}
+
 func TestAHeldReadReleasedTooLateNeitherCompletesNorRestoresServing(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

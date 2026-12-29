@@ -130,3 +130,33 @@ func TestReadErrReportsAReadFailureThatOutlastsTheStaleBound(t *testing.T) {
 			err, len(into.completions()), into.keyList(), heldByTheCopy)
 	}
 }
+
+// A read that listed its keys at its scan's end waits for a key it is owed and for the newest record
+// of its keys. ReadErr names the owed keys first, and the newest record once the last owed key has
+// come.
+func TestReadErrNamesTheWaitThatIsLeft(t *testing.T) {
+	t.Parallel()
+	_, kv := bucket(t, testnats.URL(t))
+	now, timers, f := newClock(), &pending{}, newFakeWatcher(t)
+	putKeys(t, kv, "a.k")
+	w := kvwatch.New("test cache", scripted(kv, f.step()).handle(), newSeen(), kvwatch.WithNow(now.Now), kvwatch.WithKeys("a.*"),
+		kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithStreamProbeInterval(0))
+	t.Cleanup(w.Stop)
+	w.Start()
+	f.deliver(t, jetStreamEntry(t, kv, "a.k"))
+	putKeys(t, kv, "a.owed", "a.k", "b.unwatched")
+	f.deliver(t, nil)
+	eventually(t, "the read to wait past its scan's end", func() bool { return kvwatch.Waiting(w) })
+	now.advance(pastTheBound)
+	names := func(wait string) bool {
+		err := w.ReadErr()
+		return errors.Is(err, kvwatch.ErrReadIncomplete) && strings.Contains(err.Error(), "still waiting for "+wait)
+	}
+	if !names("keys that its bucket holds") {
+		t.Fatalf("ReadErr while the read is owed a.owed = %v, want it to name the keys", w.ReadErr())
+	}
+	f.deliver(t, jetStreamEntry(t, kv, "a.owed"))
+	eventually(t, "ReadErr to name the newest record once a.owed has come", func() bool { return names("the newest record of its keys") })
+	f.deliver(t, jetStreamEntry(t, kv, "a.k"))
+	eventually(t, "the read's completion", w.Following)
+}
