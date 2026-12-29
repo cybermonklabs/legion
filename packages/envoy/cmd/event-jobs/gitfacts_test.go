@@ -1081,6 +1081,9 @@ func TestGitFactsSkipsAFixWhoseStoredCommitIsOfAnotherFormat(t *testing.T) {
 			if got, ok, err := job.fixLines(context.Background(), read, old, h.b2); err != nil || ok || got != (fixCount{}) {
 				t.Fatalf("the unavailable stored fix was measured as %+v, %v, %v", got, ok, err)
 			}
+			if got, ok, err := job.fixLines(context.Background(), read, "abc", h.b2); err == nil || ok || got != (fixCount{}) {
+				t.Fatalf("the malformed stored fix was measured as %+v, %v, %v, want an error rather than a skip", got, ok, err)
+			}
 			if got, ok, err := job.fixLines(context.Background(), read, h.c0, h.b1); err != nil || !ok || got.kind != exactLines || got.production != 0 || got.documents != 1 || got.tests != 0 || got.comments != 0 {
 				t.Fatalf("the next available fix was measured as %+v, %v, %v, want exactly one added document line", got, ok, err)
 			}
