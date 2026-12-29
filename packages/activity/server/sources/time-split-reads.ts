@@ -1,6 +1,10 @@
 import { z } from "zod";
+import { ceilMs, type ExactWindow, floorMs, OPEN, parseInstant } from "../model/time-ns";
 import {
+  type AskGap,
+  type AskSpan,
   type BackgroundJob,
+  ciRunLimitMs,
   type CutCall,
   type DeclaredWait,
   type EnvoyCall,
@@ -14,6 +18,8 @@ import {
   type Span,
   type StateInterval,
   type StateSet,
+  type UnparsedCall,
+  type UndecodableJob,
 } from "../model/time-split";
 import { envoyName, readEvalCell, reasons } from "./eval-envoy";
 
@@ -41,14 +47,12 @@ function list(values: readonly string[]) {
 }
 
 function time(ms: number) {
-  return `fromUnixTimestamp64Milli(toInt64(${Math.trunc(ms)}), 'UTC')`;
+  return `fromUnixTimestamp64Milli(toInt64(${ms}), 'UTC')`;
 }
 
 const keptChars = 4000;
 const pathFirst = /^\{\s*"path"\s*:\s*("(?:[^"\\]|\\.)*")/;
 const subscriptionAddress = /xd:\/\/envoy_(?:un)?subscribe\b/;
-
-const ciRunLimit = 35 * 86_400_000;
 
 function day(ms: number) {
   return new Date(ms).toISOString().slice(0, 10);
@@ -75,13 +79,15 @@ WHERE database = 'events' AND table = 'session_state_sets' AND name = 'facts'`;
    * read gives the facts of the counted `whole` intervals, matched, and the facts that no `whole`
    * interval has, unmatched. Only a broken contract gives an unmatched fact.
    */
-  intervals(keys: readonly SessionKey[], window: Span, withFacts = false) {
+  intervals(keys: readonly SessionKey[], window: ExactWindow, withFacts = false) {
+    const lower = time(floorMs(window.fromNs));
+    const upper = time(ceilMs(window.toNs));
     const sameSpan = "x.started_at = f.started_at AND x.ended_at = f.ended_at";
     const facts = withFacts
       ? `,
   arrayMap(f -> (toString(f.kind), toString(f.class), toUnixTimestamp64Milli(f.started_at),
       toUnixTimestamp64Milli(f.ended_at), arrayExists(x -> ${sameSpan}, whole_intervals)),
-    arrayFilter(f -> f.ended_at > ${time(window.from)} AND f.started_at < ${time(window.to)}
+    arrayFilter(f -> f.ended_at > ${lower} AND f.started_at < ${upper}
       AND (arrayExists(x -> ${sameSpan}, kept) OR NOT arrayExists(x -> ${sameSpan}, whole_intervals)),
       facts)) AS set_facts`
       : "";
@@ -90,7 +96,7 @@ WHERE database = 'events' AND table = 'session_state_sets' AND name = 'facts'`;
   if(empty(kept), NULL, toUnixTimestamp64Milli(arrayMax(x -> x.ended_at, kept))) AS classified_to,
   arrayMap(x -> (toString(x.state), toUnixTimestamp64Milli(x.started_at), toUnixTimestamp64Milli(x.ended_at),
       toString(x.wait_kind), arrayMap(t -> (toString(t.kind), t.target, t.call_id), x.wait_targets)),
-    arrayFilter(x -> x.ended_at > ${time(window.from)} AND x.started_at < ${time(window.to)}, kept)) AS in_window${facts}
+    arrayFilter(x -> x.ended_at > ${lower} AND x.started_at < ${upper}, kept)) AS in_window${facts}
 FROM (
   SELECT host, session_id, version AS set_version, classifier${
     withFacts ? ", facts, arrayFilter(x -> x.clock = 'whole', intervals) AS whole_intervals" : ""
@@ -159,7 +165,7 @@ GROUP BY host, session_id`;
     const sessions = `(host, session_id) IN (${pairs(keys)})`;
     const cut = `lengthUTF8(ifNull(command, '')) >= ${keptChars}`;
     return `SELECT host, session_id, call_id,
-  any(tuple(toString(tool), toUnixTimestamp64Milli(assumeNotNull(started_at)), ifNull(is_error, false),
+  any(tuple(toString(tool), toUnixTimestamp64Milli(assumeNotNull(started_at)), is_error,
     substringUTF8(ifNull(command, ''), 1, ${keptChars}), toBool(${cut}))) AS newest
 FROM transcripts.tool_calls
 PREWHERE ${sessions}
@@ -181,24 +187,21 @@ WHERE started_at IS NOT NULL AND (
 GROUP BY host, session_id, call_id`;
   },
 
-  /**
-   * The call that started each background job, from 12 hours before the window: a worker's
-   * transcript runs on for a day, and the time filter keeps the result text of later calls unread.
-   */
-  jobs(keys: readonly SessionKey[], window: Span) {
+  /** The call that started each background job, from the earliest transcript start. */
+  jobs(keys: readonly SessionKey[], since: number, window: ExactWindow) {
     return `SELECT host, session_id, tool_call_id AS launch_call, toUnixTimestamp64Milli(assumeNotNull(ts)) AS at_ms,
   extract(text, 'Backgrounded as job (bg_[0-9]+)') AS job
 FROM transcripts.messages
 PREWHERE (host, session_id) IN (${pairs(keys)}) AND kind = 'tool_result'
-  AND ts >= ${time(window.from - 12 * 3_600_000)} AND ts < ${time(window.to)}
+  AND ts >= ${time(since)} AND ts < ${time(ceilMs(window.toNs))}
 WHERE tool_call_id IS NOT NULL AND position(text, 'Backgrounded as job') > 0`;
   },
 
   /** The pipeline's class of each named call. */
-  callClasses(keys: readonly SessionKey[], callIds: readonly string[], window: Span) {
+  callClasses(keys: readonly SessionKey[], callIds: readonly string[], since: number, window: ExactWindow) {
     const hosts = [...new Set(keys.map((k) => k.host))];
     return `SELECT host, session_id, call_id, any(class) AS call_class
-FROM events.tool_call_days_scoped(since = ${literal(day(window.from - 86_400_000))}, until = ${literal(day(window.to))},
+FROM events.tool_call_days_scoped(since = ${literal(day(since))}, until = ${literal(day(ceilMs(window.toNs) - 1))},
   hosts = [${list(hosts)}], days = [], starts_only = false)
 WHERE (host, session_id) IN (${pairs(keys)}) AND call_id IN (${list(callIds)})
 GROUP BY host, session_id, call_id`;
@@ -211,61 +214,96 @@ GROUP BY host, session_id, call_id`;
    * is two rows that meet there. Rows that touch the window, not clipped to it, read from the day
    * before the window, where a call can start.
    */
-  toolCalls(keys: readonly SessionKey[], window: Span) {
+  toolCalls(keys: readonly SessionKey[], window: ExactWindow) {
+    const lower = floorMs(window.fromNs);
+    const upper = ceilMs(window.toNs);
     const hosts = [...new Set(keys.map((k) => k.host))];
     return `SELECT host, session_id, call_id, class, from_ms, to_ms
 FROM (
   SELECT host, session_id, call_id, class,
     greatest(toUnixTimestamp64Milli(started_at), toInt64(toUnixTimestamp(toDateTime(day, 'UTC'))) * 1000) AS from_ms,
     from_ms + toInt64(round(seconds * 1000)) AS to_ms
-  FROM events.tool_call_days_scoped(since = ${literal(day(window.from - 86_400_000))}, until = ${literal(day(window.to - 1))},
+  FROM events.tool_call_days_scoped(since = ${literal(day(lower - 86_400_000))}, until = ${literal(day(upper - 1))},
     hosts = [${list(hosts)}], days = [], starts_only = false)
   WHERE (host, session_id) IN (${pairs(keys)})
 )
-WHERE to_ms > from_ms AND to_ms > ${Math.trunc(window.from)} AND from_ms < ${Math.trunc(window.to)}`;
+WHERE to_ms > from_ms AND to_ms > ${lower} AND from_ms < ${upper}`;
   },
 
   /** Legion's launch and end of each worker session. The table has no host column. */
-  workerEvents(keys: readonly SessionKey[], window: Span) {
+  workerEvents(keys: readonly SessionKey[], window: ExactWindow) {
     return `SELECT session, toString(kind) AS event_kind, toUnixTimestamp64Milli(at) AS at_ms, issue_key, toString(role) AS worker_role
 FROM events.legion_worker_events_public
-WHERE kind IN ('launch', 'end') AND session IN (${list(keys.map((k) => k.sessionId))}) AND at < ${time(window.to)}`;
+WHERE kind IN ('launch', 'end') AND session IN (${list(keys.map((k) => k.sessionId))}) AND at < ${time(ceilMs(window.toNs))}`;
   },
 
   /** Claim and phase changes of the named issues, from their start. */
-  stateChanges(issues: readonly string[], window: Span) {
+  stateChanges(issues: readonly string[], window: ExactWindow) {
     return `SELECT issue_key, toUnixTimestamp64Milli(at) AS at_ms, seq, event
 FROM events.legion_state_events_public
-WHERE kind = 'change' AND issue_key IN (${list(issues)}) AND at < ${time(window.to)}`;
+WHERE kind = 'change' AND issue_key IN (${list(issues)}) AND at < ${time(ceilMs(window.toNs))}`;
   },
 
-  /** Legion's admission snapshots: which issues wait for a slot. */
-  admission(project: string, window: Span) {
-    return `SELECT toUnixTimestamp64Milli(at) AS at_ms, seq,
-  JSONExtract(event, 'admission', 'waiting', 'Array(String)') AS waiting
+  /** The admission snapshots since the earliest transcript start and the preceding snapshot. */
+  admission(project: string, since: number, window: ExactWindow) {
+    const fields = `toUnixTimestamp64Milli(at) AS at_ms, seq,
+  JSONExtract(event, 'admission', 'waiting', 'Array(String)') AS waiting`;
+    const scope = `project = ${literal(project)} AND kind = 'admission'`;
+    return `SELECT ${fields}, toUInt8(0) AS prior
 FROM events.legion_state_events_public
-WHERE project = ${literal(project)} AND kind = 'admission'
-  AND at >= ${time(window.from - 6 * 3_600_000)} AND at < ${time(window.to)}`;
+WHERE ${scope} AND at >= ${time(since)} AND at < ${time(ceilMs(window.toNs))}
+UNION ALL
+SELECT * FROM (
+  SELECT ${fields}, toUInt8(1) AS prior
+  FROM events.legion_state_events_public
+  WHERE ${scope} AND at < ${time(since)}
+  ORDER BY at DESC, seq DESC LIMIT 1
+)`;
   },
 
-  /**
-   * The merge-queue stays and the close of each named pull request, from the pipeline's state
-   * spans (R4), with no lower time bound so that a stay or a close long before the window is read:
-   * the queue stays still open at the window's start or later, and the end of the pull request's
-   * last span. The view runs an open pull request's spans to the read's end, the earlier of
-   * `until` and its own clock, and stops a closed one's at its close. Its clock is not this
-   * statement's (28 ms later in a read of 28 Dec), so `open` takes an end within the second
-   * before the read's end as the read's end. The view lacks nothing the module takes, so the
-   * GitHub deliveries are not read. A pull request the view does not hold gives no row.
-   */
-  pullRequestSpans(repository: string, numbers: readonly number[], window: Span) {
+  /** Observed PR state bounds and independent lifecycle evidence at the source cutoff. */
+  pullRequestSpans(
+    repository: string,
+    numbers: readonly number[],
+    window: ExactWindow,
+    sourceUntilMs: number
+  ) {
+    const repo = literal(repository);
+    const prs = numbers.map((n) => Math.trunc(n)).join(", ");
+    const cutoff = time(sourceUntilMs);
     return `SELECT pr,
-  arraySort(groupArrayIf((toUnixTimestamp64Milli(started_at), toUnixTimestamp64Milli(ended_at)),
-    state = 'queue' AND ended_at > ${time(window.from)})) AS queue,
-  toUnixTimestamp64Milli(max(ended_at)) AS last_end,
-  max(ended_at) >= least(${time(window.to)}, now64(3, 'UTC') - toIntervalSecond(1)) AS open
-FROM events.pull_request_state_spans(since = ${time(0)}, until = ${time(window.to)}, repos = ${literal(repository)})
-WHERE repo = ${literal(repository)} AND pr IN (${numbers.map((n) => Math.trunc(n)).join(", ")})
+  arraySort(arrayFlatten(groupArray(queue))) AS queue,
+  arraySort(arrayFlatten(groupArray(active))) AS active,
+  max(last_end) AS last_end,
+  arraySort(arrayDistinct(arrayFlatten(groupArray(merged_ats)))) AS merged_ats,
+  arraySort(arrayDistinct(arrayFlatten(groupArray(close_received_ats)))) AS close_received_ats,
+  arraySort(arrayDistinct(arrayFlatten(groupArray(invalid_merge_receipts)))) AS invalid_merge_receipts
+FROM (
+  SELECT pr,
+    groupArrayIf((toUnixTimestamp64Milli(started_at), toUnixTimestamp64Milli(ended_at)),
+      state = 'queue' AND ended_at > ${time(floorMs(window.fromNs))}) AS queue,
+    groupArray((toUnixTimestamp64Milli(started_at), toUnixTimestamp64Milli(ended_at))) AS active,
+    toNullable(toUnixTimestamp64Milli(max(ended_at))) AS last_end,
+    [] AS merged_ats, [] AS close_received_ats, [] AS invalid_merge_receipts
+  FROM events.pull_request_state_spans(since = ${time(0)}, until = ${cutoff}, repos = ${repo})
+  WHERE repo = ${repo} AND pr IN (${prs})
+  GROUP BY pr
+  UNION ALL
+  SELECT pr, [] AS queue, [] AS active, CAST(NULL AS Nullable(Int64)) AS last_end,
+    groupArrayIf(assumeNotNull(merge_ms), merged = 'true' AND merge_ms <= receipt) AS merged_ats,
+    groupArrayIf(receipt, merged = 'false') AS close_received_ats,
+    groupArrayIf(receipt, merged = 'true' AND (isNull(merge_ms) OR merge_ms > receipt)) AS invalid_merge_receipts
+  FROM (
+    SELECT number AS pr, JSONExtractString(payload, 'merged') AS merged,
+      toUnixTimestamp64Milli(parseDateTime64BestEffortOrNull(JSONExtractString(payload, 'merged_at'), 3, 'UTC')) AS merge_ms,
+      toUnixTimestamp64Milli(min(received_at)) AS receipt
+    FROM events.github_deliveries_public
+    WHERE repository = ${repo} AND number IN (${prs}) AND kind = 'pr' AND action = 'closed'
+      AND received_at < ${cutoff}
+    GROUP BY number, merged, merge_ms, payload
+  )
+  GROUP BY pr
+)
 GROUP BY pr`;
   },
 
@@ -278,11 +316,11 @@ GROUP BY pr`;
    * `since` is 35 days before the window, GitHub's limit on a run, so every attempt that runs into
    * the window is read.
    */
-  ciRuns(repository: string, numbers: readonly number[], window: Span) {
+  ciRuns(repository: string, numbers: readonly number[], window: ExactWindow) {
     return `SELECT run_id, run_attempt, pull_request, toUnixTimestamp64Milli(attempt_at) AS from_ms,
   toUnixTimestamp64Milli(completed_at) AS to_ms
 FROM events.repository_ci_runs_public(repository = ${literal(repository)},
-  since = ${time(window.from - ciRunLimit)}, until = ${time(window.to)})
+  since = ${time(floorMs(window.fromNs) - ciRunLimitMs)}, until = ${time(ceilMs(window.toNs))})
 WHERE kind = 'pull_request' AND pull_request IN (${numbers.map((n) => Math.trunc(n)).join(", ")})`;
   },
 
@@ -302,12 +340,12 @@ FROM events.session_lost_intervals_public(issue = ${literal(issue)}, session = '
    * `between`: from the earliest start of the sessions (a session opens no ask before it starts) to
    * the window's end. The table has no host column; the actor id is the session id.
    */
-  askOpenings(keys: readonly SessionKey[], between: Span) {
+  askOpenings(keys: readonly SessionKey[], since: number, window: ExactWindow) {
     return `SELECT actor_id AS session_id, JSONExtractString(payload, 'id') AS ask_id, issue_key,
   toUnixTimestamp64Milli(issued_at) AS at_ms
 FROM events.dispatch_events_public
 WHERE type = 'ask.opened' AND actor_kind = 'session' AND actor_id IN (${list(keys.map((k) => k.sessionId))})
-  AND issued_at >= ${time(between.from)} AND issued_at < ${time(between.to)}`;
+  AND issued_at >= ${time(since)} AND issued_at < ${time(ceilMs(window.toNs))}`;
   },
 
   /** When each ask of the named issues was open; `to_at` is null while it is open. */
@@ -395,7 +433,7 @@ export function messageFromRow(row: MessageRow): SessionMessage {
 
 /** A call's newest row: tool, start, failed, the command as the store keeps it (its first 4,000
  * characters), and whether it is 4,000 characters long, so may be cut (`atCut`). */
-export type CallRow = { call_id: string; newest: [string, number, boolean, string, boolean] };
+export type CallRow = { call_id: string; newest: [string, number, boolean | null, string, boolean] };
 
 const topicsArgs = z.object({ topics: z.array(z.string()).optional() });
 const declareWaitArgs = z.object({
@@ -405,7 +443,6 @@ const declareWaitArgs = z.object({
 });
 const writeArgs = z.object({ path: z.string(), content: z.unknown() });
 const evalCell = z.object({ code: z.string(), language: z.string().optional() });
-const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const notifications = "notifications.";
 
 function json(text: string): unknown {
@@ -442,33 +479,34 @@ function cutPath(command: string): string | undefined {
   return undefined;
 }
 
-function envoy(at: number, op: EnvoyCall["op"], topics: readonly string[] | null) {
+function envoy(
+  timing: Pick<EnvoyCall, "at" | "callId" | "outcome">,
+  op: EnvoyCall["op"],
+  topics: readonly string[] | null
+) {
   const short = topics?.map((t) =>
     t.startsWith(notifications) ? t.slice(notifications.length) : t
   );
-  return { envoy: { at, op, topics: short ?? null } };
+  return { envoy: { ...timing, op, topics: short ?? null } };
 }
 
-function envoyArguments(source: string, at: number, op: EnvoyCall["op"], content: unknown) {
+function envoyArguments(
+  source: string,
+  timing: Pick<EnvoyCall, "at" | "callId" | "outcome">,
+  op: EnvoyCall["op"],
+  content: unknown
+) {
   const parsed = topicsArgs.safeParse(typeof content === "string" ? json(content) : content);
   if (!parsed.success) return { unparsed: `${source} arguments do not parse` };
   const topics = parsed.data.topics ?? null;
   if (topics === null && op === "subscribe") return { unparsed: `${source} without topics` };
-  return envoy(at, op, topics);
+  return envoy(timing, op, topics);
 }
 
 /**
- * One tool call as an Envoy call or a declared wait. A failed call gives nothing, except an omp
- * `eval` cell, which may have run an Envoy call before it raised: a failed cell cut at 4,000
- * characters reads as any cut cell, and a failed whole cell whose code gives an Envoy call, or an
- * unparsed one, is unparsed. A whole `eval` cell is read by `readEvalCell` of `eval-envoy.ts`, and
- * a cell it refuses is unparsed with its rule's reason. `unparsed` names a call whose topics or
- * time the text does not give. A command of 4,000 characters that is not whole JSON was cut, and
- * may hold a call past the cut: one whose kept text (an eval cell's code, from the partial JSON)
- * names its Envoy call or `declare_wait` is unparsed; an eval cell, or a write whose kept text
- * gives no path, that names none is `cut`; a write that gives another path, such as
- * `xd://envoy_publish`, is no call. Under the cut, an eval cell whose arguments do not parse is
- * unparsed.
+ * Decode a retained tool call. An eval with a known operation may already have acted before
+ * raising. Retained text that names a call but cannot supply its arguments is unparsed.
+ * An unnamed truncated eval or write keeps its cut note.
  */
 export function callFromRow(
   row: CallRow
@@ -479,7 +517,8 @@ export function callFromRow(
   | { unparsed: string }
   | null {
   const [tool, at, isError, command, atCut] = row.newest;
-  if (isError && tool !== "eval") return null;
+  if (isError === true && tool !== "eval") return null;
+  const timing = { at, callId: row.call_id, outcome: isError === false ? "ok" as const : "unknown" as const };
   if (atCut && json(command) === undefined) {
     const unparsed = { unparsed: `${tool} command cut at 4,000 characters` };
     if (tool === "write") {
@@ -496,14 +535,14 @@ export function callFromRow(
     const args = declareWaitArgs.safeParse(json(command));
     if (!args.success)
       return command.includes('"declare_wait"') ? { unparsed: "legion declare_wait" } : null;
-    const wakeAt = rfc3339.test(args.data.wake_at) ? Date.parse(args.data.wake_at) : Number.NaN;
-    if (Number.isNaN(wakeAt)) return { unparsed: "legion declare_wait wake_at" };
-    return { declared: { at, wakeAt, text: args.data.waiting_on ?? "" } };
+    const wakeAtNs = parseInstant(args.data.wake_at);
+    if (typeof wakeAtNs !== "bigint") return { unparsed: `legion declare_wait wake_at: ${wakeAtNs.missing}` };
+    return { declared: { ...timing, wakeAtNs, text: args.data.waiting_on ?? "" } };
   }
   if (tool === "envoy_subscribe" || tool === "envoy_unsubscribe")
     return envoyArguments(
       tool,
-      at,
+      timing,
       tool === "envoy_subscribe" ? "subscribe" : "unsubscribe",
       command
     );
@@ -520,48 +559,38 @@ export function callFromRow(
           ? "unsubscribe"
           : null;
     if (op === null) return null;
-    return envoyArguments(`write envoy_${op}`, at, op, args.data.content);
+    return envoyArguments(`write envoy_${op}`, timing, op, args.data.content);
   }
   if (tool === "eval") {
     const cell = evalCell.safeParse(json(command));
     if (!cell.success) return { unparsed: "eval arguments do not parse" };
     const answer = readEvalCell(cell.data.code, cell.data.language);
-    const call =
-      answer === null
-        ? null
-        : "refused" in answer
-          ? { unparsed: reasons[answer.refused] }
-          : envoy(at, answer.op, answer.topics);
-    if (!isError || call === null) return call;
-    const why = "unparsed" in call ? `; ${call.unparsed}` : "";
-    return { unparsed: `eval cell raised, so its Envoy call may or may not have run${why}` };
+    if (answer === null) return null;
+    if ("refused" in answer) {
+      const reason = reasons[answer.refused];
+      return { unparsed: isError ? `eval cell raised: ${reason}` : reason };
+    }
+    return envoy(timing, answer.op, answer.topics);
   }
   return null;
 }
 
-/**
- * One session's Envoy calls and declared waits, each unread when one of its calls is unparsed, and
- * its cut calls that may hold an Envoy call.
- */
+/** Decoded calls and the individual events whose retained text could not establish an action. */
 export type SessionCalls = {
-  envoyCalls: Read<EnvoyCall[]>;
-  declaredWaits: Read<DeclaredWait[]>;
+  envoyCalls: EnvoyCall[];
+  declaredWaits: DeclaredWait[];
   cutCalls: CutCall[];
+  unparsed: UnparsedCall[];
 };
 
-/**
- * One session's Envoy calls, declared waits and cut calls from its rows of the `calls` read, in
- * time order. An unparsed call makes its input (a `legion` call's declared waits, any other call's
- * Envoy calls) unread for the whole session, with a reason naming each such call: a later wait may
- * rest on it, and the records do not say which.
- */
+/** Decode session calls in time and call ID order. */
 export function sessionCalls(rows: readonly CallRow[]): SessionCalls {
   const envoyCalls: EnvoyCall[] = [];
   const declaredWaits: DeclaredWait[] = [];
   const cutCalls: CutCall[] = [];
-  const unparsed = { envoyCalls: [] as string[], declaredWaits: [] as string[] };
+  const unparsed: UnparsedCall[] = [];
   const ordered = [...rows].sort(
-    (a, b) => a.newest[1] - b.newest[1] || (a.call_id < b.call_id ? -1 : 1)
+    (a, b) => a.newest[1] - b.newest[1] || (a.call_id < b.call_id ? -1 : Number(a.call_id > b.call_id))
   );
   for (const row of ordered) {
     const call = callFromRow(row);
@@ -570,27 +599,22 @@ export function sessionCalls(rows: readonly CallRow[]): SessionCalls {
     else if ("declared" in call) declaredWaits.push(call.declared);
     else if ("cut" in call) cutCalls.push(call.cut);
     else
-      unparsed[row.newest[0] === "legion" ? "declaredWaits" : "envoyCalls"].push(
-        `${row.call_id} (${call.unparsed})`
-      );
+      unparsed.push({
+        at: row.newest[1],
+        callId: row.call_id,
+        reason: call.unparsed,
+        input: row.newest[0] === "legion" ? "declaredWaits" : "envoyCalls",
+      });
   }
-  return {
-    envoyCalls:
-      unparsed.envoyCalls.length === 0
-        ? envoyCalls
-        : { missing: `unparsed calls: ${unparsed.envoyCalls.join("; ")}` },
-    declaredWaits:
-      unparsed.declaredWaits.length === 0
-        ? declaredWaits
-        : { missing: `unparsed calls: ${unparsed.declaredWaits.join("; ")}` },
-    cutCalls,
-  };
+  return { envoyCalls, declaredWaits, cutCalls, unparsed };
 }
 
 export type JobRow = { launch_call: string; at_ms: number; job: string };
 
-export function jobFromRow(row: JobRow): BackgroundJob | null {
-  return row.job === "" ? null : { job: row.job, callId: row.launch_call, at: row.at_ms };
+export function jobFromRow(row: JobRow): BackgroundJob | UndecodableJob {
+  return row.job === ""
+    ? { undecodable: { callId: row.launch_call, at: row.at_ms } }
+    : { job: row.job, callId: row.launch_call, at: row.at_ms };
 }
 
 /** One row of the pipeline's call records: a call's time inside one UTC day. */
@@ -610,10 +634,14 @@ export function toolCallFromRow(row: ToolCallRow): ToolCall {
 
 export type PullRequestSpanRow = {
   pr: number;
-  queue: [number, number][];
-  last_end: number;
-  /** 1 when the pull request's spans run to the read's end. */
-  open: number;
+  queue: readonly [number, number][];
+  active: readonly [number, number][];
+  last_end: number | null;
+  merged_ats: readonly number[];
+  close_received_ats: readonly number[];
+  invalid_merge_receipts: readonly number[];
+  /** Only an independent source of close occurrence supplies this field. */
+  close_ats?: readonly number[];
 };
 /** One row of the `ciRuns` read: the attempt's pull request and the pipeline's bounds. */
 export type CiRunRow = {
@@ -624,37 +652,70 @@ export type CiRunRow = {
   to_ms: number | null;
 };
 
-/**
- * The facts of each pull request that the state-span view holds. One that it does not hold has no
- * entry, even when a CI run names it, so the module reads it as not read, never as open.
- * Merge-queue stays come in order, rows that meet joined into one stay; on an open pull request,
- * a stay that runs to its last span's end runs on. A closed pull request closed at its last
- * span's end. A CI attempt runs over the pipeline's bounds, or on while it runs.
- */
+function observedSpans(rows: readonly [number, number][]) {
+  const spans: Span[] = [];
+  for (const [from, to] of [...rows].sort((a, b) => a[0] - b[0])) {
+    if (to <= from || !validInstant(from) || !validInstant(to)) continue;
+    const previous = spans.at(-1);
+    if (previous !== undefined && previous.to >= from) previous.to = Math.max(previous.to, to);
+    else spans.push({ from, to });
+  }
+  return spans;
+}
+
+function validInstant(ms: number) {
+  return Number.isSafeInteger(ms) && BigInt(Math.abs(ms)) * 1_000_000n < OPEN;
+}
+
+/** PR state is independent of CI attempts and receipt time is independent of occurrence time. */
 export function pullRequestFacts(
   spans: readonly PullRequestSpanRow[],
   runs: readonly CiRunRow[]
 ): Map<number, PullRequestFacts> {
-  const facts = new Map<number, { queue: Span[]; ci: Span[]; closed: number[] }>();
-  for (const row of spans) {
-    const f = facts.get(row.pr) ?? { queue: [], ci: [], closed: [] };
-    facts.set(row.pr, f);
-    for (const [from, to] of [...row.queue].sort((a, b) => a[0] - b[0])) {
-      const end = row.open && to >= row.last_end ? Number.MAX_SAFE_INTEGER : to;
-      const last = f.queue.at(-1);
-      if (last !== undefined && last.to >= from) last.to = Math.max(last.to, end);
-      else f.queue.push({ from, to: end });
-    }
-    if (!row.open) f.closed.push(row.last_end);
+  const attempts = new Map<number, NonNullable<PullRequestFacts["ci"]>[number][]>();
+  for (const run of runs) {
+    const rows = attempts.get(run.pull_request) ?? [];
+    rows.push({
+      from: run.from_ms,
+      to: Math.min(run.to_ms ?? Number.MAX_SAFE_INTEGER, run.from_ms + ciRunLimitMs),
+      key: `run ${run.run_id} attempt ${run.run_attempt}`,
+    });
+    attempts.set(run.pull_request, rows);
   }
-  for (const run of runs)
-    facts
-      .get(run.pull_request)
-      ?.ci.push({ from: run.from_ms, to: run.to_ms ?? Number.MAX_SAFE_INTEGER });
+  const facts = new Map<number, PullRequestFacts>();
+  for (const row of spans) {
+    const queue = observedSpans(row.queue);
+    const active = observedSpans(row.active);
+    const merges = [...new Set(row.merged_ats.filter(validInstant))].sort((a, b) => a - b);
+    const firstMerge = merges[0] ?? null;
+    const conflict = firstMerge !== null && (merges.length > 1 || active.some((span) => span.to > firstMerge));
+    const invalidSpan = [...row.active, ...row.queue].find(([from, to]) => !validInstant(from) || !validInstant(to) || from >= to);
+    const invalidMerge = row.invalid_merge_receipts.length > 0 || row.merged_ats.some((at) => !validInstant(at));
+    const corruptAt = invalidMerge ? Number.NEGATIVE_INFINITY
+      : invalidSpan !== undefined
+        ? validInstant(invalidSpan[0]) ? invalidSpan[0] : Number.NEGATIVE_INFINITY
+        : row.last_end !== null && !validInstant(row.last_end) ? Number.NEGATIVE_INFINITY : null;
+    const corruptFirst = corruptAt !== null && (!conflict || firstMerge === null || corruptAt < firstMerge);
+    const key = `pull request ${row.pr}`;
+    const stateGap = corruptFirst
+      ? { at: corruptAt, source: { input: "pullRequests" as const, key, defect: "corrupt" as const },
+          reason: invalidMerge ? `${key} has an unreadable merge occurrence` : `${key} has unreadable state bounds` }
+      : conflict
+        ? { at: firstMerge, source: { input: "pullRequests" as const, key, defect: "conflict" as const },
+            reason: `${key} has conflicting merge and state evidence` }
+        : null;
+    facts.set(row.pr, {
+      queue, active, ci: attempts.get(row.pr) ?? [],
+      mergedAt: stateGap === null ? firstMerge : null,
+      subscriptionCloses: [...new Set(row.close_ats ?? [])].sort((a, b) => a - b),
+      closeReceipts: [...new Set(row.close_received_ats)].sort((a, b) => a - b),
+      stateGap,
+    });
+  }
   return facts;
 }
 
-export type AdmissionRow = { at_ms: number; seq: number; waiting: string[] };
+export type AdmissionRow = { at_ms: number; seq: number; waiting: string[]; prior?: number | boolean };
 
 /** For each issue, the spans in which Legion's admission snapshots list it as waiting. */
 export function admissionWaiting(rows: readonly AdmissionRow[]) {
@@ -676,24 +737,29 @@ export function admissionWaiting(rows: readonly AdmissionRow[]) {
 export type StateChangeRow = { issue_key: string; at_ms: number; seq: number; event: string };
 
 const changeEvent = z.object({
-  changes: z
-    .array(z.object({ field: z.string(), role: z.string().optional(), new: z.unknown() }))
-    .optional(),
+  changes: z.array(z.object({ field: z.string(), role: z.unknown().optional(), new: z.unknown().optional() })),
 });
 
-/** Claim changes of every role and phase changes, per issue. */
+/** Claim and phase changes and unreadable events, keyed by issue. */
 export function issueStates(rows: readonly StateChangeRow[]) {
-  const states = new Map<
-    string,
-    { claims: LegionRecords["claims"][number][]; phases: LegionRecords["phases"][number][] }
-  >();
+  const states = new Map<string, {
+    claims: LegionRecords["claims"][number][];
+    phases: LegionRecords["phases"][number][];
+    corrupt: LegionRecords["corrupt"][number][];
+  }>();
   for (const row of [...rows].sort((a, b) => a.at_ms - b.at_ms || a.seq - b.seq)) {
-    const state = states.get(row.issue_key) ?? { claims: [], phases: [] };
+    const state = states.get(row.issue_key) ?? { claims: [], phases: [], corrupt: [] };
     const event = changeEvent.safeParse(json(row.event));
-    for (const c of event.success ? (event.data.changes ?? []) : []) {
-      if (c.field === "claim" && c.role !== undefined)
-        state.claims.push({ at: row.at_ms, role: c.role, claim: String(c.new) });
-      if (c.field === "phase") state.phases.push({ at: row.at_ms, phase: String(c.new) });
+    const changes = event.success ? event.data.changes : null;
+    if (changes === null || changes.some((c) =>
+      (c.field === "claim" && (typeof c.role !== "string" || typeof c.new !== "string")) ||
+      (c.field === "phase" && typeof c.new !== "string")
+    )) state.corrupt.push({ at: row.at_ms, seq: row.seq });
+    else for (const c of changes) {
+      if (c.field === "claim" && typeof c.role === "string" && typeof c.new === "string")
+        state.claims.push({ at: row.at_ms, role: c.role, claim: c.new });
+      if (c.field === "phase" && typeof c.new === "string")
+        state.phases.push({ at: row.at_ms, phase: c.new });
     }
     states.set(row.issue_key, state);
   }
@@ -743,23 +809,30 @@ export type AskOpeningRow = {
 };
 export type AskCloseRow = { ask_id: string; from_ms: number; to_ms: number | null };
 
-/**
- * Each session's open-ask spans. An ask with no person-wait row has no known close, so that
- * session's asks are unread rather than guessed.
- */
+/** The witnessed open portions and applicable gaps of each session's own asks. */
 export function askSpans(openings: readonly AskOpeningRow[], closes: readonly AskCloseRow[]) {
-  const byAsk = new Map(closes.map((c) => [c.ask_id, c]));
-  const asks = new Map<string, Read<Span[]>>();
-  for (const o of openings) {
-    const have = asks.get(o.session_id) ?? [];
-    if ("missing" in have) continue;
-    const close = byAsk.get(o.ask_id);
-    asks.set(
-      o.session_id,
-      close === undefined
-        ? { missing: `ask ${o.ask_id} has no person_waits_public row` }
-        : [...have, { from: close.from_ms, to: close.to_ms ?? Number.MAX_SAFE_INTEGER }]
-    );
+  const byAsk = new Map<string, Map<string, Span>>();
+  for (const close of closes) {
+    const spans = byAsk.get(close.ask_id) ?? new Map<string, Span>();
+    const span = { from: close.from_ms, to: close.to_ms ?? Number.MAX_SAFE_INTEGER };
+    spans.set(JSON.stringify([span.from, span.to]), span);
+    byAsk.set(close.ask_id, spans);
+  }
+  const asks = new Map<string, (AskSpan | AskGap)[]>();
+  for (const opening of openings) {
+    const askId = opening.ask_id;
+    const entries = asks.get(opening.session_id) ?? [];
+    const spans = [...(byAsk.get(askId)?.values() ?? [])];
+    const first = spans[0];
+    if (first === undefined) entries.push({ askId, at: opening.at_ms, defect: "absent" });
+    else if (spans.length === 1) entries.push({ askId, ...first });
+    else {
+      const sameOpening = spans.every(({ from }) => from === first.from);
+      const at = sameOpening ? Math.min(...spans.map(({ to }) => to)) : Math.min(...spans.map(({ from }) => from));
+      if (sameOpening && at > first.from) entries.push({ askId, from: first.from, to: at });
+      entries.push({ askId, at, defect: "conflict" });
+    }
+    asks.set(opening.session_id, entries);
   }
   return asks;
 }

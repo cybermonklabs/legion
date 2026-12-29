@@ -59,7 +59,8 @@ export async function runOn(
         args = namedArguments(local.slice(open + 1, end - 1));
       }
       const literal = typeof rows === "string" ? rows : rows(args);
-      if (!literal.startsWith("values(")) throw new Error(`use literal values for ${name}`);
+      if (!literal.startsWith("values(") && !/^\(SELECT\b[\s\S]*\bFROM values\(/.test(literal))
+        throw new Error(`use literal values for ${name}`);
       const stand = `FROM ${literal}`;
       local = `${local.slice(0, start)}${stand}${local.slice(end)}`;
       start = local.indexOf(from, start + stand.length);
@@ -68,8 +69,10 @@ export async function runOn(
   local = local
     .replace(/(\s)PREWHERE (.*(?:\n\s*AND .*)*)\n(\s*)WHERE /g, "$1WHERE ($2)\n$3AND ")
     .replace(/(\s)PREWHERE /g, "$1WHERE ");
-  const unquoted = local.replace(/\/\*[\s\S]*?\*\/|--[^\n]*/g, " ").replace(/["`]/g, "");
-  if (/\b(?:events|transcripts|system)\s*\./i.test(unquoted))
+  const names = local.replace(/["`]/g, "");
+  const withoutComments = names.replace(/\/\*[\s\S]*?\*\/|--[^\n]*/g, " ");
+  const production = /\b(?:events|transcripts|system)\s*\./i;
+  if (production.test(names) || production.test(withoutComments))
     throw new Error("literal SQL fixture still names a production relation");
   if (!hasStore) throw new Error("the stand-in runs need the store");
   const store = createReader(process.env);
