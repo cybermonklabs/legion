@@ -2003,7 +2003,7 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    "Accepted by Planner (Aside), not yet confirmed in its conversation",
+    `Failed: ${RECEIPT_TIMEOUT_CAUSE}`,
     0,
   ],
   [

@@ -144,19 +144,14 @@ test("a send Dispatch answers with a failed attempt ends at once, saying no answ
   );
 });
 
-test("a delivery the session's own error reply later fails is the session's answer", async () => {
+test("a delivery the session's own error reply fails is the session's answer", async () => {
   const hook = renderSwitch();
   const sent = switchMessage("s1", "/model anthropic/model-b");
   await pick(hook, MODEL_B, sent);
 
-  const accepted = switchMessage("s1", "/model anthropic/model-b", [
-    attempt({ accepted_as: "user_turn", error: "listener closed", state: "failed" }),
-  ]);
-  hook.rerender({ thread: [{ message: accepted, replies: [] }] });
-  expect(hook.result.current.pending).toBe(true);
-
   const failed = switchMessage("s1", "/model anthropic/model-b", [
     attempt({
+      accepted_as: "user_turn",
       envelope_id: "envelope-1",
       error: "the session refused the attempt",
       state: "failed",
@@ -165,6 +160,45 @@ test("a delivery the session's own error reply later fails is the session's answ
   hook.rerender({ thread: [{ message: failed, replies: [] }] });
   expect(hook.result.current.status).toEqual(
     words("The session answered: the session refused the attempt")
+  );
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("a stored failure on an accepted delivery ends the switch in words that name no author", async () => {
+  const hook = renderSwitch();
+  const sent = switchMessage("s1", "/model anthropic/model-b");
+  await pick(hook, MODEL_B, sent);
+
+  const accepted = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "listener closed",
+      state: "failed",
+    }),
+  ]);
+  hook.rerender({ thread: [{ message: accepted, replies: [] }] });
+  expect(hook.result.current.status).toEqual(
+    words("Accepted as a turn of the live conversation. The attempt failed: listener closed")
+  );
+  expect(hook.result.current.pending).toBe(false);
+});
+
+test("a send Dispatch answers with an accepted attempt that failed reads out the stored failure", async () => {
+  const hook = renderSwitch();
+  const failed = switchMessage("s1", "/model anthropic/model-b", [
+    attempt({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "the host refused the turn",
+      state: "failed",
+    }),
+  ]);
+  await pick(hook, MODEL_B, failed);
+  expect(hook.result.current.status).toEqual(
+    words(
+      "Accepted as a turn of the live conversation. The attempt failed: the host refused the turn"
+    )
   );
   expect(hook.result.current.pending).toBe(false);
 });
