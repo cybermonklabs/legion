@@ -18,7 +18,7 @@ function titleLine(text: string): string {
 }
 
 const EDITOR_FILLS_BOX =
-  "[&_textarea]:-inset-x-[5px] [&_textarea]:-inset-y-px [&_textarea]:h-[calc(100%+2px)] [&_textarea]:w-[calc(100%+10px)] [&_textarea]:px-[5px] [&_textarea]:py-px";
+  "[&_textarea]:-inset-x-[calc(var(--spacing)+1px)] [&_textarea]:-inset-y-px [&_textarea]:h-[calc(100%+2px)] [&_textarea]:w-[calc(100%+2*var(--spacing)+2px)] [&_textarea]:px-[calc(var(--spacing)+1px)] [&_textarea]:py-px";
 
 export function IssueTitleRow({
   drafts,
